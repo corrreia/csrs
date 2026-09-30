@@ -37,7 +37,7 @@ pub struct Section {
     pub title: String,
 }
 
-/// What the owner changes about one tile (`[tile."practice.practice"]`).
+/// What the owner changes about one tile (`[tile."shop.buy"]`: plugin `shop`, tile `buy`).
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
 pub struct TileRule {
@@ -106,7 +106,7 @@ const DEFAULT_FILE: &str = r#"# The !menu players see. Plugins propose tiles; th
 # `cr_menu <player slot>` in the server console lists every tile with its id.
 # Saved changes apply the next time someone opens the menu.
 
-# Leave tiles out: one tile ("practice.practice") or a whole plugin ("demo.*").
+# Leave tiles out: one tile ("shop.buy") or everything of a plugin ("shop.*").
 hide = []
 
 # The tabs, in order. A tile asking for a section that isn't here goes to the
@@ -124,11 +124,11 @@ id = "admin"
 title = "Admin"
 
 # Move, reorder, rename or hide one tile:
-# [tile."inventory.ws"]
+# [tile."shop.buy"]
 # section = "play"
 # order = 1
-# title = "Skins"
-# subtitle = "Pick your loadout"
+# title = "Shop"
+# subtitle = "Buy weapons"
 # hidden = false
 "#;
 
