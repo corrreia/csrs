@@ -191,18 +191,27 @@ pub fn silenced(ctx: &Ctx) -> Vec<Choice> {
 
 /// Loaded plugins (for reload).
 pub fn loaded_plugins(ctx: &Ctx) -> Vec<Choice> {
-    server::list(ctx).into_iter().filter(|p| p.loaded).map(|p| choice(&p.key, &p.key)).collect()
+    server::list(ctx).into_iter().filter(server::is_loaded).map(|p| choice(&p.key, &p.key)).collect()
 }
 
-/// Loaded plugins except this one (for unload).
+/// Loaded plugins except this one and those others require (for unload).
 pub fn unloadable_plugins(ctx: &Ctx) -> Vec<Choice> {
     let own = server::own_key(ctx);
-    loaded_plugins(ctx).into_iter().filter(|c| c.value != own).collect()
+    server::list(ctx)
+        .into_iter()
+        .filter(|p| server::is_loaded(p) && p.key != own && p.required_by.is_empty())
+        .map(|p| choice(&p.key, &p.key))
+        .collect()
+}
+
+/// Every plugin csrs knows.
+pub fn all_plugins(ctx: &Ctx) -> Vec<Choice> {
+    server::list(ctx).into_iter().map(|p| choice(&p.key, &p.key)).collect()
 }
 
 /// Installed plugins that are not loaded.
 pub fn installed_plugins(ctx: &Ctx) -> Vec<Choice> {
-    server::list(ctx).into_iter().filter(|p| p.installed && !p.loaded).map(|p| choice(&p.key, &p.key)).collect()
+    server::list(ctx).into_iter().filter(|p| !server::is_loaded(p)).map(|p| choice(&p.key, &p.key)).collect()
 }
 
 /// SteamIDs for a lift (unban, unmute...): a SteamID, connected players, or the

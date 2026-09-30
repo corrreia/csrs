@@ -382,27 +382,36 @@ fn pluginlist(ctx: &mut Ctx) -> View {
     let ctx: &Ctx = ctx;
     let list = server::list(ctx);
     let own = server::own_key(ctx);
-    let loaded = list.iter().filter(|x| x.loaded).count();
+    let loaded = list.iter().filter(|p| server::is_loaded(p)).count();
     let n = list.len();
     let rows = list.into_iter().map(|info| {
-        let state = match (info.loaded, info.installed) {
-            (true, _) => t(ctx, "ui_plugin_loaded", &[]),
-            (false, true) => t(ctx, "ui_plugin_not_loaded", &[]),
-            (false, false) => t(ctx, "ui_plugin_removed", &[]),
+        let loaded = server::is_loaded(&info);
+        let state = t(ctx, &format!("ui_plugin_{}", info.state), &[]);
+        let mut sub = if info.version.is_empty() { state } else { format!("{} · {state}", info.version) };
+        if !info.reason.is_empty() {
+            sub = format!("{sub}: {}", info.reason);
+        }
+        let tone = match info.state.as_str() {
+            _ if loaded && info.reason.is_empty() => Tone::Good,
+            csrs::manifest::STATE_BLOCKED | csrs::manifest::STATE_ERROR => Tone::Bad,
+            _ if loaded => Tone::Warn,
+            _ => Tone::Muted,
         };
-        let mut row = Row::new(&info.key)
-            .subtitle(state)
+        let mut row = Row::new(if info.name.is_empty() || info.name == info.key { info.key.clone() } else { format!("{} ({})", info.name, info.key) })
+            .subtitle(sub)
             .image("i-settings")
-            .tone(if info.loaded { Tone::Good } else { Tone::Muted })
+            .tone(tone)
+            .open(Link::new(title_of(ctx, "plugininfo"), "plugininfo", &[&info.key]))
             .field("plugin", &info.key)
-            .field("loaded", info.loaded)
-            .field("installed", info.installed);
-        if info.loaded {
+            .field("state", &info.state)
+            .field("version", &info.version)
+            .field("reason", &info.reason);
+        if loaded {
             row = row.link(Link::new(t(ctx, "ui_reload", &[]), "reloadplugin", &[&info.key]).primary());
-            if info.key != own {
+            if info.key != own && info.required_by.is_empty() {
                 row = row.link(Link::new(t(ctx, "ui_unload", &[]), "unloadplugin", &[&info.key]).danger());
             }
-        } else if info.installed {
+        } else if info.state != csrs::manifest::STATE_COMPILING {
             row = row.link(Link::new(t(ctx, "ui_load", &[]), "loadplugin", &[&info.key]).primary());
         }
         row
@@ -412,6 +421,65 @@ fn pluginlist(ctx: &mut Ctx) -> View {
         title = format!("{title} · {}", t(ctx, "ui_plugins_need_csrs", &[]));
     }
     View::new(title).rows(rows)
+}
+
+/// One plugin: who made it, what it may do, what it needs and what needs it.
+#[view(group = "plugins", permission = "admin.plugins", image = "i-info", title = "Plugin details", order = 64)]
+fn plugininfo(ctx: &mut Ctx, #[param(title = "Plugin", presets_from = "crate::params::all_plugins")] plugin: String) -> View {
+    let ctx: &Ctx = ctx;
+    let Some(p) = server::list(ctx).into_iter().find(|p| p.key == plugin) else {
+        return View::new(t(ctx, "ui_plugin_unknown", &[("name", &plugin)]));
+    };
+    let mut rows = Vec::new();
+    let state = t(ctx, &format!("ui_plugin_{}", p.state), &[]);
+    let mut head = Row::new(if p.version.is_empty() { p.name.clone() } else { format!("{} {}", p.name, p.version) })
+        .subtitle(if p.reason.is_empty() { state } else { format!("{state}: {}", p.reason) })
+        .image("i-settings")
+        .field("plugin", &p.key)
+        .field("state", &p.state);
+    if !p.authors.is_empty() {
+        head = head.meta(t(ctx, "ui_plugin_by", &[("authors", &p.authors)]));
+    }
+    rows.push(head);
+    if !p.description.is_empty() {
+        rows.push(Row::new(&p.description).image("i-info"));
+    }
+    for (label, value) in [("ui_plugin_license", &p.license), ("ui_plugin_repository", &p.repository)] {
+        if !value.is_empty() {
+            rows.push(Row::new(value).subtitle(t(ctx, label, &[])).image("i-info"));
+        }
+    }
+    match &p.capabilities {
+        None => rows.push(Row::new(t(ctx, "ui_plugin_caps_undeclared", &[])).image("i-alert").tone(Tone::Warn)),
+        Some(caps) if caps.is_empty() => rows.push(Row::new(t(ctx, "ui_plugin_caps_none", &[])).image("i-check").tone(Tone::Good)),
+        Some(caps) => {
+            for c in caps {
+                rows.push(
+                    Row::new(t(ctx, "ui_plugin_cap", &[("cap", c)]))
+                        .subtitle(csrs::manifest::capability(c).unwrap_or(""))
+                        .image("i-lock")
+                        .field("capability", c),
+                );
+            }
+        }
+    }
+    for d in &p.dependencies {
+        let key = if d.optional { "ui_plugin_dep_optional" } else { "ui_plugin_dep" };
+        // "*" = any version: nothing to say.
+        let version = if d.version == "*" { String::new() } else { format!(" {}", d.version) };
+        rows.push(
+            Row::new(t(ctx, key, &[("name", &d.id), ("version", &version)]))
+                .subtitle(t(ctx, if d.satisfied { "ui_plugin_dep_ok" } else { "ui_plugin_dep_missing" }, &[]))
+                .image("i-link")
+                .tone(if d.satisfied { Tone::Good } else if d.optional { Tone::Muted } else { Tone::Bad })
+                .open(Link::new(title_of(ctx, "plugininfo"), "plugininfo", &[&d.id]))
+                .field("dependency", &d.id),
+        );
+    }
+    if !p.required_by.is_empty() {
+        rows.push(Row::new(t(ctx, "ui_plugin_required_by", &[("names", &p.required_by.join(", "))])).image("i-link"));
+    }
+    View::new(t(ctx, "ui_plugin_title", &[("name", &p.key)])).rows(rows)
 }
 
 #[cfg(test)]

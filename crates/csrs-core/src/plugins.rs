@@ -10,17 +10,28 @@
 //! Unload handlers and shutdown, drop its registrations, dlclose it, register
 //! the new version and run its Load handlers. Every build is loaded from a
 //! unique file name so a library pinned in memory never shadows the new one.
+//!
+//! Manifests (`[package.metadata.csrs]`, embedded in the library by the SDK)
+//! are read before a plugin runs any code: a plugin whose required
+//! dependencies are missing, failed or in the wrong version is not loaded
+//! (`blocked`, with the reason); one whose dependencies are still compiling or
+//! loading waits for them. Optional dependencies only order loading. A plugin
+//! other loaded plugins require can't be unloaded by hand; when its source
+//! is deleted, they are unloaded first and come back with it. Capabilities are
+//! enforced through the plugin's own copy of the host table (`host::api_for`).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_void};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use csrs_abi::{ABI_VERSION, ENTRY_SYMBOL, EntryFn, HandlerFn, HandlerKind, PluginDescriptor, RawCall, Str};
+use csrs_abi::manifest::{self as mf, DependencyStatus, PluginStatus};
+use csrs_abi::{ABI_VERSION, ENTRY_SYMBOL, EntryFn, HandlerFn, HandlerKind, HostApi, PluginDescriptor, RawCall, Str};
 
 use crate::compile::{Compiler, Done, Job, SourceKind};
 use crate::dispatch;
 use crate::log;
+use crate::manifest::Manifest;
 use crate::state::{self, Command, Core, Target, with_core};
 
 pub struct Handler {
@@ -55,6 +66,31 @@ pub struct Plugin {
     pub perms: Vec<Perm>,
     shutdown: unsafe extern "C" fn(),
     pub reloads: u32,
+    pub manifest: Manifest,
+    /// Library it was loaded from (before the copy), to load it again.
+    pub origin: PathBuf,
+    /// This plugin's host table; lives as long as the library.
+    _api: Option<Box<HostApi>>,
+}
+
+/// Handler kinds that intercept the game (capability `hooks`).
+const HOOK_KINDS: &[HandlerKind] = &[
+    HandlerKind::EventPre,
+    HandlerKind::CommandListener,
+    HandlerKind::TakeDamage,
+    HandlerKind::EntityOutput,
+    HandlerKind::CheckTransmit,
+    HandlerKind::ClientUserMessage,
+];
+
+/// A plugin not loaded because of its dependencies or csrs version.
+pub struct Blocked {
+    pub lib: PathBuf,
+    pub source: PathBuf,
+    pub manifest: Manifest,
+    pub reason: String,
+    /// Only waiting for dependencies that are still compiling or loading.
+    pub waiting: bool,
 }
 
 impl Plugin {
@@ -82,6 +118,9 @@ pub struct Plugins {
     /// Changed sources waiting for their fingerprint to settle (a file being
     /// copied or saved is only picked up once it stopped changing).
     pub settling: HashMap<String, u128>,
+    /// Plugin sources present in plugins/ at the last scan.
+    pub found: HashSet<String>,
+    pub blocked: HashMap<String, Blocked>,
 }
 
 impl Plugins {
@@ -98,6 +137,264 @@ impl Plugins {
     pub fn all_targets(&self, kind: HandlerKind) -> Vec<Target> {
         self.loaded.iter().flat_map(|p| p.targets(kind)).collect()
     }
+    /// Loaded plugins that require `key` (directly).
+    pub fn dependents(&self, key: &str) -> Vec<String> {
+        self.loaded.iter().filter(|p| p.manifest.requires(key)).map(|p| p.key.clone()).collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dependencies
+// ---------------------------------------------------------------------------
+
+pub struct Block {
+    pub reason: String,
+    pub waiting: bool,
+}
+
+fn block(reason: String) -> Block {
+    Block { reason, waiting: false }
+}
+
+/// Is `from` (transitively, through required dependencies) waiting for `target`?
+fn waits_for(p: &Plugins, from: &str, target: &str, depth: u32) -> bool {
+    if from == target {
+        return true;
+    }
+    if depth > 32 {
+        return false;
+    }
+    match p.blocked.get(from) {
+        Some(b) if b.waiting => b.manifest.dependencies.iter().any(|d| !d.optional && p.get(&d.id).is_none() && waits_for(p, &d.id, target, depth + 1)),
+        _ => false,
+    }
+}
+
+/// Can plugin `key` with `m` load now?
+pub fn resolve(p: &Plugins, key: &str, m: &Manifest) -> Result<(), Block> {
+    m.csrs_ok().map_err(block)?;
+    for d in &m.dependencies {
+        if let Some(dep) = p.get(&d.id) {
+            if !d.optional && !d.matches(&dep.version) {
+                return Err(block(format!("requires '{}' {}, but version {} is loaded", d.id, d.req_text, dep.version)));
+            }
+            continue;
+        }
+        let blocked = p.blocked.get(&d.id);
+        let dep_waiting = blocked.is_some_and(|b| b.waiting);
+        if dep_waiting && !d.optional && waits_for(p, &d.id, key, 0) {
+            return Err(block(format!("dependency cycle between '{key}' and '{}'", d.id)));
+        }
+        // An optional dependency that is itself waiting isn't waited for: two
+        // plugins that optionally use each other must not wait forever.
+        let pending = p.compiling.contains(&d.id)
+            || (dep_waiting && !d.optional)
+            || (p.found.contains(&d.id) && blocked.is_none() && !p.errors.contains_key(&d.id) && !p.suppressed.contains_key(&d.id));
+        if pending {
+            return Err(Block { reason: format!("waiting for '{}' to load", d.id), waiting: true });
+        }
+        if d.optional {
+            continue;
+        }
+        let id = &d.id;
+        return Err(block(if let Some(b) = blocked {
+            format!("requires '{id}', which is not loaded: {}", b.reason)
+        } else if p.errors.contains_key(id) {
+            format!("requires '{id}', which failed to load (see: cr_plugins errors {id})")
+        } else if p.suppressed.contains_key(id) {
+            format!("requires '{id}', which was unloaded (load it with: cr_plugins load {id})")
+        } else {
+            format!("requires the plugin '{id}' ({}), which is not installed: add it to addons/csrs/plugins/", d.req_text)
+        }));
+    }
+    Ok(())
+}
+
+thread_local! {
+    static RETRYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Re-checks blocked plugins after something changed; loads the ones that can.
+pub fn retry_blocked() {
+    if RETRYING.with(|r| r.replace(true)) {
+        return;
+    }
+    loop {
+        let ready: Vec<(String, PathBuf, PathBuf)> = with_core(|core| {
+            let keys: Vec<String> = core.plugins.blocked.keys().cloned().collect();
+            let mut ready = Vec::new();
+            for k in keys {
+                let outcome = {
+                    let b = &core.plugins.blocked[&k];
+                    resolve(&core.plugins, &k, &b.manifest)
+                };
+                let b = core.plugins.blocked.get_mut(&k).unwrap();
+                match outcome {
+                    Ok(()) => ready.push((k, b.lib.clone(), b.source.clone())),
+                    Err(e) if e.reason != b.reason => {
+                        if !e.waiting {
+                            log::error(&format!("plugin '{k}' not loaded: {}", e.reason));
+                        }
+                        b.reason = e.reason;
+                        b.waiting = e.waiting;
+                    }
+                    Err(_) => {}
+                }
+            }
+            ready
+        })
+        .unwrap_or_default();
+        if ready.is_empty() {
+            break;
+        }
+        for (k, lib, source) in ready {
+            with_core(|core| core.plugins.blocked.remove(&k));
+            let _ = load(&k, &lib, &source);
+        }
+    }
+    RETRYING.with(|r| r.set(false));
+}
+
+/// Loaded plugins that (transitively) require `key`, dependents of dependents first.
+fn dependents_deep(p: &Plugins, key: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    fn walk(p: &Plugins, key: &str, out: &mut Vec<String>, depth: u32) {
+        if depth > 32 {
+            return;
+        }
+        for d in p.dependents(key) {
+            if !out.contains(&d) {
+                walk(p, &d, out, depth + 1);
+                if !out.contains(&d) {
+                    out.push(d);
+                }
+            }
+        }
+    }
+    walk(p, key, &mut out, 0);
+    out
+}
+
+/// Unloads `key` and every loaded plugin that needs it; those wait (blocked) until it is back.
+fn unload_with_dependents(key: &str) {
+    let deps = with_core(|core| dependents_deep(&core.plugins, key)).unwrap_or_default();
+    for d in deps {
+        let info = with_core(|core| {
+            core.plugins.get(&d).map(|p| Blocked {
+                lib: p.origin.clone(),
+                source: p.source.clone(),
+                manifest: p.manifest.clone(),
+                reason: format!("requires '{key}', which was removed"),
+                waiting: false,
+            })
+        })
+        .flatten();
+        log::warn(&format!("unloading plugin '{d}': it requires '{key}', which is being unloaded"));
+        unload(&d, false);
+        if let Some(b) = info {
+            with_core(|core| core.plugins.blocked.insert(d.clone(), b));
+        }
+    }
+    unload(key, false);
+}
+
+/// Unload requested by an admin: refused while loaded plugins require it.
+pub fn unload_by_admin(key: &str) -> Result<(), String> {
+    let (loaded, dependents) = with_core(|core| (core.plugins.get(key).is_some(), core.plugins.dependents(key))).unwrap_or_default();
+    if !dependents.is_empty() {
+        return Err(format!("'{key}' is required by {}; unload {} first", dependents.join(", "), if dependents.len() == 1 { "it" } else { "them" }));
+    }
+    suppress(key);
+    let was_blocked = with_core(|core| core.plugins.blocked.remove(key).is_some()).unwrap_or(false);
+    if loaded {
+        unload(key, false);
+    } else if !was_blocked {
+        return Err(format!("no plugin '{key}' loaded"));
+    }
+    retry_blocked();
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Status
+// ---------------------------------------------------------------------------
+
+/// First meaningful line of an error (compiler output can be long).
+pub fn error_summary(e: &str) -> String {
+    let line = e.lines().find(|l| l.contains("error")).or_else(|| e.lines().find(|l| !l.trim().is_empty())).unwrap_or("");
+    line.trim().chars().take(300).collect()
+}
+
+fn manifest_status(p: &Plugins, key: &str, m: &Manifest) -> PluginStatus {
+    PluginStatus {
+        key: key.to_string(),
+        name: key.to_string(),
+        version: m.version.clone(),
+        authors: m.authors.clone(),
+        description: m.description.clone(),
+        license: m.license.clone(),
+        repository: m.repository.clone(),
+        capabilities: m.declared.then(|| m.capabilities.clone()),
+        dependencies: m
+            .dependencies
+            .iter()
+            .map(|d| DependencyStatus {
+                id: d.id.clone(),
+                version: d.req_text.clone(),
+                optional: d.optional,
+                satisfied: p.get(&d.id).is_some_and(|x| d.matches(&x.version)),
+            })
+            .collect(),
+        required_by: p.dependents(key),
+        ..Default::default()
+    }
+}
+
+/// Every plugin the host knows about, sorted by key.
+pub fn statuses(p: &Plugins) -> Vec<PluginStatus> {
+    let mut out: std::collections::BTreeMap<String, PluginStatus> = Default::default();
+    for pl in &p.loaded {
+        let mut st = manifest_status(p, &pl.key, &pl.manifest);
+        st.name = pl.name.clone();
+        st.version = pl.version.clone();
+        if st.authors.is_empty() {
+            st.authors = pl.author.clone();
+        }
+        st.description = pl.description.clone();
+        st.state = mf::STATE_LOADED.into();
+        st.reloads = pl.reloads;
+        if let Some(b) = p.blocked.get(&pl.key) {
+            st.reason = format!("update not loaded: {}", b.reason);
+        } else if let Some(e) = p.errors.get(&pl.key) {
+            st.reason = format!("update failed: {}", error_summary(e));
+        }
+        out.insert(pl.key.clone(), st);
+    }
+    for (k, b) in &p.blocked {
+        if !out.contains_key(k) {
+            let mut st = manifest_status(p, k, &b.manifest);
+            st.state = if b.waiting { mf::STATE_WAITING } else { mf::STATE_BLOCKED }.into();
+            st.reason = b.reason.clone();
+            out.insert(k.clone(), st);
+        }
+    }
+    for k in &p.compiling {
+        out.entry(k.clone()).or_insert_with(|| PluginStatus { key: k.clone(), name: k.clone(), state: mf::STATE_COMPILING.into(), ..Default::default() });
+    }
+    for (k, e) in &p.errors {
+        out.entry(k.clone()).or_insert_with(|| PluginStatus { key: k.clone(), name: k.clone(), state: mf::STATE_ERROR.into(), reason: error_summary(e), ..Default::default() });
+    }
+    for k in &p.found {
+        out.entry(k.clone()).or_insert_with(|| {
+            let (state, reason) = if p.suppressed.contains_key(k) { (mf::STATE_UNLOADED, "unloaded by an admin") } else { (mf::STATE_WAITING, "not loaded yet") };
+            PluginStatus { key: k.clone(), name: k.clone(), state: state.into(), reason: reason.into(), ..Default::default() }
+        });
+    }
+    out.into_values().collect()
+}
+
+pub fn status_all() -> Vec<PluginStatus> {
+    with_core(|c| statuses(&c.plugins)).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -222,6 +519,9 @@ pub fn scan(force_all: bool) {
             }
         }
         core.plugins.seen.retain(|k, _| found.contains_key(k));
+        core.plugins.blocked.retain(|k, _| found.contains_key(k));
+        core.plugins.errors.retain(|k, _| found.contains_key(k));
+        core.plugins.found = found.keys().cloned().collect();
         actions
     })
     .unwrap_or_default();
@@ -234,10 +534,11 @@ pub fn scan(force_all: bool) {
             Action::Compile(key, path, kind) => start_compile(&key, &path, kind),
             Action::Unload(key) => {
                 log::info(&format!("plugin '{key}' was removed from plugins/, unloading"));
-                unload(&key, false);
+                unload_with_dependents(&key);
             }
         }
     }
+    retry_blocked();
 }
 
 pub fn start_compile(key: &str, path: &Path, kind: SourceKind) {
@@ -248,6 +549,7 @@ pub fn start_compile(key: &str, path: &Path, kind: SourceKind) {
             core.plugins.compiler = Some(Compiler::spawn());
         }
         core.plugins.compiling.insert(key.to_string());
+        core.plugins.blocked.remove(key);
         log::info(&format!("compiling plugin '{key}' ({})...", path.display()));
         core.plugins.compiler.as_ref().unwrap().submit(job);
     });
@@ -256,6 +558,7 @@ pub fn start_compile(key: &str, path: &Path, kind: SourceKind) {
 /// Called every frame: loads finished builds.
 pub fn poll_compiler() {
     let done: Vec<Done> = with_core(|core| core.plugins.compiler.as_ref().map(|c| c.poll()).unwrap_or_default()).unwrap_or_default();
+    let any = !done.is_empty();
     for d in done {
         with_core(|core| core.plugins.compiling.remove(&d.key));
         match d.result {
@@ -269,6 +572,9 @@ pub fn poll_compiler() {
             }
         }
     }
+    if any {
+        retry_blocked();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +586,36 @@ struct Opened {
     lib_path: PathBuf,
     desc: *const PluginDescriptor,
     id: u32,
+    manifest: Manifest,
+    api: Box<HostApi>,
+}
+
+enum OpenError {
+    Failed(String),
+    Blocked(Block, Manifest),
+}
+
+impl From<String> for OpenError {
+    fn from(e: String) -> Self {
+        OpenError::Failed(e)
+    }
+}
+
+impl From<&str> for OpenError {
+    fn from(e: &str) -> Self {
+        OpenError::Failed(e.to_string())
+    }
+}
+
+/// The manifest embedded by the SDK (`csrs_plugin_manifest`); none in plugins built before manifests existed.
+fn read_manifest(handle: *mut c_void, key: &str) -> Result<Manifest, String> {
+    let sym = unsafe { libc::dlsym(handle, mf::MANIFEST_SYMBOL.as_ptr() as *const _) };
+    if sym.is_null() {
+        return Ok(Manifest::default());
+    }
+    let f: extern "C" fn() -> Str = unsafe { std::mem::transmute(sym) };
+    let text = unsafe { f().as_str() };
+    Manifest::parse(key, text).map_err(|e| format!("bad manifest ([package.metadata.csrs] in Cargo.toml): {e}"))
 }
 
 fn dlerror() -> String {
@@ -289,7 +625,7 @@ fn dlerror() -> String {
     }
 }
 
-fn open(key: &str, lib: &Path) -> Result<Opened, String> {
+fn open(key: &str, lib: &Path) -> Result<Opened, OpenError> {
     let (loaded_dir, counter, id) = with_core(|core| {
         core.plugins.load_counter += 1;
         core.plugins.next_id += 1;
@@ -305,7 +641,7 @@ fn open(key: &str, lib: &Path) -> Result<Opened, String> {
     let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
     if handle.is_null() {
         let _ = std::fs::remove_file(&lib_path);
-        return Err(format!("dlopen failed: {}", dlerror()));
+        return Err(format!("dlopen failed: {}", dlerror()).into());
     }
     let sym = unsafe { libc::dlsym(handle, ENTRY_SYMBOL.as_ptr() as *const _) };
     if sym.is_null() {
@@ -313,18 +649,28 @@ fn open(key: &str, lib: &Path) -> Result<Opened, String> {
         let _ = std::fs::remove_file(&lib_path);
         return Err("not a csrs plugin (missing csrs_plugin_entry; did you forget plugin!{}?)".into());
     }
-    let entry: EntryFn = unsafe { std::mem::transmute(sym) };
-    let desc = unsafe { entry(&crate::host::HOST_API, id) };
-    if desc.is_null() || unsafe { (*desc).abi_version } != ABI_VERSION {
-        let v = if desc.is_null() { 0 } else { unsafe { (*desc).abi_version } };
+    let close = || {
         unsafe { libc::dlclose(handle) };
         let _ = std::fs::remove_file(&lib_path);
-        return Err(format!("incompatible plugin ABI {v} (host supports {ABI_VERSION}); rebuild it against this csrs version"));
+    };
+    // Dependencies are checked before any of the plugin's code runs.
+    let manifest = read_manifest(handle, key).inspect_err(|_| close())?;
+    if let Some(Err(b)) = with_core(|core| resolve(&core.plugins, key, &manifest)) {
+        close();
+        return Err(OpenError::Blocked(b, manifest));
     }
-    Ok(Opened { handle, lib_path, desc, id })
+    let api = crate::host::api_for(&manifest);
+    let entry: EntryFn = unsafe { std::mem::transmute(sym) };
+    let desc = dispatch::as_plugin(id, || unsafe { entry(&*api, id) });
+    if desc.is_null() || unsafe { (*desc).abi_version } != ABI_VERSION {
+        let v = if desc.is_null() { 0 } else { unsafe { (*desc).abi_version } };
+        close();
+        return Err(format!("incompatible plugin ABI {v} (host supports {ABI_VERSION}); rebuild it against this csrs version").into());
+    }
+    Ok(Opened { handle, lib_path, desc, id, manifest, api })
 }
 
-fn build_plugin(key: &str, source: &Path, o: &Opened) -> Plugin {
+fn build_plugin(key: &str, source: &Path, origin: &Path, o: Opened) -> Plugin {
     let d = unsafe { &*o.desc };
     let s = |x: Str| unsafe { x.as_str() }.to_string();
     let handlers = (0..d.handler_count)
@@ -362,6 +708,9 @@ fn build_plugin(key: &str, source: &Path, o: &Opened) -> Plugin {
         perms,
         shutdown: d.shutdown,
         reloads: 0,
+        manifest: o.manifest,
+        origin: origin.to_path_buf(),
+        _api: Some(o.api),
     }
 }
 
@@ -383,13 +732,46 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     }
     let opened = match open(key, lib) {
         Ok(o) => o,
-        Err(e) => {
+        Err(OpenError::Failed(e)) => {
             log::error(&format!("failed to load plugin '{key}': {e}"));
-            with_core(|core| core.plugins.errors.insert(key.to_string(), e.clone()));
+            with_core(|core| {
+                core.plugins.blocked.remove(key);
+                core.plugins.errors.insert(key.to_string(), e.clone())
+            });
+            retry_blocked();
             return Err(e);
         }
+        Err(OpenError::Blocked(b, manifest)) => {
+            let running = with_core(|core| core.plugins.get(key).is_some()).unwrap_or(false);
+            let note = if running { " (the running version stays loaded)" } else { "" };
+            if b.waiting {
+                log::info(&format!("plugin '{key}' is {}", b.reason));
+            } else {
+                log::error(&format!("plugin '{key}' not loaded: {}{note}", b.reason));
+            }
+            with_core(|core| {
+                core.plugins.errors.remove(key);
+                core.plugins.blocked.insert(
+                    key.to_string(),
+                    Blocked { lib: lib.to_path_buf(), source: source.to_path_buf(), manifest, reason: b.reason.clone(), waiting: b.waiting },
+                );
+            });
+            retry_blocked();
+            return Err(b.reason);
+        }
     };
-    let mut plugin = build_plugin(key, source, &opened);
+    let mut plugin = build_plugin(key, source, lib, opened);
+    // Game hooks need the `hooks` capability.
+    let mut refused = Vec::new();
+    if !plugin.manifest.allows("hooks") {
+        plugin.handlers.retain(|h| {
+            let hook = HOOK_KINDS.contains(&h.kind);
+            if hook {
+                refused.push(format!("{} {}", crate::state::handler_kind_name(h.kind), h.name));
+            }
+            !hook
+        });
+    }
 
     let reload = with_core(|core| core.plugins.get(key).map(|p| p.reloads)).flatten();
     if let Some(prev) = reload {
@@ -421,12 +803,40 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     for c in conflicts {
         log::warn(&c);
     }
+    let (manifest_notes, broken) = with_core(|core| {
+        let p = core.plugins.get(key).unwrap();
+        let mut notes: Vec<String> = p.manifest.warnings.iter().map(|w| format!("plugin '{key}': {w}")).collect();
+        if !refused.is_empty() {
+            notes.push(format!(
+                "plugin '{key}': handlers not registered, capability 'hooks' not declared: {}",
+                refused.join(", ")
+            ));
+        }
+        if !p.manifest.declared && !is_reload {
+            notes.push(format!("plugin '{key}' has no [package.metadata.csrs] in its Cargo.toml; nothing it does is checked"));
+        }
+        // Plugins that required this one in another version keep running; say so.
+        let version = p.version.clone();
+        let broken: Vec<String> = core
+            .plugins
+            .loaded
+            .iter()
+            .filter_map(|o| o.manifest.dependencies.iter().find(|d| d.id == key && !d.optional && !d.matches(&version)).map(|d| format!("plugin '{}' requires '{key}' {}, but {version} is now loaded", o.key, d.req_text)))
+            .collect();
+        core.plugins.blocked.remove(key);
+        (notes, broken)
+    })
+    .unwrap_or_default();
+    for n in manifest_notes.iter().chain(&broken) {
+        log::warn(n);
+    }
 
     for t in load_targets {
         let mut call = dispatch::raw_call(HandlerKind::Load);
         call.reload = is_reload;
         dispatch::invoke(&t, &mut call, "on_load");
     }
+    retry_blocked();
     Ok(())
 }
 
@@ -641,7 +1051,12 @@ pub fn mapped_plugin_libraries(loaded_dir: &Path) -> usize {
 }
 
 pub fn unload_all() {
-    let keys: Vec<String> = with_core(|core| core.plugins.loaded.iter().map(|p| p.key.clone()).collect()).unwrap_or_default();
+    // Dependents first: reverse load order.
+    let keys: Vec<String> = with_core(|core| {
+        core.plugins.blocked.clear();
+        core.plugins.loaded.iter().rev().map(|p| p.key.clone()).collect()
+    })
+    .unwrap_or_default();
     for k in keys {
         unload(&k, false);
     }
@@ -687,4 +1102,114 @@ pub fn raw_call_for_player(kind: HandlerKind, slot: i32) -> RawCall {
     let mut call = dispatch::raw_call(kind);
     call.player_slot = slot;
     call
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" fn nothing() {}
+
+    fn manifest(deps: &str) -> Manifest {
+        Manifest::parse("x", &format!("[package]\nversion = \"1.0.0\"\n[package.metadata.csrs.dependencies]\n{deps}")).unwrap()
+    }
+
+    fn loaded(p: &mut Plugins, key: &str, version: &str, deps: &str) {
+        p.loaded.push(Plugin {
+            id: p.loaded.len() as u32 + 1,
+            key: key.into(),
+            name: key.into(),
+            version: version.into(),
+            author: String::new(),
+            description: String::new(),
+            source: PathBuf::new(),
+            lib_path: PathBuf::new(),
+            handle: std::ptr::null_mut(),
+            handlers: Vec::new(),
+            perms: Vec::new(),
+            shutdown: nothing,
+            reloads: 0,
+            manifest: manifest(deps),
+            origin: PathBuf::new(),
+            _api: None,
+        });
+        p.found.insert(key.into());
+    }
+
+    fn waiting(p: &mut Plugins, key: &str, deps: &str) {
+        p.blocked.insert(key.into(), Blocked { lib: PathBuf::new(), source: PathBuf::new(), manifest: manifest(deps), reason: "waiting".into(), waiting: true });
+        p.found.insert(key.into());
+    }
+
+    fn check(p: &Plugins, key: &str, deps: &str) -> Result<(), (String, bool)> {
+        resolve(p, key, &manifest(deps)).map_err(|b| (b.reason, b.waiting))
+    }
+
+    #[test]
+    fn required_dependencies() {
+        let mut p = Plugins::default();
+        let missing = check(&p, "a", "econ = \"1\"").unwrap_err();
+        assert!(missing.0.contains("not installed") && !missing.1, "{missing:?}");
+        // Installed but not processed yet, or compiling: wait.
+        p.found.insert("econ".into());
+        assert!(check(&p, "a", "econ = \"1\"").unwrap_err().1);
+        p.found.clear();
+        p.compiling.insert("econ".into());
+        assert!(check(&p, "a", "econ = \"1\"").unwrap_err().1);
+        p.compiling.clear();
+        p.errors.insert("econ".into(), "boom".into());
+        p.found.insert("econ".into());
+        assert!(check(&p, "a", "econ = \"1\"").unwrap_err().0.contains("failed to load"));
+        p.errors.clear();
+        loaded(&mut p, "econ", "1.4.0", "");
+        assert!(check(&p, "a", "econ = \"1\"").is_ok());
+        let wrong = check(&p, "a", "econ = \"2\"").unwrap_err();
+        assert!(wrong.0.contains("version 1.4.0 is loaded") && !wrong.1, "{wrong:?}");
+        assert_eq!(p.dependents("econ"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn optional_dependencies_only_order_loading() {
+        let mut p = Plugins::default();
+        assert!(check(&p, "a", "b = { optional = true }").is_ok());
+        p.found.insert("b".into());
+        assert!(check(&p, "a", "b = { optional = true }").unwrap_err().1, "waits for an installed one");
+        p.errors.insert("b".into(), "x".into());
+        assert!(check(&p, "a", "b = { optional = true }").is_ok(), "a failed one doesn't matter");
+        p.errors.clear();
+        loaded(&mut p, "b", "0.1.0", "");
+        assert!(check(&p, "a", "b = { version = \"2\", optional = true }").is_ok());
+    }
+
+    #[test]
+    fn cycles() {
+        // match and practice use each other optionally: one of them goes first.
+        let mut p = Plugins::default();
+        waiting(&mut p, "match", "practice = { optional = true }");
+        assert!(check(&p, "practice", "match = { optional = true }").is_ok());
+        // b requires a, which only optionally waits for b: b waits, a goes first.
+        let mut p = Plugins::default();
+        waiting(&mut p, "a", "b = { optional = true }");
+        assert!(check(&p, "b", "a = \"*\"").unwrap_err().1);
+        // A real cycle is an error.
+        let mut p = Plugins::default();
+        waiting(&mut p, "a", "b = \"*\"");
+        let e = check(&p, "b", "a = \"*\"").unwrap_err();
+        assert!(e.0.contains("cycle") && !e.1, "{e:?}");
+    }
+
+    #[test]
+    fn dependents_first() {
+        let mut p = Plugins::default();
+        loaded(&mut p, "econ", "1.0.0", "");
+        loaded(&mut p, "shop", "1.0.0", "econ = \"1\"");
+        loaded(&mut p, "vip", "1.0.0", "shop = \"1\"\necon = \"1\"");
+        loaded(&mut p, "stats", "1.0.0", "econ = { optional = true }");
+        assert_eq!(p.dependents("econ"), vec!["shop", "vip"]);
+        assert_eq!(dependents_deep(&p, "econ"), vec!["vip", "shop"]);
+        let st = statuses(&p);
+        let econ = st.iter().find(|s| s.key == "econ").unwrap();
+        assert_eq!(econ.required_by, vec!["shop", "vip"]);
+        assert_eq!(econ.capabilities, Some(vec![]));
+    }
 }

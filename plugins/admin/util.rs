@@ -210,20 +210,6 @@ pub fn valid_plugin_key(k: &str) -> bool {
     !k.is_empty() && k.len() <= 64 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// The plugin key of a loaded copy in `cache/loaded/` from a `/proc/self/maps` line
-/// (`.../cache/loaded/<key>-<stamp>-<counter>.so`).
-pub fn loaded_key(maps_line: &str) -> Option<String> {
-    let pos = maps_line.find("/cache/loaded/")?;
-    let file = maps_line[pos + "/cache/loaded/".len()..].trim();
-    let stem = file.strip_suffix(".so")?;
-    let mut it = stem.rsplitn(3, '-');
-    let counter = it.next()?;
-    let stamp = it.next()?;
-    let key = it.next()?;
-    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    (numeric(counter) && numeric(stamp) && !key.is_empty()).then(|| key.to_string())
-}
-
 // ---------------------------------------------------------------------------
 // Votes
 // ---------------------------------------------------------------------------
@@ -397,11 +383,6 @@ mod tests {
 
     #[test]
     fn plugin_keys() {
-        let line = "7f00-7f10 r-xp 00000000 08:01 1234  /srv/game/csgo/addons/csrs/cache/loaded/match-1790722638094-4.so";
-        assert_eq!(loaded_key(line).as_deref(), Some("match"));
-        assert_eq!(loaded_key("x /a/cache/loaded/my-plugin-1790722638094-12.so").as_deref(), Some("my-plugin"));
-        assert_eq!(loaded_key("x /usr/lib/libc.so.6"), None);
-        assert_eq!(loaded_key("x /a/cache/loaded/weird.so"), None);
         assert!(valid_plugin_key("inventory"));
         assert!(!valid_plugin_key("a;b"));
     }

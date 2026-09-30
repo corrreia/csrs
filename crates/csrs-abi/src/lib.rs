@@ -14,6 +14,7 @@ pub mod ui;
 /// Action spec wire format (with the `serde` feature).
 #[cfg(feature = "serde")]
 pub mod actions;
+pub mod manifest;
 
 /// Bumped on any incompatible change. Additive changes to [`HostApi`] only
 /// append fields and keep this value (plugins check `HostApi::size`).
@@ -323,6 +324,7 @@ pub const SCOPE_PERSISTENT: u32 = 1;
 /// called from the game thread (inside a handler); `post`, `log` and the
 /// store functions are thread-safe.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct HostApi {
     /// `size_of::<HostApi>()` as compiled into the host.
     pub size: usize,
@@ -515,4 +517,9 @@ pub struct HostApi {
     pub perms_groups: unsafe extern "C" fn(steamid: u64, sink: Sink, ud: *mut c_void),
     /// Adds/removes a group as a direct parent of a user and saves permissions.toml.
     pub perms_set_group: unsafe extern "C" fn(steamid: u64, group: Str, add: bool) -> bool,
+
+    // --- plugins ---
+    /// Every plugin the host knows (loaded, compiling, waiting, blocked, failed, unloaded):
+    /// msgpack `Vec<manifest::PluginStatus>`.
+    pub plugins_info: unsafe extern "C" fn(sink: Sink, ud: *mut c_void),
 }

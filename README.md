@@ -111,7 +111,7 @@ The recommended form is a folder; everything the plugin owns lives in it:
 ```
 plugins/slay/
   plugin.rs        # the code (or src/lib.rs + src/*.rs for bigger plugins)
-  Cargo.toml       # optional: extra [dependencies] / [package] version; csrs is provided
+  Cargo.toml       # [package] (version, authors, manifest) and extra [dependencies]; csrs is provided
   config.toml      # created from the plugin's Config::default() on first load
   lang/en.toml     # translations (lang/pt.toml, lang/de.json, ...)
   data/            # the plugin's persistent store and files
@@ -497,6 +497,72 @@ cr_perms group <name> create | delete | info | set <node> ... | unset <node> | p
 cr_perms groups | tree [prefix] | reload | verbose on|off
 ```
 
+### The manifest: what a plugin is, needs and may do
+
+Every plugin describes itself in its Cargo.toml (a single-file plugin, or a
+folder without Cargo.toml, in the ```` ```cargo ```` block at the top of its
+code):
+
+```toml
+[package]
+version = "1.2.0"
+authors = ["Jane <jane@example.com>"]
+description = "Retake rounds"
+license = "MIT"
+repository = "https://github.com/jane/retakes"
+
+[package.metadata.csrs]
+csrs = ">=0.1"                          # optional: csrs versions it works with
+capabilities = ["entities", "convars"]  # what it may do
+
+[package.metadata.csrs.dependencies]    # other plugins, by their name in plugins/
+econ = "1"                                       # required
+match = { version = ">=1.0", optional = true }   # used if installed
+```
+
+`plugin!` embeds the Cargo.toml in the library, so a prebuilt `.so` carries its
+manifest too, and csrs reads it before any of the plugin's code runs.
+
+**Dependencies.** A plugin whose required dependency is not installed, failed
+to load, or is loaded in a version that doesn't match is not loaded; the
+reason is in the log, `cr_plugins list/info/errors`, the admin Plugins page and
+`GET /api/plugins`. One whose dependencies are still compiling waits for them
+and loads right after. Optional dependencies only decide the order (two plugins
+may optionally use each other; match and practice do). A plugin that other
+loaded plugins require can't be unloaded (`cr_plugins unload` says who needs
+it); deleting its files unloads them first, and they come back when it does.
+Calls between plugins still go through `ctx.call`, which fails quietly when the
+other plugin isn't there.
+
+**Capabilities.** Most of the API is open to every plugin: chat and centre
+text, menus, the UI kit, actions, stores, timers, events, reading players and
+entities, calling other plugins, its own convars. The rest needs a capability:
+
+| capability | allows |
+|---|---|
+| `server_commands` | `ctx.server_command`, `Player::run_command` |
+| `client_commands` | `Player::client_command`, `Player::play_sound` |
+| `kick` | `Player::kick` |
+| `convars` | `ctx.set_convar` on convars the plugin didn't create, `replicate_convar` |
+| `entities` | creating, spawning, removing and renaming entities, `accept_input` |
+| `usermessages` | `send_usermessage` |
+| `voice` | `set_listen`, `set_voice_muted` |
+| `permissions` | `ctx.set_user_group` |
+| `hud` | `csrs::hud` (raw `custom_hud_layout` control; the UI kit needs nothing) |
+| `hooks` | `#[event_pre]`, `#[command_listener]`, `#[on_take_damage]`, `#[entity_output]`, `#[on_check_transmit]`, `#[on_client_usermessage]`, `#[on_hud_click]` |
+
+An undeclared call is refused (it does nothing and returns false/none) and the
+log says once which capability to add; undeclared hook handlers aren't
+registered. A plugin with no `[package.metadata.csrs]` at all is not checked
+(plugins from before manifests); csrs warns about it when it loads.
+
+This makes what a plugin does visible and catches mistakes. **It is not a
+sandbox**: a plugin is native code inside the server process and can read and
+write game memory directly. Only install plugins you trust, from source you
+can read.
+
+Other plugins can read all of this with `ctx.plugins()`.
+
 ## Plugin management
 
 ```
@@ -510,6 +576,8 @@ With `auto_reload = true` (default, `configs/core.toml`) the host watches
 `plugins/` every second: new files load, changed files hot-reload, deleted
 files unload. A build that fails to compile or load never replaces the
 running version; the error is logged and shown by `cr_plugins errors`.
+`cr_plugins list` also shows plugins waiting for or blocked by their
+dependencies, and `cr_plugins info <name>` the whole manifest.
 
 ## Notes and limits
 

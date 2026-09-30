@@ -1,7 +1,15 @@
-# Only [package] metadata and [dependencies] are used; csrs and serde are provided.
+# Only [package] (including [package.metadata.csrs]) and [dependencies] are used; csrs and serde are provided.
 [package]
+authors = ["csrs"]
 version = "0.2.0"
 description = "Practice mode: lineups, throw history, bots, noclip, spawns (MatchZy-style)"
+
+# What the plugin may do and which plugins it works with (see csrs_abi::manifest).
+[package.metadata.csrs]
+capabilities = ["server_commands", "client_commands", "convars", "entities", "hooks"]
+
+[package.metadata.csrs.dependencies]
+match = { version = "*", optional = true }  # no practice during a match
 
 [dependencies]
 serde_json = "1"

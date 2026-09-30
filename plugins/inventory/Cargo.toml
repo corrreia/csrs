@@ -1,6 +1,11 @@
 [package]
+authors = ["csrs"]
 version = "1.0.0"
 description = "Skins, knives, gloves, agents, music kits and pins from inventory.cstrike.app (port of Inventory Simulator)"
+
+# What the plugin may do and which plugins it works with (see csrs_abi::manifest).
+[package.metadata.csrs]
+capabilities = ["client_commands", "entities", "hooks"]
 
 [dependencies]
 detour = "0.9"

@@ -288,7 +288,10 @@ save slay.rs ─► watcher (notify, debounced) ─► compile off-thread
 ```
 
 - A broken build never takes down the version that's running.
-- Console commands: `css_plugins list | load <name> | unload <name> | reload <name> | errors <name>`.
+- Console commands: `cr_plugins list | info <name> | load <name> | unload <name> | reload <name> | errors <name>`.
+- Before step 1 calls the entry, the embedded manifest is read and the plugin's
+  dependencies checked; a plugin that can't load yet is kept as waiting/blocked
+  and retried when other plugins load or disappear.
 - Compile errors go to the server console, and to in-game admins with `csrs.plugins.errors`.
 - `plugins/disabled/` holds plugins that should not load.
 
@@ -504,6 +507,24 @@ Each phase ends with something runnable. The riskiest parts come first.
 - Usermessages (prost path), sounds, HUD, damage hooks, `CheckTransmit`, raytrace, entity I/O, menus,
   translations (`lang/`), and `ctx.call` between plugins.
 - **Done when:** ports of a few popular CSS plugins (admin, retakes-lite) exist.
+
+### Plugin manifests and a plugin repository
+- **Done:** manifest in Cargo.toml `[package.metadata.csrs]` (authors, version,
+  license, repository, required csrs version, capabilities, dependencies on other
+  plugins), embedded in the library by `plugin!`. Dependencies decide load order;
+  a missing, failed or wrong-version required dependency keeps a plugin from
+  loading with the reason; a required plugin can't be unloaded. Capabilities are
+  enforced at the host API (per-plugin function table; undeclared calls refused
+  and logged; undeclared hook handlers not registered). Declared, not sandboxed.
+- **Next:** a stable SDK and a license, then publish `csrs-abi`/`csrs-macros`/
+  `csrs-sdk` to crates.io; plugins as `csrs-plugin-<name>` source crates (the server
+  compiles them, so no binaries to trust); a curated index (reviewed list of crate
+  names and versions) and `cr_plugins install <name>` that fetches missing
+  dependencies from it, with a lock file of exact versions and checksums.
+- **Worries to keep in mind:** supply chain (a plugin is native code with full
+  access: review, pin versions, show capabilities before install), name
+  squatting, yanked or deleted crates, Valve's rules for what a plugin may do
+  (skins), and servers without network access (vendored installs).
 
 ### Phase 6: hardening and extras
 - Windows build. Standalone gameinfo.gi loader (no Metamod).

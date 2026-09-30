@@ -37,6 +37,7 @@ HOST = os.environ.get("DEPLOY_HOST", "root@10.10.0.186")
 LOG = "/home/cs2server/log/console/cs2server-console.log"
 CSRS_LOG_DIR = "/home/cs2server/serverfiles/game/csgo/addons/csrs/logs"
 API = "http://127.0.0.1:27080/api"
+PLUGINS_DIR = "/home/cs2server/serverfiles/game/csgo/addons/csrs/plugins"
 
 TABS, CHIPS, TILES, ROWS, ROW_ACTIONS, GRID_ROWS, GRID_COLS, TOASTS, VOTE_OPTS = 6, 8, 8, 10, 2, 8, 4, 4, 5
 
@@ -645,6 +646,86 @@ def _(s: Server):
     expect(ok, "practice mode off: %s" % msg)
 
 
+@check("manifest: undeclared capabilities are refused")
+def _(s: Server):
+    out = console("cr_uitest_caps", until="uitest-caps")
+    expect("engine_convar=false own_convar=true" in out, "an engine convar must be refused, the plugin's own allowed: %s" % out.strip()[-200:])
+    expect("uitest-caps-leaked" not in out, "server_command ran without the server_commands capability")
+    out = console("cr_plugins info uitest", until="capabilities")
+    expect("capabilities: none" in out, "cr_plugins info shows the (empty) capabilities: %s" % out.strip()[-300:])
+
+
+@check("manifest: the bundled plugins' metadata")
+def _(s: Server):
+    code, d = api("GET", "/plugins")
+    by = {p["key"]: p for p in d.get("plugins", [])}
+    expect("match" in by and "admin" in by, "GET /api/plugins lists the plugins: %s" % sorted(by))
+    m = by["match"]
+    eq(m["state"], "loaded", "match state")
+    expect("hooks" in (m["capabilities"] or []), "match declares hooks: %s" % m["capabilities"])
+    dep = [x for x in m["dependencies"] if x["id"] == "practice"]
+    expect(dep and dep[0]["optional"], "match optionally uses practice: %s" % m["dependencies"])
+    eq(by["admin"]["authors"], "csrs", "admin's authors from Cargo.toml")
+
+
+# Throwaway single-file plugins for the dependency checks.
+def dep_plugin(name: str, deps: str = "") -> str:
+    block = "[package.metadata.csrs.dependencies]\n" + deps if deps else ""
+    manifest = '[package]\nversion = "1.0.0"\n[package.metadata.csrs]\ncapabilities = []\n' + block
+    body = "".join("//! %s\n" % l for l in ("```cargo", *manifest.strip().split("\n"), "```"))
+    return body + 'use csrs::prelude::*;\nplugin! { name: "%s" }\n' % name
+
+
+DEP_FILES = {
+    "uitest_base": dep_plugin("uitest_base"),
+    "uitest_needs": dep_plugin("uitest_needs", 'uitest_base = "1"\n'),
+    "uitest_missing": dep_plugin("uitest_missing", 'uitest_nothere = "1"\n'),
+    "uitest_oldver": dep_plugin("uitest_oldver", 'uitest_base = ">=2"\n'),
+}
+
+
+def put_plugins(files: dict[str, str]):
+    script = "".join("cat > %s/%s.rs <<'CSRS_EOF'\n%sCSRS_EOF\n" % (PLUGINS_DIR, k, v) for k, v in files.items())
+    ssh(script + "chown cs2server:cs2server %s/uitest_*.rs" % PLUGINS_DIR)
+
+
+def plugin_states(until, what: str, timeout: float = 150) -> dict:
+    """Polls GET /api/plugins until `until(by_key)` holds."""
+    end = time.time() + timeout
+    while True:
+        _, d = api("GET", "/plugins")
+        by = {p["key"]: p for p in d.get("plugins", [])}
+        if until(by):
+            return by
+        if time.time() > end:
+            raise Failed("%s: timed out; uitest_* plugins: %s" % (what, {k: (v["state"], v["reason"]) for k, v in by.items() if k.startswith("uitest_")}))
+        time.sleep(2)
+
+
+@check("manifest: dependencies (load order, refusals, unloading)")
+def _(s: Server):
+    st = lambda by, k: by.get(k, {}).get("state")
+    try:
+        put_plugins(DEP_FILES)
+        by = plugin_states(lambda by: st(by, "uitest_needs") == "loaded" and st(by, "uitest_missing") == "blocked" and st(by, "uitest_oldver") == "blocked",
+                           "a plugin loads after the one it needs; the others are refused")
+        expect("not installed" in by["uitest_missing"]["reason"], "missing dependency reason: %s" % by["uitest_missing"]["reason"])
+        expect("1.0.0 is loaded" in by["uitest_oldver"]["reason"], "wrong version reason: %s" % by["uitest_oldver"]["reason"])
+        eq(by["uitest_base"]["required_by"], ["uitest_needs"], "required_by")
+        out = console("cr_plugins unload uitest_base", until="uitest_base")
+        expect("required by uitest_needs" in out, "unloading a plugin another one needs is refused: %s" % out.strip()[-200:])
+        eq(st(plugin_states(lambda by: True, ""), "uitest_base"), "loaded", "still loaded after the refused unload")
+        # Deleting it unloads what needs it; putting it back brings both back.
+        ssh("rm -f %s/uitest_base.rs" % PLUGINS_DIR)
+        by = plugin_states(lambda by: "uitest_base" not in by and st(by, "uitest_needs") == "blocked", "deleting a dependency unloads its dependents")
+        expect("uitest_base" in by["uitest_needs"]["reason"], "why: %s" % by["uitest_needs"]["reason"])
+        put_plugins({"uitest_base": DEP_FILES["uitest_base"]})
+        plugin_states(lambda by: st(by, "uitest_base") == "loaded" and st(by, "uitest_needs") == "loaded", "a dependency coming back brings its dependents back")
+    finally:
+        ssh("rm -f %s/uitest_*.rs" % PLUGINS_DIR)
+        plugin_states(lambda by: not any(k.startswith("uitest_") for k in by), "cleaning up the throwaway plugins")
+
+
 @check("disarm: nothing of the fixtures is left on the menu")
 def _(s: Server):
     console("cr_uitest_clear %d" % s.slot, "cr_uitest off")
@@ -733,7 +814,8 @@ def main() -> int:
 
     # What the server itself complained about while this ran.
     new = ssh("tail -n +%d %s" % (log_start + 1, log_file)).splitlines()
-    errors = [l for l in new if re.search(r"\berror\b|panick", l, re.I)]
+    # (The dependency checks' throwaway plugins are refused on purpose.)
+    errors = [l for l in new if re.search(r"\berror\b|panick", l, re.I) and "'uitest_" not in l]
     slow = [l for l in new if "slow" in l]
     print("\nserver log during the run: %d error line(s), %d slow warning(s)" % (len(errors), len(slow)))
     for l in (errors + slow)[:12]:

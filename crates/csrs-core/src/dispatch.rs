@@ -32,10 +32,29 @@ pub fn raw_call(kind: HandlerKind) -> RawCall {
     }
 }
 
+thread_local! {
+    /// Plugin whose code is running on this thread (0 = none), for messages
+    /// about what it did (e.g. a refused capability).
+    static CURRENT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f` as plugin `id` (see `current`).
+pub fn as_plugin<R>(id: u32, f: impl FnOnce() -> R) -> R {
+    let prev = CURRENT.with(|c| c.replace(id));
+    let r = f();
+    CURRENT.with(|c| c.set(prev));
+    r
+}
+
+/// Id of the plugin whose handler is running on this thread, if any.
+pub fn current() -> Option<u32> {
+    Some(CURRENT.with(|c| c.get())).filter(|id| *id != 0)
+}
+
 /// Calls a handler and logs failures. Returns true on success.
 pub fn invoke(target: &Target, call: &mut RawCall, what: &str) -> bool {
     let started = std::time::Instant::now();
-    let rc = unsafe { (target.func)(call) };
+    let rc = as_plugin(target.plugin, || unsafe { (target.func)(call) });
     // Handlers run on the game thread: one that eats most of a tick (15.6 ms)
     // stalls the server, and ~240 ms inside a client's message gets them kicked.
     let ms = started.elapsed().as_secs_f64() * 1000.0;

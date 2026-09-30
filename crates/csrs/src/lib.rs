@@ -52,6 +52,8 @@ pub use csrs_macros::{
     on_tick, on_unload,
 };
 pub use menu::{Menu, MenuStyle};
+/// Plugin manifests: capabilities, dependencies, `PluginStatus` (see `Ctx::plugins`).
+pub use csrs_abi::manifest;
 pub use entity::{Controller, Entity, Pawn, Team, Vector};
 pub use serde;
 
@@ -266,8 +268,10 @@ pub enum ConVarKind {
 
 /// Declares the plugin. Exactly one per plugin.
 ///
-/// `plugin! { name: "Slay", author: "me", description: "..." }` — `version`
-/// defaults to the crate version.
+/// `plugin! { name: "Slay", author: "me", description: "..." }` — `version`,
+/// `author` and `description` default to the Cargo.toml ones. It also embeds
+/// the Cargo.toml, whose `[package.metadata.csrs]` declares the plugin's
+/// capabilities and dependencies (see `csrs_abi::manifest`).
 #[macro_export]
 macro_rules! plugin {
     ($($key:ident : $value:expr),* $(,)?) => {
@@ -277,12 +281,20 @@ macro_rules! plugin {
             let mut info = $crate::__private::PluginInfo {
                 name: env!("CARGO_PKG_NAME"),
                 version: env!("CARGO_PKG_VERSION"),
-                author: "",
-                description: "",
+                author: env!("CARGO_PKG_AUTHORS"),
+                description: env!("CARGO_PKG_DESCRIPTION"),
             };
             $( $crate::__plugin_field!(info, $key, $value); )*
             info
         };
+
+        /// The plugin's Cargo.toml (`[package.metadata.csrs]`: capabilities,
+        /// dependencies), read by the host before the plugin runs.
+        #[doc(hidden)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn csrs_plugin_manifest() -> $crate::__private::abi::Str {
+            $crate::__private::abi::Str::new(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")))
+        }
 
         #[doc(hidden)]
         #[unsafe(no_mangle)]
@@ -1025,6 +1037,18 @@ impl<'a> Ctx<'a> {
         })
             .and_then(|b| rmp_serde::from_slice(&b).ok())
             .unwrap_or_default()
+    }
+
+    // --- plugins ---
+    /// Every plugin the server knows: loaded, compiling, waiting for or blocked
+    /// by dependencies, failed, unloaded; with its manifest.
+    pub fn plugins(&self) -> Vec<manifest::PluginStatus> {
+        private::read_bytes(|sink, ud| {
+            unsafe { (host().plugins_info)(sink, ud) };
+            true
+        })
+        .and_then(|b| rmp_serde::from_slice(&b).ok())
+        .unwrap_or_default()
     }
 
     // --- plugin-to-plugin ---

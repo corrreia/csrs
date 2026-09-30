@@ -1,8 +1,7 @@
 //! Server controls (restart, warmup, pause, bots, cheats), announcements and
 //! plugin management: the logic behind the server and plugin actions.
 
-use std::collections::BTreeMap;
-
+use csrs::manifest::{PluginStatus, STATE_LOADED};
 use csrs::prelude::*;
 use csrs::ui::{self, Accent, Banner};
 
@@ -153,13 +152,6 @@ pub fn announce(ctx: &Ctx, raw: &str) -> Done {
 // Plugins
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginInfo {
-    pub key: String,
-    pub loaded: bool,
-    pub installed: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PluginOp {
     Load,
@@ -182,34 +174,13 @@ pub fn own_key(ctx: &Ctx) -> String {
     ctx.plugin_dir().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "admin".into())
 }
 
-/// Plugins installed in `plugins/` and loaded ones (a loaded copy of each plugin
-/// is mapped from `cache/loaded/`, which is how csrs itself counts them).
-pub fn list(ctx: &Ctx) -> Vec<PluginInfo> {
-    let mut all: BTreeMap<String, PluginInfo> = BTreeMap::new();
-    if let Some(dir) = ctx.plugin_dir().parent()
-        && let Ok(rd) = std::fs::read_dir(dir)
-    {
-        for e in rd.flatten() {
-            let path = e.path();
-            let name = e.file_name().to_string_lossy().into_owned();
-            let key = if path.is_dir() {
-                let is_plugin = ["plugin.rs", "lib.rs", "src/lib.rs", "Cargo.toml"].iter().any(|f| path.join(f).exists())
-                    || std::fs::read_dir(&path).map(|r| r.flatten().any(|f| f.path().extension().is_some_and(|x| x == "so"))).unwrap_or(false);
-                is_plugin.then_some(name)
-            } else {
-                name.strip_suffix(".rs").or_else(|| name.strip_suffix(".so")).map(str::to_string)
-            };
-            if let Some(k) = key.filter(|k| util::valid_plugin_key(k)) {
-                all.insert(k.clone(), PluginInfo { key: k, loaded: false, installed: true });
-            }
-        }
-    }
-    if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
-        for k in maps.lines().filter_map(util::loaded_key) {
-            all.entry(k.clone()).or_insert(PluginInfo { key: k, loaded: false, installed: false }).loaded = true;
-        }
-    }
-    all.into_values().collect()
+/// Every plugin csrs knows (installed, loaded, waiting, blocked...), with its manifest.
+pub fn list(ctx: &Ctx) -> Vec<PluginStatus> {
+    ctx.plugins()
+}
+
+pub fn is_loaded(p: &PluginStatus) -> bool {
+    p.state == STATE_LOADED
 }
 
 /// Loads, reloads or unloads a plugin through csrs's own `plugins` command (run as
@@ -222,6 +193,13 @@ pub fn plugin_op(ctx: &Ctx, key: &str, op: PluginOp) -> Done {
     }
     if op == PluginOp::Unload && key == own_key(ctx) && ctx.caller().player().is_some() {
         return Err(tr(ctx, "plugin_self_unload", &[]));
+    }
+    // csrs refuses too; checking here gives the admin the reason instead of "Unloading...".
+    if op == PluginOp::Unload
+        && let Some(p) = list(ctx).into_iter().find(|p| p.key == key)
+        && !p.required_by.is_empty()
+    {
+        return Err(tr(ctx, "plugin_required_by", &[("name", s(key)), ("by", s(&p.required_by.join(", ")))]));
     }
     let line = format!("plugins {} {key}", op.verb());
     match ctx.caller().player() {

@@ -1,6 +1,14 @@
-# Optional: only [package] metadata and [dependencies] are used; csrs and serde are provided.
+# Only [package] (including [package.metadata.csrs]) and [dependencies] are used; csrs and serde are provided.
 [package]
+authors = ["csrs"]
 version = "1.0.0"
 description = "Competitive match management (ready system, knife round, pauses, backups, demos), MatchZy-style"
+
+# What the plugin may do and which plugins it works with (see csrs_abi::manifest).
+[package.metadata.csrs]
+capabilities = ["server_commands", "convars", "hooks"]
+
+[package.metadata.csrs.dependencies]
+practice = { version = "*", optional = true }  # stopped when a match starts
 
 [dependencies]
