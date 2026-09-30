@@ -1,0 +1,114 @@
+{
+  "_comment": "csrs gamedata for CS2 (linux). Values change with game updates; a missing or stale entry only disables the feature that uses it.",
+  "offsets": {
+    "GameEntitySystem": {
+      "windows": 88,
+      "linux": 80
+    },
+    "SetStateChanged": {
+      "windows": 28,
+      "linux": 29
+    },
+    "CBasePlayerPawn_CommitSuicide": {
+      "windows": 387,
+      "linux": 387
+    },
+    "CCSPlayerController_ChangeTeam": {
+      "windows": 105,
+      "linux": 104
+    },
+    "CCSPlayerController_Respawn": {
+      "windows": 274,
+      "linux": 276
+    },
+    "CBaseEntity_Teleport": {
+      "windows": 165,
+      "linux": 164
+    },
+    "CBaseEntity_IsPlayerPawn": {
+      "windows": 171,
+      "linux": 170
+    },
+    "CCSPlayer_ItemServices_RemoveWeapons": {
+      "windows": 27,
+      "linux": 28
+    },
+    "CCSPlayer_ItemServices_DropActivePlayerWeapon": {
+      "windows": 26,
+      "linux": 27
+    },
+    "CCSPlayer_ItemServices_GiveNamedItem": {
+      "windows": 23,
+      "linux": 24
+    },
+    "ISource2GameEntities::CheckTransmit": {
+      "windows": 12,
+      "linux": 13
+    },
+    "CheckTransmitPlayerSlot": {
+      "windows": 576,
+      "linux": 576
+    },
+    "CBaseEntity_CollisionRulesChanged": {
+      "windows": 188,
+      "linux": 187
+    }
+  },
+  "signatures": {
+    "UTIL_Remove": {
+      "library": "server",
+      "windows": "48 85 C9 74 ? 48 8B D1 48 8B 0D",
+      "linux": "48 89 FE 48 85 FF 74 ? 48 8D 05 ? ? ? ? 48"
+    },
+    "UTIL_CreateEntityByName": {
+      "library": "server",
+      "windows": "48 83 EC ? C6 44 24 ? ? 4C 8B C1",
+      "linux": "48 8D 05 ? ? ? ? 55 48 89 FA"
+    },
+    "CBaseEntity_DispatchSpawn": {
+      "library": "server",
+      "windows": "48 89 5C 24 ? 57 48 83 EC ? 48 8B DA 48 8B F9 48 85 C9 0F 84 ? ? ? ? 48 85 D2",
+      "linux": "48 85 FF 74 ? 55 48 89 E5 41 55 41 54 49 89 FC"
+    },
+    "CEntityInstance_AcceptInput": {
+      "library": "server",
+      "windows": "48 89 5C 24 ? 48 89 6C 24 ? 56 57 41 56 48 81 EC ? ? ? ? 4D 8B F0 48 8B F1",
+      "linux": "55 48 89 E5 41 57 49 89 FF 41 56 48 8D BD ? ? ? ? 41 55 4C 8D AD"
+    },
+    "NetworkStateChanged": {
+      "library": "server",
+      "windows": "4C 8B C2 48 8B D1 48 8B 09",
+      "linux": "48 8B 07 48 85 C0 74 ? 48 8B 50"
+    },
+    "GiveNamedItem": {
+      "library": "server",
+      "windows": "48 89 5C 24 ? 48 89 74 24 ? 48 89 7C 24 ? 44 89 44 24",
+      "linux": "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 81 EC ? ? ? ? 48 89 BD ? ? ? ? 89 95 ? ? ? ? 48 89 8D ? ? ? ? 44 89 85"
+    },
+    "CCSPlayerController_SwitchTeam": {
+      "library": "server",
+      "windows": "40 53 57 48 81 EC ? ? ? ? 48 8B D9 8B FA",
+      "linux": "55 48 89 E5 41 54 49 89 FC 89 F7"
+    },
+    "LegacyGameEventListener": {
+      "library": "server",
+      "windows": "48 8B 15 ? ? ? ? 48 85 D2 74 ? 85 C9",
+      "linux": "48 8B 05 ? ? ? ? 48 85 C0 74 ? 83 FF ? 77 ? 48 63 FF 48 C1 E7 ? 48 8D 44 38"
+    },
+    "CBaseEntity_TakeDamageOld": {
+      "library": "server",
+      "windows": "40 55 53 56 57 41 54 48 8D 6C 24 ? 48 81 EC ? ? ? ? 4D 8B E0",
+      "linux": "55 66 0F EF C0 48 89 E5 41 57 41 56 41 55 49 89 FD 31 FF"
+    },
+    "CEntityIOOutput_FireOutputInternal": {
+      "library": "server",
+      "windows": "48 8B C4 48 89 58 ? 48 89 70 ? 48 89 48 ? 55",
+      "linux": "55 48 89 E5 41 57 49 89 FF 41 56 41 55 41 54 49 89 D4 53 48 89 F3 48 81 EC ? ? ? ? 48 8D 05"
+    },
+    "CBaseEntity_EmitSoundFilter": {
+      "library": "server",
+      "windows": "40 53 48 83 EC ? 4C 89 4C 24 ? 48 8B D9 45 8B C8",
+      "linux": "55 48 89 E5 53 48 89 FB 48 83 EC ? E8 ? ? ? ? 48 89 D8 48 8B 5D ? C9 C3 CC CC CC CC CC CC 48 B8"
+    }
+  }
+}

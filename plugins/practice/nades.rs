@@ -1,0 +1,461 @@
+//! Saved grenade lineups, per map, in the persistent store:
+//! !savenade, !nades (menu), !loadnade, !delnade, !importnade.
+
+use csrs::action::{Choice, Link, Outcome, Rest, Row as ViewRow, View};
+use csrs::prelude::*;
+
+use crate::grenade::{GrenadeKind, kind_name};
+use crate::util::{self, Spot};
+
+pub const MAX_NAME: usize = 32;
+const MAX_DESC: usize = 120;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Lineup {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub spot: Spot,
+    #[serde(default)]
+    pub grenade: Option<GrenadeKind>,
+    #[serde(default)]
+    pub crouch: bool,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub author_steamid: u64,
+    #[serde(default)]
+    pub created: u64,
+}
+
+fn store_key(map: &str) -> String {
+    format!("lineups/{map}")
+}
+
+pub fn load_all(ctx: &Ctx, map: &str) -> Vec<Lineup> {
+    ctx.store().get::<Vec<Lineup>>(&store_key(map)).unwrap_or_default()
+}
+
+fn save_all(ctx: &Ctx, map: &str, mut lineups: Vec<Lineup>) -> Result<()> {
+    lineups.sort_by_key(|l| l.name.to_lowercase());
+    ctx.store().set(&store_key(map), &lineups)
+}
+
+// ---------------------------------------------------------------------------
+// Name matching (pure)
+// ---------------------------------------------------------------------------
+
+fn bigrams(s: &str) -> Vec<(char, char)> {
+    let chars: Vec<char> = s.chars().collect();
+    chars.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
+/// Sørensen–Dice coefficient over character bigrams (0..=1).
+pub fn dice(a: &str, b: &str) -> f64 {
+    let (x, mut y) = (bigrams(a), bigrams(b));
+    if x.is_empty() || y.is_empty() {
+        return if a == b { 1.0 } else { 0.0 };
+    }
+    let total = x.len() + y.len();
+    let mut common = 0;
+    for g in &x {
+        if let Some(i) = y.iter().position(|h| h == g) {
+            y.swap_remove(i);
+            common += 1;
+        }
+    }
+    2.0 * common as f64 / total as f64
+}
+
+/// Finds a lineup by name: exact (any case), then prefix, then substring
+/// (shortest name wins), then the closest name by Dice similarity (>= 0.4).
+pub fn find<'a>(lineups: &'a [Lineup], query: &str) -> Option<&'a Lineup> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    let lower = |l: &&Lineup| l.name.to_lowercase();
+    if let Some(l) = lineups.iter().find(|l| l.name.to_lowercase() == q) {
+        return Some(l);
+    }
+    let shortest = |f: &dyn Fn(&str) -> bool| lineups.iter().filter(|l| f(&lower(l))).min_by_key(|l| l.name.len());
+    if let Some(l) = shortest(&|n| n.starts_with(&q)) {
+        return Some(l);
+    }
+    if let Some(l) = shortest(&|n| n.contains(&q)) {
+        return Some(l);
+    }
+    lineups
+        .iter()
+        .map(|l| (dice(&q, &lower(&l)), l))
+        .filter(|(s, _)| *s >= 0.4)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, l)| l)
+}
+
+/// Lineups matching a !nades filter: a grenade type ("smoke") or text in the
+/// name/description.
+pub fn matching<'a>(lineups: &'a [Lineup], f: &str) -> Vec<&'a Lineup> {
+    let f = f.trim();
+    if f.is_empty() {
+        return lineups.iter().collect();
+    }
+    if let Some(kind) = GrenadeKind::parse(f) {
+        return lineups.iter().filter(|l| l.grenade == Some(kind)).collect();
+    }
+    let f = f.to_lowercase();
+    lineups.iter().filter(|l| l.name.to_lowercase().contains(&f) || l.description.to_lowercase().contains(&f)).collect()
+}
+
+/// Shareable lineup code, MatchZy-compatible: `name x y z pitch yaw roll`.
+pub fn lineup_code(name: &str, s: &Spot) -> String {
+    format!("{name} {:.2} {:.2} {:.2} {:.2} {:.2} {:.2}", s.pos.x, s.pos.y, s.pos.z, s.ang.x, s.ang.y, s.ang.z)
+}
+
+/// Parses a lineup code (MatchZy codes may contain thousands separators,
+/// e.g. `1,234.56`; commas are dropped like MatchZy does).
+pub fn parse_code(code: &str) -> Option<(String, Spot)> {
+    let parts: Vec<&str> = code.split_whitespace().collect();
+    let [name, nums @ ..] = parts.as_slice() else { return None };
+    if nums.len() != 6 || name.chars().count() > MAX_NAME {
+        return None;
+    }
+    let mut v = [0f32; 6];
+    for (slot, text) in v.iter_mut().zip(nums) {
+        let f: f32 = text.replace(',', "").parse().ok()?;
+        if !f.is_finite() {
+            return None;
+        }
+        *slot = f;
+    }
+    let spot = Spot { pos: Vector::new(v[0], v[1], v[2]), ang: Vector::new(v[3], v[4], v[5]) };
+    Some((name.to_string(), spot))
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max - 1).collect::<String>()) }
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+/// Picture of a lineup's grenade (for the UI).
+fn picture(l: &Lineup, team: Team) -> String {
+    crate::ui::weapon(l.grenade, 0, team).map(csrs::ui::Image::weapon).unwrap_or_default()
+}
+
+/// The map's lineups, for the UI's picker of !loadnade.
+pub fn lineup_choices(ctx: &Ctx) -> Vec<Choice> {
+    let team = ctx.caller().player().map(|p| p.team()).unwrap_or(Team::Terrorist);
+    load_all(ctx, &ctx.map_name()).iter().map(|l| Choice { value: l.name.clone(), label: l.name.clone(), image: picture(l, team) }).collect()
+}
+
+/// Lineups the caller may delete (their own; all with practice.nades.admin or from the console).
+pub fn deletable_choices(ctx: &Ctx) -> Vec<Choice> {
+    let who = ctx.caller().player();
+    let team = who.map(|p| p.team()).unwrap_or(Team::Terrorist);
+    load_all(ctx, &ctx.map_name())
+        .iter()
+        .filter(|l| may_delete(who, l))
+        .map(|l| Choice { value: l.name.clone(), label: l.name.clone(), image: picture(l, team) })
+        .collect()
+}
+
+pub fn may_delete(who: Option<Player>, l: &Lineup) -> bool {
+    match who {
+        None => true,
+        Some(p) => (l.author_steamid != 0 && l.author_steamid == p.steamid()) || p.has_permission("practice.nades.admin"),
+    }
+}
+
+/// Save where you stand and aim (and the grenade you hold) as a lineup for this map.
+#[action(group = "lineups", permission = "practice.use", image = "i-save", order = 11, player_only, title = "Save lineup", when = "crate::util::active")]
+fn savenade(ctx: &mut Ctx, #[param(title = "Name (one word)")] name: String, #[param(title = "Notes")] description: Option<Rest>) -> Result<Outcome> {
+    let p = util::practice_player(ctx)?;
+    if name.chars().count() > MAX_NAME {
+        return Err(util::tr(ctx, "nade_name_too_long", &[("max", &MAX_NAME.to_string())]).into());
+    }
+    let pawn = util::alive_pawn(ctx, p)?;
+    let spot = util::spot_of(pawn).ok_or_else(|| util::tr(ctx, "must_be_alive", &[]))?;
+    let map = ctx.map_name();
+    let mut all = load_all(ctx, &map);
+    if all.iter().any(|l| l.name.eq_ignore_ascii_case(&name)) {
+        return Err(util::tr(ctx, "nade_exists", &[("name", &name)]).into());
+    }
+    let held = Pawn::from(pawn).active_weapon().and_then(|w| GrenadeKind::from_weapon(&w.classname()));
+    let lineup = Lineup {
+        name: name.clone(),
+        description: truncate(description.as_deref().unwrap_or("").trim(), MAX_DESC),
+        spot,
+        grenade: held,
+        crouch: util::is_crouched(pawn),
+        author: p.name(),
+        author_steamid: p.steamid(),
+        created: util::now_ms() / 1000,
+    };
+    all.push(lineup);
+    save_all(ctx, &map, all)?;
+    let pname = p.name();
+    let code = lineup_code(&name, &spot);
+    for q in ctx.players().filter(|q| !q.is_bot() && *q != p) {
+        let kind = kind_name(ctx, Some(q), held);
+        util::tell(ctx, q, "nade_saved", &[("player", &pname), ("name", &name), ("kind", &kind), ("code", &code)]);
+    }
+    let kind = kind_name(ctx, Some(p), held);
+    let msg = util::tr(ctx, "nade_saved", &[("player", &pname), ("name", &name), ("kind", &kind), ("code", &code)]);
+    Ok(Outcome::ok(msg).data(&serde_json::json!({ "name": name, "map": map, "code": code })))
+}
+
+/// Save a lineup from a lineup code (`name x y z pitch yaw roll`, shown when someone saves one).
+#[action(group = "lineups", permission = "practice.use", image = "i-enter_code", order = 14, title = "Import lineup", when = "crate::util::active")]
+fn importnade(ctx: &mut Ctx, #[param(title = "Lineup code")] code: Rest) -> Result<String> {
+    let who = ctx.caller().player();
+    if who.is_some() {
+        util::require_active(ctx)?;
+    }
+    let Some((name, spot)) = parse_code(&code) else {
+        return Err(util::tr(ctx, "importnade_usage", &[]).into());
+    };
+    let map = ctx.map_name();
+    let mut all = load_all(ctx, &map);
+    if all.iter().any(|l| l.name.eq_ignore_ascii_case(&name)) {
+        return Err(util::tr(ctx, "nade_exists", &[("name", &name)]).into());
+    }
+    all.push(Lineup {
+        name: name.clone(),
+        description: String::new(),
+        spot,
+        grenade: None,
+        crouch: false,
+        author: ctx.caller().name(),
+        author_steamid: who.map(|p| p.steamid()).unwrap_or(0),
+        created: util::now_ms() / 1000,
+    });
+    save_all(ctx, &map, all)?;
+    Ok(util::tr(ctx, "nade_imported", &[("name", &name)]))
+}
+
+/// This map's lineups; filter by grenade type or by text in the name or notes.
+#[view(group = "lineups", permission = "practice.use", image = "w-smokegrenade", order = 10, title = "Lineups", when = "crate::util::active")]
+fn nades(ctx: &mut Ctx, #[param(presets = "smoke,flash,he,molotov,decoy")] filter: Option<Rest>) -> Result<Outcome> {
+    let who = ctx.caller().player();
+    if who.is_some() {
+        util::require_active(ctx)?;
+    }
+    let map = ctx.map_name();
+    let all = load_all(ctx, &map);
+    let filter_text = filter.as_deref().unwrap_or("").trim().to_string();
+    let shown = matching(&all, &filter_text);
+    let empty = if filter_text.is_empty() {
+        util::tr(ctx, "nades_none", &[("map", &map)])
+    } else {
+        util::tr(ctx, "nades_none_filter", &[("map", &map), ("filter", &filter_text)])
+    };
+    // Typed in chat: the interactive lineup menu, as always.
+    if let Some(p) = who
+        && ctx.from_chat()
+    {
+        if shown.is_empty() {
+            return Err(empty.into());
+        }
+        chat_menu(ctx, p, &map, &shown)?;
+        return Ok(Outcome::ok(""));
+    }
+    let team = who.map(|p| p.team()).unwrap_or(Team::Terrorist);
+    let title = util::tr(ctx, "nades_title", &[("map", &map), ("count", &shown.len().to_string())]);
+    let rows = shown.iter().map(|l| {
+        let kind = kind_name(ctx, who, l.grenade);
+        let mut meta = vec![kind.clone()];
+        if l.crouch {
+            meta.push(util::tr(ctx, "ui_crouch", &[]));
+        }
+        if !l.author.is_empty() {
+            meta.push(l.author.clone());
+        }
+        let load = Link::new(util::tr(ctx, "ui_l_load", &[]), "loadnade", &[&l.name]);
+        let mut row = ViewRow::new(&l.name)
+            .subtitle(if l.description.is_empty() { kind.clone() } else { l.description.clone() })
+            .meta(meta.join(" · "))
+            .image(picture(l, team))
+            .field("name", &l.name)
+            .field("kind", l.grenade.map(|k| format!("{k:?}").to_lowercase()).unwrap_or_default())
+            .field("description", &l.description)
+            .field("author", &l.author)
+            .field("crouch", l.crouch)
+            .field("code", lineup_code(&l.name, &l.spot))
+            .open(load);
+        if may_delete(who, l) {
+            row = row.link(Link::new(util::tr(ctx, "ui_l_delete", &[]), "delnade", &[&l.name]).danger());
+        }
+        row
+    });
+    Ok(View::new(title).empty(empty).rows(rows).into())
+}
+
+/// The lineup menu for a player without the UI kit (`!pm`).
+pub fn open_menu(ctx: &Ctx, p: Player) -> Result<()> {
+    let map = ctx.map_name();
+    let all = load_all(ctx, &map);
+    if all.is_empty() {
+        return Err(util::tr(ctx, "nades_none", &[("map", &map)]).into());
+    }
+    chat_menu(ctx, p, &map, &all.iter().collect::<Vec<_>>())
+}
+
+/// The chat/center menu of !nades (players typing it).
+fn chat_menu(ctx: &Ctx, p: Player, map: &str, shown: &[&Lineup]) -> Result<()> {
+    let style = util::config(ctx).menu_style();
+    let title = ctx.t(Some(p), "nades_title", &[("map", map), ("count", &shown.len().to_string())]);
+    let mut menu = Menu::new(title).style(style);
+    for l in shown {
+        let kind = kind_name(ctx, Some(p), l.grenade);
+        let label = if l.description.is_empty() { format!("[{kind}] {}", l.name) } else { format!("[{kind}] {} - {}", l.name, truncate(&l.description, 40)) };
+        menu = menu.item(label, "pick_lineup", &l.name)?;
+    }
+    if menu.show(p).is_err() {
+        // No menu (e.g. the player is still loading): list them in chat instead.
+        for l in shown {
+            let kind = kind_name(ctx, Some(p), l.grenade);
+            util::tell(ctx, p, "nades_line", &[("kind", &kind), ("name", &l.name)]);
+        }
+    }
+    Ok(())
+}
+
+/// Menu choice from !nades.
+#[handler]
+fn pick_lineup(ctx: &mut Ctx, name: String) {
+    let Some(p) = ctx.caller().player() else { return };
+    let msg = match util::require_active(ctx).and_then(|_| {
+        let all = load_all(ctx, &ctx.map_name());
+        let l = all.iter().find(|l| l.name == name).ok_or_else(|| util::tr(ctx, "nade_not_found", &[("name", &name)]))?;
+        apply(ctx, p, l)
+    }) {
+        Ok(m) | Err(m) => m,
+    };
+    p.print_chat(msg);
+}
+
+/// Teleport to a saved lineup of this map (any part of its name works).
+#[action(group = "lineups", permission = "practice.use", image = "i-map_smoke", order = 12, player_only, title = "Load lineup", close, when = "crate::util::active")]
+fn loadnade(ctx: &mut Ctx, #[param(presets_from = "lineup_choices")] name: Rest) -> Result<String> {
+    let p = util::practice_player(ctx)?;
+    let all = load_all(ctx, &ctx.map_name());
+    let l = find(&all, &name).ok_or_else(|| util::tr(ctx, "nade_not_found", &[("name", name.trim())]))?;
+    Ok(apply(ctx, p, l)?)
+}
+
+/// Teleports `p` to a lineup and pulls out the right grenade; the message says
+/// whose lineup it is (and its notes, also shown in the centre of the screen).
+fn apply(ctx: &Ctx, p: Player, l: &Lineup) -> std::result::Result<String, String> {
+    let pawn = util::live_pawn(p).ok_or_else(|| ctx.t(Some(p), "must_be_alive", &[]))?;
+    util::teleport(pawn, &l.spot);
+    if let Some(kind) = l.grenade {
+        let has = pawn
+            .weapon_services()
+            .is_some_and(|ws| ws.my_weapons().iter().flatten().any(|w| GrenadeKind::from_weapon(&w.as_entity().classname()) == Some(kind)));
+        if !has {
+            p.give_item(kind.weapon(p.team()));
+        }
+        p.client_command(kind.slot_command());
+    }
+    let kind = kind_name(ctx, Some(p), l.grenade);
+    let key = if l.crouch { "nade_loaded_crouch" } else { "nade_loaded" };
+    let mut msg = ctx.t(Some(p), key, &[("name", &l.name), ("kind", &kind), ("author", &l.author)]);
+    if !l.description.is_empty() {
+        msg = format!("{msg} {}", ctx.t(Some(p), "nade_desc", &[("desc", &l.description)]));
+        p.print_center(&l.description);
+    }
+    Ok(msg)
+}
+
+/// Delete a lineup of this map (yours, or anyone's with practice.nades.admin).
+#[action(group = "lineups", permission = "practice.use", image = "i-trash", order = 13, danger,
+         title = "Delete lineup", confirm = "Delete the lineup {name}?", when = "crate::util::active")]
+fn delnade(ctx: &mut Ctx, #[param(presets_from = "deletable_choices")] name: Rest) -> Result<String> {
+    let who = ctx.caller().player();
+    if who.is_some() {
+        util::require_active(ctx)?;
+    }
+    let name = name.trim();
+    let map = ctx.map_name();
+    let mut all = load_all(ctx, &map);
+    let Some(i) = all.iter().position(|l| l.name.eq_ignore_ascii_case(name)) else {
+        return Err(util::tr(ctx, "nade_delete_not_found", &[("name", name)]).into());
+    };
+    if !may_delete(who, &all[i]) {
+        let l = &all[i];
+        return Err(util::tr(ctx, "nade_not_yours", &[("name", &l.name), ("author", &l.author)]).into());
+    }
+    let removed = all.remove(i);
+    save_all(ctx, &map, all)?;
+    Ok(util::tr(ctx, "nade_deleted", &[("name", &removed.name)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn l(name: &str, kind: Option<GrenadeKind>, desc: &str) -> Lineup {
+        Lineup {
+            name: name.into(),
+            description: desc.into(),
+            spot: Spot::default(),
+            grenade: kind,
+            crouch: false,
+            author: String::new(),
+            author_steamid: 0,
+            created: 0,
+        }
+    }
+
+    #[test]
+    fn dice_scores() {
+        assert_eq!(dice("window", "window"), 1.0);
+        assert_eq!(dice("ab", "cd"), 0.0);
+        assert!(dice("xbox", "xbx") > 0.3);
+        assert_eq!(dice("a", "a"), 1.0);
+    }
+
+    #[test]
+    fn find_order() {
+        let all = vec![l("Window", None, ""), l("window-jump", None, ""), l("ct-smoke", None, ""), l("xbox", None, "")];
+        assert_eq!(find(&all, "WINDOW").unwrap().name, "Window");
+        assert_eq!(find(&all, "win").unwrap().name, "Window");
+        assert_eq!(find(&all, "jump").unwrap().name, "window-jump");
+        assert_eq!(find(&all, "xbx").unwrap().name, "xbox");
+        assert!(find(&all, "zzzz").is_none());
+        assert!(find(&all, "  ").is_none());
+    }
+
+    #[test]
+    fn filters() {
+        let all = vec![l("a", Some(GrenadeKind::Smoke), ""), l("b", Some(GrenadeKind::Molotov), "for the car"), l("c", None, "")];
+        assert_eq!(matching(&all, "").len(), 3);
+        assert_eq!(matching(&all, "molly")[0].name, "b");
+        assert_eq!(matching(&all, "car")[0].name, "b");
+        assert!(matching(&all, "flash").is_empty());
+    }
+
+    #[test]
+    fn codes() {
+        let spot = Spot { pos: Vector::new(-1234.5, 20.25, -3.0), ang: Vector::new(5.5, -90.0, 0.0) };
+        let code = lineup_code("mid", &spot);
+        assert_eq!(code, "mid -1234.50 20.25 -3.00 5.50 -90.00 0.00");
+        assert_eq!(parse_code(&code), Some(("mid".to_string(), spot)));
+        // MatchZy-style thousands separators
+        let (_, s) = parse_code("a -1,234.50 20.25 -3.00 5.50 -90.00 0.00").unwrap();
+        assert_eq!(s.pos.x, -1234.5);
+        assert!(parse_code("a 1 2 3 4 5").is_none());
+        assert!(parse_code("a 1 2 3 4 5 x").is_none());
+        assert!(parse_code("a 1 2 3 4 5 NaN").is_none());
+        assert!(parse_code("").is_none());
+    }
+
+    #[test]
+    fn truncates() {
+        assert_eq!(truncate("abc", 5), "abc");
+        assert_eq!(truncate("abcdef", 4), "abc…");
+    }
+}

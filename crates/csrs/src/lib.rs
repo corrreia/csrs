@@ -1,0 +1,1101 @@
+//! # csrs plugin SDK
+//!
+//! Plugins are stateless handlers, like Cloudflare Workers: functions that run
+//! when something happens (a command, a game event, a timer), talk to the
+//! game, and keep anything they need to remember in host-owned storage. The
+//! host can swap in a new build at any time (hot reload) without losing that
+//! state.
+//!
+//! ```ignore
+//! use csrs::prelude::*;
+//!
+//! plugin! { name: "Hello", author: "you" }
+//!
+//! permissions! {
+//!     "hello.greet" => { default: true, description: "Use !hello" },
+//! }
+//!
+//! #[command("hello", permission = "hello.greet")]
+//! fn hello(ctx: &mut Ctx) -> CmdResult {
+//!     let n: i64 = ctx.kv().incr("greetings")?;
+//!     ctx.reply(format!("Hello! ({n} greetings so far)"));
+//!     Ok(())
+//! }
+//! ```
+
+pub mod colors;
+pub mod action;
+pub mod entity;
+pub mod hud;
+pub mod events;
+pub mod i18n;
+pub mod menu;
+pub mod schema;
+pub mod time;
+pub mod trace;
+pub mod ui;
+#[doc(hidden)]
+pub mod private;
+#[doc(hidden)]
+pub use private as __private;
+
+use std::ffi::c_void;
+use std::time::Duration;
+
+use csrs_abi::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+pub use csrs_macros::{
+    action, command, command_listener, entity_output, event, event_pre, export, handler, menu_entries, view, on_entity_created, on_entity_deleted, on_entity_spawned,
+    on_check_transmit, on_client_usermessage, on_hud_click, on_load, on_map_end, on_map_start, on_player_authorized, on_player_connect, on_player_disconnect, on_take_damage,
+    on_tick, on_unload,
+};
+pub use menu::{Menu, MenuStyle};
+pub use entity::{Controller, Entity, Pawn, Team, Vector};
+pub use serde;
+
+pub mod prelude {
+    pub use crate::{
+        Args, Caller, ClientMessage, on_hud_click, CmdResult, ConVarKind, Listen, Transmit, Visibility, on_check_transmit, on_client_usermessage, trace, Ctx, Damage, Error, Event, GameEvent, HookResult, Kv, Menu, MenuStyle, Output, Player,
+        PlayerData, Result, TimerId, action, colors, command, command_listener, entity_output, event, event_pre, events, export, handler, menu_entries, view,
+        on_entity_created, on_entity_deleted, on_entity_spawned, on_load, on_map_end, on_map_start, on_player_authorized,
+        on_player_connect, on_player_disconnect, on_take_damage, on_tick, on_unload, permissions, plugin, schema,
+    };
+    pub use crate::entity::{Controller, Entity, Pawn, Team, Vector};
+    pub use crate::hud::{Hud, HudClick};
+    pub use crate::schema::{EntityClass, SchemaClass};
+    pub use crate::{debug, error, info, warn};
+    pub use serde::{Deserialize, Serialize};
+    pub use std::time::Duration;
+}
+
+fn host() -> &'static HostApi {
+    private::host()
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// Error returned by handlers. Anything `Display` converts into it with `?`.
+pub struct Error(pub(crate) String);
+
+impl Error {
+    pub fn msg(m: impl Into<String>) -> Error {
+        Error(m.into())
+    }
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<E: std::fmt::Display> From<E> for Error {
+    fn from(e: E) -> Error {
+        Error(e.to_string())
+    }
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+/// Return type of command handlers. `Err` is shown to the caller.
+pub type CmdResult = Result<()>;
+
+/// Returned by handlers that can intervene: event pre-hooks, command
+/// listeners, damage and entity-output hooks. Post events ignore it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookResult {
+    /// Let it happen.
+    Continue,
+    /// Let it happen; the handler modified it.
+    Changed,
+    /// Block it (other plugins' handlers still run).
+    Handled,
+    /// Block it and skip the remaining plugins' handlers.
+    Stop,
+}
+
+impl HookResult {
+    pub fn code(self) -> i32 {
+        match self {
+            HookResult::Continue => HOOK_CONTINUE,
+            HookResult::Changed => HOOK_CHANGED,
+            HookResult::Handled => HOOK_HANDLED,
+            HookResult::Stop => HOOK_STOP,
+        }
+    }
+}
+
+/// Damage about to be applied (`#[on_take_damage]`). Valid during the handler.
+pub struct Damage {
+    pub victim: Entity,
+    pub(crate) info: *mut c_void,
+}
+
+impl Damage {
+    fn field<T: Copy + Default>(&self, name: &str) -> T {
+        entity::schema_offset("CTakeDamageInfo", name)
+            .map(|o| unsafe { std::ptr::read_unaligned((self.info as *const u8).add(o as usize) as *const T) })
+            .unwrap_or_default()
+    }
+    fn set_field<T: Copy>(&self, name: &str, v: T) {
+        if let Some(o) = entity::schema_offset("CTakeDamageInfo", name) {
+            unsafe { std::ptr::write_unaligned((self.info as *mut u8).add(o as usize) as *mut T, v) }
+        }
+    }
+    pub fn damage(&self) -> f32 {
+        self.field("m_flDamage")
+    }
+    pub fn set_damage(&self, v: f32) {
+        self.set_field("m_flDamage", v)
+    }
+    /// `DamageTypes_t` bit flags.
+    pub fn damage_type(&self) -> u32 {
+        self.field("m_bitsDamageType")
+    }
+    pub fn attacker(&self) -> Option<Entity> {
+        let h: u32 = self.field("m_hAttacker");
+        Entity::from_handle(h)
+    }
+    pub fn inflictor(&self) -> Option<Entity> {
+        let h: u32 = self.field("m_hInflictor");
+        Entity::from_handle(h)
+    }
+    /// The victim as a player, if it is a player pawn.
+    pub fn victim_player(&self) -> Option<Player> {
+        Pawn(self.victim).controller().map(|c| Player::from_slot(c.index() - 1))
+    }
+    /// The attacker as a player, if it is a player pawn.
+    pub fn attacker_player(&self) -> Option<Player> {
+        let a = self.attacker()?;
+        if a.classname() != "player" {
+            return None;
+        }
+        Pawn(a).controller().map(|c| Player::from_slot(c.index() - 1))
+    }
+    /// Raw `CTakeDamageInfo*` (see `schema::CTakeDamageInfo` for every field).
+    pub fn info_ptr(&self) -> *mut c_void {
+        self.info
+    }
+}
+
+/// An entity output about to fire (`#[entity_output]`).
+pub struct Output {
+    pub caller: Option<Entity>,
+    pub activator: Option<Entity>,
+    pub classname: String,
+    pub output: String,
+    pub delay: f32,
+}
+
+/// A usermessage sent by a client to the server (`#[on_client_usermessage]`).
+pub struct ClientMessage {
+    pub player: Player,
+    /// Message type number (e.g. CS_UM_CustomHudClicked).
+    pub kind: i32,
+    /// Protobuf-encoded body.
+    pub data: Vec<u8>,
+}
+
+/// Voice override between two players.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listen {
+    /// Game rules decide (team, alive, ...).
+    Default,
+    Mute,
+    Hear,
+}
+
+/// What each player receives this tick (`#[on_check_transmit]`).
+pub struct Transmit {
+    pub(crate) list: *const TransmitList,
+}
+
+/// One player's visibility set for this tick.
+pub struct Visibility {
+    pub player: Player,
+    bits: *mut u32,
+}
+
+impl Visibility {
+    pub fn is_visible(&self, entity_index: i32) -> bool {
+        if !(0..16384).contains(&entity_index) {
+            return false;
+        }
+        unsafe { *self.bits.add((entity_index >> 5) as usize) & (1 << (entity_index & 31)) != 0 }
+    }
+    /// Hide an entity (by index) from this player for this tick.
+    pub fn hide(&self, entity_index: i32) {
+        if (0..16384).contains(&entity_index) {
+            unsafe { *self.bits.add((entity_index >> 5) as usize) &= !(1u32 << (entity_index & 31)) }
+        }
+    }
+    pub fn show(&self, entity_index: i32) {
+        if (0..16384).contains(&entity_index) {
+            unsafe { *self.bits.add((entity_index >> 5) as usize) |= 1u32 << (entity_index & 31) }
+        }
+    }
+}
+
+impl Transmit {
+    pub fn players(&self) -> impl Iterator<Item = Visibility> + '_ {
+        let list = unsafe { &*self.list };
+        (0..list.count).map(move |i| unsafe {
+            Visibility { player: Player::from_slot(*list.slots.add(i)), bits: *list.bitvecs.add(i) }
+        })
+    }
+}
+
+/// Type of a plugin convar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConVarKind {
+    Bool,
+    Int,
+    Float,
+    String,
+}
+
+// ---------------------------------------------------------------------------
+// Declarative macros
+// ---------------------------------------------------------------------------
+
+/// Declares the plugin. Exactly one per plugin.
+///
+/// `plugin! { name: "Slay", author: "me", description: "..." }` — `version`
+/// defaults to the crate version.
+#[macro_export]
+macro_rules! plugin {
+    ($($key:ident : $value:expr),* $(,)?) => {
+        #[doc(hidden)]
+        static __CSRS_PLUGIN_INFO: $crate::__private::PluginInfo = {
+            #[allow(unused_mut, unused_assignments)]
+            let mut info = $crate::__private::PluginInfo {
+                name: env!("CARGO_PKG_NAME"),
+                version: env!("CARGO_PKG_VERSION"),
+                author: "",
+                description: "",
+            };
+            $( $crate::__plugin_field!(info, $key, $value); )*
+            info
+        };
+
+        #[doc(hidden)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn csrs_plugin_entry(
+            host: *const $crate::__private::abi::HostApi,
+            id: u32,
+        ) -> *const $crate::__private::abi::PluginDescriptor {
+            unsafe { $crate::__private::entry(host, id, &__CSRS_PLUGIN_INFO) }
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __plugin_field {
+    ($info:ident, name, $v:expr) => { $info.name = $v; };
+    ($info:ident, version, $v:expr) => { $info.version = $v; };
+    ($info:ident, author, $v:expr) => { $info.author = $v; };
+    ($info:ident, description, $v:expr) => { $info.description = $v; };
+}
+
+/// Declares the permission nodes this plugin uses. At most one per plugin.
+///
+/// ```ignore
+/// permissions! {
+///     "slay.use" => { default: op, description: "Slay players" },
+///     "slay.all" => { default: false, children: ["slay.use"] },
+/// }
+/// ```
+/// `default` is one of `true`, `false`, `op` (players with `csrs.op`), `not_op`.
+#[macro_export]
+macro_rules! permissions {
+    ($($node:literal => { $($key:ident : $value:tt),* $(,)? }),* $(,)?) => {
+        #[doc(hidden)]
+        #[$crate::__private::linkme::distributed_slice($crate::__private::PERMISSION_LISTS)]
+        #[linkme(crate = $crate::__private::linkme)]
+        static __CSRS_PERMISSIONS: &'static [$crate::__private::PermReg] = &[
+            $({
+                #[allow(unused_mut, unused_assignments)]
+                let mut p = $crate::__private::PermReg {
+                    node: $node,
+                    default: $crate::__private::abi::PermDefault::False,
+                    description: "",
+                    children: "",
+                };
+                $( $crate::__perm_field!(p, $key, $value); )*
+                p
+            }),*
+        ];
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __perm_field {
+    ($p:ident, default, true) => { $p.default = $crate::__private::abi::PermDefault::True; };
+    ($p:ident, default, false) => { $p.default = $crate::__private::abi::PermDefault::False; };
+    ($p:ident, default, op) => { $p.default = $crate::__private::abi::PermDefault::Op; };
+    ($p:ident, default, not_op) => { $p.default = $crate::__private::abi::PermDefault::NotOp; };
+    ($p:ident, description, $v:tt) => { $p.description = $v; };
+    ($p:ident, children, [$($c:literal),* $(,)?]) => { $p.children = concat!($($c, ","),*); };
+}
+
+#[doc(hidden)]
+pub fn __log(level: u32, msg: &str) {
+    unsafe { (host().log)(private::plugin_id(), level, Str::new(msg)) }
+}
+
+/// Logs to the server console and the csrs log file.
+#[macro_export]
+macro_rules! info { ($($t:tt)*) => { $crate::__log($crate::__private::abi::LOG_INFO, &format!($($t)*)) }; }
+#[macro_export]
+macro_rules! warn { ($($t:tt)*) => { $crate::__log($crate::__private::abi::LOG_WARN, &format!($($t)*)) }; }
+#[macro_export]
+macro_rules! error { ($($t:tt)*) => { $crate::__log($crate::__private::abi::LOG_ERROR, &format!($($t)*)) }; }
+#[macro_export]
+macro_rules! debug { ($($t:tt)*) => { $crate::__log($crate::__private::abi::LOG_DEBUG, &format!($($t)*)) }; }
+
+// ---------------------------------------------------------------------------
+// Handler inputs
+// ---------------------------------------------------------------------------
+
+/// Command arguments (without the command name).
+#[derive(Debug, Clone, Default)]
+pub struct Args {
+    args: Vec<String>,
+    raw: String,
+}
+
+impl Args {
+    pub fn len(&self) -> usize {
+        self.args.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.args.is_empty()
+    }
+    pub fn get(&self, i: usize) -> Option<&str> {
+        self.args.get(i).map(|s| s.as_str())
+    }
+    /// Argument `i`, or an error mentioning `what` for the usage message.
+    pub fn req(&self, i: usize, what: &str) -> Result<&str> {
+        self.get(i).ok_or_else(|| Error(format!("missing argument <{what}>")))
+    }
+    pub fn parse<T: std::str::FromStr>(&self, i: usize, what: &str) -> Result<T> {
+        self.req(i, what)?.parse::<T>().map_err(|_| Error(format!("invalid <{what}>: '{}'", self.args[i])))
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.args.iter().map(|s| s.as_str())
+    }
+    /// Everything after the command name, as typed.
+    pub fn raw(&self) -> &str {
+        &self.raw
+    }
+    /// Arguments from index `i` joined with spaces.
+    pub fn rest(&self, i: usize) -> String {
+        self.args.get(i..).map(|a| a.join(" ")).unwrap_or_default()
+    }
+}
+
+/// Implemented by the generated typed events (`events::EventPlayerDeath`, ...).
+/// `#[event] fn f(ctx: &mut Ctx, ev: EventPlayerDeath)` subscribes to
+/// `EventPlayerDeath::NAME` without repeating the event name.
+pub trait GameEvent: Sized {
+    const NAME: &'static str;
+    fn from_event(ev: Event) -> Self;
+    fn event(&self) -> &Event;
+}
+
+/// A game event (valid only during the handler).
+pub struct Event {
+    ptr: *mut c_void,
+    name: String,
+}
+
+impl Event {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn int(&self, key: &str) -> i32 {
+        unsafe { (host().event_get_int)(self.ptr, Str::new(key)) }
+    }
+    pub fn uint64(&self, key: &str) -> u64 {
+        unsafe { (host().event_get_uint64)(self.ptr, Str::new(key)) }
+    }
+    pub fn float(&self, key: &str) -> f32 {
+        unsafe { (host().event_get_float)(self.ptr, Str::new(key)) }
+    }
+    pub fn bool(&self, key: &str) -> bool {
+        unsafe { (host().event_get_bool)(self.ptr, Str::new(key)) }
+    }
+    pub fn string(&self, key: &str) -> String {
+        private::read_string(|sink, ud| unsafe { (host().event_get_string)(self.ptr, Str::new(key), sink, ud) })
+    }
+    pub fn set_int(&self, key: &str, value: i32) {
+        unsafe { (host().event_set_int)(self.ptr, Str::new(key), value) }
+    }
+    pub fn set_uint64(&self, key: &str, value: u64) {
+        unsafe { (host().event_set_uint64)(self.ptr, Str::new(key), value) }
+    }
+    pub fn set_float(&self, key: &str, value: f32) {
+        unsafe { (host().event_set_float)(self.ptr, Str::new(key), value) }
+    }
+    pub fn set_bool(&self, key: &str, value: bool) {
+        unsafe { (host().event_set_bool)(self.ptr, Str::new(key), value) }
+    }
+    pub fn set_string(&self, key: &str, value: &str) {
+        unsafe { (host().event_set_string)(self.ptr, Str::new(key), Str::new(value)) }
+    }
+    /// Sets a player field (e.g. `userid`, `attacker`) to a player.
+    pub fn set_player(&self, key: &str, player: Player) {
+        unsafe { (host().event_set_player)(self.ptr, Str::new(key), player.slot) }
+    }
+    /// An entity field (`ehandle` keys).
+    pub fn entity(&self, key: &str) -> Option<Entity> {
+        let p = unsafe { (host().event_get_entity)(self.ptr, Str::new(key)) };
+        (!p.is_null()).then(|| Entity::from_ptr(p))
+    }
+    pub fn set_entity(&self, key: &str, entity: Option<&Entity>) {
+        let p = entity.map(|e| e.as_ptr()).unwrap_or(std::ptr::null_mut());
+        unsafe { (host().event_set_entity)(self.ptr, Str::new(key), p) }
+    }
+    /// The pawn referenced by a player field (valid during the handler only).
+    pub fn pawn(&self, key: &str) -> Option<Pawn> {
+        let p = unsafe { (host().event_get_player_pawn)(self.ptr, Str::new(key)) };
+        (!p.is_null()).then(|| Pawn(Entity::from_ptr(p)))
+    }
+    /// The player referenced by a player field (e.g. `userid`, `attacker`).
+    pub fn player(&self, key: &str) -> Option<Player> {
+        let slot = unsafe { (host().event_get_player_slot)(self.ptr, Str::new(key)) };
+        (0..64).contains(&slot).then(|| Player::from_slot(slot)).filter(|p| p.is_connected())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Players
+// ---------------------------------------------------------------------------
+
+/// A player slot. Plain data: safe to store (in timers, payloads, stores).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
+pub struct Player {
+    pub slot: i32,
+}
+
+impl Player {
+    pub fn from_slot(slot: i32) -> Player {
+        Player { slot }
+    }
+    pub fn is_connected(&self) -> bool {
+        unsafe { (host().player_connected)(self.slot) }
+    }
+    pub fn name(&self) -> String {
+        if let Some(c) = self.controller() {
+            let n = c.player_name();
+            if !n.is_empty() {
+                return n;
+            }
+        }
+        private::read_string(|sink, ud| unsafe { (host().player_name)(self.slot, sink, ud) })
+    }
+    /// SteamID64 (0 for bots).
+    pub fn steamid(&self) -> u64 {
+        unsafe { (host().player_steamid)(self.slot) }
+    }
+    pub fn is_bot(&self) -> bool {
+        unsafe { (host().player_is_bot)(self.slot) }
+    }
+    pub fn controller(&self) -> Option<Controller> {
+        let p = unsafe { (host().player_controller)(self.slot) };
+        (!p.is_null()).then(|| Controller(Entity::from_ptr(p)))
+    }
+    pub fn pawn(&self) -> Option<Pawn> {
+        self.controller()?.pawn()
+    }
+    pub fn is_alive(&self) -> bool {
+        self.pawn().is_some_and(|p| p.is_alive())
+    }
+    pub fn health(&self) -> i32 {
+        self.pawn().map(|p| p.health()).unwrap_or(0)
+    }
+    pub fn team(&self) -> Team {
+        self.controller().map(|c| c.team()).unwrap_or(Team::None)
+    }
+    /// Chat message; `{green}`-style colour tags are applied.
+    pub fn print_chat(&self, msg: impl AsRef<str>) {
+        let msg = colors::chat_line(msg.as_ref());
+        unsafe { (host().print)(self.slot, DEST_CHAT, Str::new(&msg)) }
+    }
+    pub fn print_center(&self, msg: impl AsRef<str>) {
+        unsafe { (host().print)(self.slot, DEST_CENTER, Str::new(msg.as_ref())) }
+    }
+    /// Center-screen alert (red banner).
+    pub fn print_alert(&self, msg: impl AsRef<str>) {
+        unsafe { (host().print)(self.slot, DEST_ALERT, Str::new(msg.as_ref())) }
+    }
+    /// Center-screen HTML (`<font color='#ff0000'>..</font>`, `<br>`, `<img>`), shown for `seconds`.
+    pub fn print_center_html(&self, html: impl AsRef<str>, seconds: i32) -> bool {
+        unsafe { (host().print_center_html)(self.slot, Str::new(html.as_ref()), seconds) }
+    }
+    pub fn print_console(&self, msg: impl AsRef<str>) {
+        let msg = colors::strip(msg.as_ref());
+        unsafe { (host().print)(self.slot, DEST_CONSOLE, Str::new(&msg)) }
+    }
+    /// Kicks the player with a reason shown to them.
+    pub fn kick(&self, reason: &str) {
+        unsafe { (host().kick)(self.slot, Str::new(reason)) }
+    }
+    /// Runs a csrs command as this player on the next frame, as if they typed
+    /// `!<line>` in chat (permission checks and replies included): `p.run_command("noclip")`.
+    pub fn run_command(&self, line: &str) {
+        unsafe { (host().run_command)(self.slot, Str::new(line)) }
+    }
+    /// Runs a console command on the player's client (e.g. `"play sound.wav"`).
+    pub fn client_command(&self, cmd: &str) {
+        unsafe { (host().client_command)(self.slot, Str::new(cmd)) }
+    }
+    /// A client-side convar value (e.g. `cl_language`).
+    pub fn client_convar(&self, name: &str) -> String {
+        private::read_string(|sink, ud| unsafe { (host().client_convar)(self.slot, Str::new(name), sink, ud) })
+    }
+    /// The player's game language (`cl_language`, e.g. "english", "brazilian").
+    pub fn language(&self) -> String {
+        self.client_convar("cl_language")
+    }
+    /// Sets a convar for this player's client only (e.g. `sv_cheats` for noclip UI).
+    pub fn replicate_convar(&self, name: &str, value: &str) -> bool {
+        unsafe { (host().convar_replicate)(self.slot, Str::new(name), Str::new(value)) }
+    }
+    /// True once Steam validated the player's identity.
+    pub fn is_authorized(&self) -> bool {
+        unsafe { (host().player_authorized)(self.slot) }
+    }
+    /// Gives an item (`"weapon_ak47"`, `"item_kevlar"`, ...). Returns the created entity.
+    pub fn give_item(&self, name: &str) -> Option<Entity> {
+        self.pawn()?.give_item(name)
+    }
+    pub fn remove_weapons(&self) -> bool {
+        self.pawn().is_some_and(|p| p.remove_weapons())
+    }
+    pub fn drop_active_weapon(&self) -> bool {
+        self.pawn().is_some_and(|p| p.drop_active_weapon())
+    }
+    /// Moves the player to a team without killing them.
+    pub fn switch_team(&self, team: Team) -> bool {
+        self.controller().is_some_and(|c| c.switch_team(team))
+    }
+    /// Voice override: whether this player hears `sender`.
+    pub fn set_listen(&self, sender: Player, listen: Listen) {
+        let mode = match listen {
+            Listen::Default => 0,
+            Listen::Mute => 1,
+            Listen::Hear => 2,
+        };
+        unsafe { (host().voice_set_listen)(self.slot, sender.slot, mode) }
+    }
+    /// Mutes (or unmutes) this player's voice for everyone.
+    pub fn set_voice_muted(&self, muted: bool) {
+        unsafe { (host().voice_set_muted)(self.slot, muted) }
+    }
+    /// Eye position (pawn origin + view offset).
+    pub fn eye_position(&self) -> Option<Vector> {
+        let pawn = self.pawn()?;
+        let o = pawn.origin()?;
+        let off: Vector = pawn.get("CBaseModelEntity", "m_vecViewOffset").unwrap_or_default();
+        Some(Vector::new(o.x + off.x, o.y + off.y, o.z + off.z))
+    }
+    /// Where the player is aiming (pitch, yaw, roll).
+    pub fn eye_angles(&self) -> Option<Vector> {
+        self.pawn()?.get("CCSPlayerPawn", "m_angEyeAngles")
+    }
+    /// Traces from the player's eyes along their aim (8192 units).
+    pub fn aim(&self, mask: u64) -> Option<trace::Hit> {
+        let pawn = self.pawn()?;
+        trace::along(self.eye_position()?, self.eye_angles()?, 8192.0, mask, Some(&pawn))
+    }
+    /// Plays a sound event from this player's pawn to this player only.
+    pub fn emit_sound(&self, sound: &str, volume: f32) -> bool {
+        let Some(pawn) = self.pawn() else { return false };
+        unsafe { (host().emit_sound)(pawn.index(), Str::new(sound), volume, 1.0, 1u64 << self.slot) != 0 }
+    }
+    /// Plays a sound file on the player's client (e.g. `"sounds/ui/beep07.vsnd"`).
+    pub fn play_sound(&self, path: &str) {
+        self.client_command(&format!("play {path}"));
+    }
+    /// Sends a protobuf-encoded usermessage to this player (see `Ctx::send_usermessage`).
+    pub fn send_usermessage(&self, name: &str, data: &[u8]) -> bool {
+        unsafe { (host().send_usermessage)(Str::new(name), Bytes::new(data), 1u64 << self.slot) }
+    }
+    /// Kills the player.
+    pub fn slay(&self) -> bool {
+        self.pawn().is_some_and(|p| p.kill())
+    }
+    pub fn has_permission(&self, node: &str) -> bool {
+        unsafe { (host().has_permission)(self.slot, Str::new(node)) }
+    }
+    /// Immunity level from permission meta `immunity` (0 if unset).
+    pub fn immunity(&self) -> i64 {
+        unsafe { (host().player_meta_int)(self.slot, Str::new("immunity"), 0) }
+    }
+    /// Per-player storage for this plugin, cleared when the player disconnects.
+    pub fn data(&self) -> PlayerData {
+        PlayerData { slot: self.slot }
+    }
+}
+
+/// Who ran a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    Console,
+    Player(Player),
+}
+
+impl Caller {
+    pub fn player(&self) -> Option<Player> {
+        match self {
+            Caller::Player(p) => Some(*p),
+            Caller::Console => None,
+        }
+    }
+    pub fn has_permission(&self, node: &str) -> bool {
+        match self {
+            Caller::Console => true,
+            Caller::Player(p) => p.has_permission(node),
+        }
+    }
+    /// Immunity rule: the console can target anyone; a player can target
+    /// players with immunity <= their own.
+    pub fn can_target(&self, target: &Player) -> bool {
+        match self {
+            Caller::Console => true,
+            Caller::Player(p) => p == target || p.immunity() >= target.immunity(),
+        }
+    }
+    pub fn name(&self) -> String {
+        match self {
+            Caller::Console => "Console".into(),
+            Caller::Player(p) => p.name(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stores
+// ---------------------------------------------------------------------------
+
+/// Host-owned key/value store. Values are serialized with MessagePack, so a
+/// new plugin version can read what an old version wrote.
+#[derive(Debug, Clone, Copy)]
+pub struct Kv {
+    scope: u32,
+}
+
+impl Kv {
+    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let bytes = private::read_bytes(|sink, ud| unsafe { (host().store_get)(private::plugin_id(), self.scope, Str::new(key), sink, ud) })?;
+        rmp_serde::from_slice(&bytes).ok()
+    }
+    pub fn set<T: Serialize + ?Sized>(&self, key: &str, value: &T) -> Result<()> {
+        let bytes = rmp_serde::to_vec_named(value)?;
+        unsafe { (host().store_set)(private::plugin_id(), self.scope, Str::new(key), Bytes::new(&bytes)) };
+        Ok(())
+    }
+    pub fn remove(&self, key: &str) -> bool {
+        unsafe { (host().store_remove)(private::plugin_id(), self.scope, Str::new(key)) }
+    }
+    /// Reads, modifies and writes back a value (default if missing).
+    pub fn update<T: Serialize + DeserializeOwned + Default>(&self, key: &str, f: impl FnOnce(&mut T)) -> Result<T> {
+        let mut v: T = self.get(key).unwrap_or_default();
+        f(&mut v);
+        self.set(key, &v)?;
+        Ok(v)
+    }
+    /// Increments an integer counter and returns the new value.
+    pub fn incr(&self, key: &str) -> Result<i64> {
+        self.update(key, |n: &mut i64| *n += 1)
+    }
+}
+
+/// Per-player storage (memory; cleared on disconnect).
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerData {
+    slot: i32,
+}
+
+impl PlayerData {
+    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let bytes = private::read_bytes(|sink, ud| unsafe { (host().player_data_get)(private::plugin_id(), self.slot, Str::new(key), sink, ud) })?;
+        rmp_serde::from_slice(&bytes).ok()
+    }
+    pub fn set<T: Serialize + ?Sized>(&self, key: &str, value: &T) -> Result<()> {
+        let bytes = rmp_serde::to_vec_named(value)?;
+        unsafe { (host().player_data_set)(private::plugin_id(), self.slot, Str::new(key), Bytes::new(&bytes)) };
+        Ok(())
+    }
+    pub fn update<T: Serialize + DeserializeOwned + Default>(&self, key: &str, f: impl FnOnce(&mut T)) -> Result<T> {
+        let mut v: T = self.get(key).unwrap_or_default();
+        f(&mut v);
+        self.set(key, &v)?;
+        Ok(v)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheduling
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct TimerId(pub u64);
+
+fn schedule_raw<P: Serialize>(delay: Duration, interval: Option<Duration>, handler: &str, payload: &P, flags: u32) -> Result<TimerId> {
+    let bytes = rmp_serde::to_vec_named(payload)?;
+    let id = unsafe {
+        (host().schedule)(
+            private::plugin_id(),
+            delay.as_secs_f32(),
+            interval.map(|i| i.as_secs_f32()).unwrap_or(0.0),
+            Str::new(handler),
+            Bytes::new(&bytes),
+            flags,
+        )
+    };
+    if id == 0 { Err(Error::msg("schedule failed")) } else { Ok(TimerId(id)) }
+}
+
+/// Handle for sending work back to the game thread from background threads.
+#[derive(Debug, Clone, Copy)]
+pub struct Poster {
+    plugin: u32,
+}
+
+impl Poster {
+    /// Queues named handler `handler` with `payload` for the next frame.
+    pub fn post<P: Serialize>(&self, handler: &str, payload: &P) -> Result<()> {
+        let bytes = rmp_serde::to_vec_named(payload)?;
+        unsafe { (host().post)(self.plugin, Str::new(handler), Bytes::new(&bytes)) };
+        Ok(())
+    }
+}
+
+/// True once the plugin is being unloaded; background threads should exit.
+pub fn shutting_down() -> bool {
+    private::shutting_down()
+}
+
+// ---------------------------------------------------------------------------
+// Ctx
+// ---------------------------------------------------------------------------
+
+/// Everything a handler can do. Only valid during the handler call.
+pub struct Ctx<'a> {
+    call: &'a RawCall,
+}
+
+impl<'a> Ctx<'a> {
+    pub(crate) fn new(call: &'a RawCall) -> Ctx<'a> {
+        Ctx { call }
+    }
+
+    // --- caller / replies ---
+    pub fn caller(&self) -> Caller {
+        if self.call.caller_slot >= 0 { Caller::Player(Player::from_slot(self.call.caller_slot)) } else { Caller::Console }
+    }
+    /// True when this Load/Unload is part of a hot reload.
+    pub fn is_reload(&self) -> bool {
+        self.call.reload
+    }
+    pub fn from_chat(&self) -> bool {
+        self.call.from_chat
+    }
+    /// Replies to whoever ran the command (chat, player console or server console).
+    pub fn reply(&self, msg: impl AsRef<str>) {
+        let (dest, msg) = if self.call.from_chat {
+            (DEST_CHAT, colors::chat_line(msg.as_ref()))
+        } else {
+            (DEST_CONSOLE, colors::strip(msg.as_ref()))
+        };
+        unsafe { (host().print)(self.call.caller_slot, dest, Str::new(&msg)) }
+    }
+    /// Chat message to everyone; `{green}`-style colour tags are applied.
+    pub fn print_all(&self, msg: impl AsRef<str>) {
+        let msg = colors::chat_line(msg.as_ref());
+        unsafe { (host().print_all)(DEST_CHAT, Str::new(&msg)) }
+    }
+    pub fn print_center_all(&self, msg: impl AsRef<str>) {
+        unsafe { (host().print_all)(DEST_CENTER, Str::new(msg.as_ref())) }
+    }
+    pub fn server_command(&self, cmd: impl AsRef<str>) {
+        unsafe { (host().server_command)(Str::new(cmd.as_ref())) }
+    }
+
+    // --- server ---
+    pub fn map_name(&self) -> String {
+        private::read_string(|sink, ud| unsafe { (host().map_name)(sink, ud) })
+    }
+    pub fn curtime(&self) -> f32 {
+        unsafe { (host().curtime)() }
+    }
+    pub fn tick(&self) -> i32 {
+        unsafe { (host().tickcount)() }
+    }
+
+    // --- players ---
+    pub fn players(&self) -> impl Iterator<Item = Player> + use<> {
+        (0..64).map(Player::from_slot).filter(|p| p.is_connected())
+    }
+    pub fn player(&self, slot: i32) -> Option<Player> {
+        let p = Player::from_slot(slot);
+        p.is_connected().then_some(p)
+    }
+    /// Resolves a target pattern: `@all`, `@bots`, `@humans`, `@alive`, `@dead`,
+    /// `@ct`, `@t`, `@me`, `#<slot>`, or part of a name. Players the caller
+    /// cannot target (immunity) are filtered out.
+    pub fn targets(&self, pattern: &str) -> Result<Vec<Player>> {
+        let caller = self.caller();
+        let all: Vec<Player> = self.players().collect();
+        let found: Vec<Player> = match pattern.to_ascii_lowercase().as_str() {
+            "@all" => all,
+            "@bots" => all.into_iter().filter(|p| p.is_bot()).collect(),
+            "@humans" => all.into_iter().filter(|p| !p.is_bot()).collect(),
+            "@alive" => all.into_iter().filter(|p| p.is_alive()).collect(),
+            "@dead" => all.into_iter().filter(|p| !p.is_alive()).collect(),
+            "@ct" => all.into_iter().filter(|p| p.team() == Team::CounterTerrorist).collect(),
+            "@t" => all.into_iter().filter(|p| p.team() == Team::Terrorist).collect(),
+            "@me" => caller.player().into_iter().collect(),
+            s if s.starts_with('#') => s[1..].parse::<i32>().ok().and_then(|slot| self.player(slot)).into_iter().collect(),
+            s => {
+                let exact: Vec<Player> = all.iter().copied().filter(|p| p.name().to_ascii_lowercase() == s).collect();
+                if !exact.is_empty() { exact } else { all.into_iter().filter(|p| p.name().to_ascii_lowercase().contains(s)).collect() }
+            }
+        };
+        if found.is_empty() {
+            return Err(Error(format!("no player matches '{pattern}'")));
+        }
+        let allowed: Vec<Player> = found.into_iter().filter(|p| caller.can_target(p)).collect();
+        if allowed.is_empty() {
+            return Err(Error(format!("you can't target '{pattern}' (immunity)")));
+        }
+        Ok(allowed)
+    }
+
+    // --- state ---
+    /// In-memory store: survives hot reloads, cleared on server restart.
+    pub fn kv(&self) -> Kv {
+        Kv { scope: SCOPE_MEMORY }
+    }
+    /// Persistent store saved to disk (`data/<plugin>/store.json`).
+    pub fn store(&self) -> Kv {
+        Kv { scope: SCOPE_PERSISTENT }
+    }
+    /// Plugin config from `configs/plugins/<plugin>.toml`; the file is created
+    /// from `T::default()` if it doesn't exist.
+    pub fn config<T: Serialize + DeserializeOwned + Default>(&self) -> Result<T> {
+        let path = private::read_string(|sink, ud| unsafe { (host().config_path)(private::plugin_id(), sink, ud) });
+        let path = std::path::PathBuf::from(path);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let v: T = toml::from_str(&text).map_err(|e| Error(format!("{}: {e}", path.display())))?;
+                // Add settings introduced by newer plugin versions (keeps the admin's values).
+                if let (Ok(existing), Ok(full)) = (toml::from_str::<toml::Table>(&text), toml::to_string_pretty(&v))
+                    && let Ok(full_table) = toml::from_str::<toml::Table>(&full)
+                    && full_table.keys().any(|k| !existing.contains_key(k))
+                {
+                    let _ = std::fs::write(&path, full);
+                }
+                Ok(v)
+            }
+            Err(_) => {
+                let v = T::default();
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(&path, toml::to_string_pretty(&v)?);
+                Ok(v)
+            }
+        }
+    }
+    /// Directory for plugin-owned files (`data/<plugin>/`).
+    pub fn data_dir(&self) -> std::path::PathBuf {
+        private::read_string(|sink, ud| unsafe { (host().data_dir)(private::plugin_id(), sink, ud) }).into()
+    }
+
+    // --- scheduling ---
+    /// Runs `#[handler] fn <handler>(ctx, payload)` after `delay`. Survives hot reloads.
+    pub fn schedule_in<P: Serialize>(&self, delay: Duration, handler: &str, payload: &P) -> Result<TimerId> {
+        schedule_raw(delay, None, handler, payload, 0)
+    }
+    /// Runs the handler every `interval`.
+    pub fn schedule_every<P: Serialize>(&self, interval: Duration, handler: &str, payload: &P) -> Result<TimerId> {
+        schedule_raw(interval, Some(interval), handler, payload, 0)
+    }
+    /// Like `schedule_in`, but cancelled when the map changes.
+    pub fn schedule_in_map<P: Serialize>(&self, delay: Duration, handler: &str, payload: &P) -> Result<TimerId> {
+        schedule_raw(delay, None, handler, payload, TIMER_STOP_ON_MAP_CHANGE)
+    }
+    /// Like `schedule_every`, but cancelled when the map changes.
+    pub fn schedule_every_map<P: Serialize>(&self, interval: Duration, handler: &str, payload: &P) -> Result<TimerId> {
+        schedule_raw(interval, Some(interval), handler, payload, TIMER_STOP_ON_MAP_CHANGE)
+    }
+    pub fn cancel(&self, id: TimerId) -> bool {
+        unsafe { (host().cancel)(private::plugin_id(), id.0) }
+    }
+    /// Queues a named handler for the next frame.
+    pub fn post<P: Serialize>(&self, handler: &str, payload: &P) -> Result<()> {
+        self.poster().post(handler, payload)
+    }
+    /// A `Send` handle for posting results from background threads.
+    pub fn poster(&self) -> Poster {
+        Poster { plugin: private::plugin_id() }
+    }
+    /// Runs `f` on a background thread (joined when the plugin unloads; check
+    /// [`shutting_down`] in long loops). Use a [`Poster`] to hand results back.
+    pub fn spawn(&self, f: impl FnOnce() + Send + 'static) {
+        let handle = std::thread::spawn(f);
+        let mut threads = private::THREADS.lock().unwrap_or_else(|p| p.into_inner());
+        threads.retain(|t| !t.is_finished());
+        threads.push(handle);
+    }
+
+    // --- paths & sound ---
+    /// The game directory (`.../game/csgo`).
+    pub fn game_dir(&self) -> std::path::PathBuf {
+        private::read_string(|sink, ud| unsafe { (host().game_dir)(sink, ud) }).into()
+    }
+    /// Plays a sound event (e.g. "Weapon_AK47.Single", "Buttons.snd9") from an
+    /// entity, heard by everyone. Returns false if the sound couldn't be played.
+    pub fn emit_sound(&self, from: &Entity, sound: &str, volume: f32) -> bool {
+        unsafe { (host().emit_sound)(from.index(), Str::new(sound), volume, 1.0, u64::MAX) != 0 }
+    }
+
+    // --- raw usermessages ---
+    /// Sends a protobuf-encoded usermessage (e.g. `"Fade"`, `"Shake"`, `"TextMsg"`)
+    /// to every human player. Encode with any protobuf library (e.g. prost with
+    /// SteamDatabase/Protobufs definitions).
+    pub fn send_usermessage(&self, name: &str, data: &[u8]) -> bool {
+        unsafe { (host().send_usermessage)(Str::new(name), Bytes::new(data), u64::MAX) }
+    }
+
+    // --- convars ---
+    /// Current value of any convar.
+    pub fn convar(&self, name: &str) -> Option<String> {
+        private::read_bytes(|sink, ud| unsafe { (host().convar_get)(Str::new(name), sink, ud) }).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+    /// Parsed value of any convar.
+    pub fn convar_as<T: std::str::FromStr>(&self, name: &str) -> Option<T> {
+        self.convar(name)?.trim().parse().ok()
+    }
+    pub fn set_convar(&self, name: &str, value: impl std::fmt::Display) -> bool {
+        unsafe { (host().convar_set)(Str::new(name), Str::new(&value.to_string())) }
+    }
+    /// Creates a convar owned by this plugin (removed on unload, value kept across hot reloads).
+    /// Call it from `#[on_load]`.
+    pub fn create_convar(&self, name: &str, kind: ConVarKind, default: impl std::fmt::Display, help: &str) -> Result<()> {
+        let kind = match kind {
+            ConVarKind::Bool => CONVAR_BOOL,
+            ConVarKind::Int => CONVAR_INT,
+            ConVarKind::Float => CONVAR_FLOAT,
+            ConVarKind::String => CONVAR_STRING,
+        };
+        let ok = unsafe { (host().convar_create)(private::plugin_id(), Str::new(name), Str::new(help), Str::new(&default.to_string()), kind, 0) };
+        if ok { Ok(()) } else { Err(Error(format!("could not create convar '{name}' (name taken?)"))) }
+    }
+
+    // --- permissions ---
+    /// Every permission group as (name, weight).
+    pub fn permission_groups(&self) -> Vec<(String, i32)> {
+        self.perms_groups(0).0
+    }
+    /// The groups a SteamID inherits directly (not through other groups).
+    pub fn user_groups(&self, steamid: u64) -> Vec<String> {
+        self.perms_groups(steamid).1
+    }
+    /// Adds (`true`) or removes a user's group and saves permissions.toml. Check the
+    /// caller's permission first: this does no checks of its own.
+    pub fn set_user_group(&self, steamid: u64, group: &str, member: bool) -> bool {
+        unsafe { (host().perms_set_group)(steamid, Str::new(group), member) }
+    }
+    fn perms_groups(&self, steamid: u64) -> (Vec<(String, i32)>, Vec<String>) {
+        private::read_bytes(|sink, ud| {
+            unsafe { (host().perms_groups)(steamid, sink, ud) };
+            true
+        })
+            .and_then(|b| rmp_serde::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    // --- plugin-to-plugin ---
+    /// Calls `#[export] fn <func>` in plugin `plugin` with `req`, returning its reply.
+    pub fn call<Req: Serialize, Resp: DeserializeOwned>(&self, plugin: &str, func: &str, req: &Req) -> Result<Resp> {
+        let payload = rmp_serde::to_vec_named(req)?;
+        let mut out: Vec<u8> = Vec::new();
+        let rc = unsafe {
+            (host().call_export)(
+                private::plugin_id(),
+                Str::new(plugin),
+                Str::new(func),
+                Bytes::new(&payload),
+                private::sink_vec,
+                &mut out as *mut Vec<u8> as *mut c_void,
+            )
+        };
+        match rc {
+            CALL_OK => rmp_serde::from_slice(&out).map_err(|e| Error(format!("reply from {plugin}::{func}: {e}"))),
+            CALL_NOT_FOUND => Err(Error(format!("{plugin}::{func} not found (plugin not loaded?)"))),
+            _ => Err(Error(format!("{plugin}::{func} failed"))),
+        }
+    }
+
+    // --- translations ---
+    /// This plugin's folder (folder plugins) or data dir (single-file plugins).
+    pub fn plugin_dir(&self) -> std::path::PathBuf {
+        private::read_string(|sink, ud| unsafe { (host().plugin_dir)(private::plugin_id(), sink, ud) }).into()
+    }
+    /// Translated text for a player (or the server language for the console)
+    /// from `lang/<language>.toml|json`, with `{name}` args filled in.
+    pub fn t(&self, player: Option<Player>, key: &str, args: &[(&str, &str)]) -> String {
+        let lang = player.map(|p| p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| "english".into());
+        let dir = self.plugin_dir().join("lang");
+        let template = i18n::lookup(&dir, &lang, key).unwrap_or_else(|| key.to_string());
+        i18n::format(&template, args)
+    }
+    /// Sends each player their own translation of `key` in chat.
+    pub fn print_all_t(&self, key: &str, args: &[(&str, &str)]) {
+        for p in self.players() {
+            p.print_chat(self.t(Some(p), key, args));
+        }
+    }
+
+    // --- entities ---
+    /// Creates an entity (spawn it with `Entity::spawn` after setting fields).
+    pub fn create_entity(&self, classname: &str) -> Option<Entity> {
+        Entity::create(classname)
+    }
+    /// All entities with this designer name (e.g. "hostage_entity", "weapon_ak47").
+    pub fn entities_by_class(&self, classname: &str) -> Vec<Entity> {
+        self.entities().filter(|e| e.classname() == classname).collect()
+    }
+
+    // --- engine ---
+    /// Gamedata offset by name (see gamedata.json).
+    pub fn gamedata_offset(&self, name: &str) -> Option<i32> {
+        let v = unsafe { (host().gamedata_offset)(Str::new(name)) };
+        (v >= 0).then_some(v)
+    }
+    /// Gamedata signature address by name.
+    pub fn gamedata_address(&self, name: &str) -> Option<*mut c_void> {
+        let p = unsafe { (host().gamedata_address)(Str::new(name)) };
+        (!p.is_null()).then_some(p)
+    }
+    /// Iterates all active entities.
+    pub fn entities(&self) -> impl Iterator<Item = Entity> + use<> {
+        entity::EntityIter { cursor: std::ptr::null_mut(), started: false }
+    }
+    pub fn entity(&self, index: i32) -> Option<Entity> {
+        let p = unsafe { (host().entity_by_index)(index) };
+        (!p.is_null()).then(|| Entity::from_ptr(p))
+    }
+}

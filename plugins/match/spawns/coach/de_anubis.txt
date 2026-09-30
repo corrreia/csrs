@@ -1,0 +1,3 @@
+// Coach positions for de_anubis (from MatchZy, MIT). One per line: ct|t x y z pitch yaw roll
+ct -943.87396 2442.8906 126.55525 8.521532 -29.68549 0
+t 538.10205 -1696.0469 73.54279 6.032695 169.05606 0

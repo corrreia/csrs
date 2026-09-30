@@ -1,0 +1,1002 @@
+//! The csrs UI kit: draws plugins' windows, status strips, info panels, toasts,
+//! banners and prompts onto the `csrs_ui` Panorama layout (one `custom_hud_layout`
+//! entity, published as a Workshop addon from `addon/`), per player, and routes
+//! button clicks back to the plugin that drew the button (its `#[handler]` +
+//! payload, like menus).
+//!
+//! Every draw writes the whole component, so the client always converges on the
+//! last spec. Exclusive class groups (icons, accents, tones, bar steps) remember
+//! what they applied so only the change is sent.
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use csrs_abi::ui::*;
+
+use crate::state::{self, with_core};
+use crate::{dispatch, ffi};
+
+/// Root panel that carries every dialog variable.
+const ROOT: &str = "ui";
+const ACCENTS: [&str; 8] = ["teal", "blue", "orange", "red", "purple", "green", "gold", "grey"];
+const TONES: [&str; 5] = ["good", "bad", "warn", "info", "muted"];
+
+#[derive(Default)]
+struct Owned<T> {
+    plugin: String,
+    spec: T,
+}
+
+#[derive(Default)]
+struct Slot {
+    window: Option<Owned<Window>>,
+    window_clicks: HashMap<String, (String, Action)>,
+    prompt: Option<(Owned<Prompt>, Option<Instant>)>,
+    prompt_clicks: HashMap<String, (String, Action)>,
+    status: Option<Owned<Status>>,
+    info: Option<Owned<Info>>,
+    toasts: VecDeque<(Toast, Instant)>,
+    banner: Option<(Banner, Instant)>,
+    /// Player turned the kit off (`!hud`).
+    off: bool,
+    /// (panel, group) -> class applied, for exclusive groups.
+    applied: HashMap<(String, &'static str), String>,
+    /// Redraw status/info after a map change (new entity).
+    redraw: bool,
+    /// Last hub tab and page.
+    hub_tab: Option<String>,
+    hub_page: usize,
+    /// Plugin launched from the hub: its windows get a back arrow to it.
+    from_hub: Option<String>,
+}
+
+struct Ui {
+    slots: Vec<Slot>,
+    entity: Option<u32>,
+    redraw_at: Option<Instant>,
+}
+
+static UI: Mutex<Option<Ui>> = Mutex::new(None);
+
+fn with<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut g = UI.lock().unwrap_or_else(|p| p.into_inner());
+    let ui = g.get_or_insert_with(|| Ui { slots: (0..state::MAX_PLAYERS).map(|_| Slot::default()).collect(), entity: None, redraw_at: None });
+    f(ui)
+}
+
+fn config() -> (bool, String) {
+    with_core(|c| (c.config.ui_enabled, c.config.ui_layout.clone())).unwrap_or((false, String::new()))
+}
+
+// ---------------------------------------------------------------------------
+// The layout entity
+// ---------------------------------------------------------------------------
+
+fn layout_of(e: *mut c_void) -> Option<String> {
+    if e.is_null() || unsafe { ffi::from_cstr(ffi::shim_entity_classname(e)) } != "custom_hud_layout" {
+        return None;
+    }
+    let mut off = 0i32;
+    let name = ffi::cstring("CCSCustomHudLayout");
+    let field = ffi::cstring("m_strLayout");
+    if !unsafe { ffi::shim_schema_field(name.as_ptr(), field.as_ptr(), &mut off) } {
+        return None;
+    }
+    let p = unsafe { *((e as *const u8).add(off as usize) as *const *const std::ffi::c_char) };
+    (!p.is_null()).then(|| unsafe { ffi::from_cstr(p) }.into_owned())
+}
+
+/// The kit's entity, found or created. `None` before a map runs.
+fn entity() -> Option<*mut c_void> {
+    let (enabled, layout) = config();
+    if !enabled {
+        return None;
+    }
+    if let Some(h) = with(|u| u.entity) {
+        let e = unsafe { ffi::shim_entity_by_handle(h) };
+        if layout_of(e).as_deref() == Some(layout.as_str()) {
+            return Some(e);
+        }
+    }
+    // Find one (plugin reload, core restart), else create it.
+    let mut cursor = std::ptr::null_mut();
+    loop {
+        let mut e = std::ptr::null_mut();
+        cursor = unsafe { ffi::shim_entity_iter(cursor, &mut e) };
+        if cursor.is_null() {
+            break;
+        }
+        if layout_of(e).as_deref() == Some(layout.as_str()) {
+            let h = unsafe { ffi::shim_entity_handle(e) };
+            with(|u| u.entity = Some(h));
+            return Some(e);
+        }
+    }
+    let _t = crate::log::Timed::new("ui: creating the layout entity");
+    let create = crate::host::gamedata_fn("UTIL_CreateEntityByName")?;
+    let spawn = crate::host::gamedata_fn("CBaseEntity_DispatchSpawn")?;
+    let create: unsafe extern "C" fn(*const std::ffi::c_char, i32) -> *mut c_void = unsafe { std::mem::transmute(create) };
+    let class = ffi::cstring("custom_hud_layout");
+    let e = unsafe { create(class.as_ptr(), -1) };
+    if e.is_null() {
+        return None;
+    }
+    let (k, v) = (ffi::cstring("layout"), ffi::cstring(&layout));
+    unsafe { ffi::shim_dispatch_spawn_kv(spawn as *mut c_void, e, &k.as_ptr(), &v.as_ptr(), 1) };
+    let h = unsafe { ffi::shim_entity_handle(e) };
+    with(|u| {
+        u.entity = Some(h);
+        // Fresh entity: nothing applied yet.
+        for s in &mut u.slots {
+            s.applied.clear();
+        }
+    });
+    Some(e)
+}
+
+// ---------------------------------------------------------------------------
+// Drawing primitives
+// ---------------------------------------------------------------------------
+
+struct Pen {
+    e: *mut c_void,
+    slot: i32,
+}
+
+impl Pen {
+    fn class(&self, panel: &str, class: &str, on: bool) {
+        let (p, c) = (ffi::cstring(panel), ffi::cstring(class));
+        unsafe { ffi::shim_hud_set_class(self.e, self.slot, p.as_ptr(), c.as_ptr(), on as i32) };
+    }
+    fn on(&self, panel: &str, on: bool) {
+        self.class(panel, "on", on);
+    }
+    fn text(&self, var: &str, value: &str) {
+        let (p, n, v) = (ffi::cstring(ROOT), ffi::cstring(var), ffi::cstring(value));
+        unsafe { ffi::shim_hud_set_text(self.e, self.slot, p.as_ptr(), n.as_ptr(), v.as_ptr(), true) };
+    }
+    /// One class out of a group (`None` = none of them).
+    fn exclusive(&self, panel: &str, group: &'static str, class: Option<String>) {
+        let key = (panel.to_string(), group);
+        let old = with(|u| u.slots[self.slot as usize].applied.get(&key).cloned());
+        if old == class {
+            return;
+        }
+        if let Some(o) = &old {
+            self.class(panel, o, false);
+        }
+        if let Some(c) = &class {
+            self.class(panel, c, true);
+        }
+        with(|u| match class {
+            Some(c) => u.slots[self.slot as usize].applied.insert(key, c),
+            None => u.slots[self.slot as usize].applied.remove(&key),
+        });
+    }
+    fn capture(&self, on: bool) {
+        unsafe { ffi::shim_hud_capture(self.e, self.slot, on as i32) };
+    }
+}
+
+/// Class names come from plugins: keep them to a safe charset.
+fn clean(s: &str) -> Option<String> {
+    let ok = !s.is_empty() && s.len() <= 48 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    ok.then(|| s.to_ascii_lowercase())
+}
+
+fn accent(s: &str) -> Option<String> {
+    let a = if s.is_empty() { "teal" } else { s };
+    ACCENTS.contains(&a).then(|| format!("acc-{a}"))
+}
+
+fn tone(s: &str) -> Option<String> {
+    TONES.contains(&s).then(|| format!("tone-{s}"))
+}
+
+fn icon(s: &str) -> Option<String> {
+    clean(s).map(|c| format!("ic-{c}"))
+}
+
+/// Bar fill class (5% steps).
+pub fn step(percent: f32) -> String {
+    let p = if percent.is_finite() { percent.clamp(0.0, 100.0) } else { 0.0 };
+    format!("p{}", (p / 5.0).round() as u32)
+}
+
+// ---------------------------------------------------------------------------
+// Components
+// ---------------------------------------------------------------------------
+
+type Clicks = HashMap<String, (String, Action)>;
+
+fn bind(clicks: &mut Clicks, plugin: &str, id: String, action: &Option<Action>, enabled: bool) {
+    if let (true, Some(a)) = (enabled, action)
+        && !a.handler.is_empty()
+    {
+        // `@csrs:` actions run in the host whoever drew the button.
+        let a = crate::hub::resolve_self(plugin, a.clone());
+        let owner = if a.handler.starts_with(CORE_ACTION_PREFIX) { crate::hub::HOST } else { plugin };
+        clicks.insert(id, (owner.to_string(), a));
+    }
+}
+
+fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
+    let mut clicks = Clicks::new();
+    let Some(Owned { plugin, spec: w }) = w else {
+        pen.class("win", "open", false);
+        return clicks;
+    };
+    pen.exclusive("win", "accent", accent(&w.accent));
+    pen.exclusive("win", "pos", ["left", "right"].contains(&w.position.as_str()).then(|| format!("pos-{}", w.position)));
+    pen.exclusive("win", "width", ["s", "l"].contains(&w.width.as_str()).then(|| format!("w-{}", w.width)));
+    pen.text("w_title", &w.title);
+    pen.text("w_sub", &w.subtitle);
+    pen.on("win_back", w.back.is_some());
+    bind(&mut clicks, plugin, "win_back".into(), &w.back, true);
+    pen.on("win_close", w.closable);
+
+    let tabs = &w.tabs[..w.tabs.len().min(TABS)];
+    pen.on("w_tabs", !tabs.is_empty());
+    for i in 0..TABS {
+        let id = format!("tab{i}");
+        match tabs.get(i) {
+            Some(t) => {
+                pen.on(&id, true);
+                pen.class(&id, "active", t.active);
+                pen.text(&format!("tab{i}"), &t.label);
+                bind(&mut clicks, plugin, id, &t.action, true);
+            }
+            None => pen.on(&id, false),
+        }
+    }
+    let chips = &w.chips[..w.chips.len().min(CHIPS)];
+    pen.on("w_chips", !chips.is_empty());
+    for i in 0..CHIPS {
+        let id = format!("chip{i}");
+        match chips.get(i) {
+            Some(t) => {
+                pen.on(&id, true);
+                pen.class(&id, "active", t.active);
+                pen.text(&format!("chip{i}"), &t.label);
+                bind(&mut clicks, plugin, id, &t.action, true);
+            }
+            None => pen.on(&id, false),
+        }
+    }
+    pen.on("w_text", !w.text.is_empty());
+    pen.text("w_text", &w.text);
+
+    let tiles = &w.tiles[..w.tiles.len().min(TILES)];
+    pen.on("w_tiles", !tiles.is_empty());
+    for i in 0..TILES {
+        let id = format!("tile{i}");
+        match tiles.get(i) {
+            Some(t) => {
+                pen.on(&id, true);
+                pen.class(&id, "active", t.active);
+                pen.class(&id, "disabled", t.disabled);
+                pen.class(&id, "struck", t.struck);
+                pen.exclusive(&format!("tile{i}_img"), "icon", icon(&t.image));
+                // Weapon renders and icons are fitted; map screenshots fill the tile.
+                pen.class(&format!("tile{i}_img"), "fit", t.image.starts_with("w-") || t.image.starts_with("i-"));
+                pen.on(&format!("tile{i}_gl"), !t.glyph.is_empty());
+                pen.text(&format!("tgl{i}"), &t.glyph);
+                pen.text(&format!("ti{i}"), &t.title);
+                pen.text(&format!("ts{i}"), &t.sub);
+                bind(&mut clicks, plugin, id, &t.action, !t.disabled);
+            }
+            None => pen.on(&id, false),
+        }
+    }
+
+    let rows = &w.rows[..w.rows.len().min(ROWS)];
+    pen.on("w_list", !rows.is_empty());
+    for i in 0..ROWS {
+        let id = format!("row{i}");
+        let Some(r) = rows.get(i) else {
+            pen.on(&id, false);
+            continue;
+        };
+        pen.on(&id, true);
+        pen.class(&id, "active", r.active);
+        pen.class(&id, "disabled", r.disabled);
+        pen.exclusive(&id, "tone", tone(&r.tone));
+        let ic = icon(&r.icon);
+        pen.on(&format!("row{i}_ic"), ic.is_some());
+        pen.exclusive(&format!("row{i}_ic"), "icon", ic);
+        pen.text(&format!("r{i}"), &r.title);
+        pen.text(&format!("rs{i}"), &r.sub);
+        pen.text(&format!("rm{i}"), &r.meta);
+        bind(&mut clicks, plugin, format!("row{i}_hit"), &r.action, !r.disabled);
+        for a in 0..ROW_ACTIONS {
+            let aid = format!("row{i}_a{a}");
+            match r.actions.get(a) {
+                Some(ra) => {
+                    pen.on(&aid, true);
+                    pen.exclusive(&aid, "style", ["primary", "danger"].contains(&ra.style.as_str()).then(|| ra.style.clone()));
+                    pen.text(&format!("ra{i}_{a}"), &ra.label);
+                    bind(&mut clicks, plugin, aid, &ra.action, !r.disabled);
+                }
+                None => pen.on(&aid, false),
+            }
+        }
+    }
+
+    let grid = &w.grid[..w.grid.len().min(GRID_ROWS)];
+    pen.on("w_grid", !grid.is_empty());
+    for r in 0..GRID_ROWS {
+        let gid = format!("grow{r}");
+        let Some(g) = grid.get(r) else {
+            pen.on(&gid, false);
+            continue;
+        };
+        pen.on(&gid, true);
+        pen.on(&format!("grow{r}_h"), !g.title.is_empty());
+        pen.text(&format!("gh{r}"), &g.title);
+        for c in 0..GRID_COLS {
+            let id = format!("cell{r}_{c}");
+            match g.cells.get(c) {
+                Some(cell) => {
+                    pen.on(&id, true);
+                    pen.class(&id, "active", cell.active);
+                    pen.class(&id, "disabled", cell.disabled);
+                    pen.class(&id, "danger", cell.style == "danger");
+                    pen.text(&format!("c{r}_{c}"), &cell.label);
+                    bind(&mut clicks, plugin, id, &cell.action, !cell.disabled);
+                }
+                None => pen.on(&id, false),
+            }
+        }
+    }
+
+    pen.on("w_pager", w.pager.is_some());
+    if let Some(p) = &w.pager {
+        pen.text("w_page", &p.label);
+        pen.class("pg_prev", "disabled", p.prev.is_none());
+        pen.class("pg_next", "disabled", p.next.is_none());
+        bind(&mut clicks, plugin, "pg_prev".into(), &p.prev, true);
+        bind(&mut clicks, plugin, "pg_next".into(), &p.next, true);
+    }
+    pen.on("w_foot", !w.footer.is_empty());
+    pen.text("w_foot", &w.footer);
+    pen.class("win", "open", true);
+    clicks
+}
+
+fn draw_status(pen: &Pen, s: Option<&Owned<Status>>) {
+    let Some(Owned { spec: s, .. }) = s else {
+        pen.on("st", false);
+        return;
+    };
+    pen.exclusive("st", "accent", accent(&s.accent));
+    pen.on("st_badge", !s.badge.is_empty());
+    pen.text("st_b", &s.badge);
+    for i in 0..STATUS_SEGS {
+        let id = format!("st{i}");
+        let seg = s.segments.get(i).filter(|g| !g.text.is_empty());
+        pen.on(&id, seg.is_some());
+        pen.exclusive(&id, "tone", seg.and_then(|g| tone(&g.tone)));
+        pen.text(&id, seg.map(|g| g.text.as_str()).unwrap_or(""));
+    }
+    pen.on("st_hint", !s.hint.is_empty());
+    pen.text("st_h", &s.hint);
+    pen.on("st", true);
+}
+
+fn draw_info(pen: &Pen, s: Option<&Owned<Info>>) {
+    let Some(Owned { spec: s, .. }) = s else {
+        pen.on("info", false);
+        return;
+    };
+    pen.exclusive("info", "accent", accent(&s.accent));
+    pen.exclusive("info", "pos", (s.position == "right").then(|| "pos-right".to_string()));
+    pen.on("i_title", !s.title.is_empty());
+    pen.text("i_title", &s.title);
+    for i in 0..INFO_LINES {
+        let id = format!("il{i}");
+        let line = s.lines.get(i);
+        pen.on(&id, line.is_some());
+        pen.exclusive(&id, "tone", line.and_then(|l| tone(&l.tone)));
+        pen.text(&format!("ik{i}"), line.map(|l| l.key.as_str()).unwrap_or(""));
+        pen.text(&format!("iv{i}"), line.map(|l| l.value.as_str()).unwrap_or(""));
+    }
+    pen.on("ibar", s.bar.is_some());
+    if let Some(b) = &s.bar {
+        pen.exclusive("ibar_fill", "step", Some(step(b.percent)));
+        pen.text("i_bar", &b.label);
+    }
+    pen.on("info", true);
+}
+
+fn draw_toasts(pen: &Pen, toasts: &VecDeque<(Toast, Instant)>) {
+    for i in 0..TOASTS {
+        let id = format!("toast{i}");
+        let t = toasts.get(i).map(|(t, _)| t);
+        pen.on(&id, t.is_some());
+        if let Some(t) = t {
+            pen.exclusive(&id, "tone", tone(if t.tone.is_empty() { "info" } else { &t.tone }));
+            pen.text(&format!("tt{i}"), &t.title);
+            pen.text(&format!("tx{i}"), &t.text);
+        }
+    }
+}
+
+fn draw_banner(pen: &Pen, b: Option<&Banner>) {
+    pen.on("banner", b.is_some());
+    if let Some(b) = b {
+        pen.exclusive("banner", "accent", accent(&b.accent));
+        pen.text("bn_t", &b.title);
+        pen.text("bn_s", &b.sub);
+    }
+}
+
+fn draw_prompt(pen: &Pen, p: Option<&Owned<Prompt>>) -> Clicks {
+    let mut clicks = Clicks::new();
+    let Some(Owned { plugin, spec: p }) = p else {
+        pen.on("vote", false);
+        return clicks;
+    };
+    pen.exclusive("vote", "accent", accent(&p.accent));
+    pen.text("v_q", &p.question);
+    pen.text("v_foot", &p.footer);
+    for i in 0..PROMPT_OPTIONS {
+        let id = format!("vopt{i}");
+        let Some(o) = p.options.get(i) else {
+            pen.on(&id, false);
+            continue;
+        };
+        pen.on(&id, true);
+        pen.class(&id, "active", o.active);
+        pen.class(&id, "disabled", o.disabled);
+        pen.exclusive(&format!("vopt{i}_bar"), "step", Some(step(o.percent)));
+        pen.text(&format!("vo{i}"), &o.label);
+        pen.text(&format!("vc{i}"), &o.count);
+        bind(&mut clicks, plugin, id, &o.action, !o.disabled);
+    }
+    pen.on("vote", true);
+    clicks
+}
+
+/// Which parts of a slot to redraw.
+#[derive(Clone, Copy)]
+struct Parts {
+    window: bool,
+    status: bool,
+    info: bool,
+    toasts: bool,
+    banner: bool,
+    prompt: bool,
+}
+
+const ALL: Parts = Parts { window: true, status: true, info: true, toasts: true, banner: true, prompt: true };
+const NONE: Parts = Parts { window: false, status: false, info: false, toasts: false, banner: false, prompt: false };
+
+fn draw(slot: i32, parts: Parts) {
+    let Some(e) = entity() else { return };
+    let _t = crate::log::Timed::new("ui: draw");
+    let pen = Pen { e, slot };
+    // Take a snapshot so drawing (which touches `applied`) doesn't hold the lock.
+    let snap = with(|u| {
+        let s = &mut u.slots[slot as usize];
+        if s.off {
+            return None;
+        }
+        Some((
+            parts.window.then(|| s.window.as_ref().map(|w| Owned { plugin: w.plugin.clone(), spec: w.spec.clone() })),
+            parts.status.then(|| s.status.as_ref().map(|w| Owned { plugin: w.plugin.clone(), spec: w.spec.clone() })),
+            parts.info.then(|| s.info.as_ref().map(|w| Owned { plugin: w.plugin.clone(), spec: w.spec.clone() })),
+            parts.toasts.then(|| s.toasts.clone()),
+            parts.banner.then(|| s.banner.as_ref().map(|(b, _)| b.clone())),
+            parts.prompt.then(|| s.prompt.as_ref().map(|(p, _)| Owned { plugin: p.plugin.clone(), spec: p.spec.clone() })),
+        ))
+    });
+    let Some((window, status, info, toasts, banner, prompt)) = snap else {
+        hide_all(&pen);
+        return;
+    };
+    if let Some(w) = window {
+        let clicks = draw_window(&pen, w.as_ref());
+        with(|u| u.slots[slot as usize].window_clicks = clicks);
+    }
+    if let Some(s) = status {
+        draw_status(&pen, s.as_ref());
+    }
+    if let Some(s) = info {
+        draw_info(&pen, s.as_ref());
+    }
+    if let Some(t) = toasts {
+        draw_toasts(&pen, &t);
+    }
+    if let Some(b) = banner {
+        draw_banner(&pen, b.as_ref());
+    }
+    if let Some(p) = prompt {
+        let clicks = draw_prompt(&pen, p.as_ref());
+        with(|u| u.slots[slot as usize].prompt_clicks = clicks);
+    }
+    let (capture, window_open) = with(|u| {
+        let s = &u.slots[slot as usize];
+        (s.window.is_some() || s.prompt.as_ref().is_some_and(|(p, _)| p.spec.capture), s.window.is_some())
+    });
+    // Lets the stylesheet move side panels out of the way of an open window.
+    pen.class(ROOT, "winopen", window_open);
+    pen.capture(capture);
+}
+
+fn hide_all(pen: &Pen) {
+    pen.class("win", "open", false);
+    for id in ["st", "info", "banner", "vote"] {
+        pen.on(id, false);
+    }
+    for i in 0..TOASTS {
+        pen.on(&format!("toast{i}"), false);
+    }
+    pen.capture(false);
+}
+
+// ---------------------------------------------------------------------------
+// Host entry point
+// ---------------------------------------------------------------------------
+
+fn valid(slot: i32) -> bool {
+    (0..state::MAX_PLAYERS as i32).contains(&slot)
+}
+
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    rmp_serde::from_slice(bytes).map_err(|e| crate::log::warn(&format!("ui: bad spec: {e}"))).ok()
+}
+
+/// `HostApi::ui`.
+pub fn call(plugin: &str, slot: i32, op: u32, spec: &[u8]) -> i32 {
+    if !valid(slot) {
+        return 0;
+    }
+    let now = Instant::now();
+    fn own<T>(plugin: &str, spec: T) -> Owned<T> {
+        Owned { plugin: plugin.to_string(), spec }
+    }
+    let parts = match op {
+        UI_WINDOW => {
+            let Some(mut w) = decode::<Window>(spec) else { return 0 };
+            with(|u| {
+                let s = &mut u.slots[slot as usize];
+                if s.from_hub.as_deref() == Some(plugin) {
+                    if w.back.is_none() {
+                        w.back = Some(crate::hub::host_action("hub", &()));
+                    }
+                    // Windows opened from the hub use the hub's frame unless they float.
+                    if !w.floating {
+                        w.position = "center".into();
+                        w.width = "l".into();
+                    }
+                }
+                s.window = Some(own(plugin, w));
+            });
+            Parts { window: true, ..NONE }
+        }
+        UI_OPEN_HUB => {
+            // Optional payload: the tab to open ("" or none = the last one).
+            let tab = rmp_serde::from_slice::<String>(spec).ok().filter(|t| !t.is_empty());
+            crate::hub::open(slot, tab, Some(0));
+            return 1;
+        }
+        UI_START_ACTION => {
+            let Some((action, args)) = decode::<(String, Vec<String>)>(spec) else { return 0 };
+            if !enabled(slot) {
+                return 0;
+            }
+            crate::flow::start_from_command(slot, plugin, &action, args);
+            return 1;
+        }
+        UI_CLOSE_WINDOW => {
+            let closed = with(|u| {
+                let s = &mut u.slots[slot as usize];
+                let mine = s.window.as_ref().is_some_and(|w| w.plugin == plugin);
+                if mine {
+                    s.window = None;
+                    s.window_clicks.clear();
+                    s.from_hub = None;
+                }
+                mine
+            });
+            if !closed {
+                return 0;
+            }
+            Parts { window: true, ..NONE }
+        }
+        UI_STATUS => {
+            let Some(s) = decode::<Status>(spec) else { return 0 };
+            with(|u| u.slots[slot as usize].status = Some(own(plugin, s)));
+            Parts { status: true, ..NONE }
+        }
+        UI_CLEAR_STATUS => {
+            with(|u| {
+                let s = &mut u.slots[slot as usize];
+                if s.status.as_ref().is_some_and(|x| x.plugin == plugin) {
+                    s.status = None;
+                }
+            });
+            Parts { status: true, ..NONE }
+        }
+        UI_INFO => {
+            let Some(i) = decode::<Info>(spec) else { return 0 };
+            with(|u| u.slots[slot as usize].info = Some(own(plugin, i)));
+            Parts { info: true, ..NONE }
+        }
+        UI_CLEAR_INFO => {
+            with(|u| {
+                let s = &mut u.slots[slot as usize];
+                if s.info.as_ref().is_some_and(|x| x.plugin == plugin) {
+                    s.info = None;
+                }
+            });
+            Parts { info: true, ..NONE }
+        }
+        UI_TOAST => {
+            let Some(t) = decode::<Toast>(spec) else { return 0 };
+            let secs = if t.secs > 0.0 { t.secs.min(60.0) } else { 4.0 };
+            with(|u| {
+                let q = &mut u.slots[slot as usize].toasts;
+                q.push_back((t, now + Duration::from_secs_f32(secs)));
+                while q.len() > TOASTS {
+                    q.pop_front();
+                }
+            });
+            Parts { toasts: true, ..NONE }
+        }
+        UI_BANNER => {
+            let Some(b) = decode::<Banner>(spec) else { return 0 };
+            let secs = if b.secs > 0.0 { b.secs.min(60.0) } else { 3.0 };
+            with(|u| u.slots[slot as usize].banner = Some((b, now + Duration::from_secs_f32(secs))));
+            Parts { banner: true, ..NONE }
+        }
+        UI_PROMPT => {
+            let Some(p) = decode::<Prompt>(spec) else { return 0 };
+            let until = (p.secs > 0.0).then(|| now + Duration::from_secs_f32(p.secs.min(600.0)));
+            with(|u| u.slots[slot as usize].prompt = Some((own(plugin, p), until)));
+            Parts { prompt: true, ..NONE }
+        }
+        UI_CLOSE_PROMPT => {
+            with(|u| {
+                let s = &mut u.slots[slot as usize];
+                if s.prompt.as_ref().is_some_and(|(p, _)| p.plugin == plugin) {
+                    s.prompt = None;
+                    s.prompt_clicks.clear();
+                }
+            });
+            Parts { prompt: true, ..NONE }
+        }
+        UI_WINDOW_OPEN => return with(|u| u.slots[slot as usize].window.as_ref().is_some_and(|w| w.plugin == plugin)) as i32,
+        UI_ENABLED => return enabled(slot) as i32,
+        _ => return 0,
+    };
+    draw(slot, parts);
+    1
+}
+
+/// The kit is on for this player (server setting, human, not turned off with `!hud`).
+pub fn enabled(slot: i32) -> bool {
+    valid(slot)
+        && config().0
+        && with_core(|c| c.players[slot as usize].as_ref().is_some_and(|p| !p.bot)).unwrap_or(false)
+        && !with(|u| u.slots[slot as usize].off)
+}
+
+// ---------------------------------------------------------------------------
+// Clicks, time, lifecycle
+// ---------------------------------------------------------------------------
+
+/// A `CustomHudClicked` from `slot`. Returns true if it was for the kit's layout.
+pub fn on_click(slot: i32, layout_handle: Option<u32>, button: &str) -> bool {
+    if !valid(slot) {
+        return false;
+    }
+    let ours = with(|u| u.entity);
+    match (layout_handle, ours) {
+        (Some(packed), Some(h)) if packed_matches(packed, h) => {}
+        _ => return false,
+    }
+    if button == "win_close" {
+        let on_close = with(|u| {
+            let s = &mut u.slots[slot as usize];
+            let w = s.window.take();
+            s.window_clicks.clear();
+            s.from_hub = None;
+            if w.as_ref().is_some_and(|w| w.plugin == crate::hub::HOST) {
+                // The menu was closed: its trail of pages ends here.
+                crate::flow::reset(slot);
+            }
+            w.and_then(|w| w.spec.on_close.map(|a| (w.plugin, a)))
+        });
+        draw(slot, Parts { window: true, ..NONE });
+        if let Some((plugin, a)) = on_close {
+            dispatch::run_named_for(&plugin, &a.handler, &a.payload, slot);
+        }
+        return true;
+    }
+    let target = with(|u| {
+        let s = &u.slots[slot as usize];
+        s.window_clicks.get(button).or_else(|| s.prompt_clicks.get(button)).cloned()
+    });
+    match target {
+        Some((plugin, a)) if plugin == crate::hub::HOST => crate::hub::host_click(slot, &a),
+        Some((plugin, a)) => dispatch::run_named_for(&plugin, &a.handler, &a.payload, slot),
+        None => {}
+    }
+    true
+}
+
+/// The hub's last tab and page for a player.
+pub fn hub_position(slot: i32) -> (Option<String>, usize) {
+    if !valid(slot) {
+        return (None, 0);
+    }
+    with(|u| (u.slots[slot as usize].hub_tab.clone(), u.slots[slot as usize].hub_page))
+}
+
+pub fn set_hub_position(slot: i32, tab: Option<String>, page: usize) {
+    if valid(slot) {
+        with(|u| {
+            u.slots[slot as usize].hub_tab = tab;
+            u.slots[slot as usize].hub_page = page;
+        });
+    }
+}
+
+pub fn set_from_hub(slot: i32, plugin: Option<String>) {
+    if valid(slot) {
+        with(|u| u.slots[slot as usize].from_hub = plugin);
+    }
+}
+
+/// A toast from the host (generated UI results).
+pub fn host_toast(slot: i32, title: &str, text: &str, tone: &str) {
+    let t = Toast { title: title.into(), text: text.into(), tone: tone.into(), secs: 5.0 };
+    if let Ok(bytes) = rmp_serde::to_vec_named(&t) {
+        call(crate::hub::HOST, slot, UI_TOAST, &bytes);
+    }
+}
+
+/// Closes the host's window (e.g. while the player types a value in chat).
+pub fn close_host_window(slot: i32) {
+    if host_window_open(slot) {
+        call(crate::hub::HOST, slot, UI_CLOSE_WINDOW, &[]);
+    }
+}
+
+/// True if the player's window is the host's (the hub).
+pub fn host_window_open(slot: i32) -> bool {
+    valid(slot) && with(|u| u.slots[slot as usize].window.as_ref().is_some_and(|w| w.plugin == crate::hub::HOST))
+}
+
+/// Shows a window drawn by the host itself (the hub).
+pub fn show_host_window(slot: i32, w: Window) {
+    if !valid(slot) {
+        return;
+    }
+    with(|u| {
+        let s = &mut u.slots[slot as usize];
+        s.window = Some(Owned { plugin: crate::hub::HOST.into(), spec: w });
+        s.from_hub = None;
+    });
+    draw(slot, Parts { window: true, ..NONE });
+}
+
+/// Console testing: a click on `button` from `slot` on the kit's entity.
+pub fn simulate_click(slot: i32, button: &str) -> bool {
+    let h = with(|u| u.entity);
+    on_click(slot, h.map(to_packed), button)
+}
+
+/// Entity handles travel in net messages "packed" (CEntityHandle::ToPackedInt):
+/// index in the low 14 bits, the low 10 bits of the serial above. Our handles are
+/// the full form (15-bit index, serial above).
+pub fn to_packed(handle: u32) -> u32 {
+    (handle & 0x7FFF) | (((handle >> 15) & 0x3FF) << 14)
+}
+
+pub fn packed_matches(packed: u32, handle: u32) -> bool {
+    packed != 0xFF_FFFF && to_packed(handle) == packed
+}
+
+/// Every frame: expire toasts, banners and prompts; redraw after a map change.
+pub fn tick() {
+    let now = Instant::now();
+    let mut redraw: Vec<(i32, Parts)> = Vec::new();
+    let after_map = with(|u| {
+        for (i, s) in u.slots.iter_mut().enumerate() {
+            let mut p = NONE;
+            let before = s.toasts.len();
+            s.toasts.retain(|(_, until)| *until > now);
+            p.toasts = s.toasts.len() != before;
+            if s.banner.as_ref().is_some_and(|(_, until)| *until <= now) {
+                s.banner = None;
+                p.banner = true;
+            }
+            if s.prompt.as_ref().is_some_and(|(_, until)| until.is_some_and(|t| t <= now)) {
+                s.prompt = None;
+                s.prompt_clicks.clear();
+                p.prompt = true;
+            }
+            if p.toasts || p.banner || p.prompt {
+                redraw.push((i as i32, p));
+            }
+        }
+        match u.redraw_at {
+            Some(t) if t <= now => {
+                u.redraw_at = None;
+                true
+            }
+            _ => false,
+        }
+    });
+    for (slot, p) in redraw {
+        draw(slot, p);
+    }
+    if after_map {
+        // Create the entity now rather than on the first player's click: spawning
+        // it takes ~100 ms, which must not land inside a client's command.
+        let _ = entity();
+        let slots: Vec<i32> = with(|u| u.slots.iter().enumerate().filter(|(_, s)| s.redraw).map(|(i, _)| i as i32).collect());
+        for slot in slots {
+            with(|u| u.slots[slot as usize].redraw = false);
+            draw(slot, Parts { status: true, info: true, ..NONE });
+        }
+    }
+}
+
+/// New map: the entity is gone. Windows, prompts and notifications end; a new
+/// entity is created shortly after, and status strips and info panels come back.
+pub fn on_map_start() {
+    with(|u| {
+        u.entity = None;
+        u.redraw_at = Some(Instant::now() + Duration::from_secs(2));
+        for s in &mut u.slots {
+            s.window = None;
+            s.window_clicks.clear();
+            s.prompt = None;
+            s.prompt_clicks.clear();
+            s.toasts.clear();
+            s.banner = None;
+            s.applied.clear();
+            s.redraw = s.status.is_some() || s.info.is_some();
+        }
+    });
+}
+
+/// A player took (or left) the slot: forget everything about it.
+pub fn reset_slot(slot: i32) {
+    if valid(slot) {
+        with(|u| u.slots[slot as usize] = Slot::default());
+    }
+}
+
+/// A plugin was unloaded for good: drop what it drew.
+pub fn drop_plugin(plugin: &str) {
+    let slots: Vec<i32> = with(|u| {
+        let mut touched = Vec::new();
+        for (i, s) in u.slots.iter_mut().enumerate() {
+            let mut t = false;
+            if s.window.as_ref().is_some_and(|w| w.plugin == plugin) {
+                s.window = None;
+                s.window_clicks.clear();
+                t = true;
+            }
+            if s.prompt.as_ref().is_some_and(|(p, _)| p.plugin == plugin) {
+                s.prompt = None;
+                s.prompt_clicks.clear();
+                t = true;
+            }
+            if s.status.as_ref().is_some_and(|x| x.plugin == plugin) {
+                s.status = None;
+                t = true;
+            }
+            if s.info.as_ref().is_some_and(|x| x.plugin == plugin) {
+                s.info = None;
+                t = true;
+            }
+            if t {
+                touched.push(i as i32);
+            }
+        }
+        touched
+    });
+    for slot in slots {
+        draw(slot, ALL);
+    }
+}
+
+/// `!hud`: turns the kit off/on for a player. Returns the new state (true = on).
+pub fn toggle(slot: i32) -> bool {
+    if !valid(slot) {
+        return false;
+    }
+    let on = with(|u| {
+        let s = &mut u.slots[slot as usize];
+        s.off = !s.off;
+        !s.off
+    });
+    draw(slot, ALL);
+    on
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_handles() {
+        // index 204, serial 3 -> full 204 | 3 << 15; packed 204 | 3 << 14
+        let full = 204 | (3 << 15);
+        assert_eq!(to_packed(full), 204 | (3 << 14));
+        assert!(packed_matches(204 | (3 << 14), full));
+        assert!(!packed_matches(205 | (3 << 14), full));
+        assert!(!packed_matches(204 | (4 << 14), full));
+        assert!(!packed_matches(0xFF_FFFF, full));
+        // serials wrap to 10 bits in the packed form
+        let big = 7 | (1025 << 15);
+        assert!(packed_matches(7 | (1 << 14), big));
+    }
+
+    #[test]
+    fn classes() {
+        assert_eq!(step(0.0), "p0");
+        assert_eq!(step(52.0), "p10");
+        assert_eq!(step(100.0), "p20");
+        assert_eq!(step(250.0), "p20");
+        assert_eq!(step(f32::NAN), "p0");
+        assert_eq!(accent(""), Some("acc-teal".into()));
+        assert_eq!(accent("gold"), Some("acc-gold".into()));
+        assert_eq!(accent("pink"), None);
+        assert_eq!(tone("warn"), Some("tone-warn".into()));
+        assert_eq!(tone(""), None);
+        assert_eq!(icon("m-de_mirage"), Some("ic-m-de_mirage".into()));
+        assert_eq!(icon("x y"), None);
+        assert_eq!(icon(""), None);
+    }
+
+    #[test]
+    fn layout_has_every_id() {
+        let xml = include_str!("../../../addon/panorama/layout/custom_game/csrs_ui.xml");
+        let mut ids: Vec<String> = ["ui", "win", "win_back", "win_close", "w_tabs", "w_chips", "w_text", "w_tiles", "w_list", "w_grid", "w_pager", "w_foot",
+            "pg_prev", "pg_next", "st", "st_badge", "st_hint", "info", "i_title", "ibar", "ibar_fill", "toasts", "banner", "vote"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        ids.extend((0..TABS).map(|i| format!("tab{i}")));
+        ids.extend((0..CHIPS).map(|i| format!("chip{i}")));
+        for i in 0..TILES {
+            ids.push(format!("tile{i}"));
+            ids.push(format!("tile{i}_img"));
+        }
+        for i in 0..ROWS {
+            ids.extend([format!("row{i}"), format!("row{i}_hit"), format!("row{i}_ic")]);
+            ids.extend((0..ROW_ACTIONS).map(|a| format!("row{i}_a{a}")));
+        }
+        for r in 0..GRID_ROWS {
+            ids.extend([format!("grow{r}"), format!("grow{r}_h")]);
+            ids.extend((0..GRID_COLS).map(|c| format!("cell{r}_{c}")));
+        }
+        ids.extend((0..STATUS_SEGS).map(|i| format!("st{i}")));
+        ids.extend((0..INFO_LINES).map(|i| format!("il{i}")));
+        ids.extend((0..TOASTS).map(|i| format!("toast{i}")));
+        for i in 0..PROMPT_OPTIONS {
+            ids.extend([format!("vopt{i}"), format!("vopt{i}_bar")]);
+        }
+        for id in ids {
+            assert!(xml.contains(&format!("id=\"{id}\"")), "layout lacks id {id}");
+        }
+        let vars = ["w_title", "w_sub", "w_text", "w_page", "w_foot", "tab5", "chip7", "ti7", "ts7", "r9", "rs9", "rm9", "ra9_1", "gh5", "c5_3", "st_b", "st3", "st_h",
+            "i_title", "ik7", "iv7", "i_bar", "tt3", "tx3", "bn_t", "bn_s", "v_q", "vo4", "vc4", "v_foot"];
+        for v in vars {
+            assert!(xml.contains(&format!("{{s:{v}}}")), "layout lacks {{s:{v}}}");
+        }
+        // Every icon class the SDK offers exists in the generated stylesheet.
+        let css = include_str!("../../../addon/panorama/styles/custom_game/csrs_ui_gen.css");
+        for c in ["ic-w-ak47", "ic-w-smokegrenade", "ic-w-incgrenade", "ic-m-de_mirage", "ic-m-de_dust2", "p0", "p20", "acc-grey"] {
+            assert!(css.contains(&format!(".{c} ")), "stylesheet lacks .{c}");
+        }
+    }
+}

@@ -1,0 +1,783 @@
+//! The csrs UI kit: windows, a status strip, an info panel, toasts, a banner and
+//! prompts, drawn on the player's screen from one shared Panorama layout (the
+//! `csrs_ui` Workshop addon, built from `addon/`). Every plugin uses the same kit,
+//! so players download it once.
+//!
+//! Like menus, the host owns the UI: you describe what to show, and clicks run
+//! your `#[handler]` with the payload you attached (`ctx.caller()` is the player).
+//! To change what is shown, show it again. Parts are independent: one plugin can
+//! own a player's window while another shows the info panel.
+//!
+//! ```ignore
+//! use csrs::ui::{self, act, Accent, Row, Window};
+//!
+//! #[command("shop")]
+//! fn shop(ctx: &mut Ctx, p: Player) -> CmdResult {
+//!     if !ui::enabled(p) {
+//!         return shop_chat_menu(ctx, p);        // no addon / player turned it off
+//!     }
+//!     Window::new("Shop")
+//!         .accent(Accent::Gold)
+//!         .row(Row::new("AK-47").subtitle("$2700").weapon("ak47").on_click(act("buy", &"weapon_ak47")))
+//!         .row(Row::new("AWP").subtitle("$4750").weapon("awp").on_click(act("buy", &"weapon_awp")))
+//!         .show(p);
+//!     Ok(())
+//! }
+//!
+//! #[handler]
+//! fn buy(ctx: &mut Ctx, weapon: String) -> Result<()> { ... }
+//! ```
+//!
+//! Pool sizes (extra items are dropped): 6 tabs, 8 chips, 8 tiles, 10 rows with 2
+//! buttons each, 6 grid rows of 4 cells, 4 status segments, 8 info lines, 4
+//! toasts, 5 prompt options.
+
+use csrs_abi::Bytes;
+pub use csrs_abi::ui::Action;
+use csrs_abi::ui::{self as spec, *};
+use serde::Serialize;
+
+use crate::{Player, host, private};
+
+/// An action for a click: runs `#[handler] fn <handler>(ctx, payload)`.
+pub fn act<P: Serialize + ?Sized>(handler: &str, payload: &P) -> Action {
+    Action { handler: handler.to_string(), payload: rmp_serde::to_vec(payload).unwrap_or_default() }
+}
+
+/// An action whose handler takes no payload (`fn h(ctx: &mut Ctx)`).
+pub fn act0(handler: &str) -> Action {
+    act(handler, &())
+}
+
+fn send<T: Serialize>(p: Player, op: u32, value: &T) -> bool {
+    let bytes = rmp_serde::to_vec_named(value).unwrap_or_default();
+    unsafe { (host().ui)(private::plugin_id(), p.slot, op, Bytes::new(&bytes)) != 0 }
+}
+
+fn op(p: Player, op: u32) -> bool {
+    unsafe { (host().ui)(private::plugin_id(), p.slot, op, Bytes::new(&[])) != 0 }
+}
+
+/// True if the kit is on for this player (server setting, not turned off with `!hud`,
+/// not a bot). Fall back to chat menus when it is off.
+pub fn enabled(p: Player) -> bool {
+    op(p, UI_ENABLED)
+}
+
+/// Closes your window (not another plugin's).
+pub fn close(p: Player) -> bool {
+    op(p, UI_CLOSE_WINDOW)
+}
+
+/// True if your window is open for the player.
+pub fn is_open(p: Player) -> bool {
+    op(p, UI_WINDOW_OPEN)
+}
+
+pub fn clear_status(p: Player) -> bool {
+    op(p, UI_CLEAR_STATUS)
+}
+
+pub fn clear_info(p: Player) -> bool {
+    op(p, UI_CLEAR_INFO)
+}
+
+pub fn close_prompt(p: Player) -> bool {
+    op(p, UI_CLOSE_PROMPT)
+}
+
+/// Opens the `!menu` hub for the player (chat menu without the kit).
+pub fn open_hub(p: Player) -> bool {
+    op(p, UI_OPEN_HUB)
+}
+
+/// Opens the hub on a section: "play", "me", "admin" (or one from the server's `menu.toml`).
+pub fn open_hub_tab(p: Player, tab: &str) -> bool {
+    send(p, UI_OPEN_HUB, &tab)
+}
+
+/// Opens the form of one of your plugin's `#[action]`s for the player, with the
+/// first arguments filled in (what typing the command without arguments does).
+pub fn start_action(p: Player, action: &str, args: &[&str]) -> bool {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    send(p, UI_START_ACTION, &(action, args))
+}
+
+/// A click that opens the page of one of your plugin's action groups
+/// (`#[action(group = "maps")]`): the generated list of what the player may run.
+pub fn open_group(group: &str) -> Action {
+    Action { handler: format!("{CORE_ACTION_PREFIX}group_self"), payload: rmp_serde::to_vec(group).unwrap_or_default() }
+}
+
+/// A click that runs one of your plugin's `#[action]`s through the standard UI
+/// flow (asking for missing parameters in the hub's window, confirming, showing
+/// the result): `ui::run_action("kick", &["#3"])`.
+pub fn run_action(action: &str, args: &[&str]) -> Action {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    Action { handler: format!("{CORE_ACTION_PREFIX}act_self"), payload: rmp_serde::to_vec(&(action, args)).unwrap_or_default() }
+}
+
+/// A click action that goes back to the hub (e.g. for your own back button).
+pub fn hub_action() -> Action {
+    Action { handler: format!("{CORE_ACTION_PREFIX}hub"), payload: rmp_serde::to_vec(&()).unwrap_or_default() }
+}
+
+// ---------------------------------------------------------------------------
+// Styles
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Accent {
+    #[default]
+    Teal,
+    Blue,
+    Orange,
+    Red,
+    Purple,
+    Green,
+    Gold,
+    Grey,
+}
+
+impl Accent {
+    fn name(self) -> &'static str {
+        match self {
+            Accent::Teal => "teal",
+            Accent::Blue => "blue",
+            Accent::Orange => "orange",
+            Accent::Red => "red",
+            Accent::Purple => "purple",
+            Accent::Green => "green",
+            Accent::Gold => "gold",
+            Accent::Grey => "grey",
+        }
+    }
+}
+
+/// Text colour of rows, status segments and info lines; colour of toasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Bad,
+    Warn,
+    Info,
+    Muted,
+}
+
+impl Tone {
+    fn name(self) -> &'static str {
+        match self {
+            Tone::Good => "good",
+            Tone::Bad => "bad",
+            Tone::Warn => "warn",
+            Tone::Info => "info",
+            Tone::Muted => "muted",
+        }
+    }
+}
+
+fn tone(t: Option<Tone>) -> String {
+    t.map(|t| t.name().to_string()).unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Position {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Width {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+/// Pictures available in the kit (the game's own images).
+pub struct Image;
+
+impl Image {
+    /// A weapon render: `"ak47"` or `"weapon_ak47"`, grenades, knives, `"c4"`, `"taser"`,
+    /// `"ct_gloves"` / `"t_gloves"`.
+    pub fn weapon(name: &str) -> String {
+        format!("w-{}", name.strip_prefix("weapon_").unwrap_or(name))
+    }
+    /// A map screenshot: `"de_mirage"`, ... (official maps; `"random"` for a placeholder).
+    pub fn map(name: &str) -> String {
+        format!("m-{name}")
+    }
+    /// One of the game's UI icons (`panorama/images/icons/ui/<name>`, list in
+    /// `addon/ui_icons.txt`): `"settings"`, `"player"`, `"ban_global"`, `"votekick"`,
+    /// `"votechangelevel"`, `"servers"`, `"shield"`, `"trophy"`, `"timer"`, ...
+    pub fn icon(name: &str) -> String {
+        format!("i-{name}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
+
+/// A tile with a picture (4 per line, 8 in all): maps, weapons, modes.
+#[derive(Debug, Clone, Default)]
+pub struct Tile(spec::Tile);
+
+impl Tile {
+    pub fn new(title: impl Into<String>) -> Tile {
+        Tile(spec::Tile { title: title.into(), ..Default::default() })
+    }
+    pub fn subtitle(mut self, s: impl Into<String>) -> Tile {
+        self.0.sub = s.into();
+        self
+    }
+    /// Picture: [`Image::map`] / [`Image::weapon`].
+    pub fn image(mut self, image: String) -> Tile {
+        self.0.image = image;
+        self
+    }
+    pub fn map(self, map: &str) -> Tile {
+        self.image(Image::map(map))
+    }
+    pub fn weapon(self, weapon: &str) -> Tile {
+        self.image(Image::weapon(weapon))
+    }
+    /// One of the game's UI icons ([`Image::icon`]).
+    pub fn icon(self, name: &str) -> Tile {
+        self.image(Image::icon(name))
+    }
+    /// Big text instead of a picture ("5v5", "BAN").
+    pub fn glyph(mut self, text: impl Into<String>) -> Tile {
+        self.0.glyph = text.into();
+        self
+    }
+    pub fn active(mut self, on: bool) -> Tile {
+        self.0.active = on;
+        self
+    }
+    pub fn disabled(mut self, on: bool) -> Tile {
+        self.0.disabled = on;
+        self
+    }
+    /// Crossed out (e.g. a banned map).
+    pub fn struck(mut self, on: bool) -> Tile {
+        self.0.struck = on;
+        self
+    }
+    pub fn on_click(mut self, a: Action) -> Tile {
+        self.0.action = Some(a);
+        self
+    }
+}
+
+/// A list row: optional picture, title, subtitle, meta text on the right, a click
+/// action and up to two buttons.
+#[derive(Debug, Clone, Default)]
+pub struct Row(spec::Row);
+
+impl Row {
+    pub fn new(title: impl Into<String>) -> Row {
+        Row(spec::Row { title: title.into(), ..Default::default() })
+    }
+    pub fn subtitle(mut self, s: impl Into<String>) -> Row {
+        self.0.sub = s.into();
+        self
+    }
+    pub fn meta(mut self, s: impl Into<String>) -> Row {
+        self.0.meta = s.into();
+        self
+    }
+    pub fn image(mut self, image: String) -> Row {
+        self.0.icon = image;
+        self
+    }
+    pub fn weapon(self, weapon: &str) -> Row {
+        self.image(Image::weapon(weapon))
+    }
+    pub fn map(self, map: &str) -> Row {
+        self.image(Image::map(map))
+    }
+    pub fn tone(mut self, t: Tone) -> Row {
+        self.0.tone = t.name().into();
+        self
+    }
+    pub fn active(mut self, on: bool) -> Row {
+        self.0.active = on;
+        self
+    }
+    pub fn disabled(mut self, on: bool) -> Row {
+        self.0.disabled = on;
+        self
+    }
+    pub fn on_click(mut self, a: Action) -> Row {
+        self.0.action = Some(a);
+        self
+    }
+    pub fn button(self, label: impl Into<String>, a: Action) -> Row {
+        self.styled_button(label, "", a)
+    }
+    /// Highlighted with the window's accent.
+    pub fn primary_button(self, label: impl Into<String>, a: Action) -> Row {
+        self.styled_button(label, "primary", a)
+    }
+    pub fn danger_button(self, label: impl Into<String>, a: Action) -> Row {
+        self.styled_button(label, "danger", a)
+    }
+    fn styled_button(mut self, label: impl Into<String>, style: &str, a: Action) -> Row {
+        self.0.actions.push(RowAction { label: label.into(), style: style.into(), action: Some(a) });
+        self
+    }
+}
+
+/// A grid button (toggle or action).
+#[derive(Debug, Clone, Default)]
+pub struct Cell(spec::Cell);
+
+impl Cell {
+    pub fn new(label: impl Into<String>) -> Cell {
+        Cell(spec::Cell { label: label.into(), ..Default::default() })
+    }
+    /// Lit (a toggle that is on).
+    pub fn active(mut self, on: bool) -> Cell {
+        self.0.active = on;
+        self
+    }
+    pub fn disabled(mut self, on: bool) -> Cell {
+        self.0.disabled = on;
+        self
+    }
+    pub fn danger(mut self) -> Cell {
+        self.0.style = "danger".into();
+        self
+    }
+    pub fn on_click(mut self, a: Action) -> Cell {
+        self.0.action = Some(a);
+        self
+    }
+}
+
+/// The window. Sections appear only when used, in this order: tabs, chips, text,
+/// tiles, list rows, grid, pager, footer. One window per player at a time.
+#[derive(Debug, Clone, Default)]
+pub struct Window(spec::Window);
+
+impl Window {
+    pub fn new(title: impl Into<String>) -> Window {
+        Window(spec::Window { title: title.into(), ..Default::default() })
+    }
+    pub fn subtitle(mut self, s: impl Into<String>) -> Window {
+        self.0.subtitle = s.into();
+        self
+    }
+    pub fn accent(mut self, a: Accent) -> Window {
+        self.0.accent = a.name().into();
+        self
+    }
+    pub fn position(mut self, p: Position) -> Window {
+        self.0.position = match p {
+            Position::Left => "left",
+            Position::Center => "center",
+            Position::Right => "right",
+        }
+        .into();
+        self
+    }
+    pub fn width(mut self, w: Width) -> Window {
+        self.0.width = match w {
+            Width::Small => "s",
+            Width::Medium => "m",
+            Width::Large => "l",
+        }
+        .into();
+        self
+    }
+    /// Keep this window's own position and width when it is opened from the hub
+    /// (by default hub-launched windows take the hub's frame, for consistency).
+    pub fn floating(mut self) -> Window {
+        self.0.floating = true;
+        self
+    }
+    /// Hide the close button (the player must pick something).
+    pub fn not_closable(mut self) -> Window {
+        self.0.closable = false;
+        self
+    }
+    /// Shows a back arrow in the header.
+    pub fn back(mut self, a: Action) -> Window {
+        self.0.back = Some(a);
+        self
+    }
+    /// Runs when the player closes the window with its close button.
+    pub fn on_close(mut self, a: Action) -> Window {
+        self.0.on_close = Some(a);
+        self
+    }
+    pub fn tab(mut self, label: impl Into<String>, active: bool, a: Action) -> Window {
+        self.0.tabs.push(spec::Tab { label: label.into(), active, action: Some(a) });
+        self
+    }
+    /// A filter chip (small rounded toggle above the content).
+    pub fn chip(mut self, label: impl Into<String>, active: bool, a: Action) -> Window {
+        self.0.chips.push(spec::Tab { label: label.into(), active, action: Some(a) });
+        self
+    }
+    /// A paragraph (wraps).
+    pub fn text(mut self, s: impl Into<String>) -> Window {
+        self.0.text = s.into();
+        self
+    }
+    pub fn tile(mut self, t: Tile) -> Window {
+        self.0.tiles.push(t.0);
+        self
+    }
+    pub fn row(mut self, r: Row) -> Window {
+        self.0.rows.push(r.0);
+        self
+    }
+    pub fn rows(mut self, rows: impl IntoIterator<Item = Row>) -> Window {
+        self.0.rows.extend(rows.into_iter().map(|r| r.0));
+        self
+    }
+    /// A line of up to 4 buttons, with an optional heading ("" = none).
+    pub fn grid(mut self, heading: impl Into<String>, cells: impl IntoIterator<Item = Cell>) -> Window {
+        self.0.grid.push(GridRow { title: heading.into(), cells: cells.into_iter().map(|c| c.0).collect() });
+        self
+    }
+    /// "‹ label ›" navigation; `None` disables an arrow.
+    pub fn pager(mut self, label: impl Into<String>, prev: Option<Action>, next: Option<Action>) -> Window {
+        self.0.pager = Some(Pager { label: label.into(), prev, next });
+        self
+    }
+    pub fn footer(mut self, s: impl Into<String>) -> Window {
+        self.0.footer = s.into();
+        self
+    }
+    /// Opens (or replaces) the player's window and gives them a cursor.
+    pub fn show(&self, p: Player) -> bool {
+        send(p, UI_WINDOW, &self.0)
+    }
+}
+
+/// Splits `items` into pages of `per_page`: the items of `page` (clamped) and
+/// (page shown, page count).
+pub fn page<T>(items: &[T], page: usize, per_page: usize) -> (&[T], usize, usize) {
+    let per = per_page.max(1);
+    let pages = items.len().div_ceil(per).max(1);
+    let page = page.min(pages - 1);
+    let start = (page * per).min(items.len());
+    (&items[start..(start + per).min(items.len())], page, pages)
+}
+
+// ---------------------------------------------------------------------------
+// Status strip, info panel, toasts, banner, prompt
+// ---------------------------------------------------------------------------
+
+/// The strip at the top of the screen: a badge, up to 4 text segments and a hint.
+#[derive(Debug, Clone, Default)]
+pub struct Status(spec::Status);
+
+impl Status {
+    pub fn new() -> Status {
+        Status::default()
+    }
+    pub fn badge(mut self, s: impl Into<String>) -> Status {
+        self.0.badge = s.into();
+        self
+    }
+    pub fn accent(mut self, a: Accent) -> Status {
+        self.0.accent = a.name().into();
+        self
+    }
+    pub fn segment(mut self, text: impl Into<String>, t: Option<Tone>) -> Status {
+        self.0.segments.push(Segment { text: text.into(), tone: tone(t) });
+        self
+    }
+    pub fn hint(mut self, s: impl Into<String>) -> Status {
+        self.0.hint = s.into();
+        self
+    }
+    pub fn show(&self, p: Player) -> bool {
+        send(p, UI_STATUS, &self.0)
+    }
+}
+
+/// A side panel of key/value lines with an optional progress bar.
+#[derive(Debug, Clone, Default)]
+pub struct Info(spec::Info);
+
+impl Info {
+    pub fn new(title: impl Into<String>) -> Info {
+        Info(spec::Info { title: title.into(), ..Default::default() })
+    }
+    pub fn accent(mut self, a: Accent) -> Info {
+        self.0.accent = a.name().into();
+        self
+    }
+    /// Right side of the screen (default: left).
+    pub fn right(mut self) -> Info {
+        self.0.position = "right".into();
+        self
+    }
+    pub fn line(self, key: impl Into<String>, value: impl Into<String>) -> Info {
+        self.line_tone(key, value, None)
+    }
+    pub fn line_tone(mut self, key: impl Into<String>, value: impl Into<String>, t: Option<Tone>) -> Info {
+        self.0.lines.push(InfoLine { key: key.into(), value: value.into(), tone: tone(t) });
+        self
+    }
+    /// A bar filled to `percent` (0..=100, 5% steps) with a caption.
+    pub fn bar(mut self, percent: f32, label: impl Into<String>) -> Info {
+        self.0.bar = Some(Bar { percent, label: label.into() });
+        self
+    }
+    pub fn show(&self, p: Player) -> bool {
+        send(p, UI_INFO, &self.0)
+    }
+}
+
+/// A notification card (bottom right, up to 4 stacked, gone after `secs`).
+#[derive(Debug, Clone, Default)]
+pub struct Toast(spec::Toast);
+
+impl Toast {
+    pub fn new(title: impl Into<String>) -> Toast {
+        Toast(spec::Toast { title: title.into(), ..Default::default() })
+    }
+    pub fn text(mut self, s: impl Into<String>) -> Toast {
+        self.0.text = s.into();
+        self
+    }
+    pub fn tone(mut self, t: Tone) -> Toast {
+        self.0.tone = t.name().into();
+        self
+    }
+    /// Seconds on screen (default 4).
+    pub fn secs(mut self, s: f32) -> Toast {
+        self.0.secs = s;
+        self
+    }
+    pub fn show(&self, p: Player) -> bool {
+        send(p, UI_TOAST, &self.0)
+    }
+}
+
+/// A big title across the upper screen ("KNIFE ROUND"), gone after `secs`.
+#[derive(Debug, Clone, Default)]
+pub struct Banner(spec::Banner);
+
+impl Banner {
+    pub fn new(title: impl Into<String>) -> Banner {
+        Banner(spec::Banner { title: title.into(), ..Default::default() })
+    }
+    pub fn subtitle(mut self, s: impl Into<String>) -> Banner {
+        self.0.sub = s.into();
+        self
+    }
+    pub fn accent(mut self, a: Accent) -> Banner {
+        self.0.accent = a.name().into();
+        self
+    }
+    /// Seconds on screen (default 3).
+    pub fn secs(mut self, s: f32) -> Banner {
+        self.0.secs = s;
+        self
+    }
+    pub fn show(&self, p: Player) -> bool {
+        send(p, UI_BANNER, &self.0)
+    }
+}
+
+/// A card with a question and up to 5 options: votes, confirmations, quick choices.
+#[derive(Debug, Clone, Default)]
+pub struct Prompt(spec::Prompt);
+
+impl Prompt {
+    pub fn new(question: impl Into<String>) -> Prompt {
+        Prompt(spec::Prompt { question: question.into(), capture: true, ..Default::default() })
+    }
+    pub fn accent(mut self, a: Accent) -> Prompt {
+        self.0.accent = a.name().into();
+        self
+    }
+    pub fn option(self, label: impl Into<String>, a: Action) -> Prompt {
+        self.option_with(label, "", 0.0, false, a)
+    }
+    /// An option with right-aligned text (e.g. a vote count), a bar (0..=100) and whether
+    /// it is the player's current choice.
+    pub fn option_with(mut self, label: impl Into<String>, count: impl Into<String>, percent: f32, chosen: bool, a: Action) -> Prompt {
+        self.0.options.push(PromptOption { label: label.into(), count: count.into(), percent, active: chosen, disabled: false, action: Some(a) });
+        self
+    }
+    pub fn footer(mut self, s: impl Into<String>) -> Prompt {
+        self.0.footer = s.into();
+        self
+    }
+    /// Closes by itself after this many seconds.
+    pub fn secs(mut self, s: f32) -> Prompt {
+        self.0.secs = s;
+        self
+    }
+    /// Don't take the mouse: the player answers another way (chat, keys).
+    pub fn no_cursor(mut self) -> Prompt {
+        self.0.capture = false;
+        self
+    }
+    pub fn show(&self, p: Player) -> bool {
+        send(p, UI_PROMPT, &self.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The !menu hub
+// ---------------------------------------------------------------------------
+
+/// A tile on the `!menu` hub. The menu is for players, so it is curated: nothing
+/// is on it unless a plugin puts it there. Return the few things a player looks
+/// for from a `#[menu_entries]` function:
+///
+/// ```ignore
+/// #[menu_entries]
+/// fn entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
+///     vec![
+///         // Your own window.
+///         MenuEntry::new("Practice", act0("open_practice")).id("practice").weapon("smokegrenade"),
+///         // One action (its form, if it has parameters).
+///         MenuEntry::action("Spray", "spray").section("me").icon("spray"),
+///         // A page listing a group of actions.
+///         MenuEntry::group("Maps", "maps").section("admin").icon("map"),
+///     ]
+/// }
+/// ```
+///
+/// Tiles for actions and groups only show to players who may run them, and
+/// `permission` hides any tile. The server owner can move, rename or hide
+/// tiles in `configs/menu.toml` by `<plugin>.<id>`. Windows your action opens
+/// get a back arrow to the hub automatically. Everything else stays reachable
+/// as commands and on the menu's "Commands" page.
+#[derive(Debug, Clone, Default)]
+pub struct MenuEntry(spec::MenuEntry);
+
+impl MenuEntry {
+    pub fn new(title: impl Into<String>, action: Action) -> MenuEntry {
+        MenuEntry(spec::MenuEntry { title: title.into(), action: Some(action), ..Default::default() })
+    }
+    /// A tile that runs one of your `#[action]`s (asking for its parameters).
+    pub fn action(title: impl Into<String>, action: &str) -> MenuEntry {
+        MenuEntry::new(title, run_action(action, &[])).id(action)
+    }
+    /// A tile that opens the page of one of your action groups.
+    pub fn group(title: impl Into<String>, group: &str) -> MenuEntry {
+        MenuEntry::new(title, open_group(group)).id(group)
+    }
+    /// Name of the tile in the server's `menu.toml` (`<plugin>.<id>`).
+    pub fn id(mut self, id: impl Into<String>) -> MenuEntry {
+        self.0.id = id.into();
+        self
+    }
+    pub fn subtitle(mut self, s: impl Into<String>) -> MenuEntry {
+        self.0.subtitle = s.into();
+        self
+    }
+    /// Where it goes: "play" (default: things to do), "me" (personal) or "admin".
+    pub fn section(mut self, c: impl Into<String>) -> MenuEntry {
+        self.0.category = c.into();
+        self
+    }
+    #[doc(hidden)]
+    pub fn category(self, c: impl Into<String>) -> MenuEntry {
+        self.section(c)
+    }
+    /// Position in the tab (lower first).
+    pub fn order(mut self, o: i32) -> MenuEntry {
+        self.0.order = o;
+        self
+    }
+    /// Only players with this permission node see it.
+    pub fn permission(mut self, node: impl Into<String>) -> MenuEntry {
+        self.0.permission = node.into();
+        self
+    }
+    pub fn image(mut self, image: String) -> MenuEntry {
+        self.0.image = image;
+        self
+    }
+    pub fn icon(self, name: &str) -> MenuEntry {
+        self.image(Image::icon(name))
+    }
+    pub fn weapon(self, name: &str) -> MenuEntry {
+        self.image(Image::weapon(name))
+    }
+    pub fn map(self, name: &str) -> MenuEntry {
+        self.image(Image::map(name))
+    }
+    pub fn glyph(mut self, text: impl Into<String>) -> MenuEntry {
+        self.0.glyph = text.into();
+        self
+    }
+    /// What matters right now ("your turn", the running mode): lit and first.
+    pub fn highlight(mut self, on: bool) -> MenuEntry {
+        self.0.highlight = on;
+        self
+    }
+}
+
+#[doc(hidden)]
+pub fn __encode_entries(entries: Vec<MenuEntry>) -> Vec<spec::MenuEntry> {
+    entries.into_iter().map(|e| e.0).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builders_fill_the_spec() {
+        let w = Window::new("Veto")
+            .accent(Accent::Gold)
+            .position(Position::Right)
+            .tab("A", true, act0("tab_a"))
+            .tile(Tile::new("Mirage").map("de_mirage").struck(true))
+            .row(Row::new("AK").weapon("weapon_ak47").tone(Tone::Good).button("Buy", act("buy", &7u32)))
+            .grid("Toggles", [Cell::new("Noclip").active(true)])
+            .pager("1 / 2", None, Some(act0("next")));
+        let s = &w.0;
+        assert_eq!(s.accent, "gold");
+        assert_eq!(s.position, "right");
+        assert_eq!(s.tiles[0].image, "m-de_mirage");
+        assert_eq!(s.rows[0].icon, "w-ak47");
+        assert_eq!(s.rows[0].tone, "good");
+        assert_eq!(s.rows[0].actions[0].action.as_ref().unwrap().payload, rmp_serde::to_vec(&7u32).unwrap());
+        assert!(s.grid[0].cells[0].active);
+        assert!(s.pager.as_ref().unwrap().prev.is_none());
+        // Round trip through the wire format.
+        let bytes = rmp_serde::to_vec_named(s).unwrap();
+        let back: spec::Window = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(&back, s);
+    }
+
+    #[test]
+    fn older_hosts_and_plugins_understand_each_other() {
+        // A spec with fields this build doesn't know, and missing ones, still decodes.
+        #[derive(Serialize)]
+        struct Future {
+            title: &'static str,
+            sparkles: u32,
+        }
+        let bytes = rmp_serde::to_vec_named(&Future { title: "x", sparkles: 3 }).unwrap();
+        let w: spec::Window = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(w.title, "x");
+        assert!(w.closable);
+    }
+
+    #[test]
+    fn paging() {
+        let v: Vec<u32> = (0..23).collect();
+        assert_eq!(page(&v, 0, 10), (&v[0..10], 0, 3));
+        assert_eq!(page(&v, 2, 10), (&v[20..23], 2, 3));
+        assert_eq!(page(&v, 7, 10), (&v[20..23], 2, 3));
+        let e: Vec<u32> = vec![];
+        assert_eq!(page(&e, 0, 10).2, 1);
+    }
+}

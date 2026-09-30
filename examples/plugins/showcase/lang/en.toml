@@ -1,0 +1,1 @@
+greeting = "{green}Hello{default}, {name}! Amount is {amount}."

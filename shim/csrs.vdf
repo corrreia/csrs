@@ -1,0 +1,5 @@
+"Metamod Plugin"
+{
+	"alias"	"csrs"
+	"file"	"addons/csrs/bin/linuxsteamrt64/csrs"
+}

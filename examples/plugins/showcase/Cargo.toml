@@ -1,0 +1,6 @@
+# Optional: only [dependencies] and [package] metadata are used; csrs is provided.
+[package]
+version = "0.3.0"
+description = "Exercises every csrs feature"
+
+[dependencies]

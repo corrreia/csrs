@@ -1,0 +1,303 @@
+//! Persistent records in the plugin store (`data/store.json`): bans, mutes and gags
+//! keyed by SteamID64, and the audit log.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+
+use csrs::prelude::*;
+
+use crate::{config, util};
+
+/// What a record punishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Kind {
+    Ban,
+    Mute,
+    Gag,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Ban, Kind::Mute, Kind::Gag];
+
+    fn key(self) -> &'static str {
+        match self {
+            Kind::Ban => "bans",
+            Kind::Mute => "mutes",
+            Kind::Gag => "gags",
+        }
+    }
+
+    /// Permission node to add or lift this kind of record.
+    pub fn node(self) -> &'static str {
+        match self {
+            Kind::Ban => "admin.ban",
+            Kind::Mute => "admin.mute",
+            Kind::Gag => "admin.gag",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Ban => "ban",
+            Kind::Mute => "mute",
+            Kind::Gag => "gag",
+        }
+    }
+}
+
+/// One ban, mute or gag.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    /// The player's name when punished ("" for offline bans by SteamID).
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub admin: String,
+    /// 0 = the server console.
+    #[serde(default)]
+    pub admin_sid: u64,
+    pub created: u64,
+    /// Unix time it ends; `None` = permanent.
+    pub expires: Option<u64>,
+}
+
+impl Record {
+    pub fn active(&self, now: u64) -> bool {
+        self.expires.is_none_or(|e| e > now)
+    }
+
+    /// Seconds left (`None` = permanent).
+    pub fn remaining(&self, now: u64) -> Option<u64> {
+        self.expires.map(|e| e.saturating_sub(now))
+    }
+}
+
+pub type Records = BTreeMap<u64, Record>;
+
+/// Removes expired records; returns the SteamIDs removed.
+pub fn prune(records: &mut Records, now: u64) -> Vec<u64> {
+    let gone: Vec<u64> = records.iter().filter(|(_, r)| !r.active(now)).map(|(id, _)| *id).collect();
+    for id in &gone {
+        records.remove(id);
+    }
+    gone
+}
+
+/// All active records of a kind.
+pub fn load(ctx: &Ctx, kind: Kind) -> Records {
+    let mut r: Records = ctx.store().get(kind.key()).unwrap_or_default();
+    prune(&mut r, util::now());
+    r
+}
+
+pub fn save(ctx: &Ctx, kind: Kind, records: &Records) {
+    if let Err(e) = ctx.store().set(kind.key(), records) {
+        error!("admin: could not save {}: {}", kind.key(), e.message());
+    }
+}
+
+/// The active record for a SteamID.
+pub fn get(ctx: &Ctx, kind: Kind, sid: u64) -> Option<Record> {
+    if sid == 0 {
+        return None;
+    }
+    let r: Records = ctx.store().get(kind.key()).unwrap_or_default();
+    r.get(&sid).filter(|r| r.active(util::now())).cloned()
+}
+
+pub fn put(ctx: &Ctx, kind: Kind, sid: u64, rec: Record) {
+    let mut all = load(ctx, kind);
+    all.insert(sid, rec);
+    save(ctx, kind, &all);
+}
+
+/// Removes a record; returns it if there was an active one.
+pub fn take(ctx: &Ctx, kind: Kind, sid: u64) -> Option<Record> {
+    let mut all = load(ctx, kind);
+    let r = all.remove(&sid);
+    save(ctx, kind, &all);
+    r
+}
+
+/// Drops expired records of every kind; returns (kind, steamid) of what expired.
+pub fn expire_all(ctx: &Ctx) -> Vec<(Kind, u64)> {
+    let now = util::now();
+    let mut out = Vec::new();
+    for kind in Kind::ALL {
+        let mut r: Records = ctx.store().get(kind.key()).unwrap_or_default();
+        let gone = prune(&mut r, now);
+        if !gone.is_empty() {
+            save(ctx, kind, &r);
+            out.extend(gone.into_iter().map(|id| (kind, id)));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Audit log
+// ---------------------------------------------------------------------------
+
+const K_LOG: &str = "log";
+
+/// One admin action. Shown translated for the viewer (`log_<action>` keys).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub at: u64,
+    pub admin: String,
+    pub admin_sid: u64,
+    /// kick, slay, respawn, team, ban, unban, mute, unmute, gag, ungag, map, mapvote,
+    /// vote_cancel, server, announce, plugin, group_add, group_remove.
+    pub action: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub target_sid: u64,
+    #[serde(default)]
+    pub reason: String,
+    /// Punishment length: `Some(None)` = permanent.
+    #[serde(default)]
+    pub duration: Option<Option<u64>>,
+    /// Anything else (team, map, command, group, text).
+    #[serde(default)]
+    pub extra: String,
+}
+
+impl LogEntry {
+    pub fn new(ctx: &Ctx, action: &str) -> LogEntry {
+        let who = ctx.caller();
+        LogEntry {
+            at: util::now(),
+            admin: who.name(),
+            admin_sid: who.player().map(|p| p.steamid()).unwrap_or(0),
+            action: action.into(),
+            ..Default::default()
+        }
+    }
+    pub fn target(mut self, p: Player) -> LogEntry {
+        self.target = p.name();
+        self.target_sid = p.steamid();
+        self
+    }
+    pub fn target_sid(mut self, name: &str, sid: u64) -> LogEntry {
+        self.target = name.into();
+        self.target_sid = sid;
+        self
+    }
+    pub fn reason(mut self, r: &str) -> LogEntry {
+        self.reason = r.into();
+        self
+    }
+    pub fn duration(mut self, d: Option<u64>) -> LogEntry {
+        self.duration = Some(d);
+        self
+    }
+    pub fn extra(mut self, e: impl Into<String>) -> LogEntry {
+        self.extra = e.into();
+        self
+    }
+
+    /// One English line for the server console and audit.log.
+    pub fn line(&self) -> String {
+        let mut s = format!("{} ({}) {}", self.admin, if self.admin_sid == 0 { "console".into() } else { self.admin_sid.to_string() }, self.action);
+        match (self.target.is_empty(), self.target_sid) {
+            (true, 0) => {}
+            (true, sid) => s.push_str(&format!(" {sid}")),
+            (false, 0) => s.push_str(&format!(" {}", self.target)),
+            (false, sid) => s.push_str(&format!(" {} ({sid})", self.target)),
+        }
+        if let Some(d) = self.duration {
+            s.push_str(&format!(" for {}", d.map(util::fmt_duration).unwrap_or_else(|| "permanent".into())));
+        }
+        if !self.extra.is_empty() {
+            s.push_str(&format!(" [{}]", self.extra));
+        }
+        if !self.reason.is_empty() {
+            s.push_str(&format!(": {}", self.reason));
+        }
+        s
+    }
+
+    /// Saves it (capped list in the store), prints it and appends it to audit.log.
+    pub fn write(self, ctx: &Ctx) {
+        let cfg = config::get(ctx);
+        let line = self.line();
+        info!("{line}");
+        if cfg.log_file {
+            let path = ctx.data_dir().join("audit.log");
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                let _ = writeln!(f, "{} UTC {line}", util::utc(self.at));
+            }
+        }
+        let mut log: Vec<LogEntry> = ctx.store().get(K_LOG).unwrap_or_default();
+        log.push(self);
+        let keep = cfg.log_size.max(1);
+        if log.len() > keep {
+            log.drain(..log.len() - keep);
+        }
+        let _ = ctx.store().set(K_LOG, &log);
+    }
+}
+
+/// The audit log, newest first.
+pub fn log(ctx: &Ctx) -> Vec<LogEntry> {
+    let mut v: Vec<LogEntry> = ctx.store().get(K_LOG).unwrap_or_default();
+    v.reverse();
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(expires: Option<u64>) -> Record {
+        Record { name: "bob".into(), reason: "toxic".into(), admin: "Console".into(), admin_sid: 0, created: 100, expires }
+    }
+
+    #[test]
+    fn expiry() {
+        assert!(rec(None).active(u64::MAX));
+        assert!(rec(Some(200)).active(199));
+        assert!(!rec(Some(200)).active(200));
+        assert_eq!(rec(Some(200)).remaining(150), Some(50));
+        assert_eq!(rec(Some(200)).remaining(250), Some(0));
+        assert_eq!(rec(None).remaining(5), None);
+        let mut all = Records::new();
+        all.insert(1, rec(None));
+        all.insert(2, rec(Some(50)));
+        all.insert(3, rec(Some(500)));
+        assert_eq!(prune(&mut all, 100), vec![2]);
+        assert_eq!(all.keys().copied().collect::<Vec<_>>(), vec![1, 3]);
+    }
+
+    #[test]
+    fn records_round_trip() {
+        let mut all = Records::new();
+        all.insert(76_561_198_000_000_001, rec(Some(9)));
+        let bytes = rmp_serde::to_vec_named(&all).unwrap();
+        assert_eq!(rmp_serde::from_slice::<Records>(&bytes).unwrap(), all);
+    }
+
+    #[test]
+    fn log_lines() {
+        let e = LogEntry {
+            at: 0,
+            admin: "Ann".into(),
+            admin_sid: 7,
+            action: "ban".into(),
+            target: "Bob".into(),
+            target_sid: 9,
+            reason: "cheating".into(),
+            duration: Some(Some(3600)),
+            extra: String::new(),
+        };
+        assert_eq!(e.line(), "Ann (7) ban Bob (9) for 1h: cheating");
+        let e = LogEntry { admin: "Console".into(), action: "map".into(), extra: "de_nuke".into(), ..Default::default() };
+        assert_eq!(e.line(), "Console (console) map [de_nuke]");
+    }
+}

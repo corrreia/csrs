@@ -1,0 +1,7 @@
+# Optional: only [package] metadata and [dependencies] are used; csrs and serde are provided.
+[package]
+version = "1.0.0"
+description = "Server administration: players, bans/mutes/gags, maps and map votes, server controls, plugins, permission groups, audit log"
+
+[dependencies]
+rmp-serde = "1"

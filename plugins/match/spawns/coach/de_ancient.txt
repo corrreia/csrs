@@ -1,0 +1,3 @@
+// Coach positions for de_ancient (from MatchZy, MIT). One per line: ct|t x y z pitch yaw roll
+ct -1.9683228 1770.4696 173.74054 19.580492 -170.82205 0
+t -892.6373 -2416.3628 -113.43282 4.895006 16.437698 0

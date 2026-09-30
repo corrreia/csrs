@@ -1,0 +1,518 @@
+//! The C ABI between the csrs host (core) and plugins.
+//!
+//! Everything crossing the boundary is `#[repr(C)]`, and all functions are
+//! `extern "C"`, so host and plugins can be built by different rustc versions.
+//! The host copies every string it keeps; plugins never hand out pointers that
+//! outlive a call.
+#![cfg_attr(not(feature = "serde"), no_std)]
+
+use core::ffi::c_void;
+
+/// UI kit wire format (with the `serde` feature).
+#[cfg(feature = "serde")]
+pub mod ui;
+/// Action spec wire format (with the `serde` feature).
+#[cfg(feature = "serde")]
+pub mod actions;
+
+/// Bumped on any incompatible change. Additive changes to [`HostApi`] only
+/// append fields and keep this value (plugins check `HostApi::size`).
+pub const ABI_VERSION: u32 = 2;
+
+/// Name of the single symbol every plugin exports.
+pub const ENTRY_SYMBOL: &[u8] = b"csrs_plugin_entry\0";
+
+/// Borrowed UTF-8 string slice.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Str {
+    pub ptr: *const u8,
+    pub len: usize,
+}
+
+impl Str {
+    pub const EMPTY: Str = Str { ptr: core::ptr::null(), len: 0 };
+
+    pub const fn new(s: &str) -> Str {
+        Str { ptr: s.as_ptr(), len: s.len() }
+    }
+
+    /// # Safety
+    /// `ptr` must point to `len` bytes of valid UTF-8 that live for `'a`.
+    pub unsafe fn as_str<'a>(self) -> &'a str {
+        if self.ptr.is_null() || self.len == 0 {
+            return "";
+        }
+        unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(self.ptr, self.len)) }
+    }
+}
+
+/// Borrowed byte slice.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Bytes {
+    pub ptr: *const u8,
+    pub len: usize,
+}
+
+impl Bytes {
+    pub const EMPTY: Bytes = Bytes { ptr: core::ptr::null(), len: 0 };
+
+    pub const fn new(b: &[u8]) -> Bytes {
+        Bytes { ptr: b.as_ptr(), len: b.len() }
+    }
+
+    /// # Safety
+    /// `ptr` must point to `len` readable bytes that live for `'a`.
+    pub unsafe fn as_slice<'a>(self) -> &'a [u8] {
+        if self.ptr.is_null() || self.len == 0 {
+            return &[];
+        }
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+/// Output callback used by host functions that return variable-length data:
+/// the host calls `sink(ud, data)` zero or one time before returning.
+pub type Sink = unsafe extern "C" fn(ud: *mut c_void, data: Bytes);
+
+#[repr(u32)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HandlerKind {
+    /// Console/chat command. `name` is the command name without prefix.
+    Command = 1,
+    /// Game event. `name` is the event name (e.g. `player_death`).
+    Event = 2,
+    /// Named handler, target of `schedule`/`post`. `name` is the handler name.
+    Named = 3,
+    /// Called every server frame.
+    Tick = 4,
+    /// Called after the plugin is loaded (also after a hot reload).
+    Load = 5,
+    /// Called before the plugin is unloaded (also before a hot reload).
+    Unload = 6,
+    PlayerConnect = 7,
+    PlayerDisconnect = 8,
+    MapStart = 9,
+    MapEnd = 10,
+    /// Runs before a game event fires; can modify or block it. `name` = event or "*".
+    EventPre = 11,
+    /// Runs before any console/chat command (including game commands like
+    /// `jointeam`); can block it. `name` = command or "*".
+    CommandListener = 12,
+    EntityCreated = 13,
+    EntitySpawned = 14,
+    EntityDeleted = 15,
+    /// A player's Steam identity was validated.
+    PlayerAuthorized = 16,
+    /// Function callable by other plugins (`ctx.call(plugin, name, req)`).
+    Export = 17,
+    /// Before damage is applied; can block it. `entity` = victim, `extra` = CTakeDamageInfo*.
+    TakeDamage = 18,
+    /// Before an entity output fires; can block it. `name` = "classname:Output" (either may be "*").
+    EntityOutput = 19,
+    /// Every tick after the engine decided what each player receives.
+    /// `extra` = `*const TransmitList`; clear bits to hide entities.
+    CheckTransmit = 20,
+    /// A client sent a usermessage to the server (e.g. custom HUD clicks).
+    /// `name` = message type number or "*"; `payload` = protobuf bytes; can block.
+    ClientUserMessage = 21,
+}
+
+/// Result of a trace (`HostApi::trace`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TraceResult {
+    pub entity: *mut c_void,
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+    pub normal: [f32; 3],
+    pub hit_point: [f32; 3],
+    pub fraction: f32,
+    pub contents: u64,
+    pub hitbox_bone: i32,
+    pub start_in_solid: bool,
+    pub did_hit: bool,
+}
+
+/// Argument of CheckTransmit handlers.
+#[repr(C)]
+pub struct TransmitList {
+    pub count: usize,
+    pub slots: *const i32,
+    /// Each points at a `CBitVec<16384>` (512 `u32` words) indexed by entity index.
+    pub bitvecs: *const *mut u32,
+}
+
+impl HandlerKind {
+    pub fn from_u32(v: u32) -> Option<HandlerKind> {
+        Some(match v {
+            1 => HandlerKind::Command,
+            2 => HandlerKind::Event,
+            3 => HandlerKind::Named,
+            4 => HandlerKind::Tick,
+            5 => HandlerKind::Load,
+            6 => HandlerKind::Unload,
+            7 => HandlerKind::PlayerConnect,
+            8 => HandlerKind::PlayerDisconnect,
+            9 => HandlerKind::MapStart,
+            10 => HandlerKind::MapEnd,
+            11 => HandlerKind::EventPre,
+            12 => HandlerKind::CommandListener,
+            13 => HandlerKind::EntityCreated,
+            14 => HandlerKind::EntitySpawned,
+            15 => HandlerKind::EntityDeleted,
+            16 => HandlerKind::PlayerAuthorized,
+            17 => HandlerKind::Export,
+            18 => HandlerKind::TakeDamage,
+            19 => HandlerKind::EntityOutput,
+            20 => HandlerKind::CheckTransmit,
+            21 => HandlerKind::ClientUserMessage,
+            _ => return None,
+        })
+    }
+}
+
+/// Return codes of handler functions.
+pub const RESULT_OK: i32 = 0;
+/// The handler failed (returned `Err` or panicked). The host logs `RawCall::error`.
+pub const RESULT_ERROR: i32 = 1;
+
+/// Values of `RawCall::result` for handlers that can intervene.
+pub const HOOK_CONTINUE: i32 = 0;
+pub const HOOK_CHANGED: i32 = 1;
+/// Block the event/command/damage/output (other plugins still run).
+pub const HOOK_HANDLED: i32 = 2;
+/// Block and don't run the remaining plugins' handlers.
+pub const HOOK_STOP: i32 = 3;
+
+/// Everything a handler receives. Valid only for the duration of the call.
+#[repr(C)]
+pub struct RawCall {
+    pub kind: u32,
+    /// Player slot that triggered the call, -1 for the server console.
+    pub caller_slot: i32,
+    /// Command arguments (argv[0] is the command name). Empty for other kinds.
+    pub argv: *const Str,
+    pub argc: usize,
+    /// Everything after the command name, as typed.
+    pub arg_string: Str,
+    /// `true` if the command came from chat (`!cmd` or `/cmd`).
+    pub from_chat: bool,
+    /// `true` for `/cmd` (silent chat command).
+    pub silent: bool,
+    /// Opaque engine event pointer (Event handlers).
+    pub event: *mut c_void,
+    pub event_name: Str,
+    /// Serialized (MessagePack) payload for Named handlers.
+    pub payload: Bytes,
+    /// Player slot for PlayerConnect/PlayerDisconnect.
+    pub player_slot: i32,
+    /// For Load/Unload: `true` when this is part of a hot reload.
+    pub reload: bool,
+    /// Out: set by the plugin on RESULT_ERROR; must stay valid until the handler returns.
+    pub error: Str,
+    /// Entity for entity/damage/output handlers (victim or caller).
+    pub entity: *mut c_void,
+    /// Damage: `CTakeDamageInfo*`. Output: activator entity.
+    pub extra: *mut c_void,
+    /// Output: delay in seconds.
+    pub delay: f32,
+    /// Out: HOOK_* for pre-hooks, listeners, damage and outputs.
+    pub result: i32,
+    /// Export: the plugin writes its serialized reply here.
+    pub reply: Option<Sink>,
+    pub reply_ud: *mut c_void,
+}
+
+pub type HandlerFn = unsafe extern "C" fn(call: *mut RawCall) -> i32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct HandlerDesc {
+    pub kind: u32,
+    pub name: Str,
+    /// Permission node required to run a command (empty = everyone).
+    pub permission: Str,
+    pub usage: Str,
+    pub description: Str,
+    pub func: HandlerFn,
+    /// Commands: minimum number of arguments (usage is shown otherwise).
+    pub min_args: u32,
+    /// Commands: WHO_* (who may run it).
+    pub who: u32,
+}
+
+/// `HandlerDesc::who` for commands.
+pub const WHO_ANY: u32 = 0;
+pub const WHO_PLAYER: u32 = 1;
+pub const WHO_CONSOLE: u32 = 2;
+
+#[repr(u32)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PermDefault {
+    False = 0,
+    True = 1,
+    Op = 2,
+    NotOp = 3,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PermDesc {
+    pub node: Str,
+    pub default: u32,
+    pub description: Str,
+    /// Child nodes as "node" (true) or "-node" (false), comma separated.
+    pub children: Str,
+}
+
+#[repr(C)]
+pub struct PluginDescriptor {
+    pub abi_version: u32,
+    pub name: Str,
+    pub version: Str,
+    pub author: Str,
+    pub description: Str,
+    pub handlers: *const HandlerDesc,
+    pub handler_count: usize,
+    pub perms: *const PermDesc,
+    pub perm_count: usize,
+    /// Called by the host right before the library is unloaded, after all
+    /// Unload handlers ran. Must stop every thread the plugin started.
+    pub shutdown: unsafe extern "C" fn(),
+}
+
+/// Signature of the exported entry point.
+pub type EntryFn = unsafe extern "C" fn(host: *const HostApi, plugin_id: u32) -> *const PluginDescriptor;
+
+/// Chat/HUD destinations for `print`.
+pub const DEST_CONSOLE: i32 = 0;
+pub const DEST_NOTIFY: i32 = 1;
+pub const DEST_CHAT: i32 = 3;
+pub const DEST_CENTER: i32 = 4;
+pub const DEST_ALERT: i32 = 6;
+
+/// Log levels.
+pub const LOG_INFO: u32 = 0;
+pub const LOG_WARN: u32 = 1;
+pub const LOG_ERROR: u32 = 2;
+pub const LOG_DEBUG: u32 = 3;
+
+/// Timer flags for `schedule`.
+pub const TIMER_STOP_ON_MAP_CHANGE: u32 = 1;
+
+/// ConVar types for `convar_create`.
+pub const CONVAR_BOOL: u32 = 0;
+pub const CONVAR_INT: u32 = 1;
+pub const CONVAR_FLOAT: u32 = 2;
+pub const CONVAR_STRING: u32 = 3;
+
+/// `call_export` results.
+pub const CALL_OK: i32 = 0;
+pub const CALL_NOT_FOUND: i32 = 1;
+pub const CALL_FAILED: i32 = 2;
+
+/// Store scopes for `store_*`.
+/// In-memory, survives hot reload, lost on server restart.
+pub const SCOPE_MEMORY: u32 = 0;
+/// Saved to disk, survives restarts.
+pub const SCOPE_PERSISTENT: u32 = 1;
+
+/// Function table the host gives every plugin. Engine functions must only be
+/// called from the game thread (inside a handler); `post`, `log` and the
+/// store functions are thread-safe.
+#[repr(C)]
+pub struct HostApi {
+    /// `size_of::<HostApi>()` as compiled into the host.
+    pub size: usize,
+    pub abi_version: u32,
+
+    // --- logging / output ---
+    pub log: unsafe extern "C" fn(plugin: u32, level: u32, msg: Str),
+    /// Print to a player (`slot` >= 0) or the server console (`slot` = -1).
+    pub print: unsafe extern "C" fn(slot: i32, dest: i32, msg: Str),
+    pub print_all: unsafe extern "C" fn(dest: i32, msg: Str),
+    pub server_command: unsafe extern "C" fn(cmd: Str),
+
+    // --- server state ---
+    pub curtime: unsafe extern "C" fn() -> f32,
+    pub tickcount: unsafe extern "C" fn() -> i32,
+    pub map_name: unsafe extern "C" fn(sink: Sink, ud: *mut c_void),
+    pub max_players: unsafe extern "C" fn() -> i32,
+    pub is_game_thread: unsafe extern "C" fn() -> bool,
+
+    // --- players ---
+    pub player_connected: unsafe extern "C" fn(slot: i32) -> bool,
+    pub player_steamid: unsafe extern "C" fn(slot: i32) -> u64,
+    pub player_name: unsafe extern "C" fn(slot: i32, sink: Sink, ud: *mut c_void),
+    pub player_is_bot: unsafe extern "C" fn(slot: i32) -> bool,
+    pub player_controller: unsafe extern "C" fn(slot: i32) -> *mut c_void,
+
+    // --- entities / schema / gamedata ---
+    pub entity_by_index: unsafe extern "C" fn(index: i32) -> *mut c_void,
+    pub entity_by_handle: unsafe extern "C" fn(handle: u32) -> *mut c_void,
+    pub entity_handle: unsafe extern "C" fn(entity: *mut c_void) -> u32,
+    pub entity_index: unsafe extern "C" fn(entity: *mut c_void) -> i32,
+    pub entity_classname: unsafe extern "C" fn(entity: *mut c_void, sink: Sink, ud: *mut c_void),
+    /// Iterate active entities: start with `cursor` = null; returns the next
+    /// cursor (null when done) and writes the entity to `out`.
+    pub entity_iter: unsafe extern "C" fn(cursor: *mut c_void, out: *mut *mut c_void) -> *mut c_void,
+    /// Byte offset of `field` in schema class `class` (searches base classes), -1 if unknown.
+    pub schema_offset: unsafe extern "C" fn(class: Str, field: Str) -> i32,
+    /// Notify the engine that a networked field of `entity` changed.
+    pub state_changed: unsafe extern "C" fn(entity: *mut c_void, offset: i32),
+    /// Gamedata vtable index / offset by name, -1 if unknown.
+    pub gamedata_offset: unsafe extern "C" fn(name: Str) -> i32,
+    /// Gamedata signature address by name, null if not found.
+    pub gamedata_address: unsafe extern "C" fn(name: Str) -> *mut c_void,
+
+    // --- game events (only valid inside an Event handler) ---
+    pub event_get_int: unsafe extern "C" fn(event: *mut c_void, key: Str) -> i32,
+    pub event_get_uint64: unsafe extern "C" fn(event: *mut c_void, key: Str) -> u64,
+    pub event_get_float: unsafe extern "C" fn(event: *mut c_void, key: Str) -> f32,
+    pub event_get_bool: unsafe extern "C" fn(event: *mut c_void, key: Str) -> bool,
+    pub event_get_string: unsafe extern "C" fn(event: *mut c_void, key: Str, sink: Sink, ud: *mut c_void),
+    pub event_get_player_slot: unsafe extern "C" fn(event: *mut c_void, key: Str) -> i32,
+
+    // --- permissions ---
+    /// `slot` = -1 (console) always passes.
+    pub has_permission: unsafe extern "C" fn(slot: i32, node: Str) -> bool,
+    /// Integer meta value (e.g. "immunity") for a player, `default` if unset.
+    pub player_meta_int: unsafe extern "C" fn(slot: i32, key: Str, default: i64) -> i64,
+
+    // --- state stores (host-owned; values are opaque bytes) ---
+    pub store_get: unsafe extern "C" fn(plugin: u32, scope: u32, key: Str, sink: Sink, ud: *mut c_void) -> bool,
+    pub store_set: unsafe extern "C" fn(plugin: u32, scope: u32, key: Str, value: Bytes),
+    pub store_remove: unsafe extern "C" fn(plugin: u32, scope: u32, key: Str) -> bool,
+    /// Per-player memory store, cleared when the player disconnects.
+    pub player_data_get: unsafe extern "C" fn(plugin: u32, slot: i32, key: Str, sink: Sink, ud: *mut c_void) -> bool,
+    pub player_data_set: unsafe extern "C" fn(plugin: u32, slot: i32, key: Str, value: Bytes),
+
+    // --- scheduling ---
+    /// Run named handler `handler` after `delay` seconds; repeats every
+    /// `interval` seconds if `interval` > 0. Survives hot reloads. Returns an id.
+    pub schedule: unsafe extern "C" fn(plugin: u32, delay: f32, interval: f32, handler: Str, payload: Bytes, flags: u32) -> u64,
+    pub cancel: unsafe extern "C" fn(plugin: u32, id: u64) -> bool,
+    /// Queue named handler `handler` for the next frame. Thread-safe.
+    pub post: unsafe extern "C" fn(plugin: u32, handler: Str, payload: Bytes),
+
+    // --- files ---
+    /// Plugin config file path (`configs/plugins/<name>.toml`).
+    pub config_path: unsafe extern "C" fn(plugin: u32, sink: Sink, ud: *mut c_void),
+    /// Plugin data directory (created on demand).
+    pub data_dir: unsafe extern "C" fn(plugin: u32, sink: Sink, ud: *mut c_void),
+
+    // --- game event setters (pre-hooks can modify an event before it fires) ---
+    pub event_set_int: unsafe extern "C" fn(event: *mut c_void, key: Str, value: i32),
+    pub event_set_uint64: unsafe extern "C" fn(event: *mut c_void, key: Str, value: u64),
+    pub event_set_float: unsafe extern "C" fn(event: *mut c_void, key: Str, value: f32),
+    pub event_set_bool: unsafe extern "C" fn(event: *mut c_void, key: Str, value: bool),
+    pub event_set_string: unsafe extern "C" fn(event: *mut c_void, key: Str, value: Str),
+    pub event_get_player_pawn: unsafe extern "C" fn(event: *mut c_void, key: Str) -> *mut c_void,
+
+    // --- players ---
+    pub client_command: unsafe extern "C" fn(slot: i32, cmd: Str),
+    pub kick: unsafe extern "C" fn(slot: i32, reason: Str),
+    pub client_convar: unsafe extern "C" fn(slot: i32, name: Str, sink: Sink, ud: *mut c_void),
+    pub player_authorized: unsafe extern "C" fn(slot: i32) -> bool,
+    pub print_center_html: unsafe extern "C" fn(slot: i32, html: Str, duration: i32) -> bool,
+
+    // --- convars ---
+    pub convar_get: unsafe extern "C" fn(name: Str, sink: Sink, ud: *mut c_void) -> bool,
+    pub convar_set: unsafe extern "C" fn(name: Str, value: Str) -> bool,
+    /// Creates a plugin-owned convar (kept across hot reloads with its value).
+    pub convar_create: unsafe extern "C" fn(plugin: u32, name: Str, help: Str, default: Str, kind: u32, flags: u64) -> bool,
+    /// Sends a convar value to one client only.
+    pub convar_replicate: unsafe extern "C" fn(slot: i32, name: Str, value: Str) -> bool,
+
+    // --- entity management ---
+    pub entity_create: unsafe extern "C" fn(classname: Str) -> *mut c_void,
+    pub entity_spawn: unsafe extern "C" fn(entity: *mut c_void) -> bool,
+    pub entity_remove: unsafe extern "C" fn(entity: *mut c_void) -> bool,
+    pub entity_accept_input: unsafe extern "C" fn(entity: *mut c_void, input: Str, activator: *mut c_void, caller: *mut c_void, value: Str) -> bool,
+
+    // --- menus (host-owned; selections call a named handler) ---
+    /// `spec` is a MessagePack-encoded menu (see csrs::menu).
+    pub menu_open: unsafe extern "C" fn(plugin: u32, slot: i32, spec: Bytes) -> bool,
+    pub menu_close: unsafe extern "C" fn(slot: i32),
+
+    // --- plugin-to-plugin ---
+    pub call_export: unsafe extern "C" fn(plugin: u32, target: Str, func: Str, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32,
+    /// The plugin's own folder (folder plugins) or data dir (single-file plugins).
+    pub plugin_dir: unsafe extern "C" fn(plugin: u32, sink: Sink, ud: *mut c_void),
+
+    // --- raw usermessages ---
+    /// Sends a protobuf-encoded usermessage/netmessage (e.g. "TextMsg", "Fade", "Shake")
+    /// to the players in `recipients` (bit per slot; bots are skipped).
+    pub send_usermessage: unsafe extern "C" fn(name: Str, data: Bytes, recipients: u64) -> bool,
+
+    // --- voice ---
+    /// Whether `receiver` hears `sender`: 0 = game default, 1 = never, 2 = always.
+    pub voice_set_listen: unsafe extern "C" fn(receiver: i32, sender: i32, mode: u32),
+    /// Mutes a player's voice for everyone.
+    pub voice_set_muted: unsafe extern "C" fn(slot: i32, muted: bool),
+
+    // --- memory ---
+    /// Size of a schema class in bytes, -1 if unknown.
+    pub schema_class_size: unsafe extern "C" fn(class: Str) -> i32,
+    /// Scans a loaded library ("server", "engine", or a file-name suffix) for
+    /// an IDA-style pattern (`"55 48 89 E5 ? ?"`). Null if not found.
+    pub find_signature: unsafe extern "C" fn(library: Str, pattern: Str) -> *mut c_void,
+
+    // --- more game events ---
+    pub event_set_player: unsafe extern "C" fn(event: *mut c_void, key: Str, slot: i32),
+    pub event_get_entity: unsafe extern "C" fn(event: *mut c_void, key: Str) -> *mut c_void,
+    pub event_set_entity: unsafe extern "C" fn(event: *mut c_void, key: Str, entity: *mut c_void),
+
+    // --- entity names ---
+    pub entity_name: unsafe extern "C" fn(entity: *mut c_void, sink: Sink, ud: *mut c_void),
+    pub entity_set_name: unsafe extern "C" fn(entity: *mut c_void, name: Str),
+
+    // --- physics queries ---
+    /// Line trace (`mins`/`maxs` null) or hull trace from `start` to `end`.
+    /// `interacts_with` is a CONTENTS_*/MASK_* bit set.
+    pub trace: unsafe extern "C" fn(
+        start: *const f32,
+        end: *const f32,
+        mins: *const f32,
+        maxs: *const f32,
+        ignore: *mut c_void,
+        interacts_as: u64,
+        interacts_with: u64,
+        interacts_exclude: u64,
+        out: *mut TraceResult,
+    ) -> bool,
+    pub point_contents: unsafe extern "C" fn(pos: *const f32, mask: u64) -> u64,
+    pub entity_aabb: unsafe extern "C" fn(entity: *mut c_void, mins: *mut f32, maxs: *mut f32) -> bool,
+
+    // --- sound ---
+    /// Plays a sound event (e.g. "Weapon_AK47.Single") from an entity to the
+    /// players in `recipients`. Returns the sound event guid (0 on failure).
+    pub emit_sound: unsafe extern "C" fn(entity_index: i32, sound: Str, volume: f32, pitch: f32, recipients: u64) -> u32,
+
+    // --- paths ---
+    /// `.../game/csgo`
+    pub game_dir: unsafe extern "C" fn(sink: Sink, ud: *mut c_void),
+    /// Native function behind an entity's VScript binding (e.g. "SetEntityName"), or null.
+    pub vscript_function: unsafe extern "C" fn(entity: *mut c_void, name: Str) -> *mut c_void,
+    /// DispatchSpawn with keyvalues; `keys` is msgpack `Vec<(String, String)>`.
+    pub entity_spawn_kv: unsafe extern "C" fn(entity: *mut c_void, keys: Bytes) -> bool,
+    /// custom_hud_layout: set a class on a panel. `slot` -1 = all players; `status` -1 = defer, 0 = off, 1 = on.
+    pub hud_set_class: unsafe extern "C" fn(layout: *mut c_void, slot: i32, panel: Str, class: Str, status: i32) -> bool,
+    /// custom_hud_layout: set a dialog variable (`{s:name}`) on a panel; `set` false = defer to the global value.
+    pub hud_set_text: unsafe extern "C" fn(layout: *mut c_void, slot: i32, panel: Str, var: Str, value: Str, set: bool) -> bool,
+    /// custom_hud_layout: cursor/click capture (`set` -1 = read only). Returns -1 if the slot has no state.
+    pub hud_capture: unsafe extern "C" fn(layout: *mut c_void, slot: i32, set: i32) -> i32,
+    /// custom_hud_layout: clear a slot's (or with -1 the global) overrides.
+    pub hud_reset: unsafe extern "C" fn(layout: *mut c_void, slot: i32) -> bool,
+    /// Queues a csrs command line to run as `slot` (-1 = console) on the next frame.
+    pub run_command: unsafe extern "C" fn(slot: i32, line: Str),
+    /// UI kit (`ui::UI_*` op, msgpack spec). Returns op-specific values (1/0 for queries).
+    pub ui: unsafe extern "C" fn(plugin: u32, slot: i32, op: u32, spec: Bytes) -> i32,
+    /// Permission groups: msgpack `(Vec<(name, weight)>, Vec<group>)` = every group and
+    /// the groups `steamid` directly inherits (0 = none).
+    pub perms_groups: unsafe extern "C" fn(steamid: u64, sink: Sink, ud: *mut c_void),
+    /// Adds/removes a group as a direct parent of a user and saves permissions.toml.
+    pub perms_set_group: unsafe extern "C" fn(steamid: u64, group: Str, add: bool) -> bool,
+}

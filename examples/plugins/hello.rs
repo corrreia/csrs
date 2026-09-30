@@ -1,0 +1,36 @@
+//! A complete single-file csrs plugin. Drop it into `addons/csrs/plugins/`
+//! and the server compiles and loads it; save it again and it hot-reloads.
+//!
+//! ```cargo
+//! [package]
+//! version = "1.0.0"
+//! ```
+use csrs::prelude::*;
+
+plugin! { name: "Hello", author: "csrs", description: "Greets players and counts !hello uses" }
+
+permissions! {
+    "hello.use" => { default: true, description: "Use !hello" },
+}
+
+#[command("hello", permission = "hello.use", description = "Say hello")]
+fn hello(ctx: &mut Ctx) -> CmdResult {
+    let n = ctx.kv().incr("hellos")?;
+    ctx.reply(format!("Hello, {}! (#{n})", ctx.caller().name()));
+    Ok(())
+}
+
+#[on_player_connect]
+fn welcome(ctx: &mut Ctx, player: Player) -> Result<()> {
+    if !player.is_bot() {
+        ctx.schedule_in(Duration::from_secs(5), "greet", &player)?;
+    }
+    Ok(())
+}
+
+#[handler]
+fn greet(_ctx: &mut Ctx, player: Player) {
+    if player.is_connected() {
+        player.print_chat(format!("Welcome, {}! Type !hello", player.name()));
+    }
+}

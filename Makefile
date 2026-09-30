@@ -1,0 +1,102 @@
+# Builds build/package/addons/... ready to copy into game/csgo.
+#   make            release build of csrs.so
+#   make deploy     build + copy to the dev server (DEPLOY_HOST, DEPLOY_PATH)
+#   make addon      compile the Panorama UI addon (addon/) into build/csrs_ui/csrs_ui.vpk
+#                   (+ loose files in build/csrs_ui/game), no Workshop Tools needed
+
+SDK    := third_party/hl2sdk-cs2
+MM     := third_party/metamod-source
+CARGO  ?= $(HOME)/.cargo/bin/cargo
+CXX    ?= g++
+OUT    := build
+PKG    := $(OUT)/package/addons
+BIN    := $(PKG)/csrs/bin/linuxsteamrt64
+
+DEPLOY_HOST ?= root@192.0.2.10
+DEPLOY_PATH ?= /home/cs2server/serverfiles/game/csgo
+
+DEFINES := -DMETA_IS_SOURCE2 -DSE_CS2=25 -DSOURCE_ENGINE=25 -DGAME_DLL -DRAD_TELEMETRY_DISABLED \
+	-D_LINUX -DLINUX -DPOSIX -DGNUC -DCOMPILER_GCC -DPLATFORM_64BITS -DX64BITS -D_FILE_OFFSET_BITS=64 \
+	-D_GLIBCXX_USE_CXX11_ABI=0 -DHAVE_STDINT_H -DNDEBUG \
+	-Dstricmp=strcasecmp -D_stricmp=strcasecmp -D_strnicmp=strncasecmp -Dstrnicmp=strncasecmp \
+	-D_snprintf=snprintf -D_vsnprintf=vsnprintf -D_alloca=alloca -Dstrcmpi=strcasecmp
+
+INCLUDES := -Ishim -I$(OUT)/proto -I$(SDK) -I$(SDK)/thirdparty/protobuf-3.21.8/src -I$(SDK)/public -I$(SDK)/public/engine \
+	-I$(SDK)/public/mathlib -I$(SDK)/public/tier0 -I$(SDK)/public/tier1 -I$(SDK)/public/entity2 \
+	-I$(SDK)/public/game/server -I$(SDK)/game/shared -I$(SDK)/game/server -I$(SDK)/common \
+	-I$(MM)/core -I$(MM)/core/sourcehook -I$(MM)/third_party/khook/include
+
+CXXFLAGS := -std=c++17 -O2 -g -fPIC -msse -mfpmath=sse -fno-strict-aliasing -fno-exceptions \
+	-fno-threadsafe-statics -fvisibility=hidden -fvisibility-inlines-hidden -fno-gnu-unique \
+	-fno-omit-frame-pointer -Wno-non-virtual-dtor -Wno-overloaded-virtual -Wno-register \
+	-Wno-invalid-offsetof -Wno-class-memaccess -Wno-unknown-pragmas -Wno-deprecated-declarations
+
+CXX_SRCS := shim/shim.cpp \
+	$(SDK)/public/tier0/memoverride.cpp \
+	$(SDK)/tier1/convar.cpp \
+	$(SDK)/tier1/keyvalues3.cpp \
+	$(SDK)/entity2/entitysystem.cpp \
+	$(SDK)/entity2/entityidentity.cpp \
+	$(SDK)/entity2/entitykeyvalues.cpp
+
+PROTOC := $(SDK)/devtools/bin/linux/protoc
+PROTO_H := $(OUT)/proto/network_connection.pb.h
+PROTO_CC := $(OUT)/proto/network_connection.pb.cc
+
+OBJS := $(patsubst %.cpp,$(OUT)/obj/%.o,$(CXX_SRCS)) $(OUT)/obj/proto/network_connection.pb.o
+RUST_LIB := target/release/libcsrs_core.a
+
+LIBS := $(SDK)/lib/linux64/interfaces.a $(SDK)/lib/linux64/mathlib.a $(SDK)/lib/linux64/release/libprotobuf.a \
+	-L$(SDK)/lib/linux64 -ltier0 -lgcc_s -lpthread -ldl -lm -lrt
+
+.PHONY: all rust deploy clean package addon workshop
+
+all: $(BIN)/csrs.so package
+
+rust:
+	$(CARGO) build --release -p csrs-core
+
+$(RUST_LIB): rust
+
+$(PROTO_H) $(PROTO_CC): $(SDK)/common/network_connection.proto
+	@mkdir -p $(OUT)/proto
+	chmod +x $(PROTOC)
+	$(PROTOC) -I$(SDK)/thirdparty/protobuf-3.21.8/src -I$(SDK)/common --cpp_out=$(OUT)/proto $<
+
+$(OUT)/obj/proto/network_connection.pb.o: $(PROTO_CC)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(DEFINES) $(INCLUDES) -c $< -o $@
+
+$(OUT)/obj/%.o: %.cpp shim/csrs_shim.h $(PROTO_H)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(DEFINES) $(INCLUDES) -c $< -o $@
+
+$(BIN)/csrs.so: $(OBJS) rust shim/exports.map
+	@mkdir -p $(BIN)
+	$(CXX) -shared -o $@ $(OBJS) $(RUST_LIB) $(LIBS) \
+		-static-libstdc++ -static-libgcc -Wl,--version-script=shim/exports.map \
+		-Wl,-z,defs -Wl,--as-needed
+
+SDK_CRATES := csrs csrs-abi csrs-macros
+
+package: $(BIN)/csrs.so
+	@mkdir -p $(PKG)/metamod $(PKG)/csrs/gamedata $(PKG)/csrs/sdk $(PKG)/csrs/plugins
+	cp shim/csrs.vdf $(PKG)/metamod/csrs.vdf
+	cp gamedata/gamedata.json $(PKG)/csrs/gamedata/gamedata.json
+	rm -rf $(PKG)/csrs/sdk/*
+	for c in $(SDK_CRATES); do mkdir -p $(PKG)/csrs/sdk/$$c && cp -r crates/$$c/Cargo.toml crates/$$c/src $(PKG)/csrs/sdk/$$c/; done
+	python3 tools/fix_sdk_manifests.py $(PKG)/csrs/sdk
+
+deploy: all
+	tar -C $(OUT)/package -cf - addons | ssh $(DEPLOY_HOST) 'tar -C $(DEPLOY_PATH) -xf -'
+	ssh $(DEPLOY_HOST) 'chown -R cs2server:cs2server $(DEPLOY_PATH)/addons/csrs $(DEPLOY_PATH)/addons/metamod/csrs.vdf'
+
+addon:
+	python3 tools/panorama/build_addon.py addon -o $(OUT)/csrs_ui/csrs_ui.vpk --out-dir $(OUT)/csrs_ui/game
+
+# Needs STEAM_USER and a cached SteamCMD login (see addon/README.md).
+workshop: addon
+	tools/workshop_publish.sh "$(NOTE)"
+
+clean:
+	rm -rf $(OUT)
