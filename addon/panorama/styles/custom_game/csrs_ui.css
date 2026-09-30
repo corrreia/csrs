@@ -310,18 +310,19 @@
 	background-color: #161b22;
 	border: 2px solid #ffffff12;
 	border-radius: 4px;
-	transition-property: transform, pre-transform-scale2d, background-color;
+	transition-property: pre-transform-scale2d, background-color;
 	transition-duration: 0.08s;
 }
 
 .ui-tile.on { visibility: visible; }
 .ui-tile:last-child { margin-right: 0px; }
 
+/* No lift on hover: a panel is clipped to its parent, so a tile that moves up
+   loses its top edge behind the row. Light and border answer instead. */
 .ui-tile:hover
 {
-	background-color: #222933;
-	border: 2px solid #ffffff66;
-	transform: translateY( -2px );
+	background-color: #28303b;
+	border: 2px solid #ffffff88;
 	sound: "UIPanorama.generic_button_rollover";
 }
 

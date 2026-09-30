@@ -232,13 +232,48 @@ fn team2(ctx: &mut Ctx, #[param(title = "Name")] name: Rest) -> Outcome {
 }
 
 /// Change a match setting until the next restart (warmup only; reset = back to the config file).
-#[action(group = "admin", title = "Change a setting", image = "i-settings_sliders", permission = "match.admin", order = 310)]
+/// The typed form (`!matchset knife off`); in the menu each setting has its own
+/// button on "Match settings", with the values that make sense for it.
+#[action(group = "admin", title = "Change a setting", image = "i-settings_sliders", permission = "match.admin", order = 310, hidden = "ui")]
 fn matchset(
     ctx: &mut Ctx,
     #[param(title = "Setting", choices = "knife,players,minready,reset")] setting: String,
     #[param(title = "Value (knife: on/off; players, minready: 1-32)", presets = "on,off,1,2,3,4,5")] value: Option<String>,
 ) -> Outcome {
     do_matchset(ctx, &setting, value.as_deref())
+}
+
+/// The match settings with a button to change each one.
+#[view(group = "admin", title = "Match settings", image = "i-settings_sliders", permission = "match.admin", order = 310, hidden = "chat,console,api")]
+fn matchoptions(ctx: &mut Ctx) -> View {
+    settings_view(ctx, None)
+}
+
+// The buttons of "Match settings": one setting each, asking only for what it takes.
+
+/// Play a knife round for sides before the match.
+#[action(group = "settings", title = "Knife round", image = "w-knife", permission = "match.admin", order = 320, hidden = "chat,console,api")]
+fn setknife(ctx: &mut Ctx, #[param(title = "Knife round", choices = "on,off")] state: String) -> Outcome {
+    do_matchset(ctx, "knife", Some(&state))
+}
+
+/// How many players each team needs before the match can start.
+#[action(group = "settings", title = "Players per team", image = "i-teamplayer", permission = "match.admin", order = 321, hidden = "chat,console,api")]
+fn setplayers(ctx: &mut Ctx, #[param(title = "Players per team", presets = "1,2,3,5", min = 1, max = 32)] players: u32) -> Outcome {
+    do_matchset(ctx, "players", Some(&players.to_string()))
+}
+
+/// How many players a team needs for an admin to force it ready.
+#[action(group = "settings", title = "Minimum ready", image = "i-votereadyformatch", permission = "match.admin", order = 322, hidden = "chat,console,api")]
+fn setminready(ctx: &mut Ctx, #[param(title = "Players", presets = "1,2,3,5", min = 1, max = 32)] players: u32) -> Outcome {
+    do_matchset(ctx, "minready", Some(&players.to_string()))
+}
+
+/// Put every match setting back to what the config file says.
+#[action(group = "settings", title = "Reset settings", image = "i-refresh", permission = "match.admin", confirm = "Put every match setting back to the config file?", danger, order = 323,
+         hidden = "chat,console,api")]
+fn resetsettings(ctx: &mut Ctx) -> Outcome {
+    do_matchset(ctx, "reset", None)
 }
 
 // ---------------------------------------------------------------------------
@@ -352,6 +387,12 @@ fn lastmatch(ctx: &mut Ctx, #[param(title = "How many", default = "5", min = 1, 
 fn matchsettings(ctx: &mut Ctx, #[param(title = "Setting")] setting: Option<String>, #[param(title = "Value")] value: Option<String>) -> View {
     // MatchZy-style `!matchsettings knife off`.
     let changed = setting.map(|s| strip(do_matchset(ctx, &s, value.as_deref()).message()));
+    settings_view(ctx, changed)
+}
+
+/// The settings as rows; admins get a button per setting that can be changed
+/// (each opens that setting's own action).
+fn settings_view(ctx: &Ctx, changed: Option<String>) -> View {
     let who = ctx.caller();
     let p = who.player();
     let t = |key: &str| strip(&ctx.t(p, key, &[]));
@@ -360,9 +401,9 @@ fn matchsettings(ctx: &mut Ctx, #[param(title = "Setting")] setting: Option<Stri
     let timeout = if c.side_choice_timeout_secs == 0 { t("settings_unlimited") } else { format!("{}s", c.side_choice_timeout_secs) };
     let demo = if c.demo_enabled && !game::convar_bool(ctx, "tv_enable") { t("settings_demo_no_tv") } else { on_off(ctx, who, c.demo_enabled) };
     let lines: [(&str, &str, String, Option<&str>); 8] = [
-        ("knife", "view_set_knife", on_off(ctx, who, c.knife_round), Some("knife")),
-        ("players_per_team", "view_set_players", c.players_per_team.to_string(), Some("players")),
-        ("min_players_to_ready", "view_set_minready", c.min_players_to_ready.to_string(), Some("minready")),
+        ("knife", "view_set_knife", on_off(ctx, who, c.knife_round), Some("setknife")),
+        ("players_per_team", "view_set_players", c.players_per_team.to_string(), Some("setplayers")),
+        ("min_players_to_ready", "view_set_minready", c.min_players_to_ready.to_string(), Some("setminready")),
         ("pauses", "view_set_pauses", limit(ctx, who, c.pauses_enabled, c.max_pauses_per_team), None),
         ("tech_pauses", "view_set_tech", limit(ctx, who, c.tech_pauses_enabled, c.max_tech_pauses_per_team), None),
         ("side_choice_timeout", "view_set_timeout", timeout, None),
@@ -374,13 +415,13 @@ fn matchsettings(ctx: &mut Ctx, #[param(title = "Setting")] setting: Option<Stri
     for (field, key, value, change) in lines {
         let value = strip(&value);
         let mut row = Row::new(t(key)).subtitle(value.clone()).field(field, &value);
-        if let (true, Some(setting)) = (admin, change) {
-            row = row.link(Link::new(t("view_change"), "matchset", &[setting]));
+        if let (true, Some(action)) = (admin, change) {
+            row = row.link(Link::new(t("view_change"), action, &[]));
         }
         v = v.row(row);
     }
     if admin {
-        v = v.row(Row::new(t("view_set_reset")).image(Image::icon("refresh")).link(Link::new(t("view_reset"), "matchset", &["reset"])));
+        v = v.row(Row::new(t("view_set_reset")).image(Image::icon("refresh")).link(Link::new(t("view_reset"), "resetsettings", &[]).danger()));
     }
     v
 }

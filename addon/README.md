@@ -60,6 +60,9 @@ preview shows the real icons, weapons and map screenshots.
   are animated; `@keyframes` on `transform` do not run in a
   `custom_hud_layout`, and `width`/`height`/`visibility` cannot be animated.
 - Toasts and banners draw above the window (`z-index` among siblings).
+- Nothing moves or grows out of its parent on hover: panels are clipped to
+  their parent, so a tile lifted by 2px loses its top edge. Hover changes
+  colour and border; pressing scales down, which stays inside.
 
 ## Publishing (once, and after changes to these files)
 
