@@ -106,13 +106,9 @@ dryrun_started = "{green}Dry run{default} iniciado por {name}: uma ronda competi
 dryrun_over = "Dry run terminado: {green}modo de treino{default} outra vez."
 
 # HUD do treino (texto simples: as cores do chat não funcionam no HUD)
-ui_badge = "Treino"
 ui_hub_practice = "Treino"
 ui_hub_practice_off = "Iniciar o modo de treino"
 ui_hub_practice_on = "Lineups, granadas, ferramentas, bots"
-ui_status_last = "Última: #{n} {kind} · há {ago}"
-ui_status_none = "Ainda sem granadas"
-ui_status_hint = "!pm"
 ui_title = "Treino"
 ui_subtitle = "{map} · {lineups} lineups · {throws} granadas"
 ui_tab_nades = "Lineups"
