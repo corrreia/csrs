@@ -51,8 +51,8 @@ What this kind of HUD shows, as tried in the game (2026-09-30, `!uilab`):
 
 | Content | Works? |
 |---|---|
-| A picture shipped in the addon (compiled by our build) | **yes** |
-| A video the game itself ships: `background-image: url("file://{resources}/videos/linemap.webm")` | **yes**, only the game's own files. The kit has a class for ten short loops (`Image::video("speed_lines")`: `linemap`, `speed_lines`, `blue`, `red`, `purple`, `pink_ct`, `pink_t`, `digital_glitch`, `bonus`, `premier_loop`; the list is `GAME_VIDEOS` in `make_layout.py`) |
+| A picture shipped in the addon (compiled by our build) | **yes** (also in kit tiles, filling or shown whole) |
+| A video the game itself ships: `background-image: url("file://{resources}/videos/linemap.webm")` | **yes**, only the game's own files. The kit has a class for ten short loops (`Image::video("speed_lines")`: `linemap`, `speed_lines`, `blue`, `red`, `purple`, `pink_ct`, `pink_t`, `digital_glitch`, `bonus`, `premier_loop`; the list is `GAME_VIDEOS` in `make_layout.py`); seen playing in a kit tile too |
 | A video shipped in the addon | no (the game plays its videos from loose files, not from an addon) |
 | A picture by web address in a stylesheet, `url("https://...")` | no |
 | A picture by web address in an `<Image src="https://...">` tag | no |

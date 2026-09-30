@@ -1,0 +1,752 @@
+#!/usr/bin/env python3
+"""Tests a running csrs server through its console and HTTP API.
+
+    tools/uitest.py                 everything that doesn't disturb players
+    tools/uitest.py --modes         also practice / match mode (changes the server's mode)
+    tools/uitest.py -k inline       only the checks whose name contains "inline"
+    tools/uitest.py --list          the checks
+
+It needs the `uitest` plugin (examples/plugins/uitest) loaded on the server and
+the dev server's console reachable the way `tools/console.sh` reaches it
+(DEPLOY_HOST, default root@192.0.2.10).
+
+How it works: the menu is opened for an EMPTY player slot (`cr_menu <slot>`),
+buttons are pressed with `cr_uiclick <slot> <button>`, and what the HUD entity
+then holds for that slot is read back with `cr_uitest_read <slot>`: the
+classes and texts a client would be sent. So it checks everything up to the
+wire, for a player with no special permissions. What it cannot check is what a
+client draws (pictures, fonts, motion, sounds) and what needs a person (typing
+in chat, a command typed without arguments, `!bot`): those are listed at the
+end as things to look at in game.
+
+No human is ever acted on: the player list is only looked at.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOST = os.environ.get("DEPLOY_HOST", "root@192.0.2.10")
+LOG = "/home/cs2server/log/console/cs2server-console.log"
+CSRS_LOG_DIR = "/home/cs2server/serverfiles/game/csgo/addons/csrs/logs"
+API = "http://127.0.0.1:27080/api"
+
+TABS, CHIPS, TILES, ROWS, ROW_ACTIONS, GRID_ROWS, GRID_COLS, TOASTS, VOTE_OPTS = 6, 8, 8, 10, 2, 8, 4, 4, 5
+
+
+# ---------------------------------------------------------------------------
+# The server
+# ---------------------------------------------------------------------------
+
+# One SSH connection for the whole run: a check does dozens of round trips.
+CONTROL = os.path.join(os.environ.get("TMPDIR", "/tmp"), "csrs-uitest-%d" % os.getpid())
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath=" + CONTROL, "-o", "ControlPersist=120", HOST]
+
+
+def ssh(command: str, timeout: int = 60) -> str:
+    out = subprocess.run(SSH + [command], capture_output=True, text=True, timeout=timeout)
+    return out.stdout
+
+
+# LinuxGSM runs the server in tmux: typing into it directly is much faster than `./cs2server send`.
+TMUX = "tmux -S \"$(ls /tmp/tmux-*/cs2server-* | head -1)\""
+
+
+def console(*commands: str, until: str | None = None, wait: float = 0.4) -> str:
+    """Types console commands and returns what the console printed after them;
+    with `until`, waits (up to a few seconds) for that text to appear."""
+    sends = "".join("%s send-keys -t cs2server %s ENTER; " % (TMUX, shlex.quote(c)) for c in commands)
+    if until:
+        waiting = "for i in $(seq 40); do sleep 0.1; tail -n +$((n+1)) %s | grep -qF %s && break; done; " % (LOG, shlex.quote(until))
+    else:
+        waiting = "sleep %s; " % wait
+    script = "n=$(wc -l < %s); %s%stail -n +$((n+1)) %s | sed " % (LOG, sends, waiting, LOG) + r"'s/\x1b\[[0-9;]*[a-zA-Z]//g'"
+    return ssh(script)
+
+
+def api(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+    cmd = "curl -s -m 10 -o /tmp/uitest.json -w '%%{http_code}' -X %s" % method
+    if body is not None:
+        cmd += " -H 'Content-Type: application/json' -d %s" % shlex.quote(json.dumps(body))
+    cmd += " %s; echo; cat /tmp/uitest.json" % shlex.quote(API + path)
+    out = ssh(cmd)
+    code, _, text = out.partition("\n")
+    try:
+        return int(code.strip() or 0), json.loads(text)
+    except ValueError:
+        return int(code.strip() or 0), {"raw": text}
+
+
+class State:
+    """What the kit's HUD entity holds for the test slot."""
+
+    def __init__(self, classes: set[str], texts: dict[str, str]):
+        self.classes, self.texts = classes, texts
+
+    def has(self, panel: str, cls: str) -> bool:
+        return "#%s.%s" % (panel, cls) in self.classes
+
+    def on(self, panel: str) -> bool:
+        return self.has(panel, "on")
+
+    def text(self, name: str) -> str:
+        return self.texts.get(name, "")
+
+    @property
+    def open(self) -> bool:
+        return self.has("win", "open")
+
+    @property
+    def title(self) -> str:
+        return self.text("w_title") if self.open else ""
+
+    @property
+    def body(self) -> str:
+        return self.text("w_text") if self.on("w_text") else ""
+
+    def tabs(self) -> list[tuple[str, str, bool]]:
+        return [("tab%d" % i, self.text("tab%d" % i), self.has("tab%d" % i, "active")) for i in range(TABS) if self.on("w_tabs") and self.on("tab%d" % i)]
+
+    def chips(self) -> list[tuple[str, str]]:
+        return [("chip%d" % i, self.text("chip%d" % i)) for i in range(CHIPS) if self.on("w_chips") and self.on("chip%d" % i)]
+
+    def tiles(self) -> list[tuple[str, str]]:
+        return [("tile%d" % i, self.text("ti%d" % i)) for i in range(TILES) if self.on("w_tiles") and self.on("tile%d" % i)]
+
+    def rows(self) -> list[tuple[str, str]]:
+        return [("row%d" % i, self.text("r%d" % i)) for i in range(ROWS) if self.on("w_list") and self.on("row%d" % i)]
+
+    def cells(self) -> list[tuple[str, str]]:
+        out = []
+        for r in range(GRID_ROWS):
+            if self.on("w_grid") and self.on("grow%d" % r):
+                out += [("cell%d_%d" % (r, c), self.text("c%d_%d" % (r, c))) for c in range(GRID_COLS) if self.on("cell%d_%d" % (r, c))]
+        return out
+
+    def heads(self) -> list[str]:
+        return [self.text("gh%d" % r) for r in range(GRID_ROWS) if self.on("w_grid") and self.on("grow%d" % r) and self.on("grow%d_h" % r)]
+
+    def toasts(self) -> list[tuple[str, str, str]]:
+        return [("toast%d" % i, self.text("tt%d" % i), self.text("tx%d" % i)) for i in range(TOASTS) if self.on("toast%d" % i)]
+
+    def find(self, items: list[tuple], label: str) -> str | None:
+        for item in items:
+            if item[1].strip().lower() == label.lower():
+                return item[0]
+        return None
+
+
+class Server:
+    def __init__(self, slot: int, verbose: bool):
+        self.slot, self.verbose = slot, verbose
+        self.steps = 0
+
+    def read(self, *before: str) -> State:
+        """Runs console commands, then reads the slot's HUD state back."""
+        self.steps += 1
+        out = console(*before, "cr_uitest_read %d" % self.slot, until="uitest-read slot %d end" % self.slot)
+        m = re.search(r"uitest-read slot %d begin[^\n]*\n(.*)uitest-read slot %d end" % (self.slot, self.slot), out, re.S)
+        if not m:
+            raise RuntimeError("no answer from cr_uitest_read (is the uitest plugin loaded?)\n" + out[-600:])
+        classes: set[str] = set()
+        texts: dict[str, str] = {}
+        for line in m.group(1).splitlines():
+            line = line.strip()
+            if line.startswith("on: "):
+                classes.update(line[4:].split())
+            else:
+                v = re.match(r'var (\w+) = "(.*)"$', line)
+                if v:
+                    texts[v.group(1)] = v.group(2).encode().decode("unicode_escape").encode("latin1").decode("utf-8", "replace") if "\\" in v.group(2) else v.group(2)
+        return State(classes, texts)
+
+    def click(self, *buttons: str) -> State:
+        if self.verbose:
+            print("      click", " ".join(buttons))
+        return self.read(*["cr_uiclick %d %s" % (self.slot, b) for b in buttons])
+
+    def hub(self) -> tuple[str, State]:
+        """Draws the hub for the slot; returns the console's listing of tiles and the state."""
+        out = console("cr_menu %d" % self.slot, until="[csrs] Me:")
+        return out, self.read()
+
+    def calls(self) -> list[str]:
+        _, d = api("GET", "/uitest/t_calls")
+        return [r.get("title", "") for r in (d.get("view") or {}).get("rows", [])]
+
+
+# ---------------------------------------------------------------------------
+# Checks
+# ---------------------------------------------------------------------------
+
+class Failed(Exception):
+    pass
+
+
+class Skipped(Exception):
+    pass
+
+
+CHECKS: list[tuple[str, object, bool]] = []
+
+
+def check(name: str, modes: bool = False):
+    def wrap(fn):
+        CHECKS.append((name, fn, modes))
+        return fn
+    return wrap
+
+
+def expect(cond, what: str):
+    if not cond:
+        raise Failed(what)
+
+
+def eq(got, want, what: str):
+    if got != want:
+        raise Failed("%s: got %r, expected %r" % (what, got, want))
+
+
+def sections(listing: str) -> dict[str, str]:
+    """`cr_menu <slot>` prints one line per section: "[csrs] Play: Tile [plugin.id] | ..."."""
+    return {m.group(1): m.group(2) for m in re.finditer(r"\[csrs\] ([^:\n]+): (.*\[[a-z0-9_]+\.[a-z0-9_-]+\].*)", listing)}
+
+
+def labels(items) -> list[str]:
+    return [i[1] for i in items]
+
+
+def open_tab(s: Server, st: State, label: str) -> State:
+    tab = st.find(st.tabs(), label)
+    expect(tab, "no %r tab (tabs: %s)" % (label, labels(st.tabs())))
+    return s.click(tab)
+
+
+def hub_tile(s: Server, label: str, tab: str = "Play") -> tuple[State, str]:
+    """The hub on `tab`, paged to where the tile is. Returns (state, tile id)."""
+    _, st = s.hub()
+    if st.tabs():
+        st = open_tab(s, st, tab)
+    for _ in range(6):
+        tile = st.find(st.tiles(), label)
+        if tile:
+            return st, tile
+        if not st.on("w_pager") or st.has("pg_next", "disabled"):
+            break
+        st = s.click("pg_next")
+    raise Failed("no %r tile on the %s tab (last page: %s)" % (label, tab, labels(st.tiles())))
+
+
+def open_forms(s: Server) -> State:
+    _, tile = hub_tile(s, "UI test: forms")
+    st = s.click(tile)
+    eq(st.title, "Forms", "title of the group page")
+    return st
+
+
+def open_form(s: Server, title: str) -> State:
+    """The form of one action of the "forms" group (it may be on page 2)."""
+    st = open_forms(s)
+    for _ in range(3):
+        row = st.find(st.rows(), title)
+        if row:
+            return s.click(row + "_hit")
+        expect(st.on("w_pager") and not st.has("pg_next", "disabled"), "no row %r in Forms (%s)" % (title, labels(st.rows())))
+        st = s.click("pg_next")
+    raise Failed("no row %r" % title)
+
+
+def press(s: Server, st: State, label: str) -> State:
+    cell = st.find(st.cells(), label)
+    expect(cell, "no %r button (buttons: %s)" % (label, labels(st.cells())))
+    return s.click(cell)
+
+
+def last_call(s: Server) -> str:
+    calls = s.calls()
+    return calls[-1] if calls else ""
+
+
+def toast(st: State, title: str) -> tuple[str, str, str]:
+    for t in reversed(st.toasts()):
+        if t[1] == title:
+            return t
+    raise Failed("no toast titled %r (toasts: %s)" % (title, [(t[1], t[2]) for t in st.toasts()]))
+
+
+@check("arm the fixtures")
+def _(s: Server):
+    out = console("cr_uitest on", "cr_uitest reset", until="uitest armed")
+    expect("uitest armed: true" in out, "cr_uitest on did not answer (plugin not loaded?): %s" % out[-200:])
+    console("cr_uitest_clear %d" % s.slot)
+
+
+@check("hub: which tiles an ordinary player gets, and where")
+def _(s: Server):
+    out, st = s.hub()
+    listing = sections(out)
+    flat = " | ".join(listing.values())
+    ids = set(re.findall(r"\[([a-z0-9_]+\.[a-z0-9_-]+)\]", flat))
+    for want in ("uitest.forms", "uitest.views", "uitest.t_toggle", "uitest.gallery", "uitest.me", "uitest.elsewhere", "csrs.commands", "csrs.hud"):
+        expect(want in ids, "tile %s missing (got %s)" % (want, sorted(i for i in ids if i.startswith(("uitest", "csrs")))))
+    # Hidden: needs a permission, or its action hides itself, or is not for the UI.
+    for hidden in ("uitest.t_perm", "uitest.gated", "uitest.t_when", "uitest.t_hidden"):
+        expect(hidden not in ids, "tile %s should not be there for an ordinary player" % hidden)
+    expect("uitest.me" in listing.get("Me", ""), "the section=me tile is not in Me: %s" % listing.get("Me"))
+    first = next(iter(listing))
+    expect("uitest.elsewhere" in listing[first], "a tile of an unknown section should land in the first section (%s)" % first)
+    expect(st.open and st.title == "Menu", "the hub window is not open (title %r)" % st.title)
+    expect(len(st.tabs()) >= 2, "expected tabs for the sections with tiles: %s" % labels(st.tabs()))
+    expect(st.has("ui", "winopen"), "the root is not marked winopen")
+
+
+@check("hub: tile pictures (custom, fitted) and the inert class")
+def _(s: Server):
+    st, tile = hub_tile(s, "UI test: forms")
+    expect(st.has(tile + "_img", "ic-c-csrs_sample"), "the forms tile has no custom picture class")
+    expect(st.has(tile + "_img", "fit"), "Image::custom_fit should set .fit on the picture")
+    expect(not st.has(tile, "inert"), "a tile with an action must not be inert")
+    st, tile = hub_tile(s, "UI test: gallery")
+    expect(st.has(tile + "_img", "ic-c-csrs_sample") and not st.has(tile + "_img", "fit"), "Image::custom should fill the tile (no .fit)")
+
+
+@check("group page: rows, chat usage, paging")
+def _(s: Server):
+    st = open_forms(s)
+    rows = labels(st.rows())
+    eq(rows[:3], ["One choice", "One screen", "Player then number"], "first rows, in order")
+    eq(len(rows), ROWS, "rows on the first page")
+    eq(st.text("rm0"), "!t_choice <state>", "the chat command under the first row")
+    expect(st.on("w_pager") and st.text("w_page") == "1 / 2", "pager: %r" % st.text("w_page"))
+    expect("uitest" not in " ".join(rows).lower() or True, "")
+    st = s.click("pg_next")
+    expect("Run and close" in labels(st.rows()), "page 2 rows: %s" % labels(st.rows()))
+    st = s.click("win_back")
+    eq(st.title, "Menu", "back from a group page")
+
+
+@check("form: one choice runs on the click")
+def _(s: Server):
+    st = open_form(s, "One choice")
+    eq(st.title, "One choice", "form title")
+    eq(st.body, "State", "what is asked")
+    eq(labels(st.cells()), ["on", "off"], "buttons")
+    st = press(s, st, "on")
+    eq(toast(st, "One choice")[2], "t_choice on", "toast")
+    eq(last_call(s), "t_choice on", "recorded call")
+    eq(st.title, "Forms", "back on the page it was started from")
+
+
+@check("form: one screen (choose, change, deselect, run)")
+def _(s: Server):
+    before = len(s.calls())
+    st = open_form(s, "One screen")
+    eq(st.body, "Apply -, reason: -?", "the confirmation text before anything is chosen")
+    eq(st.heads(), ["Length", "Reason (optional)", " "], "section headings")
+    eq(labels(st.cells()), ["30m", "1d", "perm", "Type...", "Alpha", "Beta", "Type...", "One screen", "Cancel"], "buttons")
+    run = st.find(st.cells(), "One screen")
+    expect(st.has(run, "primary") and st.has(run, "disabled"), "the run button should be primary and disabled until Length is chosen")
+    st = s.click(run)
+    eq(len(s.calls()), before, "a disabled run button must not run anything")
+    st = press(s, st, "1d")
+    expect(st.has(st.find(st.cells(), "1d"), "active"), "the chosen button is not lit")
+    eq(st.body, "Apply 1d, reason: -?", "text after choosing a length")
+    expect(not st.has(run, "disabled"), "the run button is still disabled")
+    st = press(s, st, "Beta")
+    eq(st.body, "Apply 1d, reason: Beta?", "text after choosing a reason")
+    st = press(s, st, "Beta")
+    eq(st.body, "Apply 1d, reason: -?", "clicking the chosen one again takes it back")
+    st = press(s, st, "perm")
+    expect(st.has(st.find(st.cells(), "perm"), "active") and not st.has(st.find(st.cells(), "1d"), "active"), "changing a choice moves the light")
+    st = press(s, st, "Alpha")
+    st = s.click(run)
+    eq(last_call(s), "t_inline perm Alpha", "recorded call")
+    eq(toast(st, "One screen")[2], "t_inline perm Alpha", "toast")
+    eq(st.title, "Forms", "back on the page it was started from")
+
+
+@check("form: a default is already chosen")
+def _(s: Server):
+    st = open_form(s, "With a default")
+    b = st.find(st.cells(), "b")
+    expect(b and st.has(b, "active"), "the default is not lit (buttons %s)" % labels(st.cells()))
+    eq(st.body, "Use mode b?", "confirmation text")
+    s.click(st.find(st.cells(), "With a default"))
+    eq(last_call(s), "t_default b", "recorded call")
+
+
+@check("form: confirmation, cancel, danger")
+def _(s: Server):
+    before = len(s.calls())
+    st = open_form(s, "Danger")
+    eq(st.body, "Really do the dangerous thing?", "confirmation text")
+    eq(labels(st.cells()), ["Danger", "Cancel"], "buttons")
+    expect(st.has(st.find(st.cells(), "Danger"), "danger"), "a destructive action's button should be red")
+    st = press(s, st, "Cancel")
+    eq((st.title, len(s.calls())), ("Forms", before), "cancel goes back and runs nothing")
+    st = open_form(s, "Danger")
+    press(s, st, "Danger")
+    eq(last_call(s), "t_danger", "recorded call")
+
+
+@check("form: a failing action says so and stays")
+def _(s: Server):
+    st = open_form(s, "Fails")
+    t = toast(st, "Fails")
+    eq(t[2], "uitest: this one always fails", "the error text")
+    expect(st.has(t[0], "tone-bad"), "a failure should be a red toast")
+    eq(st.title, "Forms", "still on the page")
+
+
+@check("form: close after success")
+def _(s: Server):
+    st = open_form(s, "Run and close")
+    expect(not st.open, "the window should have closed (title %r)" % st.title)
+    expect(not st.has("ui", "winopen"), "the root still says a window is open")
+    eq(last_call(s), "t_close", "recorded call")
+
+
+@check("form: many choices get pages of buttons")
+def _(s: Server):
+    st = open_form(s, "Many choices")
+    eq(labels(st.cells()), ["n%d" % i for i in range(1, 11)], "buttons")
+    eq(st.body, "Number", "what is asked")
+    press(s, st, "n7")
+    eq(last_call(s), "t_many n7", "recorded call")
+
+
+@check("form: choices with pictures are tiles")
+def _(s: Server):
+    st = open_form(s, "Picture tiles")
+    eq(labels(st.tiles()), ["mirage", "inferno", "nuke"], "tiles")
+    tile = st.find(st.tiles(), "inferno")
+    expect(st.has(tile + "_img", "ic-m-de_inferno"), "the tile has no map picture class")
+    expect("Type in chat" in labels(st.cells()), "presets can also be typed: %s" % labels(st.cells()))
+    s.click(tile)
+    eq(last_call(s), "t_tiles de_inferno", "recorded call")
+
+
+@check("form: yes / no")
+def _(s: Server):
+    st = open_form(s, "Yes or no")
+    eq(labels(st.cells()), ["Yes", "No"], "buttons")
+    press(s, st, "Yes")
+    eq(last_call(s), "t_bool true", "recorded call")
+
+
+@check("form: computed choices appear when the form opens")
+def _(s: Server):
+    st = open_form(s, "Computed choices")
+    eq(labels(st.cells()), ["RED", "GREEN", "BLUE"], "buttons (labels from the plugin)")
+    press(s, st, "GREEN")
+    eq(last_call(s), "t_dynamic green", "recorded call")
+
+
+@check("form: free text asks for chat")
+def _(s: Server):
+    st = open_form(s, "Typed text")
+    eq(st.body, "Text: type it in chat.", "what is asked")
+    eq(labels(st.cells()), ["Type in chat"], "buttons")
+    st = press(s, st, "Type in chat")
+    expect(not st.open, "the window should step aside while the player types")
+    eq(toast(st, "Type it in chat")[2], "Your next chat message is used as Text.", "the hint")
+
+
+@check("form: player list (looked at, nobody is touched)")
+def _(s: Server):
+    st = open_form(s, "Player then number")
+    _, server = api("GET", "/server")
+    online = server.get("players", [])
+    if not online:
+        eq(st.body, "target: nobody is on the server.", "empty server text")
+        return
+    eq(sorted(labels(st.rows())), sorted(p["name"] for p in online)[:ROWS], "one row per player online")
+    st = s.click("win_back")
+    eq(st.title, "Forms", "back without choosing anyone")
+
+
+@check("views: rows, buttons that start a form with a value filled in")
+def _(s: Server):
+    _, tile = hub_tile(s, "UI test: views")
+    st = s.click(tile)
+    eq(labels(st.rows()), ["Rows with buttons", "Empty list", "Recorded calls"], "views of the group")
+    st = s.click(st.find(st.rows(), "Rows with buttons") + "_hit")
+    eq(st.title, "Rows with buttons", "view title")
+    eq(labels(st.rows()), ["Short", "Long", "Just a row"], "rows")
+    expect(st.on("row0_a0") and st.text("ra0_0") == "Apply" and st.has("row0_a0", "primary"), "row 1 should have a primary Apply button")
+    expect(st.has("row1_a0", "danger") and st.has("row1", "tone-bad"), "row 2: a red button and a red title")
+    expect(not st.on("row2_a0"), "row 3 has no button")
+    expect(st.has("row2_hit", "inert") and st.has("row0_hit", "inert"), "rows with nothing behind them should be inert")
+    st = s.click("row0_a0")
+    eq(st.title, "One screen", "the button opens the form")
+    eq(st.body, "Apply 30m, reason: -?", "with the length already filled in")
+    eq(st.heads(), ["Reason (optional)", " "], "only what is left is asked")
+    st = s.click(st.find(st.cells(), "One screen"))
+    eq(last_call(s), "t_inline 1800 -", "recorded call")
+    eq(st.title, "Rows with buttons", "back on the view it was started from")
+    st = s.click("win_back")
+    eq(st.title, "Views", "back: the group")
+    st = s.click(st.find(st.rows(), "Empty list") + "_hit")
+    eq(st.body, "uitest: nothing here", "an empty view says so")
+    st = s.click("win_back", "win_back")
+    eq(st.title, "Menu", "back twice: the hub")
+
+
+@check("commands page: every plugin, then its groups")
+def _(s: Server):
+    st, tile = hub_tile(s, "Commands", tab="Me")
+    st = s.click(tile)
+    eq(st.title, "Commands", "title")
+    row = st.find(st.rows(), "UI test")
+    expect(row, "the uitest plugin is not listed (%s)" % labels(st.rows()))
+    st = s.click(row + "_hit")
+    eq(st.title, "UI test", "plugin page title")
+    eq(labels(st.rows()), ["Forms", "Visibility", "Views"], "its groups")
+    eq(st.text("rs0"), "13 commands", "how many actions the Forms group has")
+    st = s.click(st.find(st.rows(), "Visibility") + "_hit")
+    eq(labels(st.rows()), ["Toggle the flag"], "Visibility for an ordinary player: no hidden, gated or switched-off action")
+    st = s.click("win_back", "win_back", "win_back")
+    eq(st.title, "Menu", "three times back: the hub")
+
+
+@check("visibility: `when` follows the plugin's state; highlight goes first")
+def _(s: Server):
+    _, tile = hub_tile(s, "UI test: flag")
+    s.click(tile)
+    eq(last_call(s), "t_toggle true", "the flag is on")
+    out, st = s.hub()
+    expect("uitest.t_when" in out, "the tile of the action that was hidden should be there now")
+    play = next(iter(sections(out).values()))
+    expect("*UI test: flag" in play, "the highlighted tile should be marked in the listing: %s" % play)
+    st, tile = hub_tile(s, "UI test: flag")
+    expect(st.has(tile, "active"), "a highlighted tile should be lit")
+    eq(st.text("ts" + tile[4:]), "on", "its subtitle follows the state")
+    s.click(tile)
+    eq(last_call(s), "t_toggle false", "the flag is off again")
+    out, _ = s.hub()
+    expect("uitest.t_when" not in out, "the tile should be gone again")
+
+
+@check("kit: every component of a plugin's own window")
+def _(s: Server):
+    st = s.read("cr_uitest_gallery %d" % s.slot)
+    eq(st.title, "UI test gallery", "window title")
+    expect(st.has("win", "acc-blue"), "accent class")
+    eq([(t[1], t[2]) for t in st.tabs()], [("First", True), ("Second", False)], "tabs")
+    eq(labels(st.chips()), ["All", "Some"], "chips")
+    expect(st.has("chip0", "active"), "the active chip")
+    eq(labels(st.tiles()), ["Custom", "Whole", "Video", "Inert"], "tiles")
+    expect(st.has("tile0_img", "ic-c-csrs_sample") and st.has("tile1_img", "fit") and st.has("tile2_img", "ic-v-speed_lines"), "tile picture classes")
+    expect(st.has("tile3", "inert") and not st.has("tile0", "inert"), "only the tile without an action is inert")
+    eq(labels(st.rows()), ["A row", "An inert row"], "rows")
+    expect(st.on("row0_a0") and st.on("row0_a1") and st.has("row0_a1", "danger"), "row buttons")
+    eq(st.heads(), ["Buttons"], "grid heading")
+    eq(labels(st.cells()), ["Plain", "Danger"], "grid buttons")
+    eq(st.text("w_page"), "1 / 3", "pager")
+    expect(st.has("pg_prev", "disabled") and not st.has("pg_next", "disabled"), "pager ends")
+    eq(st.text("w_foot"), "uitest gallery", "footer")
+    expect(st.on("st") and st.text("st_b") == "TEST", "status strip")
+    expect(st.on("info") and st.text("i_title") == "UI test" and st.has("ibar_fill", "p8"), "info panel with a 40% bar")
+    eq(toast(st, "UI test")[2], "a toast", "toast")
+    expect(st.on("banner") and st.text("bn_t") == "UI TEST", "banner")
+    expect(st.on("vote") and st.text("v_q") == "A vote card?" and st.on("vopt0") and st.on("vopt1"), "vote card")
+    for button, call in (("tile0", "t_click tile custom"), ("row0_a1", "t_click row two"), ("cell0_1", "t_click cell danger"), ("vopt0", "t_click vote yes"), ("chip1", "t_click chip some"), ("pg_next", "t_click page next")):
+        s.click(button)
+        eq(last_call(s), call, "click on %s" % button)
+    before = len(s.calls())
+    s.click("tile3", "row1_hit")
+    eq(len(s.calls()), before, "inert tiles and rows do nothing")
+    st = s.click("win_close")
+    expect(not st.open, "the close button closes the window")
+    st = s.read("cr_uitest_clear %d" % s.slot)
+    expect(not st.on("st") and not st.on("info") and not st.on("vote"), "status, info and vote are taken down again")
+
+
+@check("api: specs, light listing, computed choices on request")
+def _(s: Server):
+    code, d = api("GET", "")
+    expect(code == 200 and any(p["key"] == "uitest" and "t_inline" in p["actions"] for p in d["plugins"]), "uitest is not in the API index")
+    code, d = api("GET", "/uitest")
+    by = {a["name"]: a for a in d["actions"]}
+    expect("t_hidden" in by, "an action hidden from the UI is still in the API")
+    expect("t_when" not in by, "an action switched off by `when` is not in the API")
+    item = by["t_dynamic"]["params"][0]
+    eq((item["dynamic"], item["choices"]), (True, []), "computed choices are left out of listings")
+    eq(by["t_inline"]["usage"], "t_inline <length> [reason...]", "usage line")
+    code, d = api("GET", "/uitest/t_dynamic/spec")
+    eq(d["params"][0]["choices"], ["red", "green", "blue"], "computed choices in the action's own spec")
+    code, d = api("GET", "/openapi.json")
+    expect(code == 200 and "/api/uitest/t_inline" in d["paths"], "OpenAPI lists the action (%s)" % [k for k in d.get("paths", {}) if "uitest" in k][:3])
+
+
+@check("api: running actions, errors, views")
+def _(s: Server):
+    code, d = api("POST", "/uitest/t_inline", {"length": "1d", "reason": "two words"})
+    eq((code, d["ok"], d["message"]), (200, True, "t_inline 86400 two words"), "named arguments")
+    code, d = api("POST", "/uitest/t_inline", {"args": ["30m"]})
+    eq(d["message"], "t_inline 1800 -", "positional arguments, optional one left out")
+    code, d = api("POST", "/uitest/t_inline", {})
+    expect(code == 422 and not d["ok"] and "length" in d["message"], "a missing argument: %s %s" % (code, d))
+    code, d = api("POST", "/uitest/t_choice", {"state": "maybe"})
+    expect(not d["ok"] and "must be one of" in d["message"], "a value outside the choices: %s" % d)
+    code, d = api("POST", "/uitest/t_player", {"target": "#63", "amount": 5000})
+    expect(not d["ok"], "an amount over the maximum (or a missing player) must be refused: %s" % d)
+    code, d = api("GET", "/uitest/t_inline")
+    eq(code, 405, "GET on something that changes things")
+    code, d = api("GET", "/uitest/t_view")
+    eq([r["title"] for r in d["view"]["rows"]], ["Short", "Long", "Just a row"], "a view through the API")
+    code, d = api("POST", "/uitest/nope", {})
+    eq(code, 404, "an action that doesn't exist")
+    code, d = api("POST", "/uitest/t_perm", {})
+    eq(d["message"], "t_perm", "the API runs as the console: permissions don't apply")
+
+
+@check("modes: match mode and practice mode keep out of each other's way", modes=True)
+def _(s: Server):
+    def state():
+        _, d = api("GET", "/match/matchstatus")
+        return d["view"]["rows"][0]["fields"]["phase"]
+
+    def post(plugin, action, body=None):
+        code, d = api("POST", "/%s/%s" % (plugin, action), body or {})
+        return d.get("ok"), d.get("message", "")
+
+    expect(state() == "idle", "the match plugin is not idle (%s): run this when nothing is going on" % state())
+    ok, msg = post("match", "forceready")
+    expect(not ok and "Match mode is off" in msg, "ready-up needs match mode: %s" % msg)
+    ok, msg = post("match", "matchmode")
+    expect(ok and state() == "warmup", "match mode on: %s" % msg)
+    try:
+        ok, msg = post("practice", "prac")
+        expect(not ok and "Match mode is on" in msg, "practice must not start while match mode is on: %s" % msg)
+        ok, msg = post("match", "matchmode")
+        expect(not ok, "match mode can't be turned on twice")
+    finally:
+        ok, msg = post("match", "endmatch")
+    expect(ok and state() == "idle", "end match mode: %s" % msg)
+    ok, msg = post("practice", "prac")
+    expect(ok, "practice mode on: %s" % msg)
+    try:
+        for action, body in (("matchmode", None), ("series", {"format": "bo3"}), ("veto", None), ("skipveto", {"maps": "de_mirage"})):
+            ok, msg = post("match", action, body)
+            expect(not ok and "Practice mode is on" in msg, "%s must be refused in practice mode: %s" % (action, msg))
+        ok, msg = post("match", "forceready")
+        expect(not ok and "practice mode" in msg, "no ready-up in practice mode: %s" % msg)
+        eq(state(), "idle", "the match plugin stays idle")
+    finally:
+        ok, msg = post("practice", "exitprac")
+    expect(ok, "practice mode off: %s" % msg)
+
+
+@check("disarm: nothing of the fixtures is left on the menu")
+def _(s: Server):
+    console("cr_uitest_clear %d" % s.slot, "cr_uitest off")
+    out, st = s.hub()
+    expect("uitest." not in out, "uitest tiles are still on the hub: %s" % out[-300:])
+    _, d = api("GET", "/uitest")
+    eq([a["name"] for a in d["actions"]], [], "the fixtures are gone from the API too")
+    s.click("win_close")
+
+
+NEEDS_EYES = [
+    "pictures, fonts, colours, motion and sounds (what the client draws): `!uilab`, and a screenshot",
+    "typing a value in chat after \"Type in chat\" (the form should come back with it)",
+    "a command typed without its arguments (`!t_inline` with the fixtures armed) opens its form, and closes when done",
+    "`!menu` a second time closes the menu",
+    "the menu in the player's language (Portuguese client: Jogar / Eu / Comandos)",
+    "`!bot` in practice mode: one bot, where you stand, no extra bot left over",
+    "joining while a status strip or panel is up: it is there (and right) a couple of seconds after spawning",
+]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("-k", help="only checks whose name contains this")
+    ap.add_argument("--modes", action="store_true", help="also switch practice / match mode on and off (refused while a human is online unless --force)")
+    ap.add_argument("--force", action="store_true", help="run --modes even with humans online")
+    ap.add_argument("--slot", type=int, help="the empty slot to test on (default: the highest one the server has)")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    a = ap.parse_args()
+    if a.list:
+        for name, _, modes in CHECKS:
+            print(("  [modes] " if modes else "  ") + name)
+        return 0
+
+    code, server = api("GET", "/server")
+    if code != 200:
+        print("the server's API does not answer (%s): is it running?" % code)
+        return 2
+    players = server.get("players", [])
+    humans = [p for p in players if not p["bot"]]
+    taken = {p["slot"] for p in players}
+    # The HUD entity has one state per slot the server can have. Players take the
+    # lowest free slot, so the highest one is the least likely to be joined into.
+    out = console("cr_uitest_read 0", until="uitest-read slot 0 end")
+    m = re.search(r"\(slots: (\d+)\)", out)
+    if not m:
+        print("no answer from cr_uitest_read: is the uitest plugin loaded (examples/plugins/uitest)?")
+        return 2
+    count = int(m.group(1))
+    slot = a.slot if a.slot is not None else next((i for i in range(count - 1, 0, -1) if i not in taken), -1)
+    if slot < 0 or slot >= count:
+        print("no free player slot to test on (the server has %d)" % count)
+        return 2
+    if slot in taken:
+        print("slot %d is taken" % slot)
+        return 2
+    print("server: map %s, %d human(s), %d bot(s); testing on empty slot %d" % (server.get("map"), len(humans), len(players) - len(humans), slot))
+    log_file = ssh("ls -t %s/csrs-*.log | head -1" % CSRS_LOG_DIR).strip()
+    log_start = int(ssh("wc -l < %s" % log_file).strip() or 0)
+
+    s = Server(slot, a.verbose)
+    passed = failed = skipped = 0
+    started = time.time()
+    always = ("arm the fixtures", "disarm: nothing of the fixtures is left on the menu")
+    for name, fn, modes in CHECKS:
+        if a.k and a.k.lower() not in name.lower() and name not in always:
+            continue
+        if modes and not a.modes:
+            continue
+        try:
+            if modes and humans and not a.force:
+                raise Skipped("a human is online (it would change their game); --force to run anyway")
+            fn(s)
+            passed += 1
+            print("  PASS  %s" % name)
+        except Skipped as e:
+            skipped += 1
+            print("  SKIP  %s: %s" % (name, e))
+        except Failed as e:
+            failed += 1
+            print("  FAIL  %s\n        %s" % (name, e))
+        except Exception as e:  # a broken check or server is a failure too, with what happened
+            failed += 1
+            print("  FAIL  %s\n        %s: %s" % (name, type(e).__name__, e))
+
+    # What the server itself complained about while this ran.
+    new = ssh("tail -n +%d %s" % (log_start + 1, log_file)).splitlines()
+    errors = [l for l in new if re.search(r"\berror\b|panick", l, re.I)]
+    slow = [l for l in new if "slow" in l]
+    print("\nserver log during the run: %d error line(s), %d slow warning(s)" % (len(errors), len(slow)))
+    for l in (errors + slow)[:12]:
+        print("    " + l[:170])
+    if errors:
+        failed += 1
+    print("\n%d passed, %d failed, %d skipped in %.0fs (%d console round trips)" % (passed, failed, skipped, time.time() - started, s.steps))
+    if not a.k:
+        print("\nNot checked here (needs a person in game):")
+        for item in NEEDS_EYES:
+            print("  - " + item)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

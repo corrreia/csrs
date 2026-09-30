@@ -69,7 +69,9 @@ pub struct Lang(Vec<&'static Table>);
 
 /// The language of `slot` (-1, bots and unknown languages: English).
 pub fn of(slot: i32) -> Lang {
-    let language = if slot >= 0 {
+    // Only a connected person has a language to ask the engine for.
+    let human = slot >= 0 && with_core(|c| c.players.get(slot as usize).and_then(|p| p.as_ref()).is_some_and(|p| !p.bot)).unwrap_or(false);
+    let language = if human {
         let name = ffi::cstring("cl_language");
         unsafe { ffi::from_cstr(ffi::shim_client_convar(slot, name.as_ptr())) }.to_ascii_lowercase()
     } else {

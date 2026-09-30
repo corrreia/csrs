@@ -53,6 +53,26 @@ make deploy     # copies build/package/addons into DEPLOY_HOST:DEPLOY_PATH
 The package contains `csrs.so`, the gamedata, and the SDK sources used to
 compile `.rs` plugins on the server.
 
+## Testing a running server
+
+`tools/uitest.py` checks a live server end to end, the way a player would use
+it, with the fixtures of the `uitest` plugin (`examples/plugins/uitest`: one
+action per shape of form, views, every kind of menu tile, a window with every
+kit component; inert until the runner arms it):
+
+```sh
+tools/uitest.py              # menu, forms, views, commands page, kit, HTTP API
+tools/uitest.py --modes      # also practice / match mode (only when nobody is playing)
+tools/uitest.py -k inline -v # one check, showing every click
+```
+
+It opens the menu for an empty player slot, presses buttons with
+`cr_uiclick`, reads back what the HUD entity holds for that slot (the classes
+and texts a client would be sent) and checks what each action was called
+with. It also checks the server log for errors during the run, and ends with
+the list of things only a person in game can check (what the client draws,
+typing in chat, `!bot`).
+
 ## Bundled plugins (`plugins/`)
 
 | Plugin | What it does | Main commands |
