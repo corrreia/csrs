@@ -4,6 +4,12 @@
 //! ```cargo
 //! [package]
 //! version = "1.0.0"
+//! authors = ["csrs"]
+//!
+//! # Manifest: what the plugin may do (nothing special here) and which other
+//! # plugins it needs. See csrs_abi::manifest.
+//! [package.metadata.csrs]
+//! capabilities = []
 //! ```
 use csrs::prelude::*;
 

@@ -1,6 +1,14 @@
-# Optional: only [dependencies] and [package] metadata are used; csrs is provided.
+# Only [package] (including [package.metadata.csrs]) and [dependencies] are used; csrs is provided.
 [package]
+authors = ["csrs"]
 version = "0.3.0"
 description = "Exercises every csrs feature"
+
+# What the plugin may do and which plugins it works with (see csrs_abi::manifest).
+[package.metadata.csrs]
+capabilities = ["entities", "kick", "hooks"]
+
+[package.metadata.csrs.dependencies]
+econ = { version = "*", optional = true }  # the exports demo
 
 [dependencies]

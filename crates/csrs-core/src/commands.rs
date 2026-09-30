@@ -404,48 +404,70 @@ fn cmd_plugins(args: &[String]) -> String {
     let arg = args.get(1).cloned();
     match (sub, arg) {
         ("list", _) => with_core(|c| {
+            let all = plugins::statuses(&c.plugins);
             let mut out = format!("[csrs] {} plugin(s) loaded:", c.plugins.loaded.len());
-            for p in &c.plugins.loaded {
-                out.push_str(&format!(
-                    "\n  {:<16} {:<8} {:<24} reloads={} handlers={}",
-                    p.key,
-                    p.version,
-                    p.name,
-                    p.reloads,
-                    p.handlers.len()
-                ));
-            }
-            for k in &c.plugins.compiling {
-                out.push_str(&format!("\n  {k:<16} (compiling)"));
-            }
-            for (k, e) in &c.plugins.errors {
-                out.push_str(&format!("\n  {k:<16} (error: {})", e.lines().next().unwrap_or("")));
+            for p in &all {
+                let state = if p.state == csrs_abi::manifest::STATE_LOADED {
+                    c.plugins.get(&p.key).map(|l| format!("reloads={} handlers={}", l.reloads, l.handlers.len())).unwrap_or_default()
+                } else {
+                    format!("({}{}{})", p.state, if p.reason.is_empty() { "" } else { ": " }, p.reason)
+                };
+                out.push_str(&format!("\n  {:<16} {:<8} {:<24} {state}", p.key, p.version, p.name));
+                if p.state == csrs_abi::manifest::STATE_LOADED && !p.reason.is_empty() {
+                    out.push_str(&format!("\n  {:<16} ({})", "", p.reason));
+                }
             }
             let mapped = plugins::mapped_plugin_libraries(&c.paths.cache.join("loaded"));
             out.push_str(&format!("\n  plugin libraries mapped in memory: {mapped}"));
             out
         })
         .unwrap_or_default(),
-        ("info", Some(k)) => with_core(|c| match c.plugins.get(&k) {
-            None => format!("[csrs] no plugin '{k}' loaded"),
-            Some(p) => {
-                let mut out = format!(
-                    "[csrs] {} {} by {}\n  {}\n  source: {}\n  reloads: {}",
-                    p.name,
-                    p.version,
-                    p.author,
-                    p.description,
-                    p.source.display(),
-                    p.reloads
-                );
+        ("info", Some(k)) => with_core(|c| {
+            let Some(st) = plugins::statuses(&c.plugins).into_iter().find(|p| p.key == k) else { return format!("[csrs] no plugin '{k}'") };
+            let mut out = format!("[csrs] {} {} ({}){}", st.name, st.version, st.state, if st.authors.is_empty() { String::new() } else { format!(" by {}", st.authors) });
+            if !st.description.is_empty() {
+                out.push_str(&format!("\n  {}", st.description));
+            }
+            if !st.reason.is_empty() {
+                out.push_str(&format!("\n  status: {}", st.reason));
+            }
+            for (label, v) in [("license", &st.license), ("repository", &st.repository)] {
+                if !v.is_empty() {
+                    out.push_str(&format!("\n  {label}: {v}"));
+                }
+            }
+            match &st.capabilities {
+                None => out.push_str("\n  capabilities: not declared (no [package.metadata.csrs]; nothing is checked)"),
+                Some(caps) if caps.is_empty() => out.push_str("\n  capabilities: none"),
+                Some(caps) => {
+                    out.push_str("\n  capabilities:");
+                    for cap in caps {
+                        out.push_str(&format!("\n    {cap:<16} {}", csrs_abi::manifest::capability(cap).unwrap_or("")));
+                    }
+                }
+            }
+            for d in &st.dependencies {
+                out.push_str(&format!(
+                    "\n  depends on {} {}{} — {}",
+                    d.id,
+                    d.version,
+                    if d.optional { " (optional)" } else { "" },
+                    if d.satisfied { "loaded" } else { "not loaded" }
+                ));
+            }
+            if !st.required_by.is_empty() {
+                out.push_str(&format!("\n  required by: {}", st.required_by.join(", ")));
+            }
+            if let Some(p) = c.plugins.get(&k) {
+                out.push_str(&format!("\n  source: {}\n  reloads: {}", p.source.display(), p.reloads));
                 for h in &p.handlers {
                     out.push_str(&format!("\n  {:<18} {}{}", crate::state::handler_kind_name(h.kind), h.name, if h.permission.is_empty() { String::new() } else { format!(" [{}]", h.permission) }));
                 }
                 for perm in &p.perms {
                     out.push_str(&format!("\n  permission {:<24} default={}", perm.node, perm.default));
                 }
-                out
             }
+            out
         })
         .unwrap_or_default(),
         ("load", Some(k)) | ("reload", Some(k)) => match plugins::reload_key(&k) {
@@ -456,15 +478,20 @@ fn cmd_plugins(args: &[String]) -> String {
             plugins::scan(true);
             "[csrs] rescanning all plugins".into()
         }
-        ("unload", Some(k)) => {
-            plugins::suppress(&k);
-            if plugins::unload(&k, false) { format!("[csrs] unloaded '{k}' (it reloads when its source changes)") } else { format!("[csrs] no plugin '{k}' loaded") }
-        }
+        ("unload", Some(k)) => match plugins::unload_by_admin(&k) {
+            Ok(()) => format!("[csrs] unloaded '{k}' (it reloads when its source changes)"),
+            Err(e) => format!("[csrs] {e}"),
+        },
         ("errors", k) => with_core(|c| {
             let mut out = String::new();
             for (key, e) in &c.plugins.errors {
                 if k.as_ref().is_none_or(|k| k == key) {
                     out.push_str(&format!("[csrs] {key}:\n{e}\n"));
+                }
+            }
+            for (key, b) in &c.plugins.blocked {
+                if k.as_ref().is_none_or(|k| k == key) && !b.waiting {
+                    out.push_str(&format!("[csrs] {key}: not loaded: {}\n", b.reason));
                 }
             }
             if out.is_empty() { "[csrs] no errors".into() } else { out }

@@ -809,6 +809,122 @@ unsafe extern "C" fn h_game_dir(sink: Sink, ud: *mut c_void) {
     }
 }
 
+unsafe extern "C" fn h_plugins_info(sink: Sink, ud: *mut c_void) {
+    let list = crate::plugins::status_all();
+    if let Ok(bytes) = rmp_serde::to_vec_named(&list) {
+        unsafe { give(sink, ud, &bytes) }
+    }
+}
+
+// --- capabilities ------------------------------------------------------------
+//
+// Each plugin gets its own copy of the table in which the functions of the
+// capabilities its manifest doesn't declare are replaced by stubs that refuse
+// (and say so once per plugin and function).
+
+/// Logs a refused call, once per plugin and function.
+fn refused(capability: &str, function: &'static str) {
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<(u32, &'static str)>>> = std::sync::Mutex::new(None);
+    let id = crate::dispatch::current().unwrap_or(0);
+    let first = SEEN.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).insert((id, function));
+    if !first {
+        return;
+    }
+    let who = state::plugin_key(id).unwrap_or_else(|| "a plugin (from one of its own threads)".into());
+    crate::log::line(
+        "warning",
+        &who,
+        &format!("refused {function}: the plugin did not declare capability '{capability}'; add it to capabilities in [package.metadata.csrs] of its Cargo.toml"),
+    );
+}
+
+macro_rules! deny {
+    ($name:ident, $cap:literal, $func:literal, ($($t:ty),*) $(-> $ret:ty = $default:expr)?) => {
+        unsafe extern "C" fn $name($(_: $t),*) $(-> $ret)? {
+            refused($cap, $func);
+            $($default)?
+        }
+    };
+}
+
+deny!(d_server_command, "server_commands", "server_command", (Str));
+deny!(d_run_command, "server_commands", "run_command", (i32, Str));
+deny!(d_client_command, "client_commands", "client_command", (i32, Str));
+deny!(d_kick, "kick", "kick", (i32, Str));
+deny!(d_convar_replicate, "convars", "convar_replicate", (i32, Str, Str) -> bool = false);
+deny!(d_entity_create, "entities", "entity_create", (Str) -> *mut c_void = std::ptr::null_mut());
+deny!(d_entity_spawn, "entities", "entity_spawn", (*mut c_void) -> bool = false);
+deny!(d_entity_spawn_kv, "entities", "entity_spawn_kv", (*mut c_void, Bytes) -> bool = false);
+deny!(d_entity_remove, "entities", "entity_remove", (*mut c_void) -> bool = false);
+deny!(d_entity_accept_input, "entities", "entity_accept_input", (*mut c_void, Str, *mut c_void, *mut c_void, Str) -> bool = false);
+deny!(d_entity_set_name, "entities", "entity_set_name", (*mut c_void, Str));
+deny!(d_send_usermessage, "usermessages", "send_usermessage", (Str, Bytes, u64) -> bool = false);
+deny!(d_voice_set_listen, "voice", "voice_set_listen", (i32, i32, u32));
+deny!(d_voice_set_muted, "voice", "voice_set_muted", (i32, bool));
+deny!(d_perms_set_group, "permissions", "perms_set_group", (u64, Str, bool) -> bool = false);
+deny!(d_hud_set_class, "hud", "hud_set_class", (*mut c_void, i32, Str, Str, i32) -> bool = false);
+deny!(d_hud_set_text, "hud", "hud_set_text", (*mut c_void, i32, Str, Str, Str, bool) -> bool = false);
+deny!(d_hud_capture, "hud", "hud_capture", (*mut c_void, i32, i32) -> i32 = -1);
+deny!(d_hud_reset, "hud", "hud_reset", (*mut c_void, i32) -> bool = false);
+
+/// convar_set without `convars`: a plugin may still set the convars it created.
+unsafe extern "C" fn d_convar_set(name: Str, value: Str) -> bool {
+    let n = unsafe { s(name) };
+    let own = crate::dispatch::current()
+        .and_then(state::plugin_key)
+        .is_some_and(|pk| with_core(|c| c.convars.get(n).is_some_and(|cv| cv.plugin_key == pk)).unwrap_or(false));
+    if own {
+        return unsafe { h_convar_set(name, value) };
+    }
+    refused("convars", "convar_set");
+    false
+}
+
+/// The table for a plugin with `manifest`.
+pub fn api_for(manifest: &crate::manifest::Manifest) -> Box<HostApi> {
+    let mut api = HOST_API;
+    let m = |cap: &str| manifest.allows(cap);
+    if !m("server_commands") {
+        api.server_command = d_server_command;
+        api.run_command = d_run_command;
+    }
+    if !m("client_commands") {
+        api.client_command = d_client_command;
+    }
+    if !m("kick") {
+        api.kick = d_kick;
+    }
+    if !m("convars") {
+        api.convar_set = d_convar_set;
+        api.convar_replicate = d_convar_replicate;
+    }
+    if !m("entities") {
+        api.entity_create = d_entity_create;
+        api.entity_spawn = d_entity_spawn;
+        api.entity_spawn_kv = d_entity_spawn_kv;
+        api.entity_remove = d_entity_remove;
+        api.entity_accept_input = d_entity_accept_input;
+        api.entity_set_name = d_entity_set_name;
+    }
+    if !m("usermessages") {
+        api.send_usermessage = d_send_usermessage;
+    }
+    if !m("voice") {
+        api.voice_set_listen = d_voice_set_listen;
+        api.voice_set_muted = d_voice_set_muted;
+    }
+    if !m("permissions") {
+        api.perms_set_group = d_perms_set_group;
+    }
+    if !m("hud") {
+        api.hud_set_class = d_hud_set_class;
+        api.hud_set_text = d_hud_set_text;
+        api.hud_capture = d_hud_capture;
+        api.hud_reset = d_hud_reset;
+    }
+    Box::new(api)
+}
+
 pub static HOST_API: HostApi = HostApi {
     size: std::mem::size_of::<HostApi>(),
     abi_version: ABI_VERSION,
@@ -902,10 +1018,21 @@ pub static HOST_API: HostApi = HostApi {
     ui: h_ui,
     perms_groups: h_perms_groups,
     perms_set_group: h_perms_set_group,
+    plugins_info: h_plugins_info,
 };
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capability_names_exist() {
+        let src = include_str!("host.rs");
+        let names: Vec<&str> = src.match_indices("m(\"").map(|(i, _)| &src[i + 3..]).map(|r| &r[..r.find('"').unwrap()]).collect();
+        assert!(names.len() >= 9); // + "hooks", checked in plugins.rs
+        for n in names {
+            assert!(csrs_abi::manifest::capability(n).is_some(), "unknown capability {n}");
+        }
+    }
+
     #[test]
     fn set_convar_encoding() {
         // cvars{ cvar{ name "a", value "1" } }

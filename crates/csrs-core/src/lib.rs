@@ -17,6 +17,7 @@ mod host;
 mod hub;
 mod lang;
 mod log;
+mod manifest;
 mod memory;
 mod menus;
 mod plugins;

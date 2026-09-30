@@ -4,6 +4,8 @@
 //! - `GET  /api`                     plugins and their actions
 //! - `GET  /api/openapi.json`        OpenAPI 3.1 description of everything
 //! - `GET  /api/server`              map and players
+//! - `GET  /api/plugins`             every plugin: state, manifest (capabilities,
+//!                                   dependencies), why it isn't loaded
 //! - `GET  /api/<plugin>`            the plugin's action specs
 //! - `GET  /api/<plugin>/<action>/spec`  one spec, with the choices the plugin computes
 //! - `POST /api/<plugin>/<action>`   run it: `{"target": "#3", "reason": "AFK"}`
@@ -210,6 +212,7 @@ fn route(req: &Request) -> (u16, String) {
         ("GET", ["api"]) => (200, index().to_string()),
         ("GET", ["api", "openapi.json"]) => (200, openapi().to_string()),
         ("GET", ["api", "server"]) => (200, server().to_string()),
+        ("GET", ["api", "plugins"]) => (200, json!({"plugins": crate::plugins::status_all()}).to_string()),
         ("GET", ["api", plugin]) => {
             if !actions::plugin_keys().iter().any(|k| k == plugin) {
                 return not_found(&format!("plugin '{plugin}'"));

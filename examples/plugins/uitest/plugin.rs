@@ -12,6 +12,14 @@
 //! Every action records its name and arguments (`uitest::calls`, also the
 //! `t_calls` view), so the runner can tell that the UI ran the right thing with
 //! the right values, not just that a window changed.
+//!
+//! ```cargo
+//! [package]
+//! version = "1.0.0"
+//! authors = ["csrs"]
+//! [package.metadata.csrs]
+//! capabilities = []
+//! ```
 
 use csrs::action::{Choice, Link, Outcome, Players, Rest, Row, Span, View};
 use csrs::prelude::*;
@@ -312,6 +320,22 @@ fn uitest_clear(_ctx: &mut Ctx, args: Args) -> CmdResult {
     ui::clear_status(p);
     ui::clear_info(p);
     ui::close_prompt(p);
+    Ok(())
+}
+
+/// `cr_uitest_caps`: what the manifest (`capabilities = []`) lets this plugin
+/// do. The runner checks that every call here but the last is refused.
+#[command("uitest_caps", who = "console")]
+fn uitest_caps(ctx: &mut Ctx) -> CmdResult {
+    // Refused: server_commands. If it ran, the console would print this.
+    ctx.server_command("echo uitest-caps-leaked");
+    // Refused: convars (the value is today's, so nothing changes either way).
+    let current = ctx.convar("mp_friendlyfire").unwrap_or_default();
+    let engine = ctx.set_convar("mp_friendlyfire", &current);
+    // Allowed without the capability: a convar the plugin created.
+    let _ = ctx.create_convar("uitest_caps_own", ConVarKind::Int, 0, "uitest: capability check");
+    let own = ctx.set_convar("uitest_caps_own", 7);
+    ctx.reply(format!("uitest-caps engine_convar={engine} own_convar={own} done"));
     Ok(())
 }
 

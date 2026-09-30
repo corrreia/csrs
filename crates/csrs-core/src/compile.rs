@@ -24,7 +24,8 @@ pub enum SourceKind {
     So,
     /// `plugins/name.rs`
     SingleFile,
-    /// `plugins/name/` with sources (plugin.rs, lib.rs or src/lib.rs; optional Cargo.toml)
+    /// `plugins/name/` with sources (plugin.rs, lib.rs or src/lib.rs; optional Cargo.toml,
+    /// else the entry file's ```cargo block)
     Folder,
     /// `plugins/name/` containing only a prebuilt `name.so` / `plugin.so`
     FolderSo,
@@ -151,10 +152,11 @@ pub fn single_file_manifest(key: &str, source_path: &Path, source: &str, sdk: &P
         Some(block) => toml::from_str(&block).map_err(|e| format!("invalid cargo manifest: {e}"))?,
         None => toml::Table::new(),
     };
-    // Only [package] metadata and dependencies are taken from the user's manifest.
+    // Only [package] metadata (including the csrs manifest) and dependencies
+    // are taken from the user's manifest.
     doc.retain(|k, _| k == "package" || k == "dependencies");
     if let Some(p) = doc.get_mut("package").and_then(|p| p.as_table_mut()) {
-        p.retain(|k, _| k == "version" || k == "edition" || k == "authors" || k == "description");
+        p.retain(|k, _| matches!(k, "version" | "edition" | "authors" | "description" | "license" | "repository" | "homepage" | "metadata"));
     }
     let name = crate_name(key);
     let package = doc.entry("package").or_insert_with(|| toml::Value::Table(toml::Table::new()));
@@ -218,9 +220,12 @@ fn build(job: &Job) -> Result<PathBuf, String> {
         }
         SourceKind::Folder => {
             let entry = folder_entry(&job.source).ok_or("folder has no plugin.rs, lib.rs or src/lib.rs")?;
-            // The folder's Cargo.toml (if any) only contributes dependencies and metadata.
-            let manifest = std::fs::read_to_string(job.source.join("Cargo.toml")).unwrap_or_default();
-            let block = format!("//! ```cargo\n{}\n//! ```\n", manifest.lines().map(|l| format!("//! {l}")).collect::<Vec<_>>().join("\n"));
+            // The folder's Cargo.toml only contributes dependencies and metadata;
+            // without one, the entry file's ```cargo block (like a single file).
+            let block = match std::fs::read_to_string(job.source.join("Cargo.toml")) {
+                Ok(manifest) => format!("//! ```cargo\n{}\n//! ```\n", manifest.lines().map(|l| format!("//! {l}")).collect::<Vec<_>>().join("\n")),
+                Err(_) => std::fs::read_to_string(&entry).unwrap_or_default(),
+            };
             let dir = job.paths.cache.join("src").join(&job.key);
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let text = single_file_manifest(&job.key, &entry, &block, &job.paths.sdk)?;
@@ -292,5 +297,15 @@ mod tests {
         assert_eq!(t["dependencies"]["rand"].as_str(), Some("0.8"));
         assert_eq!(t["lib"]["crate-type"][0].as_str(), Some("cdylib"));
         assert_eq!(t["dependencies"]["serde"]["version"].as_str(), Some("1"));
+    }
+
+    #[test]
+    fn keeps_the_csrs_manifest() {
+        let src = "//! ```cargo\n//! [package]\n//! name = \"ignored\"\n//! license = \"MIT\"\n//! [package.metadata.csrs]\n//! capabilities = [\"kick\"]\n//! ```\n";
+        let m = single_file_manifest("k", Path::new("/p/k.rs"), src, Path::new("/sdk")).unwrap();
+        let t: toml::Table = toml::from_str(&m).unwrap();
+        assert_eq!(t["package"]["name"].as_str(), Some("k"));
+        assert_eq!(t["package"]["license"].as_str(), Some("MIT"));
+        assert_eq!(t["package"]["metadata"]["csrs"]["capabilities"][0].as_str(), Some("kick"));
     }
 }
