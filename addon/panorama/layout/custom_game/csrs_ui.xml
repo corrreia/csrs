@@ -99,7 +99,7 @@
 				<Panel id="w_pager" class="ui-pager"><Button id="pg_prev" class="ui-pg-btn"><Label class="ui-glyph" text="&#x2039;" /></Button><Label class="ui-pg-info" text="{s:w_page}" /><Button id="pg_next" class="ui-pg-btn"><Label class="ui-glyph" text="&#x203a;" /></Button></Panel>
 				<Label id="w_foot" class="ui-foot" text="{s:w_foot}" />
 			</Panel>
-			<Label id="build" class="ui-build" text="csrs ui ac33aafa" hittest="false" />
+			<Label id="build" class="ui-build" text="csrs ui 6cca8f8a" hittest="false" />
 		</Panel>
 	</Panel>
 </root>

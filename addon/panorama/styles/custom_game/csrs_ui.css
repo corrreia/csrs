@@ -402,7 +402,8 @@
 	width: 100%;
 	height: 50px;
 	vertical-align: bottom;
-	background-color: #00000099;
+	/* Dark enough for the caption to read on a bright picture or video. */
+	background-color: #000000c4;
 }
 
 .ui-tile-title
@@ -845,9 +846,18 @@
 	width: 360px;
 	horizontal-align: right;
 	vertical-align: bottom;
-	/* Above the game's weapon list (bottom right), below the kill feed (top right). */
-	margin: 0px 24px 250px 0px;
+	/* Above the game's weapon list (bottom right: with a full loadout it reaches
+	   310px up from the bottom), below the kill feed (top right). */
+	margin: 0px 24px 330px 0px;
 	flow-children: down;
+}
+
+/* With a window open, toasts shrink into the strip beside it (245px on a 5:4
+   screen next to the widest window), so they don't cover its last column. */
+.ui-root.winopen .ui-toasts
+{
+	width: 232px;
+	margin: 0px 8px 330px 0px;
 }
 
 .ui-toast
