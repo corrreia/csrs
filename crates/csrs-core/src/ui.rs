@@ -50,6 +50,14 @@ struct Slot {
     hub_page: usize,
     /// Plugin launched from the hub: its windows get a back arrow to it.
     from_hub: Option<String>,
+    /// Pending re-send after the client loaded in (see `on_player_active`).
+    settle: Option<(Instant, Settle)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Settle {
+    Clear,
+    Redraw,
 }
 
 struct Ui {
@@ -470,6 +478,10 @@ struct Parts {
     prompt: bool,
 }
 
+/// After the client reports it is in: wait, clear its state, wait, draw it all again.
+const SETTLE_AFTER: Duration = Duration::from_millis(1500);
+const SETTLE_GAP: Duration = Duration::from_millis(400);
+
 const ALL: Parts = Parts { window: true, status: true, info: true, toasts: true, banner: true, prompt: true };
 const NONE: Parts = Parts { window: false, status: false, info: false, toasts: false, banner: false, prompt: false };
 
@@ -835,6 +847,35 @@ pub fn tick() {
     for (slot, p) in redraw {
         draw(slot, p);
     }
+    let settling: Vec<(i32, Settle)> = with(|u| {
+        let mut due = Vec::new();
+        for (i, s) in u.slots.iter_mut().enumerate() {
+            match s.settle {
+                Some((at, Settle::Clear)) if at <= now => {
+                    // Off and on again only reaches the client with a pause in between.
+                    s.settle = Some((now + SETTLE_GAP, Settle::Redraw));
+                    s.applied.clear();
+                    due.push((i as i32, Settle::Clear));
+                }
+                Some((at, Settle::Redraw)) if at <= now => {
+                    s.settle = None;
+                    due.push((i as i32, Settle::Redraw));
+                }
+                _ => {}
+            }
+        }
+        due
+    });
+    for (slot, what) in settling {
+        match what {
+            Settle::Clear => {
+                if let Some(e) = entity() {
+                    unsafe { ffi::shim_hud_reset(e, slot) };
+                }
+            }
+            Settle::Redraw => draw(slot, ALL),
+        }
+    }
     if after_map {
         // Create the entity now rather than on the first player's click: spawning
         // it takes ~100 ms, which must not land inside a client's command.
@@ -864,6 +905,18 @@ pub fn on_map_start() {
             s.redraw = s.status.is_some() || s.info.is_some();
         }
     });
+}
+
+/// The client finished loading. What was drawn for it before that (a status
+/// strip at connect, say) may not have landed: classes that arrive before the
+/// client has built the layout are dropped, the game clears the "is set" flag
+/// of a slot's texts when a player takes it, and the entity only ships
+/// differences, so drawing the same thing again sends nothing. Take the
+/// slot's state away, then draw everything again a moment later.
+pub fn on_player_active(slot: i32) {
+    if valid(slot) {
+        with(|u| u.slots[slot as usize].settle = Some((Instant::now() + SETTLE_AFTER, Settle::Clear)));
+    }
 }
 
 /// A player took (or left) the slot: forget everything about it.
