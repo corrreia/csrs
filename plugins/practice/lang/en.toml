@@ -106,13 +106,9 @@ dryrun_started = "{green}Dry run{default} started by {name}: one competitive rou
 dryrun_over = "Dry run over: {green}practice mode{default} again."
 
 # Practice HUD (plain text: chat colour tags don't work on the HUD)
-ui_badge = "Practice"
 ui_hub_practice = "Practice"
 ui_hub_practice_off = "Start practice mode"
 ui_hub_practice_on = "Lineups, throws, tools, bots"
-ui_status_last = "Last: #{n} {kind} · {ago} ago"
-ui_status_none = "No throws yet"
-ui_status_hint = "!pm"
 ui_title = "Practice"
 ui_subtitle = "{map} · {lineups} lineups · {throws} throws"
 ui_tab_nades = "Lineups"

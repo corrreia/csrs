@@ -29,7 +29,8 @@ pub struct Config {
     pub ff_timescale: f32,
     /// Use the csrs UI kit (window, status strip, toasts) for players who have it.
     pub ui_enabled: bool,
-    /// Show the status strip (last throw, toggles, stopwatch) at the top of the screen.
+    /// Show a strip at the top of the screen while a toggle (noclip, god mode,
+    /// no flash) is on or the stopwatch runs.
     pub ui_status: bool,
 }
 

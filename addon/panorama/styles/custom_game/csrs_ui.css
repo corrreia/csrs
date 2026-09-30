@@ -15,8 +15,9 @@
     .p0 .. .p20  bar fill in 5% steps                  .primary / .danger  buttons
 
   Rules that keep it from feeling janky:
-    - The window hangs from a fixed top edge and only grows downwards, so its
-      title, back button and tabs never move under the cursor between pages.
+    - The menu's window sits in the middle of the screen with a minimum
+      height, so the hub, forms and short lists are one box in one place and
+      its title, back button and tabs don't move between them.
     - Tiles keep their size whatever their number (four columns, fixed width).
     - Things that can be clicked answer at once, client-side: a hover state, a
       pressed state, a short transition and the game's own menu sounds.
@@ -79,9 +80,8 @@
 	position: -4000px 0px 0px;
 	transform: translateY( 12px );
 	width: 640px;
-	vertical-align: top;
+	vertical-align: center;
 	horizontal-align: center;
-	margin-top: 150px;
 	flow-children: down;
 	padding: 18px 20px 14px 20px;
 	background-color: #0e1116f5;
@@ -105,7 +105,10 @@
 .ui-win.pos-left { horizontal-align: left; margin-left: 40px; }
 .ui-win.pos-right { horizontal-align: right; margin-right: 40px; }
 .ui-win.w-s { width: 460px; }
-.ui-win.w-l { width: 860px; }
+/* The menu's frame: centred, and never shorter than the hub itself, so the
+   hub, forms and short lists are the same box in the same place. Only a long
+   list grows past it (evenly up and down). */
+.ui-win.w-l { width: 860px; min-height: 470px; }
 
 .ui-head
 {

@@ -57,6 +57,7 @@ const ADMIN: &str = "match.admin";
 const STATE_KEY: &str = "state";
 const OVERRIDES_KEY: &str = "overrides";
 const REMINDER_KEY: &str = "reminder_timer";
+const INFO_TICK_KEY: &str = "info_tick_timer";
 const RECORDING_KEY: &str = "recording";
 const HISTORY_KEY: &str = "history";
 const TEAM_NAME_MAX: usize = 32;
@@ -212,53 +213,51 @@ fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
     info!("{}", colors::strip(&ctx.t(None, key, args)));
 }
 
-/// The match info panel (UI kit) for everyone who has it: phase, ready counts and
-/// the player's own state in warmup, the score when live, the series. Hidden while
-/// practice mode runs and nobody is readying up, and after the match.
+/// True while a ready-up is really going on: warmup, and either someone is
+/// ready (or a team was forced ready), or there are at least two players on the
+/// teams and nobody is practising. One person alone on the server, or people in
+/// practice mode, are not waiting for a match.
+fn ready_up_on(ctx: &Ctx, s: &MatchState, r: &Roster) -> bool {
+    s.phase == Phase::Warmup && (!s.ready.is_empty() || !s.forced.is_empty() || (r.ct.0 + r.t.0 >= 2 && !practice_active(ctx)))
+}
+
+/// The ready-up panel (UI kit): who is ready, and the player's own state. It
+/// is only there while a ready-up is going on; in every other phase it would
+/// be in the way, and the scoreboard already has the score.
 fn show_info(ctx: &Ctx) {
     use csrs::ui::{self, Accent, Info, Tone};
     let s = load_state(ctx);
     let c = config(ctx);
-    let quiet = s.phase == Phase::Warmup && s.ready.is_empty() && practice_active(ctx);
     let r = roster(ctx, &s);
-    let live = matches!(s.phase, Phase::Live);
-    let score = live.then(|| {
-        let played = game::rounds_played(ctx);
-        (match_scores(ctx, &s, played.saturating_sub(1)), played + 1)
-    });
+    let on = ready_up_on(ctx, &s, &r);
     for p in ctx.players().filter(|p| !p.is_bot() && ui::enabled(*p)) {
-        if quiet || s.phase == Phase::Ended {
+        if !on {
             ui::clear_info(p);
             continue;
         }
         let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
-        let phase = t(if s.is_paused() { "phase_paused" } else { s.phase.key() }, &[]);
-        let mut info = Info::new(t("ui_info_title", &[])).accent(if s.is_paused() { Accent::Orange } else { Accent::Green });
-        info = info.line_tone(t("ui_info_phase", &[]), phase, s.is_paused().then_some(Tone::Warn));
-        match s.phase {
-            Phase::Warmup => {
-                let need = c.players_per_team.max(1);
-                info = info
-                    .line("CT", format!("{} / {}", r.ct.1, r.ct.0))
-                    .line("T", format!("{} / {}", r.t.1, r.t.0));
-                let me = s.is_ready(ready_key(p));
-                info = info.line_tone(t("ui_info_you", &[]), t(if me { "ui_info_ready" } else { "ui_info_not_ready" }, &[]), Some(if me { Tone::Good } else { Tone::Bad }));
-                let ready = r.ct.1 + r.t.1;
-                let pct = ready as f32 * 100.0 / (need * 2) as f32;
-                info = info.bar(pct, t("ui_info_ready_bar", &[("ready", &ready.to_string()), ("need", &(need * 2).to_string())]));
-            }
-            _ => {
-                info = info.line(&s.team1, "").line(&s.team2, "");
-            }
-        }
-        if let Some(((a, b), round)) = score {
-            info = info.line(t("ui_info_score", &[]), format!("{a} - {b}")).line(t("ui_info_round", &[]), round.to_string());
-        }
+        let need = c.players_per_team.max(1);
+        let me = s.is_ready(ready_key(p));
+        let ready = r.ct.1 + r.t.1;
+        let pct = ready as f32 * 100.0 / (need * 2) as f32;
+        let mut info = Info::new(t("ui_info_title", &[]))
+            .accent(Accent::Green)
+            .line("CT", format!("{} / {}", r.ct.1, r.ct.0))
+            .line("T", format!("{} / {}", r.t.1, r.t.0))
+            .line_tone(t("ui_info_you", &[]), t(if me { "ui_info_ready" } else { "ui_info_not_ready" }, &[]), Some(if me { Tone::Good } else { Tone::Bad }))
+            .bar(pct, t("ui_info_ready_bar", &[("ready", &ready.to_string()), ("need", &(need * 2).to_string())]));
         if let Some(line) = veto::status_line(ctx, Some(p)) {
             info = info.line(t("ui_info_series", &[]), csrs::colors::strip(&line));
         }
         info.show(p);
     }
+}
+
+/// Keeps the panel in step with the game (teams, practice mode, phase) between
+/// the events that redraw it.
+#[handler]
+fn info_tick(ctx: &mut Ctx) {
+    show_info(ctx);
 }
 
 /// A big banner for everyone with the UI kit (chat already has the text).
@@ -606,6 +605,11 @@ fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
     let every = Duration::from_secs(u64::from(c.reminder_interval_secs.max(5)));
     let id = ctx.schedule_every(every, "reminder", &())?;
     ctx.kv().set(REMINDER_KEY, &id.0)?;
+    if let Some(id) = ctx.kv().get::<u64>(INFO_TICK_KEY) {
+        ctx.cancel(TimerId(id));
+    }
+    let id = ctx.schedule_every(Duration::from_secs(2), "info_tick", &())?;
+    ctx.kv().set(INFO_TICK_KEY, &id.0)?;
     info!("match plugin loaded (state: {})", load_state(ctx).export_name());
     Ok(())
 }
@@ -680,8 +684,9 @@ fn reminder(ctx: &mut Ctx) {
             if load_state(ctx).phase != Phase::Warmup {
                 return;
             }
-            // Stay quiet while people practice and nobody wants to play yet.
-            if s.ready.is_empty() && practice_active(ctx) {
+            // Stay quiet until a ready-up is really going on (not for one player
+            // alone, not while people practice).
+            if !ready_up_on(ctx, &s, &r) {
                 return;
             }
             let c = config(ctx);

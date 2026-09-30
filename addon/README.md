@@ -50,8 +50,8 @@ preview shows the real icons, weapons and map screenshots.
 
 ## Design rules
 
-- The window hangs from a fixed top edge and grows downwards: title, back
-  button and tabs never move between pages.
+- The menu's window is centred with a minimum height: the hub, forms and
+  short lists are one box in one place; only long lists grow past it.
 - Tiles and grid buttons keep their size in four fixed columns.
 - Text is at least 13px (12 real pixels at 1280x1024).
 - What can be clicked answers client-side: hover and pressed styles, a short

@@ -195,8 +195,13 @@ fn draw(ctx: &Ctx, p: Player, opening: bool) {
         return;
     }
     let h = history::history(ctx, p);
-    if util::config(ctx).ui_status {
-        status(ctx, p, &h).show(p);
+    match status(ctx, p).filter(|_| util::config(ctx).ui_status) {
+        Some(s) => {
+            s.show(p);
+        }
+        None => {
+            ui::clear_status(p);
+        }
     }
     if !v.open {
         return;
@@ -226,24 +231,16 @@ fn open(ctx: &Ctx, p: Player, tab: Option<Tab>) {
     draw(ctx, p, true);
 }
 
-fn status(ctx: &Ctx, p: Player, h: &history::History) -> Status {
-    let last = match h.throws.last() {
-        Some(th) => t(
-            ctx,
-            p,
-            "ui_status_last",
-            &[("n", &h.throws.len().to_string()), ("kind", &kind_name(ctx, Some(p), th.kind)), ("ago", &ago(ctx.curtime() - th.at))],
-        ),
-        None => t(ctx, p, "ui_status_none", &[]),
-    };
+/// The strip at the top of the screen. It only exists while it has something
+/// to tell that is easy to forget or needed at a glance: a toggle that is on
+/// (noclip, god mode, no flash) or a running stopwatch. Otherwise there is none.
+fn status(ctx: &Ctx, p: Player) -> Option<Status> {
     let flags: Vec<String> = ["noclip", "god", "noflash"].iter().filter(|k| toggle_on(ctx, p, k)).map(|k| title(ctx, p, k)).collect();
-    Status::new()
-        .badge(t(ctx, p, "ui_badge", &[]))
-        .accent(Accent::Teal)
-        .segment(last, None)
-        .segment(flags.join(" · "), Some(Tone::Warn))
-        .segment(stopwatch(ctx, p).unwrap_or_default(), Some(Tone::Info))
-        .hint(t(ctx, p, "ui_status_hint", &[]))
+    let watch = stopwatch(ctx, p).unwrap_or_default();
+    if flags.is_empty() && watch.is_empty() {
+        return None;
+    }
+    Some(Status::new().accent(Accent::Teal).segment(flags.join(" · "), Some(Tone::Warn)).segment(watch, Some(Tone::Info)))
 }
 
 fn window(ctx: &Ctx, p: Player, v: &mut View, h: &history::History) -> Window {
