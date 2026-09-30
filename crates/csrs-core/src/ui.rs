@@ -351,6 +351,7 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
                     pen.class(&id, "active", cell.active);
                     pen.class(&id, "disabled", cell.disabled);
                     pen.class(&id, "danger", cell.style == "danger");
+                    pen.class(&id, "primary", cell.style == "primary");
                     pen.text(&format!("c{r}_{c}"), &cell.label);
                     bind(&mut clicks, plugin, id, &cell.action, !cell.disabled);
                 }

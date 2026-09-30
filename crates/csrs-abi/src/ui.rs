@@ -38,7 +38,7 @@ pub const CHIPS: usize = 8;
 pub const TILES: usize = 8;
 pub const ROWS: usize = 10;
 pub const ROW_ACTIONS: usize = 2;
-pub const GRID_ROWS: usize = 6;
+pub const GRID_ROWS: usize = 8;
 pub const GRID_COLS: usize = 4;
 pub const STATUS_SEGS: usize = 4;
 pub const INFO_LINES: usize = 8;
@@ -109,7 +109,7 @@ pub struct Cell {
     pub label: String,
     pub active: bool,
     pub disabled: bool,
-    /// "" or "danger".
+    /// "", "primary" (the button that does it) or "danger".
     pub style: String,
     pub action: Option<Action>,
 }

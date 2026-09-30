@@ -12,7 +12,18 @@
     .tone-good / .tone-bad / .tone-warn / .tone-info / .tone-muted
     .acc-<name>  accent palette (csrs_ui_gen.css)      .pos-left/.pos-center/.pos-right
     .w-s / .w-m / .w-l  window width                   .ic-w-<weapon> / .ic-m-<map>  pictures
-    .p0 .. .p20  bar fill in 5% steps
+    .p0 .. .p20  bar fill in 5% steps                  .primary / .danger  buttons
+
+  Rules that keep it from feeling janky:
+    - The window hangs from a fixed top edge and only grows downwards, so its
+      title, back button and tabs never move under the cursor between pages.
+    - Tiles keep their size whatever their number (four columns, fixed width).
+    - Things that can be clicked answer at once, client-side: a hover state, a
+      pressed state, a short transition and the game's own menu sounds.
+    - Only opacity, transform, pre-transform-scale2d, position and clip are
+      animated (the ones that work in a custom_hud_layout; @keyframes on
+      transform do not), and nothing is animated that a text update re-lays-out.
+    - Text is never smaller than 13px: at 1280x1024 that is already 12 pixels.
 */
 
 .ui-screen
@@ -66,17 +77,20 @@
 	visibility: collapse;
 	opacity: 0;
 	position: -4000px 0px 0px;
-	width: 560px;
-	vertical-align: center;
+	transform: translateY( 12px );
+	width: 640px;
+	vertical-align: top;
 	horizontal-align: center;
+	margin-top: 150px;
 	flow-children: down;
-	padding: 14px 16px 12px 16px;
-	background-color: #0d1014f2;
+	padding: 18px 20px 14px 20px;
+	background-color: #0e1116f5;
 	border: 1px solid #ffffff1f;
-	border-radius: 4px;
-	box-shadow: #000000aa 0px 6px 24px 0px;
-	transition-property: opacity;
-	transition-duration: 0.12s;
+	border-radius: 5px;
+	box-shadow: #000000b0 0px 8px 30px 0px;
+	transition-property: opacity, transform;
+	transition-duration: 0.16s;
+	transition-timing-function: ease-out;
 }
 
 .ui-win.open
@@ -84,18 +98,20 @@
 	visibility: visible;
 	opacity: 1;
 	position: 0px 0px 0px;
+	transform: translateY( 0px );
+	sound: "UIPanorama.submenu_select";
 }
 
 .ui-win.pos-left { horizontal-align: left; margin-left: 40px; }
 .ui-win.pos-right { horizontal-align: right; margin-right: 40px; }
-.ui-win.w-s { width: 420px; }
-.ui-win.w-l { width: 740px; }
+.ui-win.w-s { width: 460px; }
+.ui-win.w-l { width: 860px; }
 
 .ui-head
 {
 	width: 100%;
 	flow-children: right;
-	margin-bottom: 10px;
+	margin-bottom: 12px;
 }
 
 .ui-head-text
@@ -110,47 +126,53 @@
 	width: 100%;
 	color: #ffffff;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 24px;
+	font-size: 28px;
 	letter-spacing: 1.5px;
 	text-transform: uppercase;
-	text-overflow: shrink min( 14px ) ellipsis;
+	text-overflow: shrink min( 16px ) ellipsis;
 }
 
 .ui-sub
 {
 	width: 100%;
-	color: #7c8792;
+	color: #8b96a1;
 	font-family: Stratum2;
-	font-size: 13px;
+	font-size: 14px;
 	text-overflow: ellipsis;
 }
 
 .ui-back
 {
 	visibility: collapse;
-	width: 30px;
-	height: 26px;
-	margin-right: 8px;
+	width: 36px;
+	height: 32px;
+	margin-right: 10px;
 	vertical-align: center;
 	background-color: #ffffff0f;
 	border: 1px solid #ffffff1f;
-	border-radius: 2px;
+	border-radius: 3px;
+	transition-property: background-color, pre-transform-scale2d;
+	transition-duration: 0.08s;
 }
 
 .ui-back.on { visibility: visible; }
-.ui-back:hover { background-color: #ffffff22; }
+.ui-back:hover { background-color: #ffffff26; sound: "UIPanorama.generic_button_rollover"; }
+.ui-back:active { pre-transform-scale2d: 0.92; sound: "UIPanorama.generic_button_press"; }
 
 .ui-close
 {
-	width: 30px;
-	height: 26px;
+	width: 36px;
+	height: 32px;
 	vertical-align: top;
 	background-color: #ffffff0f;
 	border: 1px solid #ffffff1f;
-	border-radius: 2px;
+	border-radius: 3px;
+	transition-property: background-color, pre-transform-scale2d;
+	transition-duration: 0.08s;
 }
 
-.ui-close:hover { background-color: #b8413a88; }
+.ui-close:hover { background-color: #b8413aaa; sound: "UIPanorama.generic_button_rollover"; }
+.ui-close:active { pre-transform-scale2d: 0.92; sound: "UIPanorama.generic_button_press"; }
 
 /* ---- sections (each shown with .on) ------------------------------------- */
 
@@ -176,7 +198,7 @@
 .ui-tabs
 {
 	flow-children: right;
-	margin-bottom: 10px;
+	margin-bottom: 12px;
 	border-bottom: 1px solid #ffffff14;
 }
 
@@ -184,12 +206,15 @@
 {
 	visibility: collapse;
 	width: fill-parent-flow( 1.0 );
-	height: 32px;
+	height: 38px;
 	border-bottom: 2px solid #00000000;
+	transition-property: background-color;
+	transition-duration: 0.08s;
 }
 
 .ui-tab.on { visibility: visible; }
-.ui-tab:hover { background-color: #ffffff0a; }
+.ui-tab:hover { background-color: #ffffff12; sound: "UIPanorama.generic_button_rollover"; }
+.ui-tab:active { sound: "UIPanorama.generic_button_press"; }
 
 .ui-tab-lbl
 {
@@ -199,12 +224,13 @@
 	text-align: center;
 	color: #9aa4ae;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 15px;
-	letter-spacing: 0.8px;
+	font-size: 17px;
+	letter-spacing: 1px;
 	text-transform: uppercase;
-	text-overflow: shrink min( 10px ) ellipsis;
+	text-overflow: shrink min( 11px ) ellipsis;
 }
 
+.ui-tab:hover .ui-tab-lbl { color: #e8ecf0; }
 .ui-tab.active .ui-tab-lbl { color: #ffffff; }
 
 /* chips */
@@ -212,23 +238,26 @@
 .ui-chips
 {
 	flow-children: right;
-	margin-bottom: 8px;
+	margin-bottom: 10px;
 }
 
 .ui-chip
 {
 	visibility: collapse;
 	width: fill-parent-flow( 1.0 );
-	height: 26px;
-	margin-right: 4px;
+	height: 30px;
+	margin-right: 5px;
 	background-color: #161a20;
-	border: 1px solid #ffffff10;
-	border-radius: 13px;
+	border: 1px solid #ffffff14;
+	border-radius: 15px;
+	transition-property: background-color, pre-transform-scale2d;
+	transition-duration: 0.08s;
 }
 
 .ui-chip.on { visibility: visible; }
 .ui-chip:last-child { margin-right: 0px; }
-.ui-chip:hover { background-color: #222831; }
+.ui-chip:hover { background-color: #262d36; sound: "UIPanorama.generic_button_rollover"; }
+.ui-chip:active { pre-transform-scale2d: 0.96; sound: "UIPanorama.generic_button_press"; }
 
 .ui-chip-lbl
 {
@@ -238,10 +267,10 @@
 	text-align: center;
 	color: #e8ecf0;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 12px;
+	font-size: 14px;
 	letter-spacing: 0.8px;
 	text-transform: uppercase;
-	text-overflow: shrink min( 9px ) ellipsis;
+	text-overflow: shrink min( 10px ) ellipsis;
 }
 
 .ui-chip.active .ui-chip-lbl { color: #0d1014; }
@@ -250,60 +279,77 @@
 
 .ui-text
 {
-	margin-bottom: 8px;
+	margin-bottom: 10px;
 	color: #c7ced5;
 	font-family: Stratum2;
-	font-size: 14px;
+	font-size: 16px;
 	white-space: normal;
 }
 
-/* tiles (4 per line, pictures) */
+/* tiles: four columns of a fixed size, however many are shown */
 
 .ui-tiles
 {
 	flow-children: down;
-	margin-bottom: 6px;
+	margin-bottom: 4px;
 }
 
 .ui-tile-row
 {
 	width: 100%;
 	flow-children: right;
-	margin-bottom: 6px;
+	margin-bottom: 8px;
 }
 
 .ui-tile
 {
 	visibility: collapse;
-	width: fill-parent-flow( 1.0 );
-	height: 92px;
-	margin-right: 6px;
-	background-color: #151a20;
-	border: 2px solid #ffffff10;
-	border-radius: 3px;
+	width: 24.25%;
+	height: 128px;
+	margin-right: 1%;
+	background-color: #161b22;
+	border: 2px solid #ffffff12;
+	border-radius: 4px;
+	transition-property: transform, pre-transform-scale2d, background-color;
+	transition-duration: 0.08s;
 }
 
 .ui-tile.on { visibility: visible; }
 .ui-tile:last-child { margin-right: 0px; }
-.ui-tile:hover { border: 2px solid #ffffff55; }
+
+.ui-tile:hover
+{
+	background-color: #222933;
+	border: 2px solid #ffffff66;
+	transform: translateY( -2px );
+	sound: "UIPanorama.generic_button_rollover";
+}
+
+.ui-tile:active
+{
+	pre-transform-scale2d: 0.97;
+	sound: "UIPanorama.generic_button_press";
+}
+
 .ui-tile.disabled { opacity: 0.45; }
 
 .ui-tile-img
 {
 	width: 100%;
 	height: 100%;
-	/* Full width, height from the picture's own ratio: the tile crops it (like "cover"). */
-	background-size: 100% auto;
+	/* Full height, width from the picture's own ratio: the tile crops its sides (like "cover";
+	   map screenshots are 16:9, tiles are narrower than that). */
+	background-size: auto 100%;
 	background-position: 50% 50%;
 	background-repeat: no-repeat;
 }
 
-/* Weapon renders and icons: fitted and centred instead of stretched (class set by the server). */
+/* Weapon renders and icons: fitted in the space above the caption (class set by the server). */
 .ui-tile-img.fit
 {
 	width: 100%;
-	height: 64px;
-	margin-top: 6px;
+	height: 56px;
+	margin-top: 14px;
 	background-size: contains;
 }
 
@@ -312,11 +358,11 @@
 {
 	visibility: collapse;
 	width: 100%;
-	margin-top: 14px;
+	margin-top: 20px;
 	text-align: center;
 	color: #e8ecf0;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 30px;
+	font-size: 36px;
 	letter-spacing: 1px;
 	text-transform: uppercase;
 }
@@ -326,32 +372,32 @@
 .ui-tile-shade
 {
 	width: 100%;
-	height: 44px;
+	height: 50px;
 	vertical-align: bottom;
-	background-color: #000000aa;
+	background-color: #00000099;
 }
 
 .ui-tile-title
 {
 	width: 100%;
 	vertical-align: bottom;
-	margin: 0px 6px 18px 6px;
+	margin: 0px 9px 24px 9px;
 	color: #ffffff;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 15px;
-	letter-spacing: 0.5px;
+	font-size: 18px;
+	letter-spacing: 0.6px;
 	text-transform: uppercase;
-	text-overflow: shrink min( 10px ) ellipsis;
+	text-overflow: shrink min( 11px ) ellipsis;
 }
 
 .ui-tile-sub
 {
 	width: 100%;
 	vertical-align: bottom;
-	margin: 0px 6px 4px 6px;
+	margin: 0px 9px 7px 9px;
 	color: #b5bec7;
 	font-family: Stratum2;
-	font-size: 11px;
+	font-size: 13px;
 	text-overflow: ellipsis;
 }
 
@@ -377,35 +423,38 @@
 {
 	visibility: collapse;
 	width: 100%;
-	height: 46px;
+	height: 54px;
 	flow-children: right;
-	margin-bottom: 4px;
-	background-color: #151a20;
-	border: 1px solid #ffffff0d;
-	border-radius: 2px;
+	margin-bottom: 5px;
+	background-color: #161b22;
+	border: 1px solid #ffffff0f;
+	border-radius: 3px;
 }
 
 .ui-row.on { visibility: visible; }
 .ui-row.disabled { opacity: 0.5; }
-.ui-row.active { background-color: #1a2229; }
+.ui-row.active { background-color: #1c252d; }
 
 .ui-row-hit
 {
 	width: fill-parent-flow( 1.0 );
 	height: 100%;
 	flow-children: right;
-	padding: 0px 10px 0px 6px;
+	padding: 0px 12px 0px 8px;
+	transition-property: background-color;
+	transition-duration: 0.08s;
 }
 
-.ui-row-hit:hover { background-color: #ffffff08; }
+.ui-row-hit:hover { background-color: #ffffff14; sound: "UIPanorama.generic_button_rollover"; }
+.ui-row-hit:active { background-color: #ffffff22; sound: "UIPanorama.generic_button_press"; }
 
 .ui-ic
 {
 	visibility: collapse;
-	width: 56px;
-	height: 40px;
+	width: 52px;
+	height: 38px;
 	vertical-align: center;
-	margin-right: 8px;
+	margin-right: 10px;
 	background-size: contains;
 	background-position: 50% 50%;
 	background-repeat: no-repeat;
@@ -425,7 +474,7 @@
 	width: 100%;
 	color: #ffffff;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 17px;
+	font-size: 19px;
 	letter-spacing: 0.5px;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -436,7 +485,7 @@
 	width: 100%;
 	color: #8b96a1;
 	font-family: Stratum2;
-	font-size: 12px;
+	font-size: 14px;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -444,27 +493,31 @@
 .ui-row-meta
 {
 	vertical-align: center;
-	margin-left: 8px;
+	margin-left: 10px;
 	color: #7c8792;
 	font-family: Stratum2 Mono;
-	font-size: 12px;
+	font-size: 13px;
 }
 
 .ui-row-act
 {
 	visibility: collapse;
-	width: 86px;
-	height: 30px;
-	margin-right: 6px;
+	width: 98px;
+	height: 34px;
+	margin-right: 8px;
 	vertical-align: center;
-	background-color: #1f252d;
-	border: 1px solid #ffffff14;
-	border-radius: 2px;
+	background-color: #222933;
+	border: 1px solid #ffffff1a;
+	border-radius: 3px;
+	transition-property: background-color, pre-transform-scale2d;
+	transition-duration: 0.08s;
 }
 
 .ui-row-act.on { visibility: visible; }
-.ui-row-act:hover { background-color: #2a323c; }
+.ui-row-act:hover { background-color: #303946; sound: "UIPanorama.generic_button_rollover"; }
+.ui-row-act:active { pre-transform-scale2d: 0.95; sound: "UIPanorama.generic_button_press"; }
 .ui-row-act.danger { background-color: #4a221f; }
+.ui-row-act.danger:hover { background-color: #6a2c28; }
 
 .ui-row-act-lbl
 {
@@ -474,10 +527,10 @@
 	text-align: center;
 	color: #e8ecf0;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 13px;
+	font-size: 15px;
 	letter-spacing: 0.6px;
 	text-transform: uppercase;
-	text-overflow: shrink min( 9px ) ellipsis;
+	text-overflow: shrink min( 10px ) ellipsis;
 }
 
 /* grid of buttons */
@@ -492,7 +545,7 @@
 	visibility: collapse;
 	width: 100%;
 	flow-children: down;
-	margin-bottom: 6px;
+	margin-bottom: 7px;
 }
 
 .ui-grow.on { visibility: visible; }
@@ -500,10 +553,10 @@
 .ui-grow-head
 {
 	visibility: collapse;
-	margin: 4px 0px 4px 2px;
-	color: #7c8792;
+	margin: 6px 0px 5px 2px;
+	color: #8b96a1;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 12px;
+	font-size: 14px;
 	letter-spacing: 1.2px;
 	text-transform: uppercase;
 }
@@ -516,22 +569,27 @@
 	flow-children: right;
 }
 
+/* Four columns of a fixed size, like the tiles: a row of two doesn't stretch. */
 .ui-cell
 {
 	visibility: collapse;
-	width: fill-parent-flow( 1.0 );
-	height: 34px;
-	margin-right: 6px;
-	background-color: #1b2027;
-	border: 1px solid #ffffff12;
-	border-radius: 2px;
+	width: 24.25%;
+	height: 40px;
+	margin-right: 1%;
+	background-color: #1d232b;
+	border: 1px solid #ffffff16;
+	border-radius: 3px;
+	transition-property: background-color, pre-transform-scale2d;
+	transition-duration: 0.08s;
 }
 
 .ui-cell.on { visibility: visible; }
 .ui-cell:last-child { margin-right: 0px; }
-.ui-cell:hover { background-color: #262d36; }
+.ui-cell:hover { background-color: #2b333e; sound: "UIPanorama.generic_button_rollover"; }
+.ui-cell:active { pre-transform-scale2d: 0.96; sound: "UIPanorama.generic_button_press"; }
 .ui-cell.disabled { opacity: 0.4; }
-.ui-cell.danger { background-color: #3a1d1b; }
+.ui-cell.danger { background-color: #4a221f; }
+.ui-cell.danger:hover { background-color: #6a2c28; }
 
 .ui-cell-lbl
 {
@@ -541,7 +599,7 @@
 	text-align: center;
 	color: #e8ecf0;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 14px;
+	font-size: 16px;
 	letter-spacing: 0.8px;
 	text-transform: uppercase;
 	text-overflow: shrink min( 10px ) ellipsis;
@@ -557,14 +615,17 @@
 
 .ui-pg-btn
 {
-	width: 60px;
-	height: 30px;
-	background-color: #1b2027;
-	border: 1px solid #ffffff12;
-	border-radius: 2px;
+	width: 66px;
+	height: 34px;
+	background-color: #1d232b;
+	border: 1px solid #ffffff16;
+	border-radius: 3px;
+	transition-property: background-color, pre-transform-scale2d;
+	transition-duration: 0.08s;
 }
 
-.ui-pg-btn:hover { background-color: #262d36; }
+.ui-pg-btn:hover { background-color: #2b333e; sound: "UIPanorama.generic_button_rollover"; }
+.ui-pg-btn:active { pre-transform-scale2d: 0.95; sound: "UIPanorama.generic_button_press"; }
 .ui-pg-btn.disabled { opacity: 0.3; }
 
 .ui-pg-info
@@ -574,7 +635,7 @@
 	text-align: center;
 	color: #9aa4ae;
 	font-family: Stratum2 Mono;
-	font-size: 13px;
+	font-size: 14px;
 }
 
 .ui-foot
@@ -582,7 +643,7 @@
 	margin-top: 8px;
 	color: #6b7580;
 	font-family: Stratum2;
-	font-size: 12px;
+	font-size: 13px;
 	white-space: normal;
 }
 
@@ -593,12 +654,12 @@
 	visibility: collapse;
 	horizontal-align: center;
 	y: 86px;
-	height: 30px;
+	height: 34px;
 	flow-children: right;
-	padding: 0px 12px;
+	padding: 0px 14px;
 	background-color: #0d1014d9;
 	border: 1px solid #ffffff14;
-	border-radius: 3px;
+	border-radius: 4px;
 }
 
 .ui-st.on { visibility: visible; }
@@ -608,12 +669,12 @@
 	visibility: collapse;
 	vertical-align: center;
 	margin-right: 10px;
-	padding: 2px 6px;
+	padding: 2px 7px;
 	background-color: #5fb8a4;
 	border-radius: 2px;
 	color: #0d1014;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 13px;
+	font-size: 14px;
 	letter-spacing: 1px;
 	text-transform: uppercase;
 }
@@ -627,7 +688,7 @@
 	margin-right: 12px;
 	color: #e8ecf0;
 	font-family: Stratum2;
-	font-size: 14px;
+	font-size: 15px;
 }
 
 .ui-st-seg.on { visibility: visible; }
@@ -636,9 +697,9 @@
 {
 	visibility: collapse;
 	vertical-align: center;
-	color: #7c8792;
+	color: #8b96a1;
 	font-family: Stratum2;
-	font-size: 12px;
+	font-size: 13px;
 }
 
 .ui-st-hint.on { visibility: visible; }
@@ -648,15 +709,15 @@
 .ui-info
 {
 	visibility: collapse;
-	width: 230px;
+	width: 250px;
 	horizontal-align: left;
 	vertical-align: center;
 	margin-left: 20px;
 	flow-children: down;
-	padding: 10px 12px;
+	padding: 12px 14px;
 	background-color: #0d1014cc;
 	border: 1px solid #ffffff14;
-	border-radius: 3px;
+	border-radius: 4px;
 }
 
 .ui-info.on { visibility: visible; }
@@ -675,7 +736,7 @@
 	margin-bottom: 6px;
 	color: #ffffff;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 16px;
+	font-size: 17px;
 	letter-spacing: 1px;
 	text-transform: uppercase;
 }
@@ -697,7 +758,7 @@
 	width: fill-parent-flow( 1.0 );
 	color: #8b96a1;
 	font-family: Stratum2;
-	font-size: 13px;
+	font-size: 14px;
 	text-overflow: ellipsis;
 }
 
@@ -705,7 +766,7 @@
 {
 	color: #e8ecf0;
 	font-family: Stratum2 Mono;
-	font-size: 13px;
+	font-size: 14px;
 }
 
 .ui-bar
@@ -743,14 +804,16 @@
 	margin-top: 3px;
 	color: #8b96a1;
 	font-family: Stratum2 Mono;
-	font-size: 11px;
+	font-size: 13px;
 }
 
-/* ---- toasts (bottom right, newest at the bottom) ------------------------ */
+/* ---- toasts (bottom right, newest at the bottom; they slide in) --------- */
 
+/* Above the window: a toast is usually the answer to what was just clicked in it. */
 .ui-toasts
 {
-	width: 340px;
+	z-index: 20;
+	width: 360px;
 	horizontal-align: right;
 	vertical-align: bottom;
 	margin: 0px 24px 200px 0px;
@@ -761,20 +824,23 @@
 {
 	visibility: collapse;
 	opacity: 0;
+	transform: translateX( 40px );
 	width: 100%;
 	margin-top: 6px;
 	flow-children: right;
 	background-color: #0d1014e6;
 	border: 1px solid #ffffff14;
-	border-radius: 3px;
-	transition-property: opacity;
-	transition-duration: 0.2s;
+	border-radius: 4px;
+	transition-property: opacity, transform;
+	transition-duration: 0.22s;
+	transition-timing-function: ease-out;
 }
 
 .ui-toast.on
 {
 	visibility: visible;
 	opacity: 1;
+	transform: translateX( 0px );
 }
 
 .ui-toast-edge
@@ -793,7 +859,7 @@
 {
 	width: fill-parent-flow( 1.0 );
 	flow-children: down;
-	padding: 8px 10px;
+	padding: 9px 12px;
 }
 
 .ui-toast-title
@@ -801,7 +867,7 @@
 	width: 100%;
 	color: #ffffff;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 15px;
+	font-size: 17px;
 	letter-spacing: 0.6px;
 	text-transform: uppercase;
 	text-overflow: ellipsis;
@@ -812,7 +878,7 @@
 	width: 100%;
 	color: #b5bec7;
 	font-family: Stratum2;
-	font-size: 13px;
+	font-size: 14px;
 	white-space: normal;
 }
 
@@ -820,22 +886,26 @@
 
 .ui-banner
 {
+	z-index: 10;
 	visibility: collapse;
 	opacity: 0;
+	transform: translateY( -14px );
 	horizontal-align: center;
 	y: 200px;
 	flow-children: down;
 	padding: 10px 40px 12px 40px;
 	background-color: #0d1014d9;
 	border-bottom: 3px solid #5fb8a4;
-	transition-property: opacity;
+	transition-property: opacity, transform;
 	transition-duration: 0.25s;
+	transition-timing-function: ease-out;
 }
 
 .ui-banner.on
 {
 	visibility: visible;
 	opacity: 1;
+	transform: translateY( 0px );
 }
 
 .ui-banner-title
@@ -843,7 +913,7 @@
 	horizontal-align: center;
 	color: #ffffff;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 44px;
+	font-size: 46px;
 	letter-spacing: 3px;
 	text-transform: uppercase;
 }
@@ -853,7 +923,7 @@
 	horizontal-align: center;
 	color: #b5bec7;
 	font-family: Stratum2;
-	font-size: 16px;
+	font-size: 17px;
 }
 
 /* ---- vote / prompt card (left) ----------------------------------------- */
@@ -861,15 +931,15 @@
 .ui-vote
 {
 	visibility: collapse;
-	width: 280px;
+	width: 300px;
 	horizontal-align: left;
 	vertical-align: center;
 	margin-left: 16px;
 	flow-children: down;
-	padding: 12px 14px;
-	background-color: #0d1014f2;
+	padding: 14px 16px;
+	background-color: #0e1116f5;
 	border: 1px solid #ffffff1f;
-	border-radius: 4px;
+	border-radius: 5px;
 }
 
 .ui-vote.on { visibility: visible; }
@@ -880,7 +950,7 @@
 	margin-bottom: 8px;
 	color: #ffffff;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 18px;
+	font-size: 20px;
 	letter-spacing: 0.6px;
 	white-space: normal;
 }
@@ -889,15 +959,18 @@
 {
 	visibility: collapse;
 	width: 100%;
-	height: 34px;
-	margin-bottom: 4px;
-	background-color: #151a20;
-	border: 1px solid #ffffff12;
-	border-radius: 2px;
+	height: 38px;
+	margin-bottom: 5px;
+	background-color: #161b22;
+	border: 1px solid #ffffff14;
+	border-radius: 3px;
+	transition-property: pre-transform-scale2d;
+	transition-duration: 0.08s;
 }
 
 .ui-vopt.on { visibility: visible; }
-.ui-vopt:hover { border: 1px solid #ffffff44; }
+.ui-vopt:hover { border: 1px solid #ffffff55; sound: "UIPanorama.generic_button_rollover"; }
+.ui-vopt:active { pre-transform-scale2d: 0.97; sound: "UIPanorama.generic_button_press"; }
 .ui-vopt.active { border: 1px solid #ffffffaa; }
 .ui-vopt.disabled { opacity: 0.5; }
 
@@ -916,10 +989,10 @@
 	width: 78%;
 	horizontal-align: left;
 	vertical-align: center;
-	margin-left: 10px;
+	margin-left: 12px;
 	color: #e8ecf0;
 	font-family: Stratum2 Medium Condensed;
-	font-size: 15px;
+	font-size: 17px;
 	text-overflow: ellipsis;
 }
 
@@ -927,17 +1000,17 @@
 {
 	horizontal-align: right;
 	vertical-align: center;
-	margin-right: 10px;
+	margin-right: 12px;
 	color: #9aa4ae;
 	font-family: Stratum2 Mono;
-	font-size: 13px;
+	font-size: 14px;
 }
 
 .ui-vote-foot
 {
 	width: 100%;
 	margin-top: 6px;
-	color: #7c8792;
+	color: #8b96a1;
 	font-family: Stratum2;
-	font-size: 12px;
+	font-size: 13px;
 }

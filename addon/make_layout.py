@@ -17,7 +17,7 @@ import pathlib
 HERE = pathlib.Path(__file__).parent
 
 TABS, CHIPS, TILES, ROWS, ROW_ACTIONS = 6, 8, 8, 10, 2
-GRID_ROWS, GRID_COLS = 6, 4
+GRID_ROWS, GRID_COLS = 8, 4
 STATUS_SEGS, INFO_LINES, TOASTS, VOTE_OPTS = 4, 8, 4, 5
 BAR_STEPS = 20  # bars move in 5% steps (classes p0..p20)
 
@@ -164,8 +164,11 @@ for name, col in ACCENTS.items():
         f"{a} .ui-chip.active {{ background-color: {col}; }}",
         f"{a} .ui-row.active {{ border-left: 3px solid {col}; }}",
         f"{a} .ui-cell.active {{ background-color: {col}33; border: 1px solid {col}; }}",
-        f"{a} .ui-tile.active {{ border: 2px solid {col}; }}",
+        f"{a} .ui-tile.active {{ border: 2px solid {col}; background-color: {col}1f; }}",
         f"{a} .ui-row-act.primary {{ background-color: {col}40; }}",
+        f"{a} .ui-row-act.primary:hover {{ background-color: {col}66; }}",
+        f"{a} .ui-cell.primary {{ background-color: {col}55; border: 1px solid {col}; }}",
+        f"{a} .ui-cell.primary:hover {{ background-color: {col}88; }}",
         f"{a}.ui-win {{ border: 1px solid {col}55; }}",
         f"{a} .ui-title {{ color: #ffffff; }}",
         f"{a} .ui-st-badge {{ background-color: {col}; }}",
