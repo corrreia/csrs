@@ -1,0 +1,226 @@
+//! Wire format of csrs actions: one declaration (`#[action]` / `#[view]` in a
+//! plugin) from which the host derives the console command, the chat command,
+//! the UI flow and the HTTP API endpoint. Encoded as msgpack with named fields
+//! and every field defaulted, like the UI kit.
+
+use serde::{Deserialize, Serialize};
+
+/// Export every plugin has (the SDK adds it): payload = a player slot (i32, -1
+/// for the console/API) to list every action, or a `SpecsRequest`;
+/// reply = `Vec<ActionSpec>` translated for that player.
+pub const ACTIONS_EXPORT: &str = "__csrs_actions";
+
+/// Which specs to return. Listing happens every time a menu is drawn, so it
+/// leaves out lists computed by the plugin (`choices_from` / `presets_from`:
+/// bans, maps, files...); they are filled in when one action is asked for.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpecsRequest {
+    /// Player the specs are for (-1: console/API, default language).
+    pub slot: i32,
+    /// "" = every action, without computed lists; a name = that action only,
+    /// complete; `SPECS_COMPLETE` = every action, complete.
+    pub action: String,
+}
+
+/// `SpecsRequest::action`: every action with its computed lists.
+pub const SPECS_COMPLETE: &str = "*";
+/// Export every plugin has: payload = `RunRequest`, reply = `Outcome`.
+pub const RUN_EXPORT: &str = "__csrs_run";
+
+/// Where an action was invoked from (plugins rarely need it).
+pub const SURFACE_CONSOLE: &str = "console";
+pub const SURFACE_CHAT: &str = "chat";
+pub const SURFACE_UI: &str = "ui";
+pub const SURFACE_API: &str = "api";
+
+/// A parameter kind: decides parsing everywhere, the UI picker and the API schema.
+pub mod kind {
+    /// One online player (`#slot`, name, `@me`).
+    pub const PLAYER: &str = "player";
+    /// One or more online players (`@all`, `@ct`, names...).
+    pub const PLAYERS: &str = "players";
+    /// A SteamID (online or offline): SteamID64, `STEAM_X:Y:Z`, `[U:1:N]` or an online player.
+    pub const STEAMID: &str = "steamid";
+    /// One word of text.
+    pub const TEXT: &str = "text";
+    /// All remaining text (last parameter).
+    pub const REST: &str = "rest";
+    pub const INT: &str = "int";
+    pub const FLOAT: &str = "float";
+    pub const BOOL: &str = "bool";
+    /// `30m`, `2h`, `7d`, `0`/`perm`.
+    pub const DURATION: &str = "duration";
+    /// One of `choices`.
+    pub const CHOICE: &str = "choice";
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    /// What is passed as the argument.
+    pub value: String,
+    /// What people see ("" = the value).
+    pub label: String,
+    /// Picture class without `ic-` (`m-de_mirage`, `w-ak47`, `i-settings`).
+    pub image: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParamSpec {
+    pub name: String,
+    /// Label in the UI and docs.
+    pub title: String,
+    pub description: String,
+    pub kind: String,
+    pub optional: bool,
+    /// Used when an optional parameter is left out ("" = none).
+    pub default: String,
+    /// For `choice`: the only accepted values.
+    pub choices: Vec<Choice>,
+    /// Suggested values offered as buttons (durations, reasons, amounts).
+    pub presets: Vec<Choice>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    /// `choices` / `presets` are computed by the plugin and only present when
+    /// this action's spec was asked for by name.
+    pub dynamic: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActionSpec {
+    /// Command name and API path segment.
+    pub name: String,
+    pub title: String,
+    pub summary: String,
+    /// Groups actions on the plugin's page ("players", "maps"; "" = top level).
+    pub group: String,
+    /// The group's display name (translated; "" = derived from `group`).
+    pub group_title: String,
+    pub permission: String,
+    /// Picture class without `ic-`.
+    pub image: String,
+    /// Asked before running, `{param}` placeholders filled in ("" = no confirmation).
+    pub confirm: String,
+    /// Destructive: red button, confirmation style.
+    pub danger: bool,
+    pub aliases: Vec<String>,
+    pub params: Vec<ParamSpec>,
+    /// "action" or "view" (read-only, returns a `View`; GET in the API).
+    pub kind: String,
+    /// Surfaces it is left out of: "ui", "chat", "console", "api".
+    pub hidden: Vec<String>,
+    pub order: i32,
+    /// Only a player can run it (it acts on the caller).
+    pub player_only: bool,
+    /// In the UI, close the window after it succeeds (teleports, spawns...).
+    pub close: bool,
+}
+
+impl Default for ActionSpec {
+    fn default() -> Self {
+        ActionSpec {
+            name: String::new(),
+            title: String::new(),
+            summary: String::new(),
+            group: String::new(),
+            group_title: String::new(),
+            permission: String::new(),
+            image: String::new(),
+            confirm: String::new(),
+            danger: false,
+            aliases: Vec::new(),
+            params: Vec::new(),
+            kind: "action".into(),
+            hidden: Vec::new(),
+            order: 0,
+            player_only: false,
+            close: false,
+        }
+    }
+}
+
+impl ActionSpec {
+    pub fn is_view(&self) -> bool {
+        self.kind == "view"
+    }
+    pub fn hidden_on(&self, surface: &str) -> bool {
+        self.hidden.iter().any(|h| h == surface)
+    }
+    /// `name <required> [optional]`.
+    pub fn usage(&self) -> String {
+        let mut u = self.name.clone();
+        for p in &self.params {
+            let n = if p.kind == kind::REST { format!("{}...", p.name) } else { p.name.clone() };
+            u += &if p.optional { format!(" [{n}]") } else { format!(" <{n}>") };
+        }
+        u
+    }
+}
+
+/// Runs an action with its arguments as text, exactly as typed after the command.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunRequest {
+    pub action: String,
+    pub args: Vec<String>,
+    pub surface: String,
+}
+
+/// A button on a view row: runs `action` with `args` (the first ones; the rest are asked).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RowLink {
+    pub label: String,
+    pub action: String,
+    pub args: Vec<String>,
+    /// "", "primary" or "danger".
+    pub style: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewRow {
+    pub title: String,
+    pub sub: String,
+    pub meta: String,
+    pub image: String,
+    /// "", "good", "bad", "warn", "info", "muted".
+    pub tone: String,
+    /// Clicking the row itself.
+    pub open: Option<RowLink>,
+    /// Up to two buttons.
+    pub links: Vec<RowLink>,
+    /// Machine-readable fields for the API (`[("steamid", "7656...")]`).
+    pub fields: Vec<(String, String)>,
+}
+
+/// A list returned by a view (bans, players, ...).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View {
+    pub title: String,
+    /// Intro paragraph shown above the rows.
+    pub text: String,
+    pub rows: Vec<ViewRow>,
+    /// Shown when there are no rows.
+    pub empty: String,
+}
+
+/// What an action did.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Outcome {
+    pub ok: bool,
+    /// For people: chat/console line, UI toast, API `message`.
+    pub message: String,
+    /// For views.
+    pub view: Option<View>,
+    /// Extra JSON for the API (`data`), as text.
+    pub json: String,
+    /// In the UI: close the window afterwards instead of returning to the page
+    /// it was started from (e.g. after a teleport).
+    pub close: bool,
+}

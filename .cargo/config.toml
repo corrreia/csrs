@@ -1,0 +1,4 @@
+# Plugins must bind their own TLS-destructor hook so hot reload can unmap them
+# (see crates/csrs/src/private.rs). Harmless for the core staticlib.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,-Bsymbolic"]

@@ -1,0 +1,3 @@
+// Coach positions for de_nuke (from MatchZy, MIT). One per line: ct|t x y z pitch yaw roll
+ct 3339.643 -521.03864 -232.88562 8.057504 170.59271 0
+t -2584.0137 -920.0317 -411.96875 2.0077386 -15.122738 0

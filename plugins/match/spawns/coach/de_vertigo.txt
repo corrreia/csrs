@@ -1,0 +1,3 @@
+// Coach positions for de_vertigo (from MatchZy, MIT). One per line: ct|t x y z pitch yaw roll
+ct -635.1678 934.15594 12036.031 42.061485 -172.64223 0
+t -2485.3013 -1365.5259 11780.031 17.008713 1.880634 0

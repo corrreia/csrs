@@ -1,0 +1,7 @@
+/target
+/build
+__pycache__/
+*.pyc
+# Runtime data and server-side settings written by plugins
+/plugins/*/data/
+/examples/plugins/*/data/

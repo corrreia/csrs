@@ -1,0 +1,77 @@
+# csrs UI kit addon
+
+One Panorama layout that every csrs plugin draws on: publish it once, every
+plugin gets on-screen UI. The server fills it through `csrs::ui` (see the main
+README); this folder is only the client half.
+
+## What's in it
+
+| Component | Parts |
+|---|---|
+| Window | title/subtitle, back and close buttons, 6 tabs, 8 filter chips, a paragraph, 8 picture tiles (maps, weapons), 10 list rows (picture, title, subtitle, meta, 2 buttons), 6 rows of 4 grid buttons, pager, footer. Accent colours, left/center/right, 3 widths |
+| Status strip | badge, 4 text segments, hint (top centre) |
+| Info panel | title, 8 key/value lines, a progress bar (side) |
+| Toasts | 4 stacked notifications (bottom right) |
+| Banner | big title + subtitle (upper centre) |
+| Prompt | a question with up to 5 clickable options with bars and counts (votes, confirmations) |
+
+Pictures are the game's own renders: every weapon, knife, grenade and glove
+(`ic-w-<name>`) and the official maps' screenshots (`ic-m-<map>`).
+
+## Files
+
+| | |
+|---|---|
+| `make_layout.py` | generates `panorama/layout/custom_game/csrs_ui.xml` and `csrs_ui_gen.css` (icons, accents, bar steps). Edit this, not the generated files |
+| `panorama/styles/custom_game/csrs_ui.css` | the look |
+| `build.ps1` | builds the addon on Windows with the Workshop Tools (Linux: `make addon`) |
+
+Checks before building: `csrs-core`'s tests fail if the layout loses an id or
+variable the core draws, and [PanoramaHUD-Skills](https://github.com/Next-il/PanoramaHUD-Skills)'
+`validate.py` catches CSS that Panorama would silently drop.
+
+## Publishing (once, and after changes to these files)
+
+On Linux, no Workshop Tools needed:
+
+1. `make addon` compiles the addon into `build/csrs_ui/csrs_ui.vpk` with our own
+   Panorama compiler (`tools/panorama`).
+2. Log in to SteamCMD once by hand, so it caches the session:
+   `steamcmd +login <account> +quit`.
+3. `STEAM_USER=<account> make workshop` (or `tools/workshop_publish.sh "change note"`)
+   uploads it as an update of the item. `WORKSHOP_ID` picks another item,
+   `VISIBILITY=3` makes it unlisted.
+
+SteamCMD is 32-bit. Without root, unpack Debian's `libc6` and `libgcc-s1` i386
+packages into a folder and start `linux32/steamcmd` through that `ld-linux.so.2`,
+with a copy of the loader inside `linux32/` (SteamCMD takes its install folder
+from the running executable's path).
+
+On Windows, `build.ps1` builds the same addon with the Workshop Tools (`-Cs2
+"<install folder>"` if CS2 isn't in the default Steam library); publish it from
+the tools.
+
+## Delivering it to players
+
+With [MultiAddonManager](https://github.com/Source2ZE/MultiAddonManager) (installed on the dev
+server), in `cfg/multiaddonmanager/multiaddonmanager.cfg`:
+
+```
+mm_client_extra_addons "<workshop id>"
+```
+
+Players download it automatically when they connect (it is a client addon; the server
+doesn't need it). The server log line `S2C_CONNECTION ... [addons:'...']` lists it.
+Players who don't see the UI type `!hud` and plugins fall back to chat menus.
+
+## Changing it
+
+Only **add**: new ids, new classes, new components. Players keep the published
+version until it is republished, and servers with older csrs keep using the old
+ids, so renaming or removing breaks them. After republishing, restart the game to
+see changes (Panorama caches layouts for the session).
+
+`csrs_ui.css` rules worth knowing: everything is hidden as authored and shown by
+the server with classes (`.on`, `.open`, `.active`, `.disabled`, `.struck`,
+`.tone-*`, `.acc-*`, `.pos-*`, `.w-*`, `.p0`..`.p20`); no comma selectors, no
+`@keyframes` on `transform`, bars use `clip` not `width`.

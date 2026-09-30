@@ -1,0 +1,943 @@
+/*
+  csrs UI kit stylesheet. Panorama CSS: layout with flow-children, hide with
+  visibility: collapse, colours #rrggbb / #rrggbbaa only, no display/flex/calc.
+
+  Everything is hidden as authored. The server (csrs-core ui.rs) shows parts per
+  player with classes:
+    .on        a component, section, row, cell, tab, ... is in use
+    .open      the window
+    .active    selected tab/chip/row/cell/tile, or the player's vote
+    .disabled  greyed out, not clickable
+    .struck    tile crossed out (e.g. a banned map)
+    .tone-good / .tone-bad / .tone-warn / .tone-info / .tone-muted
+    .acc-<name>  accent palette (csrs_ui_gen.css)      .pos-left/.pos-center/.pos-right
+    .w-s / .w-m / .w-l  window width                   .ic-w-<weapon> / .ic-m-<map>  pictures
+    .p0 .. .p20  bar fill in 5% steps
+*/
+
+.ui-screen
+{
+	width: 100%;
+	height: 100%;
+	z-index: 99999;
+	overflow: noclip;
+}
+
+.ui-root
+{
+	width: 100%;
+	height: 100%;
+}
+
+.ui-glyph
+{
+	horizontal-align: center;
+	vertical-align: center;
+	color: #d7dde3;
+	font-size: 16px;
+}
+
+/* ---- tones (text) ------------------------------------------------------- */
+/* On labels directly (status segments), and on the text inside rows and info
+   lines, whose labels set their own colour. */
+
+.tone-good { color: #8fd694; }
+.tone-bad { color: #ef7a72; }
+.tone-warn { color: #f0c05a; }
+.tone-info { color: #7fd4ff; }
+.tone-muted { color: #7c8792; }
+
+.ui-row.tone-good .ui-row-title { color: #8fd694; }
+.ui-row.tone-bad .ui-row-title { color: #ef7a72; }
+.ui-row.tone-warn .ui-row-title { color: #f0c05a; }
+.ui-row.tone-info .ui-row-title { color: #7fd4ff; }
+.ui-row.tone-muted .ui-row-title { color: #7c8792; }
+
+.ui-info-line.tone-good .ui-info-val { color: #8fd694; }
+.ui-info-line.tone-bad .ui-info-val { color: #ef7a72; }
+.ui-info-line.tone-warn .ui-info-val { color: #f0c05a; }
+.ui-info-line.tone-info .ui-info-val { color: #7fd4ff; }
+.ui-info-line.tone-muted .ui-info-val { color: #7c8792; }
+
+/* ---- window ------------------------------------------------------------- */
+
+.ui-win
+{
+	visibility: collapse;
+	opacity: 0;
+	position: -4000px 0px 0px;
+	width: 560px;
+	vertical-align: center;
+	horizontal-align: center;
+	flow-children: down;
+	padding: 14px 16px 12px 16px;
+	background-color: #0d1014f2;
+	border: 1px solid #ffffff1f;
+	border-radius: 4px;
+	box-shadow: #000000aa 0px 6px 24px 0px;
+	transition-property: opacity;
+	transition-duration: 0.12s;
+}
+
+.ui-win.open
+{
+	visibility: visible;
+	opacity: 1;
+	position: 0px 0px 0px;
+}
+
+.ui-win.pos-left { horizontal-align: left; margin-left: 40px; }
+.ui-win.pos-right { horizontal-align: right; margin-right: 40px; }
+.ui-win.w-s { width: 420px; }
+.ui-win.w-l { width: 740px; }
+
+.ui-head
+{
+	width: 100%;
+	flow-children: right;
+	margin-bottom: 10px;
+}
+
+.ui-head-text
+{
+	width: fill-parent-flow( 1.0 );
+	flow-children: down;
+	vertical-align: center;
+}
+
+.ui-title
+{
+	width: 100%;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 24px;
+	letter-spacing: 1.5px;
+	text-transform: uppercase;
+	text-overflow: shrink min( 14px ) ellipsis;
+}
+
+.ui-sub
+{
+	width: 100%;
+	color: #7c8792;
+	font-family: Stratum2;
+	font-size: 13px;
+	text-overflow: ellipsis;
+}
+
+.ui-back
+{
+	visibility: collapse;
+	width: 30px;
+	height: 26px;
+	margin-right: 8px;
+	vertical-align: center;
+	background-color: #ffffff0f;
+	border: 1px solid #ffffff1f;
+	border-radius: 2px;
+}
+
+.ui-back.on { visibility: visible; }
+.ui-back:hover { background-color: #ffffff22; }
+
+.ui-close
+{
+	width: 30px;
+	height: 26px;
+	vertical-align: top;
+	background-color: #ffffff0f;
+	border: 1px solid #ffffff1f;
+	border-radius: 2px;
+}
+
+.ui-close:hover { background-color: #b8413a88; }
+
+/* ---- sections (each shown with .on) ------------------------------------- */
+
+.ui-tabs { visibility: collapse; width: 100%; }
+.ui-tabs.on { visibility: visible; }
+.ui-chips { visibility: collapse; width: 100%; }
+.ui-chips.on { visibility: visible; }
+.ui-text { visibility: collapse; width: 100%; }
+.ui-text.on { visibility: visible; }
+.ui-tiles { visibility: collapse; width: 100%; }
+.ui-tiles.on { visibility: visible; }
+.ui-list { visibility: collapse; width: 100%; }
+.ui-list.on { visibility: visible; }
+.ui-grid { visibility: collapse; width: 100%; }
+.ui-grid.on { visibility: visible; }
+.ui-pager { visibility: collapse; width: 100%; }
+.ui-pager.on { visibility: visible; }
+.ui-foot { visibility: collapse; width: 100%; }
+.ui-foot.on { visibility: visible; }
+
+/* tabs */
+
+.ui-tabs
+{
+	flow-children: right;
+	margin-bottom: 10px;
+	border-bottom: 1px solid #ffffff14;
+}
+
+.ui-tab
+{
+	visibility: collapse;
+	width: fill-parent-flow( 1.0 );
+	height: 32px;
+	border-bottom: 2px solid #00000000;
+}
+
+.ui-tab.on { visibility: visible; }
+.ui-tab:hover { background-color: #ffffff0a; }
+
+.ui-tab-lbl
+{
+	width: 100%;
+	horizontal-align: center;
+	vertical-align: center;
+	text-align: center;
+	color: #9aa4ae;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 15px;
+	letter-spacing: 0.8px;
+	text-transform: uppercase;
+	text-overflow: shrink min( 10px ) ellipsis;
+}
+
+.ui-tab.active .ui-tab-lbl { color: #ffffff; }
+
+/* chips */
+
+.ui-chips
+{
+	flow-children: right;
+	margin-bottom: 8px;
+}
+
+.ui-chip
+{
+	visibility: collapse;
+	width: fill-parent-flow( 1.0 );
+	height: 26px;
+	margin-right: 4px;
+	background-color: #161a20;
+	border: 1px solid #ffffff10;
+	border-radius: 13px;
+}
+
+.ui-chip.on { visibility: visible; }
+.ui-chip:last-child { margin-right: 0px; }
+.ui-chip:hover { background-color: #222831; }
+
+.ui-chip-lbl
+{
+	width: 100%;
+	horizontal-align: center;
+	vertical-align: center;
+	text-align: center;
+	color: #e8ecf0;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 12px;
+	letter-spacing: 0.8px;
+	text-transform: uppercase;
+	text-overflow: shrink min( 9px ) ellipsis;
+}
+
+.ui-chip.active .ui-chip-lbl { color: #0d1014; }
+
+/* text */
+
+.ui-text
+{
+	margin-bottom: 8px;
+	color: #c7ced5;
+	font-family: Stratum2;
+	font-size: 14px;
+	white-space: normal;
+}
+
+/* tiles (4 per line, pictures) */
+
+.ui-tiles
+{
+	flow-children: down;
+	margin-bottom: 6px;
+}
+
+.ui-tile-row
+{
+	width: 100%;
+	flow-children: right;
+	margin-bottom: 6px;
+}
+
+.ui-tile
+{
+	visibility: collapse;
+	width: fill-parent-flow( 1.0 );
+	height: 92px;
+	margin-right: 6px;
+	background-color: #151a20;
+	border: 2px solid #ffffff10;
+	border-radius: 3px;
+}
+
+.ui-tile.on { visibility: visible; }
+.ui-tile:last-child { margin-right: 0px; }
+.ui-tile:hover { border: 2px solid #ffffff55; }
+.ui-tile.disabled { opacity: 0.45; }
+
+.ui-tile-img
+{
+	width: 100%;
+	height: 100%;
+	/* Full width, height from the picture's own ratio: the tile crops it (like "cover"). */
+	background-size: 100% auto;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+}
+
+/* Weapon renders and icons: fitted and centred instead of stretched (class set by the server). */
+.ui-tile-img.fit
+{
+	width: 100%;
+	height: 64px;
+	margin-top: 6px;
+	background-size: contains;
+}
+
+/* Big text in place of a picture (tiles without an image). */
+.ui-tile-glyph
+{
+	visibility: collapse;
+	width: 100%;
+	margin-top: 14px;
+	text-align: center;
+	color: #e8ecf0;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 30px;
+	letter-spacing: 1px;
+	text-transform: uppercase;
+}
+
+.ui-tile-glyph.on { visibility: visible; }
+
+.ui-tile-shade
+{
+	width: 100%;
+	height: 44px;
+	vertical-align: bottom;
+	background-color: #000000aa;
+}
+
+.ui-tile-title
+{
+	width: 100%;
+	vertical-align: bottom;
+	margin: 0px 6px 18px 6px;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 15px;
+	letter-spacing: 0.5px;
+	text-transform: uppercase;
+	text-overflow: shrink min( 10px ) ellipsis;
+}
+
+.ui-tile-sub
+{
+	width: 100%;
+	vertical-align: bottom;
+	margin: 0px 6px 4px 6px;
+	color: #b5bec7;
+	font-family: Stratum2;
+	font-size: 11px;
+	text-overflow: ellipsis;
+}
+
+.ui-tile-x
+{
+	visibility: collapse;
+	width: 100%;
+	height: 100%;
+	background-color: #0d1014c0;
+}
+
+.ui-tile.struck .ui-tile-x { visibility: visible; }
+.ui-tile.struck .ui-tile-title { color: #ef7a72; }
+
+/* list */
+
+.ui-list
+{
+	flow-children: down;
+}
+
+.ui-row
+{
+	visibility: collapse;
+	width: 100%;
+	height: 46px;
+	flow-children: right;
+	margin-bottom: 4px;
+	background-color: #151a20;
+	border: 1px solid #ffffff0d;
+	border-radius: 2px;
+}
+
+.ui-row.on { visibility: visible; }
+.ui-row.disabled { opacity: 0.5; }
+.ui-row.active { background-color: #1a2229; }
+
+.ui-row-hit
+{
+	width: fill-parent-flow( 1.0 );
+	height: 100%;
+	flow-children: right;
+	padding: 0px 10px 0px 6px;
+}
+
+.ui-row-hit:hover { background-color: #ffffff08; }
+
+.ui-ic
+{
+	visibility: collapse;
+	width: 56px;
+	height: 40px;
+	vertical-align: center;
+	margin-right: 8px;
+	background-size: contains;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+}
+
+.ui-ic.on { visibility: visible; }
+
+.ui-row-text
+{
+	width: fill-parent-flow( 1.0 );
+	vertical-align: center;
+	flow-children: down;
+}
+
+.ui-row-title
+{
+	width: 100%;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 17px;
+	letter-spacing: 0.5px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ui-row-sub
+{
+	width: 100%;
+	color: #8b96a1;
+	font-family: Stratum2;
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ui-row-meta
+{
+	vertical-align: center;
+	margin-left: 8px;
+	color: #7c8792;
+	font-family: Stratum2 Mono;
+	font-size: 12px;
+}
+
+.ui-row-act
+{
+	visibility: collapse;
+	width: 86px;
+	height: 30px;
+	margin-right: 6px;
+	vertical-align: center;
+	background-color: #1f252d;
+	border: 1px solid #ffffff14;
+	border-radius: 2px;
+}
+
+.ui-row-act.on { visibility: visible; }
+.ui-row-act:hover { background-color: #2a323c; }
+.ui-row-act.danger { background-color: #4a221f; }
+
+.ui-row-act-lbl
+{
+	width: 100%;
+	horizontal-align: center;
+	vertical-align: center;
+	text-align: center;
+	color: #e8ecf0;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 13px;
+	letter-spacing: 0.6px;
+	text-transform: uppercase;
+	text-overflow: shrink min( 9px ) ellipsis;
+}
+
+/* grid of buttons */
+
+.ui-grid
+{
+	flow-children: down;
+}
+
+.ui-grow
+{
+	visibility: collapse;
+	width: 100%;
+	flow-children: down;
+	margin-bottom: 6px;
+}
+
+.ui-grow.on { visibility: visible; }
+
+.ui-grow-head
+{
+	visibility: collapse;
+	margin: 4px 0px 4px 2px;
+	color: #7c8792;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 12px;
+	letter-spacing: 1.2px;
+	text-transform: uppercase;
+}
+
+.ui-grow-head.on { visibility: visible; }
+
+.ui-grow-cells
+{
+	width: 100%;
+	flow-children: right;
+}
+
+.ui-cell
+{
+	visibility: collapse;
+	width: fill-parent-flow( 1.0 );
+	height: 34px;
+	margin-right: 6px;
+	background-color: #1b2027;
+	border: 1px solid #ffffff12;
+	border-radius: 2px;
+}
+
+.ui-cell.on { visibility: visible; }
+.ui-cell:last-child { margin-right: 0px; }
+.ui-cell:hover { background-color: #262d36; }
+.ui-cell.disabled { opacity: 0.4; }
+.ui-cell.danger { background-color: #3a1d1b; }
+
+.ui-cell-lbl
+{
+	width: 100%;
+	horizontal-align: center;
+	vertical-align: center;
+	text-align: center;
+	color: #e8ecf0;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 14px;
+	letter-spacing: 0.8px;
+	text-transform: uppercase;
+	text-overflow: shrink min( 10px ) ellipsis;
+}
+
+/* pager + footer */
+
+.ui-pager
+{
+	flow-children: right;
+	margin-top: 4px;
+}
+
+.ui-pg-btn
+{
+	width: 60px;
+	height: 30px;
+	background-color: #1b2027;
+	border: 1px solid #ffffff12;
+	border-radius: 2px;
+}
+
+.ui-pg-btn:hover { background-color: #262d36; }
+.ui-pg-btn.disabled { opacity: 0.3; }
+
+.ui-pg-info
+{
+	width: fill-parent-flow( 1.0 );
+	vertical-align: center;
+	text-align: center;
+	color: #9aa4ae;
+	font-family: Stratum2 Mono;
+	font-size: 13px;
+}
+
+.ui-foot
+{
+	margin-top: 8px;
+	color: #6b7580;
+	font-family: Stratum2;
+	font-size: 12px;
+	white-space: normal;
+}
+
+/* ---- status strip (top centre) ------------------------------------------ */
+
+.ui-st
+{
+	visibility: collapse;
+	horizontal-align: center;
+	y: 86px;
+	height: 30px;
+	flow-children: right;
+	padding: 0px 12px;
+	background-color: #0d1014d9;
+	border: 1px solid #ffffff14;
+	border-radius: 3px;
+}
+
+.ui-st.on { visibility: visible; }
+
+.ui-st-badge
+{
+	visibility: collapse;
+	vertical-align: center;
+	margin-right: 10px;
+	padding: 2px 6px;
+	background-color: #5fb8a4;
+	border-radius: 2px;
+	color: #0d1014;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 13px;
+	letter-spacing: 1px;
+	text-transform: uppercase;
+}
+
+.ui-st-badge.on { visibility: visible; }
+
+.ui-st-seg
+{
+	visibility: collapse;
+	vertical-align: center;
+	margin-right: 12px;
+	color: #e8ecf0;
+	font-family: Stratum2;
+	font-size: 14px;
+}
+
+.ui-st-seg.on { visibility: visible; }
+
+.ui-st-hint
+{
+	visibility: collapse;
+	vertical-align: center;
+	color: #7c8792;
+	font-family: Stratum2;
+	font-size: 12px;
+}
+
+.ui-st-hint.on { visibility: visible; }
+
+/* ---- info panel (side) -------------------------------------------------- */
+
+.ui-info
+{
+	visibility: collapse;
+	width: 230px;
+	horizontal-align: left;
+	vertical-align: center;
+	margin-left: 20px;
+	flow-children: down;
+	padding: 10px 12px;
+	background-color: #0d1014cc;
+	border: 1px solid #ffffff14;
+	border-radius: 3px;
+}
+
+.ui-info.on { visibility: visible; }
+
+/* While a window is open the side panel steps aside (narrow 4:3 / 5:4 screens). */
+.ui-root.winopen .ui-info.on
+{
+	visibility: collapse;
+}
+.ui-info.pos-right { horizontal-align: right; margin-right: 20px; }
+
+.ui-info-title
+{
+	visibility: collapse;
+	width: 100%;
+	margin-bottom: 6px;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 16px;
+	letter-spacing: 1px;
+	text-transform: uppercase;
+}
+
+.ui-info-title.on { visibility: visible; }
+
+.ui-info-line
+{
+	visibility: collapse;
+	width: 100%;
+	flow-children: right;
+	margin-bottom: 3px;
+}
+
+.ui-info-line.on { visibility: visible; }
+
+.ui-info-key
+{
+	width: fill-parent-flow( 1.0 );
+	color: #8b96a1;
+	font-family: Stratum2;
+	font-size: 13px;
+	text-overflow: ellipsis;
+}
+
+.ui-info-val
+{
+	color: #e8ecf0;
+	font-family: Stratum2 Mono;
+	font-size: 13px;
+}
+
+.ui-bar
+{
+	visibility: collapse;
+	width: 100%;
+	flow-children: down;
+	margin-top: 6px;
+}
+
+.ui-bar.on { visibility: visible; }
+
+.ui-bar-track
+{
+	width: 100%;
+	height: 6px;
+	background-color: #ffffff14;
+	border-radius: 3px;
+}
+
+.ui-bar-fill
+{
+	width: 100%;
+	height: 100%;
+	background-color: #5fb8a4;
+	border-radius: 3px;
+	clip: rect( 0%, 0%, 100%, 0% );
+	transition-property: clip;
+	transition-duration: 0.3s;
+}
+
+.ui-bar-lbl
+{
+	width: 100%;
+	margin-top: 3px;
+	color: #8b96a1;
+	font-family: Stratum2 Mono;
+	font-size: 11px;
+}
+
+/* ---- toasts (bottom right, newest at the bottom) ------------------------ */
+
+.ui-toasts
+{
+	width: 340px;
+	horizontal-align: right;
+	vertical-align: bottom;
+	margin: 0px 24px 200px 0px;
+	flow-children: down;
+}
+
+.ui-toast
+{
+	visibility: collapse;
+	opacity: 0;
+	width: 100%;
+	margin-top: 6px;
+	flow-children: right;
+	background-color: #0d1014e6;
+	border: 1px solid #ffffff14;
+	border-radius: 3px;
+	transition-property: opacity;
+	transition-duration: 0.2s;
+}
+
+.ui-toast.on
+{
+	visibility: visible;
+	opacity: 1;
+}
+
+.ui-toast-edge
+{
+	width: 4px;
+	height: 100%;
+	background-color: #7fd4ff;
+}
+
+.ui-toast.tone-good .ui-toast-edge { background-color: #8fd694; }
+.ui-toast.tone-bad .ui-toast-edge { background-color: #ef7a72; }
+.ui-toast.tone-warn .ui-toast-edge { background-color: #f0c05a; }
+.ui-toast.tone-muted .ui-toast-edge { background-color: #7c8792; }
+
+.ui-toast-text
+{
+	width: fill-parent-flow( 1.0 );
+	flow-children: down;
+	padding: 8px 10px;
+}
+
+.ui-toast-title
+{
+	width: 100%;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 15px;
+	letter-spacing: 0.6px;
+	text-transform: uppercase;
+	text-overflow: ellipsis;
+}
+
+.ui-toast-msg
+{
+	width: 100%;
+	color: #b5bec7;
+	font-family: Stratum2;
+	font-size: 13px;
+	white-space: normal;
+}
+
+/* ---- banner (big, upper centre) ---------------------------------------- */
+
+.ui-banner
+{
+	visibility: collapse;
+	opacity: 0;
+	horizontal-align: center;
+	y: 200px;
+	flow-children: down;
+	padding: 10px 40px 12px 40px;
+	background-color: #0d1014d9;
+	border-bottom: 3px solid #5fb8a4;
+	transition-property: opacity;
+	transition-duration: 0.25s;
+}
+
+.ui-banner.on
+{
+	visibility: visible;
+	opacity: 1;
+}
+
+.ui-banner-title
+{
+	horizontal-align: center;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 44px;
+	letter-spacing: 3px;
+	text-transform: uppercase;
+}
+
+.ui-banner-sub
+{
+	horizontal-align: center;
+	color: #b5bec7;
+	font-family: Stratum2;
+	font-size: 16px;
+}
+
+/* ---- vote / prompt card (left) ----------------------------------------- */
+
+.ui-vote
+{
+	visibility: collapse;
+	width: 280px;
+	horizontal-align: left;
+	vertical-align: center;
+	margin-left: 16px;
+	flow-children: down;
+	padding: 12px 14px;
+	background-color: #0d1014f2;
+	border: 1px solid #ffffff1f;
+	border-radius: 4px;
+}
+
+.ui-vote.on { visibility: visible; }
+
+.ui-vote-q
+{
+	width: 100%;
+	margin-bottom: 8px;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 18px;
+	letter-spacing: 0.6px;
+	white-space: normal;
+}
+
+.ui-vopt
+{
+	visibility: collapse;
+	width: 100%;
+	height: 34px;
+	margin-bottom: 4px;
+	background-color: #151a20;
+	border: 1px solid #ffffff12;
+	border-radius: 2px;
+}
+
+.ui-vopt.on { visibility: visible; }
+.ui-vopt:hover { border: 1px solid #ffffff44; }
+.ui-vopt.active { border: 1px solid #ffffffaa; }
+.ui-vopt.disabled { opacity: 0.5; }
+
+.ui-vopt-bar
+{
+	width: 100%;
+	height: 100%;
+	background-color: #5fb8a440;
+	clip: rect( 0%, 0%, 100%, 0% );
+	transition-property: clip;
+	transition-duration: 0.3s;
+}
+
+.ui-vopt-lbl
+{
+	width: 78%;
+	horizontal-align: left;
+	vertical-align: center;
+	margin-left: 10px;
+	color: #e8ecf0;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 15px;
+	text-overflow: ellipsis;
+}
+
+.ui-vopt-count
+{
+	horizontal-align: right;
+	vertical-align: center;
+	margin-right: 10px;
+	color: #9aa4ae;
+	font-family: Stratum2 Mono;
+	font-size: 13px;
+}
+
+.ui-vote-foot
+{
+	width: 100%;
+	margin-top: 6px;
+	color: #7c8792;
+	font-family: Stratum2;
+	font-size: 12px;
+}

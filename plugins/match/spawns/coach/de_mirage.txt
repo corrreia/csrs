@@ -1,0 +1,3 @@
+// Coach positions for de_mirage (from MatchZy, MIT). One per line: ct|t x y z pitch yaw roll
+ct -2022.5101 -2062.0312 -179.96875 10.36445 29.707474 0
+t 1256.9207 -910.4632 -41.96875 9.667788 91.30281 0

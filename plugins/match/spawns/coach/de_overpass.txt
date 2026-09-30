@@ -1,0 +1,3 @@
+// Coach positions for de_overpass (from MatchZy, MIT). One per line: ct|t x y z pitch yaw roll
+ct -2605.7402 1058.6267 595.08685 16.032728 -42.59683 0
+t -1711.5511 -3498.1812 489.18552 29.793417 42.294285 0

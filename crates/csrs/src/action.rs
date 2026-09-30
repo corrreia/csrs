@@ -1,0 +1,739 @@
+//! Actions: declare what your plugin can do once, get every surface.
+//!
+//! ```ignore
+//! use csrs::action::{Outcome, Rest};
+//!
+//! /// Kick a player.
+//! #[action(group = "players", permission = "admin.kick", image = "i-votekick",
+//!          confirm = "Kick {target}?", danger)]
+//! fn kick(ctx: &mut Ctx, target: Player, #[param(presets = "Cheating,Toxic,AFK")] reason: Option<Rest>) -> Outcome {
+//!     target.kick(reason.as_deref().unwrap_or("Kicked"));
+//!     Outcome::ok(format!("Kicked {}", target.name()))
+//! }
+//! ```
+//!
+//! From that one function csrs makes:
+//! - the console command `cr_kick <target> [reason...]` and the chat command
+//!   `!kick ...` (usage, parsing and errors come from the parameter types);
+//! - a UI flow: the action is listed on the plugin's page of the `!menu` hub
+//!   (in its group, with the chat command shown under it); clicking it asks
+//!   for each parameter in the same window (player picker, preset buttons,
+//!   choices, yes/no, or typing in chat), confirms if asked, runs, and shows
+//!   the result;
+//! - `POST /api/<plugin>/kick` with `{"target": "#3", "reason": "AFK"}` (and
+//!   the generated OpenAPI description).
+//!
+//! Views (`#[view]`) are read-only lists (bans, players...): rows with buttons
+//! that run other actions with some arguments filled in. They are commands that
+//! print the rows, UI pages, and `GET` endpoints returning JSON.
+//!
+//! Titles and texts can be translated: `action.<name>` (title),
+//! `action.<name>.summary`, `action.<name>.confirm` and `action.<name>.<param>`
+//! in the plugin's lang files override the literals in the attribute.
+
+use std::time::Duration;
+
+pub use csrs_abi::actions::{ActionSpec, Choice, ParamSpec, kind};
+use csrs_abi::actions::{self as wire, RunRequest};
+
+use crate::{Ctx, Player};
+
+// ---------------------------------------------------------------------------
+// Results
+// ---------------------------------------------------------------------------
+
+/// What an action did: a message for people, optionally data for the API.
+#[derive(Debug, Clone, Default)]
+pub struct Outcome(pub(crate) wire::Outcome);
+
+impl Outcome {
+    pub fn ok(message: impl Into<String>) -> Outcome {
+        Outcome(wire::Outcome { ok: true, message: message.into(), ..Default::default() })
+    }
+    pub fn err(message: impl Into<String>) -> Outcome {
+        Outcome(wire::Outcome { ok: false, message: message.into(), ..Default::default() })
+    }
+    /// Adds machine-readable data for the API response (`data`).
+    pub fn data<T: serde::Serialize>(mut self, data: &T) -> Outcome {
+        self.0.json = serde_json::to_string(data).unwrap_or_default();
+        self
+    }
+    /// In the UI, close the window afterwards instead of going back to the page
+    /// the action was started from (the player wants to play: a teleport, a spawn).
+    pub fn close(mut self) -> Outcome {
+        self.0.close = true;
+        self
+    }
+    pub fn is_ok(&self) -> bool {
+        self.0.ok
+    }
+    pub fn message(&self) -> &str {
+        &self.0.message
+    }
+}
+
+impl From<String> for Outcome {
+    fn from(s: String) -> Outcome {
+        Outcome::ok(s)
+    }
+}
+
+impl From<&str> for Outcome {
+    fn from(s: &str) -> Outcome {
+        Outcome::ok(s)
+    }
+}
+
+impl<T: Into<Outcome>> From<Result<T, crate::Error>> for Outcome {
+    fn from(r: Result<T, crate::Error>) -> Outcome {
+        match r {
+            Ok(v) => v.into(),
+            Err(e) => Outcome::err(e.message()),
+        }
+    }
+}
+
+impl<T: Into<Outcome>> From<Result<T, String>> for Outcome {
+    fn from(r: Result<T, String>) -> Outcome {
+        match r {
+            Ok(v) => v.into(),
+            Err(e) => Outcome::err(e),
+        }
+    }
+}
+
+impl From<()> for Outcome {
+    fn from(_: ()) -> Outcome {
+        Outcome::ok("")
+    }
+}
+
+/// A button on a view row: runs `action` with the first arguments filled in
+/// (the rest are asked like any other run).
+#[derive(Debug, Clone, Default)]
+pub struct Link(wire::RowLink);
+
+impl Link {
+    pub fn new(label: impl Into<String>, action: &str, args: &[&str]) -> Link {
+        Link(wire::RowLink { label: label.into(), action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), style: String::new() })
+    }
+    pub fn primary(mut self) -> Link {
+        self.0.style = "primary".into();
+        self
+    }
+    pub fn danger(mut self) -> Link {
+        self.0.style = "danger".into();
+        self
+    }
+}
+
+/// A row of a view.
+#[derive(Debug, Clone, Default)]
+pub struct Row(wire::ViewRow);
+
+impl Row {
+    pub fn new(title: impl Into<String>) -> Row {
+        Row(wire::ViewRow { title: title.into(), ..Default::default() })
+    }
+    pub fn subtitle(mut self, s: impl Into<String>) -> Row {
+        self.0.sub = s.into();
+        self
+    }
+    pub fn meta(mut self, s: impl Into<String>) -> Row {
+        self.0.meta = s.into();
+        self
+    }
+    /// Picture class without `ic-` (see `csrs::ui::Image`).
+    pub fn image(mut self, image: impl Into<String>) -> Row {
+        self.0.image = image.into();
+        self
+    }
+    pub fn tone(mut self, tone: crate::ui::Tone) -> Row {
+        self.0.tone = match tone {
+            crate::ui::Tone::Good => "good",
+            crate::ui::Tone::Bad => "bad",
+            crate::ui::Tone::Warn => "warn",
+            crate::ui::Tone::Info => "info",
+            crate::ui::Tone::Muted => "muted",
+        }
+        .into();
+        self
+    }
+    /// What clicking the row does.
+    pub fn open(mut self, link: Link) -> Row {
+        self.0.open = Some(link.0);
+        self
+    }
+    /// A button (two at most are shown in the UI).
+    pub fn link(mut self, link: Link) -> Row {
+        self.0.links.push(link.0);
+        self
+    }
+    /// A field for API clients.
+    pub fn field(mut self, key: &str, value: impl ToString) -> Row {
+        self.0.fields.push((key.to_string(), value.to_string()));
+        self
+    }
+}
+
+/// A list returned by a `#[view]`.
+#[derive(Debug, Clone, Default)]
+pub struct View(wire::View);
+
+impl View {
+    pub fn new(title: impl Into<String>) -> View {
+        View(wire::View { title: title.into(), ..Default::default() })
+    }
+    pub fn row(mut self, row: Row) -> View {
+        self.0.rows.push(row.0);
+        self
+    }
+    pub fn rows(mut self, rows: impl IntoIterator<Item = Row>) -> View {
+        self.0.rows.extend(rows.into_iter().map(|r| r.0));
+        self
+    }
+    /// An intro paragraph above the rows (wraps; shown in the UI, printed in chat).
+    pub fn text(mut self, text: impl Into<String>) -> View {
+        self.0.text = text.into();
+        self
+    }
+    /// Text shown when there are no rows.
+    pub fn empty(mut self, text: impl Into<String>) -> View {
+        self.0.empty = text.into();
+        self
+    }
+}
+
+impl From<View> for Outcome {
+    fn from(v: View) -> Outcome {
+        Outcome(wire::Outcome { ok: true, view: Some(v.0), ..Default::default() })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parameter types
+// ---------------------------------------------------------------------------
+
+/// A type an action parameter can have: how it is parsed (the same for every
+/// surface) and described (its kind decides the UI picker and API schema).
+pub trait Param: Sized {
+    /// Sets `kind` (and anything else the type knows) on the spec.
+    fn describe(spec: &mut ParamSpec);
+    fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String>;
+    /// Whether the parameter may be left out.
+    fn optional() -> bool {
+        false
+    }
+    /// The value when it was left out.
+    fn missing() -> Option<Self> {
+        None
+    }
+}
+
+impl Param for Player {
+    fn describe(spec: &mut ParamSpec) {
+        spec.kind = kind::PLAYER.into();
+    }
+    fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
+        let found = ctx.targets(raw).map_err(|e| e.message().to_string())?;
+        match found.as_slice() {
+            [p] => Ok(*p),
+            _ => Err(format!("'{raw}' matches {} players; be more specific", found.len())),
+        }
+    }
+}
+
+/// One or more online players (`@all`, `@ct`, `@t`, `@bots`, names, `#slot`).
+#[derive(Debug, Clone)]
+pub struct Players(pub Vec<Player>);
+
+impl std::ops::Deref for Players {
+    type Target = Vec<Player>;
+    fn deref(&self) -> &Vec<Player> {
+        &self.0
+    }
+}
+
+impl Param for Players {
+    fn describe(spec: &mut ParamSpec) {
+        spec.kind = kind::PLAYERS.into();
+    }
+    fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
+        ctx.targets(raw).map(Players).map_err(|e| e.message().to_string())
+    }
+}
+
+/// A SteamID64, from `7656...`, `STEAM_X:Y:Z`, `[U:1:N]` or an online player's name / `#slot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SteamId(pub u64);
+
+impl SteamId {
+    /// Parses the textual SteamID forms (no player lookup).
+    pub fn from_text(raw: &str) -> Option<SteamId> {
+        let s = raw.trim();
+        if let Ok(id) = s.parse::<u64>() {
+            return (id > 76561197960265728).then_some(SteamId(id));
+        }
+        let base = 76561197960265728u64;
+        let upper = s.to_ascii_uppercase();
+        if let Some(rest) = upper.strip_prefix("STEAM_") {
+            let parts: Vec<&str> = rest.split(':').collect();
+            if let [_, y, z] = parts.as_slice() {
+                let (y, z): (u64, u64) = (y.parse().ok()?, z.parse().ok()?);
+                return Some(SteamId(base + z * 2 + y));
+            }
+        }
+        if let Some(inner) = upper.strip_prefix("[U:1:").and_then(|r| r.strip_suffix(']')) {
+            return inner.parse::<u64>().ok().map(|n| SteamId(base + n));
+        }
+        None
+    }
+}
+
+impl Param for SteamId {
+    fn describe(spec: &mut ParamSpec) {
+        spec.kind = kind::STEAMID.into();
+    }
+    fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
+        if let Some(id) = SteamId::from_text(raw) {
+            return Ok(id);
+        }
+        let p = Player::parse(ctx, raw)?;
+        match p.steamid() {
+            0 => Err(format!("{} has no SteamID (bot?)", p.name())),
+            id => Ok(SteamId(id)),
+        }
+    }
+}
+
+impl Param for String {
+    fn describe(spec: &mut ParamSpec) {
+        spec.kind = kind::TEXT.into();
+    }
+    fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
+        Ok(raw.to_string())
+    }
+}
+
+/// All the remaining words (must be the last parameter).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rest(pub String);
+
+impl std::ops::Deref for Rest {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Rest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Param for Rest {
+    fn describe(spec: &mut ParamSpec) {
+        spec.kind = kind::REST.into();
+    }
+    fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
+        Ok(Rest(raw.to_string()))
+    }
+}
+
+macro_rules! numeric {
+    ($($t:ty => $k:expr),*) => {$(
+        impl Param for $t {
+            fn describe(spec: &mut ParamSpec) {
+                spec.kind = $k.into();
+            }
+            fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
+                raw.trim().parse::<$t>().map_err(|_| format!("'{raw}' is not a number"))
+            }
+        }
+    )*};
+}
+numeric!(i32 => kind::INT, i64 => kind::INT, u32 => kind::INT, u64 => kind::INT, f32 => kind::FLOAT, f64 => kind::FLOAT);
+
+impl Param for bool {
+    fn describe(spec: &mut ParamSpec) {
+        spec.kind = kind::BOOL.into();
+    }
+    fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "on" | "yes" | "true" | "y" => Ok(true),
+            "0" | "off" | "no" | "false" | "n" => Ok(false),
+            _ => Err(format!("'{raw}' is not yes/no")),
+        }
+    }
+}
+
+/// A length of time: `30m`, `2h`, `1d12h`, `1w`; `0`/`perm` = permanent (None).
+/// A bare number means minutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span(pub Option<Duration>);
+
+impl Span {
+    pub fn parse_text(raw: &str) -> Option<Span> {
+        let s = raw.trim().to_ascii_lowercase();
+        if matches!(s.as_str(), "0" | "perm" | "permanent" | "forever") {
+            return Some(Span(None));
+        }
+        if let Ok(m) = s.parse::<u64>() {
+            return Some(Span(Some(Duration::from_secs(m * 60))));
+        }
+        let mut total = 0u64;
+        let mut num = String::new();
+        for c in s.chars() {
+            if c.is_ascii_digit() {
+                num.push(c);
+                continue;
+            }
+            let n: u64 = num.parse().ok()?;
+            num.clear();
+            total += n * match c {
+                's' => 1,
+                'm' => 60,
+                'h' => 3600,
+                'd' => 86400,
+                'w' => 604800,
+                'y' => 31536000,
+                _ => return None,
+            };
+        }
+        (num.is_empty() && total > 0).then_some(Span(Some(Duration::from_secs(total))))
+    }
+}
+
+impl Param for Span {
+    fn describe(spec: &mut ParamSpec) {
+        spec.kind = kind::DURATION.into();
+        if spec.presets.is_empty() {
+            spec.presets = ["30m", "1h", "1d", "7d", "30d", "perm"].iter().map(|v| Choice { value: v.to_string(), ..Default::default() }).collect();
+        }
+    }
+    fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
+        Span::parse_text(raw).ok_or_else(|| format!("'{raw}' is not a duration (30m, 2h, 7d, perm)"))
+    }
+}
+
+impl<T: Param> Param for Option<T> {
+    fn describe(spec: &mut ParamSpec) {
+        T::describe(spec);
+    }
+    fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
+        T::parse(ctx, raw).map(Some)
+    }
+    fn optional() -> bool {
+        true
+    }
+    fn missing() -> Option<Self> {
+        Some(None)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Registry (filled by #[action] / #[view])
+// ---------------------------------------------------------------------------
+
+#[doc(hidden)]
+pub struct ActionReg {
+    pub name: &'static str,
+    /// The untranslated spec; `true` also computes `choices_from` / `presets_from` lists.
+    pub spec: fn(&Ctx, bool) -> ActionSpec,
+    pub run: fn(&mut Ctx, &[String]) -> Outcome,
+}
+
+/// Splits command arguments by the action's parameters: the last `rest`
+/// parameter gets all remaining words.
+#[doc(hidden)]
+pub fn split_args(spec: &ActionSpec, args: &[String]) -> Vec<String> {
+    match spec.params.last() {
+        Some(p) if p.kind == kind::REST && args.len() > spec.params.len() => {
+            let n = spec.params.len() - 1;
+            let mut out: Vec<String> = args[..n].to_vec();
+            out.push(args[n..].join(" "));
+            out
+        }
+        _ => args.to_vec(),
+    }
+}
+
+/// Parses argument `i` for the macro-generated wrapper: checks choices, applies
+/// defaults, reports missing ones.
+#[doc(hidden)]
+pub fn arg<T: Param>(ctx: &Ctx, spec: &ActionSpec, args: &[String], i: usize) -> Result<T, String> {
+    let p = &spec.params[i];
+    let raw = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty() && *s != "-");
+    let raw = match (raw, p.default.is_empty()) {
+        (Some(r), _) => r.to_string(),
+        (None, false) => p.default.clone(),
+        (None, true) => {
+            return T::missing().ok_or_else(|| format!("missing <{}> (usage: {})", p.name, spec.usage()));
+        }
+    };
+    let raw = if p.choices.is_empty() {
+        raw
+    } else {
+        match p.choices.iter().find(|c| c.value.eq_ignore_ascii_case(&raw) || (!c.label.is_empty() && c.label.eq_ignore_ascii_case(&raw))) {
+            Some(c) => c.value.clone(),
+            None => {
+                let opts: Vec<&str> = p.choices.iter().map(|c| c.value.as_str()).collect();
+                return Err(format!("<{}> must be one of: {}", p.name, opts.join(", ")));
+            }
+        }
+    };
+    if (p.min.is_some() || p.max.is_some())
+        && let Ok(n) = raw.trim().parse::<f64>()
+    {
+        if p.min.is_some_and(|m| n < m) || p.max.is_some_and(|m| n > m) {
+            let range = match (p.min, p.max) {
+                (Some(a), Some(b)) => format!("between {a} and {b}"),
+                (Some(a), None) => format!("at least {a}"),
+                (None, Some(b)) => format!("at most {b}"),
+                _ => String::new(),
+            };
+            return Err(format!("<{}> must be {range}", p.name));
+        }
+    }
+    T::parse(ctx, &raw).map_err(|e| format!("<{}>: {e}", p.name))
+}
+
+thread_local! {
+    static SURFACE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Where the running action was invoked from: `"console"`, `"chat"`, `"ui"` or
+/// `"api"` (see `csrs_abi::actions::SURFACE_*`). Empty outside actions.
+pub fn surface() -> String {
+    SURFACE.with(|s| s.borrow().clone())
+}
+
+/// Builds a parameter spec for the macro.
+#[doc(hidden)]
+pub fn param<T: Param>(name: &str, title: &str, description: &str, default: &str, choices: &str, presets: &str, min: Option<f64>, max: Option<f64>) -> ParamSpec {
+    let list = |s: &str| -> Vec<Choice> {
+        s.split(',').map(str::trim).filter(|v| !v.is_empty()).map(|v| Choice { value: v.to_string(), ..Default::default() }).collect()
+    };
+    let mut spec = ParamSpec {
+        name: name.into(),
+        title: if title.is_empty() { name.replace('_', " ") } else { title.into() },
+        description: description.into(),
+        optional: T::optional() || !default.is_empty(),
+        default: default.into(),
+        choices: list(choices),
+        presets: list(presets),
+        min,
+        max,
+        ..Default::default()
+    };
+    T::describe(&mut spec);
+    if !spec.choices.is_empty() {
+        spec.kind = kind::CHOICE.into();
+    }
+    spec
+}
+
+/// The spec translated for a player (or the console), with dynamic choices.
+fn translated(ctx: &Ctx, lang: &crate::i18n::Lookup, reg: &ActionReg, complete: bool) -> ActionSpec {
+    let mut spec = (reg.spec)(ctx, complete);
+    if lang.is_empty() {
+        return spec;
+    }
+    let t = |key: String, fallback: &mut String| {
+        if let Some(v) = lang.get(&key) {
+            *fallback = v;
+        }
+    };
+    let name = spec.name.clone();
+    t(format!("action.{name}"), &mut spec.title);
+    t(format!("action.{name}.summary"), &mut spec.summary);
+    t(format!("action.{name}.confirm"), &mut spec.confirm);
+    if !spec.group.is_empty() {
+        t(format!("group.{}", spec.group), &mut spec.group_title);
+    }
+    for p in &mut spec.params {
+        t(format!("action.{name}.{}", p.name), &mut p.title);
+        for c in p.presets.iter_mut().chain(p.choices.iter_mut()) {
+            t(format!("action.{name}.{}.{}", p.name, c.value), &mut c.label);
+        }
+    }
+    spec
+}
+
+pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
+    let lang = (req.slot >= 0).then(|| Player::from_slot(req.slot).language()).filter(|l| !l.is_empty()).unwrap_or_else(|| "english".into());
+    let lang = crate::i18n::Lookup::new(&ctx.plugin_dir().join("lang"), &lang);
+    let all = crate::private::ACTIONS.iter();
+    match req.action.as_str() {
+        "" => all.map(|r| translated(ctx, &lang, r, false)).collect(),
+        wire::SPECS_COMPLETE => all.map(|r| translated(ctx, &lang, r, true)).collect(),
+        name => all.filter(|r| r.name == name).map(|r| translated(ctx, &lang, r, true)).collect(),
+    }
+}
+
+/// Runs one of this plugin's actions in place, exactly as the other surfaces do
+/// (same parsing, defaults and checks): `action::run(ctx, "noclip", &[])`.
+/// Useful for custom windows whose buttons should do what the action does.
+pub fn run_action(ctx: &mut Ctx, action: &str, args: &[&str]) -> Outcome {
+    // The same permission check the host does for commands, the UI and the API.
+    if let (Some(p), Some(reg)) = (ctx.caller().player(), crate::private::ACTIONS.iter().find(|r| r.name == action)) {
+        let spec = (reg.spec)(ctx, false);
+        if !spec.permission.is_empty() && !p.has_permission(&spec.permission) {
+            return Outcome::err(format!("you don't have access to '{action}' (needs {})", spec.permission));
+        }
+    }
+    let surface = if ctx.caller().player().is_some() { wire::SURFACE_UI } else { wire::SURFACE_CONSOLE };
+    Outcome(run(ctx, RunRequest { action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), surface: surface.into() }))
+}
+
+pub(crate) fn run(ctx: &mut Ctx, req: RunRequest) -> wire::Outcome {
+    let Some(reg) = crate::private::ACTIONS.iter().find(|r| r.name == req.action) else {
+        return Outcome::err(format!("no action '{}'", req.action)).0;
+    };
+    let spec = (reg.spec)(ctx, false);
+    if spec.player_only && ctx.caller().player().is_none() {
+        return Outcome::err(format!("'{}' can only be used by players", spec.name)).0;
+    }
+    let args = split_args(&spec, &req.args);
+    SURFACE.with(|s| *s.borrow_mut() = req.surface.clone());
+    let out = (reg.run)(ctx, &args).0;
+    SURFACE.with(|s| s.borrow_mut().clear());
+    out
+}
+
+/// Command-surface wrapper: runs the action with the command's arguments and
+/// prints the outcome to whoever typed it.
+#[doc(hidden)]
+pub fn run_command(ctx: &mut Ctx, name: &str, args: &crate::Args) -> Result<(), crate::Error> {
+    // From the raw line: the engine splits `STEAM_1:0:1` / `[U:1:2]` at the colons.
+    let tokens: Vec<String> = if args.raw().trim().is_empty() {
+        (0..args.len()).filter_map(|i| args.get(i).map(str::to_string)).collect()
+    } else {
+        tokenize(args.raw())
+    };
+    let surface = if ctx.caller().player().is_some() { wire::SURFACE_CHAT } else { wire::SURFACE_CONSOLE };
+    // `!ban` alone: ask in the UI instead of answering "missing <target>".
+    if tokens.is_empty()
+        && let Some(p) = ctx.caller().player()
+        && let Some(reg) = crate::private::ACTIONS.iter().find(|r| r.name == name)
+    {
+        let spec = (reg.spec)(ctx, false);
+        let asks = spec.params.iter().any(|p| !p.optional);
+        if asks && !spec.hidden_on(wire::SURFACE_UI) && crate::ui::enabled(p) && crate::ui::start_action(p, name, &[]) {
+            return Ok(());
+        }
+    }
+    let out = run(ctx, RunRequest { action: name.into(), args: tokens, surface: surface.into() });
+    if !out.message.is_empty() {
+        ctx.reply(&out.message);
+    }
+    if let Some(v) = &out.view {
+        if !v.title.is_empty() {
+            ctx.reply(&v.title);
+        }
+        if !v.text.is_empty() {
+            ctx.reply(&v.text);
+        }
+        if v.rows.is_empty() && !v.empty.is_empty() {
+            ctx.reply(&v.empty);
+        }
+        for r in &v.rows {
+            let mut line = r.title.clone();
+            if !r.sub.is_empty() {
+                line += &format!(" — {}", r.sub);
+            }
+            if !r.meta.is_empty() {
+                line += &format!(" ({})", r.meta);
+            }
+            ctx.reply(&line);
+        }
+    }
+    Ok(())
+}
+
+/// Splits a command line into words, keeping "quoted text" together.
+pub fn tokenize(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut had = false;
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                had = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if had || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                had = false;
+            }
+            c => cur.push(c),
+        }
+    }
+    if had || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words() {
+        assert_eq!(tokenize(r#"ban STEAM_1:0:12 1d "very rude" x"#), vec!["ban", "STEAM_1:0:12", "1d", "very rude", "x"]);
+        assert_eq!(tokenize("  a  b "), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn spans() {
+        assert_eq!(Span::parse_text("perm"), Some(Span(None)));
+        assert_eq!(Span::parse_text("30"), Some(Span(Some(Duration::from_secs(1800)))));
+        assert_eq!(Span::parse_text("1d12h"), Some(Span(Some(Duration::from_secs(129600)))));
+        assert_eq!(Span::parse_text("2w"), Some(Span(Some(Duration::from_secs(1209600)))));
+        assert_eq!(Span::parse_text("5x"), None);
+        assert_eq!(Span::parse_text("h"), None);
+        assert_eq!(Span::parse_text("3h5"), None);
+    }
+
+    #[test]
+    fn steamids() {
+        assert_eq!(SteamId::from_text("76561198205470048"), Some(SteamId(76561198205470048)));
+        assert_eq!(SteamId::from_text("STEAM_1:0:122602160"), Some(SteamId(76561198205470048)));
+        assert_eq!(SteamId::from_text("[U:1:245204320]"), Some(SteamId(76561198205470048)));
+        assert_eq!(SteamId::from_text("12"), None);
+        assert_eq!(SteamId::from_text("bob"), None);
+    }
+
+    #[test]
+    fn rest_args() {
+        let spec = ActionSpec {
+            name: "ban".into(),
+            params: vec![ParamSpec { name: "t".into(), kind: kind::PLAYER.into(), ..Default::default() }, ParamSpec { name: "r".into(), kind: kind::REST.into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(split_args(&spec, &a(&["bob", "very", "rude"])), a(&["bob", "very rude"]));
+        assert_eq!(split_args(&spec, &a(&["bob"])), a(&["bob"]));
+        assert_eq!(spec.usage(), "ban <t> <r...>");
+    }
+
+    #[test]
+    fn param_specs() {
+        let p = param::<Option<Span>>("length", "", "", "", "", "", None, None);
+        assert!(p.optional);
+        assert_eq!(p.kind, kind::DURATION);
+        assert_eq!(p.presets.len(), 6);
+        let c = param::<String>("side", "Side", "", "", "ct,t", "", None, None);
+        assert_eq!(c.kind, kind::CHOICE);
+        assert_eq!(c.choices.len(), 2);
+        assert!(!c.optional);
+        let d = param::<i32>("rounds", "", "", "12", "", "", Some(1.0), Some(30.0));
+        assert!(d.optional);
+        assert_eq!(d.title, "rounds");
+    }
+}

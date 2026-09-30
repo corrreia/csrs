@@ -1,0 +1,6 @@
+# Optional: only [package] metadata and [dependencies] are used; csrs and serde are provided.
+[package]
+version = "1.0.0"
+description = "Competitive match management (ready system, knife round, pauses, backups, demos), MatchZy-style"
+
+[dependencies]
