@@ -94,8 +94,11 @@ impl MenuConfig {
         self.hide.iter().any(|h| h == id || h.strip_suffix(".*") == Some(plugin)) || self.tile.get(id).is_some_and(|t| t.hidden)
     }
 
-    fn title(&self, section: &str) -> String {
-        self.section.iter().find(|s| s.id == section).map(|s| s.title.clone()).unwrap_or_else(|| default_label(section))
+    /// A section's name for a player: the owner's, or the built-in one in the player's language.
+    fn title(&self, section: &str, l: &crate::lang::Lang) -> String {
+        let title = self.section.iter().find(|s| s.id == section).map(|s| s.title.clone()).unwrap_or_else(|| default_label(section));
+        let built_in = MenuConfig::default().section.into_iter().any(|s| s.id == section && s.title == title);
+        if built_in { l.t(&format!("section_{section}")) } else { title }
     }
 }
 
@@ -237,6 +240,7 @@ fn target(a: Option<&Action>) -> Target {
 pub fn entries(slot: i32) -> Vec<Entry> {
     let _t = crate::log::Timed::new("hub: collecting entries");
     let cfg = config();
+    let l = crate::lang::of(slot);
     // A plugin's actions as this player sees them in the UI, read once per plugin.
     let mut seen: HashMap<String, Vec<ActionSpec>> = HashMap::new();
     let mut visible = |plugin: &str| -> Vec<ActionSpec> { seen.entry(plugin.to_string()).or_insert_with(|| actions::visible(plugin, slot, "ui")).clone() };
@@ -275,8 +279,8 @@ pub fn entries(slot: i32) -> Vec<Entry> {
         out.push(host(
             "players",
             MenuEntry {
-                title: "Players".into(),
-                subtitle: "Pick a player, then what to do".into(),
+                title: l.t("players"),
+                subtitle: l.t("players_sub"),
                 image: "i-player".into(),
                 category: "admin".into(),
                 order: -100,
@@ -289,8 +293,8 @@ pub fn entries(slot: i32) -> Vec<Entry> {
         out.push(host(
             "commands",
             MenuEntry {
-                title: "Commands".into(),
-                subtitle: "Everything you can do here".into(),
+                title: l.t("commands"),
+                subtitle: l.t("commands_sub"),
                 image: "i-info".into(),
                 category: "me".into(),
                 order: 900,
@@ -302,8 +306,8 @@ pub fn entries(slot: i32) -> Vec<Entry> {
     out.push(host(
         "hud",
         MenuEntry {
-            title: "On-screen UI".into(),
-            subtitle: "Turn it off (chat menus instead)".into(),
+            title: l.t("hud"),
+            subtitle: l.t("hud_sub"),
             image: "i-settings".into(),
             category: "me".into(),
             order: 1000,
@@ -360,10 +364,11 @@ pub fn in_tab<'a>(entries: &'a [Entry], tab: &str) -> Vec<&'a Entry> {
 pub fn describe(slot: i32) -> String {
     let cfg = config();
     let all = entries(slot);
+    let l = crate::lang::of(slot);
     let mut out = String::new();
     for t in tabs(&cfg, &all) {
         let list: Vec<String> = in_tab(&all, &t).iter().map(|e| format!("{}{} [{}]", if e.entry.highlight { "*" } else { "" }, e.entry.title, e.id)).collect();
-        out += &format!("[csrs] {}: {}\n", cfg.title(&t), list.join(" | "));
+        out += &format!("[csrs] {}: {}\n", cfg.title(&t, &l), list.join(" | "));
     }
     draw(slot, &cfg, all, None, None);
     out
@@ -401,11 +406,12 @@ fn draw(slot: i32, cfg: &MenuConfig, all: Vec<Entry>, tab: Option<String>, page:
     crate::flow::at_hub(slot);
 
     let name = with_core(|c| c.player(slot).map(|p| p.name.clone())).flatten().unwrap_or_default();
-    let mut w = Window { title: "Menu".into(), subtitle: name, accent: "teal".into(), width: "l".into(), ..Default::default() };
+    let l = crate::lang::of(slot);
+    let mut w = Window { title: l.t("menu"), subtitle: name, accent: "teal".into(), width: "l".into(), ..Default::default() };
     // One section: no tabs to think about.
     if tabs.len() > 1 {
         for t in &tabs {
-            w.tabs.push(Tab { label: cfg.title(t), active: *t == tab, action: Some(host_action("tab", t)) });
+            w.tabs.push(Tab { label: cfg.title(t, &l), active: *t == tab, action: Some(host_action("tab", t)) });
         }
     }
     for e in list.iter().skip(page * PER_PAGE).take(PER_PAGE) {
@@ -421,7 +427,7 @@ fn draw(slot: i32, cfg: &MenuConfig, all: Vec<Entry>, tab: Option<String>, page:
         });
     }
     if list.is_empty() {
-        w.text = "Nothing here for you yet.".into();
+        w.text = l.t("empty_tab");
     }
     if pages > 1 {
         w.pager = Some(Pager {
@@ -430,7 +436,7 @@ fn draw(slot: i32, cfg: &MenuConfig, all: Vec<Entry>, tab: Option<String>, page:
             next: (page + 1 < pages).then(|| host_action("page", &(page + 1))),
         });
     }
-    w.footer = "Bind it to a key: bind n cr_menu".into();
+    w.footer = l.t("bind_hint");
     ui::show_host_window(slot, w);
 }
 
@@ -467,6 +473,7 @@ fn initials(title: &str) -> String {
 /// Players without the kit get the same tiles as a chat menu.
 fn open_chat(slot: i32, all: &[Entry]) {
     let cfg = config();
+    let l = crate::lang::of(slot);
     let tabs = tabs(&cfg, all);
     let mut items = Vec::new();
     for t in &tabs {
@@ -479,7 +486,7 @@ fn open_chat(slot: i32, all: &[Entry]) {
                 continue;
             }
             items.push(menus::MenuItem {
-                label: if tabs.len() > 1 { format!("{} · {}", cfg.title(t), e.entry.title) } else { e.entry.title.clone() },
+                label: if tabs.len() > 1 { format!("{} · {}", cfg.title(t, &l), e.entry.title) } else { e.entry.title.clone() },
                 handler: a.handler.clone(),
                 payload: a.payload.clone(),
                 disabled: false,
@@ -487,7 +494,7 @@ fn open_chat(slot: i32, all: &[Entry]) {
             });
         }
     }
-    let spec = menus::MenuSpec { title: "Menu".into(), style: 0, exit: true, items, timeout: 0.0 };
+    let spec = menus::MenuSpec { title: l.t("menu"), style: 0, exit: true, items, timeout: 0.0 };
     menus::open(slot, HOST.into(), spec);
 }
 
@@ -495,13 +502,14 @@ fn open_chat(slot: i32, all: &[Entry]) {
 /// more input, otherwise say what to type.
 pub fn chat_pick(slot: i32, handler: &str, payload: &[u8]) {
     let say = |msg: &str| crate::commands::reply(slot, true, msg);
+    let l = crate::lang::of(slot);
     let trigger = with_core(|c| c.config.chat_trigger.clone()).unwrap_or_else(|| "!".into());
     match handler.trim_start_matches(CORE_ACTION_PREFIX) {
         "act" => {
             let Ok((plugin, action, args)) = rmp_serde::from_slice::<(String, String, Vec<String>)>(payload) else { return };
             let Some(spec) = actions::spec(&plugin, &action, slot) else { return };
             if spec.params.iter().filter(|p| !p.optional).count() > args.len() {
-                return say(&format!("[csrs] {}: type {trigger}{}", spec.title, spec.usage()));
+                return say(&l.f("chat_type", &[("title", &spec.title), ("usage", &format!("{trigger}{}", spec.usage()))]));
             }
             let out = actions::run(&plugin, &action, args, slot, "chat");
             if !out.message.is_empty() {
@@ -514,7 +522,7 @@ pub fn chat_pick(slot: i32, handler: &str, payload: &[u8]) {
                 say(&format!("[csrs] {trigger}{} — {}", s.usage(), s.title));
             }
         }
-        "commands" => say(&format!("[csrs] Type {trigger}help for everything you can do here.")),
+        "commands" => say(&l.f("chat_help", &[("usage", &format!("{trigger}help"))])),
         _ => {}
     }
 }

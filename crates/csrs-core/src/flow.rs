@@ -23,6 +23,7 @@ use csrs_abi::ui::*;
 
 use crate::actions;
 use crate::hub::host_action;
+use crate::lang::{self, Lang};
 use crate::state::with_core;
 use crate::ui;
 
@@ -54,6 +55,12 @@ struct Form {
     page: usize,
     /// Waiting for the value in chat.
     typing: bool,
+    /// The one-screen part of the form: what is chosen so far for each of the
+    /// remaining parameters (value, what people read). Empty while parameters
+    /// are still asked one page at a time.
+    picks: Vec<Option<(String, String)>>,
+    /// Which of `picks` the chat message is for.
+    typing_for: Option<usize>,
 }
 
 #[derive(Default)]
@@ -74,8 +81,8 @@ fn plugin_name(key: &str) -> String {
     with_core(|c| c.plugins.get(key).map(|p| p.name.clone())).flatten().filter(|n| !n.is_empty()).unwrap_or_else(|| key.to_string())
 }
 
-fn crumb(parts: &[&str]) -> String {
-    let mut v = vec!["Menu".to_string()];
+fn crumb(l: &Lang, parts: &[&str]) -> String {
+    let mut v = vec![l.t("menu")];
     v.extend(parts.iter().filter(|p| !p.is_empty()).map(|p| p.to_string()));
     v.join(" › ")
 }
@@ -102,10 +109,6 @@ fn frame(title: &str, subtitle: String) -> Window {
 
 fn tone_of(spec: &ActionSpec) -> String {
     if spec.danger { "bad".into() } else { String::new() }
-}
-
-fn count(n: usize) -> String {
-    format!("{n} command{}", if n == 1 { "" } else { "s" })
 }
 
 /// Pages a list: (rows of `page`, page, pages).
@@ -216,55 +219,59 @@ pub fn open_group(slot: i32, plugin: &str, group: &str) {
 
 fn draw_group(slot: i32, plugin: &str, group: &str, page: usize) {
     let specs: Vec<ActionSpec> = actions::visible(plugin, slot, "ui").into_iter().filter(|s| s.group == group).collect();
+    let l = lang::of(slot);
     let name = plugin_name(plugin);
     let label = specs.first().map(title_of).unwrap_or_else(|| actions::group_label(group));
-    let mut w = frame(&label, crumb(&[&name, &label]));
+    let mut w = frame(&label, crumb(&l, &[&name, &label]));
     let (rows, page, pages) = paged(&specs, page, ROWS_PER_PAGE);
     w.rows = rows.iter().map(|s| action_row(plugin, s, Vec::new())).collect();
     if specs.is_empty() {
-        w.text = "Nothing here for you.".into();
+        w.text = l.t("nothing");
     }
     w.pager = pager(page, pages);
-    w.footer = "Every action here is also a chat and console command.".into();
+    w.footer = l.t("also_commands");
     ui::show_host_window(slot, w);
 }
 
 /// Every plugin with something this player may run.
 fn draw_commands(slot: i32, page: usize) {
-    let mut w = frame("Commands", crumb(&["Commands"]));
+    let l = lang::of(slot);
+    let title = l.t("commands");
+    let mut w = frame(&title, crumb(&l, &[&title]));
     let plugins: Vec<(String, usize)> =
         actions::plugin_keys().into_iter().map(|k| (k.clone(), actions::visible(&k, slot, "ui").len())).filter(|(_, n)| *n > 0).collect();
     let (rows, page, pages) = paged(&plugins, page, ROWS_PER_PAGE);
     for (key, n) in rows {
-        w.rows.push(Row { title: plugin_name(key), sub: count(*n), icon: "i-info".into(), action: Some(host_action("plugin", key)), ..Default::default() });
+        w.rows.push(Row { title: plugin_name(key), sub: l.count(*n), icon: "i-info".into(), action: Some(host_action("plugin", key)), ..Default::default() });
     }
     if plugins.is_empty() {
-        w.text = "Nothing here for you.".into();
+        w.text = l.t("nothing");
     }
     w.pager = pager(page, pages);
-    w.footer = "Everything here is also a chat and console command.".into();
+    w.footer = l.t("also_commands");
     ui::show_host_window(slot, w);
 }
 
 /// One plugin's groups, then its ungrouped actions.
 fn draw_plugin(slot: i32, plugin: &str, page: usize) {
     let specs = actions::visible(plugin, slot, "ui");
+    let l = lang::of(slot);
     let name = plugin_name(plugin);
-    let mut w = frame(&name, crumb(&["Commands", &name]));
+    let mut w = frame(&name, crumb(&l, &[&l.t("commands"), &name]));
     let mut all: Vec<Row> = Vec::new();
     let mut groups: Vec<&str> = Vec::new();
     for s in specs.iter().filter(|s| !s.group.is_empty()) {
         if !groups.contains(&s.group.as_str()) {
             groups.push(&s.group);
             let n = specs.iter().filter(|x| x.group == s.group).count();
-            all.push(Row { title: title_of(s), sub: count(n), icon: s.image.clone(), action: Some(host_action("group", &(plugin.to_string(), s.group.clone()))), ..Default::default() });
+            all.push(Row { title: title_of(s), sub: l.count(n), icon: s.image.clone(), action: Some(host_action("group", &(plugin.to_string(), s.group.clone()))), ..Default::default() });
         }
     }
     all.extend(specs.iter().filter(|s| s.group.is_empty()).map(|s| action_row(plugin, s, Vec::new())));
     let (rows, page, pages) = paged(&all, page, ROWS_PER_PAGE);
     w.rows = rows.to_vec();
     if all.is_empty() {
-        w.text = "Nothing here for you.".into();
+        w.text = l.t("nothing");
     }
     w.pager = pager(page, pages);
     ui::show_host_window(slot, w);
@@ -272,13 +279,15 @@ fn draw_plugin(slot: i32, plugin: &str, page: usize) {
 
 /// Who is on the server: pick one to see what you can do to them.
 fn draw_players(slot: i32, page: usize) {
-    let mut w = frame("Players", crumb(&["Players"]));
+    let l = lang::of(slot);
+    let title = l.t("players");
+    let mut w = frame(&title, crumb(&l, &[&title]));
     let players = online();
     let (rows, page, pages) = paged(&players, page, ROWS_PER_PAGE);
     for (i, name, bot, sid) in rows {
         w.rows.push(Row {
             title: name.clone(),
-            sub: if *bot { "bot".into() } else { sid.to_string() },
+            sub: if *bot { l.t("bot") } else { sid.to_string() },
             meta: format!("#{i}"),
             icon: "i-player".into(),
             action: Some(host_action("player", i)),
@@ -291,12 +300,14 @@ fn draw_players(slot: i32, page: usize) {
 
 /// Everything the viewer may do to one player, from every plugin.
 fn draw_player(slot: i32, target: i32, page: usize) {
+    let l = lang::of(slot);
+    let players = l.t("players");
     let Some((_, name, bot, sid)) = online().into_iter().find(|(i, ..)| *i == target) else {
-        let mut w = frame("Players", crumb(&["Players"]));
-        w.text = "They left the server.".into();
+        let mut w = frame(&players, crumb(&l, &[&players]));
+        w.text = l.t("left");
         return ui::show_host_window(slot, w);
     };
-    let mut w = frame(&name, crumb(&["Players", &name]));
+    let mut w = frame(&name, crumb(&l, &[&players, &name]));
     let mut all: Vec<Row> = Vec::new();
     for plugin in actions::plugin_keys() {
         for s in actions::visible(&plugin, slot, "ui").iter().filter(|s| takes_player(s)) {
@@ -314,10 +325,10 @@ fn draw_player(slot: i32, target: i32, page: usize) {
     let (rows, page, pages) = paged(&all, page, ROWS_PER_PAGE);
     w.rows = rows.to_vec();
     if all.is_empty() {
-        w.text = "Nothing you can do to this player.".into();
+        w.text = l.t("nothing_player");
     }
     w.pager = pager(page, pages);
-    w.footer = if bot { "bot".into() } else { sid.to_string() };
+    w.footer = if bot { l.t("bot") } else { sid.to_string() };
     ui::show_host_window(slot, w);
 }
 
@@ -331,10 +342,11 @@ fn draw_view(slot: i32, plugin: &str, action: &str, args: Vec<String>, page: usi
     let Some(spec) = actions::spec(plugin, action, slot) else { return };
     let view = out.view.clone().unwrap_or_default();
     let title = if view.title.is_empty() { spec.title.clone() } else { view.title.clone() };
+    let l = lang::of(slot);
     let name = plugin_name(plugin);
     let group = title_of(&spec);
-    let mut w = frame(&title, crumb(&[&name, &group, &spec.title]));
-    draw_rows(&mut w, plugin, &view, page);
+    let mut w = frame(&title, crumb(&l, &[&name, &group, &spec.title]));
+    draw_rows(&mut w, &l, plugin, &view, page);
     if !out.message.is_empty() {
         let msg = strip_colors(&out.message);
         w.text = if w.text.is_empty() { msg } else { format!("{msg}\n\n{}", w.text) };
@@ -343,7 +355,7 @@ fn draw_view(slot: i32, plugin: &str, action: &str, args: Vec<String>, page: usi
     ui::show_host_window(slot, w);
 }
 
-fn draw_rows(w: &mut Window, plugin: &str, view: &View, page: usize) {
+fn draw_rows(w: &mut Window, l: &Lang, plugin: &str, view: &View, page: usize) {
     w.text = view.text.clone();
     let (rows, page, pages) = paged(&view.rows, page, ROWS_PER_PAGE);
     for r in rows {
@@ -360,7 +372,7 @@ fn draw_rows(w: &mut Window, plugin: &str, view: &View, page: usize) {
         });
     }
     if view.rows.is_empty() {
-        let empty = if view.empty.is_empty() { "Nothing to show.".to_string() } else { view.empty.clone() };
+        let empty = if view.empty.is_empty() { l.t("nothing_to_show") } else { view.empty.clone() };
         w.text = if w.text.is_empty() { empty } else { format!("{}\n\n{empty}", w.text) };
     }
     w.pager = pager(page, pages);
@@ -375,7 +387,7 @@ fn draw_rows(w: &mut Window, plugin: &str, view: &View, page: usize) {
 pub fn start(slot: i32, plugin: &str, action: &str, args: Vec<String>) {
     let Some(spec) = actions::spec(plugin, action, slot) else { return };
     if !actions::allowed(slot, &spec) || spec.hidden_on("ui") {
-        ui::host_toast(slot, &spec.title, "You don't have access to this.", "bad");
+        ui::host_toast(slot, &spec.title, &lang::of(slot).t("no_access"), "bad");
         return;
     }
     // A view runs at once unless required parameters are missing.
@@ -386,7 +398,7 @@ pub fn start(slot: i32, plugin: &str, action: &str, args: Vec<String>) {
     let shown = args.iter().map(|a| display(slot, a)).collect();
     let fixed = args.len();
     with(|s| {
-        s.forms.insert(slot, Form { plugin: plugin.into(), spec, args, shown, fixed, page: 0, typing: false });
+        s.forms.insert(slot, Form { plugin: plugin.into(), spec, args, shown, fixed, page: 0, typing: false, picks: Vec::new(), typing_for: None });
     });
     step(slot);
 }
@@ -414,15 +426,16 @@ fn step(slot: i32) {
     let Some((plugin, spec, idx, page, shown)) = with(|s| s.forms.get(&slot).map(|f| (f.plugin.clone(), f.spec.clone(), f.args.len(), f.page, f.shown.clone()))) else {
         return;
     };
+    let l = lang::of(slot);
     let name = plugin_name(&plugin);
     let group = title_of(&spec);
-    let crumbs = crumb(&[&name, &group, &spec.title]);
+    let crumbs = crumb(&l, &[&name, &group, &spec.title]);
     let Some(p) = spec.params.get(idx) else {
         if !spec.confirm.is_empty() {
             let mut w = frame(&spec.title, crumbs);
             w.text = actions::fill(&spec.confirm, &spec, &shown);
-            let ok = Cell { label: "Confirm".into(), style: if spec.danger { "danger".into() } else { String::new() }, action: Some(host_action("confirm", &())), ..Default::default() };
-            let no = Cell { label: "Cancel".into(), action: Some(host_action("cancel", &())), ..Default::default() };
+            let ok = Cell { label: spec.title.clone(), style: if spec.danger { "danger".into() } else { "primary".into() }, action: Some(host_action("confirm", &())), ..Default::default() };
+            let no = Cell { label: l.t("cancel"), action: Some(host_action("cancel", &())), ..Default::default() };
             w.grid.push(GridRow { title: String::new(), cells: vec![ok, no] });
             w.footer = chat_usage(&spec);
             ui::show_host_window(slot, w);
@@ -430,11 +443,16 @@ fn step(slot: i32) {
         }
         return run(slot);
     };
+    // Everything that is left fits on one screen: choose it all there, then run.
+    let rest = &spec.params[idx..];
+    if (rest.len() >= 2 || !spec.confirm.is_empty()) && rest.iter().all(inline) && rest.iter().map(|p| option_count(p).div_ceil(GRID_COLS).max(1)).sum::<usize>() < GRID_ROWS {
+        return draw_inline(slot, &l, &spec, idx, crumbs, &shown);
+    }
     let mut w = frame(&spec.title, crumbs);
     w.text = if p.description.is_empty() { p.title.clone() } else { format!("{} — {}", p.title, p.description) };
     w.footer = chat_usage(&spec);
     let pick = |value: &str, label: &str| host_action("pick", &(value.to_string(), label.to_string()));
-    let skip = p.optional.then(|| Cell { label: "Skip".into(), action: Some(host_action("skip", &())), ..Default::default() });
+    let skip = p.optional.then(|| Cell { label: l.t("skip"), action: Some(host_action("skip", &())), ..Default::default() });
     match p.kind.as_str() {
         kind::PLAYER | kind::PLAYERS | kind::STEAMID => {
             let players = with_core(|c| {
@@ -443,8 +461,8 @@ fn step(slot: i32) {
             .unwrap_or_default();
             let players: Vec<_> = players.into_iter().filter(|(_, _, bot, _)| p.kind != kind::STEAMID || !bot).collect();
             if p.kind == kind::PLAYERS {
-                for (v, l) in [("@all", "Everyone"), ("@ct", "CT"), ("@t", "T"), ("@humans", "Humans"), ("@bots", "Bots")] {
-                    w.chips.push(Tab { label: l.into(), active: false, action: Some(pick(v, l)) });
+                for (v, name) in [("@all", l.t("everyone")), ("@ct", "CT".to_string()), ("@t", "T".to_string()), ("@humans", l.t("humans")), ("@bots", l.t("bots"))] {
+                    w.chips.push(Tab { label: name.clone(), active: false, action: Some(pick(v, &name)) });
                 }
             }
             let (rows, page, pages) = paged(&players, page, ROWS_PER_PAGE);
@@ -452,7 +470,7 @@ fn step(slot: i32) {
                 let value = if p.kind == kind::STEAMID { sid.to_string() } else { format!("#{i}") };
                 w.rows.push(Row {
                     title: n.clone(),
-                    sub: if *bot { "bot".into() } else { sid.to_string() },
+                    sub: if *bot { l.t("bot") } else { sid.to_string() },
                     meta: format!("#{i}"),
                     icon: "i-player".into(),
                     action: Some(pick(&value, n)),
@@ -460,12 +478,12 @@ fn step(slot: i32) {
                 });
             }
             if players.is_empty() {
-                w.text = format!("{}: nobody is on the server.", p.title);
+                w.text = l.f("nobody", &[("title", &p.title)]);
             }
             w.pager = pager(page, pages);
             let mut cells = Vec::new();
             if p.kind == kind::STEAMID {
-                cells.push(Cell { label: "Type a SteamID in chat".into(), action: Some(host_action("type", &())), ..Default::default() });
+                cells.push(Cell { label: l.t("type_steamid"), action: Some(host_action("type", &())), ..Default::default() });
             }
             cells.extend(skip);
             if !cells.is_empty() {
@@ -474,8 +492,8 @@ fn step(slot: i32) {
         }
         kind::BOOL => {
             let mut cells = vec![
-                Cell { label: "Yes".into(), action: Some(pick("yes", "Yes")), ..Default::default() },
-                Cell { label: "No".into(), action: Some(pick("no", "No")), ..Default::default() },
+                Cell { label: l.t("yes"), action: Some(pick("yes", &l.t("yes"))), ..Default::default() },
+                Cell { label: l.t("no"), action: Some(pick("no", &l.t("no"))), ..Default::default() },
             ];
             cells.extend(skip);
             w.grid.push(GridRow { title: String::new(), cells });
@@ -498,21 +516,140 @@ fn step(slot: i32) {
             }
             let mut cells = Vec::new();
             if p.choices.is_empty() {
-                cells.push(Cell { label: "Type in chat".into(), action: Some(host_action("type", &())), ..Default::default() });
+                cells.push(Cell { label: l.t("type_chat"), action: Some(host_action("type", &())), ..Default::default() });
             }
             cells.extend(skip);
             if !cells.is_empty() {
                 w.grid.push(GridRow { title: String::new(), cells });
             }
             if list.is_empty() {
-                w.text = format!("{}: type it in chat.", p.title);
+                w.text = l.f("type_prompt", &[("title", &p.title)]);
             }
         }
     }
     ui::show_host_window(slot, w);
 }
 
+/// True if a parameter can be chosen with a few buttons (no list, no pictures).
+fn inline(p: &csrs_abi::actions::ParamSpec) -> bool {
+    match p.kind.as_str() {
+        kind::PLAYER | kind::PLAYERS | kind::STEAMID => false,
+        _ => {
+            let list = if !p.choices.is_empty() { &p.choices } else { &p.presets };
+            list.iter().all(|c| c.image.is_empty()) && option_count(p) <= 2 * GRID_COLS
+        }
+    }
+}
+
+/// How many buttons an inline parameter takes.
+fn option_count(p: &csrs_abi::actions::ParamSpec) -> usize {
+    if p.kind == kind::BOOL {
+        2
+    } else if !p.choices.is_empty() {
+        p.choices.len()
+    } else {
+        p.presets.len() + 1
+    }
+}
+
+/// The buttons of an inline parameter: (value, label); an empty value is "type it in chat".
+fn options(p: &csrs_abi::actions::ParamSpec, l: &Lang) -> Vec<(String, String)> {
+    if p.kind == kind::BOOL {
+        return vec![("yes".into(), l.t("yes")), ("no".into(), l.t("no"))];
+    }
+    let list = if !p.choices.is_empty() { &p.choices } else { &p.presets };
+    let mut v: Vec<(String, String)> = list.iter().map(|c| (c.value.clone(), if c.label.is_empty() { c.value.clone() } else { c.label.clone() })).collect();
+    // Anything else can be typed, unless only the listed values are accepted.
+    if p.choices.is_empty() {
+        v.push((String::new(), l.t("type_short")));
+    }
+    v
+}
+
+/// The rest of a form on one screen: a row of buttons per parameter (the chosen
+/// one lit), then the button that runs it. Nothing runs until that is pressed.
+fn draw_inline(slot: i32, l: &Lang, spec: &ActionSpec, idx: usize, crumbs: String, shown: &[String]) {
+    let rest = &spec.params[idx..];
+    let picks = with(|s| {
+        s.forms.get_mut(&slot).map(|f| {
+            if f.picks.len() != rest.len() {
+                // Defaults start chosen, so the common case is one click.
+                f.picks = rest.iter().map(|p| (!p.default.is_empty()).then(|| (p.default.clone(), p.default.clone()))).collect();
+            }
+            f.picks.clone()
+        })
+    })
+    .unwrap_or_default();
+    let mut w = frame(&spec.title, crumbs);
+    let mut all: Vec<String> = shown.to_vec();
+    all.extend(picks.iter().map(|p| p.as_ref().map(|(_, l)| l.clone()).unwrap_or_default()));
+    w.text = if spec.confirm.is_empty() { shown.join(" · ") } else { actions::fill(&spec.confirm, spec, &all) };
+    for (i, p) in rest.iter().enumerate() {
+        let chosen = picks.get(i).cloned().flatten();
+        let opts = options(p, l);
+        // A typed value isn't one of the buttons: show it on the "Type..." one.
+        let typed = chosen.as_ref().filter(|(v, _)| !opts.iter().any(|(o, _)| o.eq_ignore_ascii_case(v))).map(|(_, l)| l.clone());
+        for (n, chunk) in opts.chunks(GRID_COLS).enumerate() {
+            let title = if n > 0 {
+                String::new()
+            } else if p.optional {
+                l.f("optional", &[("title", &p.title)])
+            } else {
+                p.title.clone()
+            };
+            let cells = chunk
+                .iter()
+                .map(|(value, label)| {
+                    if value.is_empty() {
+                        Cell { label: typed.clone().unwrap_or_else(|| label.clone()), active: typed.is_some(), action: Some(host_action("ftype", &i)), ..Default::default() }
+                    } else {
+                        let active = chosen.as_ref().is_some_and(|(v, _)| v.eq_ignore_ascii_case(value));
+                        Cell { label: label.clone(), active, action: Some(host_action("fpick", &(i, value.clone(), label.clone()))), ..Default::default() }
+                    }
+                })
+                .collect();
+            w.grid.push(GridRow { title, cells });
+        }
+    }
+    let ready = rest.iter().zip(&picks).all(|(p, pick)| p.optional || pick.is_some());
+    let go = Cell {
+        label: spec.title.clone(),
+        style: if spec.danger { "danger".into() } else { "primary".into() },
+        disabled: !ready,
+        action: Some(host_action("confirm", &())),
+        ..Default::default()
+    };
+    let no = Cell { label: l.t("cancel"), action: Some(host_action("cancel", &())), ..Default::default() };
+    // A blank heading sets the buttons that act apart from the choices.
+    w.grid.push(GridRow { title: " ".into(), cells: vec![go, no] });
+    w.footer = chat_usage(spec);
+    ui::show_host_window(slot, w);
+}
+
+/// Moves the one-screen choices into the arguments. False if a required one is missing.
+fn commit_picks(slot: i32) -> bool {
+    with(|s| {
+        let Some(f) = s.forms.get_mut(&slot) else { return false };
+        if f.picks.is_empty() {
+            return true;
+        }
+        let rest = &f.spec.params[f.args.len().min(f.spec.params.len())..];
+        if rest.iter().zip(&f.picks).any(|(p, pick)| !p.optional && pick.is_none()) {
+            return false;
+        }
+        for pick in std::mem::take(&mut f.picks) {
+            let (value, label) = pick.unwrap_or_else(|| ("-".into(), String::new()));
+            f.args.push(value);
+            f.shown.push(label);
+        }
+        true
+    })
+}
+
 fn run(slot: i32) {
+    if !commit_picks(slot) {
+        return;
+    }
     let Some(f) = with(|s| s.forms.remove(&slot)) else { return };
     if f.spec.is_view() {
         let args: Vec<String> = f.args.iter().map(|a| if a == "-" { String::new() } else { a.clone() }).collect();
@@ -523,13 +660,14 @@ fn run(slot: i32) {
 }
 
 fn show_outcome(slot: i32, plugin: &str, spec: &ActionSpec, out: &Outcome) {
+    let l = lang::of(slot);
     if let Some(view) = &out.view {
-        let mut w = frame(&spec.title, crumb(&[&plugin_name(plugin), &title_of(spec), &spec.title]));
-        draw_rows(&mut w, plugin, view, 0);
+        let mut w = frame(&spec.title, crumb(&l, &[&plugin_name(plugin), &title_of(spec), &spec.title]));
+        draw_rows(&mut w, &l, plugin, view, 0);
         ui::show_host_window(slot, w);
         return;
     }
-    let msg = if out.message.is_empty() { if out.ok { "Done.".into() } else { "Failed.".into() } } else { strip_colors(&out.message) };
+    let msg = if out.message.is_empty() { l.t(if out.ok { "done" } else { "failed" }) } else { strip_colors(&out.message) };
     ui::host_toast(slot, &spec.title, &msg, if out.ok { "good" } else { "bad" });
     if out.ok && (out.close || spec.close) {
         ui::close_host_window(slot);
@@ -579,11 +717,39 @@ pub fn click(slot: i32, name: &str, payload: &[u8]) -> bool {
             }
         }
         "skip" => push(slot, "-".into(), String::new()),
+        "fpick" => {
+            if let Ok((i, value, label)) = rmp_serde::from_slice::<(usize, String, String)>(payload) {
+                with(|s| {
+                    if let Some(pick) = s.forms.get_mut(&slot).and_then(|f| f.picks.get_mut(i)) {
+                        // Clicking the chosen one again takes it back.
+                        *pick = if pick.as_ref().is_some_and(|(v, _)| *v == value) { None } else { Some((value, label)) };
+                    }
+                });
+                step(slot);
+            }
+        }
+        "ftype" => {
+            if let Ok(i) = rmp_serde::from_slice::<usize>(payload) {
+                let title = with(|s| {
+                    let f = s.forms.get_mut(&slot)?;
+                    let title = f.spec.params.get(f.args.len() + i)?.title.clone();
+                    f.typing = true;
+                    f.typing_for = Some(i);
+                    Some(title)
+                });
+                if let Some(title) = title {
+                    let l = lang::of(slot);
+                    ui::host_toast(slot, &l.t("type_toast"), &l.f("type_toast_text", &[("title", &title)]), "info");
+                    ui::close_host_window(slot);
+                }
+            }
+        }
         "type" => {
             let ok = with(|s| s.forms.get_mut(&slot).map(|f| f.typing = true).is_some());
             if ok {
                 let title = with(|s| s.forms.get(&slot).and_then(|f| f.spec.params.get(f.args.len()).map(|p| p.title.clone()))).unwrap_or_default();
-                ui::host_toast(slot, "Type it in chat", &format!("Your next chat message is used as {title}."), "info");
+                let l = lang::of(slot);
+                    ui::host_toast(slot, &l.t("type_toast"), &l.f("type_toast_text", &[("title", &title)]), "info");
                 ui::close_host_window(slot);
             }
         }
@@ -620,6 +786,7 @@ fn push(slot: i32, value: String, label: String) {
             f.shown.push(shown);
             f.page = 0;
             f.typing = false;
+            f.picks.clear();
         })
     });
     if ok.is_some() {
@@ -634,6 +801,7 @@ fn back(slot: i32) {
             f.args.pop();
             f.shown.pop();
             f.page = 0;
+            f.picks.clear();
             Some(true)
         }
         Some(_) => {
@@ -666,7 +834,19 @@ pub fn chat(slot: i32, text: &str) -> bool {
     let text = text.trim().trim_matches('"').trim().to_string();
     if text.is_empty() || text.eq_ignore_ascii_case("cancel") {
         with(|s| s.forms.remove(&slot));
-        ui::host_toast(slot, "Cancelled", "", "muted");
+        ui::host_toast(slot, &lang::of(slot).t("cancelled"), "", "muted");
+        return true;
+    }
+    // A value for one of the one-screen choices goes back into that screen.
+    let inline = with(|s| {
+        let f = s.forms.get_mut(&slot)?;
+        let i = f.typing_for.take()?;
+        f.typing = false;
+        *f.picks.get_mut(i)? = Some((text.clone(), text.clone()));
+        Some(())
+    });
+    if inline.is_some() {
+        step(slot);
         return true;
     }
     push(slot, text.clone(), text);
@@ -682,7 +862,31 @@ mod tests {
         let v: Vec<u32> = (0..23).collect();
         assert_eq!(paged(&v, 0, 10).0.len(), 10);
         assert_eq!(paged(&v, 5, 10), (&v[20..23], 2, 3));
-        assert_eq!(crumb(&["Admin", "", "Kick"]), "Menu › Admin › Kick");
+        let l = lang::english();
+        assert_eq!(crumb(&l, &["Admin", "", "Kick"]), "Menu › Admin › Kick");
+        assert_eq!((l.count(1), l.count(3)), ("1 command".to_string(), "3 commands".to_string()));
+    }
+
+    #[test]
+    fn one_screen_parameters() {
+        use csrs_abi::actions::{Choice, ParamSpec};
+        let c = |v: &str| Choice { value: v.into(), ..Default::default() };
+        let length = ParamSpec { kind: kind::DURATION.into(), presets: vec![c("30m"), c("1d"), c("perm")], ..Default::default() };
+        // Presets are suggestions: anything else can be typed.
+        assert!(inline(&length));
+        let l = lang::english();
+        assert_eq!(options(&length, &l).iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(), vec!["30m", "1d", "perm", ""]);
+        assert_eq!(option_count(&length), 4);
+        // Choices are all there is.
+        let team = ParamSpec { kind: kind::CHOICE.into(), choices: vec![c("ct"), c("t")], ..Default::default() };
+        assert_eq!(options(&team, &l).len(), 2);
+        assert_eq!(options(&ParamSpec { kind: kind::BOOL.into(), ..Default::default() }, &l).len(), 2);
+        // Lists of players, pictures and long lists get a page of their own.
+        assert!(!inline(&ParamSpec { kind: kind::PLAYER.into(), ..Default::default() }));
+        let maps = ParamSpec { kind: kind::TEXT.into(), presets: vec![Choice { value: "de_mirage".into(), image: "m-de_mirage".into(), ..Default::default() }], ..Default::default() };
+        assert!(!inline(&maps));
+        let many = ParamSpec { kind: kind::CHOICE.into(), choices: (0..9).map(|i| c(&i.to_string())).collect(), ..Default::default() };
+        assert!(!inline(&many));
     }
 
     #[test]

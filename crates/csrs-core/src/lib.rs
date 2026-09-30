@@ -15,6 +15,7 @@ mod api;
 mod flow;
 mod host;
 mod hub;
+mod lang;
 mod log;
 mod memory;
 mod menus;
