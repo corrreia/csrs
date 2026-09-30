@@ -336,13 +336,15 @@ fn uilab(ctx: &mut Ctx, args: Args) -> CmdResult {
         }
     }
     // The same sample picture through the kit itself (`Image::custom`).
-    use csrs::ui::{self, Image, Tile, Window};
+    use csrs::ui::{self, Image, Tile, Window, act};
     if on {
         Window::new("csrs lab")
-            .subtitle("a custom picture in the kit: filling a tile, and shown whole")
-            .tile(Tile::new("Fills the tile").image(Image::custom("csrs_sample")))
-            .tile(Tile::new("Shown whole").image(Image::custom_fit("csrs_sample")))
-            .footer("!uilab off hides the boxes above")
+            .subtitle("pictures in the kit: click one to see how a plugin asks for it")
+            .tile(Tile::new("Fills the tile").image(Image::custom("csrs_sample")).on_click(act("uilab_tile", &"Image::custom(\"csrs_sample\"): the addon's own picture, cropped to fill the tile")))
+            .tile(Tile::new("Shown whole").image(Image::custom_fit("csrs_sample")).on_click(act("uilab_tile", &"Image::custom_fit(\"csrs_sample\"): the same picture, shown whole above the caption")))
+            .tile(Tile::new("A game video").image(Image::video("speed_lines")).on_click(act("uilab_tile", &"Image::video(\"speed_lines\"): one of the game's own looping videos")))
+            .tile(Tile::new("Just a picture").image(Image::map("de_mirage")))
+            .footer("The last tile has nothing behind it, so it doesn't react. !uilab off hides everything.")
             .show(p);
     } else {
         ui::close(p);
@@ -353,13 +355,21 @@ fn uilab(ctx: &mut Ctx, args: Args) -> CmdResult {
         kit.set_class(Some(&p), "build", "on", on);
     }
     if on {
-        ctx.reply(format!("{shown} lab boxes are on. Bottom left of your screen should read: csrs ui {}", ADDON_BUILD.trim()));
-        ctx.reply("No code there, or another one: your game has an older copy of the addon. Quit CS2 completely, start it again, reconnect.");
+        ctx.reply(format!("{shown} lab boxes are on. At the left edge of your screen, halfway up, it should read: csrs ui {}", ADDON_BUILD.trim()));
+        ctx.reply("No code there, or another one: your game has an older copy of the addon. Quit CS2, restart Steam too (it fetches the update), start CS2 again.");
         ctx.reply("!uilab off hides everything again.");
     } else {
         ctx.reply("lab hidden");
     }
     Ok(())
+}
+
+/// A lab tile was clicked: say what it shows.
+#[handler]
+fn uilab_tile(ctx: &mut Ctx, what: String) {
+    if let Some(p) = ctx.caller().player() {
+        csrs::ui::Toast::new("csrs lab").text(what).show(p);
+    }
 }
 
 /// The build code of the addon this plugin was compiled next to (addon/make_layout.py writes it).

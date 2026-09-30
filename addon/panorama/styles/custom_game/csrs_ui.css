@@ -45,9 +45,11 @@
 .ui-build
 {
 	visibility: collapse;
+	/* Left edge, middle of the screen: the bottom left corner has the game's own
+	   version line and the chat, the top left the radar. */
 	horizontal-align: left;
-	vertical-align: bottom;
-	margin: 0px 0px 10px 12px;
+	vertical-align: center;
+	margin-left: 12px;
 	padding: 3px 8px;
 	background-color: #0e1116e6;
 	border: 1px solid #ffffff33;
@@ -339,15 +341,17 @@
 .ui-tile:last-child { margin-right: 0px; }
 
 /* No lift on hover: a panel is clipped to its parent, so a tile that moves up
-   loses its top edge behind the row. Light and border answer instead. */
-.ui-tile:hover
+   loses its top edge behind the row. Light and border answer instead. A tile
+   with nothing behind it (.inert, set by the server) doesn't answer at all,
+   so it doesn't look like a button. */
+.ui-tile:not(.inert):hover
 {
 	background-color: #28303b;
 	border: 2px solid #ffffff88;
 	sound: "UIPanorama.generic_button_rollover";
 }
 
-.ui-tile:active
+.ui-tile:not(.inert):active
 {
 	pre-transform-scale2d: 0.97;
 	sound: "UIPanorama.generic_button_press";
@@ -359,8 +363,10 @@
 {
 	width: 100%;
 	height: 100%;
-	/* Full height, width from the picture's own ratio: the tile crops its sides (like "cover";
-	   map screenshots are 16:9, tiles are narrower than that). */
+	/* Full height, width from the picture's own ratio: the tile crops its sides.
+	   That fills the tile for pictures wider than it (map screenshots, 16:9).
+	   Panorama has no "cover", so for the addon's own pictures make_layout.py
+	   writes which way to scale from each picture's shape (csrs_ui_gen.css). */
 	background-size: auto 100%;
 	background-position: 50% 50%;
 	background-repeat: no-repeat;
@@ -467,8 +473,9 @@
 	transition-duration: 0.08s;
 }
 
-.ui-row-hit:hover { background-color: #ffffff14; sound: "UIPanorama.generic_button_rollover"; }
-.ui-row-hit:active { background-color: #ffffff22; sound: "UIPanorama.generic_button_press"; }
+/* Rows that only carry buttons (or nothing) are .inert: they don't light up. */
+.ui-row-hit:not(.inert):hover { background-color: #ffffff14; sound: "UIPanorama.generic_button_rollover"; }
+.ui-row-hit:not(.inert):active { background-color: #ffffff22; sound: "UIPanorama.generic_button_press"; }
 
 .ui-ic
 {
@@ -838,7 +845,8 @@
 	width: 360px;
 	horizontal-align: right;
 	vertical-align: bottom;
-	margin: 0px 24px 200px 0px;
+	/* Above the game's weapon list (bottom right), below the kill feed (top right). */
+	margin: 0px 24px 250px 0px;
 	flow-children: down;
 }
 

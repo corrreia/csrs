@@ -52,7 +52,7 @@ What this kind of HUD shows, as tried in the game (2026-09-30, `!uilab`):
 | Content | Works? |
 |---|---|
 | A picture shipped in the addon (compiled by our build) | **yes** |
-| A video the game itself ships: `background-image: url("file://{resources}/videos/linemap.webm")` | **yes** (only the game's own files, e.g. `linemap`, `speed_lines`, `bonus`) |
+| A video the game itself ships: `background-image: url("file://{resources}/videos/linemap.webm")` | **yes**, only the game's own files. The kit has a class for ten short loops (`Image::video("speed_lines")`: `linemap`, `speed_lines`, `blue`, `red`, `purple`, `pink_ct`, `pink_t`, `digital_glitch`, `bonus`, `premier_loop`; the list is `GAME_VIDEOS` in `make_layout.py`) |
 | A video shipped in the addon | no (the game plays its videos from loose files, not from an addon) |
 | A picture by web address in a stylesheet, `url("https://...")` | no |
 | A picture by web address in an `<Image src="https://...">` tag | no |
@@ -124,6 +124,8 @@ preview shows the real icons, weapons and map screenshots.
   are animated; `@keyframes` on `transform` do not run in a
   `custom_hud_layout`, and `width`/`height`/`visibility` cannot be animated.
 - Toasts and banners draw above the window (`z-index` among siblings).
+- A tile or row with nothing behind it gets `.inert` from the server and does
+  not light up or click: only what does something looks like a button.
 - Nothing moves or grows out of its parent on hover: panels are clipped to
   their parent, so a tile lifted by 2px loses its top edge. Hover changes
   colour and border; pressing scales down, which stays inside.

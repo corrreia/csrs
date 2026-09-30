@@ -229,6 +229,16 @@ impl Image {
     pub fn custom_fit(name: &str) -> String {
         format!("c-{name}@fit")
     }
+    /// One of the game's own looping videos as a moving picture: `"linemap"`,
+    /// `"speed_lines"`, `"blue"`, `"red"`, `"purple"`, `"pink_ct"`, `"pink_t"`,
+    /// `"digital_glitch"`, `"bonus"`, `"premier_loop"` (the list is in
+    /// addon/make_layout.py). Only the game's files can be played, not your own.
+    ///
+    /// A video is decoded on every client for as long as it is on screen: use
+    /// it in a menu, not in something that stays up during rounds.
+    pub fn video(name: &str) -> String {
+        format!("v-{name}")
+    }
 }
 
 // ---------------------------------------------------------------------------

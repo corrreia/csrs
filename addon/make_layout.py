@@ -14,6 +14,7 @@ so renaming an id breaks every server running an older csrs.
 """
 import pathlib
 import re
+import struct
 
 HERE = pathlib.Path(__file__).parent
 
@@ -34,6 +35,9 @@ de_anubis de_boulder de_cache de_debris de_dust2 de_eldorado de_fachwerk de_infe
 de_poseidon de_train de_vertigo random""".split()
 # Stock SVG icons (panorama/images/icons/ui/<name>.vsvg), listed in ui_icons.txt.
 UI_ICONS = [l.strip() for l in (HERE / "ui_icons.txt").read_text().splitlines() if l.strip()]
+# Videos the game ships as loose files (panorama/videos/<name>.webm): the only
+# videos this HUD plays. Short loops that work as a moving background.
+GAME_VIDEOS = "linemap speed_lines blue red purple pink_ct pink_t digital_glitch bonus premier_loop".split()
 ACCENTS = {
     "teal": "#5fb8a4", "blue": "#4f9ae6", "orange": "#f08c3a", "red": "#e0524b",
     "purple": "#9b7ae0", "green": "#7cc56a", "gold": "#e3b341", "grey": "#9aa4ae",
@@ -155,6 +159,8 @@ for m in MAPS:
     css.append(f'.ic-m-{m} {{ background-image: url("s2r://panorama/images/map_icons/screenshots/1080p/{m}_png.vtex"); }}')
 for n in UI_ICONS:
     css.append(f'.ic-i-{n} {{ background-image: url("s2r://panorama/images/icons/ui/{n}.vsvg"); }}')
+for v in GAME_VIDEOS:
+    css.append(f'.ic-v-{v} {{ background-image: url("file://{{resources}}/videos/{v}.webm"); }}')
 # The addon's own pictures: panorama/images/custom_game/<name>.png -> class ic-c-<name>
 # (`Image::custom("<name>")` in plugins). The addon build compiles them.
 CUSTOM = sorted((HERE / "panorama/images/custom_game").glob("*.png"))
@@ -162,6 +168,13 @@ for f in CUSTOM:
     if not re.fullmatch(r"[a-z0-9_-]{1,40}", f.stem):
         raise SystemExit(f"{f.name}: image names are lower-case letters, digits, _ and - (at most 40)")
     css.append(f'.ic-c-{f.stem} {{ background-image: url("s2r://panorama/images/custom_game/{f.stem}_png.vtex"); }}')
+    # Filling a tile ("cover") by hand: the tile is 128 high and a quarter of the
+    # window wide, so its shape depends on the window's width class. A picture
+    # narrower than the tile is scaled to the tile's width instead of its height.
+    pw, ph = struct.unpack(">II", f.read_bytes()[16:24])
+    for prefix, tile_w in (("", 145.5), (".w-s ", 101.9), (".w-l ", 198.9)):
+        size = "auto 100%" if pw / ph >= tile_w / 128 else "100% auto"
+        css.append(f".ui-win{prefix.strip() and '.' + prefix.strip()[1:]} .ui-tile-img.ic-c-{f.stem}:not(.fit) {{ background-size: {size}; }}")
 css.append("")
 for s in range(BAR_STEPS + 1):
     css.append(f".p{s} {{ clip: rect( 0%, {s * 100 // BAR_STEPS}%, 100%, 0% ); }}")
