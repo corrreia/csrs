@@ -319,6 +319,38 @@ fn hudshow(ctx: &mut Ctx, args: Args) -> CmdResult {
     Ok(())
 }
 
+/// Shows (or hides: `!uilab off`) the kit's five lab boxes for the caller: a
+/// custom image, a web image, a game video, a custom video and a web image in
+/// an Image tag, each in its own layout. What renders is what this kind of HUD
+/// supports on that client.
+#[command("uilab", usage = "[off]", who = "player")]
+fn uilab(ctx: &mut Ctx, args: Args) -> CmdResult {
+    let Some(p) = ctx.caller().player() else { return Ok(()) };
+    let on = args.get(0) != Some("off");
+    let mut shown = 0;
+    for n in 1..=5 {
+        let layout = format!("panorama/layout/custom_game/csrs_lab_{n}.xml");
+        if let Some(hud) = Hud::get(&layout) {
+            hud.set_class(Some(&p), "lab", "on", on);
+            shown += 1;
+        }
+    }
+    // The same sample picture through the kit itself (`Image::custom`).
+    use csrs::ui::{self, Image, Tile, Window};
+    if on {
+        Window::new("csrs lab")
+            .subtitle("a custom picture in the kit: filling a tile, and shown whole")
+            .tile(Tile::new("Fills the tile").image(Image::custom("csrs_sample")))
+            .tile(Tile::new("Shown whole").image(Image::custom_fit("csrs_sample")))
+            .footer("!uilab off hides the boxes above")
+            .show(p);
+    } else {
+        ui::close(p);
+    }
+    ctx.reply(if on { format!("{shown} lab boxes shown (if your addon has them). !uilab off hides them.") } else { "lab boxes hidden".to_string() });
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Actions: one declaration -> console, chat, UI and HTTP API
 // ---------------------------------------------------------------------------

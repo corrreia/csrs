@@ -619,6 +619,7 @@
 .ic-i-zoo { background-image: url("s2r://panorama/images/icons/ui/zoo.vsvg"); }
 .ic-i-zoom_in { background-image: url("s2r://panorama/images/icons/ui/zoom_in.vsvg"); }
 .ic-i-zoom_out { background-image: url("s2r://panorama/images/icons/ui/zoom_out.vsvg"); }
+.ic-c-csrs_sample { background-image: url("s2r://panorama/images/custom_game/csrs_sample_png.vtex"); }
 
 .p0 { clip: rect( 0%, 0%, 100%, 0% ); }
 .p1 { clip: rect( 0%, 5%, 100%, 0% ); }

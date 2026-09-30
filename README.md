@@ -362,7 +362,9 @@ order, title or `hidden`; `hide = ["demo.*"]` drops a whole plugin. `cr_menu
 <slot>` in the server console lists the tiles a slot sees with their ids.
 
 Pictures: `.weapon(..)`, `.map(..)`, `.icon(..)` (the game's ~500 UI icons,
-listed in `addon/ui_icons.txt`) or `.glyph("5v5")`. Players without the UI kit
+listed in `addon/ui_icons.txt`), `.glyph("5v5")`, or your own:
+`Image::custom("logo")` for a PNG the addon ships (`addon/README.md` has how,
+the limits, and what pictures and videos cost on every player's machine). Players without the UI kit
 get the same tiles as a chat menu. `ui::open_hub(p)` opens it from code.
 
 The menu's own words (Players, Commands, Cancel...) follow each player's game

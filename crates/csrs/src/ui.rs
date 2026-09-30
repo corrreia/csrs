@@ -196,7 +196,8 @@ pub enum Width {
     Large,
 }
 
-/// Pictures available in the kit (the game's own images).
+/// Pictures available in the kit: the game's own images, and the ones the
+/// server's addon ships (`custom`).
 pub struct Image;
 
 impl Image {
@@ -214,6 +215,19 @@ impl Image {
     /// `"votechangelevel"`, `"servers"`, `"shield"`, `"trophy"`, `"timer"`, ...
     pub fn icon(name: &str) -> String {
         format!("i-{name}")
+    }
+    /// A picture from the server's own addon: `addon/panorama/images/custom_game/<name>.png`
+    /// (see addon/README.md). On a tile it fills the tile, cropped like a map screenshot.
+    ///
+    /// It only exists for players who have that build of the addon; every
+    /// picture is downloaded by every player and held uncompressed in video
+    /// memory (width x height x 4 bytes), so keep them few and small.
+    pub fn custom(name: &str) -> String {
+        format!("c-{name}")
+    }
+    /// The same, shown whole above the tile's caption (logos, things with transparency).
+    pub fn custom_fit(name: &str) -> String {
+        format!("c-{name}@fit")
     }
 }
 
