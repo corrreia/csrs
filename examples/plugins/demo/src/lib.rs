@@ -347,9 +347,23 @@ fn uilab(ctx: &mut Ctx, args: Args) -> CmdResult {
     } else {
         ui::close(p);
     }
-    ctx.reply(if on { format!("{shown} lab boxes shown (if your addon has them). !uilab off hides them.") } else { "lab boxes hidden".to_string() });
+    // Which copy of the addon the client has: the kit's own layout carries a
+    // label with its build code, shown bottom left.
+    if let Some(kit) = Hud::find("panorama/layout/custom_game/csrs_ui.xml") {
+        kit.set_class(Some(&p), "build", "on", on);
+    }
+    if on {
+        ctx.reply(format!("{shown} lab boxes are on. Bottom left of your screen should read: csrs ui {}", ADDON_BUILD.trim()));
+        ctx.reply("No code there, or another one: your game has an older copy of the addon. Quit CS2 completely, start it again, reconnect.");
+        ctx.reply("!uilab off hides everything again.");
+    } else {
+        ctx.reply("lab hidden");
+    }
     Ok(())
 }
+
+/// The build code of the addon this plugin was compiled next to (addon/make_layout.py writes it).
+const ADDON_BUILD: &str = include_str!("../../../../addon/build_id.txt");
 
 // ---------------------------------------------------------------------------
 // Actions: one declaration -> console, chat, UI and HTTP API
