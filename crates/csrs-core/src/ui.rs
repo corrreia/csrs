@@ -296,6 +296,8 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
                 pen.class(&id, "active", t.active);
                 pen.class(&id, "disabled", t.disabled);
                 pen.class(&id, "struck", t.struck);
+                // Nothing behind it: it shouldn't look like a button.
+                pen.class(&id, "inert", t.action.is_none() && !t.disabled);
                 pen.exclusive(&format!("tile{i}_img"), "icon", icon(&t.image));
                 // Weapon renders and icons are fitted; map screenshots fill the tile.
                 pen.class(&format!("tile{i}_img"), "fit", fitted(&t.image));
@@ -327,6 +329,7 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
         pen.text(&format!("r{i}"), &r.title);
         pen.text(&format!("rs{i}"), &r.sub);
         pen.text(&format!("rm{i}"), &r.meta);
+        pen.class(&format!("row{i}_hit"), "inert", r.action.is_none());
         bind(&mut clicks, plugin, format!("row{i}_hit"), &r.action, !r.disabled);
         for a in 0..ROW_ACTIONS {
             let aid = format!("row{i}_a{a}");

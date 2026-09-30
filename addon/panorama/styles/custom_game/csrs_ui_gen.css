@@ -619,7 +619,20 @@
 .ic-i-zoo { background-image: url("s2r://panorama/images/icons/ui/zoo.vsvg"); }
 .ic-i-zoom_in { background-image: url("s2r://panorama/images/icons/ui/zoom_in.vsvg"); }
 .ic-i-zoom_out { background-image: url("s2r://panorama/images/icons/ui/zoom_out.vsvg"); }
+.ic-v-linemap { background-image: url("file://{resources}/videos/linemap.webm"); }
+.ic-v-speed_lines { background-image: url("file://{resources}/videos/speed_lines.webm"); }
+.ic-v-blue { background-image: url("file://{resources}/videos/blue.webm"); }
+.ic-v-red { background-image: url("file://{resources}/videos/red.webm"); }
+.ic-v-purple { background-image: url("file://{resources}/videos/purple.webm"); }
+.ic-v-pink_ct { background-image: url("file://{resources}/videos/pink_ct.webm"); }
+.ic-v-pink_t { background-image: url("file://{resources}/videos/pink_t.webm"); }
+.ic-v-digital_glitch { background-image: url("file://{resources}/videos/digital_glitch.webm"); }
+.ic-v-bonus { background-image: url("file://{resources}/videos/bonus.webm"); }
+.ic-v-premier_loop { background-image: url("file://{resources}/videos/premier_loop.webm"); }
 .ic-c-csrs_sample { background-image: url("s2r://panorama/images/custom_game/csrs_sample_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-csrs_sample:not(.fit) { background-size: 100% auto; }
+.ui-win.w-s .ui-tile-img.ic-c-csrs_sample:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-csrs_sample:not(.fit) { background-size: 100% auto; }
 
 .p0 { clip: rect( 0%, 0%, 100%, 0% ); }
 .p1 { clip: rect( 0%, 5%, 100%, 0% ); }

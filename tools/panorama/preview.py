@@ -155,6 +155,8 @@ def translate_decl(prop: str, value: str, assets: dict[str, str]) -> str:
 
 def translate_css(text: str, assets: dict[str, str]) -> str:
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    # file://{resources}/... has braces inside a string: keep them out of the rule splitter.
+    text = text.replace("{resources}", "%7Bresources%7D")
     out = []
     for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", text):
         sel = selector.strip()
@@ -290,7 +292,7 @@ figcaption { color: #6b7580; font-size: 11px; margin-top: 4px; }
 """
 
 
-def build(addon: pathlib.Path, states: list[tuple[str, dict]], aspects: list[tuple[str, float]], scale: float, assets: dict[str, str]) -> str:
+def build(addon: pathlib.Path, states: list[tuple[str, dict]], aspects: list[tuple[str, float, float]], scale: float, assets: dict[str, str]) -> str:
     layout = addon / "panorama/layout/custom_game/csrs_ui.xml"
     root = ET.fromstring(layout.read_text())
     css = []
@@ -310,11 +312,13 @@ def build(addon: pathlib.Path, states: list[tuple[str, dict]], aspects: list[tup
            f"<style>{props}\n{PAGE_CSS}\n{chr(10).join(css)}</style>"]
     for i, (name, _) in enumerate(states):
         out.append(f"<h2>{html.escape(name)}</h2><div class='shots'>")
-        for label, ratio in aspects:
+        for label, ratio, shown in aspects:
             w = round(1080 * ratio)
+            # "5:4>16:9": laid out at 5:4, stretched sideways to a 16:9 monitor.
+            sx = scale * shown / ratio
             out.append(
-                f"<figure><div class='frame' style='width:{round(w * scale)}px;height:{round(1080 * scale)}px'>"
-                f"<div class='stage' data-state='{i}' style='width:{w}px;transform:scale({scale})'>{markup}</div></div>"
+                f"<figure><div class='frame' style='width:{round(w * sx)}px;height:{round(1080 * scale)}px'>"
+                f"<div class='stage' data-state='{i}' style='width:{w}px;transform:scale({sx}, {scale})'>{markup}</div></div>"
                 f"<figcaption>{html.escape(label)} · {w}×1080</figcaption></figure>"
             )
         out.append("</div>")
@@ -326,16 +330,21 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("addon", type=pathlib.Path, help="the addon folder (with panorama/)")
     ap.add_argument("--state", nargs="*", default=[], type=pathlib.Path, help="cr_hudread output or JSON state files")
-    ap.add_argument("--aspect", nargs="*", default=["5:4", "16:9"], help="aspect ratios to draw (default: 5:4 16:9)")
+    ap.add_argument("--aspect", nargs="*", default=["5:4", "16:9"],
+                    help="aspect ratios to draw (default: 5:4 16:9); 5:4>16:9 is 5:4 stretched to a 16:9 monitor")
     ap.add_argument("--scale", type=float, default=0.6, help="size of each screen on the page (default 0.6)")
     ap.add_argument("--assets", type=pathlib.Path, help="folder with extracted game images and an index.json {s2r url: file}")
     ap.add_argument("-o", "--out", type=pathlib.Path, default=pathlib.Path("build/preview/index.html"))
     a = ap.parse_args(argv)
     states = [(f.stem, parse_state(f.read_text())) for f in a.state] or [("empty", {"classes": [], "vars": {}})]
+    def ratio(text):
+        x, y = text.split(":")
+        return float(x) / float(y)
+
     aspects = []
     for asp in a.aspect:
-        x, y = asp.split(":")
-        aspects.append((asp, float(x) / float(y)))
+        laid, _, shown = asp.partition(">")
+        aspects.append((asp, ratio(laid), ratio(shown or laid)))
     assets: dict[str, str] = {}
     # The addon's own pictures are shown from their source files, copied next to
     # the page so it also works from a local web server.
