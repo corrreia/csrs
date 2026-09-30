@@ -5,6 +5,7 @@ not_active = "O modo de treino está desligado. Um admin pode ligá-lo com {gree
 must_be_alive = "Tens de estar vivo para fazer isso."
 already_active = "O modo de treino já está ligado."
 match_in_progress = "{red}Há um jogo a decorrer{default} ({state}), por isso o modo de treino não pode começar agora."
+match_mode_on = "{red}O modo de partida está ligado{default} (os jogadores estão a preparar-se), por isso o modo de treino não pode começar. Um admin termina-o com {green}!endmatch{default}."
 practice_on = "{green}Modo de treino LIGADO{default} (por {name})."
 practice_off = "{red}Modo de treino DESLIGADO{default} (por {name})."
 practice_off_reason = "{red}Modo de treino DESLIGADO{default}: {reason}"

@@ -26,13 +26,13 @@ Pictures are the game's own renders: every weapon, knife, grenade and glove
 | `panorama/styles/custom_game/csrs_ui.css` | the look |
 | `build.ps1` | builds the addon on Windows with the Workshop Tools (Linux: `make addon`) |
 | `panorama/images/custom_game/*.png` | your own pictures (see below); `csrs_sample.png` is the sample |
-| `panorama/videos/custom_game/*.webm` | your own videos; `csrs_sample.webm` is the lab's test clip |
+| `build_id.txt` | the build code of the generated files; the layout carries it, `!uilab` shows it on screen to tell which copy of the addon a player's game has |
 
 Checks before building: `csrs-core`'s tests fail if the layout loses an id or
 variable the core draws, and [PanoramaHUD-Skills](https://github.com/Next-il/PanoramaHUD-Skills)'
 `validate.py` catches CSS that Panorama would silently drop.
 
-## Your own pictures and videos
+## Your own pictures
 
 Put a PNG in `panorama/images/custom_game/` and run `python3 make_layout.py`
 and `make addon`: the build compiles it into the addon (no Workshop Tools) and
@@ -46,8 +46,21 @@ addon/panorama/images/custom_game/logo.png   ->  Image::custom("logo")      fill
 Anywhere a plugin names a picture (tiles, menu entries, rows, choices) takes
 it. In your own layout it is
 `background-image: url("s2r://panorama/images/custom_game/logo_png.vtex")`.
-A `.webm` in `panorama/videos/custom_game/` is packed as it is and used as
-`background-image: url("file://{resources}/videos/custom_game/intro.webm")`.
+
+What this kind of HUD shows, as tried in the game (2026-09-30, `!uilab`):
+
+| Content | Works? |
+|---|---|
+| A picture shipped in the addon (compiled by our build) | **yes** |
+| A video the game itself ships: `background-image: url("file://{resources}/videos/linemap.webm")` | **yes** (only the game's own files, e.g. `linemap`, `speed_lines`, `bonus`) |
+| A video shipped in the addon | no (the game plays its videos from loose files, not from an addon) |
+| A picture by web address in a stylesheet, `url("https://...")` | no |
+| A picture by web address in an `<Image src="https://...">` tag | no |
+| A web page | no (the HUD only allows Panel, Label, Image and Button) |
+
+The build refuses the ones that don't work (a video in the addon, a web
+address in a stylesheet), so a mistake shows at build time and not as an empty
+box on every player's screen.
 
 Rules of the build:
 
@@ -66,30 +79,20 @@ something, know what it does there:
 
 | | What happens on the client |
 |---|---|
-| **Download** | The whole addon is downloaded when a player first joins and again after every republish. Pictures are stored almost uncompressed in it; a video at its file size. A bigger addon is a slower first join for everyone. It stays in the player's Steam Workshop folder afterwards. |
+| **Download** | The whole addon is downloaded when a player first joins and again after every republish. Pictures are stored almost uncompressed in it. A bigger addon is a slower first join for everyone. It stays in the player's Steam Workshop folder afterwards. |
 | **Video memory** | A picture is kept uncompressed on the graphics card: width x height x 4 bytes. 256x256 is 0.25 MB, 1024x1024 is 4 MB, 2048x2048 is 16 MB, for as long as the HUD has it loaded. Use the size it is shown at, not the size it was drawn at. |
-| **Frame rate** | Pictures cost nothing once loaded. A video is decoded on the CPU for as long as it is on screen, every frame, on every client that sees it. Keep videos small (640x360 or less), short, without sound, and off screen during rounds. |
+| **Frame rate** | Pictures cost nothing once loaded. A video (only the game's own can be used) is decoded on the CPU for as long as it is on screen, every frame, on every client that sees it: keep it off screen during rounds. |
 | **Classes** | Each picture is one class, and one HUD entity can only ever name 1024 different classes. The kit already defines about 620 (the game's icons, weapons and maps); only the ones actually used count, but a few hundred custom pictures in use would hit the limit, silently. |
-| **Web addresses** | If a stylesheet names a picture by `https://` address (only if the lab below shows the game fetches them), every client downloads it from that host by itself. The host sees each player's IP address and when they are on the server; what it serves can change at any time without the addon changing, so nobody reviewed what players get; and when the host is slow or down the picture is simply missing. Do not point it at a host you do not control. |
 | **Content** | Players cannot turn single pictures off (only the whole UI, with `!hud`). What you upload is also subject to the Steam Workshop rules and to copyright: only ship pictures you may distribute. |
 
 ### The lab
 
-`make_layout.py` also writes five tiny layouts, `csrs_lab_1` to `csrs_lab_5`,
-one experiment each (so one the game refuses cannot take the others down), and
-`!uilab` in the demo plugin shows them side by side: a custom picture, a web
-picture from a stylesheet, a game video, a custom video, and a web picture in
-an `Image` tag. A dark box with its caption means the layout loaded; whether
-the picture or video is in it is the answer for that kind of content. Results
-go in the table below.
-
-| Experiment | Result |
-|---|---|
-| 1 custom picture (compiled by our build) | not checked in game yet |
-| 2 web picture, `background-image: url("https://...")` | not checked in game yet |
-| 3 game video, `file://{resources}/videos/linemap.webm` | not checked in game yet |
-| 4 custom video from the addon | not checked in game yet |
-| 5 web picture, `<Image src="https://...">` | not checked in game yet |
+`make_layout.py` also writes two tiny layouts, `csrs_lab_1` (a custom picture)
+and `csrs_lab_2` (a game video), each on its own so one the game refuses
+cannot take the other or the kit down. `!uilab` in the demo plugin shows them
+with the sample picture in kit tiles and the addon's build code in the corner
+(`!uilab off` hides them). It is how the table above was filled in, and the
+place to try a new kind of content before building on it.
 
 ## Looking at it without the game
 

@@ -79,6 +79,12 @@ impl Pause {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MatchState {
+    /// Match mode is on: an admin started it (`!match`, `!series`, `!veto`,
+    /// `!start`), so players can ready up and the match starts when both
+    /// teams are ready. Off, the plugin stays out of the way: no ready-up, no
+    /// reminders, no veto. It goes off again when the match (or series) ends.
+    #[serde(default)]
+    pub open: bool,
     pub phase: Phase,
     pub pause: Option<Pause>,
     /// Unique id of the current match (local date + time), empty in warmup.
@@ -110,6 +116,7 @@ pub struct MatchState {
 impl Default for MatchState {
     fn default() -> Self {
         MatchState {
+            open: false,
             phase: Phase::Warmup,
             pause: None,
             id: String::new(),
@@ -134,6 +141,7 @@ impl MatchState {
     /// Name reported by the `state` export.
     pub fn export_name(&self) -> &'static str {
         match self.phase {
+            Phase::Warmup if !self.open => "idle",
             Phase::Warmup => "warmup",
             Phase::Knife => "knife",
             Phase::SideChoice => "side_choice",
@@ -141,6 +149,11 @@ impl MatchState {
             Phase::Live => "live",
             Phase::Ended => "ended",
         }
+    }
+
+    /// True while players can ready up: match mode is on and the match hasn't started.
+    pub fn ready_up(&self) -> bool {
+        self.open && self.phase == Phase::Warmup
     }
 
     /// True while a match is running (knife, side choice, live, paused).
@@ -642,7 +655,12 @@ mod tests {
     #[test]
     fn full_flow_with_knife_and_switch() {
         let mut s = warm();
+        // Match mode off: nothing to ready up for.
+        assert_eq!(s.export_name(), "idle");
+        assert!(!s.ready_up());
+        s.open = true;
         assert_eq!(s.export_name(), "warmup");
+        assert!(s.ready_up());
         assert!(!s.in_progress());
         assert!(s.set_ready(1, true));
         assert!(!s.set_ready(1, true));

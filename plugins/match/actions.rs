@@ -16,7 +16,7 @@ use csrs::ui::{self, Image, MenuEntry, Tone};
 
 use crate::logic::{MatchRecord, Phase, TEAM_CT, TEAM_T};
 use crate::{
-    HISTORY_KEY, PauseKind, backup_rounds, coach, config, do_endmatch, do_forceready, do_matchset, do_pause, do_ready, do_restartmatch,
+    HISTORY_KEY, PauseKind, backup_rounds, coach, config, do_endmatch, do_forceready, do_matchset, do_open, do_pause, do_ready, do_restartmatch,
     do_restore, do_side, do_start, do_unpause, do_unready, game, is_admin, limit, load_state, match_scores, on_off, quietly, ready_key, roster, set_team_name, side_of, veto,
 };
 
@@ -155,6 +155,14 @@ fn seriescaptain(ctx: &mut Ctx, #[param(title = "Team", choices_from = "veto::ca
 // admin (match.admin)
 // ---------------------------------------------------------------------------
 
+/// Turn match mode on: players can ready up, and the match (or the series veto)
+/// starts when both teams are ready. Until then the match plugin stays out of
+/// the way; "End match" turns it off again.
+#[action(group = "admin", title = "Start match mode", image = "i-votereadyformatch", permission = "match.admin", order = 299, aliases = "match")]
+fn matchmode(ctx: &mut Ctx) -> Outcome {
+    do_open(ctx)
+}
+
 /// Force-start the match, or the series veto (force: also stops practice mode / ignores the series map check).
 #[action(group = "admin", title = "Start", image = "i-play", permission = "match.admin", confirm = "Start the match now? (force: {force})", order = 300)]
 fn start(ctx: &mut Ctx, #[param(title = "Force (stop practice mode, ignore the series map check)", default = "no")] force: Force) -> Outcome {
@@ -289,7 +297,7 @@ fn matchstatus(ctx: &mut Ctx) -> View {
     let s = load_state(ctx);
     let c = config(ctx);
     let admin = is_admin(who);
-    let phase = t(if s.is_paused() { "phase_paused" } else { s.phase.key() }, &[]);
+    let phase = t(if s.is_paused() { "phase_paused" } else if s.phase == Phase::Warmup && !s.open { "phase_idle" } else { s.phase.key() }, &[]);
     let mut v = View::new(t("view_matchstatus", &[]))
         .row(Row::new(t("ui_info_phase", &[])).subtitle(phase).image(Image::icon("info")).field("phase", s.export_name()));
     if let Some(line) = veto::status_line(ctx, p) {
@@ -438,6 +446,8 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let s = load_state(ctx);
     let mut v = Vec::new();
     match s.phase {
+        // Match mode off: nothing of the match is on the players' menu.
+        Phase::Warmup if !s.open => {}
         Phase::Warmup => {
             let coach = coach::is_coach(ctx, p);
             if !coach && matches!(side_of(p), TEAM_CT | TEAM_T) {

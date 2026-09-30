@@ -8,7 +8,10 @@ use csrs::prelude::*;
 
 use crate::logic::{self, Phase, TEAM_CT, TEAM_T};
 use crate::series::{self, Format, Progress, Series, SideMode, Stage, Turn, VetoError, VetoKind};
-use crate::{Config, announce, announced, coach, config, echo_text, fail, game, is_admin, load_state, pick_team_name, quietly, ready_key, side_of, text};
+use crate::{
+    Config, announce, announced, coach, config, echo_text, fail, game, is_admin, load_state, pick_team_name, practice_blocks, quietly, ready_key, set_match_open, side_of,
+    text,
+};
 
 const SERIES_KEY: &str = "series";
 
@@ -408,6 +411,9 @@ fn act(ctx: &Ctx, action: Action) -> Outcome {
     if ser.stage != Stage::Veto {
         return fail(ctx, "veto_not_running", &[]);
     }
+    if let Some(out) = practice_blocks(ctx) {
+        return out;
+    }
     let turn = ser.turn();
     let Some(turn_team) = turn.team() else { return fail(ctx, "veto_not_running", &[]) };
     let admin = is_admin(who);
@@ -656,6 +662,14 @@ fn match_running(ctx: &Ctx) -> Option<Outcome> {
     load_state(ctx).in_progress().then(|| fail(ctx, "series_match_running", &[]))
 }
 
+/// A series that hasn't started is called off (match mode ended while it was
+/// being set up or vetoed).
+pub fn cancel(ctx: &Ctx) {
+    save(ctx, &Series::default());
+    close_boards(ctx);
+    coach::clear(ctx);
+}
+
 /// `series <bo1|bo2|bo3|bo5|off>`.
 pub fn do_series(ctx: &Ctx, format: &str) -> Outcome {
     let arg = format.trim().to_ascii_lowercase();
@@ -668,19 +682,22 @@ pub fn do_series(ctx: &Ctx, format: &str) -> Outcome {
     let Some(format) = Format::parse(&arg) else {
         return fail(ctx, "series_usage", &[]);
     };
-    if let Some(out) = match_running(ctx) {
+    if let Some(out) = match_running(ctx).or_else(|| practice_blocks(ctx)) {
         return out;
     }
     let c = config(ctx);
     save(ctx, &Series::setup(format, side_mode(&c), c.series_clinch));
+    // Setting up a series is starting a match: the ready-up opens with it.
+    set_match_open(ctx, true);
     announced(ctx, "series_set", &[("format", format.name())])
 }
 
 /// `veto`: start the map veto now.
 pub fn do_veto(ctx: &Ctx) -> Outcome {
-    if let Some(out) = match_running(ctx) {
+    if let Some(out) = match_running(ctx).or_else(|| practice_blocks(ctx)) {
         return out;
     }
+    set_match_open(ctx, true);
     let mut ser = load(ctx);
     if ser.stage == Stage::Off {
         ser = default_series(&config(ctx));
@@ -697,9 +714,10 @@ pub fn do_veto(ctx: &Ctx) -> Outcome {
 
 /// `skipveto <map1,map2,...>`: the series maps without a veto.
 pub fn do_skipveto(ctx: &Ctx, list: &str) -> Outcome {
-    if let Some(out) = match_running(ctx) {
+    if let Some(out) = match_running(ctx).or_else(|| practice_blocks(ctx)) {
         return out;
     }
+    set_match_open(ctx, true);
     let maps = series::parse_map_list(list);
     let c = config(ctx);
     let mut ser = load(ctx);
