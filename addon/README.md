@@ -26,7 +26,7 @@ Pictures are the game's own renders: every weapon, knife, grenade and glove
 | `panorama/styles/custom_game/csrs_ui.css` | the look |
 | `build.ps1` | builds the addon on Windows with the Workshop Tools (Linux: `make addon`) |
 | `panorama/images/custom_game/*.png` | your own pictures (see below); `csrs_sample.png` is the sample |
-| `build_id.txt` | the build code of the generated files; the layout carries it, `!uilab` shows it on screen to tell which copy of the addon a player's game has |
+| `build_id.txt` | the build code of the generated files; the layout carries it, and `!uiversion` shows it on screen next to the code the server expects, to tell which copy of the addon a player's game has |
 
 Checks before building: `csrs-core`'s tests fail if the layout loses an id or
 variable the core draws, and [PanoramaHUD-Skills](https://github.com/Next-il/PanoramaHUD-Skills)'
@@ -47,7 +47,7 @@ Anywhere a plugin names a picture (tiles, menu entries, rows, choices) takes
 it. In your own layout it is
 `background-image: url("s2r://panorama/images/custom_game/logo_png.vtex")`.
 
-What this kind of HUD shows, as tried in the game (2026-09-30, `!uilab`):
+What this kind of HUD shows, as tried in the game (2026-09-30, with test layouts since removed):
 
 | Content | Works? |
 |---|---|
@@ -84,15 +84,6 @@ something, know what it does there:
 | **Frame rate** | Pictures cost nothing once loaded. A video (only the game's own can be used) is decoded on the CPU for as long as it is on screen, every frame, on every client that sees it: keep it off screen during rounds. |
 | **Classes** | Each picture is one class, and one HUD entity can only ever name 1024 different classes. The kit already defines about 620 (the game's icons, weapons and maps); only the ones actually used count, but a few hundred custom pictures in use would hit the limit, silently. |
 | **Content** | Players cannot turn single pictures off (only the whole UI, with `!hud`). What you upload is also subject to the Steam Workshop rules and to copyright: only ship pictures you may distribute. |
-
-### The lab
-
-`make_layout.py` also writes two tiny layouts, `csrs_lab_1` (a custom picture)
-and `csrs_lab_2` (a game video), each on its own so one the game refuses
-cannot take the other or the kit down. `!uilab` in the demo plugin shows them
-with the sample picture in kit tiles and the addon's build code in the corner
-(`!uilab off` hides them). It is how the table above was filled in, and the
-place to try a new kind of content before building on it.
 
 ## Looking at it without the game
 

@@ -52,6 +52,8 @@ struct Slot {
     from_hub: Option<String>,
     /// Pending re-send after the client loaded in (see `on_player_active`).
     settle: Option<(Instant, Settle)>,
+    /// The addon's build code is on screen until then (`!uiversion`).
+    build_until: Option<Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -861,6 +863,23 @@ pub fn tick() {
     for (slot, p) in redraw {
         draw(slot, p);
     }
+    let expired: Vec<i32> = with(|u| {
+        let mut out = Vec::new();
+        for (i, s) in u.slots.iter_mut().enumerate() {
+            if s.build_until.is_some_and(|t| t <= now) {
+                s.build_until = None;
+                out.push(i as i32);
+            }
+        }
+        out
+    });
+    if !expired.is_empty()
+        && let Some(e) = entity()
+    {
+        for slot in expired {
+            Pen { e, slot }.class("build", "on", false);
+        }
+    }
     let settling: Vec<(i32, Settle)> = with(|u| {
         let mut due = Vec::new();
         for (i, s) in u.slots.iter_mut().enumerate() {
@@ -919,6 +938,22 @@ pub fn on_map_start() {
             s.redraw = s.status.is_some() || s.info.is_some();
         }
     });
+}
+
+/// The build code of the UI addon this core was built with (addon/make_layout.py
+/// writes it; the addon's layout carries the same code in a label).
+pub const ADDON_BUILD: &str = include_str!("../../../addon/build_id.txt").trim_ascii();
+/// How long `!uiversion` shows the label.
+pub const BUILD_SECS: u64 = 12;
+
+/// `!uiversion`: shows the build code the player's copy of the addon carries.
+pub fn show_build(slot: i32) {
+    if !valid(slot) {
+        return;
+    }
+    let Some(e) = entity() else { return };
+    with(|u| u.slots[slot as usize].build_until = Some(Instant::now() + Duration::from_secs(BUILD_SECS)));
+    Pen { e, slot }.class("build", "on", true);
 }
 
 /// The client finished loading. What was drawn for it before that (a status
