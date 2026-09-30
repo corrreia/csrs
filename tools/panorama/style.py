@@ -262,9 +262,12 @@ class _Compiler:
             self.refs.append(path[len("s2r://"):])
         elif path.startswith("file://") and not path.startswith("file://{images}"):
             pass  # passthrough (e.g. hudalerts' file://{resources}/videos/x.webm): kept as is, not a reference
+        elif path.startswith(("http://", "https://")):
+            pass  # a web address: kept as is (whether the game fetches it is up to the panel it is used in)
         else:
             # Valve rewrites file://{images}/x.png to a compiled texture it builds as a child
-            # resource; we cannot compile images, so only already-compiled s2r:// paths are allowed.
+            # resource; here an image is named by its compiled path (the addon build compiles
+            # panorama/images/**/*.png to <name>_png.vtex_c).
             raise self.error("use an s2r:// url to a compiled resource (e.g. url(\"s2r://panorama/images/x_png.vtex\"))",
                              sp)
         self.emit(self.s[start:start + 4], start)

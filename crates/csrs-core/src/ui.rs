@@ -203,7 +203,17 @@ fn tone(s: &str) -> Option<String> {
     TONES.contains(&s).then(|| format!("tone-{s}"))
 }
 
+/// True if a tile picture is shown whole above the caption instead of filling
+/// the tile: weapon renders, icons, and anything asked for with `@fit`.
+fn fitted(image: &str) -> bool {
+    image.starts_with("w-") || image.starts_with("i-") || image.ends_with(FIT)
+}
+
+/// `@fit` after a picture's name: show it whole (see `fitted`).
+const FIT: &str = "@fit";
+
 fn icon(s: &str) -> Option<String> {
+    let s = s.strip_suffix(FIT).unwrap_or(s);
     clean(s).map(|c| format!("ic-{c}"))
 }
 
@@ -288,7 +298,7 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
                 pen.class(&id, "struck", t.struck);
                 pen.exclusive(&format!("tile{i}_img"), "icon", icon(&t.image));
                 // Weapon renders and icons are fitted; map screenshots fill the tile.
-                pen.class(&format!("tile{i}_img"), "fit", t.image.starts_with("w-") || t.image.starts_with("i-"));
+                pen.class(&format!("tile{i}_img"), "fit", fitted(&t.image));
                 pen.on(&format!("tile{i}_gl"), !t.glyph.is_empty());
                 pen.text(&format!("tgl{i}"), &t.glyph);
                 pen.text(&format!("ti{i}"), &t.title);

@@ -25,10 +25,71 @@ Pictures are the game's own renders: every weapon, knife, grenade and glove
 | `make_layout.py` | generates `panorama/layout/custom_game/csrs_ui.xml` and `csrs_ui_gen.css` (icons, accents, bar steps). Edit this, not the generated files |
 | `panorama/styles/custom_game/csrs_ui.css` | the look |
 | `build.ps1` | builds the addon on Windows with the Workshop Tools (Linux: `make addon`) |
+| `panorama/images/custom_game/*.png` | your own pictures (see below); `csrs_sample.png` is the sample |
+| `panorama/videos/custom_game/*.webm` | your own videos; `csrs_sample.webm` is the lab's test clip |
 
 Checks before building: `csrs-core`'s tests fail if the layout loses an id or
 variable the core draws, and [PanoramaHUD-Skills](https://github.com/Next-il/PanoramaHUD-Skills)'
 `validate.py` catches CSS that Panorama would silently drop.
+
+## Your own pictures and videos
+
+Put a PNG in `panorama/images/custom_game/` and run `python3 make_layout.py`
+and `make addon`: the build compiles it into the addon (no Workshop Tools) and
+the kit gets a class for it.
+
+```
+addon/panorama/images/custom_game/logo.png   ->  Image::custom("logo")      fills a tile, cropped
+                                                 Image::custom_fit("logo")  shown whole, above the caption
+```
+
+Anywhere a plugin names a picture (tiles, menu entries, rows, choices) takes
+it. In your own layout it is
+`background-image: url("s2r://panorama/images/custom_game/logo_png.vtex")`.
+A `.webm` in `panorama/videos/custom_game/` is packed as it is and used as
+`background-image: url("file://{resources}/videos/custom_game/intro.webm")`.
+
+Rules of the build:
+
+- PNG only (8 bits per channel, not interlaced), at most 2048 px on a side.
+- Names: lower-case letters, digits, `_` and `-`.
+- The server can only switch between pictures the addon already has. A new
+  picture means republishing the addon, and players see it after restarting
+  the game (Panorama caches for the session).
+- A server that wants its own pictures publishes its own build of this addon
+  (its own Workshop item) and points `mm_client_extra_addons` at it.
+
+### What it costs the players
+
+Everything in the addon lands on every player's machine. Before adding
+something, know what it does there:
+
+| | What happens on the client |
+|---|---|
+| **Download** | The whole addon is downloaded when a player first joins and again after every republish. Pictures are stored almost uncompressed in it; a video at its file size. A bigger addon is a slower first join for everyone. It stays in the player's Steam Workshop folder afterwards. |
+| **Video memory** | A picture is kept uncompressed on the graphics card: width x height x 4 bytes. 256x256 is 0.25 MB, 1024x1024 is 4 MB, 2048x2048 is 16 MB, for as long as the HUD has it loaded. Use the size it is shown at, not the size it was drawn at. |
+| **Frame rate** | Pictures cost nothing once loaded. A video is decoded on the CPU for as long as it is on screen, every frame, on every client that sees it. Keep videos small (640x360 or less), short, without sound, and off screen during rounds. |
+| **Classes** | Each picture is one class, and one HUD entity can only ever name 1024 different classes. The kit already defines about 620 (the game's icons, weapons and maps); only the ones actually used count, but a few hundred custom pictures in use would hit the limit, silently. |
+| **Web addresses** | If a stylesheet names a picture by `https://` address (only if the lab below shows the game fetches them), every client downloads it from that host by itself. The host sees each player's IP address and when they are on the server; what it serves can change at any time without the addon changing, so nobody reviewed what players get; and when the host is slow or down the picture is simply missing. Do not point it at a host you do not control. |
+| **Content** | Players cannot turn single pictures off (only the whole UI, with `!hud`). What you upload is also subject to the Steam Workshop rules and to copyright: only ship pictures you may distribute. |
+
+### The lab
+
+`make_layout.py` also writes five tiny layouts, `csrs_lab_1` to `csrs_lab_5`,
+one experiment each (so one the game refuses cannot take the others down), and
+`!uilab` in the demo plugin shows them side by side: a custom picture, a web
+picture from a stylesheet, a game video, a custom video, and a web picture in
+an `Image` tag. A dark box with its caption means the layout loaded; whether
+the picture or video is in it is the answer for that kind of content. Results
+go in the table below.
+
+| Experiment | Result |
+|---|---|
+| 1 custom picture (compiled by our build) | not checked in game yet |
+| 2 web picture, `background-image: url("https://...")` | not checked in game yet |
+| 3 game video, `file://{resources}/videos/linemap.webm` | not checked in game yet |
+| 4 custom video from the addon | not checked in game yet |
+| 5 web picture, `<Image src="https://...">` | not checked in game yet |
 
 ## Looking at it without the game
 

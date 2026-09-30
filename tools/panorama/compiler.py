@@ -29,7 +29,7 @@ from __future__ import annotations
 import os
 import zlib
 
-from . import kv3, layout, style
+from . import kv3, layout, style, texture
 from .resource import Block, PanoramaData, Resource
 
 RESOURCE_VERSION = 3
@@ -138,28 +138,34 @@ def compile_style(source: bytes, rel: str, addon: str) -> tuple[bytes, list[str]
 
 
 def compile_addon(addon_dir: str, addon: str, log=print) -> dict:
-    """Compile every panorama/layout/**/*.xml and panorama/styles/**/*.css under
-    `addon_dir`. Returns {archive path: compiled bytes}."""
+    """Compile what is under `addon_dir`/panorama: layout/**/*.xml,
+    styles/**/*.css and images/**/*.png; videos/**/*.webm are packed as they
+    are. Returns {archive path: bytes}."""
     pano = os.path.join(addon_dir, "panorama")
     if not os.path.isdir(pano):
         raise CompileError("%s has no panorama/ folder" % addon_dir)
-    sources = []
-    for sub, ext in (("layout", ".xml"), ("styles", ".css")):
+
+    def walk(sub, exts):
+        found = []
         for dirpath, _, names in os.walk(os.path.join(pano, sub)):
             for n in names:
-                if n.lower().endswith(ext):
-                    full = os.path.join(dirpath, n)
-                    sources.append(os.path.relpath(full, addon_dir).replace(os.sep, "/"))
+                if n.lower().endswith(exts):
+                    found.append(os.path.relpath(os.path.join(dirpath, n), addon_dir).replace(os.sep, "/"))
+        return sorted(found)
+
+    sources = sorted(walk("layout", (".xml",)) + walk("styles", (".css",)))
     if not sources:
         raise CompileError("no .xml or .css under %s" % pano)
-    sources.sort()
     source_set = {s.lower() for s in sources}
+
+    def read(rel):
+        with open(os.path.join(addon_dir, rel), "rb") as f:
+            return f.read()
 
     out = {}
     all_refs = {}
     for rel in sources:
-        with open(os.path.join(addon_dir, rel), "rb") as f:
-            src = f.read()
+        src = read(rel)
         if rel.endswith(".xml"):
             data, refs = compile_layout(src, rel, addon)
         else:
@@ -168,7 +174,25 @@ def compile_addon(addon_dir: str, addon: str, log=print) -> dict:
         all_refs[rel] = refs
         log("compiled %-50s -> %s (%d bytes)" % (rel, compiled_name(rel), len(data)))
 
-    # Reference checks: our own stylesheets must exist, images cannot be ours.
+    # The addon's own pictures and videos.
+    for rel in walk("images", (".png",)):
+        if rel != rel.lower() or " " in rel:
+            raise CompileError("%s: use lower-case names without spaces for images" % rel)
+        try:
+            data = texture.compile_texture(read(rel), rel, addon)
+        except texture.TextureError as e:
+            raise CompileError(str(e))
+        out[texture.compiled_name(rel)] = data
+        log("compiled %-50s -> %s (%d bytes)" % (rel, texture.compiled_name(rel), len(data)))
+    for rel in walk("images", (".jpg", ".jpeg", ".tga", ".psd", ".gif", ".webp")):
+        raise CompileError("%s: only PNG images can be compiled; convert it to PNG" % rel)
+    for rel in walk("videos", (".webm",)):
+        if rel != rel.lower() or " " in rel:
+            raise CompileError("%s: use lower-case names without spaces for videos" % rel)
+        out[rel] = read(rel)
+        log("packed   %-50s (%d bytes)" % (rel, len(out[rel])))
+
+    # Reference checks: what a stylesheet or layout names inside the addon must be in it.
     for rel, refs in all_refs.items():
         for r in refs:
             stem = r[:-2] if r.endswith("_c") else r
@@ -176,10 +200,7 @@ def compile_addon(addon_dir: str, addon: str, log=print) -> dict:
             if ext == ".vcss" and base.startswith("panorama/styles/custom_game/"):
                 if (base + ".css").lower() not in source_set:
                     raise CompileError("%s includes %s but %s.css is not in the addon" % (rel, r, base))
-            if base.startswith("panorama/images/"):
-                for src_ext in (".svg", ".png", ".psd", ".tga", ".jpg"):
-                    guess = base[:-4] if base.endswith("_png") else base
-                    if os.path.exists(os.path.join(addon_dir, guess + src_ext)):
-                        raise CompileError("%s uses %s, an image inside the addon; compiling images is not "
-                                           "supported (use a game image)" % (rel, r))
+            if base.startswith("panorama/images/custom_game/") and stem + "_c" not in out:
+                raise CompileError("%s uses %s, which is not in the addon (put the PNG at %s.png)"
+                                   % (rel, r, base[:-4] if base.endswith("_png") else base))
     return out

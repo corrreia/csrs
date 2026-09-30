@@ -337,6 +337,15 @@ def main(argv: list[str]) -> int:
         x, y = asp.split(":")
         aspects.append((asp, float(x) / float(y)))
     assets: dict[str, str] = {}
+    # The addon's own pictures are shown from their source files, copied next to
+    # the page so it also works from a local web server.
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    for png in sorted((a.addon / "panorama/images").rglob("*.png")):
+        rel = png.relative_to(a.addon).as_posix()
+        copy = a.out.parent / "addon-images" / png.name
+        copy.parent.mkdir(exist_ok=True)
+        copy.write_bytes(png.read_bytes())
+        assets["s2r://" + rel[:-4] + "_png.vtex"] = "addon-images/" + png.name
     if a.assets and (a.assets / "index.json").exists():
         for url, rel in json.loads((a.assets / "index.json").read_text()).items():
             # Relative to the page, so it works from a file and from a local web server.

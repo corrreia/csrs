@@ -8,9 +8,10 @@
 //! the same place) don't collide until they no longer overlap.
 //!
 //! The game answers `bot_add_<team>` with two bots: the one asked for and an
-//! extra (on either team). Right after a request, a bot that spawns on a team
-//! with no request waiting for it is that extra, and is removed again (as
-//! MatchZy does). A bot's first spawn event comes before it is on a team: that
+//! extra (on either team). The first to spawn on a team takes the request
+//! (and is moved to the team that was asked for if it landed on the other);
+//! right after a request, a bot that spawns with no request left is the extra
+//! and is removed again (as MatchZy does). A bot's first spawn event comes before it is on a team: that
 //! one is ignored, the bot spawns again once it has joined.
 
 use std::collections::BTreeMap;
@@ -152,12 +153,14 @@ fn bot_request_timeout(ctx: &mut Ctx, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// The oldest request a bot of `team` can take.
+/// The request a bot of `team` takes: the oldest one for its team, else the
+/// oldest one there is (the game doesn't always put the bot where it was
+/// asked to; the bot is then moved to the right team).
 fn request_for(reqs: &[Request], team: u8) -> Option<usize> {
-    reqs.iter().position(|r| r.team == 0 || r.team == team)
+    reqs.iter().position(|r| r.team == 0 || r.team == team).or((!reqs.is_empty()).then_some(0))
 }
 
-/// Gives `bot` the oldest pending request for its team. Returns true if it got one.
+/// Gives `bot` a pending request (see `request_for`). Returns true if it got one.
 fn claim(ctx: &Ctx, bot: Player) -> Result<bool> {
     let mut reqs = requests(ctx);
     let now = ctx.curtime();
@@ -169,6 +172,9 @@ fn claim(ctx: &Ctx, bot: Player) -> Result<bool> {
     };
     let r = reqs.remove(i);
     ctx.kv().set(K_REQUESTS, &reqs)?;
+    if r.team != 0 && r.team != bot.team() as u8 {
+        bot.switch_team(Team::from_num(r.team));
+    }
     ctx.kv().update(K_BOTS, |m: &mut BTreeMap<i32, PracticeBot>| {
         m.insert(bot.slot, PracticeBot { owner: r.owner, spot: r.spot, crouch: r.crouch, placed_once: false, boost: r.boost });
     })?;
@@ -412,10 +418,12 @@ mod tests {
         let req = |id: i64, team: u8| Request { id, owner: Player::from_slot(0), spot: Spot::default(), crouch: false, boost: false, at: 0.0, team };
         let (t, ct) = (Team::Terrorist as u8, Team::CounterTerrorist as u8);
         let reqs = vec![req(1, ct), req(2, t), req(3, ct)];
-        // The extra bot the game adds to the other side doesn't take a CT request.
-        assert_eq!(request_for(&reqs[..1], t), None);
+        // A bot takes the oldest request for its own team first.
         assert_eq!(request_for(&reqs, t), Some(1));
         assert_eq!(request_for(&reqs, ct), Some(0));
+        // Landed on the other team: it still takes the request (and is moved over).
+        assert_eq!(request_for(&reqs[..1], t), Some(0));
+        assert_eq!(request_for(&[], t), None);
         // Requests stored before the team was kept go to whoever comes.
         assert_eq!(request_for(&[req(4, 0)], t), Some(0));
     }

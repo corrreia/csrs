@@ -33,6 +33,8 @@ def need_samples(*parts):
 def sample_files(pattern):
     need_samples()
     files = sorted(glob.glob(os.path.join(SAMPLES, "panorama", "**", pattern), recursive=True))
+    # Textures carry their pixels after the resource; test_texture reads them itself.
+    files = [f for f in files if not f.endswith(".vtex_c")]
     if not files:
         raise unittest.SkipTest("no %s samples" % pattern)
     return files

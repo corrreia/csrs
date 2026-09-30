@@ -47,10 +47,26 @@ class AddonTest(unittest.TestCase):
         cls.files = compiler.compile_addon(ADDON, "csrs_ui", log=lambda *a: None)
 
     def test_outputs(self):
-        self.assertEqual(sorted(self.files), EXPECTED)
+        self.assertTrue(set(EXPECTED) <= set(self.files), sorted(self.files))
+        # Layouts, stylesheets, the addon's own pictures (compiled) and videos (as they are).
+        for path in self.files:
+            self.assertTrue(path.endswith((".vxml_c", ".vcss_c", "_png.vtex_c", ".webm")), path)
+
+    def test_pictures_keep_their_pixels(self):
+        from panorama import texture
+        pictures = [p for p in self.files if p.endswith("_png.vtex_c")]
+        for path in pictures:
+            src = read(os.path.join(ADDON, path[:-len("_png.vtex_c")] + ".png"))
+            self.assertEqual(texture.decode_texture(self.files[path]), texture.read_png(src), path)
+            # The generated stylesheet has a class for it.
+            name = os.path.basename(path)[:-len("_png.vtex_c")]
+            gen = read(os.path.join(ADDON, "panorama/styles/custom_game/csrs_ui_gen.css")).decode()
+            self.assertIn(".ic-c-%s { background-image: url(\"s2r://%s\"); }" % (name, path[:-2]), gen)
 
     def test_decodes_cleanly(self):
         for path, blob in self.files.items():
+            if not path.endswith((".vxml_c", ".vcss_c")):
+                continue
             res = Resource.parse(blob)
             self.assertEqual(res.serialize(), blob)
             for b in res.blocks:
