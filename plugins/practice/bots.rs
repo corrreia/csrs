@@ -1,11 +1,15 @@
 //! Practice bots: !bot, !crouchbot, !boost, !crouchboost, !nobots.
 //!
 //! `bot_add_ct`/`bot_add_t` can't be told where to put the bot, so a request
-//! is queued (owner, spot, crouch). The next bot that connects claims the
-//! oldest pending request; every time that bot spawns (it respawns after
-//! dying) it is teleported to its spot. Requests nobody claims time out.
-//! Right after placing a bot, the owner and the bot (which stand in the same
-//! place) don't collide until they no longer overlap.
+//! is queued (owner, team, spot, crouch). The next bot that spawns on that
+//! team claims the oldest pending request; every time that bot spawns (it
+//! respawns after dying) it is teleported to its spot. Requests nobody claims
+//! time out. Right after placing a bot, the owner and the bot (which stand in
+//! the same place) don't collide until they no longer overlap.
+//!
+//! The game often answers `bot_add_<team>` with a second bot on the other
+//! team (it fills both sides). Practice mode owns the bots, so a bot that
+//! spawns with no request waiting for it is removed again (as MatchZy does).
 
 use std::collections::BTreeMap;
 
@@ -25,6 +29,9 @@ struct Request {
     boost: bool,
     /// Game time of the request.
     at: f32,
+    /// The team the bot was added to (0: any, for requests made before this was kept).
+    #[serde(default)]
+    team: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,9 +59,10 @@ fn bots(ctx: &Ctx) -> BTreeMap<i32, PracticeBot> {
 
 fn add_bot(ctx: &Ctx, crouch: bool, boost: bool) -> Result<String> {
     let p = util::practice_player(ctx)?;
-    let add = match p.team() {
-        Team::CounterTerrorist => "bot_add_t",
-        Team::Terrorist => "bot_add_ct",
+    // A bot of the other side.
+    let (add, team) = match p.team() {
+        Team::CounterTerrorist => ("bot_add_t", Team::Terrorist),
+        Team::Terrorist => ("bot_add_ct", Team::CounterTerrorist),
         _ => return Err(util::tr(ctx, "bot_need_team", &[]).into()),
     };
     let pawn = util::alive_pawn(ctx, p)?;
@@ -66,7 +74,7 @@ fn add_bot(ctx: &Ctx, crouch: bool, boost: bool) -> Result<String> {
     let timeout = util::config(ctx).bot_timeout_secs.clamp(1.0, 30.0);
     ctx.kv().update(K_REQUESTS, |v: &mut Vec<Request>| {
         v.retain(|r| now - r.at < timeout && now >= r.at);
-        v.push(Request { id, owner: p, spot, crouch, boost, at: now });
+        v.push(Request { id, owner: p, spot, crouch, boost, at: now, team: team as u8 });
     })?;
     // The prac cfg sets these too; repeat them in case something reset them.
     for cmd in ["bot_quota_mode normal", "bot_stop 1", "bot_freeze 1", "bot_zombie 1", add] {
@@ -139,30 +147,27 @@ fn bot_request_timeout(ctx: &mut Ctx, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Gives `bot` the oldest pending request. Returns true if it got one.
+/// The oldest request a bot of `team` can take.
+fn request_for(reqs: &[Request], team: u8) -> Option<usize> {
+    reqs.iter().position(|r| r.team == 0 || r.team == team)
+}
+
+/// Gives `bot` the oldest pending request for its team. Returns true if it got one.
 fn claim(ctx: &Ctx, bot: Player) -> Result<bool> {
     let mut reqs = requests(ctx);
     let now = ctx.curtime();
     let timeout = util::config(ctx).bot_timeout_secs.clamp(1.0, 30.0);
     reqs.retain(|r| now - r.at < timeout && now >= r.at);
-    if reqs.is_empty() {
+    let Some(i) = request_for(&reqs, bot.team() as u8) else {
         ctx.kv().set(K_REQUESTS, &reqs)?;
         return Ok(false);
-    }
-    let r = reqs.remove(0);
+    };
+    let r = reqs.remove(i);
     ctx.kv().set(K_REQUESTS, &reqs)?;
     ctx.kv().update(K_BOTS, |m: &mut BTreeMap<i32, PracticeBot>| {
         m.insert(bot.slot, PracticeBot { owner: r.owner, spot: r.spot, crouch: r.crouch, placed_once: false, boost: r.boost });
     })?;
     Ok(true)
-}
-
-#[on_player_connect]
-fn bot_connected(ctx: &mut Ctx, player: Player) -> Result<()> {
-    if player.is_bot() && util::active(ctx) {
-        claim(ctx, player)?;
-    }
-    Ok(())
 }
 
 #[on_player_disconnect]
@@ -175,9 +180,12 @@ fn bot_disconnected(ctx: &mut Ctx, player: Player) -> Result<()> {
     Ok(())
 }
 
-/// Called from the player_spawn handler for bots.
+/// Called from the player_spawn handler for bots (its team is known by then).
 pub fn bot_spawned(ctx: &Ctx, bot: Player) -> Result<()> {
     if !bots(ctx).contains_key(&bot.slot) && !claim(ctx, bot)? {
+        // Nobody asked for this one: the game's extra bot for the other team.
+        // `bot_kick <name>` also takes it out of bot_quota, so it isn't added back.
+        ctx.server_command(&format!("bot_kick {}", bot.name()));
         return Ok(());
     }
     // Let the game finish placing it at a spawn point first.
@@ -341,6 +349,19 @@ fn unstick_check(ctx: &mut Ctx, bot_slot: i32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_go_to_the_right_team() {
+        let req = |id: i64, team: u8| Request { id, owner: Player::from_slot(0), spot: Spot::default(), crouch: false, boost: false, at: 0.0, team };
+        let (t, ct) = (Team::Terrorist as u8, Team::CounterTerrorist as u8);
+        let reqs = vec![req(1, ct), req(2, t), req(3, ct)];
+        // The extra bot the game adds to the other side doesn't take a CT request.
+        assert_eq!(request_for(&reqs[..1], t), None);
+        assert_eq!(request_for(&reqs, t), Some(1));
+        assert_eq!(request_for(&reqs, ct), Some(0));
+        // Requests stored before the team was kept go to whoever comes.
+        assert_eq!(request_for(&[req(4, 0)], t), Some(0));
+    }
 
     #[test]
     fn overlap() {
