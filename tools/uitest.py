@@ -656,7 +656,7 @@ def _(s: Server):
 
 
 NEEDS_EYES = [
-    "pictures, fonts, colours, motion and sounds (what the client draws): `!uilab`, and a screenshot",
+    "pictures, fonts, colours, motion and sounds (what the client draws): a screenshot; `!uiversion` first, to know which copy of the addon it shows",
     "typing a value in chat after \"Type in chat\" (the form should come back with it)",
     "a command typed without its arguments (`!t_inline` with the fixtures armed) opens its form, and closes when done",
     "`!menu` a second time closes the menu",

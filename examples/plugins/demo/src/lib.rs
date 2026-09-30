@@ -319,62 +319,6 @@ fn hudshow(ctx: &mut Ctx, args: Args) -> CmdResult {
     Ok(())
 }
 
-/// Shows (or hides: `!uilab off`) the kit's lab boxes for the caller: a custom
-/// image and a game video, each in its own layout, plus the sample picture in
-/// kit tiles and the addon's build code. (A video packed in the addon and
-/// pictures by web address were tried too and do not render: addon/README.md.)
-#[command("uilab", usage = "[off]", who = "player")]
-fn uilab(ctx: &mut Ctx, args: Args) -> CmdResult {
-    let Some(p) = ctx.caller().player() else { return Ok(()) };
-    let on = args.get(0) != Some("off");
-    let mut shown = 0;
-    for n in 1..=2 {
-        let layout = format!("panorama/layout/custom_game/csrs_lab_{n}.xml");
-        if let Some(hud) = Hud::get(&layout) {
-            hud.set_class(Some(&p), "lab", "on", on);
-            shown += 1;
-        }
-    }
-    // The same sample picture through the kit itself (`Image::custom`).
-    use csrs::ui::{self, Image, Tile, Window, act};
-    if on {
-        Window::new("csrs lab")
-            .subtitle("pictures in the kit: click one to see how a plugin asks for it")
-            .tile(Tile::new("Fills the tile").image(Image::custom("csrs_sample")).on_click(act("uilab_tile", &"Image::custom(\"csrs_sample\"): the addon's own picture, cropped to fill the tile")))
-            .tile(Tile::new("Shown whole").image(Image::custom_fit("csrs_sample")).on_click(act("uilab_tile", &"Image::custom_fit(\"csrs_sample\"): the same picture, shown whole above the caption")))
-            .tile(Tile::new("A game video").image(Image::video("speed_lines")).on_click(act("uilab_tile", &"Image::video(\"speed_lines\"): one of the game's own looping videos")))
-            .tile(Tile::new("Just a picture").image(Image::map("de_mirage")))
-            .footer("The last tile has nothing behind it, so it doesn't react. !uilab off hides everything.")
-            .show(p);
-    } else {
-        ui::close(p);
-    }
-    // Which copy of the addon the client has: the kit's own layout carries a
-    // label with its build code, shown bottom left.
-    if let Some(kit) = Hud::find("panorama/layout/custom_game/csrs_ui.xml") {
-        kit.set_class(Some(&p), "build", "on", on);
-    }
-    if on {
-        ctx.reply(format!("{shown} lab boxes are on. At the left edge of your screen, halfway up, it should read: csrs ui {}", ADDON_BUILD.trim()));
-        ctx.reply("No code there, or another one: your game has an older copy of the addon. Quit CS2, restart Steam too (it fetches the update), start CS2 again.");
-        ctx.reply("!uilab off hides everything again.");
-    } else {
-        ctx.reply("lab hidden");
-    }
-    Ok(())
-}
-
-/// A lab tile was clicked: say what it shows.
-#[handler]
-fn uilab_tile(ctx: &mut Ctx, what: String) {
-    if let Some(p) = ctx.caller().player() {
-        csrs::ui::Toast::new("csrs lab").text(what).show(p);
-    }
-}
-
-/// The build code of the addon this plugin was compiled next to (addon/make_layout.py writes it).
-const ADDON_BUILD: &str = include_str!("../../../../addon/build_id.txt");
-
 // ---------------------------------------------------------------------------
 // Actions: one declaration -> console, chat, UI and HTTP API
 // ---------------------------------------------------------------------------

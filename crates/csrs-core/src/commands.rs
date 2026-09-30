@@ -14,6 +14,7 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("selftest", "csrs.selftest", "check gamedata, schema and engine access (run after CS2 updates)"),
     ("hud", "", "turn the on-screen UI (windows, status, toasts) off or on for you"),
     ("menu", "", "open or close the menu (bind a key: bind n cr_menu)"),
+    ("uiversion", "", "show which copy of the UI addon your game has, and which one the server expects"),
     ("uiclick", "csrs.debug", "<slot> <button id>: simulate a UI kit click (testing)"),
 ];
 
@@ -313,6 +314,15 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
             Some(s) => crate::hub::describe(s),
             None => "[csrs] usage (console): menu <slot>".into(),
         },
+        "uiversion" if slot >= 0 => {
+            crate::ui::show_build(slot);
+            format!(
+                "[csrs] The server expects UI addon {}. Your game's copy is shown at the left edge of the screen for {} seconds; no code there, or another one, means an older copy: quit CS2, restart Steam, start CS2.",
+                crate::ui::ADDON_BUILD,
+                crate::ui::BUILD_SECS
+            )
+        }
+        "uiversion" => format!("[csrs] The server expects UI addon {}.", crate::ui::ADDON_BUILD),
         "hud" if slot >= 0 => {
             if crate::ui::toggle(slot) {
                 "[csrs] On-screen UI on. Type !hud to turn it off.".to_string()
