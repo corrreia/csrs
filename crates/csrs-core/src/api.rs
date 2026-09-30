@@ -11,9 +11,10 @@
 //! - `GET  /api/<plugin>/<view>?page=2`  run a view (read-only)
 //!
 //! Replies are JSON: `{"ok": true, "message": "...", "data": ..., "view": ...}`.
-//! There is no authentication: calls run as the server console. The listener
-//! binds `api_bind` from core.toml (127.0.0.1 by default); expose it only
-//! behind something that authenticates.
+//! Calls run as the server console. With `api_token` set in core.toml every
+//! request needs `Authorization: Bearer <token>`; without it there is no
+//! authentication at all, which is only safe while the listener stays on
+//! `api_bind`'s default, 127.0.0.1.
 //!
 //! Requests are served on a background thread but executed on the game thread
 //! (`poll`, every frame), since plugins only run there.
@@ -35,6 +36,8 @@ struct Request {
     path: String,
     query: Vec<(String, String)>,
     body: String,
+    /// The `Authorization` header's bearer token.
+    token: Option<String>,
 }
 
 struct Job {
@@ -46,14 +49,18 @@ static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 static STARTED: Mutex<Option<String>> = Mutex::new(None);
 
 /// Starts the listener once (core init / config reload).
-pub fn start(bind: &str) {
+pub fn start(bind: &str, token: &str) {
     let mut started = STARTED.lock().unwrap_or_else(|p| p.into_inner());
     if started.as_deref() == Some(bind) || bind.is_empty() {
         return;
     }
     match TcpListener::bind(bind) {
         Ok(listener) => {
-            log::info(&format!("HTTP API listening on http://{bind}/api (no authentication: keep it private)"));
+            let auth = if token.is_empty() { "no authentication: keep it private" } else { "requests need the api_token" };
+            log::info(&format!("HTTP API listening on http://{bind}/api ({auth})"));
+            if token.is_empty() && !bind.starts_with("127.") && !bind.starts_with("localhost") && !bind.starts_with("[::1]") {
+                log::warn("HTTP API: reachable from other machines without a token; set api_token in core.toml");
+            }
             *started = Some(bind.to_string());
             std::thread::Builder::new()
                 .name("csrs-api".into())
@@ -87,6 +94,7 @@ fn serve(stream: TcpStream) {
         200 => "OK",
         204 => "No Content",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         422 => "Unprocessable Entity",
@@ -95,7 +103,7 @@ fn serve(stream: TcpStream) {
     let mut out = stream;
     let _ = write!(
         out,
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
 }
@@ -107,6 +115,7 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
     let method = parts.next()?.to_ascii_uppercase();
     let target = parts.next()?.to_string();
     let mut length = 0usize;
+    let mut token = None;
     loop {
         let mut h = String::new();
         if r.read_line(&mut h).ok()? == 0 {
@@ -120,6 +129,11 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
             && k.trim().eq_ignore_ascii_case("content-length")
         {
             length = v.trim().parse().ok()?;
+        } else if let Some((k, v)) = h.split_once(':')
+            && k.trim().eq_ignore_ascii_case("authorization")
+        {
+            let v = v.trim();
+            token = Some(v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).unwrap_or(v).trim().to_string());
         }
     }
     if length > 1 << 20 {
@@ -136,7 +150,7 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
             (decode(k), decode(v))
         })
         .collect();
-    Some(Request { method, path: decode(path), query, body: String::from_utf8_lossy(&body).into_owned() })
+    Some(Request { method, path: decode(path), query, body: String::from_utf8_lossy(&body).into_owned(), token })
 }
 
 /// Percent-decoding (`+` as space in queries is close enough here).
@@ -165,10 +179,25 @@ fn decode(s: &str) -> String {
 /// Every frame on the game thread: answer queued requests.
 pub fn poll() {
     let jobs: Vec<Job> = std::mem::take(&mut *JOBS.lock().unwrap_or_else(|p| p.into_inner()));
+    let expected = with_core(|c| c.config.api_token.clone()).unwrap_or_default();
     for job in jobs {
-        let reply = route(&job.req);
+        let reply = if authorized(&expected, job.req.token.as_deref()) {
+            route(&job.req)
+        } else {
+            (401, json!({"ok": false, "message": "send the api_token: Authorization: Bearer <token>"}).to_string())
+        };
         let _ = job.reply.send(reply);
     }
+}
+
+/// True if no token is configured or the request carries it (compared in constant time).
+fn authorized(expected: &str, given: Option<&str>) -> bool {
+    if expected.is_empty() {
+        return true;
+    }
+    let given = given.unwrap_or("").as_bytes();
+    let expected = expected.as_bytes();
+    given.len() == expected.len() && given.iter().zip(expected).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
 fn not_found(what: &str) -> (u16, String) {
@@ -374,6 +403,14 @@ fn openapi() -> Value {
 mod tests {
     use super::*;
     use csrs_abi::actions::ParamSpec;
+
+    #[test]
+    fn tokens() {
+        // No token configured: everything is allowed (the default, localhost only).
+        assert!(authorized("", None) && authorized("", Some("x")));
+        assert!(authorized("s3cret", Some("s3cret")));
+        assert!(!authorized("s3cret", None) && !authorized("s3cret", Some("")) && !authorized("s3cret", Some("s3cre")) && !authorized("s3cret", Some("s3cretx")));
+    }
 
     #[test]
     fn json_args() {

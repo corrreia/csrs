@@ -96,9 +96,11 @@ ui_enabled = true
 ui_layout = "panorama/layout/custom_game/csrs_ui.xml"
 
 # HTTP API: every plugin action as an endpoint (/api, /api/openapi.json).
-# No authentication (calls run as the console): keep it on localhost or behind
-# something that authenticates. "" turns it off.
+# Calls run as the server console. "" turns it off.
 api_bind = "127.0.0.1:27080"
+# Set a token and every request needs "Authorization: Bearer <token>". Without
+# one there is no authentication: fine on 127.0.0.1, never on a public address.
+# api_token = ""
 "#;
 
 fn init(late: bool) -> Result<(), String> {
@@ -118,7 +120,7 @@ fn init(late: bool) -> Result<(), String> {
         .ok()
         .and_then(|t| toml::from_str(&t).map_err(|e| log::error(&format!("core.toml: {e}"))).ok())
         .unwrap_or_default();
-    api::start(&config.api_bind);
+    api::start(&config.api_bind, &config.api_token);
 
     let perms_path = paths.permissions();
     if !perms_path.exists() {

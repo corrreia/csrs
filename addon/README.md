@@ -30,6 +30,37 @@ Checks before building: `csrs-core`'s tests fail if the layout loses an id or
 variable the core draws, and [PanoramaHUD-Skills](https://github.com/Next-il/PanoramaHUD-Skills)'
 `validate.py` catches CSS that Panorama would silently drop.
 
+## Looking at it without the game
+
+`tools/panorama/preview.py` renders the kit in a browser, from real state:
+
+```sh
+# what a player's screen shows right now (any slot, bots included)
+tools/console.sh "cr_hudread panorama/layout/custom_game/csrs_ui.xml 3" > build/preview/states/hub.txt
+python3 tools/panorama/preview.py addon --state build/preview/states/*.txt --assets build/preview/assets
+```
+
+One screen per state and aspect ratio (5:4 and 16:9) on one page; a state can
+also be hand-written JSON (`{"classes": ["#win.open", ...], "vars": {...}}`).
+It translates Panorama's layout model to flexbox/grid, so it is good for
+spacing, sizes, states and hover/pressed styles; the game has the last word.
+`tools/panorama/extract_assets.py` pulls the game images the stylesheet points
+at out of a CS2 install (run it where the game is, e.g. on the server), so the
+preview shows the real icons, weapons and map screenshots.
+
+## Design rules
+
+- The window hangs from a fixed top edge and grows downwards: title, back
+  button and tabs never move between pages.
+- Tiles and grid buttons keep their size in four fixed columns.
+- Text is at least 13px (12 real pixels at 1280x1024).
+- What can be clicked answers client-side: hover and pressed styles, a short
+  transition, the game's own menu sounds (`sound:` in the stylesheet).
+- Only `opacity`, `transform`, `pre-transform-scale2d`, `position` and `clip`
+  are animated; `@keyframes` on `transform` do not run in a
+  `custom_hud_layout`, and `width`/`height`/`visibility` cannot be animated.
+- Toasts and banners draw above the window (`z-index` among siblings).
+
 ## Publishing (once, and after changes to these files)
 
 On Linux, no Workshop Tools needed:
