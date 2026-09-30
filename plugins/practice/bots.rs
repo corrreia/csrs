@@ -7,9 +7,11 @@
 //! time out. Right after placing a bot, the owner and the bot (which stand in
 //! the same place) don't collide until they no longer overlap.
 //!
-//! The game often answers `bot_add_<team>` with a second bot on the other
-//! team (it fills both sides). Practice mode owns the bots, so a bot that
-//! spawns with no request waiting for it is removed again (as MatchZy does).
+//! The game answers `bot_add_<team>` with two bots: the one asked for and an
+//! extra (on either team). Right after a request, a bot that spawns on a team
+//! with no request waiting for it is that extra, and is removed again (as
+//! MatchZy does). A bot's first spawn event comes before it is on a team: that
+//! one is ignored, the bot spawns again once it has joined.
 
 use std::collections::BTreeMap;
 
@@ -48,6 +50,8 @@ const K_REQUESTS: &str = "bot_requests";
 const K_BOTS: &str = "bots";
 const K_SEQ: &str = "bot_seq";
 const K_UNSTICK: &str = "unstick";
+/// Game time of the last `bot_add` (extras are only removed shortly after one).
+const K_LAST_ADD: &str = "bot_last_add";
 
 fn requests(ctx: &Ctx) -> Vec<Request> {
     ctx.kv().get(K_REQUESTS).unwrap_or_default()
@@ -76,6 +80,7 @@ fn add_bot(ctx: &Ctx, crouch: bool, boost: bool) -> Result<String> {
         v.retain(|r| now - r.at < timeout && now >= r.at);
         v.push(Request { id, owner: p, spot, crouch, boost, at: now, team: team as u8 });
     })?;
+    ctx.kv().set(K_LAST_ADD, &now)?;
     // The prac cfg sets these too; repeat them in case something reset them.
     for cmd in ["bot_quota_mode normal", "bot_stop 1", "bot_freeze 1", "bot_zombie 1", add] {
         ctx.server_command(cmd);
@@ -180,13 +185,50 @@ fn bot_disconnected(ctx: &mut Ctx, player: Player) -> Result<()> {
     Ok(())
 }
 
-/// Called from the player_spawn handler for bots (its team is known by then).
+/// What to do with a bot that just spawned.
+#[derive(Debug, PartialEq)]
+enum Spawned {
+    /// One of ours (already, or it just took a request): put it on its spot.
+    Place,
+    /// Not on a team yet (the spawn event at connect), or a bot that has
+    /// nothing to do with a recent `!bot`: leave it alone.
+    Ignore,
+    /// The extra bot the game added along with the one that was asked for.
+    Remove,
+}
+
+fn on_spawn(ours: bool, team: Team, claimed: impl FnOnce() -> bool, just_added: bool) -> Spawned {
+    if ours {
+        Spawned::Place
+    } else if !matches!(team, Team::Terrorist | Team::CounterTerrorist) {
+        Spawned::Ignore
+    } else if claimed() {
+        Spawned::Place
+    } else if just_added {
+        Spawned::Remove
+    } else {
+        Spawned::Ignore
+    }
+}
+
+/// Called from the player_spawn handler for bots.
 pub fn bot_spawned(ctx: &Ctx, bot: Player) -> Result<()> {
-    if !bots(ctx).contains_key(&bot.slot) && !claim(ctx, bot)? {
-        // Nobody asked for this one: the game's extra bot for the other team.
-        // `bot_kick <name>` also takes it out of bot_quota, so it isn't added back.
-        ctx.server_command(&format!("bot_kick {}", bot.name()));
-        return Ok(());
+    let ours = bots(ctx).contains_key(&bot.slot);
+    let window = util::config(ctx).bot_timeout_secs.clamp(1.0, 30.0) + 2.0;
+    let since = ctx.curtime() - ctx.kv().get::<f32>(K_LAST_ADD).unwrap_or(f32::MIN);
+    let mut failed = None;
+    let what = on_spawn(ours, bot.team(), || claim(ctx, bot).unwrap_or_else(|e| { failed = Some(e); false }), (0.0..=window).contains(&since));
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    match what {
+        Spawned::Ignore => return Ok(()),
+        Spawned::Remove => {
+            // `bot_kick <name>` also takes it out of bot_quota, so it isn't added back.
+            ctx.server_command(&format!("bot_kick {}", bot.name()));
+            return Ok(());
+        }
+        Spawned::Place => {}
     }
     // Let the game finish placing it at a spawn point first.
     ctx.schedule_in(Duration::from_millis(100), "place_bot", &bot.slot)?;
@@ -349,6 +391,21 @@ fn unstick_check(ctx: &mut Ctx, bot_slot: i32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spawns() {
+        let (t, ct) = (Team::Terrorist, Team::CounterTerrorist);
+        // A bot's first spawn event comes before it has a team: never judge it then.
+        assert_eq!(on_spawn(false, Team::None, || panic!("no claim before it has a team"), true), Spawned::Ignore);
+        // On a team with a request waiting: it is the one that was asked for.
+        assert_eq!(on_spawn(false, t, || true, true), Spawned::Place);
+        // On a team with nothing waiting, right after a !bot: the game's extra.
+        assert_eq!(on_spawn(false, ct, || false, true), Spawned::Remove);
+        // Nobody asked for a bot lately: not ours to remove.
+        assert_eq!(on_spawn(false, ct, || false, false), Spawned::Ignore);
+        // Ours respawning: back to its spot, no claim needed.
+        assert_eq!(on_spawn(true, t, || panic!("already ours"), false), Spawned::Place);
+    }
 
     #[test]
     fn requests_go_to_the_right_team() {
