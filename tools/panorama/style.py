@@ -263,7 +263,9 @@ class _Compiler:
         elif path.startswith("file://") and not path.startswith("file://{images}"):
             pass  # passthrough (e.g. hudalerts' file://{resources}/videos/x.webm): kept as is, not a reference
         elif path.startswith(("http://", "https://")):
-            pass  # a web address: kept as is (whether the game fetches it is up to the panel it is used in)
+            # Tried in game (2026-09-30): a custom_hud_layout does not fetch pictures from the web.
+            raise self.error("web addresses are not loaded by this HUD; ship the picture in the addon "
+                             "(panorama/images/custom_game/<name>.png -> s2r://panorama/images/custom_game/<name>_png.vtex)", sp)
         else:
             # Valve rewrites file://{images}/x.png to a compiled texture it builds as a child
             # resource; here an image is named by its compiled path (the addon build compiles

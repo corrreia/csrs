@@ -48,9 +48,9 @@ class AddonTest(unittest.TestCase):
 
     def test_outputs(self):
         self.assertTrue(set(EXPECTED) <= set(self.files), sorted(self.files))
-        # Layouts, stylesheets, the addon's own pictures (compiled) and videos (as they are).
+        # Layouts, stylesheets and the addon's own pictures (compiled).
         for path in self.files:
-            self.assertTrue(path.endswith((".vxml_c", ".vcss_c", "_png.vtex_c", ".webm")), path)
+            self.assertTrue(path.endswith((".vxml_c", ".vcss_c", "_png.vtex_c")), path)
 
     def test_pictures_keep_their_pixels(self):
         from panorama import texture

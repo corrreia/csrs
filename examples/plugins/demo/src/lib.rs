@@ -319,16 +319,16 @@ fn hudshow(ctx: &mut Ctx, args: Args) -> CmdResult {
     Ok(())
 }
 
-/// Shows (or hides: `!uilab off`) the kit's five lab boxes for the caller: a
-/// custom image, a web image, a game video, a custom video and a web image in
-/// an Image tag, each in its own layout. What renders is what this kind of HUD
-/// supports on that client.
+/// Shows (or hides: `!uilab off`) the kit's lab boxes for the caller: a custom
+/// image and a game video, each in its own layout, plus the sample picture in
+/// kit tiles and the addon's build code. (A video packed in the addon and
+/// pictures by web address were tried too and do not render: addon/README.md.)
 #[command("uilab", usage = "[off]", who = "player")]
 fn uilab(ctx: &mut Ctx, args: Args) -> CmdResult {
     let Some(p) = ctx.caller().player() else { return Ok(()) };
     let on = args.get(0) != Some("off");
     let mut shown = 0;
-    for n in 1..=5 {
+    for n in 1..=2 {
         let layout = format!("panorama/layout/custom_game/csrs_lab_{n}.xml");
         if let Some(hud) = Hud::get(&layout) {
             hud.set_class(Some(&p), "lab", "on", on);

@@ -139,8 +139,7 @@ def compile_style(source: bytes, rel: str, addon: str) -> tuple[bytes, list[str]
 
 def compile_addon(addon_dir: str, addon: str, log=print) -> dict:
     """Compile what is under `addon_dir`/panorama: layout/**/*.xml,
-    styles/**/*.css and images/**/*.png; videos/**/*.webm are packed as they
-    are. Returns {archive path: bytes}."""
+    styles/**/*.css and images/**/*.png. Returns {archive path: bytes}."""
     pano = os.path.join(addon_dir, "panorama")
     if not os.path.isdir(pano):
         raise CompileError("%s has no panorama/ folder" % addon_dir)
@@ -186,11 +185,10 @@ def compile_addon(addon_dir: str, addon: str, log=print) -> dict:
         log("compiled %-50s -> %s (%d bytes)" % (rel, texture.compiled_name(rel), len(data)))
     for rel in walk("images", (".jpg", ".jpeg", ".tga", ".psd", ".gif", ".webp")):
         raise CompileError("%s: only PNG images can be compiled; convert it to PNG" % rel)
-    for rel in walk("videos", (".webm",)):
-        if rel != rel.lower() or " " in rel:
-            raise CompileError("%s: use lower-case names without spaces for videos" % rel)
-        out[rel] = read(rel)
-        log("packed   %-50s (%d bytes)" % (rel, len(out[rel])))
+    for rel in walk("videos", (".webm", ".mp4", ".gif")):
+        # Tried in game (2026-09-30): a .webm packed in the addon does not play, only the
+        # videos the game itself ships as loose files (file://{resources}/videos/<name>.webm).
+        raise CompileError("%s: videos cannot be shipped in the addon (the game only plays its own)" % rel)
 
     # Reference checks: what a stylesheet or layout names inside the addon must be in it.
     for rel, refs in all_refs.items():

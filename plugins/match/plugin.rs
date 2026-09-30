@@ -1,22 +1,29 @@
 //! Match: competitive match management for CS2 (a Rust re-implementation of
 //! the match part of MatchZy, MIT).
 //!
-//! Warmup (ready system) -> knife round (optional) -> side choice (!stay /
-//! !switch) -> live (pauses, backups, demo) -> ended (summary, history) ->
-//! warmup. Halftime and overtime are handled by the game.
+//! Idle -> match mode (ready-up) -> knife round (optional) -> side choice
+//! (!stay / !switch) -> live (pauses, backups, demo) -> ended (summary,
+//! history) -> idle. Halftime and overtime are handled by the game.
+//!
+//! Match mode is the starting flag: nothing of a match happens until an admin
+//! turns it on (`!match`, or by setting up a series, starting the veto or
+//! `!start`). Only then can players ready up, do the reminders and the
+//! ready-up panel appear, and can a veto start. It goes off when the match
+//! (or the series) is over, or with `!endmatch`.
 //!
 //! All state lives in the host's memory store (`ctx.kv()`), match history in
 //! the persistent store, so hot reloads never lose a running match.
 //!
 //! Exports for other plugins (e.g. `practice`):
-//! - `state(()) -> String`: "warmup" | "knife" | "side_choice" | "live" | "paused" | "ended"
+//! - `state(()) -> String`: "idle" | "warmup" (ready-up) | "knife" | "side_choice" | "live" | "paused" | "ended"
 //! - `is_live(()) -> bool`: true during knife, side choice, live and paused.
 //!
-//! Practice interplay: when a match goes to knife or live we call
-//! `practice::stop("match starting")` (ignored if practice isn't loaded). When
-//! everyone is ready (or on `!start`) and `practice::is_active` is true, the
-//! match does NOT start by itself: players are told and an admin must use
-//! `!start force`, which stops practice mode and starts the match.
+//! Practice and matches are separate modes. While practice mode is on, match
+//! mode can't be turned on, nobody can ready up and no series or veto can
+//! start (the one way through is an admin's `!start force`, which ends
+//! practice and starts the match); while match mode is on, practice mode
+//! can't start. When a match goes to knife or live we also call
+//! `practice::stop("match starting")` (ignored if practice isn't loaded).
 //!
 //! Series (BO1/BO2/BO3/BO5 with map veto, `veto.rs` / `series.rs`) and coaches
 //! (`coach.rs`) build on the same flow. Extra export:
@@ -213,12 +220,45 @@ fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
     info!("{}", colors::strip(&ctx.t(None, key, args)));
 }
 
-/// True while a ready-up is really going on: warmup, and either someone is
-/// ready (or a team was forced ready), or there are at least two players on the
-/// teams and nobody is practising. One person alone on the server, or people in
-/// practice mode, are not waiting for a match.
-fn ready_up_on(ctx: &Ctx, s: &MatchState, r: &Roster) -> bool {
-    s.phase == Phase::Warmup && (!s.ready.is_empty() || !s.forced.is_empty() || (r.ct.0 + r.t.0 >= 2 && !practice_active(ctx)))
+/// True while a ready-up is going on: match mode is on and the match hasn't started.
+fn ready_up_on(_ctx: &Ctx, s: &MatchState, _r: &Roster) -> bool {
+    s.ready_up()
+}
+
+/// Match mode on or off (see `MatchState::open`).
+pub(crate) fn set_match_open(ctx: &Ctx, open: bool) {
+    let mut s = load_state(ctx);
+    if s.open != open {
+        s.open = open;
+        if !open {
+            s.ready.clear();
+            s.forced.clear();
+        }
+        save_state(ctx, &s);
+    }
+}
+
+/// Practice mode and match mode have nothing to do with each other: while
+/// people practise, nothing of a match may start. The refusal, if so.
+pub(crate) fn practice_blocks(ctx: &Ctx) -> Option<Outcome> {
+    practice_active(ctx).then(|| fail(ctx, "match_practice", &[]))
+}
+
+/// The series is kept on disk, match mode in memory: after a restart or a hot
+/// reload they can disagree. A series that was being set up or vetoed without
+/// match mode is stale and dropped; one that is being played turns it on.
+fn sync_series(ctx: &Ctx) {
+    let ser = veto::load(ctx);
+    let open = load_state(ctx).open;
+    match ser.stage {
+        series::Stage::Setup | series::Stage::Veto if !open => {
+            info!("dropping a series left in {:?} without match mode", ser.stage);
+            // Also closes a veto board someone still has open.
+            veto::cancel(ctx);
+        }
+        series::Stage::Playing if !open => set_match_open(ctx, true),
+        _ => {}
+    }
 }
 
 /// The ready-up panel (UI kit): who is ready, and the player's own state. It
@@ -417,6 +457,8 @@ fn reset_to_warmup(ctx: &Ctx, keep_names: bool) {
         coach::clear(ctx);
     }
     s.reset(keep_names);
+    // The match is over and so is match mode, unless the series has more maps.
+    s.open = veto::load(ctx).stage == series::Stage::Playing;
     save_state(ctx, &s);
     let c = config(ctx);
     apply_warmup_names(ctx, &s, &c);
@@ -430,6 +472,7 @@ fn start_match(ctx: &Ctx) -> bool {
     if s.phase != Phase::Warmup {
         return false;
     }
+    s.open = true;
     let (date, time) = game::now();
     let id = format!("{date}_{time}");
     let ser = veto::load(ctx);
@@ -534,7 +577,7 @@ fn apply_live_names(ctx: &mut Ctx, id: String) {
 /// If both teams are ready, starts the match (unless practice mode is on).
 fn check_start(ctx: &Ctx) {
     let s = load_state(ctx);
-    if s.phase != Phase::Warmup {
+    if !s.ready_up() {
         return;
     }
     let c = config(ctx);
@@ -598,6 +641,7 @@ fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
             ctx.schedule_in_map(Duration::from_secs(1), "enter_warmup", &())?;
         }
     }
+    sync_series(ctx);
     // One repeating reminder timer; timers survive hot reloads, so replace the old one.
     if let Some(id) = ctx.kv().get::<u64>(REMINDER_KEY) {
         ctx.cancel(TimerId(id));
@@ -620,11 +664,14 @@ fn map_started(ctx: &mut Ctx) {
     if s.phase != Phase::Warmup {
         info!("map changed during a match ({}): back to warmup", s.export_name());
         ctx.kv().remove(RECORDING_KEY);
+        let open = s.open;
         s.reset(true);
+        s.open = open;
     }
     s.ready.clear();
     s.forced.clear();
     save_state(ctx, &s);
+    sync_series(ctx);
     // Let server.cfg / gamemode cfgs run first.
     let _ = ctx.schedule_in_map(Duration::from_secs(2), "enter_warmup", &());
 }
@@ -653,6 +700,8 @@ fn reminder(ctx: &mut Ctx) {
     show_info(ctx);
     let s = load_state(ctx);
     match s.phase {
+        // Match mode off: nothing to remind anyone of.
+        Phase::Warmup if !s.open => {}
         Phase::Warmup => {
             if veto::remind(ctx) {
                 return;
@@ -943,10 +992,23 @@ fn announced(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> Outcome {
 // Player actions
 // ---------------------------------------------------------------------------
 
+/// Why nobody can ready up right now (None: they can).
+fn ready_closed(ctx: &Ctx, s: &MatchState) -> Option<Outcome> {
+    if s.phase != Phase::Warmup {
+        Some(fail(ctx, "ready_unavailable", &[]))
+    } else if practice_active(ctx) {
+        Some(fail(ctx, "ready_practice", &[]))
+    } else if !s.open {
+        Some(fail(ctx, "match_off", &[]))
+    } else {
+        None
+    }
+}
+
 fn do_ready(ctx: &Ctx, p: Player) -> Outcome {
     let mut s = load_state(ctx);
-    if s.phase != Phase::Warmup {
-        return fail(ctx, "ready_unavailable", &[]);
+    if let Some(no) = ready_closed(ctx, &s) {
+        return no;
     }
     let side = side_of(p);
     if side != TEAM_CT && side != TEAM_T {
@@ -969,8 +1031,8 @@ fn do_ready(ctx: &Ctx, p: Player) -> Outcome {
 
 fn do_unready(ctx: &Ctx, p: Player) -> Outcome {
     let mut s = load_state(ctx);
-    if s.phase != Phase::Warmup {
-        return fail(ctx, "ready_unavailable", &[]);
+    if let Some(no) = ready_closed(ctx, &s) {
+        return no;
     }
     if !s.set_ready(ready_key(p), false) {
         return fail(ctx, "ready_not_ready", &[]);
@@ -1115,6 +1177,7 @@ fn do_start(ctx: &Ctx, force: bool) -> Outcome {
     match veto::load(ctx).stage {
         series::Stage::Setup => {
             stop_practice(ctx);
+            set_match_open(ctx, true);
             return veto::start_veto(ctx);
         }
         series::Stage::Veto => return fail(ctx, "veto_already", &[]),
@@ -1128,12 +1191,30 @@ fn do_start(ctx: &Ctx, force: bool) -> Outcome {
     out
 }
 
+/// `match`: turn match mode on (open the ready-up).
+fn do_open(ctx: &Ctx) -> Outcome {
+    let s = load_state(ctx);
+    if s.phase != Phase::Warmup {
+        return fail(ctx, "start_in_progress", &[]);
+    }
+    if s.open {
+        return fail(ctx, "match_already_on", &[]);
+    }
+    if let Some(no) = practice_blocks(ctx) {
+        return no;
+    }
+    set_match_open(ctx, true);
+    let out = announced(ctx, "match_on", &[]);
+    show_info(ctx);
+    out
+}
+
 /// Force-ready a team: "ct", "t" or "all".
 fn do_forceready(ctx: &Ctx, team: &str) -> Outcome {
     let who = ctx.caller();
     let mut s = load_state(ctx);
-    if s.phase != Phase::Warmup {
-        return fail(ctx, "ready_unavailable", &[]);
+    if let Some(no) = ready_closed(ctx, &s) {
+        return no;
     }
     let sides: &[u8] = match team.to_ascii_lowercase().as_str() {
         "" | "all" | "both" => &[TEAM_CT, TEAM_T],
@@ -1159,11 +1240,24 @@ fn do_forceready(ctx: &Ctx, team: &str) -> Outcome {
 }
 
 fn do_endmatch(ctx: &Ctx) -> Outcome {
-    if load_state(ctx).phase == Phase::Warmup {
-        return fail(ctx, "end_no_match", &[]);
+    let s = load_state(ctx);
+    if s.phase == Phase::Warmup {
+        if !s.open {
+            return fail(ctx, "end_no_match", &[]);
+        }
+        // Still readying up: match mode off, and a series that hasn't started with it.
+        if matches!(veto::load(ctx).stage, series::Stage::Setup | series::Stage::Veto) {
+            veto::cancel(ctx);
+        }
+        set_match_open(ctx, false);
+        let out = announced(ctx, "match_closed", &[]);
+        show_info(ctx);
+        return out;
     }
     let out = announced(ctx, "end_admin", &[]);
     reset_to_warmup(ctx, false);
+    // An admin ended it: match mode is over even in the middle of a series.
+    set_match_open(ctx, false);
     out
 }
 
@@ -1184,6 +1278,7 @@ fn do_restartmatch(ctx: &Ctx) -> Outcome {
     }
     stop_recording(ctx);
     s.reset(false);
+    s.open = true;
     s.custom_names = [Some(ct), Some(t)];
     save_state(ctx, &s);
     let out = announced(ctx, "restart_admin", &[]);
@@ -1321,7 +1416,7 @@ fn limit(ctx: &Ctx, who: Caller, enabled: bool, max: u32) -> String {
 // Exports (contract used by the `practice` plugin)
 // ---------------------------------------------------------------------------
 
-/// "warmup" | "knife" | "side_choice" | "live" | "paused" | "ended"
+/// "idle" (match mode off) | "warmup" (ready-up) | "knife" | "side_choice" | "live" | "paused" | "ended"
 #[export]
 fn state(ctx: &mut Ctx, _req: ()) -> Result<String> {
     Ok(load_state(ctx).export_name().to_string())

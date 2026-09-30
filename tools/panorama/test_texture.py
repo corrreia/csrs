@@ -187,19 +187,26 @@ class AddonTests(unittest.TestCase):
                 f.write(data)
         return d
 
-    def test_images_and_videos_are_built(self):
+    def test_images_are_built(self):
         png = texture.write_png(8, 8, picture(8, 8))
         css = '.x { background-image: url("s2r://panorama/images/custom_game/logo_png.vtex"); }\n'
-        css += '.y { background-image: url("file://{resources}/videos/custom_game/intro.webm"); }\n'
-        css += '.z { background-image: url("https://example.com/banner.png"); }\n'
-        d = self.addon(css, {"panorama/images/custom_game/logo.png": png, "panorama/videos/custom_game/intro.webm": b"\x1aE\xdf\xa3fake"})
+        css += '.y { background-image: url("file://{resources}/videos/linemap.webm"); }\n'
+        d = self.addon(css, {"panorama/images/custom_game/logo.png": png})
         out = compiler.compile_addon(d, "a", log=lambda *_: None)
         self.assertEqual(texture.decode_texture(out["panorama/images/custom_game/logo_png.vtex_c"])[:2], (8, 8))
-        self.assertEqual(out["panorama/videos/custom_game/intro.webm"], b"\x1aE\xdf\xa3fake")
-        # The stylesheet names the picture as a resource; the video and the web address pass through.
+        # The stylesheet names the picture as a resource; a game video passes through.
         style = Resource.parse(out["panorama/styles/custom_game/a.vcss_c"])
         refs = [w.value for w in kv3.decode(style.block("RED2").data).root["m_WeakReferenceList"]]
         self.assertEqual(refs, ["panorama/images/custom_game/logo_png.vtex"])
+
+    def test_what_the_game_does_not_show_is_refused(self):
+        # Both were tried in game and do not render: say so at build time.
+        d = self.addon('.z { background-image: url("https://example.com/banner.png"); }\n', {})
+        with self.assertRaisesRegex(Exception, "web addresses are not loaded"):
+            compiler.compile_addon(d, "a", log=lambda *_: None)
+        d = self.addon(".x { width: 1px; }\n", {"panorama/videos/custom_game/intro.webm": b"\x1aE\xdf\xa3fake"})
+        with self.assertRaisesRegex(compiler.CompileError, "videos cannot be shipped"):
+            compiler.compile_addon(d, "a", log=lambda *_: None)
 
     def test_a_missing_picture_is_an_error(self):
         d = self.addon('.x { background-image: url("s2r://panorama/images/custom_game/nope_png.vtex"); }\n', {})

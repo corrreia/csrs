@@ -5,6 +5,7 @@ not_active = "Practice mode is off. An admin can start it with {green}!prac{defa
 must_be_alive = "You need to be alive to do that."
 already_active = "Practice mode is already on."
 match_in_progress = "{red}A match is in progress{default} ({state}), so practice mode can't start now."
+match_mode_on = "{red}Match mode is on{default} (players are readying up), so practice mode can't start. An admin ends it with {green}!endmatch{default}."
 practice_on = "{green}Practice mode ON{default} (started by {name})."
 practice_off = "{red}Practice mode OFF{default} (stopped by {name})."
 practice_off_reason = "{red}Practice mode OFF{default}: {reason}"

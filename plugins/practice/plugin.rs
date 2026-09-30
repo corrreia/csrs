@@ -43,7 +43,10 @@ permissions! {
 
 /// Match states in which practice mode can't start. "paused" counts: a paused
 /// match is still a match in progress.
-const MATCH_BUSY: &[&str] = &["knife", "side_choice", "live", "paused"];
+/// States of the match plugin in which practice mode can't start: a match is
+/// running, or match mode is on and players are readying up ("warmup"; "idle"
+/// is match mode off). Practice and matches are separate modes.
+const MATCH_BUSY: &[&str] = &["warmup", "knife", "side_choice", "live", "paused"];
 
 const K_HINT_TIMER: &str = "hint_timer";
 const K_HINT_N: &str = "hint_n";
@@ -147,7 +150,8 @@ fn prac(ctx: &mut Ctx) -> Result<String> {
     if let Ok(state) = state
         && MATCH_BUSY.contains(&state.as_str())
     {
-        return Err(util::tr(ctx, "match_in_progress", &[("state", &state)]).into());
+        let key = if state == "warmup" { "match_mode_on" } else { "match_in_progress" };
+        return Err(util::tr(ctx, key, &[("state", &state)]).into());
     }
     enter(ctx)?;
     let by = ctx.caller().name();
