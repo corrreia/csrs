@@ -58,9 +58,18 @@ Changed 2026-09-30 (later the same day), after playing it:
   the entity is created 2 s after map start, plugin compilation runs at idle priority, and
   the core logs handlers >= 12 ms and its own spans >= 8 ms (`slow ...`).
 - The addon is built and published from Linux (`make workshop`, SteamCMD without root).
+- **Feel.** A browser preview (`tools/panorama/preview.py`, real state from `cr_hudread`,
+  game images via `extract_assets.py`) made it possible to look at the kit without the
+  game; the stylesheet was redone with it: fixed top edge, fixed four-column tiles and
+  buttons, larger type, icons above captions, hover/pressed states, short transitions,
+  stock menu sounds, toasts above the window. Forms whose remaining parameters are small
+  choices are one screen. A client's state is re-sent 1.5 s after `player_connect_full`
+  (classes set before its layout exists are dropped, and the entity only ships diffs).
+- The host's own words follow the player's language (en, pt built in; `configs/lang`).
+- The HTTP API takes an optional `api_token` (Bearer); the default stays no auth on localhost.
+- The project is a git repository (GitHub, private); hl2sdk and metamod-source are submodules.
 
-Open: async actions (answer later), translating the generated UI's own words,
-multi-select parameters, a real-screen pass
+Open: async actions (answer later), multi-select parameters, a real-screen pass
 over colours/overlaps (user plays 1280x1024 stretched).
 
 Not done: CSS admin importer (by request), gamedata auto-update,

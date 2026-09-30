@@ -116,8 +116,11 @@ pub struct Config {
     pub ui_enabled: bool,
     /// The kit's layout path inside the addon.
     pub ui_layout: String,
-    /// HTTP API listen address ("" = off). No authentication: keep it private.
+    /// HTTP API listen address ("" = off).
     pub api_bind: String,
+    /// Token every API request must send (`Authorization: Bearer <token>`).
+    /// Empty = no authentication: only safe while `api_bind` stays on 127.0.0.1.
+    pub api_token: String,
 }
 
 impl Default for Config {
@@ -133,6 +136,7 @@ impl Default for Config {
             ui_enabled: true,
             ui_layout: "panorama/layout/custom_game/csrs_ui.xml".into(),
             api_bind: "127.0.0.1:27080".into(),
+            api_token: String::new(),
         }
     }
 }

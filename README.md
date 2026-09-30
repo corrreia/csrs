@@ -291,7 +291,7 @@ fn bans(ctx: &mut Ctx, #[param(default = "1")] page: u32) -> View {
 | Surface | What you get |
 |---|---|
 | Console / chat | `cr_ban <target> <length> [reason...]` and `!ban ...`: parsing, usage and errors from the parameter types |
-| UI | typing the command without its arguments opens its form: each parameter in one window (player list, preset buttons, choices as tiles or buttons, yes/no, or typing in chat), a confirmation, then the result as a toast. The same form opens from tiles and buttons that name the action. Every action is also on the "Commands" page of `!menu`, and the ones that take a player on its "Players" page |
+| UI | typing the command without its arguments opens its form: a page for what needs a list (players, picture tiles), then everything else on one screen (a row of buttons per parameter, typing in chat for anything not listed, and the button that runs it), then the result as a toast. The same form opens from tiles and buttons that name the action. Every action is also on the "Commands" page of `!menu`, and the ones that take a player on its "Players" page |
 | HTTP API | `POST /api/<plugin>/ban` with `{"target": "#3", "length": "1d"}`; views are `GET /api/<plugin>/bans?page=2`; `GET /api` and `/api/openapi.json` describe everything |
 
 Parameter types: `Player` (one online player), `Players` (`@all`, `@ct`...),
@@ -311,10 +311,11 @@ Translations: `action.<name>`, `action.<name>.summary`, `action.<name>.confirm`,
 
 Custom screens stay possible (`csrs::ui` windows), and windows opened from the
 hub take the hub's frame (size and position) unless they call `.floating()`,
-so everything looks like one app. The HTTP API has **no authentication** (calls
-run as the server console): it listens on `api_bind` from core.toml
-(`127.0.0.1:27080` by default); put it behind something that authenticates
-before exposing it.
+so everything looks like one app. The HTTP API runs calls as the server
+console and listens on `api_bind` from core.toml (`127.0.0.1:27080` by
+default). Out of the box it has **no authentication**, which is only safe on
+localhost; set `api_token` in core.toml and every request needs
+`Authorization: Bearer <token>`.
 
 ### The `!menu` hub
 
@@ -363,6 +364,11 @@ order, title or `hidden`; `hide = ["demo.*"]` drops a whole plugin. `cr_menu
 Pictures: `.weapon(..)`, `.map(..)`, `.icon(..)` (the game's ~500 UI icons,
 listed in `addon/ui_icons.txt`) or `.glyph("5v5")`. Players without the UI kit
 get the same tiles as a chat menu. `ui::open_hub(p)` opens it from code.
+
+The menu's own words (Players, Commands, Cancel...) follow each player's game
+language: English and Portuguese are built in, and
+`configs/lang/<language>.toml` (`de.toml`, ...) changes them or adds a
+language (keys in `crates/csrs-core/lang/en.toml`).
 
 ### Custom layouts (`csrs::hud`)
 
