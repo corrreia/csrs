@@ -67,7 +67,7 @@ tools/uitest.py -k inline -v # one check, showing every click
 ```
 
 It opens the menu for an empty player slot, presses buttons with
-`crs_uiclick`, reads back what the HUD entity holds for that slot (the classes
+`cr_uiclick`, reads back what the HUD entity holds for that slot (the classes
 and texts a client would be sent) and checks what each action was called
 with. It also checks the server log for errors during the run, and ends with
 the list of things only a person in game can check (what the client draws,
@@ -146,7 +146,7 @@ changes the game. Two tools:
 - `tools/cs2_update_watch.sh --install root@<server>` installs an hourly job on
   a test server: it updates CS2 (LinuxGSM), and for each new build puts back
   the Metamod line updates remove from `gameinfo.gi`, restarts, runs the
-  signature check, `crs_selftest` (offsets, schema, engine interfaces) and lists
+  signature check, `cr_selftest` (offsets, schema, engine interfaces) and lists
   plugins that didn't load. Reports: `/root/csrs-update-reports/<build>.txt`
   (`latest.txt`), one line in syslog (`journalctl -t csrs-watch`).
 
@@ -157,7 +157,7 @@ changes the game. Two tools:
 | `match` | Competitive matches (MatchZy port): ready system, knife round + side choice, pauses (tactical/tech/admin), round backups + restore, demo recording, team names, match history, coaches, BO1/BO2/BO3/BO5 series with map veto (captains, side picks, team lock, auto map change) | `!match` (turn match mode on: only then can players ready up) `!coach [ct\|t]` `!uncoach` `!series <bo1\|bo2\|bo3\|bo5\|off>` `!veto` `!skipveto <maps>` `!seriescaptain <1\|2> <player>` `!ban <map>` `!pick <map\|ct\|t>` `!seriesstatus` `!ready` `!unready` `!start [force]` `!stay` `!switch` `!pause` `!tech` `!unpause` `!restore <n>` `!backups` `!team1/2 <name>` `!endmatch` `!restartmatch` `!matchstatus` `!matchsettings` `!lastmatch`; also `.ready`-style dot commands |
 | `practice` | Practice mode (MatchZy port) with an on-screen window, status strip and toasts on the UI kit (`!menu`): prac cfg, saved grenade lineups per map (menu) + lineup codes, throw history, rethrow for every grenade (the game's own projectile factories; signatures in `plugins/practice/gamedata.json`), throw delay, saved positions, fast-forward, dry run, boost bots, best/worst spawn, spawn beams, no-flash, break/solid/impacts/trajectory toggles, practice bots, noclip/god, clear nades, spawns, stopwatch | `!throwindex` `!lastindex` `!delay` `!importnade` `!savepos` `!loadpos` `!ff` `!dryrun` `!boost` `!crouchboost` `!bestspawn` `!worstspawn` `!showspawns` `!hidespawns` `!noflash` `!break` `!solid` `!impacts` `!traj` `!fas` `!prac` `!exitprac` `!savenade` `!nades` `!loadnade` `!delnade` `!last` `!back` `!forward` `!rethrow` `!bot` `!crouchbot` `!nobots` `!noclip` `!god` `!clear` `!spawn` `!timer` `!ct` `!t` `!spec` `!prachelp` |
 | `admin` | Server administration, all as actions (console, chat, the HTTP API; in `!menu` one tile per area in the Admin section plus the Players page): players (kick, slay, respawn, team), punishments (ban/banid/unban, mute/gag/silence and their undo) stored by SteamID64 with expiry and enforced on connect, voice and chat, immunity levels, maps (change, map vote with a live vote card), server (restart, warmup, pause, bots, cheats, announcements), plugins (load/reload/unload), permission groups, and an audit log | `!players` `!kick` `!ban` `!banid` `!unban` `!mute` `!gag` `!silence` `!unmute` `!ungag` `!unsilence` `!bans` `!slay` `!respawn` `!team` `!map` `!mapvote` `!vote` `!cancelvote` `!restartgame` `!reloadmap` `!warmup` `!endwarmup` `!pausematch` `!unpausematch` `!addbot` `!kickbots` `!cheats` `!announce` `!pluginlist` `!loadplugin` `!reloadplugin` `!unloadplugin` `!groups` `!setgroup` `!adminlog` `!admin` |
-| `inventory` | Skins, knives, gloves, agents, pins, music kits and StatTrak from inventory.cstrike.app (Inventory Simulator port; detours `GetItemInLoadout` and `GiveNamedItem`) | `!ws`, admin `crs_inventory_wscheck <steamid>` |
+| `inventory` | Skins, knives, gloves, agents, pins, music kits and StatTrak from inventory.cstrike.app (Inventory Simulator port; detours `GetItemInLoadout` and `GiveNamedItem`) | `!ws`, admin `cr_wscheck <steamid>` |
 
 `match` and `practice` cooperate through exports: `match` exposes `state` /
 `is_live`, `practice` exposes `is_active` / `stop`. Practice can't start during a
@@ -177,7 +177,7 @@ alone if the other isn't installed. Copy a folder into
 4. Consider `sv_hibernate_when_empty 0`: while the server hibernates no frames
    run, so file watching and timers pause until someone joins.
 
-Check with `meta list` and `crs_plugins list`.
+Check with `meta list` and `cr_plugins list`.
 
 ## Writing a plugin
 
@@ -245,7 +245,7 @@ automatically.
 
 | Attribute | Runs when | Extra parameters |
 |---|---|---|
-| `#[command("name", permission, usage, description, min_args, who)]` | `crs_<plugin>_name` in console (`crs_<name>` when the command is the plugin's own name), `!name` / `/name` (silent) in chat | `Args` |
+| `#[command("name", permission, usage, description, min_args, who)]` | `cr_name` in console, `!name` / `/name` (silent) in chat | `Args` |
 | `#[command_listener("jointeam")]` (or `"*"`) | before any command, including game commands; can block | `Args` |
 | `#[event("player_death")]` or `#[event] fn f(ctx, ev: EventPlayerDeath)` | a game event fired | `Event` / typed event |
 | `#[event_pre(...)]` | before a game event fires; can modify or block | `Event` / typed event |
@@ -272,7 +272,7 @@ remap any command's permission node in `configs/command_overrides.toml`.
 | `ctx.kv()` | memory; survives hot reloads, cleared on server restart |
 | `ctx.store()` | disk (`data/<plugin>/store.json`); survives restarts |
 | `player.data()` | per player; cleared on disconnect |
-| `ctx.config::<T>()` | settings: `config.toml` + console variables (see below) |
+| `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below) |
 | `ctx.files()` | the plugin's own files in its data folder (see below) |
 | `ctx.schedule_in/every(time, "handler", &payload)` | host timers; survive reloads |
 | `ctx.spawn(..)` + `ctx.poster().post("handler", &v)` | background work; joined on unload |
@@ -281,21 +281,12 @@ Values are MessagePack-encoded serde types, so a new plugin version can read
 what the old one stored. Globals/statics are wiped on every reload, as with
 Workers.
 
-### Console names
+### Settings: `config.toml`, and `crs_<plugin>_<setting>` for server.cfg
 
-Every command has a chat name and a console name. Chat is short: `!ban`,
-`/ban` (silent). The console name carries the plugin, so it never clashes and
-server cfg files and RCON scripts can rely on it: `crs_<plugin>_<command>`
-(`crs_admin_ban`, `crs_match_ready`, `crs_practice_bot`), or just
-`crs_<command>` when the command is the plugin's name or already starts with it
-(`crs_admin`, `crs_uitest_read`). The core's own are `crs_<command>`
-(`crs_plugins`, `crs_selftest`, `crs_menu`, `crs_1`..`crs_0`). If two plugins
-use the same chat name, the first keeps it and the other answers to
-`!<plugin>_<command>`. `crs_help` lists everything with both names. The prefix
-is `command_prefix` in core.toml. A plugin that runs csrs commands itself uses
-the chat name: `ctx.run_command("plugins reload match")` (as the console).
-
-### Settings: one file per plugin, also on the console
+Two kinds of console names: `cr_<command>` are commands people run (`cr_ban`,
+`cr_plugins`; `!ban` in chat), `crs_<plugin>_<setting>` are plugin settings,
+what goes in `server.cfg` or a map cfg to configure a plugin
+(`crs_match_knife_round 0`).
 
 ```rust
 /// Retakes settings.                         // -> the file's first comment
@@ -317,14 +308,16 @@ let s = ctx.config::<Settings>()?;            // cheap: the file is re-read only
   setting's comment. Settings a newer version adds are appended; values, order
   and the admin's own comments are never touched (settings without any comment
   get theirs).
-- **The console**: every plain setting (true/false, number, text) is also a
-  console variable, `crs_<plugin>_<setting>` (`crs_retakes_plant_after`), from
-  the moment the plugin loads. Lists and tables stay in the file.
-- **One rule: the file is home, the latest change wins.** A change from the
-  console, RCON or a cfg file run while the server is up is saved to
-  `config.toml`; an edit of the file updates the console variable.
-  `server.cfg` / `autoexec.cfg` run at startup, before plugins load, so csrs
-  settings go in `config.toml`, not there.
+- **The console variables**: every plain setting (true/false, number, text) is
+  also `crs_<plugin>_<setting>` (`crs_retakes_plant_after`). Lists and tables
+  stay in the file. csrs creates them from each plugin's `config.toml` when the
+  server starts, before `autoexec.cfg` / `server.cfg` run, so those files can
+  set them even though plugins finish compiling later. (A plugin's very first
+  start has no `config.toml` yet: its variables exist from the moment it loads.)
+- **One rule: the latest change wins, and `config.toml` always has it.** A value
+  set by a cfg file, the console or RCON is saved to `config.toml`; an edit of
+  the file updates the console variable. A cfg that sets a setting on every
+  map start (`server.cfg`) therefore always has the last word.
 
 ### Files
 
@@ -442,7 +435,7 @@ fn bans(ctx: &mut Ctx, #[param(default = "1")] page: u32) -> View {
 
 | Surface | What you get |
 |---|---|
-| Console / chat | `crs_admin_ban <target> <length> [reason...]` and `!ban ...`: parsing, usage and errors from the parameter types |
+| Console / chat | `cr_ban <target> <length> [reason...]` and `!ban ...`: parsing, usage and errors from the parameter types |
 | UI | typing the command without its arguments opens its form: a page for what needs a list (players, picture tiles), then everything else on one screen (a row of buttons per parameter, typing in chat for anything not listed, and the button that runs it), then the result as a toast. The same form opens from tiles and buttons that name the action. Every action is also on the "Commands" page of `!menu`, and the ones that take a player on its "Players" page |
 | HTTP API | `POST /api/<plugin>/ban` with `{"target": "#3", "length": "1d"}`; views are `GET /api/<plugin>/bans?page=2`; `GET /api` and `/api/openapi.json` describe everything |
 
@@ -471,7 +464,7 @@ localhost; set `api_token` in core.toml and every request needs
 
 ### The `!menu` hub
 
-Every csrs server has `!menu` (one key opens and closes it: `bind n crs_menu`).
+Every csrs server has `!menu` (one key opens and closes it: `bind n cr_menu`).
 It is the players' menu, so it is **curated, not generated**: an action is a
 command and an API endpoint, and it is on the menu only if its plugin puts a
 tile there. That keeps it small however many plugins are loaded.
@@ -510,7 +503,7 @@ by plugin: the UI's `!help`) and **On-screen UI** (turn the kit off).
 
 The server owner has the last word in `configs/menu.toml` (written on first
 run): the sections and their order, and per tile (`<plugin>.<id>`) its section,
-order, title or `hidden`; `hide = ["demo.*"]` drops a whole plugin. `crs_menu
+order, title or `hidden`; `hide = ["demo.*"]` drops a whole plugin. `cr_menu
 <slot>` in the server console lists the tiles a slot sees with their ids.
 
 Pictures: `.weapon(..)`, `.map(..)`, `.icon(..)` (the game's ~500 UI icons,
@@ -555,7 +548,7 @@ fn give_weapon(ctx: &mut Ctx, weapon: String) -> Result<()> {
 ```
 
 Players choose with `!1`..`!9` (8/9 page, 0 exits) or the bindable
-`crs_1`..`crs_0`. Menus are host-owned, so they survive hot reloads.
+`cr_1`..`cr_0`. Menus are host-owned, so they survive hot reloads.
 
 `ctx.t(Some(player), "welcome", &[("name", &player.name())])` looks the key up
 in `lang/<player language>.toml|json` (from their `cl_language`), falling back
@@ -619,14 +612,14 @@ wins otherwise. Unset nodes fall back to the plugin-declared default
 (`true`, `false`, `op` = has `csrs.op`, `not_op`), and anything else is denied.
 The server console always passes.
 
-Admin commands (console `crs_perms`, chat `!perms`):
+Admin commands (console `cr_perms`, chat `!perms`):
 
 ```
-crs_perms user <steamid|#slot|name> info | check <node> | set <node> [true|false] [map=x] [--temp 2h]
+cr_perms user <steamid|#slot|name> info | check <node> | set <node> [true|false] [map=x] [--temp 2h]
          | unset <node> | parent add|remove <group> | meta <key> <value>
-crs_perms group <name> create | delete | info | set <node> ... | unset <node> | parent add|remove <g>
+cr_perms group <name> create | delete | info | set <node> ... | unset <node> | parent add|remove <g>
          | weight <n> | meta <key> <value>
-crs_perms groups | tree [prefix] | reload | verbose on|off
+cr_perms groups | tree [prefix] | reload | verbose on|off
 ```
 
 ### The manifest: what a plugin is, needs and may do
@@ -657,11 +650,11 @@ manifest too, and csrs reads it before any of the plugin's code runs.
 
 **Dependencies.** A plugin whose required dependency is not installed, failed
 to load, or is loaded in a version that doesn't match is not loaded; the
-reason is in the log, `crs_plugins list/info/errors`, the admin Plugins page and
+reason is in the log, `cr_plugins list/info/errors`, the admin Plugins page and
 `GET /api/plugins`. One whose dependencies are still compiling waits for them
 and loads right after. Optional dependencies only decide the order (two plugins
 may optionally use each other; match and practice do). A plugin that other
-loaded plugins require can't be unloaded (`crs_plugins unload` says who needs
+loaded plugins require can't be unloaded (`cr_plugins unload` says who needs
 it); deleting its files unloads them first, and they come back when it does.
 Calls between plugins still go through `ctx.call`, which fails quietly when the
 other plugin isn't there.
@@ -701,7 +694,7 @@ of the parts of Rust's standard library it uses): about 0.7 MB per plugin, and
 between separately built libraries, so plugins only share the C-level host
 table and copy data between each other (`ctx.call`). `plugin!` records the SDK
 version, its API level (how many host functions it knows) and the compiler;
-`crs_plugins info` shows them, and whether the plugin was installed as source
+`cr_plugins info` shows them, and whether the plugin was installed as source
 (rebuilt with this server's SDK) or as a compiled `.so` (keeps the SDK it was
 built with until its author rebuilds it). `strip_plugins = true` in core.toml
 builds plugins without debug info: about 10x smaller files, but crash
@@ -710,18 +703,18 @@ backtraces lose file and line numbers.
 ## Plugin management
 
 ```
-crs_plugins list | info <name> | load <name> | unload <name> | reload [name] | errors [name]
-crs_selftest     # checks gamedata offsets/signatures, schema fields, entity system,
+cr_plugins list | info <name> | load <name> | unload <name> | reload [name] | errors [name]
+cr_selftest     # checks gamedata offsets/signatures, schema fields, entity system,
                 # event manager and the usermessage pipeline; run it after CS2 updates
-crs_help
+cr_help
 ```
 
 With `auto_reload = true` (default, `configs/core.toml`) the host watches
 `plugins/` every second: new files load, changed files hot-reload, deleted
 files unload. A build that fails to compile or load never replaces the
-running version; the error is logged and shown by `crs_plugins errors`.
-`crs_plugins list` also shows plugins waiting for or blocked by their
-dependencies, and `crs_plugins info <name>` the whole manifest.
+running version; the error is logged and shown by `cr_plugins errors`.
+`cr_plugins list` also shows plugins waiting for or blocked by their
+dependencies, and `cr_plugins info <name>` the whole manifest.
 
 ## Notes and limits
 
@@ -738,7 +731,7 @@ dependencies, and `crs_plugins info <name>` the whole manifest.
 
 ## Development
 
-`tools/console.sh "crs_plugins list" "crs_selftest"` sends console commands to
+`tools/console.sh "cr_plugins list" "cr_selftest"` sends console commands to
 the dev server (LinuxGSM) and prints the output. `tools/stress-reload.sh N`
 (run on the server) hot-reloads the `stress` example N times and reports memory
 and mapped copies; 1,500 reloads keep RSS flat with a single mapped copy.
@@ -748,7 +741,7 @@ and mapped copies; 1,500 reloads keep RSS flat with a single mapped copy.
 1. The new build is loaded from a unique file name and validated first.
 2. The old version's `#[on_unload]` handlers run, its background threads are
    joined, its thread-local destructors run, its commands/events are
-   unregistered and the library is `dlclose`d. `crs_plugins list` reports how
+   unregistered and the library is `dlclose`d. `cr_plugins list` reports how
    many plugin libraries are still mapped.
 3. The new version is registered and `#[on_load]` runs with `is_reload()`.
 

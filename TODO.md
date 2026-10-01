@@ -21,7 +21,7 @@ both, but publishing to crates.io is only for the second.
 
 - [x] Detection: `tools/cs2_update_watch.sh` on the dev VM, hourly: updates CS2,
       restores the Metamod `gameinfo.gi` line, runs the signature check,
-      `crs_selftest` and the plugin states; reports in `/root/csrs-update-reports/`.
+      `cr_selftest` and the plugin states; reports in `/root/csrs-update-reports/`.
 - [x] `tools/gamedata_check.py`: each signature must match exactly once in the
       new binaries (offline, 2.5 s).
 - [x] CI (`tools/ci.sh`, GitHub Actions): workspace, unit tests, `csrs check` /
@@ -85,7 +85,7 @@ new CS2 build (watcher, hourly)
        ├─ 2. recovery tool (Stage 3): learn the rest
        ├─ 3. regenerate the SDK schema/events from a fresh dump (schemagen)
        ├─ 4. gates: gamedata_check (exactly once), tools/ci.sh, deploy to the dev
-       │     server, crs_selftest, tools/uitest.py (26 checks), plugins all loaded
+       │     server, cr_selftest, tools/uitest.py (26 checks), plugins all loaded
        ├─ 5. all green → branch + pull request with the report
        │     anything red → report + notification, a person looks
        └─ 6. ship: gamedata → the gamedata channel (Stage 5);
@@ -101,7 +101,7 @@ new CS2 build (watcher, hourly)
       to press merge. (Recommendation: auto for gamedata-only fixes that pass
       every gate, a person for anything that changes code.)
 - [ ] A self-hosted GitHub runner on the VM, so CI can also run the CS2 checks
-      (`uitest.py`, `crs_selftest`) on pull requests.
+      (`uitest.py`, `cr_selftest`) on pull requests.
 
 ### Stage 5: distribute gamedata without a new csrs release
 
@@ -109,7 +109,7 @@ new CS2 build (watcher, hourly)
       asset or a small CDN), signed with our key; servers check the signature.
 - [ ] Core: `gamedata` sources in core.toml (local file, then our channel); fetch
       at startup when a signature fails, verify each entry against the local
-      binary before using it, cache it, say in `crs_selftest` where each entry came from.
+      binary before using it, cache it, say in `cr_selftest` where each entry came from.
 - [ ] Plugins' own gamedata through the same channel (per plugin id).
 
 ### Stage 6: publishing the SDK to crates.io automatically
@@ -138,7 +138,7 @@ Then:
       dependency versions everywhere).
 - [ ] `rust-version` check: say clearly when a plugin needs a newer Rust than the server has.
 - [ ] Plugin repository: curated index of crates.io plugins (`csrs-plugin-<name>`),
-      `crs_plugins install`, dependencies downloaded from it, checksums, capabilities
+      `cr_plugins install`, dependencies downloaded from it, checksums, capabilities
       shown before installing; binary plugins marked as such.
 - [ ] Database layer: async SQL (MySQL/SQLite) in the core, results back on the game thread.
 - [ ] A week on a real public server, with crash reporting.

@@ -1,6 +1,6 @@
 //! Host-owned menus. A plugin opens a menu for a player; the host renders it
 //! (chat, center HTML or console), handles paging and key presses (`!1`..`!9`,
-//! `!0`, or `crs_1`..`crs_0` / binds), and on selection calls the option's named
+//! `!0`, or `cr_1`..`cr_0` / binds), and on selection calls the option's named
 //! handler in the plugin with its payload. Menus survive plugin hot reloads.
 
 use std::time::{Duration, Instant};
@@ -116,11 +116,10 @@ fn html_escape(s: &str) -> String {
 }
 
 pub fn render(slot: i32) {
-    let Some((style, title, page, pages, rows, prefix)) = with_core(|c| {
-        let prefix = c.config.command_prefix.clone();
+    let Some((style, title, page, pages, rows)) = with_core(|c| {
         let m = c.menus.get_mut(slot as usize)?.as_mut()?;
         m.last_render = Instant::now();
-        Some((m.spec.style, m.spec.title.clone(), m.page, m.pages(), lines(m), prefix))
+        Some((m.spec.style, m.spec.title.clone(), m.page, m.pages(), lines(m)))
     })
     .flatten() else {
         return;
@@ -138,7 +137,7 @@ pub fn render(slot: i32) {
         STYLE_CONSOLE => {
             crate::host::print_to(slot, DEST_CONSOLE, &format!("--- {title} ---"));
             for (row, _) in rows {
-                crate::host::print_to(slot, DEST_CONSOLE, &format!("  {row}   ({prefix}{})", &row[..1]));
+                crate::host::print_to(slot, DEST_CONSOLE, &format!("  {row}   (cr_{})", &row[..1]));
             }
         }
         _ => {

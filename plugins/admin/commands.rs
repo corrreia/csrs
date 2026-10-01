@@ -358,13 +358,12 @@ pub fn steamids_as_64(raw: &str) -> Option<String> {
 /// The engine's console tokenizer splits `STEAM_1:0:123` and `[U:1:246]` at the
 /// colons, so a console command would see a broken SteamID (chat commands are
 /// split by csrs and are fine). These listeners run such a command again with
-/// SteamID64s. They listen for the console names (`crs_admin_<command>`, with
-/// the default `crs_` prefix).
+/// SteamID64s.
 fn rerun_with_steamid64(ctx: &Ctx, name: &str, args: &Args) -> HookResult {
     let Some(fixed) = steamids_as_64(args.raw()) else { return HookResult::Continue };
     match ctx.caller().player() {
         Some(p) => p.run_command(&format!("{name} {fixed}")),
-        None => ctx.run_command(format!("{name} {fixed}")),
+        None => ctx.server_command(format!("cr_{name} {fixed}")),
     }
     HookResult::Handled
 }
@@ -379,22 +378,22 @@ macro_rules! steamid_listeners {
 }
 
 steamid_listeners! {
-    sid_kick: "crs_admin_kick" => "kick",
-    sid_slay: "crs_admin_slay" => "slay",
-    sid_respawn: "crs_admin_respawn" => "respawn",
-    sid_team: "crs_admin_team" => "team",
-    sid_ban: "crs_admin_ban" => "ban",
-    sid_banid: "crs_admin_banid" => "banid",
-    sid_unban: "crs_admin_unban" => "unban",
-    sid_mute: "crs_admin_mute" => "mute",
-    sid_unmute: "crs_admin_unmute" => "unmute",
-    sid_gag: "crs_admin_gag" => "gag",
-    sid_ungag: "crs_admin_ungag" => "ungag",
-    sid_silence: "crs_admin_silence" => "silence",
-    sid_unsilence: "crs_admin_unsilence" => "unsilence",
-    sid_setgroup: "crs_admin_setgroup" => "setgroup",
-    sid_groups: "crs_admin_groups" => "groups",
-    sid_players: "crs_admin_players" => "players",
+    sid_kick: "cr_kick" => "kick",
+    sid_slay: "cr_slay" => "slay",
+    sid_respawn: "cr_respawn" => "respawn",
+    sid_team: "cr_team" => "team",
+    sid_ban: "cr_ban" => "ban",
+    sid_banid: "cr_banid" => "banid",
+    sid_unban: "cr_unban" => "unban",
+    sid_mute: "cr_mute" => "mute",
+    sid_unmute: "cr_unmute" => "unmute",
+    sid_gag: "cr_gag" => "gag",
+    sid_ungag: "cr_ungag" => "ungag",
+    sid_silence: "cr_silence" => "silence",
+    sid_unsilence: "cr_unsilence" => "unsilence",
+    sid_setgroup: "cr_setgroup" => "setgroup",
+    sid_groups: "cr_groups" => "groups",
+    sid_players: "cr_players" => "players",
 }
 
 // ---------------------------------------------------------------------------

@@ -219,7 +219,7 @@ fn hud_clicked(ctx: &mut Ctx, click: HudClick) {
     let _ = ctx;
 }
 
-/// Dumps a custom HUD's networked state: `crs_demo_hudread <layout> [slot]`.
+/// Dumps a custom HUD's networked state: `cr_hudread <layout> [slot]`.
 #[command("hudread", permission = "demo.hp", usage = "<layout> [slot]", min_args = 1)]
 fn hudread(ctx: &mut Ctx, args: Args) -> CmdResult {
     use csrs::schema::*;
@@ -250,7 +250,7 @@ fn hudread(ctx: &mut Ctx, args: Args) -> CmdResult {
     Ok(())
 }
 
-/// Shows every UI kit component on a slot: `crs_demo_uidemo <slot>` (works on empty slots too).
+/// Shows every UI kit component on a slot: `cr_uidemo <slot>` (works on empty slots too).
 #[command("uidemo", permission = "demo.hp", usage = "<slot>", min_args = 1)]
 fn uidemo(ctx: &mut Ctx, args: Args) -> CmdResult {
     use csrs::ui::{self, Accent, Banner, Cell, Info, Position, Prompt, Row, Status, Tile, Toast, Tone, Window, act, act0};
@@ -305,7 +305,7 @@ fn uidemo_noclip(ctx: &mut Ctx) {
 }
 
 /// Spawns a layout's HUD entity and toggles classes for everyone:
-/// `crs_demo_hudshow panorama/layout/custom_game/x.xml [panel class on|off]...`
+/// `cr_hudshow panorama/layout/custom_game/x.xml [panel class on|off]...`
 #[command("hudshow", permission = "demo.hp", usage = "<layout> [panel class on|off]...", min_args = 1)]
 fn hudshow(ctx: &mut Ctx, args: Args) -> CmdResult {
     let layout = args.req(0, "layout")?;

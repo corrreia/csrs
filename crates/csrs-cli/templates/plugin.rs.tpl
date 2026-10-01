@@ -30,8 +30,8 @@ impl Default for Settings {
     }
 }
 
-/// Say hello. One declaration gives `!hello` in chat, `crs_{{ident}}_hello` in
-/// the console, a form in `!menu` (Commands) and `POST /api/{{name}}/hello`.
+/// Say hello. One declaration gives `!hello` in chat, `cr_hello` in the
+/// console, a form in `!menu` (Commands) and `POST /api/{{name}}/hello`.
 #[action(permission = "{{name}}.use", title = "Hello", image = "i-chatwheel_affirmative")]
 fn hello(ctx: &mut Ctx, #[param(title = "Name")] name: Option<String>) -> Outcome {
     let me = ctx.caller().player();

@@ -200,9 +200,9 @@ pub fn resolve(p: &Plugins, key: &str, m: &Manifest) -> Result<(), Block> {
         return Err(block(if let Some(b) = blocked {
             format!("requires '{id}', which is not loaded: {}", b.reason)
         } else if p.errors.contains_key(id) {
-            format!("requires '{id}', which failed to load (see: crs_plugins errors {id})")
+            format!("requires '{id}', which failed to load (see: cr_plugins errors {id})")
         } else if p.suppressed.contains_key(id) {
-            format!("requires '{id}', which was unloaded (load it with: crs_plugins load {id})")
+            format!("requires '{id}', which was unloaded (load it with: cr_plugins load {id})")
         } else {
             format!("requires the plugin '{id}' ({}), which is not installed: add it to addons/csrs/plugins/", d.req_text)
         }));
@@ -861,38 +861,20 @@ fn register(core: &mut Core, plugin: &Plugin) -> Vec<String> {
     for h in &plugin.handlers {
         match h.kind {
             HandlerKind::Command => {
-                let short = h.name.to_ascii_lowercase();
-                let console = crate::commands::console_name(&plugin.key, &short);
-                if let Some(owner) = core.consoles.get(&console).and_then(|k| core.commands.get(k)) {
-                    warnings.push(format!("plugin '{}' declares command '{short}' twice (also from '{}'); skipped", plugin.key, owner.plugin_key));
+                let name = h.name.to_ascii_lowercase();
+                if let Some(existing) = core.commands.get(&name) {
+                    warnings.push(format!("plugin '{}' command '{name}' conflicts with plugin '{}'; skipped", plugin.key, existing.plugin_key));
                     continue;
                 }
-                // The chat name: the short one, or `<plugin>_<command>` if another plugin has it.
-                let name = match core.commands.get(&short) {
-                    None => short.clone(),
-                    Some(existing) => {
-                        warnings.push(format!(
-                            "plugin '{}': chat command '!{short}' belongs to plugin '{}'; this one is !{console} (console: {}{console})",
-                            plugin.key, existing.plugin_key, core.config.command_prefix
-                        ));
-                        console.clone()
-                    }
-                };
-                if core.commands.contains_key(&name) {
-                    warnings.push(format!("plugin '{}' command '{name}' conflicts with plugin '{}'; skipped", plugin.key, core.commands[&name].plugin_key));
-                    continue;
-                }
-                let full = format!("{}{console}", core.config.command_prefix);
+                let full = format!("{}{}", core.config.command_prefix, name);
                 let help = if h.description.is_empty() { format!("[{}] {}", plugin.name, h.usage) } else { h.description.clone() };
                 let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring(&help));
                 let engine_handle = unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) };
-                core.consoles.insert(console.clone(), name.clone());
                 core.commands.insert(
                     name,
                     Command {
                         plugin: Some(plugin.id),
                         plugin_key: plugin.key.clone(),
-                        console,
                         func: Some(h.func),
                         permission: h.permission.clone(),
                         usage: h.usage.clone(),
@@ -968,8 +950,6 @@ pub fn unload(key: &str, reload: bool) -> bool {
         let plugin = core.plugins.loaded.remove(idx);
         let handles: Vec<*mut c_void> = core.commands.values().filter(|c| c.plugin == Some(plugin.id)).map(|c| c.engine_handle).collect();
         core.commands.retain(|_, c| c.plugin != Some(plugin.id));
-        let commands = &core.commands;
-        core.consoles.retain(|_, key| commands.contains_key(key));
         for h in handles {
             if !h.is_null() {
                 unsafe { crate::ffi::shim_unregister_command(h) };
