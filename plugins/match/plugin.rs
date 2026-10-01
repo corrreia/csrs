@@ -30,7 +30,7 @@
 //! - `series_state(()) -> String`: "off" | "setup" | "veto" | "playing" | "finished"
 //!
 //! Everything players and admins can do is an action (`actions.rs`): one
-//! declaration each gives the console command (`crs_match_ready`), the chat command
+//! declaration each gives the console command (`cr_ready`), the chat command
 //! (`!ready`, plus MatchZy-style `.ready`), the steps in the `!menu` hub and
 //! the HTTP API (`POST /api/match/ready`). The veto board, the knife / live
 //! banners and the info panel are this plugin's own screens.

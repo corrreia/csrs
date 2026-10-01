@@ -1,5 +1,5 @@
 //! Menus. The host renders them, handles paging and key presses (`!1`..`!9`,
-//! `!0`, or the bindable `crs_1`..`crs_0`), and calls the chosen option's
+//! `!0`, or the bindable `cr_1`..`cr_0`), and calls the chosen option's
 //! `#[handler]` with its payload. `ctx.caller()` in that handler is the player
 //! who chose. Menus keep working across hot reloads.
 //!

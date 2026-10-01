@@ -1,12 +1,4 @@
-//! Command dispatch (console `crs_<plugin>_<command>`, chat `!cmd` / `/cmd`) and
-//! built-in admin commands (`crs_plugins`...).
-//!
-//! Every command has a chat name (its key in `Core::commands`, e.g. `ban`) and
-//! a console name, `<plugin>_<command>` (`admin_ban`), registered with the
-//! engine behind the prefix: `crs_admin_ban`. The plugin's name is left out
-//! when the command already starts with it (`uitest_read`) or is it (`admin`).
-//! Console names never clash; when two plugins use the same chat name, the
-//! first keeps it and the other is `!<plugin>_<command>` in chat.
+//! Command dispatch (console `cr_*`, chat `!cmd` / `/cmd`) and built-in admin commands.
 
 use csrs_abi::{DEST_CHAT, HandlerKind, Str};
 use csrs_perms::{Contexts, Node, parse_node};
@@ -21,40 +13,24 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("help", "", "list the commands you can use"),
     ("selftest", "csrs.selftest", "check gamedata, schema and engine access (run after CS2 updates)"),
     ("hud", "", "turn the on-screen UI (windows, status, toasts) off or on for you"),
-    ("menu", "", "open or close the menu (bind a key: bind n crs_menu)"),
+    ("menu", "", "open or close the menu (bind a key: bind n cr_menu)"),
     ("uiversion", "", "show which copy of the UI addon your game has, and which one the server expects"),
     ("uiclick", "csrs.debug", "<slot> <button id>: simulate a UI kit click (testing)"),
 ];
 
-/// Menu keys: `!1`..`!9`, `!0` in chat and `crs_1`..`crs_0` in the console (bindable).
+/// Menu keys: `!1`..`!9`, `!0` in chat and `cr_1`..`cr_0` in the console (bindable).
 pub const MENU_KEYS: &[&str] = &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
-
-/// Console name of a plugin command (without the prefix).
-pub fn console_name(plugin: &str, command: &str) -> String {
-    let plugin = plugin.to_ascii_lowercase().replace('-', "_");
-    let command = command.to_ascii_lowercase();
-    if command == plugin || command.starts_with(&format!("{plugin}_")) { command } else { format!("{plugin}_{command}") }
-}
-
-/// (chat, console) names of a plugin's command, if registered.
-pub fn names_of(c: &Core, plugin: &str, command: &str) -> Option<(String, String)> {
-    let console = console_name(plugin, command);
-    let key = c.consoles.get(&console)?;
-    Some((key.clone(), format!("{}{console}", c.config.command_prefix)))
-}
 
 pub fn register_builtins(core: &mut Core) {
     for key in MENU_KEYS {
         let full = format!("{}{}", core.config.command_prefix, key);
         let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring("[csrs] menu selection"));
         let handle = unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) };
-        core.consoles.insert(key.to_string(), key.to_string());
         core.commands.insert(
             key.to_string(),
             Command {
                 plugin: None,
                 plugin_key: "csrs".into(),
-                console: key.to_string(),
                 func: None,
                 permission: String::new(),
                 usage: String::new(),
@@ -69,13 +45,11 @@ pub fn register_builtins(core: &mut Core) {
         let full = format!("{}{}", core.config.command_prefix, name);
         let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring(&format!("[csrs] {usage}")));
         let handle = unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) };
-        core.consoles.insert(name.to_string(), name.to_string());
         core.commands.insert(
             name.to_string(),
             Command {
                 plugin: None,
                 plugin_key: "csrs".into(),
-                console: name.to_string(),
                 func: None,
                 permission: perm.to_string(),
                 usage: usage.to_string(),
@@ -238,9 +212,11 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
         return chat.silent;
     }
 
-    // Console: crs_<console name> -> the command's key.
-    let name = with_core(|c| first.to_ascii_lowercase().strip_prefix(&c.config.command_prefix).and_then(|n| c.consoles.get(n).cloned())).flatten();
+    let name = with_core(|c| first.strip_prefix(&c.config.command_prefix).map(str::to_string)).flatten();
     let Some(name) = name else { return false };
+    if !with_core(|c| c.commands.contains_key(&name)).unwrap_or(false) {
+        return false;
+    }
     let mut tokens = argv.to_vec();
     tokens[0] = name.clone();
     run(slot, &name, &tokens, arg_string, false, false);
@@ -413,10 +389,10 @@ fn cmd_help(slot: i32) -> String {
         let mut names: Vec<(&String, &Command)> =
             c.commands.iter().filter(|(n, cmd)| !MENU_KEYS.contains(&n.as_str()) && c.has_permission(slot, &cmd.permission)).collect();
         names.sort_by_key(|(n, _)| *n);
-        let mut out = format!("[csrs] commands (chat: {}<name>; console name in brackets):", c.config.chat_trigger);
+        let mut out = format!("[csrs] commands (console: {}<name>, chat: {}<name>):", c.config.command_prefix, c.config.chat_trigger);
         for (n, cmd) in names {
             let desc = if cmd.description.is_empty() { &cmd.usage } else { &cmd.description };
-            out.push_str(&format!("\n  {n} [{}{}] {desc}", c.config.command_prefix, cmd.console));
+            out.push_str(&format!("\n  {n} [{}] {desc}", cmd.plugin_key));
         }
         out
     })

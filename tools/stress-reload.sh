@@ -9,7 +9,7 @@ send() { runuser -u cs2server -- tmux -L "$sock" send-keys -t cs2server "$1" Ent
 rss() { grep VmRSS /proc/$pid/status | awk "{print \$2}"; }
 before=$(rss); pinned0=$(grep -a -c pinned $L)
 start=$(date +%s)
-for i in $(seq 1 $n); do send "crs_plugins reload stress"; sleep 0.03; done
+for i in $(seq 1 $n); do send "cr_plugins reload stress"; sleep 0.03; done
 sleep 8
 after=$(rss)
 echo "reloads sent: $n in $(( $(date +%s) - start ))s"

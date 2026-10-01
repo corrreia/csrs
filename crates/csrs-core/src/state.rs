@@ -99,7 +99,7 @@ impl Paths {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Prefix of console commands (`crs_` -> `crs_admin_ban`, `crs_plugins`).
+    /// Prefix of console commands registered by plugins (`cr_slay`).
     pub command_prefix: String,
     /// Chat triggers: public (`!slay`) and silent (`/slay`).
     pub chat_trigger: String,
@@ -129,7 +129,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            command_prefix: "crs_".into(),
+            command_prefix: "cr_".into(),
             chat_trigger: "!".into(),
             silent_chat_trigger: "/".into(),
             auto_reload: true,
@@ -158,8 +158,6 @@ pub struct PlayerInfo {
 pub struct Command {
     pub plugin: Option<u32>,
     pub plugin_key: String,
-    /// Console name without the prefix (`admin_ban` -> `crs_admin_ban`).
-    pub console: String,
     pub func: Option<HandlerFn>,
     pub permission: String,
     pub usage: String,
@@ -228,8 +226,6 @@ pub struct Core {
     /// command name → permission node overriding the plugin's (configs/command_overrides.toml).
     pub command_overrides: HashMap<String, String>,
     pub overrides_mtime: Option<std::time::SystemTime>,
-    /// Console name (without prefix) -> key in `commands` (the chat name).
-    pub consoles: HashMap<String, String>,
 }
 
 // Raw engine pointers are only used on the game thread.

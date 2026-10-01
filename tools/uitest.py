@@ -10,9 +10,9 @@ It needs the `uitest` plugin (examples/plugins/uitest) loaded on the server and
 the dev server's console reachable the way `tools/console.sh` reaches it
 (DEPLOY_HOST, default root@10.10.0.186).
 
-How it works: the menu is opened for an EMPTY player slot (`crs_menu <slot>`),
-buttons are pressed with `crs_uiclick <slot> <button>`, and what the HUD entity
-then holds for that slot is read back with `crs_uitest_read <slot>`: the
+How it works: the menu is opened for an EMPTY player slot (`cr_menu <slot>`),
+buttons are pressed with `cr_uiclick <slot> <button>`, and what the HUD entity
+then holds for that slot is read back with `cr_uitest_read <slot>`: the
 classes and texts a client would be sent. So it checks everything up to the
 wire, for a player with no special permissions. What it cannot check is what a
 client draws (pictures, fonts, motion, sounds) and what needs a person (typing
@@ -152,10 +152,10 @@ class Server:
     def read(self, *before: str) -> State:
         """Runs console commands, then reads the slot's HUD state back."""
         self.steps += 1
-        out = console(*before, "crs_uitest_read %d" % self.slot, until="uitest-read slot %d end" % self.slot)
+        out = console(*before, "cr_uitest_read %d" % self.slot, until="uitest-read slot %d end" % self.slot)
         m = re.search(r"uitest-read slot %d begin[^\n]*\n(.*)uitest-read slot %d end" % (self.slot, self.slot), out, re.S)
         if not m:
-            raise RuntimeError("no answer from crs_uitest_read (is the uitest plugin loaded?)\n" + out[-600:])
+            raise RuntimeError("no answer from cr_uitest_read (is the uitest plugin loaded?)\n" + out[-600:])
         classes: set[str] = set()
         texts: dict[str, str] = {}
         for line in m.group(1).splitlines():
@@ -171,11 +171,11 @@ class Server:
     def click(self, *buttons: str) -> State:
         if self.verbose:
             print("      click", " ".join(buttons))
-        return self.read(*["crs_uiclick %d %s" % (self.slot, b) for b in buttons])
+        return self.read(*["cr_uiclick %d %s" % (self.slot, b) for b in buttons])
 
     def hub(self) -> tuple[str, State]:
         """Draws the hub for the slot; returns the console's listing of tiles and the state."""
-        out = console("crs_menu %d" % self.slot, until="[csrs] Me:")
+        out = console("cr_menu %d" % self.slot, until="[csrs] Me:")
         return out, self.read()
 
     def calls(self) -> list[str]:
@@ -216,7 +216,7 @@ def eq(got, want, what: str):
 
 
 def sections(listing: str) -> dict[str, str]:
-    """`crs_menu <slot>` prints one line per section: "[csrs] Play: Tile [plugin.id] | ..."."""
+    """`cr_menu <slot>` prints one line per section: "[csrs] Play: Tile [plugin.id] | ..."."""
     return {m.group(1): m.group(2) for m in re.finditer(r"\[csrs\] ([^:\n]+): (.*\[[a-z0-9_]+\.[a-z0-9_-]+\].*)", listing)}
 
 
@@ -284,9 +284,9 @@ def toast(st: State, title: str) -> tuple[str, str, str]:
 
 @check("arm the fixtures")
 def _(s: Server):
-    out = console("crs_uitest on", "crs_uitest reset", until="uitest armed")
-    expect("uitest armed: true" in out, "crs_uitest on did not answer (plugin not loaded?): %s" % out[-200:])
-    console("crs_uitest_clear %d" % s.slot)
+    out = console("cr_uitest on", "cr_uitest reset", until="uitest armed")
+    expect("uitest armed: true" in out, "cr_uitest on did not answer (plugin not loaded?): %s" % out[-200:])
+    console("cr_uitest_clear %d" % s.slot)
 
 
 @check("hub: which tiles an ordinary player gets, and where")
@@ -537,7 +537,7 @@ def _(s: Server):
 
 @check("kit: every component of a plugin's own window")
 def _(s: Server):
-    st = s.read("crs_uitest_gallery %d" % s.slot)
+    st = s.read("cr_uitest_gallery %d" % s.slot)
     eq(st.title, "UI test gallery", "window title")
     expect(st.has("win", "acc-blue"), "accent class")
     eq([(t[1], t[2]) for t in st.tabs()], [("First", True), ("Second", False)], "tabs")
@@ -566,7 +566,7 @@ def _(s: Server):
     eq(len(s.calls()), before, "inert tiles and rows do nothing")
     st = s.click("win_close")
     expect(not st.open, "the close button closes the window")
-    st = s.read("crs_uitest_clear %d" % s.slot)
+    st = s.read("cr_uitest_clear %d" % s.slot)
     expect(not st.on("st") and not st.on("info") and not st.on("vote"), "status, info and vote are taken down again")
 
 
@@ -648,11 +648,11 @@ def _(s: Server):
 
 @check("manifest: undeclared capabilities are refused")
 def _(s: Server):
-    out = console("crs_uitest_caps", until="uitest-caps")
+    out = console("cr_uitest_caps", until="uitest-caps")
     expect("engine_convar=false own_convar=true" in out, "an engine convar must be refused, the plugin's own allowed: %s" % out.strip()[-200:])
     expect("uitest-caps-leaked" not in out, "server_command ran without the server_commands capability")
-    out = console("crs_plugins info uitest", until="capabilities")
-    expect("capabilities: none" in out, "crs_plugins info shows the (empty) capabilities: %s" % out.strip()[-300:])
+    out = console("cr_plugins info uitest", until="capabilities")
+    expect("capabilities: none" in out, "cr_plugins info shows the (empty) capabilities: %s" % out.strip()[-300:])
 
 
 @check("manifest: the bundled plugins' metadata")
@@ -714,7 +714,7 @@ def _(s: Server):
         expect("not installed" in by["uitest_missing"]["reason"], "missing dependency reason: %s" % by["uitest_missing"]["reason"])
         expect("1.0.0 is loaded" in by["uitest_oldver"]["reason"], "wrong version reason: %s" % by["uitest_oldver"]["reason"])
         eq(by["uitest_base"]["required_by"], ["uitest_needs"], "required_by")
-        out = console("crs_plugins unload uitest_base", until="uitest_base")
+        out = console("cr_plugins unload uitest_base", until="uitest_base")
         expect("required by uitest_needs" in out, "unloading a plugin another one needs is refused: %s" % out.strip()[-200:])
         eq(st(plugin_states(lambda by: True, ""), "uitest_base"), "loaded", "still loaded after the refused unload")
         # Deleting it unloads what needs it; putting it back brings both back.
@@ -730,7 +730,7 @@ def _(s: Server):
 
 @check("disarm: nothing of the fixtures is left on the menu")
 def _(s: Server):
-    console("crs_uitest_clear %d" % s.slot, "crs_uitest off")
+    console("cr_uitest_clear %d" % s.slot, "cr_uitest off")
     out, st = s.hub()
     expect("uitest." not in out, "uitest tiles are still on the hub: %s" % out[-300:])
     _, d = api("GET", "/uitest")
@@ -772,10 +772,10 @@ def main() -> int:
     taken = {p["slot"] for p in players}
     # The HUD entity has one state per slot the server can have. Players take the
     # lowest free slot, so the highest one is the least likely to be joined into.
-    out = console("crs_uitest_read 0", until="uitest-read slot 0 end")
+    out = console("cr_uitest_read 0", until="uitest-read slot 0 end")
     m = re.search(r"\(slots: (\d+)\)", out)
     if not m:
-        print("no answer from crs_uitest_read: is the uitest plugin loaded (examples/plugins/uitest)?")
+        print("no answer from cr_uitest_read: is the uitest plugin loaded (examples/plugins/uitest)?")
         return 2
     count = int(m.group(1))
     slot = a.slot if a.slot is not None else next((i for i in range(count - 1, 0, -1) if i not in taken), -1)

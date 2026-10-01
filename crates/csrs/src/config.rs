@@ -22,12 +22,12 @@
 //!   own comments, order) is left alone.
 //! - **The console**: every plain setting (true/false, number, text) is also a
 //!   console variable `crs_<plugin>_<setting>` (`crs_retakes_plant_after`),
-//!   created when the plugin loads, so the console, RCON and cfg files run while
-//!   the server is up can read and change it.
-//! - **One rule**: the file is the setting's home and the latest change wins.
-//!   A change from the console is saved to the file; an edit of the file
-//!   updates the console variable. (`server.cfg` / `autoexec.cfg` run before
-//!   plugins load, so csrs settings belong in `config.toml`, not there.)
+//!   for `server.cfg`, map cfgs, the console and RCON.
+//!   The core creates them from `config.toml` when the server starts, before
+//!   `autoexec.cfg` / `server.cfg` run, so those files can set them.
+//! - **One rule**: the latest change wins and `config.toml` always has it. A
+//!   value set by a cfg file, the console or RCON is saved to the file; an edit
+//!   of the file updates the console variable.
 //! - Reading is cheap: the file is only read again when it changed on disk.
 
 use std::collections::HashMap;
@@ -123,6 +123,17 @@ fn set_doc_comment(doc: &mut toml_edit::DocumentMut, key: &str, text: &str) {
     }
 }
 
+/// Changes a setting's value in the file, keeping its comments.
+fn set_value(doc: &mut toml_edit::DocumentMut, key: &str, value: &toml::Value) -> bool {
+    let Some(it) = item(value) else { return false };
+    let decor = doc.get(key).and_then(|i| i.as_value()).map(|v| v.decor().clone());
+    doc[key] = it;
+    if let (Some(decor), Some(v)) = (decor, doc.get_mut(key).and_then(|i| i.as_value_mut())) {
+        *v.decor_mut() = decor;
+    }
+    true
+}
+
 /// Does a setting already have a comment above it (the admin's or ours)?
 fn has_comment(doc: &toml_edit::DocumentMut, key: &str) -> bool {
     let prefix = |d: &toml_edit::Decor| d.prefix().and_then(|p| p.as_str()).is_some_and(|p| p.contains('#'));
@@ -140,7 +151,7 @@ pub(crate) fn generate<T: Config>() -> Result<String> {
     if !T::header().is_empty() {
         out.push_str(&comment(T::header()));
     }
-    out.push_str("# Plain settings are also console variables (crs_<plugin>_<setting>); a change\n# made there is saved here. This file is re-read when it changes.\n");
+    out.push_str("# Plain settings are also console variables, crs_<plugin>_<setting>, for\n# server.cfg, map cfgs and the console; a value set there is saved here.\n");
     out.push_str(&doc.to_string());
     Ok(out)
 }
@@ -243,24 +254,31 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
             match synced.get(&name).cloned() {
                 None => {
                     let help = docs.get(key.as_str()).and_then(|d| d.lines().next()).unwrap_or("");
+                    // The core may have made it already (from config.toml, at server start), and
+                    // a cfg file may have set it since: then that value is the latest change.
                     let _ = ctx.create_convar(&name, kind(file_value), as_text(file_value), help);
-                    // After a hot reload the console variable comes back with its old value; the file wins.
-                    if ctx.convar(&name).and_then(|t| parse_like(file_value, &t)).is_none_or(|c| !same(&c, file_value)) {
-                        ctx.set_convar(&name, as_text(file_value));
+                    match ctx.convar(&name).and_then(|t| parse_like(file_value, &t)) {
+                        Some(c) if !same(&c, file_value) => {
+                            if set_value(&mut doc, key, &c) {
+                                dirty = true;
+                                from_console = true;
+                            }
+                            synced.insert(name, c);
+                        }
+                        Some(_) => {
+                            synced.insert(name, file_value.clone());
+                        }
+                        None => {
+                            ctx.set_convar(&name, as_text(file_value));
+                            synced.insert(name, file_value.clone());
+                        }
                     }
-                    synced.insert(name, file_value.clone());
                 }
                 Some(last) => {
                     let console = ctx.convar(&name).and_then(|t| parse_like(file_value, &t));
                     match console {
                         Some(c) if !same(&c, &last) => {
-                            if let Some(it) = item(&c) {
-                                // Keep the line's comment; only the value changes.
-                                let decor = doc.get(key).and_then(|i| i.as_value()).map(|v| v.decor().clone());
-                                doc[key.as_str()] = it;
-                                if let (Some(decor), Some(v)) = (decor, doc.get_mut(key).and_then(|i| i.as_value_mut())) {
-                                    *v.decor_mut() = decor;
-                                }
+                            if set_value(&mut doc, key, &c) {
                                 dirty = true;
                                 from_console = true;
                             }

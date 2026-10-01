@@ -7,7 +7,7 @@ Each signature must match exactly once in the executable code of its library:
 none means a CS2 update moved or changed the function (the feature using it is
 off until the gamedata is fixed); more than one means the pattern is too short
 and may hit the wrong function. Offsets (vtable indices, struct offsets) can't
-be checked from the files; `crs_selftest` on a running server checks those.
+be checked from the files; `cr_selftest` on a running server checks those.
 
 Exit code: 0 all found once, 1 something missing or ambiguous, 2 bad input.
 Standard library only, so it runs where the game is.
@@ -82,7 +82,7 @@ def check(game: pathlib.Path, files: list[pathlib.Path]) -> tuple[list[str], int
             continue
         sigs = data.get("signatures", {})
         offsets = data.get("offsets", {})
-        lines.append(f"{f}: {len(sigs)} signature(s), {len(offsets)} offset(s) (offsets: checked live by crs_selftest)")
+        lines.append(f"{f}: {len(sigs)} signature(s), {len(offsets)} offset(s) (offsets: checked live by cr_selftest)")
         for name, entry in sorted(sigs.items()):
             pattern = entry.get("linux") if isinstance(entry, dict) else None
             if not pattern:

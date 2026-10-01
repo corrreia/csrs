@@ -239,7 +239,7 @@ fn expand_fn(func: &ItemFn, opts: &Opts, kind: &str, mode: ParamMode, default_na
 
 /// Console + chat command:
 /// `#[command("slay", permission = "slay.use", usage = "<target>", description = "...", min_args = 1, who = "any")]`.
-/// Registered as `crs_<plugin>_slay` in the console and `!slay` / `/slay` in chat. `who` is
+/// Registered as `cr_slay` in the console and `!slay` / `/slay` in chat. `who` is
 /// `"any"` (default), `"player"` or `"console"`; with fewer than `min_args`
 /// arguments the usage is shown instead.
 #[proc_macro_attribute]

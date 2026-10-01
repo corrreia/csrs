@@ -4,7 +4,7 @@
 //! audit log.
 //!
 //! Everything is a csrs action (`commands.rs`) or view (`views.rs`), so each
-//! exists as a console command (`crs_admin_kick`), a chat command (`!kick`), a page flow
+//! exists as a console command (`cr_kick`), a chat command (`!kick`), a page flow
 //! in the Admin tab of `!menu` and an HTTP endpoint (`POST /api/admin/kick`).
 //! The only custom screen is the server-wide map-vote card (`maps.rs`).
 //!

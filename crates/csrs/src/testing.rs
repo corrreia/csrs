@@ -1188,6 +1188,13 @@ mod tests {
         assert!(!s.enabled && s.delay == 30);
         assert_eq!(t.convar("crs_plugin_enabled").as_deref(), Some("0"));
 
+        // A value a cfg file set before the plugin loaded (server.cfg) wins on load.
+        t.set_convar("crs_plugin_delay", "42");
+        crate::config::reset(); // a fresh load
+        let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
+        assert_eq!(s.delay, 42);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("delay = 42"));
+
         // A setting added by a newer version is appended; the rest is untouched.
         std::fs::write(&path, "# hand written\ndelay = 7\n").unwrap();
         let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
