@@ -17,7 +17,7 @@ mod host;
 mod hub;
 mod lang;
 mod log;
-mod manifest;
+pub(crate) use csrs_build::manifest;
 mod memory;
 mod menus;
 mod plugins;

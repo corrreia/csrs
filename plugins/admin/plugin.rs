@@ -232,7 +232,7 @@ mod tests {
         let en = entries(include_str!("lang/en.toml"));
         let keys = en_keys();
         let all: Vec<Declared> = declared(include_str!("commands.rs")).into_iter().chain(declared(include_str!("views.rs"))).collect();
-        assert_eq!(all.len(), 36, "actions + views found in the source");
+        assert_eq!(all.len(), 37, "actions + views found in the source");
         assert!(all.iter().any(|d| d.name == "ban" && d.params == ["target", "length", "reason"] && d.confirm));
         let mut missing = Vec::new();
         for d in &all {

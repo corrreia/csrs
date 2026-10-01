@@ -14,3 +14,7 @@ rmp-serde = "1"
 toml = "0.9"
 serde_json = "1"
 libc = "0.2"
+
+[features]
+# csrs::testing: a fake server for plugin unit tests (`csrs test` turns it on).
+testing = []

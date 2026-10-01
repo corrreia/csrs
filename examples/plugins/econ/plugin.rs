@@ -112,3 +112,34 @@ fn give(ctx: &mut Ctx, #[param(title = "Player")] player: SteamId, #[param(title
     let name = online.map(|p| p.name()).unwrap_or(key);
     Outcome::ok(format!("{name} now has {now} coins")).data(&Balance { steamid: player.0.to_string(), balance: now })
 }
+
+// `csrs test examples/plugins/econ` runs these against a fake server.
+#[cfg(test)]
+mod tests {
+    use csrs::testing::TestServer;
+
+    #[test]
+    fn admins_give_coins() {
+        let t = TestServer::start();
+        let (alice, bob) = (t.player("Alice"), t.player("Bob"));
+        let bob_ref = format!("#{}", bob.slot);
+        assert!(!t.action(alice, "give", &[&bob_ref, "50"]).ok, "giving needs econ.give");
+        t.op(alice);
+        let out = t.action(alice, "give", &[&bob_ref, "50"]);
+        assert_eq!((out.ok, out.message.as_str()), (true, "Bob now has 50 coins"));
+        assert!(t.printed_to(bob).iter().any(|l| l.starts_with("+50 coins")), "Bob is told: {:?}", t.printed_to(bob));
+        assert!(!t.action(alice, "give", &[&bob_ref, "0"]).ok, "0 is refused");
+    }
+
+    #[test]
+    fn balances() {
+        let t = TestServer::start();
+        let bob = t.player("Bob");
+        t.console_action("give", &[&format!("#{}", bob.slot), "120"]);
+        let view = t.action(bob, "balance", &[]).view.expect("a view");
+        assert_eq!(view.rows[0].title, "Bob (you)");
+        assert_eq!(view.rows[0].sub, "120 coins");
+        // The command prints the same rows.
+        assert!(t.chat(bob, "!balance").contains(&"Bob (you) — 120 coins".to_string()));
+    }
+}

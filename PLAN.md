@@ -508,6 +508,13 @@ Each phase ends with something runnable. The riskiest parts come first.
   translations (`lang/`), and `ctx.call` between plugins.
 - **Done when:** ports of a few popular CSS plugins (admin, retakes-lite) exist.
 
+### Tooling (done 2026-10-01)
+- `csrs` CLI (new / check / test / build) sharing the server's packaging
+  (`csrs-build`), a fake host for plugin unit tests (`csrs::testing`), CI
+  (`tools/ci.sh`, GitHub Actions), offline signature checks and an hourly
+  CS2-update watcher on the dev server. Next: gamedata that servers can fetch
+  without a new core release, and a CS2-build check in CI (self-hosted runner).
+
 ### Plugin manifests and a plugin repository
 - **Done:** manifest in Cargo.toml `[package.metadata.csrs]` (authors, version,
   license, repository, required csrs version, capabilities, dependencies on other

@@ -1,0 +1,1113 @@
+//! A fake server for plugin unit tests (feature `testing`; `csrs test` turns it on).
+//!
+//! It stands in for the csrs host: players, permissions, chat and console
+//! output, commands, actions, game events, timers, convars, stores and calls
+//! to other plugins, all in memory. The plugin's handlers run exactly as on a
+//! server (same macros, same SDK), so `cargo test` checks the plugin's logic
+//! without CS2:
+//!
+//! ```ignore
+//! #[cfg(test)]
+//! mod tests {
+//!     use csrs::testing::TestServer;
+//!
+//!     #[test]
+//!     fn greets() {
+//!         let t = TestServer::start();
+//!         let alice = t.player("Alice");
+//!         assert_eq!(t.command(alice, "hello"), ["Hello, Alice!"]);
+//!     }
+//! }
+//! ```
+//!
+//! Not simulated (these return nothing / false): entities, pawns, teams and
+//! anything read from game memory (schema fields, traces, gamedata), the HUD,
+//! sounds, voice and usermessages. Keep that logic thin and test the rest.
+//!
+//! One `TestServer` runs at a time (others wait), since a plugin has one host.
+//! The plugin's own `static`s are not reset between tests.
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+
+use csrs_abi::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+pub use csrs_abi::actions::Outcome;
+
+use crate::Player;
+use crate::private::{self, HANDLERS};
+
+/// A value in a fake game event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Int(i32),
+    U64(u64),
+    Float(f32),
+    Bool(bool),
+    Str(String),
+    /// A player field (`userid`, `attacker`...).
+    Player(Player),
+}
+
+impl From<i32> for Value {
+    fn from(v: i32) -> Self {
+        Value::Int(v)
+    }
+}
+impl From<u64> for Value {
+    fn from(v: u64) -> Self {
+        Value::U64(v)
+    }
+}
+impl From<f32> for Value {
+    fn from(v: f32) -> Self {
+        Value::Float(v)
+    }
+}
+impl From<bool> for Value {
+    fn from(v: bool) -> Self {
+        Value::Bool(v)
+    }
+}
+impl From<&str> for Value {
+    fn from(v: &str) -> Self {
+        Value::Str(v.into())
+    }
+}
+impl From<Player> for Value {
+    fn from(v: Player) -> Self {
+        Value::Player(v)
+    }
+}
+
+/// Something the plugin printed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Printed {
+    /// Player slot, -1 for the server console, `None` for everyone.
+    pub to: Option<i32>,
+    /// `DEST_CHAT`, `DEST_CONSOLE`, `DEST_CENTER`...
+    pub dest: i32,
+    /// The text, with colour tags removed.
+    pub text: String,
+}
+
+struct FakePlayer {
+    name: String,
+    steamid: u64,
+    bot: bool,
+    op: bool,
+    granted: HashSet<String>,
+    denied: HashSet<String>,
+    language: String,
+}
+
+struct Timer {
+    id: u64,
+    due: f64,
+    interval: Option<f64>,
+    handler: String,
+    payload: Vec<u8>,
+    flags: u32,
+}
+
+type Export = Box<dyn Fn(&[u8]) -> Option<Vec<u8>> + Send>;
+
+struct State {
+    players: Vec<Option<FakePlayer>>,
+    printed: Vec<Printed>,
+    logs: Vec<String>,
+    server_commands: Vec<String>,
+    client_commands: Vec<(i32, String)>,
+    ran: Vec<(i32, String)>,
+    kicked: Vec<(String, String)>,
+    convars: HashMap<String, String>,
+    stores: HashMap<(u32, String), Vec<u8>>,
+    player_data: HashMap<(u64, String), Vec<u8>>,
+    timers: Vec<Timer>,
+    posts: Vec<(String, Vec<u8>)>,
+    next_timer: u64,
+    now: f64,
+    tick: i32,
+    map: String,
+    plugin_dir: PathBuf,
+    temp: PathBuf,
+    exports: HashMap<(String, String), Export>,
+}
+
+struct FakeEvent {
+    name: String,
+    fields: HashMap<String, Value>,
+}
+
+static RUNNING: Mutex<()> = Mutex::new(());
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let mut g = STATE.lock().unwrap_or_else(|p| p.into_inner());
+    f(g.as_mut().expect("csrs::testing: no TestServer is running"))
+}
+
+const TICK: f64 = 1.0 / 64.0;
+const MAX_PLAYERS: usize = 64;
+
+/// The fake server. Dropping it unloads the plugin (runs `#[on_unload]`).
+pub struct TestServer {
+    _running: MutexGuard<'static, ()>,
+}
+
+impl TestServer {
+    /// Starts a server on `de_dust2` and loads the plugin (runs `#[on_load]`).
+    pub fn start() -> TestServer {
+        let running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+        static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = std::env::temp_dir().join(format!("csrs-test-{}-{n}", std::process::id()));
+        let _ = std::fs::create_dir_all(temp.join("data"));
+        // The plugin's own folder (lang/, gamedata.json...): `csrs test` says where it is.
+        let plugin_dir = std::env::var_os("CSRS_PLUGIN_DIR")
+            .or_else(|| std::env::var_os("CARGO_MANIFEST_DIR"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temp.clone());
+        *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State {
+            players: (0..MAX_PLAYERS).map(|_| None).collect(),
+            printed: Vec::new(),
+            logs: Vec::new(),
+            server_commands: Vec::new(),
+            client_commands: Vec::new(),
+            ran: Vec::new(),
+            kicked: Vec::new(),
+            convars: HashMap::new(),
+            stores: HashMap::new(),
+            player_data: HashMap::new(),
+            timers: Vec::new(),
+            posts: Vec::new(),
+            next_timer: 0,
+            now: 0.0,
+            tick: 0,
+            map: "de_dust2".into(),
+            plugin_dir,
+            temp,
+            exports: HashMap::new(),
+        });
+        static INFO: private::PluginInfo = private::PluginInfo { name: "test", version: "0.0.0", author: "", description: "" };
+        let desc = unsafe { private::entry(&TEST_API, 1, &INFO) };
+        assert!(!desc.is_null(), "csrs::testing: the SDK refused the test host");
+        let t = TestServer { _running: running };
+        t.run_kind(HandlerKind::Load, |_| {});
+        t.run_kind(HandlerKind::MapStart, |_| {});
+        t
+    }
+
+    // --- players ---------------------------------------------------------
+
+    /// Connects a player (no special permissions; see `op` and `grant`).
+    pub fn player(&self, name: &str) -> Player {
+        self.connect(name, false)
+    }
+
+    /// Connects a bot.
+    pub fn bot(&self, name: &str) -> Player {
+        self.connect(name, true)
+    }
+
+    fn connect(&self, name: &str, bot: bool) -> Player {
+        let slot = with(|s| {
+            let slot = s.players.iter().position(|p| p.is_none()).expect("csrs::testing: server full");
+            s.players[slot] = Some(FakePlayer {
+                name: name.into(),
+                steamid: if bot { 0 } else { 76561197960265728 + 1000 + slot as u64 },
+                bot,
+                op: false,
+                granted: HashSet::new(),
+                denied: HashSet::new(),
+                language: "english".into(),
+            });
+            slot as i32
+        });
+        let p = Player::from_slot(slot);
+        self.run_kind(HandlerKind::PlayerConnect, |c| c.player_slot = slot);
+        if !bot {
+            self.run_kind(HandlerKind::PlayerAuthorized, |c| c.player_slot = slot);
+        }
+        p
+    }
+
+    /// Disconnects a player (runs `#[on_player_disconnect]`).
+    pub fn disconnect(&self, p: Player) {
+        self.run_kind(HandlerKind::PlayerDisconnect, |c| c.player_slot = p.slot);
+        with(|s| s.players[p.slot as usize] = None);
+    }
+
+    /// Gives a player every permission.
+    pub fn op(&self, p: Player) {
+        self.edit_player(p, |f| f.op = true);
+    }
+
+    /// Grants one permission node (`"admin.kick"`, or `"admin.*"`).
+    pub fn grant(&self, p: Player, node: &str) {
+        self.edit_player(p, |f| {
+            f.denied.remove(node);
+            f.granted.insert(node.to_ascii_lowercase());
+        });
+    }
+
+    /// Takes a permission away, even one granted by default.
+    pub fn deny(&self, p: Player, node: &str) {
+        self.edit_player(p, |f| {
+            f.granted.remove(node);
+            f.denied.insert(node.to_ascii_lowercase());
+        });
+    }
+
+    /// The player's game language (`cl_language`, e.g. "portuguese").
+    pub fn set_language(&self, p: Player, language: &str) {
+        self.edit_player(p, |f| f.language = language.into());
+    }
+
+    fn edit_player(&self, p: Player, f: impl FnOnce(&mut FakePlayer)) {
+        with(|s| f(s.players.get_mut(p.slot as usize).and_then(|x| x.as_mut()).expect("csrs::testing: no such player")));
+    }
+
+    // --- running things ----------------------------------------------------
+
+    /// Runs a console command as `p` (`"hello world"`, without the `cr_`
+    /// prefix), with the host's checks (permission, who may run it, minimum
+    /// arguments). Returns what was printed to `p` meanwhile.
+    pub fn command(&self, p: Player, line: &str) -> Vec<String> {
+        self.run_command(p.slot, line, false)
+    }
+
+    /// Like `command`, typed in chat: `t.chat(p, "!hello world")`.
+    pub fn chat(&self, p: Player, text: &str) -> Vec<String> {
+        let line = text.strip_prefix('!').or_else(|| text.strip_prefix('/')).expect("csrs::testing: chat commands start with ! or /");
+        self.run_command(p.slot, line, true)
+    }
+
+    /// Runs a command from the server console. Returns what it printed there.
+    pub fn console(&self, line: &str) -> Vec<String> {
+        self.run_command(-1, line, false)
+    }
+
+    fn run_command(&self, slot: i32, line: &str, from_chat: bool) -> Vec<String> {
+        let tokens = crate::action::tokenize(line);
+        let Some(name) = tokens.first().map(|n| n.to_ascii_lowercase()) else { return Vec::new() };
+        let Some(h) = HANDLERS.iter().find(|h| h.kind == HandlerKind::Command && h.name.eq_ignore_ascii_case(&name)) else {
+            return vec![format!("unknown command '{name}'")];
+        };
+        let mark = with(|s| s.printed.len());
+        let refuse = |msg: String| {
+            print_to(slot, DEST_CONSOLE, &msg);
+        };
+        if h.who == WHO_PLAYER && slot < 0 {
+            refuse(format!("'{name}' can only be used by players"));
+        } else if h.who == WHO_CONSOLE && slot >= 0 {
+            refuse(format!("'{name}' can only be used from the server console"));
+        } else if !h.permission.is_empty() && !has_permission(slot, h.permission) {
+            refuse(format!("you don't have access to '{name}' (needs {})", h.permission));
+        } else if (tokens.len() - 1) < h.min_args as usize {
+            refuse(format!("usage: {name} {}", h.usage));
+        } else {
+            let argv: Vec<Str> = tokens.iter().map(|t| Str::new(t)).collect();
+            let rest = line.trim_start()[tokens[0].len().min(line.trim_start().len())..].trim_start();
+            let mut call = raw_call(HandlerKind::Command);
+            call.caller_slot = slot;
+            call.player_slot = slot;
+            call.argv = argv.as_ptr();
+            call.argc = argv.len();
+            call.arg_string = Str::new(rest);
+            call.from_chat = from_chat;
+            if let Err(e) = invoke(h.func, &mut call) {
+                print_to(slot, DEST_CONSOLE, &format!("error: {e}"));
+            }
+            self.drain_posts();
+        }
+        with(|s| s.printed[mark..].iter().filter(|p| p.to == Some(slot) || p.to.is_none()).map(|p| p.text.clone()).collect())
+    }
+
+    /// Runs an `#[action]` or `#[view]` as `p` (permission checked, like the menu
+    /// and chat), with its arguments as typed: `t.action(p, "give", &["#2", "100"])`.
+    pub fn action(&self, p: Player, name: &str, args: &[&str]) -> Outcome {
+        self.run_action(p.slot, name, args)
+    }
+
+    /// Runs an action as the console / HTTP API (no permission checks).
+    pub fn console_action(&self, name: &str, args: &[&str]) -> Outcome {
+        self.run_action(-1, name, args)
+    }
+
+    fn run_action(&self, slot: i32, name: &str, args: &[&str]) -> Outcome {
+        let mut call = raw_call(HandlerKind::Export);
+        call.caller_slot = slot;
+        let mut out = None;
+        let code = unsafe {
+            private::run_handler(&mut call, |ctx, _| {
+                out = Some(crate::action::run_action(ctx, name, args).0);
+                Ok(HOOK_CONTINUE)
+            })
+        };
+        self.drain_posts();
+        if code != RESULT_OK {
+            return Outcome { ok: false, message: format!("error: {}", unsafe { call.error.as_str() }), ..Default::default() };
+        }
+        out.unwrap_or_default()
+    }
+
+    /// Fires a game event: `t.event("player_death", &[("userid", victim.into()), ("headshot", true.into())])`.
+    /// Runs `#[event_pre]` handlers first; returns the highest hook result they gave.
+    pub fn event(&self, name: &str, fields: &[(&str, Value)]) -> i32 {
+        let mut ev = Box::new(FakeEvent { name: name.into(), fields: fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() });
+        let ptr = &mut *ev as *mut FakeEvent as *mut c_void;
+        let ev_name = ev.name.clone();
+        let mut hook = HOOK_CONTINUE;
+        for kind in [HandlerKind::EventPre, HandlerKind::Event] {
+            for h in HANDLERS.iter().filter(|h| h.kind == kind && (h.name.eq_ignore_ascii_case(name) || h.name == "*")) {
+                let mut call = raw_call(kind);
+                call.event = ptr;
+                call.event_name = Str::new(&ev_name);
+                match invoke(h.func, &mut call) {
+                    Ok(code) if kind == HandlerKind::EventPre => hook = hook.max(code),
+                    Ok(_) => {}
+                    Err(e) => log_line(&format!("error: event '{name}': {e}")),
+                }
+            }
+            if hook >= HOOK_HANDLED {
+                break;
+            }
+        }
+        self.drain_posts();
+        drop(ev);
+        hook
+    }
+
+    /// Lets `seconds` of game time pass: ticks (`#[on_tick]`), timers and posted handlers.
+    pub fn advance(&self, seconds: f32) {
+        let ticks = (seconds as f64 / TICK).round().max(1.0) as u32;
+        for _ in 0..ticks {
+            self.tick();
+        }
+    }
+
+    /// One server frame.
+    pub fn tick(&self) {
+        let due: Vec<(String, Vec<u8>)> = with(|s| {
+            s.tick += 1;
+            s.now += TICK;
+            let now = s.now;
+            let mut due = Vec::new();
+            s.timers.retain_mut(|t| {
+                if t.due > now {
+                    return true;
+                }
+                due.push((t.handler.clone(), t.payload.clone()));
+                match t.interval {
+                    Some(i) => {
+                        t.due = now + i;
+                        true
+                    }
+                    None => false,
+                }
+            });
+            due
+        });
+        self.run_kind(HandlerKind::Tick, |_| {});
+        for (handler, payload) in due {
+            run_named(&handler, &payload);
+        }
+        self.drain_posts();
+    }
+
+    /// Changes the map: `#[on_map_end]`, timers that stop on map change, `#[on_map_start]`.
+    pub fn change_map(&self, map: &str) {
+        self.run_kind(HandlerKind::MapEnd, |_| {});
+        with(|s| {
+            s.map = map.into();
+            s.timers.retain(|t| t.flags & TIMER_STOP_ON_MAP_CHANGE == 0);
+        });
+        self.run_kind(HandlerKind::MapStart, |_| {});
+    }
+
+    /// Answers `ctx.call(plugin, func, req)` as if `plugin` were installed:
+    /// `t.mock_export("econ", "balance", |steamid: u64| 500i64)`.
+    pub fn mock_export<Req, Resp, F>(&self, plugin: &str, func: &str, f: F)
+    where
+        Req: DeserializeOwned,
+        Resp: Serialize,
+        F: Fn(Req) -> Resp + Send + 'static,
+    {
+        let export: Export = Box::new(move |payload| {
+            let req: Req = rmp_serde::from_slice(payload).ok()?;
+            rmp_serde::to_vec_named(&f(req)).ok()
+        });
+        with(|s| s.exports.insert((plugin.into(), func.into()), export));
+    }
+
+    // --- looking at what happened -------------------------------------------
+
+    /// Everything printed since the start (or the last `take_printed`).
+    pub fn printed(&self) -> Vec<Printed> {
+        with(|s| s.printed.clone())
+    }
+
+    /// Everything printed, then forgets it.
+    pub fn take_printed(&self) -> Vec<Printed> {
+        with(|s| std::mem::take(&mut s.printed))
+    }
+
+    /// Lines `p` received (to them, or to everyone).
+    pub fn printed_to(&self, p: Player) -> Vec<String> {
+        with(|s| s.printed.iter().filter(|x| x.to == Some(p.slot) || x.to.is_none()).map(|x| x.text.clone()).collect())
+    }
+
+    /// The plugin's log lines (`ctx.log`, errors), as "level: text".
+    pub fn logs(&self) -> Vec<String> {
+        with(|s| s.logs.clone())
+    }
+
+    /// Server console commands the plugin ran (`ctx.server_command`).
+    pub fn server_commands(&self) -> Vec<String> {
+        with(|s| s.server_commands.clone())
+    }
+
+    /// Commands run on `p`'s game client (`Player::client_command`).
+    pub fn client_commands(&self, p: Player) -> Vec<String> {
+        with(|s| s.client_commands.iter().filter(|(slot, _)| *slot == p.slot).map(|(_, c)| c.clone()).collect())
+    }
+
+    /// csrs commands run as someone (`Player::run_command`): (slot, line).
+    pub fn ran_commands(&self) -> Vec<(i32, String)> {
+        with(|s| s.ran.clone())
+    }
+
+    /// Players kicked: (name, reason). They are disconnected too.
+    pub fn kicked(&self) -> Vec<(String, String)> {
+        with(|s| s.kicked.clone())
+    }
+
+    /// A convar's value (the plugin's own, or one set with `set_convar`).
+    pub fn convar(&self, name: &str) -> Option<String> {
+        with(|s| s.convars.get(name).cloned())
+    }
+
+    /// Defines or changes a server convar (`mp_friendlyfire`...).
+    pub fn set_convar(&self, name: &str, value: &str) {
+        with(|s| s.convars.insert(name.into(), value.into()));
+    }
+
+    /// Game time in seconds since the start.
+    pub fn now(&self) -> f32 {
+        with(|s| s.now as f32)
+    }
+
+    /// Where the plugin's config.toml and data/ go for this test (deleted afterwards).
+    pub fn temp_dir(&self) -> PathBuf {
+        with(|s| s.temp.clone())
+    }
+
+    // --- internals --------------------------------------------------------
+
+    fn run_kind(&self, kind: HandlerKind, setup: impl Fn(&mut RawCall)) {
+        for h in HANDLERS.iter().filter(|h| h.kind == kind) {
+            let mut call = raw_call(kind);
+            setup(&mut call);
+            if let Err(e) = invoke(h.func, &mut call) {
+                log_line(&format!("error: {} handler: {e}", h.name));
+            }
+        }
+        if kind != HandlerKind::Unload {
+            self.drain_posts();
+        }
+    }
+
+    fn drain_posts(&self) {
+        for _ in 0..100 {
+            let posts = with(|s| std::mem::take(&mut s.posts));
+            if posts.is_empty() {
+                return;
+            }
+            for (handler, payload) in posts {
+                run_named(&handler, &payload);
+            }
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.run_kind(HandlerKind::Unload, |_| {});
+        if let Some(s) = STATE.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            let _ = std::fs::remove_dir_all(&s.temp);
+        }
+    }
+}
+
+fn raw_call(kind: HandlerKind) -> RawCall {
+    RawCall {
+        kind: kind as u32,
+        caller_slot: -1,
+        argv: std::ptr::null(),
+        argc: 0,
+        arg_string: Str::EMPTY,
+        from_chat: false,
+        silent: false,
+        event: std::ptr::null_mut(),
+        event_name: Str::EMPTY,
+        payload: Bytes::EMPTY,
+        player_slot: -1,
+        reload: false,
+        error: Str::EMPTY,
+        entity: std::ptr::null_mut(),
+        extra: std::ptr::null_mut(),
+        delay: 0.0,
+        result: 0,
+        reply: None,
+        reply_ud: std::ptr::null_mut(),
+    }
+}
+
+/// Calls a handler; Ok(hook result) or the error it reported.
+fn invoke(func: HandlerFn, call: &mut RawCall) -> Result<i32, String> {
+    if unsafe { func(call) } == RESULT_OK { Ok(call.result) } else { Err(unsafe { call.error.as_str() }.to_string()) }
+}
+
+fn run_named(handler: &str, payload: &[u8]) {
+    match HANDLERS.iter().find(|h| h.kind == HandlerKind::Named && h.name == handler) {
+        Some(h) => {
+            let mut call = raw_call(HandlerKind::Named);
+            call.payload = Bytes::new(payload);
+            call.event_name = Str::new(handler);
+            if let Err(e) = invoke(h.func, &mut call) {
+                log_line(&format!("error: handler '{handler}': {e}"));
+            }
+        }
+        None => log_line(&format!("warning: no handler named '{handler}'")),
+    }
+}
+
+fn log_line(line: &str) {
+    eprintln!("[plugin] {line}");
+    with(|s| s.logs.push(line.to_string()));
+}
+
+/// Text as a person would read it: no colour codes or tags.
+fn plain(text: &str) -> String {
+    let text: String = text.chars().filter(|c| !matches!(*c as u32, 0x01..=0x1f) || *c == '\n').collect();
+    crate::colors::strip(&text).trim().to_string()
+}
+
+fn print_to(slot: i32, dest: i32, text: &str) {
+    let text = plain(text);
+    with(|s| s.printed.push(Printed { to: Some(slot), dest, text }));
+}
+
+fn has_permission(slot: i32, node: &str) -> bool {
+    if slot < 0 {
+        return true;
+    }
+    let node = node.to_ascii_lowercase();
+    with(|s| {
+        let Some(Some(p)) = s.players.get(slot as usize) else { return false };
+        if p.denied.contains(&node) {
+            return false;
+        }
+        if p.op || p.granted.contains(&node) || p.granted.contains("*") {
+            return true;
+        }
+        // "admin.*" covers "admin.kick".
+        if p.granted.iter().any(|g| g.strip_suffix('*').is_some_and(|prefix| node.starts_with(prefix))) {
+            return true;
+        }
+        let default = private::PERMISSION_LISTS.iter().flat_map(|l| l.iter()).find(|r| r.node.eq_ignore_ascii_case(&node)).map(|r| r.default);
+        match default {
+            Some(PermDefault::True) => true,
+            Some(PermDefault::NotOp) => !p.op,
+            _ => false,
+        }
+    })
+}
+
+unsafe fn s<'a>(x: Str) -> &'a str {
+    unsafe { x.as_str() }
+}
+
+unsafe fn give(sink: Sink, ud: *mut c_void, data: &[u8]) {
+    unsafe { sink(ud, Bytes::new(data)) }
+}
+
+fn player<R>(slot: i32, f: impl FnOnce(&FakePlayer) -> R) -> Option<R> {
+    with(|s| s.players.get(slot as usize).and_then(|p| p.as_ref()).map(f))
+}
+
+fn event<'a>(ev: *mut c_void) -> Option<&'a mut FakeEvent> {
+    (!ev.is_null()).then(|| unsafe { &mut *(ev as *mut FakeEvent) })
+}
+
+fn ev_get(ev: *mut c_void, key: Str) -> Option<Value> {
+    event(ev).and_then(|e| e.fields.get(unsafe { s(key) }).cloned())
+}
+
+fn ev_set(ev: *mut c_void, key: Str, v: Value) {
+    if let Some(e) = event(ev) {
+        e.fields.insert(unsafe { s(key) }.to_string(), v);
+    }
+}
+
+// --- the host functions -------------------------------------------------------
+
+unsafe extern "C" fn t_log(_plugin: u32, level: u32, msg: Str) {
+    let level = match level {
+        LOG_WARN => "warning",
+        LOG_ERROR => "error",
+        LOG_DEBUG => "debug",
+        _ => "info",
+    };
+    log_line(&format!("{level}: {}", unsafe { s(msg) }));
+}
+unsafe extern "C" fn t_print(slot: i32, dest: i32, msg: Str) {
+    print_to(slot, dest, unsafe { s(msg) });
+}
+unsafe extern "C" fn t_print_all(dest: i32, msg: Str) {
+    let text = plain(unsafe { s(msg) });
+    with(|st| st.printed.push(Printed { to: None, dest, text }));
+}
+unsafe extern "C" fn t_server_command(cmd: Str) {
+    let c = unsafe { s(cmd) }.trim().to_string();
+    with(|st| st.server_commands.push(c));
+}
+unsafe extern "C" fn t_curtime() -> f32 {
+    with(|st| st.now as f32)
+}
+unsafe extern "C" fn t_tickcount() -> i32 {
+    with(|st| st.tick)
+}
+unsafe extern "C" fn t_map_name(sink: Sink, ud: *mut c_void) {
+    let m = with(|st| st.map.clone());
+    unsafe { give(sink, ud, m.as_bytes()) }
+}
+unsafe extern "C" fn t_max_players() -> i32 {
+    MAX_PLAYERS as i32
+}
+unsafe extern "C" fn t_is_game_thread() -> bool {
+    private::on_game_thread()
+}
+unsafe extern "C" fn t_player_connected(slot: i32) -> bool {
+    player(slot, |_| ()).is_some()
+}
+unsafe extern "C" fn t_player_steamid(slot: i32) -> u64 {
+    player(slot, |p| p.steamid).unwrap_or(0)
+}
+unsafe extern "C" fn t_player_name(slot: i32, sink: Sink, ud: *mut c_void) {
+    if let Some(n) = player(slot, |p| p.name.clone()) {
+        unsafe { give(sink, ud, n.as_bytes()) }
+    }
+}
+unsafe extern "C" fn t_player_is_bot(slot: i32) -> bool {
+    player(slot, |p| p.bot).unwrap_or(false)
+}
+unsafe extern "C" fn t_null_slot(_: i32) -> *mut c_void {
+    std::ptr::null_mut()
+}
+unsafe extern "C" fn t_null_handle(_: u32) -> *mut c_void {
+    std::ptr::null_mut()
+}
+unsafe extern "C" fn t_entity_handle(_: *mut c_void) -> u32 {
+    u32::MAX
+}
+unsafe extern "C" fn t_entity_index(_: *mut c_void) -> i32 {
+    -1
+}
+unsafe extern "C" fn t_entity_text(_: *mut c_void, _: Sink, _: *mut c_void) {}
+unsafe extern "C" fn t_entity_iter(_: *mut c_void, out: *mut *mut c_void) -> *mut c_void {
+    if !out.is_null() {
+        unsafe { *out = std::ptr::null_mut() };
+    }
+    std::ptr::null_mut()
+}
+unsafe extern "C" fn t_minus_one_2(_: Str, _: Str) -> i32 {
+    -1
+}
+unsafe extern "C" fn t_state_changed(_: *mut c_void, _: i32) {}
+unsafe extern "C" fn t_minus_one_1(_: Str) -> i32 {
+    -1
+}
+unsafe extern "C" fn t_null_str(_: Str) -> *mut c_void {
+    std::ptr::null_mut()
+}
+unsafe extern "C" fn t_event_get_int(ev: *mut c_void, key: Str) -> i32 {
+    match ev_get(ev, key) {
+        Some(Value::Int(v)) => v,
+        Some(Value::Player(p)) => p.slot,
+        Some(Value::U64(v)) => v as i32,
+        Some(Value::Bool(b)) => b as i32,
+        Some(Value::Float(f)) => f as i32,
+        Some(Value::Str(s)) => s.parse().unwrap_or(0),
+        None => 0,
+    }
+}
+unsafe extern "C" fn t_event_get_uint64(ev: *mut c_void, key: Str) -> u64 {
+    match ev_get(ev, key) {
+        Some(Value::U64(v)) => v,
+        Some(Value::Int(v)) => v as u64,
+        Some(Value::Player(p)) => player(p.slot, |f| f.steamid).unwrap_or(0),
+        _ => 0,
+    }
+}
+unsafe extern "C" fn t_event_get_float(ev: *mut c_void, key: Str) -> f32 {
+    match ev_get(ev, key) {
+        Some(Value::Float(v)) => v,
+        Some(Value::Int(v)) => v as f32,
+        _ => 0.0,
+    }
+}
+unsafe extern "C" fn t_event_get_bool(ev: *mut c_void, key: Str) -> bool {
+    match ev_get(ev, key) {
+        Some(Value::Bool(v)) => v,
+        Some(Value::Int(v)) => v != 0,
+        _ => false,
+    }
+}
+unsafe extern "C" fn t_event_get_string(ev: *mut c_void, key: Str, sink: Sink, ud: *mut c_void) {
+    let text = match ev_get(ev, key) {
+        Some(Value::Str(v)) => v,
+        Some(Value::Int(v)) => v.to_string(),
+        Some(Value::U64(v)) => v.to_string(),
+        Some(Value::Float(v)) => v.to_string(),
+        Some(Value::Bool(v)) => (v as i32).to_string(),
+        Some(Value::Player(p)) => p.slot.to_string(),
+        None => String::new(),
+    };
+    unsafe { give(sink, ud, text.as_bytes()) }
+}
+unsafe extern "C" fn t_event_get_player_slot(ev: *mut c_void, key: Str) -> i32 {
+    match ev_get(ev, key) {
+        Some(Value::Player(p)) => p.slot,
+        Some(Value::Int(v)) => v,
+        _ => -1,
+    }
+}
+unsafe extern "C" fn t_has_permission(slot: i32, node: Str) -> bool {
+    has_permission(slot, unsafe { s(node) })
+}
+unsafe extern "C" fn t_player_meta_int(_: i32, _: Str, default: i64) -> i64 {
+    default
+}
+unsafe extern "C" fn t_store_get(_: u32, scope: u32, key: Str, sink: Sink, ud: *mut c_void) -> bool {
+    match with(|st| st.stores.get(&(scope, unsafe { s(key) }.to_string())).cloned()) {
+        Some(v) => {
+            unsafe { give(sink, ud, &v) };
+            true
+        }
+        None => false,
+    }
+}
+unsafe extern "C" fn t_store_set(_: u32, scope: u32, key: Str, value: Bytes) {
+    let (k, v) = (unsafe { s(key) }.to_string(), unsafe { value.as_slice() }.to_vec());
+    with(|st| st.stores.insert((scope, k), v));
+}
+unsafe extern "C" fn t_store_remove(_: u32, scope: u32, key: Str) -> bool {
+    let k = unsafe { s(key) }.to_string();
+    with(|st| st.stores.remove(&(scope, k)).is_some())
+}
+unsafe extern "C" fn t_player_data_get(_: u32, slot: i32, key: Str, sink: Sink, ud: *mut c_void) -> bool {
+    let Some(id) = player(slot, |p| p.steamid) else { return false };
+    match with(|st| st.player_data.get(&(id, unsafe { s(key) }.to_string())).cloned()) {
+        Some(v) => {
+            unsafe { give(sink, ud, &v) };
+            true
+        }
+        None => false,
+    }
+}
+unsafe extern "C" fn t_player_data_set(_: u32, slot: i32, key: Str, value: Bytes) {
+    let Some(id) = player(slot, |p| p.steamid) else { return };
+    let (k, v) = (unsafe { s(key) }.to_string(), unsafe { value.as_slice() }.to_vec());
+    with(|st| st.player_data.insert((id, k), v));
+}
+unsafe extern "C" fn t_schedule(_: u32, delay: f32, interval: f32, handler: Str, payload: Bytes, flags: u32) -> u64 {
+    let (handler, payload) = (unsafe { s(handler) }.to_string(), unsafe { payload.as_slice() }.to_vec());
+    with(|st| {
+        st.next_timer += 1;
+        let id = st.next_timer;
+        let due = st.now + delay.max(0.0) as f64;
+        st.timers.push(Timer { id, due, interval: (interval > 0.0).then_some(interval.max(0.01) as f64), handler, payload, flags });
+        id
+    })
+}
+unsafe extern "C" fn t_cancel(_: u32, id: u64) -> bool {
+    with(|st| {
+        let before = st.timers.len();
+        st.timers.retain(|t| t.id != id);
+        before != st.timers.len()
+    })
+}
+unsafe extern "C" fn t_post(_: u32, handler: Str, payload: Bytes) {
+    let (handler, payload) = (unsafe { s(handler) }.to_string(), unsafe { payload.as_slice() }.to_vec());
+    with(|st| st.posts.push((handler, payload)));
+}
+unsafe extern "C" fn t_config_path(_: u32, sink: Sink, ud: *mut c_void) {
+    let p = with(|st| st.temp.join("config.toml"));
+    unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
+}
+unsafe extern "C" fn t_data_dir(_: u32, sink: Sink, ud: *mut c_void) {
+    let p = with(|st| st.temp.join("data"));
+    unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
+}
+unsafe extern "C" fn t_event_set_int(ev: *mut c_void, key: Str, v: i32) {
+    ev_set(ev, key, Value::Int(v))
+}
+unsafe extern "C" fn t_event_set_uint64(ev: *mut c_void, key: Str, v: u64) {
+    ev_set(ev, key, Value::U64(v))
+}
+unsafe extern "C" fn t_event_set_float(ev: *mut c_void, key: Str, v: f32) {
+    ev_set(ev, key, Value::Float(v))
+}
+unsafe extern "C" fn t_event_set_bool(ev: *mut c_void, key: Str, v: bool) {
+    ev_set(ev, key, Value::Bool(v))
+}
+unsafe extern "C" fn t_event_set_string(ev: *mut c_void, key: Str, v: Str) {
+    ev_set(ev, key, Value::Str(unsafe { s(v) }.to_string()))
+}
+unsafe extern "C" fn t_event_null(_: *mut c_void, _: Str) -> *mut c_void {
+    std::ptr::null_mut()
+}
+unsafe extern "C" fn t_client_command(slot: i32, cmd: Str) {
+    let c = unsafe { s(cmd) }.to_string();
+    with(|st| st.client_commands.push((slot, c)));
+}
+unsafe extern "C" fn t_kick(slot: i32, reason: Str) {
+    let reason = unsafe { s(reason) }.to_string();
+    with(|st| {
+        if let Some(p) = st.players.get_mut(slot as usize).and_then(|p| p.take()) {
+            st.kicked.push((p.name, reason));
+        }
+    });
+}
+unsafe extern "C" fn t_client_convar(slot: i32, name: Str, sink: Sink, ud: *mut c_void) {
+    if unsafe { s(name) } == "cl_language"
+        && let Some(l) = player(slot, |p| p.language.clone())
+    {
+        unsafe { give(sink, ud, l.as_bytes()) }
+    }
+}
+unsafe extern "C" fn t_player_authorized(slot: i32) -> bool {
+    player(slot, |p| !p.bot).unwrap_or(false)
+}
+unsafe extern "C" fn t_print_center_html(slot: i32, html: Str, _: i32) -> bool {
+    print_to(slot, DEST_CENTER, unsafe { s(html) });
+    true
+}
+unsafe extern "C" fn t_convar_get(name: Str, sink: Sink, ud: *mut c_void) -> bool {
+    match with(|st| st.convars.get(unsafe { s(name) }).cloned()) {
+        Some(v) => {
+            unsafe { give(sink, ud, v.as_bytes()) };
+            true
+        }
+        None => false,
+    }
+}
+unsafe extern "C" fn t_convar_set(name: Str, value: Str) -> bool {
+    let (n, v) = (unsafe { s(name) }.to_string(), unsafe { s(value) }.to_string());
+    with(|st| match st.convars.get_mut(&n) {
+        Some(old) => {
+            *old = v;
+            true
+        }
+        None => false,
+    })
+}
+unsafe extern "C" fn t_convar_create(_: u32, name: Str, _: Str, default: Str, _: u32, _: u64) -> bool {
+    let (n, d) = (unsafe { s(name) }.to_string(), unsafe { s(default) }.to_string());
+    with(|st| {
+        st.convars.entry(n).or_insert(d);
+        true
+    })
+}
+unsafe extern "C" fn t_convar_replicate(_: i32, _: Str, _: Str) -> bool {
+    true
+}
+unsafe extern "C" fn t_entity_spawn(_: *mut c_void) -> bool {
+    false
+}
+unsafe extern "C" fn t_entity_accept_input(_: *mut c_void, _: Str, _: *mut c_void, _: *mut c_void, _: Str) -> bool {
+    false
+}
+unsafe extern "C" fn t_menu_open(_: u32, _: i32, _: Bytes) -> bool {
+    true
+}
+unsafe extern "C" fn t_menu_close(_: i32) {}
+unsafe extern "C" fn t_call_export(_: u32, target: Str, func: Str, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
+    let key = (unsafe { s(target) }.to_string(), unsafe { s(func) }.to_string());
+    let payload = unsafe { payload.as_slice() }.to_vec();
+    // Taken out while it runs: the mock may call back into the host.
+    let Some(f) = with(|st| st.exports.remove(&key)) else { return CALL_NOT_FOUND };
+    let reply = f(&payload);
+    with(|st| st.exports.insert(key, f));
+    match reply {
+        Some(bytes) => {
+            unsafe { give(sink, ud, &bytes) };
+            CALL_OK
+        }
+        None => CALL_FAILED,
+    }
+}
+unsafe extern "C" fn t_plugin_dir(_: u32, sink: Sink, ud: *mut c_void) {
+    let p = with(|st| st.plugin_dir.clone());
+    unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
+}
+unsafe extern "C" fn t_send_usermessage(_: Str, _: Bytes, _: u64) -> bool {
+    false
+}
+unsafe extern "C" fn t_voice_set_listen(_: i32, _: i32, _: u32) {}
+unsafe extern "C" fn t_voice_set_muted(_: i32, _: bool) {}
+unsafe extern "C" fn t_find_signature(_: Str, _: Str) -> *mut c_void {
+    std::ptr::null_mut()
+}
+unsafe extern "C" fn t_event_set_player(ev: *mut c_void, key: Str, slot: i32) {
+    ev_set(ev, key, Value::Player(Player::from_slot(slot)))
+}
+unsafe extern "C" fn t_event_set_entity(_: *mut c_void, _: Str, _: *mut c_void) {}
+unsafe extern "C" fn t_entity_set_name(_: *mut c_void, _: Str) {}
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn t_trace(_: *const f32, _: *const f32, _: *const f32, _: *const f32, _: *mut c_void, _: u64, _: u64, _: u64, _: *mut TraceResult) -> bool {
+    false
+}
+unsafe extern "C" fn t_point_contents(_: *const f32, _: u64) -> u64 {
+    0
+}
+unsafe extern "C" fn t_entity_aabb(_: *mut c_void, _: *mut f32, _: *mut f32) -> bool {
+    false
+}
+unsafe extern "C" fn t_emit_sound(_: i32, _: Str, _: f32, _: f32, _: u64) -> u32 {
+    0
+}
+unsafe extern "C" fn t_game_dir(_: Sink, _: *mut c_void) {}
+unsafe extern "C" fn t_vscript_function(_: *mut c_void, _: Str) -> *mut c_void {
+    std::ptr::null_mut()
+}
+unsafe extern "C" fn t_entity_spawn_kv(_: *mut c_void, _: Bytes) -> bool {
+    false
+}
+unsafe extern "C" fn t_hud_set_class(_: *mut c_void, _: i32, _: Str, _: Str, _: i32) -> bool {
+    false
+}
+unsafe extern "C" fn t_hud_set_text(_: *mut c_void, _: i32, _: Str, _: Str, _: Str, _: bool) -> bool {
+    false
+}
+unsafe extern "C" fn t_hud_capture(_: *mut c_void, _: i32, _: i32) -> i32 {
+    -1
+}
+unsafe extern "C" fn t_hud_reset(_: *mut c_void, _: i32) -> bool {
+    false
+}
+unsafe extern "C" fn t_run_command(slot: i32, line: Str) {
+    let l = unsafe { s(line) }.to_string();
+    with(|st| st.ran.push((slot, l)));
+}
+/// The UI kit is off for everyone, so plugins take their chat fallbacks.
+unsafe extern "C" fn t_ui(_: u32, _: i32, _: u32, _: Bytes) -> i32 {
+    0
+}
+unsafe extern "C" fn t_no_data(_: u64, _: Sink, _: *mut c_void) {}
+unsafe extern "C" fn t_perms_set_group(_: u64, _: Str, _: bool) -> bool {
+    false
+}
+unsafe extern "C" fn t_plugins_info(_: Sink, _: *mut c_void) {}
+
+static TEST_API: HostApi = HostApi {
+    size: std::mem::size_of::<HostApi>(),
+    abi_version: ABI_VERSION,
+    log: t_log,
+    print: t_print,
+    print_all: t_print_all,
+    server_command: t_server_command,
+    curtime: t_curtime,
+    tickcount: t_tickcount,
+    map_name: t_map_name,
+    max_players: t_max_players,
+    is_game_thread: t_is_game_thread,
+    player_connected: t_player_connected,
+    player_steamid: t_player_steamid,
+    player_name: t_player_name,
+    player_is_bot: t_player_is_bot,
+    player_controller: t_null_slot,
+    entity_by_index: t_null_slot,
+    entity_by_handle: t_null_handle,
+    entity_handle: t_entity_handle,
+    entity_index: t_entity_index,
+    entity_classname: t_entity_text,
+    entity_iter: t_entity_iter,
+    schema_offset: t_minus_one_2,
+    state_changed: t_state_changed,
+    gamedata_offset: t_minus_one_1,
+    gamedata_address: t_null_str,
+    event_get_int: t_event_get_int,
+    event_get_uint64: t_event_get_uint64,
+    event_get_float: t_event_get_float,
+    event_get_bool: t_event_get_bool,
+    event_get_string: t_event_get_string,
+    event_get_player_slot: t_event_get_player_slot,
+    has_permission: t_has_permission,
+    player_meta_int: t_player_meta_int,
+    store_get: t_store_get,
+    store_set: t_store_set,
+    store_remove: t_store_remove,
+    player_data_get: t_player_data_get,
+    player_data_set: t_player_data_set,
+    schedule: t_schedule,
+    cancel: t_cancel,
+    post: t_post,
+    config_path: t_config_path,
+    data_dir: t_data_dir,
+    event_set_int: t_event_set_int,
+    event_set_uint64: t_event_set_uint64,
+    event_set_float: t_event_set_float,
+    event_set_bool: t_event_set_bool,
+    event_set_string: t_event_set_string,
+    event_get_player_pawn: t_event_null,
+    client_command: t_client_command,
+    kick: t_kick,
+    client_convar: t_client_convar,
+    player_authorized: t_player_authorized,
+    print_center_html: t_print_center_html,
+    convar_get: t_convar_get,
+    convar_set: t_convar_set,
+    convar_create: t_convar_create,
+    convar_replicate: t_convar_replicate,
+    entity_create: t_null_str,
+    entity_spawn: t_entity_spawn,
+    entity_remove: t_entity_spawn,
+    entity_accept_input: t_entity_accept_input,
+    menu_open: t_menu_open,
+    menu_close: t_menu_close,
+    call_export: t_call_export,
+    plugin_dir: t_plugin_dir,
+    send_usermessage: t_send_usermessage,
+    voice_set_listen: t_voice_set_listen,
+    voice_set_muted: t_voice_set_muted,
+    schema_class_size: t_minus_one_1,
+    find_signature: t_find_signature,
+    event_set_player: t_event_set_player,
+    event_get_entity: t_event_null,
+    event_set_entity: t_event_set_entity,
+    entity_name: t_entity_text,
+    entity_set_name: t_entity_set_name,
+    trace: t_trace,
+    point_contents: t_point_contents,
+    entity_aabb: t_entity_aabb,
+    emit_sound: t_emit_sound,
+    game_dir: t_game_dir,
+    vscript_function: t_vscript_function,
+    entity_spawn_kv: t_entity_spawn_kv,
+    hud_set_class: t_hud_set_class,
+    hud_set_text: t_hud_set_text,
+    hud_capture: t_hud_capture,
+    hud_reset: t_hud_reset,
+    run_command: t_run_command,
+    ui: t_ui,
+    perms_groups: t_no_data,
+    perms_set_group: t_perms_set_group,
+    plugins_info: t_plugins_info,
+};

@@ -34,6 +34,8 @@ pub mod schema;
 pub mod time;
 pub mod trace;
 pub mod ui;
+#[cfg(feature = "testing")]
+pub mod testing;
 #[doc(hidden)]
 pub mod private;
 #[doc(hidden)]

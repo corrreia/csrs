@@ -1,0 +1,244 @@
+//! Turning a plugin's sources into a cargo package.
+//!
+//! A plugin is a single `name.rs` (its Cargo.toml in a leading
+//! ```` ```cargo ```` doc block) or a folder (`plugin.rs`, `lib.rs` or
+//! `src/lib.rs`, and an optional Cargo.toml). Either way a throwaway package
+//! is generated: only `[package]` (including `[package.metadata.csrs]`) and
+//! `[dependencies]` come from the plugin, `csrs` is forced to the SDK, and the
+//! library is a `cdylib` built with unwinding panics.
+
+use std::path::{Path, PathBuf};
+
+/// Linker flags every plugin needs: plugins bind their own TLS-destructor
+/// hook (see `csrs::__private`), without which they can't be unloaded.
+pub const RUSTFLAGS: &str = "-C link-arg=-Wl,-Bsymbolic";
+
+/// What kind of plugin a path is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    /// `plugins/name.so`
+    So,
+    /// `plugins/name.rs`
+    SingleFile,
+    /// `plugins/name/` with sources (plugin.rs, lib.rs or src/lib.rs; optional Cargo.toml,
+    /// else the entry file's ```cargo block)
+    Folder,
+    /// `plugins/name/` containing only a prebuilt `name.so` / `plugin.so`
+    FolderSo,
+}
+
+/// Options of the generated package.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Leave out debug info (smaller files, backtraces without file/line).
+    pub strip: bool,
+    /// Turn on the SDK's `testing` feature (`csrs::testing`), for `cargo test`.
+    pub testing: bool,
+}
+
+/// Entry source file of a folder plugin.
+pub fn folder_entry(dir: &Path) -> Option<PathBuf> {
+    ["src/lib.rs", "plugin.rs", "lib.rs"].iter().map(|f| dir.join(f)).find(|p| p.is_file())
+}
+
+/// Prebuilt library inside a folder plugin.
+pub fn folder_library(dir: &Path, key: &str) -> Option<PathBuf> {
+    [format!("{key}.so"), "plugin.so".to_string()].iter().map(|f| dir.join(f)).find(|p| p.is_file())
+}
+
+/// What kind of plugin `path` is, if any.
+pub fn source_kind(path: &Path, key: &str) -> Option<SourceKind> {
+    if path.is_dir() {
+        if folder_entry(path).is_some() {
+            Some(SourceKind::Folder)
+        } else if folder_library(path, key).is_some() {
+            Some(SourceKind::FolderSo)
+        } else {
+            None
+        }
+    } else {
+        match path.extension().and_then(|x| x.to_str()) {
+            Some("so") => Some(SourceKind::So),
+            Some("rs") => Some(SourceKind::SingleFile),
+            _ => None,
+        }
+    }
+}
+
+/// Plugin id of a path: the file or folder name without extension.
+pub fn plugin_key(path: &Path) -> Option<String> {
+    path.file_stem().and_then(|s| s.to_str()).map(str::to_string)
+}
+
+/// Extracts the ```cargo block from leading `//!` doc comments.
+pub fn manifest_block(source: &str) -> Option<String> {
+    let mut inside = false;
+    let mut out = String::new();
+    for line in source.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("//!") else {
+            if line.trim().is_empty() {
+                continue;
+            }
+            break;
+        };
+        let rest = rest.strip_prefix(' ').unwrap_or(rest);
+        if !inside {
+            if rest.trim() == "```cargo" {
+                inside = true;
+            }
+        } else if rest.trim() == "```" {
+            return Some(out);
+        } else {
+            out.push_str(rest);
+            out.push('\n');
+        }
+    }
+    None
+}
+
+/// The plugin's own Cargo.toml text: a folder's Cargo.toml, or the ```cargo
+/// block of the file (a single file, or a folder's entry without Cargo.toml).
+pub fn plugin_manifest_text(path: &Path, kind: SourceKind) -> Result<String, String> {
+    let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    match kind {
+        SourceKind::SingleFile => Ok(manifest_block(&read(path)?).unwrap_or_default()),
+        SourceKind::Folder => match std::fs::read_to_string(path.join("Cargo.toml")) {
+            Ok(text) => Ok(text),
+            Err(_) => {
+                let entry = folder_entry(path).ok_or("folder has no plugin.rs, lib.rs or src/lib.rs")?;
+                Ok(manifest_block(&read(&entry)?).unwrap_or_default())
+            }
+        },
+        SourceKind::So | SourceKind::FolderSo => Err("a prebuilt library has no sources".into()),
+    }
+}
+
+/// Library crate name for a plugin id.
+pub fn crate_name(key: &str) -> String {
+    let mut s: String = key.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+    if s.chars().next().is_none_or(|c| c.is_ascii_digit()) {
+        s.insert_str(0, "plugin_");
+    }
+    s
+}
+
+/// The generated package's Cargo.toml for plugin `key` whose code starts at
+/// `entry`; `manifest` is the plugin's own Cargo.toml text (may be empty), and
+/// `sdk` the directory holding the `csrs` crate.
+pub fn package_manifest(key: &str, entry: &Path, manifest: &str, sdk: &Path, opts: &Options) -> Result<String, String> {
+    let mut doc: toml::Table = toml::from_str(manifest).map_err(|e| format!("invalid cargo manifest: {e}"))?;
+    // Only [package] metadata (including the csrs manifest) and dependencies
+    // are taken from the plugin's manifest.
+    doc.retain(|k, _| k == "package" || k == "dependencies");
+    if let Some(p) = doc.get_mut("package").and_then(|p| p.as_table_mut()) {
+        p.retain(|k, _| matches!(k, "version" | "edition" | "authors" | "description" | "license" | "repository" | "homepage" | "metadata"));
+    }
+    let package = doc.entry("package").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let package = package.as_table_mut().ok_or("[package] must be a table")?;
+    package.insert("name".into(), toml::Value::String(crate_name(key)));
+    package.entry("version").or_insert_with(|| toml::Value::String("0.1.0".into()));
+    package.entry("edition").or_insert_with(|| toml::Value::String("2024".into()));
+
+    let mut lib = toml::Table::new();
+    lib.insert("path".into(), toml::Value::String(entry.to_string_lossy().into_owned()));
+    lib.insert("crate-type".into(), toml::Value::Array(vec![toml::Value::String("cdylib".into())]));
+    doc.insert("lib".into(), toml::Value::Table(lib));
+
+    let deps = doc.entry("dependencies").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let deps = deps.as_table_mut().ok_or("[dependencies] must be a table")?;
+    let mut sdk_dep = toml::Table::new();
+    sdk_dep.insert("path".into(), toml::Value::String(sdk.join("csrs").to_string_lossy().into_owned()));
+    if opts.testing {
+        sdk_dep.insert("features".into(), toml::Value::Array(vec![toml::Value::String("testing".into())]));
+    }
+    deps.insert("csrs".into(), toml::Value::Table(sdk_dep));
+    // `#[derive(Serialize, Deserialize)]` (re-exported in the prelude) expands
+    // to paths in the `serde` crate, so plugins get it by default.
+    if !deps.contains_key("serde") {
+        let mut serde = toml::Table::new();
+        serde.insert("version".into(), toml::Value::String("1".into()));
+        serde.insert("features".into(), toml::Value::Array(vec![toml::Value::String("derive".into())]));
+        deps.insert("serde".into(), toml::Value::Table(serde));
+    }
+
+    // Standalone package (not part of any parent workspace).
+    doc.insert("workspace".into(), toml::Value::Table(toml::Table::new()));
+    let mut release = toml::Table::new();
+    release.insert("panic".into(), toml::Value::String("unwind".into()));
+    if opts.strip {
+        release.insert("debug".into(), toml::Value::Integer(0));
+        release.insert("strip".into(), toml::Value::String("debuginfo".into()));
+    } else {
+        // Line tables: readable backtraces when a plugin crashes.
+        release.insert("debug".into(), toml::Value::Integer(1));
+    }
+    let mut profile = toml::Table::new();
+    profile.insert("release".into(), toml::Value::Table(release));
+    doc.insert("profile".into(), toml::Value::Table(profile));
+
+    toml::to_string(&doc).map_err(|e| e.to_string())
+}
+
+/// Writes the generated package for the plugin at `path` into `dir`
+/// (unchanged files are left alone, so cargo doesn't rebuild). Returns the
+/// path of its Cargo.toml and the library's file name (`lib<name>.so`).
+pub fn write_package(key: &str, path: &Path, kind: SourceKind, sdk: &Path, dir: &Path, opts: &Options) -> Result<(PathBuf, String), String> {
+    let entry = match kind {
+        SourceKind::SingleFile => path.to_path_buf(),
+        SourceKind::Folder => folder_entry(path).ok_or("folder has no plugin.rs, lib.rs or src/lib.rs")?,
+        SourceKind::So | SourceKind::FolderSo => return Err("a prebuilt library is not built".into()),
+    };
+    let text = package_manifest(key, &entry, &plugin_manifest_text(path, kind)?, sdk, opts)?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let manifest = dir.join("Cargo.toml");
+    if std::fs::read_to_string(&manifest).ok().as_deref() != Some(text.as_str()) {
+        std::fs::write(&manifest, text).map_err(|e| e.to_string())?;
+    }
+    Ok((manifest, format!("lib{}.so", crate_name(key))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_manifest_block() {
+        let src = "//! My plugin\n//! ```cargo\n//! [dependencies]\n//! rand = \"0.8\"\n//! ```\nuse x;\n";
+        assert_eq!(manifest_block(src).unwrap(), "[dependencies]\nrand = \"0.8\"\n");
+        assert!(manifest_block("fn main() {}").is_none());
+        let m = package_manifest("my-plugin", Path::new("/p/my-plugin.rs"), &manifest_block(src).unwrap(), Path::new("/sdk"), &Options::default()).unwrap();
+        let t: toml::Table = toml::from_str(&m).unwrap();
+        assert_eq!(t["package"]["name"].as_str(), Some("my_plugin"));
+        assert_eq!(t["dependencies"]["csrs"]["path"].as_str(), Some("/sdk/csrs"));
+        assert!(t["dependencies"]["csrs"].get("features").is_none());
+        assert_eq!(t["dependencies"]["rand"].as_str(), Some("0.8"));
+        assert_eq!(t["lib"]["crate-type"][0].as_str(), Some("cdylib"));
+        assert_eq!(t["dependencies"]["serde"]["version"].as_str(), Some("1"));
+        assert_eq!(t["profile"]["release"]["debug"].as_integer(), Some(1));
+    }
+
+    #[test]
+    fn keeps_the_csrs_manifest() {
+        let manifest = "[package]\nname = \"ignored\"\nlicense = \"MIT\"\n[package.metadata.csrs]\ncapabilities = [\"kick\"]\n[lib]\nname = \"gone\"\n";
+        let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), manifest, Path::new("/sdk"), &Options::default()).unwrap()).unwrap();
+        assert_eq!(t["package"]["name"].as_str(), Some("k"));
+        assert_eq!(t["package"]["license"].as_str(), Some("MIT"));
+        assert_eq!(t["package"]["metadata"]["csrs"]["capabilities"][0].as_str(), Some("kick"));
+        assert_eq!(t["lib"]["path"].as_str(), Some("/p/k.rs"));
+    }
+
+    #[test]
+    fn options() {
+        let opts = Options { strip: true, testing: true };
+        let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &opts).unwrap()).unwrap();
+        assert_eq!(t["profile"]["release"]["strip"].as_str(), Some("debuginfo"));
+        assert_eq!(t["dependencies"]["csrs"]["features"][0].as_str(), Some("testing"));
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(crate_name("my-plugin"), "my_plugin");
+        assert_eq!(crate_name("1v1"), "plugin_1v1");
+        assert_eq!(plugin_key(Path::new("/x/retakes.rs")).as_deref(), Some("retakes"));
+    }
+}

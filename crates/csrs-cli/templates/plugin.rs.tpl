@@ -1,0 +1,60 @@
+//! {{title}}: a csrs plugin.
+//!
+//! `csrs test` runs the tests at the bottom against a fake server, `csrs
+//! check` checks the manifest and the code, `csrs build` makes a `.so` to
+//! share. Or copy this folder into the server's `addons/csrs/plugins/`: it
+//! is compiled there and hot-reloads when you save.
+use csrs::action::Outcome;
+use csrs::prelude::*;
+
+plugin! { name: "{{title}}" }
+
+permissions! {
+    "{{name}}.use" => { default: true, description: "Say hello" },
+    "{{name}}.reset" => { default: op, description: "Reset the hello counter" },
+}
+
+/// Say hello. One declaration gives `!hello` in chat, `cr_hello` in the
+/// console, a form in `!menu` (Commands) and `POST /api/{{name}}/hello`.
+#[action(permission = "{{name}}.use", title = "Hello", image = "i-chatwheel_affirmative")]
+fn hello(ctx: &mut Ctx, #[param(title = "Name")] name: Option<String>) -> Outcome {
+    let me = ctx.caller().player();
+    let who = name.or_else(|| me.map(|p| p.name())).unwrap_or_else(|| "console".into());
+    // The persistent store: saved by the server, survives restarts (ctx.kv() is in memory).
+    let count = match ctx.store().update("hellos", |n: &mut u64| *n += 1) {
+        Ok(n) => n,
+        Err(e) => return Outcome::err(e.message()),
+    };
+    // Texts come from lang/<language>.toml, in each player's game language.
+    Outcome::ok(ctx.t(me, "hello", &[("name", &who), ("count", &count.to_string())]))
+}
+
+/// Start counting again.
+#[action(permission = "{{name}}.reset", title = "Reset counter", image = "i-refresh", confirm = "Reset the hello counter?", danger)]
+fn reset(ctx: &mut Ctx) -> Outcome {
+    ctx.store().remove("hellos");
+    Outcome::ok(ctx.t(ctx.caller().player(), "reset", &[]))
+}
+
+#[cfg(test)]
+mod tests {
+    use csrs::testing::TestServer;
+
+    #[test]
+    fn says_hello_and_counts() {
+        let t = TestServer::start();
+        let alice = t.player("Alice");
+        assert_eq!(t.chat(alice, "!hello"), ["Hello, Alice! (1 so far)"]);
+        assert_eq!(t.command(alice, "hello Bob"), ["Hello, Bob! (2 so far)"]);
+    }
+
+    #[test]
+    fn only_admins_reset() {
+        let t = TestServer::start();
+        let alice = t.player("Alice");
+        assert!(!t.action(alice, "reset", &[]).ok, "players can't reset");
+        t.op(alice);
+        assert!(t.action(alice, "reset", &[]).ok);
+        assert_eq!(t.console_action("hello", &["Bob"]).message, "Hello, Bob! (1 so far)");
+    }
+}

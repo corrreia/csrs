@@ -328,13 +328,13 @@ fn uitest_clear(_ctx: &mut Ctx, args: Args) -> CmdResult {
 #[command("uitest_caps", who = "console")]
 fn uitest_caps(ctx: &mut Ctx) -> CmdResult {
     // Refused: server_commands. If it ran, the console would print this.
-    ctx.server_command("echo uitest-caps-leaked");
+    ctx.server_command("echo uitest-caps-leaked"); // csrs-check: ignore
     // Refused: convars (the value is today's, so nothing changes either way).
     let current = ctx.convar("mp_friendlyfire").unwrap_or_default();
-    let engine = ctx.set_convar("mp_friendlyfire", &current);
+    let engine = ctx.set_convar("mp_friendlyfire", &current); // csrs-check: ignore
     // Allowed without the capability: a convar the plugin created.
     let _ = ctx.create_convar("uitest_caps_own", ConVarKind::Int, 0, "uitest: capability check");
-    let own = ctx.set_convar("uitest_caps_own", 7);
+    let own = ctx.set_convar("uitest_caps_own", 7); // csrs-check: ignore (its own convar)
     ctx.reply(format!("uitest-caps engine_convar={engine} own_convar={own} done"));
     Ok(())
 }
