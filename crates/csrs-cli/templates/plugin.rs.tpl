@@ -14,9 +14,10 @@ permissions! {
     "{{name}}.reset" => { default: op, description: "Reset the hello counter" },
 }
 
-/// {{title}} settings: `config.toml` in the plugin folder, made from
-/// `Default` with these comments. Plain settings are also console variables
-/// (`crs_{{ident}}_announce`); a change made there is saved to the file.
+/// {{title}} settings.
+// `config.toml` in the plugin folder is made from `Default` with these doc
+// comments; `announce` is also the console variable `crs_{{ident}}_announce`
+// (for server.cfg), and a value set there is saved to the file.
 #[derive(Serialize, Deserialize, Config)]
 #[serde(default)]
 struct Settings {

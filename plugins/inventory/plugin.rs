@@ -43,6 +43,7 @@ struct Config {
     apply_immediately: bool,
     /// Allow !spray (sprays your website graffiti where you look).
     spray_enabled: bool,
+    /// Seconds between !spray uses per player.
     spray_cooldown: u64,
     /// Replace the normal spray's decal with your website graffiti.
     spray_changer: bool,
