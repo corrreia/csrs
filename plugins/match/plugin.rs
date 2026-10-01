@@ -90,14 +90,17 @@ pub struct Config {
     pub side_choice_timeout_secs: u32,
     /// Seconds between chat reminders (unready players, side choice, pause).
     pub reminder_interval_secs: u32,
-    /// Default team names (empty = "team_<first player>").
+    /// Default name of team 1 (empty = "team_<first player>").
     pub team1_name: String,
+    /// Default name of team 2 (empty = "team_<first player>").
     pub team2_name: String,
-    /// Tactical pauses (!pause) per team; 0 = unlimited.
+    /// Allow tactical pauses (!pause).
     pub pauses_enabled: bool,
+    /// Tactical pauses per team; 0 = unlimited.
     pub max_pauses_per_team: u32,
-    /// Technical pauses (!tech) per team; 0 = unlimited.
+    /// Allow technical pauses (!tech).
     pub tech_pauses_enabled: bool,
+    /// Technical pauses per team; 0 = unlimited.
     pub max_tech_pauses_per_team: u32,
     /// CS2 round backups (mp_backup_round_auto) and !restore.
     pub backups_enabled: bool,
