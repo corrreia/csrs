@@ -135,6 +135,8 @@ needing CS2 (`tools/uitest.py` and the update watcher below, on the dev server).
 
 ## Surviving CS2 updates
 
+(What is still to do, up to a fully unattended pipeline: `TODO.md`.)
+
 Signatures (byte patterns of game functions) and offsets break when Valve
 changes the game. Two tools:
 

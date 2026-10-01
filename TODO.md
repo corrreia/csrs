@@ -1,0 +1,148 @@
+# TODO
+
+## Keep csrs working through CS2 updates, without a person
+
+Goal: when Valve ships a CS2 update, csrs notices, re-learns what moved,
+updates itself, proves it still works, and ships the fix, unattended. A person
+only steps in when the game changed in a way that needs new code.
+
+### Two different things change, and they ship differently
+
+| What changes | Where it lives | How a fix ships |
+|---|---|---|
+| **Signatures and offsets** (byte patterns of game functions, vtable slots, struct offsets) | data: `gamedata/gamedata.json`, `plugins/*/gamedata.json` | a new gamedata file, downloaded by servers. **No crate release**: it is data read at runtime |
+| **The game's schema and events** (entity classes, fields, enums, game events) | code generated into the SDK: `crates/csrs/src/schema/*` by `tools/schemagen/gen.py` from `schema/server.json` and `schema/gameevents/` | regenerate, test, new SDK version **published to crates.io** |
+
+Most updates only move functions (first row). Only new or changed classes,
+fields or events need an SDK release (second row). The pipeline below handles
+both, but publishing to crates.io is only for the second.
+
+### Already done
+
+- [x] Detection: `tools/cs2_update_watch.sh` on the dev VM, hourly: updates CS2,
+      restores the Metamod `gameinfo.gi` line, runs the signature check,
+      `cr_selftest` and the plugin states; reports in `/root/csrs-update-reports/`.
+- [x] `tools/gamedata_check.py`: each signature must match exactly once in the
+      new binaries (offline, 2.5 s).
+- [x] CI (`tools/ci.sh`, GitHub Actions): workspace, unit tests, `csrs check` /
+      `csrs test` on every plugin, Python tools.
+- [x] The end-to-end suite on a live server: `tools/uitest.py`.
+
+### Stage 1: use what others already publish (cheap, covers most of it)
+
+- [ ] **Core gamedata from CounterStrikeSharp's feed.** `https://gamedata.cssharp.dev/latest.json`
+      (and `/<patch>.json`; [roflmuffin/CS2-Gamedata](https://github.com/roflmuffin/CS2-Gamedata), MIT,
+      checked against every build by their CI). Same names and format as ours;
+      on 2026-10-01 all 24 of our core entries were identical to theirs. When a
+      signature fails, the watcher fetches the feed, takes the same-named entries
+      and keeps the ones that match exactly once in *our* binary.
+      Credit them in the README.
+- [ ] **Inventory plugin from Ian Lucas's files.** 12 of its 14 signatures are
+      tracked by [ianlucas/cs2-signatures](https://github.com/ianlucas/cs2-signatures),
+      from `resources/gamedata/signatures.jsonc` in his `cs2-ss2-inventory-simulator`
+      repo. Check that repo's license first.
+- [ ] Watch the tracker's status page as an early warning (another project's
+      breakage for a function we use).
+
+### Stage 2: need fewer signatures
+
+- [ ] Audit the 30 signatures and 25 offsets: which can be found **by name** at
+      runtime instead (schema system, VScript / `cs_script` bindings such as
+      `Instance.SpawnGrenadeProjectile`, engine interfaces, entity inputs, game
+      events)? Each one moved there never breaks again.
+- [ ] Practice's 5 grenade `::Create` signatures first: nobody else publishes them,
+      and they were found through a script binding in the first place.
+
+### Stage 3: learn new signatures ourselves
+
+For what is ours alone, or when the feeds are late.
+
+- [ ] **A recipe per gamedata entry**, next to the bytes: how to find the function
+      without them. Anchors that survive updates: a unique string it references
+      (find the string, the code that loads it, the function around it), its
+      class's vtable via RTTI + slot, call relations ("the function X calls after
+      loading string Y"), the shape of its control flow.
+- [ ] **Recovery tool** (`tools/gamedata_recover.py`): old binary + new binary + old
+      gamedata → finds each broken function by its recipe (and by matching it
+      against its old copy: strings, call graph, control-flow fingerprint), cuts a
+      fresh pattern with the build-specific bytes as wildcards, keeps it only if it
+      matches exactly once and still sits on its anchor. Vtable offsets: read the
+      class's vtable from both binaries, match the function, read its new index.
+      Prior art: [CS2-SharpUpdater](https://github.com/vindict6/CS2-SharpUpdater)
+      (Python + capstone + pyelftools, no IDA). It is GPL-3.0: reimplement the
+      idea, don't copy its code into csrs.
+- [ ] Keep old binaries per build on the VM (the recovery needs the previous
+      `libserver.so` / `libengine2.so`).
+- [ ] At runtime: when the bytes don't match, the core follows the recipe
+      itself, logs a warning and keeps the feature working.
+
+### Stage 4: the unattended pipeline
+
+```
+new CS2 build (watcher, hourly)
+  └─ gamedata_check fails?
+       ├─ 1. feeds (Stage 1): take verified entries
+       ├─ 2. recovery tool (Stage 3): learn the rest
+       ├─ 3. regenerate the SDK schema/events from a fresh dump (schemagen)
+       ├─ 4. gates: gamedata_check (exactly once), tools/ci.sh, deploy to the dev
+       │     server, cr_selftest, tools/uitest.py (26 checks), plugins all loaded
+       ├─ 5. all green → branch + pull request with the report
+       │     anything red → report + notification, a person looks
+       └─ 6. ship: gamedata → the gamedata channel (Stage 5);
+             SDK changed → bump version, publish to crates.io (Stage 6)
+```
+
+- [ ] Dump the schema and events from the new build (Source2SchemaDumper or our
+      own dumper from a running server), run `tools/schemagen/gen.py`, diff.
+- [ ] A GitHub token on the VM (made by the user, limited to this repo) so the
+      watcher can push a branch and open the pull request.
+- [ ] Notifications: phone (ntfy or similar) and/or a GitHub issue per failing build.
+- [ ] Decide: auto-merge when every gate is green, or always wait for a person
+      to press merge. (Recommendation: auto for gamedata-only fixes that pass
+      every gate, a person for anything that changes code.)
+- [ ] A self-hosted GitHub runner on the VM, so CI can also run the CS2 checks
+      (`uitest.py`, `cr_selftest`) on pull requests.
+
+### Stage 5: distribute gamedata without a new csrs release
+
+- [ ] One gamedata file per CS2 build, published at a stable URL (GitHub release
+      asset or a small CDN), signed with our key; servers check the signature.
+- [ ] Core: `gamedata` sources in core.toml (local file, then our channel); fetch
+      at startup when a signature fails, verify each entry against the local
+      binary before using it, cache it, say in `cr_selftest` where each entry came from.
+- [ ] Plugins' own gamedata through the same channel (per plugin id).
+
+### Stage 6: publishing the SDK to crates.io automatically
+
+Prerequisites (decisions and accounts that are the user's):
+- [ ] Choose the license (MIT/Apache allows closed-source plugins, GPL doesn't).
+- [ ] crates.io account: `cargo login` by the user; reserve `csrs-sdk`, `csrs-abi`,
+      `csrs-macros` (and `csrs-build`). `csrs` itself is taken.
+- [ ] A crates.io API token **scoped to publish-update of those crates only**,
+      stored as a GitHub Actions secret by the user.
+- [ ] Stable SDK API policy: semver; the host interface stays append-only.
+
+Then:
+- [ ] Release workflow: on a version tag, CI publishes the crates in dependency
+      order (`csrs-abi` → `csrs-macros` → `csrs-sdk`), dry-run first.
+- [ ] The pipeline (Stage 4) bumps the patch version when only generated schema
+      code changed, and the minor version for anything else, then tags.
+- [ ] Remember: crates.io releases can't be deleted, only yanked. Every gate in
+      Stage 4 must pass before a tag; a bad release gets yanked and replaced.
+- [ ] Plugins then depend on `csrs-sdk = "x.y"` instead of a path; the server's
+      bundled SDK stays the default for plugins compiled on the server.
+
+## Other things we agreed on
+
+- [ ] Plugins ship their `Cargo.lock` and are built with `--locked` (same
+      dependency versions everywhere).
+- [ ] `rust-version` check: say clearly when a plugin needs a newer Rust than the server has.
+- [ ] Plugin repository: curated index of crates.io plugins (`csrs-plugin-<name>`),
+      `cr_plugins install`, dependencies downloaded from it, checksums, capabilities
+      shown before installing; binary plugins marked as such.
+- [ ] Database layer: async SQL (MySQL/SQLite) in the core, results back on the game thread.
+- [ ] A week on a real public server, with crash reporting.
+- [ ] Docs site; the SDK on docs.rs once published.
+- [ ] The C++ shim in CI (needs the SDK submodules).
+- [ ] Update `actions/checkout` / `actions/cache` when Node 24 versions are out
+      (GitHub warns about Node 20).
