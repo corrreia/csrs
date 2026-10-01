@@ -3,7 +3,7 @@
 
     python3 tools/panorama/preview.py addon --state build/preview/states/*.txt -o build/preview/index.html
 
-A state file is either the console output of `cr_hudread <layout> <slot>` (what a
+A state file is either the console output of `crs_demo_hudread <layout> <slot>` (what a
 player's screen shows right now on the server) or JSON `{"classes": ["#win.open",
 ...], "vars": {"w_title": "Menu", ...}}`. Every state becomes one screen per aspect
 ratio (5:4 and 16:9 by default), all on one page.
@@ -196,7 +196,7 @@ def render_node(node: ET.Element, out: list[str]) -> None:
 
 
 def parse_state(text: str) -> dict:
-    """`cr_hudread` console output or JSON -> {"classes": [...], "vars": {...}}."""
+    """`crs_demo_hudread` console output or JSON -> {"classes": [...], "vars": {...}}."""
     text = text.strip()
     if text.startswith("{"):
         d = json.loads(text)
@@ -329,7 +329,7 @@ def build(addon: pathlib.Path, states: list[tuple[str, dict]], aspects: list[tup
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("addon", type=pathlib.Path, help="the addon folder (with panorama/)")
-    ap.add_argument("--state", nargs="*", default=[], type=pathlib.Path, help="cr_hudread output or JSON state files")
+    ap.add_argument("--state", nargs="*", default=[], type=pathlib.Path, help="crs_demo_hudread output or JSON state files")
     ap.add_argument("--aspect", nargs="*", default=["5:4", "16:9"],
                     help="aspect ratios to draw (default: 5:4 16:9); 5:4>16:9 is 5:4 stretched to a 16:9 monitor")
     ap.add_argument("--scale", type=float, default=0.6, help="size of each screen on the page (default 0.6)")

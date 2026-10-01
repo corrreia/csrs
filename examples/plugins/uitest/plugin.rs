@@ -5,7 +5,7 @@
 //! reads back what the HUD entity shows) and through the HTTP API, and checks
 //! each result; a person can click through the same things in `!menu`.
 //!
-//! The plugin is inert until it is armed (`cr_uitest on`, which the runner
+//! The plugin is inert until it is armed (`crs_uitest on`, which the runner
 //! does): nothing of it is on anyone's menu or in the "Commands" page before
 //! that, so it can stay installed on a real server.
 //!
@@ -57,7 +57,7 @@ fn called(ctx: &Ctx, name: &str, args: &[String]) -> Outcome {
     Outcome::ok(line)
 }
 
-/// `cr_uitest on|off|reset`: arm the fixtures, or forget the recorded calls.
+/// `crs_uitest on|off|reset`: arm the fixtures, or forget the recorded calls.
 #[command("uitest", usage = "on|off|reset", who = "console", min_args = 1)]
 fn uitest(ctx: &mut Ctx, args: Args) -> CmdResult {
     match args.req(0, "on|off|reset")? {
@@ -269,7 +269,7 @@ fn t_gallery(ctx: &mut Ctx) {
     gallery(p);
 }
 
-/// `cr_uitest_gallery <slot>`: the gallery on any slot (the runner uses an empty one).
+/// `crs_uitest_gallery <slot>`: the gallery on any slot (the runner uses an empty one).
 #[command("uitest_gallery", usage = "<slot>", who = "console", min_args = 1)]
 fn uitest_gallery(_ctx: &mut Ctx, args: Args) -> CmdResult {
     gallery(Player::from_slot(args.parse(0, "slot")?));
@@ -312,7 +312,7 @@ fn t_click(ctx: &mut Ctx, what: String) {
 // For the runner
 // ---------------------------------------------------------------------------
 
-/// `cr_uitest_clear <slot>`: takes the gallery's pieces off a slot again.
+/// `crs_uitest_clear <slot>`: takes the gallery's pieces off a slot again.
 #[command("uitest_clear", usage = "<slot>", who = "console", min_args = 1)]
 fn uitest_clear(_ctx: &mut Ctx, args: Args) -> CmdResult {
     let p = Player::from_slot(args.parse(0, "slot")?);
@@ -323,7 +323,7 @@ fn uitest_clear(_ctx: &mut Ctx, args: Args) -> CmdResult {
     Ok(())
 }
 
-/// `cr_uitest_caps`: what the manifest (`capabilities = []`) lets this plugin
+/// `crs_uitest_caps`: what the manifest (`capabilities = []`) lets this plugin
 /// do. The runner checks that every call here but the last is refused.
 #[command("uitest_caps", who = "console")]
 fn uitest_caps(ctx: &mut Ctx) -> CmdResult {
@@ -339,7 +339,7 @@ fn uitest_caps(ctx: &mut Ctx) -> CmdResult {
     Ok(())
 }
 
-/// `cr_uitest_read <slot>`: what the kit's HUD entity holds for a slot, read
+/// `crs_uitest_read <slot>`: what the kit's HUD entity holds for a slot, read
 /// back from the entity itself (the networked state a client would get): the
 /// classes that are on (`#panel.class`) and the texts (`name = "value"`).
 #[command("uitest_read", usage = "<slot>", who = "console", min_args = 1)]

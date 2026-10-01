@@ -13,7 +13,7 @@
 //! ```
 //!
 //! From that one function csrs makes:
-//! - the console command `cr_kick <target> [reason...]` and the chat command
+//! - the console command `crs_<plugin>_kick <target> [reason...]` and the chat command
 //!   `!kick ...` (usage, parsing and errors come from the parameter types);
 //! - a UI flow: the action is listed on the plugin's page of the `!menu` hub
 //!   (in its group, with the chat command shown under it); clicking it asks

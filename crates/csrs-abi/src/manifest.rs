@@ -71,7 +71,7 @@ pub use status::*;
 mod status {
     use serde::{Deserialize, Serialize};
 
-    /// A plugin as the host sees it (`HostApi::plugins_info`, `cr_plugins info`, `/api/plugins`).
+    /// A plugin as the host sees it (`HostApi::plugins_info`, `crs_plugins info`, `/api/plugins`).
     #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
     #[serde(default)]
     pub struct PluginStatus {

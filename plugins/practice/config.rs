@@ -2,7 +2,7 @@
 
 use csrs::prelude::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
 #[serde(default)]
 pub struct Config {
     /// Config file run by !prac (relative to the plugin folder).

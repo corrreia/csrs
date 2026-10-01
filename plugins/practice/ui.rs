@@ -518,7 +518,7 @@ fn practice_window(ctx: &mut Ctx) {
 }
 
 /// Console-only test hook: draws the HUD for any slot (bots and empty slots included),
-/// so the drawing code can be exercised without a client: `cr_pracui_debug 3 tools`.
+/// so the drawing code can be exercised without a client: `crs_practice_pracui_debug 3 tools`.
 /// (A plain command: actions can't be console-only yet.)
 #[command("pracui_debug", permission = "practice.toggle", who = "console", usage = "<slot> [nades|throws|tools|bots] [closed]", min_args = 1)]
 fn cmd_ui_debug(ctx: &mut Ctx, args: Args) -> CmdResult {

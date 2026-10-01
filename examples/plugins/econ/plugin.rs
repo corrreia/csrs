@@ -1,5 +1,5 @@
 //! A tiny economy plugin: balances other plugins use through exports, and
-//! actions (one declaration each) for people: `!balance` / `cr_balance`, the
+//! actions (one declaration each) for people: `!balance` / `crs_econ_balance`, the
 //! "Balance" tile of `!menu`, and `GET /api/econ/balance`; admins also get `give`.
 //!
 //! ```cargo

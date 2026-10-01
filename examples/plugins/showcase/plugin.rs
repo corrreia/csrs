@@ -7,7 +7,7 @@ permissions! {
     "showcase.admin" => { default: op, description: "Showcase admin commands" },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, csrs::Config)]
 struct Config {
     motd: String,
 }

@@ -14,8 +14,24 @@ permissions! {
     "{{name}}.reset" => { default: op, description: "Reset the hello counter" },
 }
 
-/// Say hello. One declaration gives `!hello` in chat, `cr_hello` in the
-/// console, a form in `!menu` (Commands) and `POST /api/{{name}}/hello`.
+/// {{title}} settings: `config.toml` in the plugin folder, made from
+/// `Default` with these comments. Plain settings are also console variables
+/// (`crs_{{ident}}_announce`); a change made there is saved to the file.
+#[derive(Serialize, Deserialize, Config)]
+#[serde(default)]
+struct Settings {
+    /// Also tell everyone when someone says hello.
+    announce: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { announce: false }
+    }
+}
+
+/// Say hello. One declaration gives `!hello` in chat, `crs_{{ident}}_hello` in
+/// the console, a form in `!menu` (Commands) and `POST /api/{{name}}/hello`.
 #[action(permission = "{{name}}.use", title = "Hello", image = "i-chatwheel_affirmative")]
 fn hello(ctx: &mut Ctx, #[param(title = "Name")] name: Option<String>) -> Outcome {
     let me = ctx.caller().player();
@@ -25,6 +41,9 @@ fn hello(ctx: &mut Ctx, #[param(title = "Name")] name: Option<String>) -> Outcom
         Ok(n) => n,
         Err(e) => return Outcome::err(e.message()),
     };
+    if ctx.config::<Settings>().is_ok_and(|s| s.announce) {
+        ctx.print_all(format!("{who} says hello"));
+    }
     // Texts come from lang/<language>.toml, in each player's game language.
     Outcome::ok(ctx.t(me, "hello", &[("name", &who), ("count", &count.to_string())]))
 }
@@ -56,5 +75,19 @@ mod tests {
         t.op(alice);
         assert!(t.action(alice, "reset", &[]).ok);
         assert_eq!(t.console_action("hello", &["Bob"]).message, "Hello, Bob! (1 so far)");
+    }
+
+    #[test]
+    fn announce_setting() {
+        let t = TestServer::start();
+        let (alice, bob) = (t.player("Alice"), t.player("Bob"));
+        t.chat(alice, "!hello");
+        assert!(!t.printed_to(bob).contains(&"Alice says hello".to_string()), "off by default");
+        // What `crs_{{ident}}_announce 1` in the server console does:
+        t.set_convar("crs_{{ident}}_announce", "1");
+        t.chat(alice, "!hello");
+        assert!(t.printed_to(bob).contains(&"Alice says hello".to_string()));
+        let saved = std::fs::read_to_string(t.config_path()).unwrap();
+        assert!(saved.contains("announce = true"), "saved to config.toml: {saved}");
     }
 }

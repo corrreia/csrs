@@ -24,7 +24,7 @@ permissions! {
     "inventory.admin" => { default: op, description: "Inventory diagnostics" },
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, csrs::Config)]
 #[serde(default)]
 struct Config {
     /// Inventory Simulator service.

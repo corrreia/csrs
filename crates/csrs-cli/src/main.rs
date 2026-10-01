@@ -152,7 +152,7 @@ fn fnv(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c9dc5u32, |h, b| (h ^ *b as u32).wrapping_mul(0x01000193))
 }
 
-fn run_cargo(sub: &str, manifest: &Path, extra: &[&str], rest: &[String], env: &[(&str, &Path)]) -> Result<(), String> {
+fn run_cargo(sub: &str, manifest: &Path, extra: &[&str], rest: &[String], env: &[(&str, &std::ffi::OsStr)]) -> Result<(), String> {
     let mut cmd = Command::new(cargo());
     cmd.arg(sub).arg("--manifest-path").arg(manifest).arg("--target-dir").arg(cache_dir().join("target")).args(extra);
     if !rest.is_empty() {
@@ -178,7 +178,8 @@ fn new(args: &[String]) -> Result<(), String> {
         return Err("a plugin name is lowercase letters, digits, - and _ (it is also its id on servers)".into());
     }
     let title: String = name.split(['-', '_']).filter(|w| !w.is_empty()).map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ");
-    let fill = |t: &str| t.replace("{{name}}", name).replace("{{title}}", &title);
+    let ident = name.replace('-', "_");
+    let fill = |t: &str| t.replace("{{name}}", name).replace("{{ident}}", &ident).replace("{{title}}", &title);
     let manifest = fill(include_str!("../templates/Cargo.toml.tpl"));
     let code = fill(include_str!("../templates/plugin.rs.tpl"));
     if a.flag("file") {
@@ -273,7 +274,7 @@ fn test(args: &[String]) -> Result<(), String> {
     let (manifest, _) = prepare(&p, &a, &Options { testing: true, ..Options::default() })?;
     // lang/ and other files are read from the plugin's own folder.
     let dir = if p.kind == SourceKind::Folder { p.path.clone() } else { p.path.parent().unwrap_or(Path::new(".")).to_path_buf() };
-    run_cargo("test", &manifest, &[], &a.rest, &[("CSRS_PLUGIN_DIR", &dir)])
+    run_cargo("test", &manifest, &[], &a.rest, &[("CSRS_PLUGIN_DIR", dir.as_os_str()), ("CSRS_PLUGIN_KEY", std::ffi::OsStr::new(&p.key))])
 }
 
 // ---------------------------------------------------------------------------

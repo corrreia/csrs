@@ -91,7 +91,7 @@ something, know what it does there:
 
 ```sh
 # what a player's screen shows right now (any slot, bots included)
-tools/console.sh "cr_hudread panorama/layout/custom_game/csrs_ui.xml 3" > build/preview/states/hub.txt
+tools/console.sh "crs_demo_hudread panorama/layout/custom_game/csrs_ui.xml 3" > build/preview/states/hub.txt
 python3 tools/panorama/preview.py addon --state build/preview/states/*.txt --assets build/preview/assets
 ```
 
