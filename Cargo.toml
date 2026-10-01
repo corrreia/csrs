@@ -8,6 +8,8 @@ members = [
     "crates/csrs",
     "crates/csrs-macros",
     "crates/csrs-perms",
+    "crates/csrs-build",
+    "crates/csrs-cli",
 
 ]
 

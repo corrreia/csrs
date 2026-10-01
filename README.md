@@ -73,6 +73,81 @@ with. It also checks the server log for errors during the run, and ends with
 the list of things only a person in game can check (what the client draws,
 typing in chat, `!bot`).
 
+## The `csrs` tool: new, check, test, build
+
+`crates/csrs-cli` is the plugin author's tool (`cargo install --path crates/csrs-cli`,
+or `cargo run -p csrs-cli --`). It builds plugins exactly the way a server does
+(same generated package and flags, `crates/csrs-build`), in a shared cache
+(`~/.cache/csrs`) so the SDK compiles once:
+
+```sh
+csrs new retakes            # a plugin folder from the template (Cargo.toml + manifest,
+                            # plugin.rs with two actions and tests, lang/en.toml, lang/pt.toml)
+csrs new retakes --file     # the same as one retakes.rs
+csrs check retakes          # manifest, capabilities the code seems to need, compiles
+csrs test retakes           # the plugin's tests against a fake server
+csrs build retakes --strip  # dist/retakes/ (retakes.so + lang/...), ready for plugins/
+```
+
+`csrs check` reads the code for calls that need a capability (`.kick(`,
+`#[event_pre]`...) and warns about undeclared ones; it reads text, so a line
+can opt out with a `// csrs-check: ignore` comment. `csrs build` says which
+glibc the library needs (a server with an older one can't load it).
+
+### Unit tests against a fake server (`csrs::testing`)
+
+The SDK's `testing` feature (turned on by `csrs test`) is a fake host: players,
+permissions, chat and console output, commands, actions, game events, timers,
+convars, stores and other plugins' exports, in memory. The plugin's handlers run
+as they would on a server:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use csrs::testing::TestServer;
+
+    #[test]
+    fn admins_give_coins() {
+        let t = TestServer::start();                 // loads the plugin (#[on_load])
+        let (alice, bob) = (t.player("Alice"), t.player("Bob"));
+        assert!(!t.action(alice, "give", &["#1", "50"]).ok); // needs econ.give
+        t.op(alice);                                 // or t.grant(alice, "econ.give")
+        assert_eq!(t.action(alice, "give", &["#1", "50"]).message, "Bob now has 50 coins");
+        assert!(t.printed_to(bob).iter().any(|l| l.starts_with("+50")));
+        t.chat(bob, "!balance");                     // commands, with the host's checks
+        t.event("player_death", &[("userid", bob.into())]);
+        t.advance(5.0);                              // ticks and timers
+        t.mock_export("ranks", "points", |steamid: u64| 1200u32); // another plugin
+    }
+}
+```
+
+Entities, pawns, teams and anything read from game memory are not simulated
+(they come back empty), nor the HUD, sounds or voice: keep that code thin and
+test the logic around it. `examples/plugins/econ` and the template have tests.
+
+## Continuous integration
+
+`tools/ci.sh` (also `.github/workflows/ci.yml`) builds the workspace, runs the
+unit tests, runs `csrs check` and `csrs test` on every bundled and example
+plugin, and the Python tools' tests. Not covered: the C++ shim and anything
+needing CS2 (`tools/uitest.py` and the update watcher below, on the dev server).
+
+## Surviving CS2 updates
+
+Signatures (byte patterns of game functions) and offsets break when Valve
+changes the game. Two tools:
+
+- `tools/gamedata_check.py --game <server>/game <gamedata.json files>` checks,
+  without running the game, that every signature matches exactly once in the
+  new binaries (none: the function changed; several: the pattern is too short).
+- `tools/cs2_update_watch.sh --install root@<server>` installs an hourly job on
+  a test server: it updates CS2 (LinuxGSM), and for each new build puts back
+  the Metamod line updates remove from `gameinfo.gi`, restarts, runs the
+  signature check, `cr_selftest` (offsets, schema, engine interfaces) and lists
+  plugins that didn't load. Reports: `/root/csrs-update-reports/<build>.txt`
+  (`latest.txt`), one line in syslog (`journalctl -t csrs-watch`).
+
 ## Bundled plugins (`plugins/`)
 
 | Plugin | What it does | Main commands |

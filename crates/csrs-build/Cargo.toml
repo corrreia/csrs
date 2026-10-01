@@ -1,0 +1,11 @@
+[package]
+name = "csrs-build"
+description = "csrs plugin manifests and packaging, shared by the host and the csrs CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+csrs-abi = { path = "../csrs-abi" }
+semver = "1"
+toml = "0.9"
