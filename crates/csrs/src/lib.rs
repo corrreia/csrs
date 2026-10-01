@@ -296,6 +296,13 @@ macro_rules! plugin {
             $crate::__private::abi::Str::new(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")))
         }
 
+        /// SDK version and compiler this plugin was built with.
+        #[doc(hidden)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn csrs_plugin_build() -> $crate::__private::abi::Str {
+            $crate::__private::build_info()
+        }
+
         #[doc(hidden)]
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn csrs_plugin_entry(

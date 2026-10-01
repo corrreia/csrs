@@ -84,7 +84,7 @@ package: $(BIN)/csrs.so
 	cp shim/csrs.vdf $(PKG)/metamod/csrs.vdf
 	cp gamedata/gamedata.json $(PKG)/csrs/gamedata/gamedata.json
 	rm -rf $(PKG)/csrs/sdk/*
-	for c in $(SDK_CRATES); do mkdir -p $(PKG)/csrs/sdk/$$c && cp -r crates/$$c/Cargo.toml crates/$$c/src $(PKG)/csrs/sdk/$$c/; done
+	for c in $(SDK_CRATES); do mkdir -p $(PKG)/csrs/sdk/$$c && cp -r crates/$$c/Cargo.toml crates/$$c/src $(PKG)/csrs/sdk/$$c/ && if [ -f crates/$$c/build.rs ]; then cp crates/$$c/build.rs $(PKG)/csrs/sdk/$$c/; fi; done
 	python3 tools/fix_sdk_manifests.py $(PKG)/csrs/sdk
 
 deploy: all

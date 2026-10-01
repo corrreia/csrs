@@ -47,6 +47,8 @@ pub struct Job {
     pub kind: SourceKind,
     pub paths: Paths,
     pub cargo: PathBuf,
+    /// Build without debug info (`strip_plugins` in core.toml).
+    pub strip: bool,
 }
 
 pub struct Done {
@@ -146,8 +148,8 @@ fn crate_name(key: &str) -> String {
     s
 }
 
-/// Builds the Cargo.toml for a single-file plugin.
-pub fn single_file_manifest(key: &str, source_path: &Path, source: &str, sdk: &Path) -> Result<String, String> {
+/// Builds the Cargo.toml for a single-file plugin. `strip` leaves out debug info.
+pub fn single_file_manifest(key: &str, source_path: &Path, source: &str, sdk: &Path, strip: bool) -> Result<String, String> {
     let mut doc: toml::Table = match manifest_block(source) {
         Some(block) => toml::from_str(&block).map_err(|e| format!("invalid cargo manifest: {e}"))?,
         None => toml::Table::new(),
@@ -188,7 +190,13 @@ pub fn single_file_manifest(key: &str, source_path: &Path, source: &str, sdk: &P
     doc.insert("workspace".into(), toml::Value::Table(toml::Table::new()));
     let mut release = toml::Table::new();
     release.insert("panic".into(), toml::Value::String("unwind".into()));
-    release.insert("debug".into(), toml::Value::Integer(1));
+    if strip {
+        release.insert("debug".into(), toml::Value::Integer(0));
+        release.insert("strip".into(), toml::Value::String("debuginfo".into()));
+    } else {
+        // Line tables: readable backtraces when a plugin crashes.
+        release.insert("debug".into(), toml::Value::Integer(1));
+    }
     let mut profile = toml::Table::new();
     profile.insert("release".into(), toml::Value::Table(release));
     doc.insert("profile".into(), toml::Value::Table(profile));
@@ -211,7 +219,7 @@ fn build(job: &Job) -> Result<PathBuf, String> {
             let source = std::fs::read_to_string(&job.source).map_err(|e| format!("{}: {e}", job.source.display()))?;
             let dir = job.paths.cache.join("src").join(&job.key);
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let text = single_file_manifest(&job.key, &job.source, &source, &job.paths.sdk)?;
+            let text = single_file_manifest(&job.key, &job.source, &source, &job.paths.sdk, job.strip)?;
             let path = dir.join("Cargo.toml");
             if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
                 std::fs::write(&path, text).map_err(|e| e.to_string())?;
@@ -228,7 +236,7 @@ fn build(job: &Job) -> Result<PathBuf, String> {
             };
             let dir = job.paths.cache.join("src").join(&job.key);
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let text = single_file_manifest(&job.key, &entry, &block, &job.paths.sdk)?;
+            let text = single_file_manifest(&job.key, &entry, &block, &job.paths.sdk, job.strip)?;
             let path = dir.join("Cargo.toml");
             if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
                 std::fs::write(&path, text).map_err(|e| e.to_string())?;
@@ -290,7 +298,7 @@ mod tests {
         let src = "//! My plugin\n//! ```cargo\n//! [dependencies]\n//! rand = \"0.8\"\n//! ```\nuse x;\n";
         assert_eq!(manifest_block(src).unwrap(), "[dependencies]\nrand = \"0.8\"\n");
         assert!(manifest_block("fn main() {}").is_none());
-        let m = single_file_manifest("my-plugin", Path::new("/p/my-plugin.rs"), src, Path::new("/sdk")).unwrap();
+        let m = single_file_manifest("my-plugin", Path::new("/p/my-plugin.rs"), src, Path::new("/sdk"), false).unwrap();
         let t: toml::Table = toml::from_str(&m).unwrap();
         assert_eq!(t["package"]["name"].as_str(), Some("my_plugin"));
         assert_eq!(t["dependencies"]["csrs"]["path"].as_str(), Some("/sdk/csrs"));
@@ -302,8 +310,11 @@ mod tests {
     #[test]
     fn keeps_the_csrs_manifest() {
         let src = "//! ```cargo\n//! [package]\n//! name = \"ignored\"\n//! license = \"MIT\"\n//! [package.metadata.csrs]\n//! capabilities = [\"kick\"]\n//! ```\n";
-        let m = single_file_manifest("k", Path::new("/p/k.rs"), src, Path::new("/sdk")).unwrap();
+        let m = single_file_manifest("k", Path::new("/p/k.rs"), src, Path::new("/sdk"), false).unwrap();
         let t: toml::Table = toml::from_str(&m).unwrap();
+        assert_eq!(t["profile"]["release"]["debug"].as_integer(), Some(1));
+        let stripped: toml::Table = toml::from_str(&single_file_manifest("k", Path::new("/p/k.rs"), src, Path::new("/sdk"), true).unwrap()).unwrap();
+        assert_eq!(stripped["profile"]["release"]["strip"].as_str(), Some("debuginfo"));
         assert_eq!(t["package"]["name"].as_str(), Some("k"));
         assert_eq!(t["package"]["license"].as_str(), Some("MIT"));
         assert_eq!(t["package"]["metadata"]["csrs"]["capabilities"][0].as_str(), Some("kick"));

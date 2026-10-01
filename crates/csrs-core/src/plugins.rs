@@ -325,8 +325,12 @@ pub fn error_summary(e: &str) -> String {
     line.trim().chars().take(300).collect()
 }
 
-fn manifest_status(p: &Plugins, key: &str, m: &Manifest) -> PluginStatus {
+fn manifest_status(p: &Plugins, key: &str, m: &Manifest, source: &Path) -> PluginStatus {
     PluginStatus {
+        binary: is_binary(source),
+        sdk: m.build.sdk.clone(),
+        api: m.build.api,
+        rustc: m.build.rustc.clone(),
         key: key.to_string(),
         name: key.to_string(),
         version: m.version.clone(),
@@ -354,7 +358,7 @@ fn manifest_status(p: &Plugins, key: &str, m: &Manifest) -> PluginStatus {
 pub fn statuses(p: &Plugins) -> Vec<PluginStatus> {
     let mut out: std::collections::BTreeMap<String, PluginStatus> = Default::default();
     for pl in &p.loaded {
-        let mut st = manifest_status(p, &pl.key, &pl.manifest);
+        let mut st = manifest_status(p, &pl.key, &pl.manifest, &pl.source);
         st.name = pl.name.clone();
         st.version = pl.version.clone();
         if st.authors.is_empty() {
@@ -372,7 +376,7 @@ pub fn statuses(p: &Plugins) -> Vec<PluginStatus> {
     }
     for (k, b) in &p.blocked {
         if !out.contains_key(k) {
-            let mut st = manifest_status(p, k, &b.manifest);
+            let mut st = manifest_status(p, k, &b.manifest, &b.source);
             st.state = if b.waiting { mf::STATE_WAITING } else { mf::STATE_BLOCKED }.into();
             st.reason = b.reason.clone();
             out.insert(k.clone(), st);
@@ -544,7 +548,7 @@ pub fn scan(force_all: bool) {
 pub fn start_compile(key: &str, path: &Path, kind: SourceKind) {
     with_core(|core| {
         let cargo = crate::compile::find_cargo(core.config.cargo.as_deref());
-        let job = Job { key: key.to_string(), source: path.to_path_buf(), kind, paths: core.paths.clone(), cargo };
+        let job = Job { key: key.to_string(), source: path.to_path_buf(), kind, paths: core.paths.clone(), cargo, strip: core.config.strip_plugins };
         if core.plugins.compiler.is_none() {
             core.plugins.compiler = Some(Compiler::spawn());
         }
@@ -615,7 +619,18 @@ fn read_manifest(handle: *mut c_void, key: &str) -> Result<Manifest, String> {
     }
     let f: extern "C" fn() -> Str = unsafe { std::mem::transmute(sym) };
     let text = unsafe { f().as_str() };
-    Manifest::parse(key, text).map_err(|e| format!("bad manifest ([package.metadata.csrs] in Cargo.toml): {e}"))
+    let mut m = Manifest::parse(key, text).map_err(|e| format!("bad manifest ([package.metadata.csrs] in Cargo.toml): {e}"))?;
+    let sym = unsafe { libc::dlsym(handle, mf::BUILD_SYMBOL.as_ptr() as *const _) };
+    if !sym.is_null() {
+        let f: extern "C" fn() -> Str = unsafe { std::mem::transmute(sym) };
+        m.build = crate::manifest::Build::parse(unsafe { f().as_str() });
+    }
+    Ok(m)
+}
+
+/// Installed as a compiled library rather than source the server builds.
+pub fn is_binary(source: &Path) -> bool {
+    if source.is_dir() { crate::compile::folder_entry(source).is_none() } else { source.extension().is_some_and(|x| x == "so") }
 }
 
 fn dlerror() -> String {

@@ -32,6 +32,17 @@
 /// Optional symbol: `extern "C" fn() -> Str` returning the plugin's Cargo.toml.
 pub const MANIFEST_SYMBOL: &[u8] = b"csrs_plugin_manifest\0";
 
+/// Optional symbol: `extern "C" fn() -> Str` describing how the plugin was
+/// built, one `key=value` per line: `sdk` (SDK version), `api` (how many
+/// `HostApi` functions that SDK knows; see [`api_level`]) and `rustc`.
+pub const BUILD_SYMBOL: &[u8] = b"csrs_plugin_build\0";
+
+/// Number of functions in a `HostApi` of `size` bytes: grows by one with each
+/// function added, so it tells how recent the SDK a plugin was built with is.
+pub const fn api_level(size: usize) -> usize {
+    (size - core::mem::offset_of!(crate::HostApi, log)) / core::mem::size_of::<usize>()
+}
+
 /// Every capability: (name, what it allows). Anything not listed here is
 /// available to every plugin (chat and HUD text, menus, the UI kit, stores,
 /// timers, events, reading players and entities, calling other plugins...).
@@ -83,6 +94,14 @@ mod status {
         /// Loaded plugins that require this one.
         pub required_by: Vec<String>,
         pub reloads: u32,
+        /// Installed as a compiled library (`.so`) rather than source the server builds.
+        pub binary: bool,
+        /// SDK version it was built with ("" = unknown: built before this was recorded).
+        pub sdk: String,
+        /// `HostApi` functions that SDK knew (`api_level`; 0 = unknown).
+        pub api: u32,
+        /// Compiler it was built with.
+        pub rustc: String,
     }
 
     #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
