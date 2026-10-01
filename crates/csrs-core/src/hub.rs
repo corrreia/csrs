@@ -103,7 +103,7 @@ impl MenuConfig {
 }
 
 const DEFAULT_FILE: &str = r#"# The !menu players see. Plugins propose tiles; this file has the last word.
-# `cr_menu <player slot>` in the server console lists every tile with its id.
+# `crs_menu <player slot>` in the server console lists every tile with its id.
 # Saved changes apply the next time someone opens the menu.
 
 # Leave tiles out: one tile ("shop.buy") or everything of a plugin ("shop.*").

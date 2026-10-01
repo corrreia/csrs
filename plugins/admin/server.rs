@@ -204,7 +204,7 @@ pub fn plugin_op(ctx: &Ctx, key: &str, op: PluginOp) -> Done {
     let line = format!("plugins {} {key}", op.verb());
     match ctx.caller().player() {
         Some(p) => p.run_command(&line),
-        None => ctx.server_command(format!("cr_{line}")),
+        None => ctx.run_command(&line),
     }
     LogEntry::new(ctx, "plugin").extra(format!("{} {key}", op.verb())).write(ctx);
     Ok(tr(ctx, &format!("ok_plugin_{}", op.verb()), &[("name", s(key))]))

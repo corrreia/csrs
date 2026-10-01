@@ -30,7 +30,7 @@
 //! - `series_state(()) -> String`: "off" | "setup" | "veto" | "playing" | "finished"
 //!
 //! Everything players and admins can do is an action (`actions.rs`): one
-//! declaration each gives the console command (`cr_ready`), the chat command
+//! declaration each gives the console command (`crs_match_ready`), the chat command
 //! (`!ready`, plus MatchZy-style `.ready`), the steps in the `!menu` hub and
 //! the HTTP API (`POST /api/match/ready`). The veto board, the knife / live
 //! banners and the info panel are this plugin's own screens.
@@ -74,7 +74,7 @@ const TEAM_NAME_MAX: usize = 32;
 // ---------------------------------------------------------------------------
 
 /// `config.toml` in the plugin folder (created with these defaults on first load).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, csrs::Config)]
 #[serde(default)]
 pub struct Config {
     /// Chat prefix, with colour tags.

@@ -17,7 +17,7 @@ impl MapEntry {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
 #[serde(default)]
 pub struct Config {
     /// Show "<admin> banned <player>"-style messages to everyone.

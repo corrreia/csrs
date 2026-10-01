@@ -37,7 +37,12 @@ pub mod ui;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[doc(hidden)]
+// So `::csrs::...` paths from the derive macros work inside the SDK's own tests.
+extern crate self as csrs;
+
 pub mod private;
+pub mod config;
+pub mod files;
 #[doc(hidden)]
 pub use private as __private;
 
@@ -51,8 +56,10 @@ use serde::de::DeserializeOwned;
 pub use csrs_macros::{
     action, command, command_listener, entity_output, event, event_pre, export, handler, menu_entries, view, on_entity_created, on_entity_deleted, on_entity_spawned,
     on_check_transmit, on_client_usermessage, on_hud_click, on_load, on_map_end, on_map_start, on_player_authorized, on_player_connect, on_player_disconnect, on_take_damage,
-    on_tick, on_unload,
+    on_tick, on_unload, Config,
 };
+pub use config::Config;
+pub use files::Files;
 pub use menu::{Menu, MenuStyle};
 /// Plugin manifests: capabilities, dependencies, `PluginStatus` (see `Ctx::plugins`).
 pub use csrs_abi::manifest;
@@ -61,7 +68,7 @@ pub use serde;
 
 pub mod prelude {
     pub use crate::{
-        Args, Caller, ClientMessage, on_hud_click, CmdResult, ConVarKind, Listen, Transmit, Visibility, on_check_transmit, on_client_usermessage, trace, Ctx, Damage, Error, Event, GameEvent, HookResult, Kv, Menu, MenuStyle, Output, Player,
+        Args, Caller, ClientMessage, Config, Files, on_hud_click, CmdResult, ConVarKind, Listen, Transmit, Visibility, on_check_transmit, on_client_usermessage, trace, Ctx, Damage, Error, Event, GameEvent, HookResult, Kv, Menu, MenuStyle, Output, Player,
         PlayerData, Result, TimerId, action, colors, command, command_listener, entity_output, event, event_pre, events, export, handler, menu_entries, view,
         on_entity_created, on_entity_deleted, on_entity_spawned, on_load, on_map_end, on_map_start, on_player_authorized,
         on_player_connect, on_player_disconnect, on_take_damage, on_tick, on_unload, permissions, plugin, schema,
@@ -852,6 +859,12 @@ impl<'a> Ctx<'a> {
     pub fn server_command(&self, cmd: impl AsRef<str>) {
         unsafe { (host().server_command)(Str::new(cmd.as_ref())) }
     }
+    /// Runs a csrs command as the server console, by its chat name and without
+    /// the console prefix: `ctx.run_command("plugins reload match")`. Runs on the
+    /// next frame; replies go to the server console.
+    pub fn run_command(&self, line: impl AsRef<str>) {
+        unsafe { (host().run_command)(-1, Str::new(line.as_ref())) }
+    }
 
     // --- server ---
     pub fn map_name(&self) -> String {
@@ -912,32 +925,17 @@ impl<'a> Ctx<'a> {
     pub fn store(&self) -> Kv {
         Kv { scope: SCOPE_PERSISTENT }
     }
-    /// Plugin config from `configs/plugins/<plugin>.toml`; the file is created
-    /// from `T::default()` if it doesn't exist.
-    pub fn config<T: Serialize + DeserializeOwned + Default>(&self) -> Result<T> {
+    /// The plugin's settings (see `csrs::config`): `config.toml` in its folder
+    /// (single-file plugins: `configs/plugins/<plugin>.toml`), made from
+    /// `T::default()` with comments when missing, re-read when it changes, and
+    /// mirrored to `crs_<plugin>_<setting>` console variables.
+    pub fn config<T: Config>(&self) -> Result<T> {
         let path = private::read_string(|sink, ud| unsafe { (host().config_path)(private::plugin_id(), sink, ud) });
-        let path = std::path::PathBuf::from(path);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let v: T = toml::from_str(&text).map_err(|e| Error(format!("{}: {e}", path.display())))?;
-                // Add settings introduced by newer plugin versions (keeps the admin's values).
-                if let (Ok(existing), Ok(full)) = (toml::from_str::<toml::Table>(&text), toml::to_string_pretty(&v))
-                    && let Ok(full_table) = toml::from_str::<toml::Table>(&full)
-                    && full_table.keys().any(|k| !existing.contains_key(k))
-                {
-                    let _ = std::fs::write(&path, full);
-                }
-                Ok(v)
-            }
-            Err(_) => {
-                let v = T::default();
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(&path, toml::to_string_pretty(&v)?);
-                Ok(v)
-            }
-        }
+        config::load::<T>(self, std::path::Path::new(&path))
+    }
+    /// The plugin's own files, inside its data folder (see `csrs::files`).
+    pub fn files(&self) -> Files {
+        Files::new(self.data_dir())
     }
     /// Directory for plugin-owned files (`data/<plugin>/`).
     pub fn data_dir(&self) -> std::path::PathBuf {

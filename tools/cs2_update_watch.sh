@@ -9,7 +9,7 @@
 # restarts the server when it does). When the build id is one we haven't
 # checked: put back the Metamod line CS2 updates remove from gameinfo.gi,
 # restart, then check every gamedata signature against the new binaries
-# (gamedata_check.py), run `cr_selftest` and list plugins that didn't load.
+# (gamedata_check.py), run `crs_selftest` and list plugins that didn't load.
 # The report goes to /root/csrs-update-reports/<buildid>.txt (latest.txt links
 # to the newest) and one line to syslog (`journalctl -t csrs-watch`).
 set -uo pipefail
@@ -88,7 +88,7 @@ EOF
   echo
   ( cd "$CSRS" && python3 "$HERE/gamedata_check.py" --game "$GAME" gamedata/gamedata.json plugins/*/gamedata.json ) || problems=$((problems + 1))
 
-  # 3. The live checks: restart, wait for the plugins, cr_selftest.
+  # 3. The live checks: restart, wait for the plugins, crs_selftest.
   if [ "$restart" = 1 ]; then
     lgsm restart >/dev/null 2>&1
   fi
@@ -113,15 +113,15 @@ sys.exit(1 if bad else 0)' || problems=$((problems + 1))
     sock=$(ls /tmp/tmux-*/cs2server-* 2>/dev/null | head -1)
     if [ -n "$sock" ] && [ -n "$log_file" ]; then
       n=$(wc -l < "$log_file")
-      tmux -S "$sock" send-keys -t cs2server "cr_selftest" ENTER 9>&-
+      tmux -S "$sock" send-keys -t cs2server "crs_selftest" ENTER 9>&-
       sleep 5
       selftest=$(tail -n +$((n + 1)) "$log_file" | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -E "\[FAIL\]|passed, [0-9]+ failed")
       echo
-      echo "cr_selftest:"
+      echo "crs_selftest:"
       echo "$selftest" | sed 's/^/  /'
       echo "$selftest" | grep -q " 0 failed" || problems=$((problems + 1))
     else
-      echo "cr_selftest: server console not reachable"
+      echo "crs_selftest: server console not reachable"
       problems=$((problems + 1))
     fi
   fi

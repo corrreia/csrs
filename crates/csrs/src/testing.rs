@@ -134,6 +134,8 @@ struct State {
     tick: i32,
     map: String,
     plugin_dir: PathBuf,
+    /// The plugin's id (`csrs test` sets CSRS_PLUGIN_KEY): names its console variables.
+    key: String,
     temp: PathBuf,
     exports: HashMap<(String, String), Export>,
 }
@@ -172,6 +174,7 @@ impl TestServer {
             .or_else(|| std::env::var_os("CARGO_MANIFEST_DIR"))
             .map(PathBuf::from)
             .unwrap_or_else(|| temp.clone());
+        let key = std::env::var("CSRS_PLUGIN_KEY").unwrap_or_else(|_| "plugin".into());
         *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State {
             players: (0..MAX_PLAYERS).map(|_| None).collect(),
             printed: Vec::new(),
@@ -190,9 +193,12 @@ impl TestServer {
             tick: 0,
             map: "de_dust2".into(),
             plugin_dir,
+            key,
             temp,
             exports: HashMap::new(),
         });
+        // A real load starts with fresh plugin memory; so does each test server.
+        crate::config::reset();
         static INFO: private::PluginInfo = private::PluginInfo { name: "test", version: "0.0.0", author: "", description: "" };
         let desc = unsafe { private::entry(&TEST_API, 1, &INFO) };
         assert!(!desc.is_null(), "csrs::testing: the SDK refused the test host");
@@ -505,6 +511,27 @@ impl TestServer {
     /// Where the plugin's config.toml and data/ go for this test (deleted afterwards).
     pub fn temp_dir(&self) -> PathBuf {
         with(|s| s.temp.clone())
+    }
+
+    /// Path of the plugin's `config.toml` in this test.
+    pub fn config_path(&self) -> PathBuf {
+        with(|s| s.temp.join(&s.key).join("config.toml"))
+    }
+
+    /// Runs code as the plugin, with a `Ctx` (as the console): read its config,
+    /// call its functions, look at its stores.
+    pub fn run<R>(&self, f: impl FnOnce(&mut crate::Ctx) -> R) -> R {
+        let mut call = raw_call(HandlerKind::Named);
+        let mut out = None;
+        let code = unsafe {
+            private::run_handler(&mut call, |ctx, _| {
+                out = Some(f(ctx));
+                Ok(HOOK_CONTINUE)
+            })
+        };
+        self.drain_posts();
+        assert_eq!(code, RESULT_OK, "csrs::testing: run panicked: {}", unsafe { call.error.as_str() });
+        out.expect("csrs::testing: run didn't finish")
     }
 
     // --- internals --------------------------------------------------------
@@ -848,7 +875,7 @@ unsafe extern "C" fn t_post(_: u32, handler: Str, payload: Bytes) {
     with(|st| st.posts.push((handler, payload)));
 }
 unsafe extern "C" fn t_config_path(_: u32, sink: Sink, ud: *mut c_void) {
-    let p = with(|st| st.temp.join("config.toml"));
+    let p = with(|st| st.temp.join(&st.key).join("config.toml"));
     unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
 }
 unsafe extern "C" fn t_data_dir(_: u32, sink: Sink, ud: *mut c_void) {
@@ -1111,3 +1138,80 @@ static TEST_API: HostApi = HostApi {
     perms_set_group: t_perms_set_group,
     plugins_info: t_plugins_info,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+
+    /// Test settings.
+    #[derive(Serialize, Deserialize, crate::Config)]
+    #[serde(default)]
+    struct Settings {
+        /// Seconds before it starts.
+        delay: u32,
+        /// Turn it on.
+        enabled: bool,
+        /// Who is greeted.
+        names: Vec<String>,
+    }
+    impl Default for Settings {
+        fn default() -> Self {
+            Settings { delay: 5, enabled: true, names: vec!["a".into()] }
+        }
+    }
+
+    #[test]
+    fn config_file_and_console_variables() {
+        let t = TestServer::start();
+        let path = t.config_path();
+        // Made at load, with comments; plain settings are console variables.
+        let text = std::fs::read_to_string(&path).expect("config.toml made at load");
+        assert!(text.starts_with("# Test settings.\n"), "{text}");
+        assert!(text.contains("# Seconds before it starts.\ndelay = 5"), "{text}");
+        assert_eq!(t.convar("crs_plugin_delay").as_deref(), Some("5"));
+        assert_eq!(t.convar("crs_plugin_enabled").as_deref(), Some("1"));
+        assert_eq!(t.convar("crs_plugin_names"), None, "lists stay in the file");
+
+        // A console change wins and is saved, keeping the admin's comments.
+        std::fs::write(&path, text.replace("delay = 5", "delay = 5 # mine")).unwrap();
+        t.set_convar("crs_plugin_delay", "30");
+        let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
+        assert_eq!(s.delay, 30);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("delay = 30 # mine"), "{saved}");
+
+        // An edit of the file wins next and updates the console variable.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, saved.replace("enabled = true", "enabled = false\n# my note")).unwrap();
+        let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
+        assert!(!s.enabled && s.delay == 30);
+        assert_eq!(t.convar("crs_plugin_enabled").as_deref(), Some("0"));
+
+        // A setting added by a newer version is appended; the rest is untouched.
+        std::fs::write(&path, "# hand written\ndelay = 7\n").unwrap();
+        let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
+        assert_eq!((s.delay, s.enabled), (7, true));
+        let merged = std::fs::read_to_string(&path).unwrap();
+        assert!(merged.starts_with("# hand written\ndelay = 7\n") && merged.contains("# Turn it on.\nenabled = true"), "{merged}");
+
+        // Settings without any comment get theirs; existing comments stay as they are.
+        std::fs::write(&path, "delay = 9\n# keep me\nenabled = true\n").unwrap();
+        t.run(|ctx| ctx.config::<Settings>().unwrap());
+        let documented = std::fs::read_to_string(&path).unwrap();
+        assert!(documented.contains("# Seconds before it starts.\ndelay = 9"), "{documented}");
+        assert!(documented.contains("# keep me\nenabled = true") && !documented.contains("# Turn it on."), "{documented}");
+    }
+
+    #[test]
+    fn plugin_files() {
+        let t = TestServer::start();
+        t.run(|ctx| {
+            let f = ctx.files();
+            f.write("a/b.txt", "x").unwrap();
+            assert_eq!(f.read_string("a/b.txt").unwrap().as_deref(), Some("x"));
+            assert!(f.write("../escape", "x").is_err());
+        });
+        assert!(t.temp_dir().join("data/a/b.txt").exists());
+    }
+}

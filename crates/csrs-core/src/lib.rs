@@ -61,7 +61,7 @@ fn root_dir() -> PathBuf {
     PathBuf::from(so).parent().and_then(|p| p.parent()).and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
 }
 
-const DEFAULT_PERMISSIONS: &str = r#"# csrs permissions (LuckPerms-style). Edited by `cr_perms` and reloaded on change.
+const DEFAULT_PERMISSIONS: &str = r#"# csrs permissions (LuckPerms-style). Edited by `crs_perms` and reloaded on change.
 #
 # Nodes are dotted (plugin.category.action). "plugin.*" and "*" are wildcards,
 # "-node" negates, and exact nodes beat wildcards. Users inherit groups; groups
@@ -84,7 +84,7 @@ meta = { immunity = "100" }
 "#;
 
 const DEFAULT_CORE: &str = r#"# csrs core settings
-command_prefix = "cr_"        # console commands: cr_<name>
+command_prefix = "crs_"       # console: crs_<plugin>_<command> (crs_admin_ban), core: crs_plugins
 chat_trigger = "!"            # public chat commands: !name
 silent_chat_trigger = "/"     # hidden chat commands: /name
 auto_reload = true            # watch plugins/ and hot-reload on change
@@ -213,6 +213,7 @@ fn init(late: bool) -> Result<(), String> {
         output_hooked: false,
         command_overrides: Default::default(),
         overrides_mtime: None,
+        consoles: Default::default(),
     };
     commands::register_builtins(&mut core);
     commands::load_overrides(&mut core);

@@ -70,6 +70,31 @@ pub static HANDLERS: [HandlerReg];
 #[linkme::distributed_slice]
 pub static PERMISSION_LISTS: [&'static [PermReg]];
 
+/// Every `#[derive(Config)]` type of the plugin: loaded when the plugin loads.
+#[linkme::distributed_slice]
+pub static CONFIGS: [fn(&Ctx)];
+
+unsafe extern "C" fn config_init(call: *mut RawCall) -> i32 {
+    unsafe {
+        run_handler(call, |ctx, _| {
+            crate::config::load_all(ctx);
+            Ok(HOOK_CONTINUE)
+        })
+    }
+}
+
+#[linkme::distributed_slice(HANDLERS)]
+static CONFIG_INIT_REG: HandlerReg = HandlerReg {
+    kind: HandlerKind::Load,
+    name: "__csrs_config",
+    permission: "",
+    usage: "",
+    description: "",
+    func: config_init,
+    min_args: 0,
+    who: 0,
+};
+
 /// Every `#[action]` / `#[view]` of the plugin.
 #[linkme::distributed_slice]
 pub static ACTIONS: [crate::action::ActionReg];

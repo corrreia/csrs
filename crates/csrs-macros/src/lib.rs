@@ -239,7 +239,7 @@ fn expand_fn(func: &ItemFn, opts: &Opts, kind: &str, mode: ParamMode, default_na
 
 /// Console + chat command:
 /// `#[command("slay", permission = "slay.use", usage = "<target>", description = "...", min_args = 1, who = "any")]`.
-/// Registered as `cr_slay` in the console and `!slay` / `/slay` in chat. `who` is
+/// Registered as `crs_<plugin>_slay` in the console and `!slay` / `/slay` in chat. `who` is
 /// `"any"` (default), `"player"` or `"console"`; with fewer than `min_args`
 /// arguments the usage is shown instead.
 #[proc_macro_attribute]
@@ -794,4 +794,61 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(t) => t.into(),
         Err(e) => e.to_compile_error().into(),
     }
+}
+
+/// `#[derive(Config)]`: makes a struct a plugin settings type (`ctx.config::<T>()`).
+/// Its doc comment and its fields' doc comments become the comments of the
+/// generated `config.toml`; the settings are loaded (and their console
+/// variables created) as soon as the plugin loads.
+#[proc_macro_derive(Config)]
+pub fn derive_config(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    let name = &input.ident;
+    fn doc_of(attrs: &[syn::Attribute]) -> String {
+        attrs
+            .iter()
+            .filter(|a| a.path().is_ident("doc"))
+            .filter_map(|a| match &a.meta {
+                syn::Meta::NameValue(nv) => match &nv.value {
+                    syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value().trim().to_string()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    let fields = match &input.data {
+        syn::Data::Struct(syn::DataStruct { fields: syn::Fields::Named(named), .. }) => named
+            .named
+            .iter()
+            .map(|f| (f.ident.as_ref().map(|i| i.to_string().trim_start_matches("r#").to_string()).unwrap_or_default(), doc_of(&f.attrs)))
+            .collect::<Vec<_>>(),
+        _ => return syn::Error::new_spanned(&input.ident, "#[derive(Config)] needs a struct with named fields").to_compile_error().into(),
+    };
+    if !input.generics.params.is_empty() {
+        return syn::Error::new_spanned(&input.generics, "#[derive(Config)] doesn't support generic types").to_compile_error().into();
+    }
+    let header = doc_of(&input.attrs);
+    let (keys, docs): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+    let reg = format_ident!("__CSRS_CONFIG_{}", name.to_string().to_uppercase());
+    quote! {
+        impl ::csrs::config::Config for #name {
+            fn docs() -> &'static [(&'static str, &'static str)] {
+                &[#((#keys, #docs)),*]
+            }
+            fn header() -> &'static str {
+                #header
+            }
+        }
+        #[doc(hidden)]
+        #[::csrs::__private::linkme::distributed_slice(::csrs::__private::CONFIGS)]
+        #[linkme(crate = ::csrs::__private::linkme)]
+        static #reg: fn(&::csrs::Ctx) = |ctx| {
+            if let Err(e) = ctx.config::<#name>() {
+                ::csrs::warn!("config: {}", e.message());
+            }
+        };
+    }
+    .into()
 }

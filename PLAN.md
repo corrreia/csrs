@@ -11,7 +11,7 @@ Implemented and verified on the dev server (CS2 build 25537370, Metamod
 | Plugins | folder plugins (plugin.rs / src/lib.rs + optional Cargo.toml, config.toml, lang/, data/), single `.rs`, prebuilt `.so`; compiled on the server; hot reload with state kept (1,500 reloads, flat memory) |
 | Handlers | commands (min args, who, permission overrides), command listeners, events + pre-hooks (modify/block), typed events, timers (incl. map-bound), named handlers, exports (plugin-to-plugin calls), entity created/spawned/deleted, damage hook, entity outputs, CheckTransmit, player connect/disconnect/authorized, tick, map start/end |
 | Game access | generated schema classes and enums, players/controllers/pawns, give/strip/drop weapons, switch/change team, respawn, slay, teleport, kick, client commands, client convars, entity create/spawn/remove/AcceptInput, convars (create/get/set/replicate), chat/center/alert/center-HTML/console printing with colour tags, raw usermessages, voice overrides, client sounds |
-| UX | host-owned menus (chat, center HTML, console), translations (lang/*.toml/json by player language), LuckPerms-style permissions with `cr_perms`, `cr_selftest` |
+| UX | host-owned menus (chat, center HTML, console), translations (lang/*.toml/json by player language), LuckPerms-style permissions with `crs_perms`, `crs_selftest` |
 
 Added 2026-09-29: ray/hull traces + point contents + bounds, eye position/angles,
 entity names (VScript SetEntityName), VScript function lookup, CollisionRulesChanged
@@ -27,7 +27,7 @@ host-owned like menus; one shared `csrs_ui` addon in `addon/`: window with tabs/
 grid/pager, status strip, info panel, toasts, banner, prompt; click routing to plugin handlers,
 `!hud` opt-out). Practice (window, status, pop-time toasts) and match (veto board, side prompt,
 knife/live banners) use it. MultiAddonManager 1.6.2 is installed on the dev server for delivery.
-Verified by reading the entity's state back and simulated clicks (`cr_uiclick`); the addon still
+Verified by reading the entity's state back and simulated clicks (`crs_uiclick`); the addon still
 has to be built and published with the Windows Workshop Tools and seen on a real screen.
 
 Added 2026-09-30: **actions**, the single source of truth. `#[action]`/`#[view]`
@@ -58,7 +58,7 @@ Changed 2026-09-30 (later the same day), after playing it:
   the entity is created 2 s after map start, plugin compilation runs at idle priority, and
   the core logs handlers >= 12 ms and its own spans >= 8 ms (`slow ...`).
 - The addon is built and published from Linux (`make workshop`, SteamCMD without root).
-- **Feel.** A browser preview (`tools/panorama/preview.py`, real state from `cr_hudread`,
+- **Feel.** A browser preview (`tools/panorama/preview.py`, real state from `crs_demo_hudread`,
   game images via `extract_assets.py`) made it possible to look at the kit without the
   game; the stylesheet was redone with it: fixed top edge, fixed four-column tiles and
   buttons, larger type, icons above captions, hover/pressed states, short transitions,
@@ -80,7 +80,7 @@ need a real client to verify visually (the code paths run without crashing).
 ---|---|
 | Shim + Rust core as a Metamod plugin | done; C++ shim linked with the Rust core staticlib via `make` (g++ link, only `CreateInterface` exported) |
 | Engine access | players, controllers/pawns, schema get/set with state-changed, entity iteration, vcalls (kill, teleport, change team, respawn), game events, console/chat commands, usermessages (TextMsg), gamedata offsets + signature scan, RTTI vtable lookup |
-| Permissions | LuckPerms semantics, TOML storage with hot reload, `cr_perms` admin commands, plugin-declared nodes/defaults/children, contexts, expiry, meta/immunity (6 unit tests + live checks) |
+| Permissions | LuckPerms semantics, TOML storage with hot reload, `crs_perms` admin commands, plugin-declared nodes/defaults/children, contexts, expiry, meta/immunity (6 unit tests + live checks) |
 | Plugins | native `.so` / single `.rs` / cargo project; stateless handlers; kv/store/player data/config; named timers; background threads with `post` |
 | Hot reload | unique-name load, validate-first, TLS/pthread-key hooks; 1,500 reloads with flat RSS and one mapped copy |
 | Single-file mods | compiled on the server (15 s cold, ~2 s incremental), edit → live in ~4 s, compile errors keep the old version |
@@ -288,7 +288,7 @@ save slay.rs ─► watcher (notify, debounced) ─► compile off-thread
 ```
 
 - A broken build never takes down the version that's running.
-- Console commands: `cr_plugins list | info <name> | load <name> | unload <name> | reload <name> | errors <name>`.
+- Console commands: `crs_plugins list | info <name> | load <name> | unload <name> | reload <name> | errors <name>`.
 - Before step 1 calls the entry, the embedded manifest is read and the plugin's
   dependencies checked; a plugin that can't load yet is kept as waiting/blocked
   and retried when other plugins load or disappear.
@@ -526,7 +526,7 @@ Each phase ends with something runnable. The riskiest parts come first.
 - **Next:** a stable SDK and a license, then publish `csrs-abi`/`csrs-macros`/
   `csrs-sdk` to crates.io; plugins as `csrs-plugin-<name>` source crates (the server
   compiles them, so no binaries to trust); a curated index (reviewed list of crate
-  names and versions) and `cr_plugins install <name>` that fetches missing
+  names and versions) and `crs_plugins install <name>` that fetches missing
   dependencies from it, with a lock file of exact versions and checksums.
 - **Worries to keep in mind:** supply chain (a plugin is native code with full
   access: review, pin versions, show capabilities before install), name
@@ -562,7 +562,7 @@ Each phase ends with something runnable. The riskiest parts come first.
 1. **Linux only at first?** (Recommended.)
 2. **License:** MIT/Apache or GPLv3?
 3. **Must it coexist with CSS on the same server?** KHook makes this workable; it affects which hooks we can supersede.
-4. **Name:** keep `csrs`, and the `css_` command prefix or our own (`cr_`)?
+4. ~~**Name / command prefix**~~ decided 2026-10-01: `csrs`; console commands `crs_<plugin>_<command>` (core: `crs_<command>`), chat unchanged.
 
 ---
 
