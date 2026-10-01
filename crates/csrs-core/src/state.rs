@@ -108,6 +108,9 @@ pub struct Config {
     pub auto_reload: bool,
     /// Path to `cargo` for compiling `.rs` plugins (default: ~/.cargo/bin/cargo, then PATH).
     pub cargo: Option<String>,
+    /// Build plugins without debug info: about 10x smaller files, barely less
+    /// memory, but crash backtraces lose file and line numbers. Off by default.
+    pub strip_plugins: bool,
     /// Value of the `server` permission context.
     pub server_name: String,
     /// Log every permission check.
@@ -131,6 +134,7 @@ impl Default for Config {
             silent_chat_trigger: "/".into(),
             auto_reload: true,
             cargo: None,
+            strip_plugins: false,
             server_name: "main".into(),
             verbose_permissions: false,
             ui_enabled: true,

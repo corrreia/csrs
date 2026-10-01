@@ -563,6 +563,18 @@ can read.
 
 Other plugins can read all of this with `ctx.plugins()`.
 
+**How a plugin was built.** Every plugin carries its own copy of the SDK (and
+of the parts of Rust's standard library it uses): about 0.7 MB per plugin, and
+0.7–2 MB of memory each in practice. Rust has no stable binary interface
+between separately built libraries, so plugins only share the C-level host
+table and copy data between each other (`ctx.call`). `plugin!` records the SDK
+version, its API level (how many host functions it knows) and the compiler;
+`cr_plugins info` shows them, and whether the plugin was installed as source
+(rebuilt with this server's SDK) or as a compiled `.so` (keeps the SDK it was
+built with until its author rebuilds it). `strip_plugins = true` in core.toml
+builds plugins without debug info: about 10x smaller files, but crash
+backtraces lose file and line numbers.
+
 ## Plugin management
 
 ```

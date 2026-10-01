@@ -666,6 +666,8 @@ def _(s: Server):
     dep = [x for x in m["dependencies"] if x["id"] == "practice"]
     expect(dep and dep[0]["optional"], "match optionally uses practice: %s" % m["dependencies"])
     eq(by["admin"]["authors"], "csrs", "admin's authors from Cargo.toml")
+    eq(m["binary"], False, "match is installed as source")
+    expect(m["sdk"] and m["api"] > 0 and m["rustc"].startswith("rustc"), "match records how it was built: %r %r %r" % (m["sdk"], m["api"], m["rustc"]))
 
 
 # Throwaway single-file plugins for the dependency checks.

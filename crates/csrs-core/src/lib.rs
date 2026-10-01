@@ -91,6 +91,9 @@ auto_reload = true            # watch plugins/ and hot-reload on change
 server_name = "main"          # value of the `server` permission context
 verbose_permissions = false
 # cargo = "/home/cs2server/.cargo/bin/cargo"
+# Build plugins without debug info: ~10x smaller files, barely less memory,
+# but crash backtraces lose file and line numbers.
+strip_plugins = false
 
 # On-screen UI kit: players need the csrs_ui Workshop addon (see addon/README.md).
 ui_enabled = true

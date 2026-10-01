@@ -431,6 +431,11 @@ fn cmd_plugins(args: &[String]) -> String {
             if !st.reason.is_empty() {
                 out.push_str(&format!("\n  status: {}", st.reason));
             }
+            out.push_str(if st.binary { "\n  installed as: compiled library (.so)" } else { "\n  installed as: source, compiled on this server" });
+            if st.state == csrs_abi::manifest::STATE_LOADED || !st.sdk.is_empty() {
+                let build = crate::manifest::Build { sdk: st.sdk.clone(), api: st.api, rustc: st.rustc.clone() };
+                out.push_str(&format!("\n  built with: {}", build.describe()));
+            }
             for (label, v) in [("license", &st.license), ("repository", &st.repository)] {
                 if !v.is_empty() {
                     out.push_str(&format!("\n  {label}: {v}"));

@@ -444,6 +444,20 @@ fn plugininfo(ctx: &mut Ctx, #[param(title = "Plugin", presets_from = "crate::pa
     if !p.description.is_empty() {
         rows.push(Row::new(&p.description).image("i-info"));
     }
+    let built = if p.sdk.is_empty() {
+        t(ctx, "ui_plugin_built_unknown", &[])
+    } else {
+        let rustc = p.rustc.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        t(ctx, "ui_plugin_built", &[("sdk", &p.sdk), ("api", &p.api.to_string()), ("rustc", &rustc)])
+    };
+    rows.push(
+        Row::new(t(ctx, if p.binary { "ui_plugin_binary" } else { "ui_plugin_source" }, &[]))
+            .subtitle(built)
+            .image("i-settings")
+            .field("binary", p.binary)
+            .field("sdk", &p.sdk)
+            .field("api", p.api),
+    );
     for (label, value) in [("ui_plugin_license", &p.license), ("ui_plugin_repository", &p.repository)] {
         if !value.is_empty() {
             rows.push(Row::new(value).subtitle(t(ctx, label, &[])).image("i-info"));
