@@ -22,6 +22,7 @@ mod log;
 pub(crate) use csrs_build::manifest;
 mod memory;
 mod menus;
+mod modes;
 mod plugins;
 mod settings;
 mod state;
@@ -192,6 +193,7 @@ fn init(late: bool) -> Result<(), String> {
         players: vec![None; state::MAX_PLAYERS],
         plugins: Default::default(),
         commands: Default::default(),
+        command_alternates: Default::default(),
         events: Default::default(),
         listened_events: Default::default(),
         events_ready: false,

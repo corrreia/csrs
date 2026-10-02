@@ -134,7 +134,7 @@ fn print_help(ctx: &Ctx) {
 }
 
 /// Start practice mode for everyone (cheats, infinite money and ammo, trajectories).
-#[action(group = "mode", permission = "practice.toggle", image = "i-training", order = 1,
+#[action(mode, group = "mode", permission = "practice.toggle", image = "i-training", order = 1,
          title = "Start practice", confirm = "Start practice mode for everyone?")]
 fn prac(ctx: &mut Ctx) -> Result<String> {
     if util::active(ctx) && util::dryrun(ctx) {
@@ -291,6 +291,12 @@ fn on_round_end(ctx: &mut Ctx, _ev: events::EventRoundEnd) -> Result<()> {
 // ---------------------------------------------------------------------------
 // Exports (see the module docs)
 // ---------------------------------------------------------------------------
+
+/// Game modes (`csrs::modes`): is practice mode on?
+#[export]
+fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(util::active(ctx))
+}
 
 /// Game modes (`csrs::modes`): practice can always make way for another mode.
 #[export]

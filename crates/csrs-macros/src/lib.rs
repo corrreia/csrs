@@ -480,6 +480,7 @@ struct ActionOpts {
     player_only: bool,
     when: Option<String>,
     close: bool,
+    mode: bool,
 }
 
 /// A literal, or a negated number literal (`min = -100`).
@@ -509,6 +510,7 @@ fn parse_action_opts(attr: TokenStream) -> syn::Result<ActionOpts> {
             syn::Meta::Path(p) if p.is_ident("danger") => o.danger = true,
             syn::Meta::Path(p) if p.is_ident("player_only") => o.player_only = true,
             syn::Meta::Path(p) if p.is_ident("close") => o.close = true,
+            syn::Meta::Path(p) if p.is_ident("mode") => o.mode = true,
             syn::Meta::NameValue(nv) => {
                 let key = nv.path.get_ident().map(|i| i.to_string()).unwrap_or_default();
                 let v = expr_lit(&nv.value)?;
@@ -529,7 +531,7 @@ fn parse_action_opts(attr: TokenStream) -> syn::Result<ActionOpts> {
                     _ => return Err(syn::Error::new_spanned(&nv.path, format!("unknown option `{key}`"))),
                 }
             }
-            other => return Err(syn::Error::new_spanned(other, "expected `key = \"value\"`, `danger`, `player_only` or `close`")),
+            other => return Err(syn::Error::new_spanned(other, "expected `key = \"value\"`, `danger`, `player_only`, `close` or `mode`")),
         }
     }
     Ok(o)
@@ -700,6 +702,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
     let (group, permission, image, confirm, danger, order, player_only) =
         (&opts.group, &opts.permission, &opts.image, &opts.confirm, opts.danger, opts.order, opts.player_only);
     let close = opts.close;
+    let mode = opts.mode;
     // `when = "fn"` (fn(&Ctx) -> bool): hidden from the UI and API while it returns false.
     let when = match &opts.when {
         Some(path) => {
@@ -754,6 +757,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
                 order: #order,
                 player_only: #player_only,
                 close: #close,
+                mode: #mode,
                 ..::std::default::Default::default()
             };
             #when

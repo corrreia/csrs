@@ -1527,6 +1527,13 @@ fn state(ctx: &mut Ctx, _req: ()) -> Result<String> {
 }
 
 /// True while a match is running: knife, side choice, live or paused.
+/// Game modes (`csrs::modes`): is match mode on (readying up, a veto or a match)?
+#[export]
+fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    let s = load_state(ctx);
+    Ok(s.open || s.phase != Phase::Warmup || veto::load(ctx).stage != series::Stage::Off)
+}
+
 /// Game modes (`csrs::modes`): a match being played, or a veto, can't be interrupted.
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {

@@ -740,7 +740,20 @@ fn register(core: &mut Core, plugin: &Plugin) -> Vec<String> {
             HandlerKind::Command => {
                 let name = h.name.to_ascii_lowercase();
                 if let Some(existing) = core.commands.get(&name) {
-                    warnings.push(format!("plugin '{}' command '{name}' conflicts with plugin '{}'; skipped", plugin.key, existing.plugin_key));
+                    // Shared names (`!r` in kz and surf): the plugin whose game mode is running gets it.
+                    let note = format!("plugin '{}' shares the command '{name}' with plugin '{}': the one whose game mode is running gets it", plugin.key, existing.plugin_key);
+                    crate::log::info(&note);
+                    core.command_alternates.entry(name).or_default().push(Command {
+                        plugin: Some(plugin.id),
+                        plugin_key: plugin.key.clone(),
+                        func: Some(h.func),
+                        permission: h.permission.clone(),
+                        usage: h.usage.clone(),
+                        description: h.description.clone(),
+                        engine_handle: std::ptr::null_mut(),
+                        min_args: h.min_args,
+                        who: h.who,
+                    });
                     continue;
                 }
                 let full = format!("{}{}", core.config.command_prefix, name);
@@ -826,12 +839,26 @@ pub fn unload(key: &str, reload: bool) -> bool {
         let idx = core.plugins.loaded.iter().position(|p| p.key == key)?;
         let plugin = core.plugins.loaded.remove(idx);
         let handles: Vec<*mut c_void> = core.commands.values().filter(|c| c.plugin == Some(plugin.id)).map(|c| c.engine_handle).collect();
+        let gone: Vec<String> = core.commands.iter().filter(|(_, c)| c.plugin == Some(plugin.id)).map(|(n, _)| n.clone()).collect();
         core.commands.retain(|_, c| c.plugin != Some(plugin.id));
         for h in handles {
             if !h.is_null() {
                 unsafe { crate::ffi::shim_unregister_command(h) };
             }
         }
+        for alts in core.command_alternates.values_mut() {
+            alts.retain(|c| c.plugin != Some(plugin.id));
+        }
+        // A shared name whose first owner left: the next plugin takes it over.
+        for name in gone {
+            let Some(mut next) = core.command_alternates.get_mut(&name).filter(|a| !a.is_empty()).map(|a| a.remove(0)) else { continue };
+            let full = format!("{}{}", core.config.command_prefix, name);
+            let help = if next.description.is_empty() { next.usage.clone() } else { next.description.clone() };
+            let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring(&help));
+            next.engine_handle = unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) };
+            core.commands.insert(name, next);
+        }
+        core.command_alternates.retain(|_, a| !a.is_empty());
         for targets in core.events.values_mut() {
             targets.retain(|t| t.plugin != plugin.id);
         }

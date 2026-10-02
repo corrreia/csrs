@@ -158,7 +158,7 @@ fn seriescaptain(ctx: &mut Ctx, #[param(title = "Team", choices_from = "veto::ca
 /// Turn match mode on: players can ready up, and the match (or the series veto)
 /// starts when both teams are ready. Until then the match plugin stays out of
 /// the way; "End match" turns it off again.
-#[action(group = "admin", title = "Start match mode", image = "i-votereadyformatch", permission = "match.admin", order = 299, aliases = "match")]
+#[action(mode, group = "admin", title = "Start match mode", image = "i-votereadyformatch", permission = "match.admin", order = 299, aliases = "match")]
 fn matchmode(ctx: &mut Ctx) -> Outcome {
     do_open(ctx)
 }
