@@ -40,12 +40,12 @@ a UI form and `POST /api/executes/<name>`.
 
 | Action | Who | What |
 |---|---|---|
-| `executes` | `executes.toggle` | Start the mode. Runs `cfg/executes.cfg` and ends any other idle mode. It refuses while a match is played or another mode is busy. |
+| `executes` | `executes.toggle` | Start the mode and run `cfg/executes.cfg`. It is a game-mode action: when another mode runs, csrs asks first and stops it, and it refuses while that mode is busy (a match being played). |
 | `exitexecutes` | `executes.toggle` | Stop the mode and run `cfg/executes_exit.cfg`. |
-| `exsite <A\|B\|any>` | `executes.toggle` | Play only one site's scenarios from the next round on. |
+| `site <A\|B\|any>` | `executes.toggle` | Play only one site's scenarios from the next round on. |
 | `exnext <scenario>` | `executes.toggle` | Play this scenario next round. |
-| `exinfo` (view) | everyone | This round's scenario and site (CTs only see the site with `tell_ct_site`), the round type, and your place in the game or the queue. |
-| `exjoin` | everyone | Join the game, or the queue. |
+| `info` (view) | everyone | This round's scenario and site (CTs only see the site with `tell_ct_site`), the round type, and your place in the game or the queue. |
+| `join` | everyone | Join the game, or the queue. |
 | `exnew <A\|B> <name>` | `executes.edit` | Make a scenario and select it for editing. |
 | `exedit <scenario>` | `executes.edit` | Select a scenario for editing. |
 | `exspawn <t\|ct>` | `executes.edit` | Add a spawn where you stand, facing where you look. |
@@ -60,6 +60,10 @@ a UI form and `POST /api/executes/<name>`.
 | `extest` | `executes.edit` | Throw the selected scenario's utility now, with its delays. |
 | `exreload` | `executes.edit` | Read the map's scenario file again after editing it by hand. |
 
+`site`, `info` and `join` are names other modes have too. While executes
+runs, `!info` and the others go to it. The old names (`exsite`, `exinfo`,
+`exjoin`) still work. The editor keeps its `ex` names.
+
 The editor works whether executes is on or off. Building scenarios in
 practice mode (infinite grenades, noclip) works well: `!exnew A "A split"`,
 then walk the spawns with `!exspawn t` and `!exspawn ct`, then
@@ -69,9 +73,9 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
 
 - While executes is off, there is an **Executes** tile in the shared "Game
   mode" folder (`.mode()`). Only people who may start the mode see it, and it
-  is hidden while a match is played.
+  is hidden while another mode is busy (a match being played).
 - While executes is on, there is a lit **Executes** tile showing the
-  scenario and site, which opens `exinfo`. Counter-Terrorists see "Hold the
+  scenario and site, which opens `info`. Counter-Terrorists see "Hold the
   site" unless `tell_ct_site` is on.
 - In the Admin section, an **Executes** tile opens the admin group: mode
   controls and the editor.
@@ -106,8 +110,9 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
 ## Scenario files
 
 `data/scenarios/<map>.toml` is written by the editor and can also be edited
-by hand (then run `!exreload`). The plugin ships without scenarios: they have
-to be made on each map.
+by hand (then run `!exreload`). The map name is lower case, and a Workshop
+map uses its last part (`workshop/123/de_x` is `de_x.toml`). The plugin ships
+without scenarios: they have to be made on each map.
 
 ```toml
 [[scenario]]
@@ -120,13 +125,19 @@ max_players = 0           # 0 = any
 round_time = 0            # seconds; 0 = the server's
 # disable_other_site = true   # leave it out to use the plugin setting
 
-[[scenario.t_spawns]]
-pos = [x, y, z]
-ang = [pitch, yaw, roll]
+[[scenario.t_spawns]]       # spots as csrs::spawns writes them
+x = 0.0
+y = 0.0
+z = 0.0
+pitch = 0.0
+yaw = 90.0                  # roll = 0.0 can be added; pos = [x, y, z] and
+                            # ang = [pitch, yaw, roll] (older files) are read too
 
 [[scenario.ct_spawns]]
-pos = [x, y, z]
-ang = [pitch, yaw, roll]
+x = 0.0
+y = 0.0
+z = 0.0
+yaw = 180.0
 
 [[scenario.grenades]]
 kind = "smoke"            # smoke, flash, he, molotov, decoy
@@ -142,19 +153,33 @@ name = "window"           # a note
 
 ## For other plugins
 
-- `executes::mode_busy(()) -> bool` and `executes::mode_stop(reason) -> bool`
-  follow the game-mode convention (`csrs::modes`).
-- `executes::state(()) -> String` returns `"off"`, `"waiting"` or
-  `"playing"`.
+`executes::mode_active(()) -> bool`, `executes::mode_busy(()) -> bool` and
+`executes::mode_stop(reason) -> bool` follow the game-mode convention
+(`csrs::modes`).
+
+## Built on the SDK
+
+The parts every round-based mode needs are SDK modules, not this plugin's
+own code:
+
+- `csrs::teams`: the queue (with priority places), the T:CT ratio, the
+  rotation after each round (CT defends; the best Ts move over after a T win;
+  a scramble after a CT streak) and moving players to their sides.
+- `csrs::spawns`: the spawn spots, the per-map files, capture and teleport.
+- `csrs::weapons::alloc`: the round types, `"a|b"` item lists and the AWPs;
+  `csrs::weapons` gives the loadout.
+- `csrs::grenades`: the scripted throws and recording a real throw.
+- `csrs::cfgfile`: the enter and exit cfgs.
 
 ## Grenades from code
 
 The utility is thrown with the game's own projectile factories
-(`CSmokeGrenadeProjectile::Create` and the others). Their signatures are in
-`gamedata.json`, the practice plugin's file. Before any call, the plugin
-checks that each function loads its projectile's classname. If a factory is
-missing, flashbangs fall back to a plain entity, and other grenades are
-skipped and logged.
+(`CSmokeGrenadeProjectile::Create` and the others) through `csrs::grenades`.
+Their signatures are in the core's `gamedata/gamedata.json`. The supervisor
+checks them against the game files before every start, and `cr_gamedata`
+lists them. Before any call, the SDK checks that each function loads its
+projectile's classname. If a factory is missing, flashbangs fall back to a
+plain entity, and other grenades are skipped and logged.
 
 ## Credits
 
@@ -171,5 +196,5 @@ Developed with inspiration from:
   GPL-3.0. The queue and rotation rules that executes mirrors.
 
 No code was copied from these projects. Only their design inspired this
-plugin. The grenade factory code and `gamedata.json` come from this
-project's own practice plugin (`plugins/practice/natives.rs`).
+plugin. The grenade factory code (now `csrs::grenades`) comes from this
+project's own practice plugin.

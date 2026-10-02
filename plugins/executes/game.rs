@@ -5,13 +5,15 @@
 use std::collections::BTreeMap;
 
 use csrs::prelude::*;
+use csrs::rng::Rng;
 use csrs::schema::CBombTarget;
+use csrs::teams::{self, Change, Roster, Side, Streak, Teams};
+use csrs::weapons::alloc::{self, RoundType};
+use csrs::weapons::{self, Loadout};
+use csrs::{grenades, spawns};
 
-use crate::grenades::{self, GrenadeKind, Throw, Unavailable};
-use crate::loadout::{self, RoundKind};
-use crate::scenario::{self, Grenade, Scenario, Site};
-use crate::teams::{self, Roster, Seat, Side, Streak};
-use crate::{announce, config, spots, tell};
+use crate::scenario::{self, Scenario, Site};
+use crate::{announce, config, tell};
 
 const K_ROUND: &str = "round";
 const K_ROSTER: &str = "roster";
@@ -32,7 +34,7 @@ pub struct Round {
     /// The scenario played (`None` = waiting for players or no scenarios).
     pub scenario: Option<String>,
     pub site: Option<Site>,
-    pub kind: RoundKind,
+    pub kind: RoundType,
 }
 
 pub fn round(ctx: &Ctx) -> Round {
@@ -89,26 +91,6 @@ pub fn humans_playing(ctx: &Ctx) -> usize {
     roster(ctx).playing.iter().map(|s| Player::from_slot(*s)).filter(|p| p.is_connected() && !p.is_bot()).count()
 }
 
-fn team_of(side: Side) -> Team {
-    match side {
-        Side::Attack => Team::Terrorist,
-        Side::Defense => Team::CounterTerrorist,
-    }
-}
-
-fn side_of(team: Team) -> Option<Side> {
-    match team {
-        Team::Terrorist => Some(Side::Attack),
-        Team::CounterTerrorist => Some(Side::Defense),
-        _ => None,
-    }
-}
-
-fn seed(ctx: &Ctx) -> u64 {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-    now ^ (ctx.tick() as u64).rotate_left(32) ^ round(ctx).id.wrapping_mul(0x2545_F491_4F6C_DD1D)
-}
-
 // ---------------------------------------------------------------------------
 // Roster
 // ---------------------------------------------------------------------------
@@ -118,38 +100,29 @@ pub fn seat_everyone(ctx: &Ctx) {
     let cfg = config::get(ctx);
     let mut r: Roster<i32> = Roster::default();
     for p in ctx.players().filter(|p| countable(ctx, *p)) {
-        if side_of(p.team()).is_some() {
+        if teams::side_of(p).is_some() {
             r.join(p.slot, p.has_permission(&cfg.queue_priority_permission));
         }
     }
     r.fill(cfg.max_players as usize);
     for w in &r.waiting {
-        let p = Player::from_slot(w.key);
-        p.switch_team(Team::Spectator);
-        tell(ctx, p, "queued", &[("pos", &r.position(&w.key).unwrap_or(0).to_string())]);
+        tell(ctx, Player::from_slot(w.key), "queued", &[("pos", &r.position(&w.key).unwrap_or(0).to_string())]);
     }
-    assign_sides(ctx, &r, None, false);
+    assign_sides(ctx, &r, None, &mut Streak::default());
     save_roster(ctx, &r);
 }
 
-/// Sides for everyone playing, applied now.
-fn assign_sides(ctx: &Ctx, r: &Roster<i32>, winner: Option<Side>, scramble: bool) -> Vec<(i32, Side)> {
-    let cfg = config::get(ctx);
-    let kills: BTreeMap<i32, i32> = ctx.kv().get(K_KILLS).unwrap_or_default();
-    let seats: Vec<Seat<i32>> =
-        r.playing.iter().map(|&slot| Seat { key: slot, side: side_of(Player::from_slot(slot).team()), points: kills.get(&slot).copied().unwrap_or(0) }).collect();
-    let next = teams::next_sides(&seats, cfg.t_ratio, winner, scramble, seed(ctx));
-    for (slot, side) in &next {
-        let p = Player::from_slot(*slot);
-        let team = team_of(*side);
-        if p.team() != team {
-            p.switch_team(team);
-            if seats.iter().any(|s| s.key == *slot && s.side.is_some()) {
-                tell(ctx, p, if *side == Side::Defense { "moved_ct" } else { "moved_t" }, &[]);
-            }
-        }
+/// Next round's sides for everyone playing (`csrs::teams::rotate` with the
+/// settings' rules), applied now: the players who don't play go to the
+/// spectators.
+fn assign_sides(ctx: &Ctx, r: &Roster<i32>, winner: Option<Side>, streak: &mut Streak) -> (Teams<i32>, Change) {
+    let kills: BTreeMap<i32, i64> = ctx.kv().get(K_KILLS).unwrap_or_default();
+    let seats = r.seats(|slot| teams::side_of(Player::from_slot(*slot)), |slot| kills.get(slot).copied().unwrap_or(0));
+    let (next, change) = teams::rotate(&seats, winner, streak, &config::get(ctx).rotation(), false, &mut Rng::from_time());
+    for m in teams::apply(ctx, &next, |p| countable(ctx, p).then_some(p.slot)).moved.iter().filter(|m| m.from.is_some()) {
+        tell(ctx, Player::from_slot(m.key), if m.to == Side::Ct { "moved_ct" } else { "moved_t" }, &[]);
     }
-    next
+    (next, change)
 }
 
 /// A player wants to play: seated now while there aren't enough players,
@@ -165,7 +138,7 @@ pub fn admit(ctx: &Ctx, p: Player) -> String {
     let waiting = r.playing.len() < min;
     if waiting && (max == 0 || r.playing.len() < max) {
         r.seat(p.slot);
-        assign_sides(ctx, &r, None, false);
+        assign_sides(ctx, &r, None, &mut Streak::default());
         save_roster(ctx, &r);
         if r.playing.len() >= min {
             // Enough players now: start the scenarios.
@@ -177,9 +150,7 @@ pub fn admit(ctx: &Ctx, p: Player) -> String {
     r.join(p.slot, p.has_permission(&cfg.queue_priority_permission));
     let pos = r.position(&p.slot).unwrap_or(0);
     save_roster(ctx, &r);
-    if side_of(p.team()).is_some() {
-        p.switch_team(Team::Spectator);
-    }
+    teams::to_spectator(p);
     ctx.t(Some(p), "queued", &[("pos", &pos.to_string())])
 }
 
@@ -191,16 +162,15 @@ fn on_jointeam(ctx: &mut Ctx, args: Args) -> HookResult {
         return HookResult::Continue;
     }
     let Some(p) = ctx.caller().player() else { return HookResult::Continue };
-    let team: i32 = args.get(0).and_then(|a| a.trim().parse().ok()).unwrap_or(0);
     let mut r = roster(ctx);
-    if team == Team::Spectator as i32 {
+    if teams::requested_team(args.get(0)) == Team::Spectator {
         if r.leave(&p.slot) {
             save_roster(ctx, &r);
             tell(ctx, p, "left_game", &[]);
         }
         return HookResult::Continue;
     }
-    if r.is_playing(&p.slot) && side_of(p.team()).is_some() {
+    if r.is_playing(&p.slot) && teams::side_of(p).is_some() {
         tell(ctx, p, "teams_auto", &[]);
         return HookResult::Handled;
     }
@@ -272,7 +242,7 @@ pub fn prepare_round(ctx: &Ctx) -> Round {
     let players = r.playing.len();
     let prev = round(ctx);
     let mut next = Round { id: prev.id + 1, ..Round::default() };
-    let roll = seed(ctx);
+    let mut rng = Rng::from_time();
     let mut round_time = 0;
     if players >= cfg.min_players.max(1) as usize {
         let loaded = crate::scenarios(ctx);
@@ -281,12 +251,12 @@ pub fn prepare_round(ctx: &Ctx) -> Round {
         ctx.kv().remove(K_FORCE_NEXT);
         let site = ctx.kv().get::<Site>(K_FORCE_SITE);
         let last = ctx.kv().get::<String>(K_LAST);
-        let picked = forced.filter(|&i| !list[i].t_spawns.is_empty() && !list[i].ct_spawns.is_empty()).or_else(|| scenario::pick(list, players, site, last.as_deref(), roll));
+        let picked = forced.filter(|&i| !list[i].t_spawns.is_empty() && !list[i].ct_spawns.is_empty()).or_else(|| scenario::pick(list, players, site, last.as_deref(), rng.next_u64()));
         if let Some(i) = picked {
             let s = &list[i];
             next.scenario = Some(s.name.clone());
             next.site = Some(s.site);
-            next.kind = loadout::pick_kind(cfg.round_weights(), roll >> 7);
+            next.kind = RoundType::pick(cfg.round_weights(), &mut rng);
             round_time = if s.round_time > 0 { s.round_time } else { cfg.round_time_secs };
             let _ = ctx.kv().set(K_LAST, &s.name);
         } else if ctx.kv().get::<bool>(K_WARNED) != Some(true) {
@@ -366,34 +336,34 @@ fn setup_round(ctx: &mut Ctx, id: u64) {
     }
     let Some(s) = current_scenario(ctx, &r) else { return };
     let cfg = config::get(ctx);
-    let mut x = seed(ctx);
+    let mut rng = Rng::from_time();
     let ts = on_team(ctx, Team::Terrorist);
     let cts = on_team(ctx, Team::CounterTerrorist);
-    for (players, spawns) in [(&ts, &s.t_spawns), (&cts, &s.ct_spawns)] {
-        x = x.rotate_left(17) ^ 0x5851_F42D_4C95_7F2D;
-        for (p, i) in players.iter().zip(spots::assign(players.len(), spawns.len(), x)) {
-            spots::teleport(*p, &spawns[i]);
+    for (players, spots) in [(&ts, &s.t_spawns), (&cts, &s.ct_spawns)] {
+        for (p, spot) in spawns::distribute(players, spots, &mut rng) {
+            spawns::teleport(p, &spot);
         }
     }
-    // Loadouts.
+    // Loadouts: one option of each "a|b" entry; on full buys, the AWP replaces the primary.
     let (t_list, ct_list) = match r.kind {
-        RoundKind::Pistol => (&cfg.loadout_pistol_t, &cfg.loadout_pistol_ct),
-        RoundKind::Force => (&cfg.loadout_force_t, &cfg.loadout_force_ct),
-        RoundKind::Full => (&cfg.loadout_full_t, &cfg.loadout_full_ct),
+        RoundType::Pistol => (&cfg.loadout_pistol_t, &cfg.loadout_pistol_ct),
+        RoundType::Force => (&cfg.loadout_force_t, &cfg.loadout_force_ct),
+        RoundType::Full => (&cfg.loadout_full_t, &cfg.loadout_full_ct),
     };
     for (players, list) in [(&ts, t_list), (&cts, ct_list)] {
-        x = x.rotate_left(23) ^ 0x1405_7B7E_F767_814F;
-        let awps = if r.kind == RoundKind::Full { loadout::choose_awps(players.len(), cfg.awps_per_team as usize, cfg.awp_chance, x) } else { Vec::new() };
+        let awps = if r.kind == RoundType::Full { alloc::choose_awps(players.len(), cfg.awps_per_team as usize, cfg.awp_percent(), &mut rng) } else { Vec::new() };
         for (i, p) in players.iter().enumerate() {
-            let mut items = loadout::resolve(list, x.wrapping_add(i as u64 * 7919));
+            let mut l = Loadout { strip: cfg.strip_weapons, knife: true, ..Loadout::from_items(&alloc::resolve(list, &mut rng)) };
             if awps.contains(&i) {
-                items = loadout::with_awp(items, "weapon_awp");
+                l.primary = Some("weapon_awp".into());
             }
-            loadout::give(*p, &items, cfg.strip_weapons, true);
+            weapons::give(*p, &l);
         }
     }
-    if cfg.give_bomb && !ts.is_empty() {
-        ts[(x % ts.len() as u64) as usize].give_item("weapon_c4");
+    if cfg.give_bomb
+        && let Some(p) = rng.pick(&ts)
+    {
+        p.give_item("weapon_c4");
     }
     let disable = s.disable_other_site.unwrap_or(cfg.disable_other_site);
     set_sites(ctx, if disable { Some(s.site) } else { None });
@@ -460,20 +430,9 @@ fn throw_nade(ctx: &mut Ctx, job: NadeJob) {
     }
     let Some(s) = current_scenario(ctx, &r) else { return };
     if let Some(g) = s.grenades.get(job.index)
-        && let Err(e) = throw(ctx, g, Team::Terrorist)
+        && let Err(e) = grenades::spawn(ctx, &g.throw(Team::Terrorist))
     {
-        warn!("scenario '{}': grenade {} ({}) not thrown: {e:?}", s.name, job.index + 1, g.kind.name());
-    }
-}
-
-/// Throws one scripted grenade for `team` (no thrower).
-pub fn throw(ctx: &Ctx, g: &Grenade, team: Team) -> std::result::Result<Entity, Unavailable> {
-    let v = |a: [f32; 3]| Vector::new(a[0], a[1], a[2]);
-    let item_def = if g.item_def != 0 { i32::from(g.item_def) } else { g.kind.default_item_def(team) };
-    let t = Throw { kind: g.kind, origin: v(g.pos), angles: v(g.ang), velocity: v(g.velocity), ang_velocity: v(g.spin), item_def, team, thrower: std::ptr::null_mut() };
-    match grenades::spawn(&ctx.plugin_dir(), &t) {
-        Err(Unavailable::Factory) if g.kind == GrenadeKind::Flash => grenades::flash_entity(ctx, t.origin, t.angles, t.velocity, team).ok_or(Unavailable::Failed),
-        other => other,
+        warn!("scenario '{}': grenade {} ({}) not thrown: {e}", s.name, job.index + 1, g.kind.name());
     }
 }
 
@@ -490,7 +449,7 @@ fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
     if attacker == victim || attacker.team() == victim.team() {
         return;
     }
-    let _ = ctx.kv().update(K_KILLS, |m: &mut BTreeMap<i32, i32>| *m.entry(attacker.slot).or_insert(0) += 1);
+    let _ = ctx.kv().update(K_KILLS, |m: &mut BTreeMap<i32, i64>| *m.entry(attacker.slot).or_insert(0) += 1);
 }
 
 #[event]
@@ -502,30 +461,17 @@ fn on_round_end(ctx: &mut Ctx, ev: events::EventRoundEnd) {
 
 /// Next round's teams: the queue fills free seats, the winners' best move
 /// over after a Terrorist win, a CT win streak scrambles.
-pub fn end_round(ctx: &Ctx, winner_team: i32) -> Vec<(i32, Side)> {
+pub fn end_round(ctx: &Ctx, winner_team: i32) -> Teams<i32> {
     let cfg = config::get(ctx);
     let played = round(ctx).scenario.is_some();
-    let winner = if played { side_of(Team::from_num(winner_team.clamp(0, 3) as u8)) } else { None };
+    let winner = if played { Side::from_team_num(winner_team.clamp(0, 3) as u8) } else { None };
     let mut streak: Streak = ctx.kv().get(K_STREAK).unwrap_or_default();
-    let mut scramble = false;
-    if let Some(w) = winner {
-        let n = streak.record(w);
-        if streak.reached(Side::Defense, cfg.scramble_after_ct_wins) {
-            scramble = true;
-            streak.reset();
-            announce(ctx, "scramble", &[("n", &n.to_string())]);
-        } else if w == Side::Defense && n >= 2 {
-            announce(ctx, "ct_streak", &[("n", &n.to_string())]);
-        }
-    }
-    let _ = ctx.kv().set(K_STREAK, &streak);
+    let wins = streak.record(winner).to_string();
     let mut r = roster(ctx);
     r.retain(|s| countable(ctx, Player::from_slot(*s)));
     let max = cfg.max_players as usize;
-    for slot in r.trim(max) {
-        let p = Player::from_slot(slot);
-        p.switch_team(Team::Spectator);
-        tell(ctx, p, "queued", &[("pos", "1")]);
+    for (i, slot) in r.trim(max).into_iter().enumerate() {
+        tell(ctx, Player::from_slot(slot), "queued", &[("pos", &(i + 1).to_string())]);
     }
     for slot in r.fill(max) {
         tell(ctx, Player::from_slot(slot), "seated", &[]);
@@ -533,14 +479,14 @@ pub fn end_round(ctx: &Ctx, winner_team: i32) -> Vec<(i32, Side)> {
     for (i, w) in r.waiting.iter().enumerate() {
         tell(ctx, Player::from_slot(w.key), "still_queued", &[("pos", &(i + 1).to_string()), ("n", &r.waiting.len().to_string())]);
     }
-    let rotate_winner = match winner {
-        Some(Side::Attack) if !cfg.rotate_on_t_win => None,
-        w => w,
-    };
-    if rotate_winner == Some(Side::Attack) {
-        announce(ctx, "t_win_rotate", &[]);
+    let (next, change) = assign_sides(ctx, &r, winner, &mut streak);
+    match change {
+        Change::Scrambled => announce(ctx, "scramble", &[("n", &wins)]),
+        Change::Promoted => announce(ctx, "t_win_rotate", &[]),
+        Change::Kept if winner == Some(Side::Ct) && streak.of(Side::Ct) >= 2 => announce(ctx, "ct_streak", &[("n", &wins)]),
+        Change::Kept => {}
     }
-    let next = assign_sides(ctx, &r, rotate_winner, scramble);
+    let _ = ctx.kv().set(K_STREAK, &streak);
     save_roster(ctx, &r);
     next
 }
@@ -549,7 +495,7 @@ pub fn end_round(ctx: &Ctx, winner_team: i32) -> Vec<(i32, Side)> {
 mod tests {
     use csrs::testing::TestServer;
 
-    use crate::spots::Spot;
+    use csrs::spawns::Spot;
 
     fn scenario(name: &str) -> crate::scenario::Scenario {
         let mut s = crate::scenario::Scenario::new(name, crate::scenario::Site::A);
@@ -568,8 +514,8 @@ mod tests {
         });
         // Nobody plays: waiting.
         assert!(t.run(|ctx| super::prepare_round(ctx).scenario.is_none()));
-        assert!(t.action(a, "exjoin", &[]).ok);
-        assert!(t.action(b, "exjoin", &[]).ok);
+        assert!(t.action(a, "join", &[]).ok);
+        assert!(t.action(b, "join", &[]).ok);
         assert!(t.server_commands().iter().any(|c| c == "mp_restartgame 1"), "enough players: the game restarts");
         let first = t.run(|ctx| super::prepare_round(ctx)).scenario.expect("a scenario");
         for _ in 0..10 {
@@ -581,12 +527,10 @@ mod tests {
         // A forced next scenario and a forced site.
         assert!(t.console_action("exnext", &["two"]).ok);
         assert_eq!(t.run(|ctx| super::prepare_round(ctx)).scenario.as_deref(), Some("two"));
-        assert!(t.console_action("exsite", &["B"]).ok);
+        assert!(t.console_action("site", &["B"]).ok);
         assert!(t.run(|ctx| super::prepare_round(ctx)).scenario.is_none(), "no B scenarios");
-        // The state export follows.
-        assert!(t.console_action("exsite", &["any"]).ok);
-        t.run(|ctx| super::prepare_round(ctx));
-        assert_eq!(t.run(|ctx| crate::state(ctx, ()).unwrap()), "playing");
+        assert!(t.console_action("site", &["any"]).ok);
+        assert!(t.run(|ctx| super::prepare_round(ctx)).scenario.is_some());
     }
 
     #[test]
@@ -596,9 +540,9 @@ mod tests {
         t.tick();
         assert!(t.console_action("executes", &[]).ok);
         let (a, b, c) = (t.player("A"), t.player("B"), t.player("C"));
-        assert!(t.action(a, "exjoin", &[]).ok);
-        assert!(t.action(b, "exjoin", &[]).ok);
-        let out = t.action(c, "exjoin", &[]);
+        assert!(t.action(a, "join", &[]).ok);
+        assert!(t.action(b, "join", &[]).ok);
+        let out = t.action(c, "join", &[]);
         assert!(out.message.contains('1'), "C waits first in line: {}", out.message);
         assert!(t.run(|ctx| !super::roster(ctx).is_playing(&c.slot)));
         // B leaves: C gets the seat when the round ends.
@@ -617,7 +561,7 @@ mod tests {
         let watcher = t.player("W");
         t.run(|ctx| {
             crate::store(ctx, crate::scenario::MapScenarios { scenarios: vec![scenario("one")] }).unwrap();
-            let _ = ctx.kv().set(super::K_ROSTER, &crate::teams::Roster { playing: vec![60, 61], waiting: vec![] });
+            let _ = ctx.kv().set(super::K_ROSTER, &csrs::teams::Roster { playing: vec![60, 61], ..Default::default() });
             super::prepare_round(ctx);
         });
         // Slots 60/61 are empty in the fake server, so the roster drops them;

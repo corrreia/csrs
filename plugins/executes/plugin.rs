@@ -5,8 +5,7 @@
 //! Developed with inspiration from "csgo-executes" by splewis
 //! (https://github.com/splewis/csgo-executes, GPL-3.0) and its CS2 port
 //! "cs2-executes" by zwolof (https://github.com/zwolof/cs2-executes, GPL-3.0).
-//! No code was copied from them; the grenade factories come from this
-//! project's practice plugin. See README.md.
+//! No code was copied from them. See README.md.
 //!
 //! `!executes` starts the mode (cfg/executes.cfg), `!exitexecutes` ends it
 //! (cfg/executes_exit.cfg). Each round: a scenario of the map is picked (by
@@ -21,29 +20,25 @@
 //! Scenarios live in `data/scenarios/<map>.toml`, made with the editor
 //! actions (`!exnew`, `!exspawn`, `!exnade`, ...; group "admin").
 //!
-//! Game-mode convention: the start tile is `.mode()`; `mode_busy` /
-//! `mode_stop` exports; starting uses `csrs::modes::take_over` and refuses
-//! while a match is played. Extra export: `state(()) -> String` ("off",
-//! "waiting", "playing").
+//! Game-mode convention (`csrs::modes`): `executes` is `#[action(mode)]`
+//! (the core asks before replacing another mode and refuses while one is
+//! busy, e.g. a match being played), the start tile is `.mode()`, and the
+//! `mode_active` / `mode_busy` / `mode_stop` exports.
 //!
-//! Modules meant to be shared with other mode plugins (no dependence on the
-//! rest of this plugin): `teams` (queue and balance), `loadout` (round types
-//! and weapon allocation), `spots` (per-map spot files, capture, teleport),
-//! `grenades` (scripted throws), `cfgfile` (mode cfg files).
+//! Built on the SDK: `csrs::teams` (queue, ratio, rotation, scrambles),
+//! `csrs::spawns` (spots, per-map files, teleports), `csrs::weapons::alloc`
+//! (round types, item lists, AWPs), `csrs::grenades` (scripted throws; the
+//! factory signatures are in the core's gamedata) and `csrs::cfgfile`.
 
 use csrs::action::{Choice, Link, Row, View};
 use csrs::prelude::*;
 use csrs::ui::MenuEntry;
+use csrs::{cfgfile, spawns};
 
-mod cfgfile;
 mod config;
 mod editor;
 mod game;
-mod grenades;
-mod loadout;
 mod scenario;
-mod spots;
-mod teams;
 
 use scenario::{MapScenarios, Site};
 
@@ -61,8 +56,6 @@ permissions! {
 
 /// This plugin's key (folder name), for `csrs::modes`.
 pub const KEY: &str = "executes";
-/// Match states in which executes can't start (a match is being played).
-pub const MATCH_IN_PROGRESS: &[&str] = &["knife", "side_choice", "live", "paused"];
 /// Folder of the per-map scenario files in the data folder.
 pub const FOLDER: &str = "scenarios";
 
@@ -130,7 +123,7 @@ pub fn scenarios(ctx: &Ctx) -> Loaded {
 /// Reads the map's scenario file.
 pub fn reload(ctx: &Ctx) -> Loaded {
     let map = ctx.map_name();
-    let l = match spots::load::<MapScenarios>(&ctx.files(), FOLDER, &map) {
+    let l = match spawns::load_as::<MapScenarios>(&ctx.files(), FOLDER, &map) {
         Ok(data) => Loaded { map, data, error: None },
         Err(e) => {
             warn!("can't read the scenarios: {e}");
@@ -147,7 +140,7 @@ pub fn store(ctx: &Ctx, data: MapScenarios) -> std::result::Result<(), String> {
     if let Some(e) = l.error {
         return Err(e);
     }
-    spots::save(ctx, FOLDER, &l.map, &data, "save_failed")?;
+    spawns::save_in_background(ctx, FOLDER, &l.map, &data, "", "save_failed")?;
     let _ = ctx.kv().set(K_SCENARIOS, &Loaded { map: l.map, data, error: None });
     Ok(())
 }
@@ -219,20 +212,11 @@ pub fn busy(ctx: &Ctx) -> bool {
 }
 
 /// Start executes for everyone (Terrorists execute a site, Counter-Terrorists hold it).
-#[action(group = "admin", permission = "executes.toggle", image = "i-bomb_c4", order = 1, title = "Start executes",
+#[action(mode, group = "admin", permission = "executes.toggle", image = "i-bomb_c4", order = 1, title = "Start executes",
          confirm = "Start executes for everyone?")]
 fn executes(ctx: &mut Ctx) -> Result<String> {
     if active(ctx) {
         return fail(ctx, "already_on", &[]);
-    }
-    // The match plugin may not be installed: any error means "no match".
-    if let Ok(state) = ctx.call::<(), String>("match", "state", &()) {
-        if MATCH_IN_PROGRESS.contains(&state.as_str()) {
-            return fail(ctx, "match_in_progress", &[("state", &state)]);
-        }
-    }
-    if let Err(other) = csrs::modes::take_over(ctx, KEY, "executes starting") {
-        return fail(ctx, "mode_busy", &[("mode", &other)]);
     }
     enter(ctx)?;
     let by = ctx.caller().name();
@@ -257,8 +241,8 @@ fn exitexecutes(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Only play scenarios of one site from the next round on (or both again).
-#[action(group = "admin", permission = "executes.toggle", image = "i-map_bombzone_a", order = 3, title = "Site")]
-fn exsite(ctx: &mut Ctx, #[param(title = "Site", choices = "A,B,any")] site: String) -> Result<String> {
+#[action(group = "admin", permission = "executes.toggle", image = "i-map_bombzone_a", order = 3, title = "Site", aliases = "exsite")]
+fn site(ctx: &mut Ctx, #[param(title = "Site", choices = "A,B,any")] site: String) -> Result<String> {
     let site = if site.eq_ignore_ascii_case("any") {
         None
     } else {
@@ -285,8 +269,8 @@ fn exnext(ctx: &mut Ctx, #[param(title = "Scenario", presets_from = "crate::scen
 }
 
 /// This round's scenario, the round type and your place in the game or the queue.
-#[view(group = "play", image = "i-info", order = 1, title = "Executes")]
-fn exinfo(ctx: &mut Ctx) -> View {
+#[view(group = "play", image = "i-info", order = 1, title = "Executes", aliases = "exinfo")]
+fn info(ctx: &mut Ctx) -> View {
     let who = ctx.caller().player();
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(who, key, args);
     let mut v = View::new(t("view_info_title", &[]));
@@ -317,7 +301,7 @@ fn exinfo(ctx: &mut Ctx) -> View {
         };
         let mut row = Row::new(line).image("i-join_queue");
         if !roster.is_playing(&p.slot) && roster.position(&p.slot).is_none() {
-            row = row.link(Link::new(t("view_info_join", &[]), "exjoin", &[]).primary());
+            row = row.link(Link::new(t("view_info_join", &[]), "join", &[]).primary());
         }
         v = v.row(row);
     }
@@ -325,8 +309,8 @@ fn exinfo(ctx: &mut Ctx) -> View {
 }
 
 /// Join the executes game, or its waiting queue when it is full.
-#[action(group = "play", image = "i-join_queue", order = 2, player_only, title = "Join")]
-fn exjoin(ctx: &mut Ctx) -> Result<String> {
+#[action(group = "play", image = "i-join_queue", order = 2, player_only, title = "Join", aliases = "exjoin")]
+fn join(ctx: &mut Ctx) -> Result<String> {
     let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
     if !active(ctx) {
         return fail(ctx, "not_on", &[]);
@@ -337,6 +321,12 @@ fn exjoin(ctx: &mut Ctx) -> Result<String> {
 // ---------------------------------------------------------------------------
 // Exports (the game-mode convention)
 // ---------------------------------------------------------------------------
+
+/// `executes::mode_active(()) -> bool`: executes is on.
+#[export]
+fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(active(ctx))
+}
 
 /// `executes::mode_busy(()) -> bool`: people are playing executes.
 #[export]
@@ -365,19 +355,6 @@ pub fn stop_for(ctx: &Ctx, reason: &str) -> bool {
         announce(ctx, "off_reason", &[("reason", reason.trim())]);
     }
     true
-}
-
-/// `executes::state(()) -> String`: "off", "waiting" (not enough players) or "playing".
-#[export]
-fn state(ctx: &mut Ctx, _req: ()) -> Result<String> {
-    Ok(if !active(ctx) {
-        "off"
-    } else if game::round(ctx).scenario.is_some() {
-        "playing"
-    } else {
-        "waiting"
-    }
-    .to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -421,9 +398,8 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
     let mut v = Vec::new();
     if !active(ctx) {
-        // A game mode, for whoever may start it; not while a match is played.
-        let state: Result<String> = ctx.call("match", "state", &());
-        if !state.as_deref().is_ok_and(|s| MATCH_IN_PROGRESS.contains(&s)) {
+        // A game mode, for whoever may start it; not while another mode is busy (a match being played).
+        if csrs::modes::busy(ctx, KEY).is_none() {
             v.push(MenuEntry::action(t("ui_hub_start", &[]), "executes").id("executes").subtitle(t("ui_hub_start_sub", &[])).icon("bomb_c4").mode().order(12));
         }
     } else {
@@ -434,7 +410,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
             (Some(_), _) => t("view_info_hold", &[]),
             _ => t("ui_hub_waiting", &[]),
         };
-        v.push(MenuEntry::action(t("ui_hub_executes", &[]), "exinfo").id("executes").subtitle(sub).icon("bomb_c4").highlight(true).order(0));
+        v.push(MenuEntry::action(t("ui_hub_executes", &[]), "info").id("executes").subtitle(sub).icon("bomb_c4").highlight(true).order(0));
     }
     v.push(MenuEntry::group(t("ui_hub_admin", &[]), "admin").id("executes_admin").subtitle(t("ui_hub_admin_sub", &[])).section("admin").icon("edit"));
     v
@@ -444,11 +420,13 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use csrs::grenades::GrenadeKind;
     use csrs::testing::TestServer;
+    use csrs::weapons::alloc::RoundType;
 
     const EN: &str = include_str!("lang/en.toml");
     const PT: &str = include_str!("lang/pt.toml");
-    const SOURCES: [&str; 5] = [include_str!("plugin.rs"), include_str!("game.rs"), include_str!("editor.rs"), include_str!("loadout.rs"), include_str!("grenades.rs")];
+    const SOURCES: [&str; 3] = [include_str!("plugin.rs"), include_str!("game.rs"), include_str!("editor.rs")];
 
     /// `key = "value"` lines (keys may be quoted: `"action.exnew" = ...`).
     fn entries(text: &str) -> Vec<(String, String)> {
@@ -507,15 +485,10 @@ mod tests {
                     }
                 }
             }
-            // Keys returned by functions (`=> "round_pistol"`).
-            for part in src.split("=> \"").skip(1) {
-                let lit = part.split('"').next().unwrap();
-                let looks_like_key = lit.starts_with("round_") || lit.starts_with("kind_");
-                if looks_like_key && !en.contains(lit) {
-                    missing.insert(lit.to_string());
-                }
-            }
         }
+        // Keys made from the SDK's names: round types and grenade kinds.
+        let made = RoundType::ALL.iter().map(|r| r.key().to_string()).chain(GrenadeKind::ALL.iter().map(|k| super::editor::kind_key(*k)));
+        missing.extend(made.filter(|k| !en.contains(k)));
         assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
     }
 
@@ -569,10 +542,10 @@ mod tests {
 
     #[test]
     fn builtin_cfgs_parse() {
-        let enter = super::cfgfile::parse(super::DEFAULT_ENTER);
+        let enter = csrs::cfgfile::parse(super::DEFAULT_ENTER);
         assert!(enter.iter().any(|l| l == "mp_give_player_c4 0"));
         assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 1"));
-        let exit = super::cfgfile::parse(super::DEFAULT_EXIT);
+        let exit = csrs::cfgfile::parse(super::DEFAULT_EXIT);
         assert!(exit.iter().any(|l| l == "mp_give_player_c4 1"));
     }
 
@@ -587,25 +560,23 @@ mod tests {
         assert!(t.server_commands().iter().any(|c| c == "mp_give_player_c4 0"), "the enter cfg ran");
         assert!(t.printed_to(alice).iter().any(|l| l.contains("de_dust2")), "no scenarios on this map: {:?}", t.printed_to(alice));
         assert!(!t.action(alice, "executes", &[]).ok, "already on");
-        assert_eq!(t.run(|ctx| super::state(ctx, ()).unwrap()), "waiting");
+        assert!(t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        assert!(t.run(|ctx| super::game::round(ctx).scenario.is_none()), "waiting for players");
         // Nobody plays yet: another mode may take over.
         assert!(!t.run(|ctx| super::busy(ctx)));
         let out = t.action(alice, "exitexecutes", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "mp_give_player_c4 1"), "the exit cfg ran");
         assert!(!t.action(alice, "exitexecutes", &[]).ok);
-        assert_eq!(t.run(|ctx| super::state(ctx, ()).unwrap()), "off");
+        assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
     }
 
+    /// Another running mode (a match) is the core's business: `executes` is a mode action.
     #[test]
-    fn refuses_during_a_match() {
+    fn start_is_a_mode_action() {
         let t = TestServer::start();
-        t.mock_export("match", "state", |_: ()| "live".to_string());
-        let out = t.console_action("executes", &[]);
-        assert!(!out.ok);
-        assert!(out.message.contains("live"), "{}", out.message);
-        t.mock_export("match", "state", |_: ()| "warmup".to_string());
-        assert!(t.console_action("executes", &[]).ok);
+        let spec = t.run(|ctx| csrs::__private::ACTIONS.iter().find(|a| a.name == "executes").map(|a| (a.spec)(ctx, false)));
+        assert!(spec.is_some_and(|s| s.mode));
     }
 
     #[test]
@@ -616,20 +587,20 @@ mod tests {
         let bob = t.player("Bob");
         assert!(t.run(|ctx| super::stop_for(ctx, "practice starting")));
         assert!(t.printed_to(bob).iter().any(|l| l.contains("practice starting")), "{:?}", t.printed_to(bob));
-        assert_eq!(t.run(|ctx| super::state(ctx, ()).unwrap()), "off");
+        assert!(!t.run(|ctx| super::active(ctx)));
     }
 
     #[test]
     fn info_view() {
         let t = TestServer::start();
         let bob = t.player("Bob");
-        let v = t.action(bob, "exinfo", &[]).view.expect("a view");
+        let v = t.action(bob, "info", &[]).view.expect("a view");
         assert!(v.text.contains("off"), "{}", v.text);
         assert!(t.console_action("executes", &[]).ok);
-        let v = t.action(bob, "exinfo", &[]).view.expect("a view");
+        let v = t.action(bob, "info", &[]).view.expect("a view");
         assert!(v.rows.iter().any(|r| r.title.contains("Waiting")), "{:?}", v.rows);
         // Bob isn't on a team (the fake server has no teams): he joins.
-        let out = t.action(bob, "exjoin", &[]);
+        let out = t.action(bob, "join", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.run(|ctx| super::game::roster(ctx).is_playing(&bob.slot)), "seated while there aren't enough players");
     }
@@ -637,9 +608,9 @@ mod tests {
     #[test]
     fn site_and_next() {
         let t = TestServer::start();
-        assert!(t.console_action("exsite", &["B"]).ok);
-        assert!(!t.console_action("exsite", &["C"]).ok);
-        assert!(t.console_action("exsite", &["any"]).ok);
+        assert!(t.console_action("site", &["B"]).ok);
+        assert!(!t.console_action("site", &["C"]).ok);
+        assert!(t.console_action("site", &["any"]).ok);
         assert!(!t.console_action("exnext", &["nothing"]).ok);
     }
 }
