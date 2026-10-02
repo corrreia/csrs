@@ -97,20 +97,7 @@ pub fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// A map name usable in file names and store keys: the last path part
-/// (Workshop maps can carry `workshop/<id>/`), lowercase, anything but
-/// letters, digits, `_` and `-` replaced by `_`.
-pub fn safe_map(map: &str) -> String {
-    let base = map.rsplit(['/', '\\']).next().unwrap_or(map);
-    safe_key(base)
-}
-
-/// `s` lowercase with anything but letters, digits, `_` and `-` replaced by
-/// `_` (`"unknown"` when empty).
-pub(crate) fn safe_key(s: &str) -> String {
-    let s: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c.to_ascii_lowercase() } else { '_' }).collect();
-    if s.is_empty() { "unknown".into() } else { s }
-}
+pub(crate) use crate::maps::{safe_key, safe_name as safe_map};
 
 #[cfg(test)]
 mod tests {

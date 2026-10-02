@@ -461,18 +461,11 @@ impl SpawnFile {
     }
 }
 
-/// A map name usable as a file name: lower case, `a-z 0-9 _ -` kept, the
-/// rest `_` (`workshop/123/De_X` -> `workshop_123_de_x`); "" -> `unknown`.
-pub fn safe_map(map: &str) -> String {
-    let s: String = map.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c.to_ascii_lowercase() } else { '_' }).collect();
-    if s.is_empty() { "unknown".into() } else { s }
-}
-
 /// `<folder>/<safe map>.toml`, relative to the plugin's data folder (folder
 /// "" = the data folder itself).
 pub fn file_name(folder: &str, map: &str) -> String {
     let folder = folder.trim_matches('/');
-    if folder.is_empty() { format!("{}.toml", safe_map(map)) } else { format!("{folder}/{}.toml", safe_map(map)) }
+    if folder.is_empty() { format!("{}.toml", crate::maps::safe_name(map)) } else { format!("{folder}/{}.toml", crate::maps::safe_name(map)) }
 }
 
 /// The spots saved for `map` (an empty file if there is none). The error
@@ -1011,10 +1004,10 @@ mod tests {
     #[test]
     fn map_file_names() {
         assert_eq!(file_name("spawns", "de_dust2"), "spawns/de_dust2.toml");
-        assert_eq!(file_name("/spawns/", "workshop/123/De_X"), "spawns/workshop_123_de_x.toml");
+        assert_eq!(file_name("/spawns/", "workshop/123/De_X"), "spawns/de_x.toml");
         assert_eq!(file_name("", "de_dust2"), "de_dust2.toml");
         assert_eq!(file_name("s", ".."), "s/__.toml");
-        assert_eq!(safe_map(""), "unknown");
+        assert_eq!(crate::maps::safe_name(""), "unknown");
     }
 
     fn temp_files(tag: &str) -> Files {
