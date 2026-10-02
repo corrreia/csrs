@@ -10,7 +10,7 @@ use csrs::prelude::*;
 use csrs::schema::*;
 use csrs::ui::{self, Accent, Banner};
 
-use crate::maps::{self, Installed, Played};
+use csrs::maps::{self, Map, Played};
 use crate::vote::{self, Notify, Request, VoteOption, VoteResult};
 use crate::{Settings, cfg, logic};
 
@@ -295,18 +295,15 @@ pub fn map_options(ctx: &Ctx, cfg: &Settings, st: &MapState, slots: usize) -> Ve
     let recent = maps::recent(ctx);
     let current = ctx.map_name();
     let n = cfg.recent_maps as usize;
-    let pool = maps::pool_installed(ctx, cfg);
+    let in_pool = pool(cfg);
     let nominated: Vec<String> = st.noms.iter().map(|n| n.id.clone()).collect();
-    let ids: Vec<String> = pool.iter().map(|m| m.id.clone()).collect();
-    let excluded = |id: &str| {
-        let map = pool.iter().find(|m| m.id == id).map(|m| m.map.as_str()).unwrap_or("");
-        maps::excluded(&recent, &current, n, id, map)
-    };
+    let ids: Vec<String> = in_pool.iter().map(|m| m.id.clone()).collect();
+    let excluded = |id: &str| in_pool.iter().any(|m| m.id == id && maps::played_recently(&recent, &current, n, m));
     logic::vote_maps(&nominated, &ids, excluded, slots, vote::seed(ctx))
         .into_iter()
         .map(|id| {
-            let title = st.noms.iter().find(|n| n.id == id).map(|n| n.title.clone()).unwrap_or_else(|| maps::title(ctx, cfg, None, &id));
-            VoteOption::new(id.clone(), title, maps::image(&id))
+            let title = st.noms.iter().find(|n| n.id == id).map(|n| n.title.clone()).unwrap_or_else(|| map_title(ctx, cfg, None, &id));
+            VoteOption::new(id.clone(), title, Map::new(&id).image())
         })
         .collect()
 }
@@ -410,7 +407,7 @@ pub fn apply_change(ctx: &Ctx, cfg: &Settings, id: &str, mode: &str) {
 }
 
 fn next_title(ctx: &Ctx, cfg: &Settings, id: &str) -> String {
-    state(ctx).next.filter(|n| n.id == id).map(|n| n.title).unwrap_or_else(|| maps::title(ctx, cfg, None, id))
+    state(ctx).next.filter(|n| n.id == id).map(|n| n.title).unwrap_or_else(|| map_title(ctx, cfg, None, id))
 }
 
 /// Announces and loads `id` after `change_delay_secs` (or `delay`).
@@ -419,7 +416,7 @@ pub fn change_now(ctx: &Ctx, cfg: &Settings, id: &str) {
 }
 
 fn schedule_change(ctx: &Ctx, cfg: &Settings, id: &str, delay: u32) {
-    if maps::map_command(id).is_none() {
+    if maps::change_command(id).is_none() {
         warn!("not a map: {id}");
         return;
     }
@@ -444,7 +441,7 @@ fn schedule_change(ctx: &Ctx, cfg: &Settings, id: &str, delay: u32) {
 
 #[handler]
 fn do_changelevel(ctx: &mut Ctx, id: String) {
-    if let Some(cmd) = maps::map_command(&id) {
+    if let Some(cmd) = maps::change_command(&id) {
         ctx.server_command(cmd);
     }
 }
@@ -491,7 +488,7 @@ fn handle_vote_result(ctx: &mut Ctx, r: VoteResult) {
                 (!ids.is_empty()).then(|| ids[(vote::seed(ctx) % ids.len() as u64) as usize].clone())
             });
             if let Some(id) = id {
-                let title = maps::title(ctx, &cfg, None, &id);
+                let title = map_title(ctx, &cfg, None, &id);
                 let title = if r.winner.as_deref() == Some(id.as_str()) && !r.label.is_empty() { r.label.clone() } else { title };
                 set_next(ctx, &id, &title);
             }
@@ -537,9 +534,31 @@ pub fn nominate_closed(ctx: &Ctx, cfg: &Settings, st: &MapState) -> Option<&'sta
     None
 }
 
-/// The maps that can be nominated (`nominate_from`): reads folders for "all".
-pub fn candidates(ctx: &Ctx, cfg: &Settings) -> Vec<Installed> {
-    if cfg.nominate_from.eq_ignore_ascii_case("pool") { maps::pool_installed(ctx, cfg) } else { maps::installed(ctx, cfg) }
+/// The pool setting as maps (no disk access).
+pub fn pool(cfg: &Settings) -> Vec<Map> {
+    maps::pool(&cfg.maps)
+}
+
+/// A map's title for `reader`: its own, or "Workshop map <id>" translated.
+pub fn title_of(ctx: &Ctx, reader: Option<Player>, m: &Map) -> String {
+    if m.has_own_title() { m.title.clone() } else { ctx.t(reader, "map_workshop", &[("id", &m.id)]) }
+}
+
+/// The title of a map id: the pool's, else made from the id.
+pub fn map_title(ctx: &Ctx, cfg: &Settings, reader: Option<Player>, id: &str) -> String {
+    title_of(ctx, reader, &pool(cfg).into_iter().find(|m| m.is(id)).unwrap_or_else(|| Map::new(id)))
+}
+
+/// The maps that can be nominated (`nominate_from`), the pool first: reads
+/// folders for "all".
+pub fn candidates(ctx: &Ctx, cfg: &Settings) -> Vec<Map> {
+    let list = if cfg.nominate_from.eq_ignore_ascii_case("pool") { pool(cfg) } else { maps::pool_first(&cfg.maps, maps::installed(ctx, &cfg.map_list_hide)) };
+    list.into_iter()
+        .map(|m| {
+            let title = title_of(ctx, None, &m);
+            m.with_title(&title)
+        })
+        .collect()
 }
 
 /// Most nominations (one vote's map options).
@@ -548,8 +567,8 @@ pub fn max_nominations(cfg: &Settings) -> usize {
 }
 
 /// Whether a map can't be nominated because it was played recently (or is on now).
-pub fn is_recent(ctx: &Ctx, cfg: &Settings, m: &Installed) -> bool {
-    maps::excluded(&maps::recent(ctx), &ctx.map_name(), cfg.recent_maps as usize, &m.id, &m.map)
+pub fn is_recent(ctx: &Ctx, cfg: &Settings, m: &Map) -> bool {
+    maps::played_recently(&maps::recent(ctx), &ctx.map_name(), cfg.recent_maps as usize, m)
 }
 
 /// `p` nominates the map they typed (one nomination per player: a new one replaces theirs).
@@ -560,7 +579,7 @@ pub fn nominate(ctx: &Ctx, p: Player, typed: &str) -> Result<String, String> {
         return Err(ctx.t(Some(p), k, &[]));
     }
     let list = candidates(ctx, &cfg);
-    let Some(m) = maps::find(&list, typed).cloned() else {
+    let Some(m) = maps::find_in(&list, typed).cloned() else {
         return Err(ctx.t(Some(p), "err_unknown_map", &[("map", typed.trim())]));
     };
     if is_recent(ctx, &cfg, &m) {
@@ -609,13 +628,15 @@ fn clock_tick(ctx: &mut Ctx) {
 /// A new map: remember it, start over.
 pub fn map_started(ctx: &Ctx) {
     let cfg = cfg(ctx);
-    let map = ctx.map_name();
     let to: Option<String> = ctx.kv().get(K_CHANGING_TO);
     ctx.kv().remove(K_CHANGING_TO);
-    let id = to.filter(|t| maps::is_workshop(t)).unwrap_or_else(|| map.clone());
-    let mut recent = maps::recent(ctx);
-    maps::push_recent(&mut recent, Played { id, map }, cfg.recent_maps as usize + 1);
-    maps::save_recent(ctx, &recent);
+    let current = maps::current(ctx);
+    let mut played = Played::of(&current);
+    // A Workshop map the game folder doesn't describe: the id we loaded.
+    if let Some(id) = to.filter(|t| !current.workshop && maps::is_workshop(t)) {
+        played.id = id;
+    }
+    maps::remember(ctx, played, cfg.recent_maps as usize + 1);
     // A clock started by a load just before this (first load) is replaced.
     if let Some(old) = state(ctx).clock {
         ctx.cancel(old);
@@ -627,11 +648,9 @@ pub fn map_started(ctx: &Ctx) {
 /// The plugin was loaded mid-map (not a hot reload): start this map's state.
 pub fn loaded_mid_map(ctx: &Ctx) {
     let cfg = cfg(ctx);
-    let mut recent = maps::recent(ctx);
-    let map = ctx.map_name();
-    if !map.is_empty() && recent.last().is_none_or(|r| !r.is(&map, &map)) {
-        maps::push_recent(&mut recent, Played { id: map.clone(), map }, cfg.recent_maps as usize + 1);
-        maps::save_recent(ctx, &recent);
+    let current = maps::current(ctx);
+    if !current.name.is_empty() && maps::recent(ctx).last().is_none_or(|r| !r.is_map(&current)) {
+        maps::remember(ctx, Played::of(&current), cfg.recent_maps as usize + 1);
     }
     if ctx.kv().get::<MapState>(K_STATE).is_none() {
         save(ctx, &MapState { started: ctx.curtime(), ..Default::default() });
@@ -710,15 +729,11 @@ pub fn start_map_vote(ctx: &Ctx, req: MapVoteRequest) -> Result<(), String> {
     let mut options: Vec<VoteOption> = if req.maps.is_empty() {
         map_options(ctx, &cfg, &st, logic::map_slots(cfg.vote_maps, req.keep))
     } else {
-        let known = maps::pool_installed(ctx, &cfg);
         req.maps
             .iter()
-            .filter(|m| maps::valid_map(m))
+            .filter(|m| maps::valid_name(m))
             .take(logic::map_slots(vote::MAX_OPTIONS as u32, req.keep))
-            .map(|id| {
-                let title = known.iter().find(|k| k.id.eq_ignore_ascii_case(id)).map(|k| k.title.clone()).unwrap_or_else(|| maps::title(ctx, &cfg, None, id));
-                VoteOption::new(id.clone(), title, maps::image(id))
-            })
+            .map(|id| VoteOption::new(id.clone(), map_title(ctx, &cfg, None, id), Map::new(id).image()))
             .collect()
     };
     if req.keep || options.len() == 1 {

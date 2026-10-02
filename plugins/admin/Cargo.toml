@@ -8,5 +8,8 @@ description = "Server administration: players, bans/mutes/gags, maps and map vot
 [package.metadata.csrs]
 capabilities = ["server_commands", "kick", "voice", "permissions", "hooks"]
 
+[package.metadata.csrs.dependencies]
+rtv = { version = "*", optional = true }  # runs !mapvote when loaded (one map vote on the server)
+
 [dependencies]
 rmp-serde = "1"

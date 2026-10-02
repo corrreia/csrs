@@ -126,7 +126,9 @@ fn map_voted(ctx: &mut Ctx, r: VoteResult) -> Result<bool> { ... }
 | `cancel_vote` | `String` tag (`""` = any) | `bool` stopped (the caller gets outcome `"cancelled"`) |
 | `next_map` | `()` | `Option<{ id, title }>` |
 
-There is one vote at a time on the server through this engine.
+There is one vote at a time on the server through this engine. The admin
+plugin's `!mapvote` goes through `start_map_vote` (`then: "now"`) when rtv is
+loaded, and its `!cancelvote` through `cancel_vote`.
 
 ## Inspired by / credits
 
@@ -144,5 +146,5 @@ Developed with inspiration from:
   and loading the voted map at the end-of-match scoreboard, follow it.
 
 No code was copied from either project: this is a new implementation on csrs.
-The map listing (installed maps, Workshop titles from `publish_data.txt`) is
-adapted from this repository's own `plugins/admin`.
+The map listing (installed maps, Workshop titles from `publish_data.txt`), map
+names and the maps played recently come from the SDK's `csrs::maps`.

@@ -524,16 +524,6 @@ pub fn parse_map_list(s: &str) -> Vec<String> {
     s.split(|c: char| c == ',' || c.is_whitespace()).map(clean_map_name).filter(|m| !m.is_empty()).collect()
 }
 
-/// Console command that loads a map (workshop ids use host_workshop_map).
-pub fn changelevel_command(map: &str) -> String {
-    let map = clean_map_name(map);
-    if !map.is_empty() && map.bytes().all(|b| b.is_ascii_digit()) {
-        format!("host_workshop_map {map}")
-    } else {
-        format!("changelevel {map}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,8 +703,6 @@ mod tests {
     fn map_lists() {
         assert_eq!(parse_map_list("de_mirage, nuke;x  Inferno"), vec!["de_mirage", "nukex", "inferno"]);
         assert_eq!(parse_map_list("a,,b"), vec!["a", "b"]);
-        assert_eq!(changelevel_command("de_mirage"), "changelevel de_mirage");
-        assert_eq!(changelevel_command("3070284539"), "host_workshop_map 3070284539");
         assert_eq!(SideMode::parse("KNIFE"), Some(SideMode::Knife));
     }
 }

@@ -520,7 +520,10 @@ fn series_change_map(ctx: &mut Ctx, target: (String, usize)) {
     }
     if let Some(m) = ser.current_map() {
         info!("series: loading map {}", m.map);
-        ctx.server_command(series::changelevel_command(&m.map));
+        match csrs::maps::change_command(&m.map) {
+            Some(cmd) => ctx.server_command(cmd),
+            None => warn!("series: not a map name: {}", m.map),
+        }
     }
 }
 

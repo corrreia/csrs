@@ -5,169 +5,75 @@
 //! for everyone. State lives in the memory store, so it survives hot reloads; the
 //! once-a-second timer is map-scoped. The option with the most votes wins (ties: the
 //! earlier option); no votes, or "keep the current map" winning, changes nothing.
+//!
+//! When the rtv plugin is loaded, `!mapvote` asks it for the vote instead
+//! (`start_map_vote`), so the server only ever shows one map vote; the vote
+//! here is the fallback without rtv.
 
 use std::collections::BTreeMap;
 
+use csrs::maps::{self, Map};
 use csrs::prelude::*;
 use csrs::ui::{self, Accent, Banner, Prompt, act};
 
 use crate::actions::{Done, need, s, tell_all, tr};
-use crate::config::{self, MapEntry};
+use crate::config;
 use crate::store::LogEntry;
 use crate::util;
 
 const K_VOTE: &str = "vote";
-/// Maps with a picture in the UI kit.
-const PICTURES: [&str; 23] = [
-    "ar_baggage",
-    "ar_pool_day",
-    "ar_shoots",
-    "ar_shoots_night",
-    "cs_italy",
-    "cs_office",
-    "cs_shelter",
-    "de_ancient",
-    "de_ancient_night",
-    "de_anubis",
-    "de_boulder",
-    "de_cache",
-    "de_debris",
-    "de_dust2",
-    "de_eldorado",
-    "de_fachwerk",
-    "de_inferno",
-    "de_mirage",
-    "de_nuke",
-    "de_overpass",
-    "de_poseidon",
-    "de_train",
-    "de_vertigo",
-];
 /// Most options a vote can have (the prompt shows 5).
 pub const MAX_OPTIONS: usize = 5;
+/// The tag rtv gives votes started through its `start_map_vote` export.
+const RTV_TAG: &str = "ext";
 
-/// The configured pool (entries with invalid names are skipped).
-pub fn pool(ctx: &Ctx) -> Vec<MapEntry> {
-    config::get(ctx).maps.into_iter().filter(|m| util::valid_map(&m.id)).collect()
+/// rtv's `start_map_vote` request (`MapVoteRequest` in `plugins/rtv/flow.rs`;
+/// the fields left out default there).
+#[derive(Serialize)]
+#[cfg_attr(test, derive(Deserialize, Debug))]
+struct RtvMapVote {
+    /// Map ids; empty = rtv's nominations and random maps of its pool.
+    maps: Vec<String>,
+    keep: bool,
+    secs: u32,
+    /// "now": rtv changes to the winner at once.
+    then: String,
 }
 
-/// Display name of a map id (pool title, then derived from the name).
+/// The configured pool (entries with invalid names are skipped).
+pub fn pool(ctx: &Ctx) -> Vec<Map> {
+    maps::pool(&config::get(ctx).maps)
+}
+
+/// A map's title for `reader`: its own, or "Workshop <id>" translated.
+pub fn label(ctx: &Ctx, reader: Option<Player>, m: &Map) -> String {
+    if m.has_own_title() { m.title.clone() } else { ctx.t(reader, "workshop_map", &[("id", &m.id)]) }
+}
+
+/// Display name of a map id (pool title, then derived from the name); "" = keep the current map.
 pub fn title(ctx: &Ctx, reader: Option<Player>, id: &str) -> String {
     if id.is_empty() {
         return ctx.t(reader, "vote_keep", &[]);
     }
-    if let Some(m) = pool(ctx).into_iter().find(|m| m.id.eq_ignore_ascii_case(id))
-        && !m.title.trim().is_empty()
-    {
-        return m.title;
-    }
-    if util::is_workshop(id) { ctx.t(reader, "workshop_map", &[("id", id)]) } else { util::map_title(id) }
-}
-
-/// A map the server can load: its id (a name, or a Workshop id) and its name.
-pub struct Installed {
-    pub id: String,
-    pub title: String,
-    /// The map's own name (what the game reports while it runs).
-    pub map: String,
+    label(ctx, reader, &pool(ctx).into_iter().find(|m| m.is(id)).unwrap_or_else(|| Map::new(id)))
 }
 
 /// Every map on the server: the pool first (in its order), then the other
 /// installed maps, then the downloaded Workshop maps. Reads two folders.
-pub fn installed(ctx: &Ctx) -> Vec<Installed> {
-    let c = config::get(ctx);
-    let hidden = |name: &str| c.map_list_hide.iter().any(|h| util::glob(h, name));
-    let mut out: Vec<Installed> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for m in pool(ctx) {
-        if seen.insert(m.id.to_ascii_lowercase()) {
-            out.push(Installed { title: title(ctx, None, &m.id), map: m.id.clone(), id: m.id });
-        }
-    }
-    let mut local: Vec<String> = std::fs::read_dir(ctx.game_dir().join("maps"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".vpk").map(str::to_string))
-        .filter(|n| util::valid_map(n) && !hidden(n) && !seen.contains(&n.to_ascii_lowercase()))
-        .collect();
-    local.sort();
-    out.extend(local.into_iter().map(|id| Installed { title: util::map_title(&id), map: id.clone(), id }));
-    let mut workshop: Vec<Installed> = std::fs::read_dir(workshop_dir(ctx))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let id = e.file_name().to_str()?.to_string();
-            if !util::is_workshop(&id) || seen.contains(&id) {
-                return None;
-            }
-            let (title, map) = publish_data(&e.path().join("publish_data.txt")).unwrap_or_default();
-            let title = if title.is_empty() { ctx.t(None, "workshop_map", &[("id", &id)]) } else { title };
-            Some(Installed { title, map, id })
-        })
-        .collect();
-    workshop.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
-    out.extend(workshop);
-    out
+pub fn installed(ctx: &Ctx) -> Vec<Map> {
+    let cfg = config::get(ctx);
+    maps::pool_first(&cfg.maps, maps::installed(ctx, &cfg.map_list_hide))
 }
 
-/// Where the game keeps the Workshop maps `host_workshop_map` downloaded.
-fn workshop_dir(ctx: &Ctx) -> std::path::PathBuf {
-    ctx.game_dir().join("../bin/linuxsteamrt64/steamapps/workshop/content/730")
-}
-
-/// A downloaded Workshop map's title and map name, from the `publish_data.txt`
-/// the game writes next to it (`"title" "Pool Day (Classic)"`, `"source_folder" "fy_pool_day"`).
-fn publish_data(path: &std::path::Path) -> Option<(String, String)> {
-    let text = std::fs::read_to_string(path).ok()?;
-    Some((kv_value(&text, "title").unwrap_or_default(), kv_value(&text, "source_folder").unwrap_or_default()))
-}
-
-/// The value of `"key" "value"` in a KeyValues text.
-fn kv_value(text: &str, key: &str) -> Option<String> {
-    text.lines().find_map(|l| {
-        let mut q = l.trim().split('"').filter(|s| !s.trim().is_empty());
-        (q.next()? == key).then(|| q.next().map(str::to_string)).flatten()
-    })
-}
-
-/// A Workshop id from what someone pasted: the id, or a link with `?id=`.
-pub fn workshop_id(text: &str) -> Option<String> {
-    let t = text.trim().trim_matches(|c| c == '"' || c == '<' || c == '>');
-    if util::is_workshop(t) {
-        return Some(t.to_string());
-    }
-    let after = t.split(['?', '&']).find_map(|kv| kv.strip_prefix("id="))?;
-    let id: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-    (!id.is_empty()).then_some(id)
-}
-
-/// The kit picture for a map, if it has one.
-pub fn picture(id: &str) -> Option<&'static str> {
-    PICTURES.iter().find(|m| m.eq_ignore_ascii_case(id)).copied()
-}
-
-/// A typed map name resolved against the pool, or taken as is if the map exists on
-/// the server (or is a Workshop id).
+/// A typed map name resolved against the pool, then every map on the server
+/// (or a Workshop id or link).
 pub fn resolve(ctx: &Ctx, typed: &str) -> Result<String, String> {
-    let ids: Vec<String> = pool(ctx).into_iter().map(|m| m.id).collect();
-    if let Some(m) = util::resolve_map(&ids, typed) {
-        return Ok(m.to_string());
-    }
-    if let Some(id) = workshop_id(typed) {
-        return Ok(id);
-    }
-    let t = typed.trim();
-    if util::valid_map(t) && ctx.game_dir().join("maps").join(format!("{t}.vpk")).exists() {
-        return Ok(t.to_string());
-    }
-    Err(tr(ctx, "unknown_map", &[("map", s(t))]))
+    maps::find_with(ctx, &pool(ctx), typed).map(|m| m.id).ok_or_else(|| tr(ctx, "unknown_map", &[("map", s(typed.trim()))]))
 }
 
 /// Announces and changes the map after `map_change_delay_secs`.
 fn schedule_change(ctx: &Ctx, id: &str) -> Result<(), String> {
-    if util::map_command(id).is_none() {
+    if maps::change_command(id).is_none() {
         return Err(tr(ctx, "unknown_map", &[("map", s(id))]));
     }
     let delay = config::get(ctx).map_change_delay_secs;
@@ -193,14 +99,15 @@ fn admin_map_grid(ctx: &mut Ctx, page: usize) {
     let maps = installed(ctx);
     let mut tiles = vec![Tile::new(ctx.t(Some(p), "ui_map_workshop", &[])).subtitle(ctx.t(Some(p), "ui_map_workshop_sub", &[])).icon("steam_logo_white").on_click(ui::run_action("workshop", &[]))];
     for m in &maps {
-        let mut tile = match picture(&m.id) {
-            Some(pic) => Tile::new(m.title.clone()).map(pic),
-            None => Tile::new(m.title.clone()).glyph(m.title.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase()),
+        let name = label(ctx, Some(p), m);
+        let mut tile = match m.picture {
+            Some(pic) => Tile::new(name).map(pic),
+            None => Tile::new(name.clone()).glyph(name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase()),
         };
-        if m.map.eq_ignore_ascii_case(&current) {
+        if m.is(&current) {
             tile = tile.active(true).subtitle(ctx.t(Some(p), "ui_map_grid_now", &[]));
         } else {
-            if util::is_workshop(&m.id) {
+            if m.workshop {
                 tile = tile.subtitle(ctx.t(Some(p), "ui_map_grid_workshop", &[]));
             }
             tile = tile.on_click(ui::run_action("map", &[&m.id]));
@@ -211,7 +118,7 @@ fn admin_map_grid(ctx: &mut Ctx, page: usize) {
     let pages = tiles.len().div_ceil(per).max(1);
     let page = page.min(pages - 1);
     let mut w = Window::new(ctx.t(Some(p), "ui_map_grid", &[]))
-        .subtitle(ctx.t(Some(p), "ui_map_grid_sub", &[("map", &maps.iter().find(|m| m.map.eq_ignore_ascii_case(&current)).map(|m| m.title.clone()).unwrap_or_else(|| title(ctx, Some(p), &current))), ("n", &maps.len().to_string())]))
+        .subtitle(ctx.t(Some(p), "ui_map_grid_sub", &[("map", &maps.iter().find(|m| m.is(&current)).map(|m| label(ctx, Some(p), m)).unwrap_or_else(|| title(ctx, Some(p), &current))), ("n", &maps.len().to_string())]))
         .width(Width::Large);
     for t in tiles.into_iter().skip(page * per).take(per) {
         w = w.tile(t);
@@ -226,7 +133,7 @@ fn admin_map_grid(ctx: &mut Ctx, page: usize) {
 
 #[handler]
 fn admin_changelevel(ctx: &mut Ctx, id: String) {
-    if let Some(cmd) = util::map_command(&id) {
+    if let Some(cmd) = maps::change_command(&id) {
         ctx.server_command(cmd);
     }
 }
@@ -235,9 +142,7 @@ fn admin_changelevel(ctx: &mut Ctx, id: String) {
 pub fn change(ctx: &Ctx, id: &str) -> Done {
     need(ctx, "admin.map")?;
     let id = resolve(ctx, id)?;
-    if active(ctx).is_some() {
-        cancel_quietly(ctx);
-    }
+    cancel_quietly(ctx);
     schedule_change(ctx, &id)?;
     LogEntry::new(ctx, "map").extra(&id).write(ctx);
     Ok(tr(ctx, "ok_map", &[("map", s(title(ctx, ctx.caller().player(), &id)))]))
@@ -317,19 +222,29 @@ pub fn start(ctx: &Ctx, maps: &[String]) -> Done {
     for m in maps {
         ids.push(resolve(ctx, m)?);
     }
+    let cfg = config::get(ctx);
+    let secs = cfg.vote_secs.clamp(5, 120);
+    // rtv runs the server's map votes when it is loaded, so only one is ever on
+    // screen; this plugin's own vote is the fallback without it.
+    let req = RtvMapVote { maps: ids.clone(), keep: cfg.vote_keep_option, secs, then: "now".into() };
+    if let Ok(started) = ctx.call::<_, bool>("rtv", "start_map_vote", &req) {
+        if !started {
+            return Err(tr(ctx, "vote_running", &[]));
+        }
+        LogEntry::new(ctx, "mapvote").extra(ids.join(", ")).write(ctx);
+        return Ok(tr(ctx, "ok_vote_started", &[]));
+    }
     if ids.is_empty() {
         // No maps given: the pool without the current map.
         let current = ctx.map_name();
-        ids = pool(ctx).into_iter().map(|m| m.id).filter(|m| !m.eq_ignore_ascii_case(&current)).collect();
+        ids = pool(ctx).into_iter().filter(|m| !m.is(&current)).map(|m| m.id).collect();
         if ids.is_empty() {
             return Err(tr(ctx, "vote_no_maps", &[]));
         }
     }
-    let cfg = config::get(ctx);
     let opts = options(&ids, cfg.vote_keep_option);
-    let secs = cfg.vote_secs.clamp(5, 120) as u64;
     let timer = ctx.schedule_every_map(Duration::from_secs(1), "admin_vote_tick", &()).ok();
-    let v = Vote { options: opts.clone(), votes: BTreeMap::new(), ends: now_ms() + secs * 1000, by: ctx.caller().name(), timer };
+    let v = Vote { options: opts.clone(), votes: BTreeMap::new(), ends: now_ms() + u64::from(secs) * 1000, by: ctx.caller().name(), timer };
     save(ctx, &v);
     LogEntry::new(ctx, "mapvote").extra(opts.iter().filter(|o| !o.is_empty()).cloned().collect::<Vec<_>>().join(", ")).write(ctx);
     for p in ctx.players().filter(|p| !p.is_bot()) {
@@ -437,17 +352,28 @@ fn finish(ctx: &Ctx, v: Vote) {
     }
 }
 
+/// Stops a map vote rtv runs for this plugin; whether there was one.
+fn cancel_rtv(ctx: &Ctx) -> bool {
+    ctx.call::<_, bool>("rtv", "cancel_vote", &RTV_TAG.to_string()).unwrap_or(false)
+}
+
 fn cancel_quietly(ctx: &Ctx) {
-    if let Some(v) = active(ctx) {
-        clear(ctx, &v);
+    match active(ctx) {
+        Some(v) => clear(ctx, &v),
+        None => {
+            cancel_rtv(ctx);
+        }
     }
 }
 
-/// Stops the running vote.
+/// Stops the running vote (this plugin's, or the one rtv runs for it).
 pub fn cancel(ctx: &Ctx) -> Done {
     need(ctx, "admin.mapvote")?;
-    let Some(v) = active(ctx) else { return Err(tr(ctx, "no_vote", &[])) };
-    clear(ctx, &v);
+    match active(ctx) {
+        Some(v) => clear(ctx, &v),
+        None if cancel_rtv(ctx) => {}
+        None => return Err(tr(ctx, "no_vote", &[])),
+    }
     LogEntry::new(ctx, "vote_cancel").write(ctx);
     tell_all(ctx, "vote_cancelled", &[("admin", s(ctx.caller().name()))]);
     Ok(tr(ctx, "ok_vote_cancelled", &[]))
@@ -507,20 +433,6 @@ fn admin_maps_map_start(ctx: &mut Ctx) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn workshop_links_and_names() {
-        assert_eq!(workshop_id("3070923343").as_deref(), Some("3070923343"));
-        assert_eq!(workshop_id("https://steamcommunity.com/sharedfiles/filedetails/?id=3070923343").as_deref(), Some("3070923343"));
-        assert_eq!(workshop_id("steamcommunity.com/sharedfiles/filedetails/?l=en&id=123&searchtext=").as_deref(), Some("123"));
-        assert_eq!(workshop_id("de_dust2"), None);
-        assert_eq!(workshop_id("https://example.com/?id="), None);
-        // What the game writes next to a downloaded map.
-        let data = "\"publish_data\"\n{\n\t\"title\"\t\t\"Pool Day (Classic)\"\n\t\"source_folder\"\t\t\"fy_pool_day\"\n}\n";
-        assert_eq!(kv_value(data, "title").as_deref(), Some("Pool Day (Classic)"));
-        assert_eq!(kv_value(data, "source_folder").as_deref(), Some("fy_pool_day"));
-        assert_eq!(kv_value(data, "missing"), None);
-    }
-
     fn v(maps: &[&str]) -> Vec<String> {
         maps.iter().map(|m| m.to_string()).collect()
     }
@@ -547,8 +459,32 @@ mod tests {
     }
 
     #[test]
-    fn pictures() {
-        assert_eq!(picture("de_mirage"), Some("de_mirage"));
-        assert_eq!(picture("3070284539"), None);
+    fn map_votes_go_to_rtv_when_it_is_loaded() {
+        use std::sync::{Arc, Mutex};
+        let t = csrs::testing::TestServer::start();
+        // Without rtv: this plugin's own vote.
+        t.console_action("mapvote", &["mirage", "nuke"]);
+        assert_eq!(t.run(|ctx| active(ctx)).map(|v| v.options), Some(v(&["de_mirage", "de_nuke", ""])));
+        t.console_action("cancelvote", &[]);
+        assert!(t.run(|ctx| active(ctx)).is_none());
+        // With rtv: rtv runs it, and a cancel goes to rtv.
+        let asked: Arc<Mutex<Option<RtvMapVote>>> = Arc::default();
+        let a = asked.clone();
+        t.mock_export("rtv", "start_map_vote", move |r: RtvMapVote| {
+            *a.lock().unwrap() = Some(r);
+            true
+        });
+        let cancelled: Arc<Mutex<Vec<String>>> = Arc::default();
+        let c = cancelled.clone();
+        t.mock_export("rtv", "cancel_vote", move |tag: String| {
+            c.lock().unwrap().push(tag);
+            true
+        });
+        t.console_action("mapvote", &["mirage", "nuke"]);
+        assert!(t.run(|ctx| active(ctx)).is_none(), "no second vote on screen");
+        let r = asked.lock().unwrap().take().expect("rtv was asked");
+        assert_eq!((r.maps, r.then.as_str(), r.keep), (v(&["de_mirage", "de_nuke"]), "now", true));
+        t.console_action("cancelvote", &[]);
+        assert_eq!(*cancelled.lock().unwrap(), [RTV_TAG]);
     }
 }

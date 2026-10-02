@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use csrs::prelude::*;
 use csrs::testing::TestServer;
 
-use crate::{flow, maps, vote};
+use csrs::maps;
+
+use crate::{flow, vote};
 
 /// A server with `n` players and no rtv delay.
 fn server(n: usize) -> (TestServer, Vec<Player>) {
@@ -236,7 +238,7 @@ fn recent_maps_are_left_out() {
     let (t, p) = server(1);
     t.change_map("de_mirage");
     t.change_map("de_nuke");
-    let recent: Vec<String> = t.run(|ctx| maps::recent(ctx)).into_iter().map(|r| r.map).collect();
+    let recent: Vec<String> = t.run(|ctx| maps::recent(ctx)).into_iter().map(|r| r.name).collect();
     assert_eq!(recent, ["de_dust2", "de_mirage", "de_nuke"]);
     t.set_convar("crs_rtv_delay_secs", "0");
     assert!(said(&t.chat(p[0], "!nominate dust2"), "played recently"));
@@ -253,7 +255,7 @@ fn recent_maps_are_left_out() {
     assert!(said(&t.chat(p[0], "!nominate nuke"), "played recently"));
     // Kept in the store, with recent_maps + 1 maps.
     t.change_map("de_train");
-    let recent: Vec<String> = t.run(|ctx| maps::recent(ctx)).into_iter().map(|r| r.map).collect();
+    let recent: Vec<String> = t.run(|ctx| maps::recent(ctx)).into_iter().map(|r| r.name).collect();
     assert_eq!(recent, ["de_train"]);
 }
 
@@ -461,7 +463,7 @@ mod lang {
 
     const EN: &str = include_str!("lang/en.toml");
     const PT: &str = include_str!("lang/pt.toml");
-    const SOURCES: [&str; 6] = [include_str!("plugin.rs"), include_str!("flow.rs"), include_str!("vote.rs"), include_str!("maps.rs"), include_str!("window.rs"), include_str!("logic.rs")];
+    const SOURCES: [&str; 5] = [include_str!("plugin.rs"), include_str!("flow.rs"), include_str!("vote.rs"), include_str!("window.rs"), include_str!("logic.rs")];
 
     #[test]
     fn translations_match() {

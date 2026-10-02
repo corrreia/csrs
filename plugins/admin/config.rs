@@ -1,21 +1,7 @@
 //! `config.toml`, created from `Config::default()` on first load (next to plugin.rs).
 
+use csrs::maps::{self, PoolEntry};
 use csrs::prelude::*;
-
-/// A map of the pool: a map name (`de_mirage`) or a Workshop id (`3070284539`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MapEntry {
-    pub id: String,
-    /// Shown on tiles and in votes ("" = from the name: de_mirage -> Mirage).
-    #[serde(default)]
-    pub title: String,
-}
-
-impl MapEntry {
-    fn new(id: &str) -> MapEntry {
-        MapEntry { id: id.into(), title: String::new() }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
 #[serde(default)]
@@ -47,7 +33,7 @@ pub struct Config {
     /// Also append every action to data/audit.log.
     pub log_file: bool,
     /// Map pool for the Maps tab, !map name completion and !mapvote.
-    pub maps: Vec<MapEntry>,
+    pub maps: Vec<PoolEntry>,
     /// Installed maps left out of the menu's map list (`*` at the start or end
     /// matches anything): the game's own helper maps.
     pub map_list_hide: Vec<String>,
@@ -81,9 +67,9 @@ impl Default for Config {
                 "cs_office",
                 "cs_italy",
             ]
-            .map(MapEntry::new)
+            .map(PoolEntry::new)
             .to_vec(),
-            map_list_hide: ["*_vanity", "workshop_preview_*", "graphics_settings", "lobby_mapveto"].map(String::from).to_vec(),
+            map_list_hide: maps::DEFAULT_HIDE.map(String::from).to_vec(),
         }
     }
 }
