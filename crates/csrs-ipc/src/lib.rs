@@ -14,6 +14,7 @@
 
 pub mod beat;
 mod frame;
+pub mod glob;
 
 pub use beat::{Beat, BeatPage, Phase};
 pub use frame::{read_frame, write_frame};
@@ -185,8 +186,6 @@ pub enum ToCore {
     Notice { notice: Notice },
     /// A pending restart was called off.
     NoticeCancelled { reason: String },
-    /// Run a console line; reply with what it printed.
-    Exec { id: u64, line: String },
     /// An HTTP API request for the core's routes (`/api/<plugin>/...`).
     Api { id: u64, method: String, path: String, query: Vec<(String, String)>, body: String },
     /// `selftest`, `plugins`, `gamedata`, `status`.

@@ -241,12 +241,17 @@ mod tests {
         assert_eq!(parse_clock("05:00").unwrap(), (5, 0));
         assert!(parse_clock("25:00").is_err());
         let now = unix_now();
-        let next = next_clock(now, (5, 0));
-        assert!(next > now && next <= now + 86400);
-        let (_, _, _, h, m, ..) = local(next);
+        let five = next_clock(now, (5, 0));
+        assert!(five > now && five <= now + 86400);
+        let (_, _, _, h, m, ..) = local(five);
         assert_eq!((h, m), (5, 0));
-        assert!(in_window(now, "00:00-23:59").unwrap() || local(now).3 == 23);
-        assert!(in_window(now, "x").is_err());
+        // At 05:00 local time, whatever the time zone and the hour the test runs.
+        assert!(in_window(five, "04:00-06:00").unwrap());
+        assert!(!in_window(five, "05:01-06:00").unwrap());
+        assert!(!in_window(five, "04:00-05:00").unwrap(), "the end is outside the window");
+        assert!(in_window(five, "23:00-05:30").unwrap(), "windows wrap past midnight");
+        assert!(!in_window(five, "23:00-04:30").unwrap());
+        assert!(in_window(five, "x").is_err());
     }
 
     #[test]

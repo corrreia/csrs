@@ -401,10 +401,6 @@ fn handle(m: ToCore) {
                 "on_notice_cancelled",
             );
         }
-        ToCore::Exec { id, line } => {
-            crate::ffi::server_command(&format!("{line}\n"));
-            reply(id, 200, json!({"ok": true}));
-        }
         ToCore::Api { id, method, path, query, body } => {
             let (status, text) = crate::api::handle(&method, &path, query, body);
             reply(id, status, serde_json::from_str(&text).unwrap_or(Value::String(text)));

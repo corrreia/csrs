@@ -24,8 +24,8 @@ Different from the plan:
   every map start.
 - **The console's `exec`** writes to the pty and returns what the game printed
   during `--wait` seconds, or until a line with `--until` text appears. It
-  doesn't go through the core (the `exec` link message exists but is unused;
-  exact capture through tier0's logging listeners wasn't tried).
+  doesn't go through the core (the planned `exec` link message was never used
+  and is removed; exact capture through tier0's logging listeners wasn't tried).
 - **Builds before a start don't block**: the supervisor waits in a `building`
   state (answering requests) until the builder reports back or
   `[plugins] timeout` passes.

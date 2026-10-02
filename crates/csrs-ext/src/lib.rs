@@ -650,6 +650,30 @@ mod tests {
         std::fs::remove_dir_all(&state).ok();
     }
 
+    /// The `events` csrs.toml lists for a managed extension (CSRS_EXT_EVENTS)
+    /// decide what it gets, not the types the extension itself asks for.
+    #[test]
+    fn the_events_csrs_toml_lists_win() {
+        let (api, seen) = fake(vec![event_line(1, "match.ended", "{}")], 0);
+        let state = temp("events");
+        // Only this test sets these variables.
+        unsafe {
+            std::env::set_var("CSRS_API", &api);
+            std::env::set_var("CSRS_TOKEN", "tok");
+            std::env::set_var("CSRS_EXT_EVENTS", "match.*, server.crashed");
+            std::env::set_var("CSRS_EXT_STATE", &state);
+        }
+        let client = Client::from_env().unwrap();
+        unsafe {
+            for k in ["CSRS_API", "CSRS_TOKEN", "CSRS_EXT_EVENTS", "CSRS_EXT_STATE"] {
+                std::env::remove_var(k);
+            }
+        }
+        client.run_with(&["*"], &mut |_: &Event| Ok(()), &quick(1));
+        assert_eq!(seen.lock().unwrap()[1], "/api/events?since=0&types=match.*,server.crashed");
+        std::fs::remove_dir_all(&state).ok();
+    }
+
     #[test]
     fn a_wrong_token_stops_it() {
         let (api, _) = fake(vec![], 0);

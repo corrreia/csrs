@@ -235,21 +235,3 @@ impl private::FromCall for NoticeCancelled {
         json_payload(call)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn json_shapes_match_the_supervisor() {
-        // As csrs-ipc writes them.
-        let s: StartInfo = serde_json::from_str(r#"{"reason":"crash","report":"logs/crash-1.txt","plugin":"match","signal":"SIGSEGV","previous_map":"de_inferno","previous_uptime":60,"safe_mode":false}"#).unwrap();
-        assert_eq!(s.reason, StartReason::Crash { report: "logs/crash-1.txt".into(), plugin: "match".into(), signal: "SIGSEGV".into() });
-        assert_eq!(s.previous_map, "de_inferno");
-        let s: StartInfo = serde_json::from_str(r#"{"reason":"planned","why":"CS2 update"}"#).unwrap();
-        assert_eq!(s.reason, StartReason::Planned { why: "CS2 update".into() });
-        let n: RestartNotice = serde_json::from_str(r#"{"kind":"update","at":1790000000,"reason":"CS2 update","seconds":60}"#).unwrap();
-        assert_eq!(n.seconds, 60);
-        assert_eq!(serde_json::to_value(When::Free).unwrap(), "free");
-    }
-}

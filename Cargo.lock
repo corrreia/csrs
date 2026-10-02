@@ -131,6 +131,7 @@ dependencies = [
 name = "csrs-ext"
 version = "0.1.0"
 dependencies = [
+ "csrs-ipc",
  "serde",
  "serde_json",
  "ureq",
@@ -149,6 +150,7 @@ dependencies = [
 name = "csrs-ipc"
 version = "0.1.0"
 dependencies = [
+ "csrs",
  "libc",
  "serde",
  "serde_json",
