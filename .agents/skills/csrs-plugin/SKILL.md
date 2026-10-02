@@ -73,9 +73,14 @@ the primitives you use. This file is the map and the rules.
   `.mode()` (the "Game mode" folder that practice and match share). Don't
   invent a folder for one plugin's own tiles: use a group page
   (`MenuEntry::group`) or your own window.
-- **One game mode at a time.** A mode plugin exports `mode_busy` and
-  `mode_stop(reason)` and starts with `csrs::modes::take_over(ctx, "<key>",
-  reason)`, which refuses while another mode is busy and ends the others.
+- **One game mode at a time.** A mode plugin exports `mode_active`,
+  `mode_busy` and `mode_stop(reason)` and marks its start action
+  `#[action(mode)]`: the core asks the person before stopping another
+  running mode, and refuses while it's busy. Auto-starts (on the mode's
+  maps) use `csrs::modes::take_over(ctx, "<key>", reason)`.
+- **Short command names for modes.** `!r`, `!cp`, `!guns`, `!top`: several
+  mode plugins may share a name and the running mode gets it, so use the
+  names players know instead of prefixing them.
 - **Shared logic is a layer, not a copy.** When two plugins need the same
   thing (a timer, spawn sets, team balance, loadouts, map votes, player
   stats), it lives in one plugin that exports it, and the others declare it
