@@ -1,4 +1,5 @@
-//! `csrs`: the plugin author's tool.
+//! `csrs`: the plugin author's tool, and (`csrs server ...`) the supervisor
+//! that runs a CS2 server with csrs (crates/csrs-server).
 //!
 //!     csrs new <name> [--file]     a new plugin (folder, or one .rs file) from the template
 //!     csrs check [path]            the manifest, capabilities the code seems to need, and a compile check
@@ -27,6 +28,8 @@ usage:
   csrs build [path] [--strip] [--out <dir>] [--update]
                                                 build a compiled plugin to share (and write
                                                 its Cargo.lock; --update picks newer versions)
+  csrs server <command>                         install, run and manage a CS2 server with csrs
+                                                (csrs server help)
 
 path: a plugin folder or .rs file (default: the current folder)
 options: --sdk <dir> (the folder holding the csrs SDK crates; or $CSRS_SDK)";
@@ -38,6 +41,7 @@ fn main() -> ExitCode {
         Some("check") => check(&args[1..]),
         Some("test") => test(&args[1..]),
         Some("build") => build(&args[1..]),
+        Some("server") => csrs_server::cli::main(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             println!("{USAGE}");
             Ok(())
