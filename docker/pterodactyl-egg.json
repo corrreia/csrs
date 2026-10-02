@@ -1,0 +1,31 @@
+{
+    "_comment": "csrs for Pterodactyl: the supervisor is the container's entry point. Untested; build and push the image first (docker/Dockerfile) and set docker_images to it.",
+    "meta": { "version": "PTDL_v2", "update_url": null },
+    "exported_at": "2026-10-02T00:00:00+00:00",
+    "name": "CS2 with csrs",
+    "author": "csrs",
+    "description": "Counter-Strike 2 with csrs: the supervisor installs and updates CS2, watches and restarts it, and runs csrs plugins.",
+    "features": null,
+    "docker_images": { "csrs": "ghcr.io/corrreia/csrs:latest" },
+    "file_denylist": [],
+    "startup": "csrs-entrypoint",
+    "config": {
+        "files": "{}",
+        "startup": "{\"done\": \"server ready:\"}",
+        "logs": "{}",
+        "stop": "^C"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/sh\n# CS2 is installed by the supervisor at the first start (into the server's volume).\nexit 0",
+            "container": "debian:trixie-slim",
+            "entrypoint": "sh"
+        }
+    },
+    "variables": [
+        { "name": "Game Server Login Token", "description": "From https://steamcommunity.com/dev/managegameservers (app 730).", "env_variable": "CSRS_GSLT", "default_value": "", "user_viewable": true, "user_editable": true, "rules": "nullable|string|max:64", "field_type": "text" },
+        { "name": "API token", "description": "Serves the csrs HTTP API on port 27080 with this token (16+ characters); empty = no API from outside.", "env_variable": "CSRS_API_TOKEN", "default_value": "", "user_viewable": true, "user_editable": true, "rules": "nullable|string|min:16|max:128", "field_type": "text" },
+        { "name": "Build plugins from source", "description": "1 installs Rust in the volume so .rs plugins can be built.", "env_variable": "CSRS_RUST", "default_value": "1", "user_viewable": true, "user_editable": true, "rules": "required|in:0,1", "field_type": "text" },
+        { "name": "Server home", "description": "Where everything lives (the panel's volume).", "env_variable": "CSRS_HOME", "default_value": "/home/container", "user_viewable": false, "user_editable": false, "rules": "required|string", "field_type": "text" }
+    ]
+}
