@@ -7,6 +7,8 @@
 //! (where the projectile starts, its angles, velocity and spin);
 //! `!exnadehere <kind>` works one out from your eyes instead; `!exundo`,
 //! `!exset`, `!exshow`, `!exgoto`, `!extest`, `!exlist`, `!exdelete`.
+//! On a map the plugin ships scenarios for, the first edit saves the map's
+//! own copy in the data folder; `!exreset` deletes it to go back.
 
 use std::collections::BTreeMap;
 
@@ -317,8 +319,15 @@ fn exlist(ctx: &mut Ctx) -> View {
     let l = scenarios(ctx);
     let current = selected(ctx);
     let mut v = View::new(tr(ctx, "view_list_title", &[("map", &l.map)])).empty(tr(ctx, "view_list_empty", &[]));
+    if let Some(src) = source_text(ctx, &l) {
+        v = v.text(src);
+    }
     if let Some(e) = &l.error {
         v = v.text(tr(ctx, "file_broken", &[("why", e)]));
+    }
+    // Edited scenarios of a map the plugin ships scenarios for: the way back.
+    if let (crate::Source::Edited, true) = (l.source, l.has_bundled) {
+        v = v.row(Row::new(tr(ctx, "view_list_reset", &[])).subtitle(tr(ctx, "view_list_reset_sub", &[])).image("i-undo").link(Link::new(tr(ctx, "view_list_reset", &[]), "exreset", &[]).danger()));
     }
     v.rows(l.data.scenarios.iter().map(|s| {
         let mut row = Row::new(s.name.clone()).subtitle(summary(ctx, s)).image(format!("i-map_bombzone_{}", s.site.letter().to_ascii_lowercase()));
@@ -418,6 +427,34 @@ fn preview_nade(ctx: &mut Ctx, job: Preview) {
     }
 }
 
+/// Where the map's scenarios come from, for the list and `!exreload`.
+fn source_text(ctx: &Ctx, l: &crate::Loaded) -> Option<String> {
+    let key = match (l.source, l.has_bundled) {
+        (crate::Source::Bundled, _) => "source_bundled",
+        (crate::Source::Edited, true) => "source_edited_bundled",
+        (crate::Source::Edited, false) => "source_edited",
+        (crate::Source::None, _) => return None,
+    };
+    Some(tr(ctx, key, &[("map", &l.map)]))
+}
+
+/// Go back to the scenarios that come with the plugin for this map (this map's edited ones are deleted).
+#[action(group = "admin", permission = "executes.edit", image = "i-undo", order = 23, danger, title = "Reset to bundled scenarios",
+         confirm = "Delete this map's edited scenarios and use the ones bundled with the plugin?")]
+fn exreset(ctx: &mut Ctx) -> Result<String> {
+    let map = ctx.map_name();
+    if !crate::edited(ctx, &map) {
+        let has = scenarios(ctx).has_bundled;
+        return fail(ctx, if has { "reset_already" } else { "reset_none" }, &[("map", &map)]);
+    }
+    let l = match crate::reset(ctx) {
+        Ok(Some(l)) => l,
+        Ok(None) => return fail(ctx, "reset_none", &[("map", &map)]),
+        Err(e) => return fail(ctx, "file_broken", &[("why", &e)]),
+    };
+    Ok(tr(ctx, "reset_done", &[("map", &map), ("n", &l.data.scenarios.len().to_string())]))
+}
+
 /// Read this map's scenario file again (after editing it by hand).
 #[action(group = "admin", permission = "executes.edit", image = "i-refresh", order = 22, title = "Reload scenarios")]
 fn exreload(ctx: &mut Ctx) -> Result<String> {
@@ -425,7 +462,11 @@ fn exreload(ctx: &mut Ctx) -> Result<String> {
     if let Some(e) = l.error {
         return fail(ctx, "file_broken", &[("why", &e)]);
     }
-    Ok(tr(ctx, "reloaded", &[("n", &l.data.scenarios.len().to_string()), ("map", &l.map)]))
+    let msg = tr(ctx, "reloaded", &[("n", &l.data.scenarios.len().to_string()), ("map", &l.map)]);
+    Ok(match source_text(ctx, &l) {
+        Some(src) => format!("{msg} {src}"),
+        None => msg,
+    })
 }
 
 #[cfg(test)]
@@ -435,6 +476,8 @@ mod tests {
     #[test]
     fn make_change_and_delete_scenarios() {
         let t = TestServer::start();
+        // A map the plugin ships no scenarios for.
+        t.change_map("cs_office");
         let admin = t.player("Admin");
         assert!(!t.action(admin, "exnew", &["A", "A split"]).ok, "needs executes.edit");
         t.op(admin);
@@ -462,7 +505,7 @@ mod tests {
         let path = t.temp_dir().join("data");
         let file = std::iter::repeat_with(|| {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            t.run(|ctx| ctx.files().read_string("scenarios/de_dust2.toml").ok().flatten())
+            t.run(|ctx| ctx.files().read_string("scenarios/cs_office.toml").ok().flatten())
         })
         .take(100)
         .flatten()

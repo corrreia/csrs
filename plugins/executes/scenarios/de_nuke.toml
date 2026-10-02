@@ -1,0 +1,450 @@
+# Executes scenarios for de_nuke, bundled with the csrs executes plugin.
+# Converted from cs2-retake-executes by James Ide (MIT): plugins/Maps/de_nuke/de_nuke.json
+# (map config v0.0.1, last updated 23/05/2026)
+# at https://github.com/JamesIde/cs2-retake-executes/tree/9c4cb571df (fetched 2026-10-02). See SOURCES.md.
+# The site is taken from the round name; spin = velocity, as the source plugin throws them.
+# Edits made in game are saved to data/scenarios/de_nuke.toml, which is then used instead of this file.
+
+[[scenario]]
+name = "A Rush"
+site = "A"
+# Source round 1: "A Rush"
+
+[[scenario.t_spawns]]
+# inside-1 (source spawn 1)
+x = -463.96
+y = -802.06
+z = -415.97
+pitch = 0.0
+yaw = -44.54
+
+[[scenario.t_spawns]]
+# inside-2 (source spawn 2)
+x = -413.91
+y = -586.27
+z = -415.97
+pitch = 0.0
+yaw = -74.81
+
+[[scenario.t_spawns]]
+# inside-3 (source spawn 3)
+x = -516.13
+y = -658.6
+z = -415.97
+pitch = 0.0
+yaw = -55.02
+
+[[scenario.t_spawns]]
+# top-silo (source spawn 4)
+x = 48.71
+y = -1409.45
+z = -89.97
+pitch = 0.0
+yaw = -63.0
+
+[[scenario.t_spawns]]
+# inside-close-door (source spawn 5)
+x = -206.72
+y = -1035.31
+z = -415.97
+pitch = 0.0
+yaw = -37.41
+
+[[scenario.t_spawns]]
+# inside-close-hut (source spawn 6)
+x = 11.67
+y = -795.12
+z = -415.97
+pitch = 0.0
+yaw = -46.5
+
+[[scenario.ct_spawns]]
+# ramp-1 (source spawn 1)
+x = 955.97
+y = -227.95
+z = -415.97
+pitch = 0.0
+yaw = 160.07
+
+[[scenario.ct_spawns]]
+# top-hut (source spawn 2)
+x = 352.06
+y = -963.09
+z = -255.97
+pitch = 0.0
+yaw = -61.0
+
+[[scenario.ct_spawns]]
+# heaven (source spawn 3)
+x = 1340.25
+y = -380.21
+z = -127.97
+pitch = 0.0
+yaw = -104.64
+
+[[scenario.ct_spawns]]
+# asian (source spawn 4)
+x = 882.04
+y = -1471.97
+z = -415.97
+pitch = 0.0
+yaw = 93.23
+
+[[scenario.ct_spawns]]
+# close-hut (source spawn 5)
+x = 496.05
+y = -1104.97
+z = -415.97
+pitch = 0.0
+yaw = 93.46
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [1904.34, -1817.36, -10.74]
+ang = [-45.89, 113.43, -20.19]
+velocity = [-229.16, 537.34, 333.19]
+spin = [-229.16, 537.34, 333.19]
+delay = 0.0
+name = "heaven-smoke"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [688.58, -306.02, -58.58]
+ang = [-25.43, -92.4, -20.06]
+velocity = [-30.61, -659.84, 133.9]
+spin = [-30.61, -659.84, 133.9]
+delay = 0.0
+name = "mini-smoke"
+
+[[scenario]]
+name = "A Split (Outside Wrap)"
+site = "A"
+# Source round 2: "A Split (Outside Wrap)"
+
+[[scenario.t_spawns]]
+# outside-1 (source spawn 1)
+x = -593.86
+y = -1462.62
+z = -415.97
+pitch = 0.0
+yaw = -44.67
+
+[[scenario.t_spawns]]
+# outside-2 (source spawn 2)
+x = -238.82
+y = -1408.09
+z = -415.97
+pitch = 0.0
+yaw = -74.41
+
+[[scenario.t_spawns]]
+# outside-3 (source spawn 3)
+x = -155.59
+y = -1270.28
+z = -189.97
+pitch = 0.0
+yaw = -36.37
+
+[[scenario.t_spawns]]
+# outside-4 (source spawn 4)
+x = -481.03
+y = -1337.47
+z = -287.97
+pitch = 0.0
+yaw = -57.4
+
+[[scenario.t_spawns]]
+# inside-1 (source spawn 5)
+x = -463.96
+y = -802.06
+z = -415.97
+pitch = 0.0
+yaw = -44.54
+
+[[scenario.t_spawns]]
+# inside-2 (source spawn 6)
+x = -413.91
+y = -586.27
+z = -415.97
+pitch = 0.0
+yaw = -74.81
+
+[[scenario.ct_spawns]]
+# outside-ct (source spawn 1)
+x = 1852.38
+y = -846.99
+z = -351.97
+pitch = 0.0
+yaw = -136.08
+
+[[scenario.ct_spawns]]
+# heaven (source spawn 2)
+x = 1340.25
+y = -380.21
+z = -127.97
+pitch = 0.0
+yaw = -104.64
+
+[[scenario.ct_spawns]]
+# asian (source spawn 3)
+x = 882.04
+y = -1471.97
+z = -415.97
+pitch = 0.0
+yaw = 93.23
+
+[[scenario.ct_spawns]]
+# close-hut (source spawn 4)
+x = 496.05
+y = -1104.97
+z = -415.97
+pitch = 0.0
+yaw = 93.46
+
+[[scenario.ct_spawns]]
+# top-hut (source spawn 5)
+x = 352.06
+y = -963.09
+z = -255.97
+pitch = 0.0
+yaw = -61.0
+
+[[scenario.ct_spawns]]
+# back-a (source spawn 6)
+x = 909.73
+y = -336.55
+z = -413.97
+pitch = 0.0
+yaw = -101.92
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [1904.34, -1817.36, -10.74]
+ang = [-45.89, 113.43, -20.19]
+velocity = [-229.16, 537.34, 333.19]
+spin = [-229.16, 537.34, 333.19]
+delay = 0.0
+name = "heaven-smoke"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1546.06, -1079.25, -308.59]
+ang = [-45.8, -17.83, -20.19]
+velocity = [555.55, -182.23, 605.93]
+spin = [555.55, -182.23, 605.93]
+delay = 0.0
+name = "other-outside-smoke-1"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1544.8, -1081.92, -308.01]
+ang = [-47.36, -19.25, -20.21]
+velocity = [578.3, -205.84, 619.85]
+spin = [578.3, -205.84, 619.85]
+delay = 0.0
+name = "other-outside-smoke-2"
+
+[[scenario]]
+name = "Outside (Secret) to B"
+site = "B"
+# Source round 3: "Outside (Secret) to B"
+
+[[scenario.t_spawns]]
+# outside-1 (source spawn 1)
+x = -593.86
+y = -1462.62
+z = -415.97
+pitch = 0.0
+yaw = -44.67
+
+[[scenario.t_spawns]]
+# outside-2 (source spawn 2)
+x = -238.82
+y = -1408.09
+z = -415.97
+pitch = 0.0
+yaw = -74.41
+
+[[scenario.t_spawns]]
+# outside-3 (source spawn 3)
+x = -155.59
+y = -1270.28
+z = -189.97
+pitch = 0.0
+yaw = -36.37
+
+[[scenario.t_spawns]]
+# inside-1 (source spawn 4)
+x = -463.96
+y = -802.06
+z = -415.97
+pitch = 0.0
+yaw = -44.54
+
+[[scenario.t_spawns]]
+# inside-2 (source spawn 5)
+x = -413.91
+y = -586.27
+z = -415.97
+pitch = 0.0
+yaw = -74.81
+
+[[scenario.ct_spawns]]
+# hell-j-hall (source spawn 1)
+x = 1310.75
+y = -646.98
+z = -415.97
+pitch = 0.0
+yaw = 113.98
+
+[[scenario.ct_spawns]]
+# outside-ct (source spawn 2)
+x = 1852.38
+y = -846.99
+z = -351.97
+pitch = 0.0
+yaw = -136.08
+
+[[scenario.ct_spawns]]
+# ramp-1 (source spawn 3)
+x = 955.97
+y = -227.95
+z = -415.97
+pitch = 0.0
+yaw = 160.07
+
+[[scenario.ct_spawns]]
+# control (source spawn 4)
+x = 1376.78
+y = -832.16
+z = -725.4
+pitch = 0.0
+yaw = -132.29
+
+[[scenario.ct_spawns]]
+# down-vent-looking-secret (source spawn 5)
+x = 624.97
+y = -1524.54
+z = -607.97
+pitch = 0.0
+yaw = -19.64
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1554.8, -1086.01, -308.18]
+ang = [-46.93, -21.56, -20.2]
+velocity = [536.92, -215.84, 616.08]
+spin = [536.92, -215.84, 616.08]
+delay = 0.0
+name = "outside-smokes-to-cross-secret-1"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1545.37, -1084.41, -308.19]
+ang = [-46.88, -22.05, -20.2]
+velocity = [569.93, -234.88, 615.66]
+spin = [569.93, -234.88, 615.66]
+delay = 0.0
+name = "outside-smokes-to-cross-secret-2"
+
+[[scenario]]
+name = "Ramp Rush"
+site = "B"
+# Source round 4: "Ramp Rush"
+
+[[scenario.t_spawns]]
+# inside-3 (source spawn 1)
+x = -516.13
+y = -658.6
+z = -415.97
+pitch = 0.0
+yaw = -55.02
+
+[[scenario.t_spawns]]
+# inside-2 (source spawn 2)
+x = -413.91
+y = -586.27
+z = -415.97
+pitch = 0.0
+yaw = -74.81
+
+[[scenario.t_spawns]]
+# ramp-1 (source spawn 3)
+x = -217.07
+y = -798.7
+z = -415.97
+pitch = 0.0
+yaw = 62.41
+
+[[scenario.t_spawns]]
+# ramp-2 (source spawn 4)
+x = -82.74
+y = -855.94
+z = -415.97
+pitch = 0.0
+yaw = 93.72
+
+[[scenario.t_spawns]]
+# outside-1 (source spawn 5)
+x = -593.86
+y = -1462.62
+z = -415.97
+pitch = 0.0
+yaw = -44.67
+
+[[scenario.ct_spawns]]
+# ramp-1 (source spawn 1)
+x = 955.97
+y = -227.95
+z = -415.97
+pitch = 0.0
+yaw = 160.07
+
+[[scenario.ct_spawns]]
+# ramp-2 (source spawn 2)
+x = 955.96
+y = 719.97
+z = -479.97
+pitch = 0.0
+yaw = -145.11
+
+[[scenario.ct_spawns]]
+# heaven (source spawn 3)
+x = 1340.25
+y = -380.21
+z = -127.97
+pitch = 0.0
+yaw = -104.64
+
+[[scenario.ct_spawns]]
+# down-vent-looking-secret (source spawn 4)
+x = 624.97
+y = -1524.54
+z = -607.97
+pitch = 0.0
+yaw = -19.64
+
+[[scenario.ct_spawns]]
+# top-silo-b (source spawn 5)
+x = 708.64
+y = -1317.51
+z = -639.97
+pitch = 0.0
+yaw = 85.12
+
+[[scenario.ct_spawns]]
+# control (source spawn 6)
+x = 1376.78
+y = -832.16
+z = -725.4
+pitch = 0.0
+yaw = -132.29
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [1102.88, -2832.28, 120.01]
+ang = [-28.96, 89.66, -20.08]
+velocity = [6.88, 651.93, 169.82]
+spin = [6.88, 651.93, 169.82]
+delay = 0.0
+name = "hell-smoke"

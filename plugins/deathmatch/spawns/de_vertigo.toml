@@ -1,0 +1,646 @@
+# Deathmatch spawn points for de_vertigo, bundled with the csrs deathmatch plugin.
+# Converted from CS2-Deathmatch by NockyCZ (MIT): "Spawns Locations/de_vertigo.json"
+# at https://github.com/NockyCZ/CS2-Deathmatch/tree/678420616d (fetched 2026-10-02). See SOURCES.md.
+# team: t / ct (used in team mode with team_mode_own_spawns; free for all uses them all).
+# Edits made in game are saved to data/spawns/de_vertigo.toml, which is then used instead of this file.
+
+map = "de_vertigo"
+
+[[spawn]]
+id = 1
+team = "ct"
+x = -1389.91
+y = -1128.62
+z = 11488.03
+pitch = 0.0
+yaw = -152.48
+
+[[spawn]]
+id = 2
+team = "ct"
+x = -2376.03
+y = -1474.96
+z = 11488.03
+pitch = 0.0
+yaw = 43.92
+
+[[spawn]]
+id = 3
+team = "ct"
+x = -2468.17
+y = -808.29
+z = 11488.03
+pitch = 0.0
+yaw = -31.53
+
+[[spawn]]
+id = 4
+team = "ct"
+x = -1527.58
+y = -903.24
+z = 11488.03
+pitch = 0.0
+yaw = 121.1
+
+[[spawn]]
+id = 5
+team = "ct"
+x = -2462.77
+y = -648.29
+z = 11776.03
+pitch = 0.0
+yaw = -40.73
+
+[[spawn]]
+id = 6
+team = "ct"
+x = -1766.4
+y = -1377.17
+z = 11776.03
+pitch = 0.0
+yaw = 122.82
+
+[[spawn]]
+id = 7
+team = "ct"
+x = -2023.73
+y = -424.13
+z = 11776.03
+pitch = 0.0
+yaw = -46.55
+
+[[spawn]]
+id = 8
+team = "ct"
+x = -1408.73
+y = -32.66
+z = 11776.03
+pitch = 0.0
+yaw = -133.65
+
+[[spawn]]
+id = 9
+team = "ct"
+x = -2034.77
+y = 112.18
+z = 11776.03
+pitch = 0.0
+yaw = 30.04
+
+[[spawn]]
+id = 10
+team = "ct"
+x = -1482.62
+y = 111.23
+z = 11776.03
+pitch = 0.0
+yaw = 42.29
+
+[[spawn]]
+id = 11
+team = "ct"
+x = -1238.3
+y = -594.02
+z = 11776.03
+pitch = 0.0
+yaw = -152.57
+
+[[spawn]]
+id = 12
+team = "ct"
+x = -854.04
+y = 105.77
+z = 11776.03
+pitch = 0.0
+yaw = 156.11
+
+[[spawn]]
+id = 13
+team = "ct"
+x = -681.49
+y = -370.6
+z = 11776.03
+pitch = 0.0
+yaw = 136.12
+
+[[spawn]]
+id = 14
+team = "ct"
+x = 55.48
+y = 5.13
+z = 11784.81
+pitch = 0.0
+yaw = -143.27
+
+[[spawn]]
+id = 15
+team = "ct"
+x = -441.74
+y = 214.03
+z = 11776.03
+pitch = 0.0
+yaw = -165.48
+
+[[spawn]]
+id = 16
+team = "ct"
+x = -813.4
+y = 918.03
+z = 11776.03
+pitch = 0.0
+yaw = -128.15
+
+[[spawn]]
+id = 17
+team = "ct"
+x = -1639.68
+y = 561.28
+z = 11776.03
+pitch = 0.0
+yaw = 128.09
+
+[[spawn]]
+id = 18
+team = "ct"
+x = -1910.28
+y = 753.33
+z = 11776.03
+pitch = 0.0
+yaw = -177.55
+
+[[spawn]]
+id = 19
+team = "ct"
+x = -2602.22
+y = 433.48
+z = 11751.18
+pitch = 0.0
+yaw = -61.03
+
+[[spawn]]
+id = 20
+team = "ct"
+x = -2231.37
+y = 253.67
+z = 11744.03
+pitch = 0.0
+yaw = 129.58
+
+[[spawn]]
+id = 21
+team = "ct"
+x = -2171.67
+y = -262.1
+z = 11616.03
+pitch = 0.0
+yaw = 126.21
+
+[[spawn]]
+id = 22
+team = "ct"
+x = -2448.25
+y = -73.78
+z = 11552.03
+pitch = 0.0
+yaw = 20.54
+
+[[spawn]]
+id = 23
+team = "ct"
+x = -1805.82
+y = 106.8
+z = 11552.03
+pitch = 0.0
+yaw = -138.19
+
+[[spawn]]
+id = 24
+team = "ct"
+x = -2322.79
+y = -465.73
+z = 11488.03
+pitch = 0.0
+yaw = -52.26
+
+[[spawn]]
+id = 25
+team = "ct"
+x = -1713.82
+y = -211.62
+z = 11488.03
+pitch = 0.0
+yaw = -49.25
+
+[[spawn]]
+id = 26
+team = "ct"
+x = -1356.15
+y = 40.96
+z = 11488.03
+pitch = 0.0
+yaw = -97.07
+
+[[spawn]]
+id = 27
+team = "ct"
+x = -1267.72
+y = -787.78
+z = 11488.03
+pitch = 0.0
+yaw = 111.42
+
+[[spawn]]
+id = 28
+team = "ct"
+x = -1040.34
+y = -439.6
+z = 11488.03
+pitch = 0.0
+yaw = 53.07
+
+[[spawn]]
+id = 29
+team = "ct"
+x = -607.93
+y = -258.25
+z = 11488.03
+pitch = 0.0
+yaw = 172.77
+
+[[spawn]]
+id = 30
+team = "ct"
+x = -955.91
+y = -916.99
+z = 11648.03
+pitch = 0.0
+yaw = -94.15
+
+[[spawn]]
+id = 31
+team = "ct"
+x = -574.0
+y = -1434.64
+z = 11776.03
+pitch = 0.0
+yaw = 80.1
+
+[[spawn]]
+id = 32
+team = "ct"
+x = -886.77
+y = -768.78
+z = 11776.03
+pitch = 0.0
+yaw = 32.09
+
+[[spawn]]
+id = 33
+team = "ct"
+x = -84.22
+y = -329.1
+z = 11776.03
+pitch = 0.0
+yaw = 140.97
+
+[[spawn]]
+id = 34
+team = "ct"
+x = -1413.47
+y = 773.3
+z = 11776.03
+pitch = 0.0
+yaw = -176.35
+
+[[spawn]]
+id = 35
+team = "ct"
+x = -61.45
+y = -1128.49
+z = 11776.03
+pitch = 0.0
+yaw = 145.15
+
+[[spawn]]
+id = 36
+team = "ct"
+x = -808.55
+y = -1323.8
+z = 11648.03
+pitch = 0.0
+yaw = 50.86
+
+[[spawn]]
+id = 37
+team = "t"
+x = -1458.98
+y = -1411.94
+z = 11488.03
+pitch = 0.0
+yaw = 140.09
+
+[[spawn]]
+id = 38
+team = "t"
+x = -2494.32
+y = -1364.45
+z = 11488.03
+pitch = 0.0
+yaw = 33.46
+
+[[spawn]]
+id = 39
+team = "t"
+x = -1996.86
+y = -739.33
+z = 11488.03
+pitch = 0.0
+yaw = -145.88
+
+[[spawn]]
+id = 40
+team = "t"
+x = -2146.16
+y = -1253.19
+z = 11616.03
+pitch = 0.0
+yaw = 51.74
+
+[[spawn]]
+id = 41
+team = "t"
+x = -1751.0
+y = -813.24
+z = 11776.03
+pitch = 0.0
+yaw = 162.32
+
+[[spawn]]
+id = 42
+team = "t"
+x = -2493.47
+y = -1440.75
+z = 11776.03
+pitch = 0.0
+yaw = 42.71
+
+[[spawn]]
+id = 43
+team = "t"
+x = -1367.71
+y = -447.7
+z = 11776.03
+pitch = 0.0
+yaw = 146.37
+
+[[spawn]]
+id = 44
+team = "t"
+x = -1950.86
+y = -238.49
+z = 11776.03
+pitch = 0.0
+yaw = 45.24
+
+[[spawn]]
+id = 45
+team = "t"
+x = -2008.66
+y = 382.97
+z = 11776.03
+pitch = 0.0
+yaw = -42.53
+
+[[spawn]]
+id = 46
+team = "t"
+x = -1398.95
+y = -788.02
+z = 11776.03
+pitch = 0.0
+yaw = 59.7
+
+[[spawn]]
+id = 47
+team = "t"
+x = -906.47
+y = 329.55
+z = 11776.03
+pitch = 0.0
+yaw = -144.69
+
+[[spawn]]
+id = 48
+team = "t"
+x = -1039.29
+y = -423.68
+z = 11776.03
+pitch = 0.0
+yaw = 41.05
+
+[[spawn]]
+id = 49
+team = "t"
+x = -703.35
+y = 118.39
+z = 11776.03
+pitch = 0.0
+yaw = 64.07
+
+[[spawn]]
+id = 50
+team = "t"
+x = -124.95
+y = 117.15
+z = 11776.03
+pitch = 0.0
+yaw = -154.88
+
+[[spawn]]
+id = 51
+team = "t"
+x = -701.39
+y = 769.23
+z = 11776.03
+pitch = 0.0
+yaw = -148.56
+
+[[spawn]]
+id = 52
+team = "t"
+x = -1225.21
+y = 607.15
+z = 11776.03
+pitch = 0.0
+yaw = 5.42
+
+[[spawn]]
+id = 53
+team = "t"
+x = -1539.71
+y = 976.44
+z = 11776.03
+pitch = 0.0
+yaw = -54.09
+
+[[spawn]]
+id = 54
+team = "t"
+x = -1779.5
+y = 1032.04
+z = 11747.11
+pitch = 0.0
+yaw = -109.0
+
+[[spawn]]
+id = 55
+team = "t"
+x = -2515.31
+y = 1069.94
+z = 11751.76
+pitch = 0.0
+yaw = -38.98
+
+[[spawn]]
+id = 56
+team = "t"
+x = -2166.07
+y = 427.61
+z = 11776.03
+pitch = 0.0
+yaw = -147.55
+
+[[spawn]]
+id = 57
+team = "t"
+x = -2451.44
+y = -257.88
+z = 11664.03
+pitch = 0.0
+yaw = 56.64
+
+[[spawn]]
+id = 58
+team = "t"
+x = -2450.44
+y = 157.75
+z = 11552.03
+pitch = 0.0
+yaw = -33.97
+
+[[spawn]]
+id = 59
+team = "t"
+x = -2016.05
+y = 186.44
+z = 11552.03
+pitch = 0.0
+yaw = -81.92
+
+[[spawn]]
+id = 60
+team = "t"
+x = -1782.23
+y = -303.66
+z = 11552.03
+pitch = 0.0
+yaw = 136.53
+
+[[spawn]]
+id = 61
+team = "t"
+x = -1716.36
+y = -561.03
+z = 11552.03
+pitch = 0.0
+yaw = 123.06
+
+[[spawn]]
+id = 62
+team = "t"
+x = -1567.21
+y = 73.78
+z = 11489.03
+pitch = 0.0
+yaw = -51.47
+
+[[spawn]]
+id = 63
+team = "t"
+x = -1328.98
+y = -436.64
+z = 11488.03
+pitch = 0.0
+yaw = 136.28
+
+[[spawn]]
+id = 64
+team = "t"
+x = -614.29
+y = -101.17
+z = 11488.03
+pitch = 0.0
+yaw = -151.07
+
+[[spawn]]
+id = 65
+team = "t"
+x = -965.5
+y = -573.04
+z = 11591.03
+pitch = 0.0
+yaw = -57.11
+
+[[spawn]]
+id = 66
+team = "t"
+x = -964.19
+y = -1459.39
+z = 11776.03
+pitch = 0.0
+yaw = 42.01
+
+[[spawn]]
+id = 67
+team = "t"
+x = -124.67
+y = -1440.94
+z = 11776.03
+pitch = 0.0
+yaw = 93.07
+
+[[spawn]]
+id = 68
+team = "t"
+x = -503.35
+y = -1064.98
+z = 11776.03
+pitch = 0.0
+yaw = -118.28
+
+[[spawn]]
+id = 69
+team = "t"
+x = -1116.5
+y = -901.58
+z = 11776.03
+pitch = 0.0
+yaw = 86.64
+
+[[spawn]]
+id = 70
+team = "t"
+x = -1115.43
+y = -607.52
+z = 11776.03
+pitch = 0.0
+yaw = -18.84
+
+[[spawn]]
+id = 71
+team = "t"
+x = -318.69
+y = -97.34
+z = 11776.03
+pitch = 0.0
+yaw = -80.7

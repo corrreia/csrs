@@ -3,9 +3,12 @@
 //! rounds, no buying: the plugin hands out the weapons for the round type
 //! (pistol, force, full buy), with players' own choices and one AWP per team.
 //!
-//! - Spawns are per map and site, saved by admins in game
-//!   (`!retakeaddspawn`, the `!retakeedit` markers) in `data/spawns/<map>.toml`.
-//!   No spawns ship with the plugin; a map without them can't start retakes.
+//! - Spawns are per map and site. The plugin ships spawns for the common maps
+//!   in `spawns/<map>.toml` (converted from B3none's cs2-retakes, GPL-3.0; see
+//!   `spawns/SOURCES.md`). Admins edit them in game (`!retakeaddspawn`, the
+//!   `!retakeedit` markers), which saves `data/spawns/<map>.toml`; that file
+//!   wins over the bundled one, and `!retakeresetspawns` deletes it. A map
+//!   without spawns can't start retakes.
 //! - Teams: up to `max_players` play (default 9, T:CT 4:5), the rest wait in a
 //!   queue. When CT wins, its best players of the round move to T; while T
 //!   keeps winning nobody moves, and `scramble_after_t_wins` in a row
@@ -49,6 +52,8 @@ permissions! {
 fn loaded(ctx: &mut Ctx) {
     // Creates config.toml on first load.
     let cfg = settings::get(ctx);
+    // The spawn cache survives hot reloads: read the files again.
+    state::forget_spawns(ctx);
     colors::set_prefix(&cfg.chat_prefix);
     if state::active(ctx) {
         round::show_info(ctx);
@@ -279,12 +284,14 @@ mod tests {
     #[test]
     fn no_spawns_no_retakes() {
         let t = TestServer::start();
+        // A map the plugin ships no spawns for.
+        t.change_map("de_nospawns");
         let admin = t.player("Admin");
         assert!(!t.action(admin, "retakes", &[]).ok, "needs retakes.admin");
         t.op(admin);
         let out = t.action(admin, "retakes", &[]);
         assert!(!out.ok);
-        assert!(out.message.contains("de_dust2"), "{}", out.message);
+        assert!(out.message.contains("de_nospawns"), "{}", out.message);
         // Only a T planter spawn: no CT spawn, still not playable.
         let mut set = site_a();
         set.remove(2);
@@ -396,6 +403,124 @@ mod tests {
         assert!(summary.contains('9'));
         assert!(t.action(p, "retakes", &[]).ok);
         t.change_map("de_inferno");
+        assert!(t.run(|ctx| state::active(ctx)), "the plugin ships spawns for de_inferno: retakes stays on");
+        t.change_map("cs_office");
         assert!(!t.run(|ctx| state::active(ctx)), "no spawns on the new map: retakes ends");
+    }
+
+    /// The cache (kept across hot reloads) follows the files on disk.
+    #[test]
+    fn spawn_files_changed_on_disk_are_read_again() {
+        let t = TestServer::start();
+        t.change_map("cs_office");
+        assert!(t.run(|ctx| state::spawn_set(ctx)).is_empty());
+        // A file appears (written by hand, or copied in): the next lookup sees it.
+        let text = site_a().to_toml("");
+        t.run(|ctx| ctx.files().write("spawns/cs_office.toml", &text).unwrap());
+        assert_eq!(t.run(|ctx| state::spawn_set(ctx).len()), 2);
+        assert_eq!(t.run(|ctx| state::spawn_source(ctx)).0, state::Source::Edited);
+        // Changed by hand: read again.
+        let mut one = site_a();
+        one.remove(2);
+        t.run(|ctx| ctx.files().write("spawns/cs_office.toml", one.to_toml("edited by hand")).unwrap());
+        assert_eq!(t.run(|ctx| state::spawn_set(ctx).len()), 1);
+        // Removed: back to nothing (no bundled file for this map).
+        t.run(|ctx| ctx.files().remove("spawns/cs_office.toml").unwrap());
+        assert!(t.run(|ctx| state::spawn_set(ctx)).is_empty());
+        assert_eq!(t.run(|ctx| state::spawn_source(ctx)).0, state::Source::None);
+    }
+
+    // --- the bundled spawns -------------------------------------------------
+
+    /// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the server).
+    fn bundled_files(t: &TestServer) -> Vec<(String, String)> {
+        let dir = t.run(|ctx| ctx.plugin_dir()).join("spawns");
+        let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let map = name.strip_suffix(".toml")?.to_string();
+                Some((map, std::fs::read_to_string(e.path()).unwrap()))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Every bundled file reads, is for its map, and both sites can be
+    /// played by a full server (9 players, 4:5) without doubling up.
+    #[test]
+    fn bundled_spawns_are_sound() {
+        let t = TestServer::start();
+        let files = bundled_files(&t);
+        let maps: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+        for m in ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_overpass", "de_train", "de_vertigo"] {
+            assert!(maps.contains(&m), "no bundled spawns for {m}: {maps:?}");
+        }
+        let credits = include_str!("spawns/SOURCES.md");
+        for (map, text) in &files {
+            let set = SpawnFile::parse(text).unwrap_or_else(|e| panic!("{map}: {e}"));
+            assert_eq!(&set.map, map, "the file says which map it is for");
+            assert_eq!(csrs::spawns::file_name(state::SPAWN_FOLDER, map), format!("spawns/{map}.toml"), "{map}: a name the loader finds");
+            assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
+            assert_eq!(state::playable_sites(&set), vec!["A".to_string(), "B".to_string()], "{map}");
+            let mut ids = BTreeSet::new();
+            for s in &set.spawns {
+                assert!(ids.insert(s.id), "{map}: id {} twice", s.id);
+                assert!(s.team != SpotTeam::Any, "{map} #{}: no team", s.id);
+                assert!(state::SITES.contains(&s.group.as_str()), "{map} #{}: site '{}'", s.id, s.group);
+                assert!(!s.has_tag(state::PLANTER) || s.team == SpotTeam::T, "{map} #{}: a CT planter", s.id);
+                for v in [s.pos.x, s.pos.y, s.pos.z, s.ang.y] {
+                    assert!(v.is_finite() && v.abs() < 16384.0, "{map} #{}: {v} is off the map", s.id);
+                }
+                assert!(s.ang.x.abs() <= 89.0 && s.ang.y.abs() <= 360.0, "{map} #{}: angles {:?}", s.id, s.ang);
+            }
+            for site in state::SITES {
+                let ts = set.of(site, Some(csrs::Team::Terrorist)).len();
+                let cts = set.of(site, Some(csrs::Team::CounterTerrorist)).len();
+                assert!(ts >= 4 && cts >= 5, "{map} {site}: {ts} T and {cts} CT spawns");
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_spawns_until_an_admin_edits_them() {
+        let t = TestServer::start();
+        let admin = t.player("Admin");
+        t.op(admin);
+        // de_dust2 comes with spawns: retakes starts without any editing.
+        let bundled = t.run(|ctx| state::spawn_set(ctx));
+        assert_eq!(t.run(|ctx| state::spawn_source(ctx)), (state::Source::Bundled, true));
+        assert!(bundled.len() > 20, "{}", bundled.len());
+        assert!(!t.run(|ctx| state::edited(ctx, "de_dust2")), "reading them writes nothing");
+        assert!(!t.action(admin, "retakeresetspawns", &[]).ok, "nothing edited yet");
+        let view = t.action(admin, "retakespawns", &[]);
+        assert!(format!("{:?}", view.view).contains("B3none"), "the list says where they come from: {view:?}");
+        // An admin's file wins.
+        write_spawns(&t, &site_a());
+        assert_eq!(t.run(|ctx| state::spawn_set(ctx).len()), 2);
+        assert_eq!(t.run(|ctx| state::spawn_source(ctx)), (state::Source::Edited, true));
+        // Deleting every spawn leaves the map without spawns, also after a reload.
+        assert!(t.action(admin, "retakedelspawn", &["1"]).ok);
+        assert!(t.action(admin, "retakedelspawn", &["2"]).ok);
+        t.run(|ctx| state::forget_spawns(ctx));
+        t.change_map("de_dust2");
+        assert!(t.run(|ctx| state::spawn_set(ctx).is_empty()), "the bundled ones don't come back by themselves");
+        let out = t.action(admin, "retakes", &[]);
+        assert!(!out.ok && out.message.contains("retakeresetspawns"), "{}", out.message);
+        // The reset brings the bundled set back.
+        let out = t.action(admin, "retakeresetspawns", &[]);
+        assert!(out.ok, "{}", out.message);
+        assert!(!t.run(|ctx| state::edited(ctx, "de_dust2")));
+        assert_eq!(t.run(|ctx| state::spawn_set(ctx)), bundled);
+        assert_eq!(t.run(|ctx| state::spawn_source(ctx)).0, state::Source::Bundled);
+        assert!(t.action(admin, "retakes", &[]).ok);
+        // A map without bundled spawns has nothing to go back to.
+        t.change_map("cs_office");
+        write_spawns(&t, &site_a());
+        assert!(!t.action(admin, "retakeresetspawns", &[]).ok);
+        assert_eq!(t.run(|ctx| state::spawn_set(ctx).len()), 2, "and keeps its spawns");
+        assert_eq!(t.run(|ctx| state::spawn_source(ctx)), (state::Source::Edited, false));
     }
 }

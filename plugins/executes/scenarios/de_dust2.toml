@@ -1,0 +1,610 @@
+# Executes scenarios for de_dust2, bundled with the csrs executes plugin.
+# Converted from cs2-retake-executes by James Ide (MIT): plugins/Maps/de_dust2/de_dust2.json
+# (map config v0.0.3, last updated 06/05/2026)
+# at https://github.com/JamesIde/cs2-retake-executes/tree/9c4cb571df (fetched 2026-10-02). See SOURCES.md.
+# The site is taken from the round name; spin = velocity, as the source plugin throws them.
+# Edits made in game are saved to data/scenarios/de_dust2.toml, which is then used instead of this file.
+
+[[scenario]]
+name = "A Split (Long and Cat)"
+site = "A"
+# Source round 1: "A Split (Long and Cat)"
+
+[[scenario.t_spawns]]
+# cat-1 (source spawn 1)
+x = 205.73
+y = 1379.89
+z = -0.06
+pitch = 0.0
+yaw = 65.89
+
+[[scenario.t_spawns]]
+# cat-2 (source spawn 2)
+x = 339.98
+y = 1448.01
+z = 0.26
+pitch = 0.0
+yaw = 74.9
+
+[[scenario.t_spawns]]
+# cat-3 (source spawn 3)
+x = 28.85
+y = 1408.64
+z = -0.32
+pitch = 0.0
+yaw = 25.51
+
+[[scenario.t_spawns]]
+# long-1 (source spawn 1)
+x = 740.94
+y = 341.67
+z = 0.53
+pitch = 0.0
+yaw = 108.98
+
+[[scenario.t_spawns]]
+# long-2 (source spawn 2)
+x = 541.61
+y = 347.7
+z = 1.55
+pitch = 0.0
+yaw = 75.16
+
+[[scenario.ct_spawns]]
+# long-corner-(awp) (source spawn 6)
+x = 1347.85
+y = 2010.03
+z = -6.17
+pitch = 0.0
+yaw = 173.89
+
+[[scenario.ct_spawns]]
+# goose (source spawn 7)
+x = 1051.03
+y = 3046.32
+z = 130.54
+pitch = 0.0
+yaw = -91.35
+
+[[scenario.ct_spawns]]
+# pit (source spawn 8)
+x = 1332.14
+y = 628.9
+z = -49.2
+pitch = 0.0
+yaw = 158.92
+
+[[scenario.ct_spawns]]
+# ct-spawn (source spawn 9)
+x = -29.75
+y = 2160.42
+z = -128.16
+pitch = 0.0
+yaw = -2.06
+
+[[scenario.ct_spawns]]
+# b-ramp (source spawn 10)
+x = -862.23
+y = 2359.29
+z = -72.96
+pitch = 0.0
+yaw = -52.31
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [549.35, 2269.42, 130.65]
+ang = [62.74, 126.72, 57.94]
+velocity = [61.69, 192.89, -7.53]
+spin = [61.69, 192.89, -7.53]
+delay = 0.0
+name = "avangar-smoke"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [336.68, 1910.84, 222.33]
+ang = [52.23, -178.45, 59.14]
+velocity = [184.67, 156.69, -23.79]
+spin = [184.67, 156.69, -23.79]
+delay = 0.0
+name = "ledge-smoke"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [945.69, 1358.78, 458.66]
+ang = [-82.44, 70.11, 3.67]
+velocity = [53.27, 331.82, 315.39]
+spin = [53.27, 331.82, 315.39]
+delay = 0.0
+name = "ct-smoke-from-blue-bin"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-458.54, 1598.45, 50.31]
+ang = [-16.54, 145.42, -6.8]
+velocity = [0.0, 0.0, 0.0]
+spin = [0.0, 0.0, 0.0]
+delay = 0.0
+name = "mid-door-smoke-(instant)"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [483.52, 1470.8, 101.75]
+ang = [-29.49, 104.79, -20.08]
+velocity = [-163.07, 629.71, 448.84]
+spin = [-163.07, 629.71, 448.84]
+delay = 3.0
+name = "cat-flash"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [379.66, -358.32, 107.58]
+ang = [-29.6, 52.39, -20.08]
+velocity = [399.23, 513.18, 449.94]
+spin = [399.23, 513.18, 449.94]
+delay = 2.0
+name = "long-flash"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [379.66, -358.32, 107.58]
+ang = [-29.6, 52.39, -20.08]
+velocity = [399.23, 513.18, 449.94]
+spin = [399.23, 513.18, 449.94]
+delay = 4.0
+name = "long-flash"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [256.3, 133.13, 113.23]
+ang = [-41.38, 10.25, -20.16]
+velocity = [834.62, 145.14, 565.09]
+spin = [834.62, 145.14, 565.09]
+delay = 10.0
+name = "deep-long"
+
+[[scenario]]
+name = "B Rush"
+site = "B"
+# Source round 2: "B Rush"
+
+[[scenario.t_spawns]]
+# upper-etrance (source spawn 1)
+x = -1705.91
+y = 884.23
+z = 34.02
+pitch = 0.0
+yaw = 90.18
+
+[[scenario.t_spawns]]
+# upper-left-side (source spawn 2)
+x = -2168.97
+y = 1042.03
+z = 40.18
+pitch = 0.0
+yaw = 60.72
+
+[[scenario.t_spawns]]
+# upper-right-side (source spawn 3)
+x = -1682.03
+y = 1386.95
+z = 42.76
+pitch = 0.0
+yaw = 175.58
+
+[[scenario.t_spawns]]
+# upper-again (source spawn 4)
+x = -1843.14
+y = 1230.6
+z = 32.25
+pitch = 0.0
+yaw = 63.08
+
+[[scenario.t_spawns]]
+# upper-pillar (source spawn 5)
+x = -1765.83
+y = 982.08
+z = 38.74
+pitch = 0.0
+yaw = 111.14
+
+[[scenario.ct_spawns]]
+# b-door-1 (source spawn 12)
+x = -1086.24
+y = 2606.89
+z = 138.82
+pitch = 0.0
+yaw = -45.71
+
+[[scenario.ct_spawns]]
+# b-door-2 (source spawn 13)
+x = -1273.97
+y = 2575.97
+z = 70.4
+pitch = 0.0
+yaw = -30.32
+
+[[scenario.ct_spawns]]
+# car-b (source spawn 8)
+x = -1707.94
+y = 1620.03
+z = 2.81
+pitch = 0.0
+yaw = 78.9
+
+[[scenario.ct_spawns]]
+# back-site-b-1 (source spawn 9)
+x = -1593.42
+y = 2774.08
+z = 65.03
+pitch = 0.0
+yaw = -110.32
+
+[[scenario.ct_spawns]]
+# mid-door (source spawn 10)
+x = -590.77
+y = 2140.92
+z = -119.26
+pitch = 0.0
+yaw = -72.94
+
+[[scenario.ct_spawns]]
+# outside-b (source spawn 11)
+x = -1211.97
+y = 2070.03
+z = 14.63
+pitch = 0.0
+yaw = 111.27
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1361.23, 1098.46, 757.47]
+ang = [-74.46, -92.77, 172.14]
+velocity = [28.61, 537.66, 336.67]
+spin = [28.61, 537.66, 336.67]
+delay = 0.0
+name = "b-door-smoke-from-outside-upper"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [-1629.6, 916.27, 143.28]
+ang = [-44.51, 104.09, -20.18]
+velocity = [-140.68, 574.32, 594.04]
+spin = [-140.68, 574.32, 594.04]
+delay = 2.0
+name = "b-flash"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [-1629.6, 916.27, 143.28]
+ang = [-44.51, 104.09, -20.18]
+velocity = [-140.68, 574.32, 594.04]
+spin = [-140.68, 574.32, 594.04]
+delay = 6.0
+name = "b-flash"
+
+[[scenario]]
+name = "B Split"
+site = "B"
+# Source round 3: "B Split"
+
+[[scenario.t_spawns]]
+# mid-1 (source spawn 1)
+x = -275.04
+y = 1345.36
+z = -122.77
+pitch = 0.0
+yaw = 127.95
+
+[[scenario.t_spawns]]
+# mid-2 (source spawn 2)
+x = -568.27
+y = 1357.94
+z = -110.77
+pitch = 0.0
+yaw = 46.53
+
+[[scenario.t_spawns]]
+# mid-3 (source spawn 3)
+x = -175.86
+y = 647.19
+z = 2.03
+pitch = 0.0
+yaw = 103.94
+
+[[scenario.t_spawns]]
+# upper-1 (source spawn 4)
+x = -2142.98
+y = 1062.49
+z = 39.21
+pitch = 0.0
+yaw = 59.62
+
+[[scenario.t_spawns]]
+# upper-2 (source spawn 5)
+x = -1752.85
+y = 1358.26
+z = 41.86
+pitch = 0.0
+yaw = 167.14
+
+[[scenario.ct_spawns]]
+# car (source spawn 6)
+x = -1707.94
+y = 1620.03
+z = 2.81
+pitch = 0.0
+yaw = 78.9
+
+[[scenario.ct_spawns]]
+# back-site-b (source spawn 7)
+x = -1593.42
+y = 2774.08
+z = 65.03
+pitch = 0.0
+yaw = -110.32
+
+[[scenario.ct_spawns]]
+# b-door (source spawn 8)
+x = -1183.81
+y = 2140.31
+z = 5.78
+pitch = 0.0
+yaw = -4.56
+
+[[scenario.ct_spawns]]
+# ct-spawn (source spawn 9)
+x = 220.55
+y = 2250.63
+z = -125.21
+pitch = 0.0
+yaw = -158.61
+
+[[scenario.ct_spawns]]
+# cat-walk (source spawn 10)
+x = 541.14
+y = 2205.11
+z = 127.03
+pitch = 0.0
+yaw = -111.74
+
+[[scenario.ct_spawns]]
+# outside-b (source spawn 11)
+x = -1211.97
+y = 2070.03
+z = 14.63
+pitch = 0.0
+yaw = 111.27
+
+[[scenario.ct_spawns]]
+# b-door-1 (source spawn 12)
+x = -1086.24
+y = 2606.89
+z = 138.82
+pitch = 0.0
+yaw = -45.71
+
+[[scenario.ct_spawns]]
+# b-door-2 (source spawn 13)
+x = -1273.97
+y = 2575.97
+z = 70.4
+pitch = 0.0
+yaw = -30.32
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-568.13, 1750.64, 247.5]
+ang = [79.91, 15.82, -142.37]
+velocity = [185.23, 222.89, 70.01]
+spin = [185.23, 222.89, 70.01]
+delay = 0.0
+name = "mid-to-b-smoke"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1645.87, 1597.23, 714.93]
+ang = [22.22, -120.01, 172.81]
+velocity = [115.58, 216.66, 93.75]
+spin = [115.58, 216.66, 93.75]
+delay = 0.0
+name = "door-smoke-from-upper"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [-1629.6, 916.27, 143.28]
+ang = [-44.51, 104.09, -20.18]
+velocity = [-140.68, 574.32, 594.04]
+spin = [-140.68, 574.32, 594.04]
+delay = 2.0
+name = "b-flash"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [-1629.6, 916.27, 143.28]
+ang = [-44.51, 104.09, -20.18]
+velocity = [-140.68, 574.32, 594.04]
+spin = [-140.68, 574.32, 594.04]
+delay = 10.0
+name = "b-flash"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [-440.53, 922.85, 36.48]
+ang = [-23.57, 88.23, -20.05]
+velocity = [23.43, 663.88, 114.75]
+spin = [23.43, 663.88, 114.75]
+delay = 3.0
+name = "mid-door-1"
+
+[[scenario]]
+name = "Long Rush"
+site = "A"
+# Source round 4: "Long Rush"
+
+[[scenario.t_spawns]]
+# long-1 (source spawn 1)
+x = 740.94
+y = 341.67
+z = 0.53
+pitch = 0.0
+yaw = 108.98
+
+[[scenario.t_spawns]]
+# long-2 (source spawn 2)
+x = 541.61
+y = 347.7
+z = 1.55
+pitch = 0.0
+yaw = 75.16
+
+[[scenario.t_spawns]]
+# long-3 (source spawn 3)
+x = 643.53
+y = 77.86
+z = -0.73
+pitch = 0.0
+yaw = 90.3
+
+[[scenario.t_spawns]]
+# long-4 (source spawn 4)
+x = 496.11
+y = 143.32
+z = -3.76
+pitch = 0.0
+yaw = 52.03
+
+[[scenario.t_spawns]]
+# long-5 (source spawn 5)
+x = 313.7
+y = 159.72
+z = -1.92
+pitch = 0.0
+yaw = 19.83
+
+[[scenario.ct_spawns]]
+# long-near-pit (source spawn 1)
+x = 1227.97
+y = 215.03
+z = 11.46
+pitch = 0.0
+yaw = 117.36
+
+[[scenario.ct_spawns]]
+# long-1 (source spawn 2)
+x = 1496.14
+y = 1769.22
+z = -7.36
+pitch = 0.0
+yaw = -112.48
+
+[[scenario.ct_spawns]]
+# goose (source spawn 7)
+x = 1051.03
+y = 3046.32
+z = 130.54
+pitch = 0.0
+yaw = -91.35
+
+[[scenario.ct_spawns]]
+# pit-deep (source spawn 8)
+x = 1571.92
+y = 373.76
+z = -139.82
+pitch = 0.0
+yaw = 122.61
+
+[[scenario.ct_spawns]]
+# site-1 (source spawn 5)
+x = 773.63
+y = 2435.31
+z = 138.28
+pitch = 0.0
+yaw = -40.9
+
+[[scenario.ct_spawns]]
+# site-2 (source spawn 7)
+x = 533.01
+y = 2395.78
+z = 127.12
+pitch = 0.0
+yaw = -23.23
+
+[[scenario.ct_spawns]]
+# car (source spawn 6)
+x = 1760.41
+y = 2124.92
+z = 3.41
+pitch = 0.0
+yaw = -118.61
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [663.14, 740.26, 781.35]
+ang = [76.42, 75.24, -1.24]
+velocity = [117.64, 377.12, 491.55]
+spin = [117.64, 377.12, 491.55]
+delay = 0.0
+name = "ct-smoke-from-bedroom"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [1008.91, 1820.76, 588.9]
+ang = [76.81, 85.72, -0.27]
+velocity = [46.24, 332.06, -129.15]
+spin = [46.24, 332.06, -129.15]
+delay = 15.0
+name = "resmoke-ct-from-blue-bin"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [716.01, 878.88, 768.81]
+ang = [-61.64, 68.56, -4.08]
+velocity = [148.02, 448.7, 380.8]
+spin = [148.02, 448.7, 380.8]
+delay = 0.0
+name = "a-site-smoke-from-bedroom"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [122.43, 178.02, 514.08]
+ang = [25.78, 109.55, -5.65]
+velocity = [-223.73, 566.66, 213.76]
+spin = [-223.73, 566.66, 213.76]
+delay = 0.0
+name = "mid-door-from-t-spawn"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [866.22, 770.73, 402.95]
+ang = [416.73, 433.64, -470.3]
+velocity = [416.73, 433.64, -470.3]
+spin = [416.73, 433.64, -470.3]
+delay = 0.0
+name = "long-corner-smoke-(insta)"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [379.66, -358.32, 107.58]
+ang = [-29.6, 52.39, -20.08]
+velocity = [399.23, 513.18, 449.94]
+spin = [399.23, 513.18, 449.94]
+delay = 2.0
+name = "long-flash"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [379.66, -358.32, 107.58]
+ang = [-29.6, 52.39, -20.08]
+velocity = [399.23, 513.18, 449.94]
+spin = [399.23, 513.18, 449.94]
+delay = 4.0
+name = "long-flash"
+
+[[scenario.grenades]]
+kind = "flash"
+pos = [256.3, 133.13, 113.23]
+ang = [-41.38, 10.25, -20.16]
+velocity = [834.62, 145.14, 565.09]
+spin = [834.62, 145.14, 565.09]
+delay = 10.0
+name = "deep-long"

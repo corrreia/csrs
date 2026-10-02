@@ -245,6 +245,8 @@ fn rotation_changes_the_preset() {
 #[test]
 fn spawn_editor_needs_a_body_and_permission() {
     let t = TestServer::start();
+    // A map the plugin ships no spawn points for.
+    t.change_map("cs_office");
     let admin = t.player("Admin");
     let bob = t.player("Bob");
     assert!(!t.action(bob, "dmspawnadd", &[]).ok);
@@ -318,4 +320,130 @@ fn weapons_need_deathmatch() {
         assert_eq!((saved.primary.as_str(), saved.secondary.as_str(), saved.auto), ("weapon_awp", "weapon_deagle", true));
         assert_eq!(Prefs::load(ctx, crate::NS, bob), saved);
     });
+}
+
+// --- the bundled spawn points ------------------------------------------------
+
+/// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the server).
+fn bundled_files(t: &TestServer) -> Vec<(String, String)> {
+    let dir = t.run(|ctx| ctx.plugin_dir()).join(crate::editor::BUNDLED_DIR);
+    let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            Some((name.strip_suffix(".toml")?.to_string(), std::fs::read_to_string(e.path()).unwrap()))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn bundled_spawn_points_are_sound() {
+    let t = TestServer::start();
+    let files = bundled_files(&t);
+    let maps: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+    for m in ["de_dust2", "de_inferno", "de_mirage"] {
+        assert!(maps.contains(&m), "no bundled spawn points for {m}: {maps:?}");
+    }
+    let credits = include_str!("spawns/SOURCES.md");
+    for (map, text) in &files {
+        let f = spawns::SpawnFile::parse(text).unwrap_or_else(|e| panic!("{map}: {e}"));
+        assert_eq!(&f.map, map, "the file says which map it is for");
+        assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
+        let team = |want: spawns::SpotTeam| f.spawns.iter().filter(|s| s.team == want).count();
+        assert!(team(spawns::SpotTeam::T) >= 10 && team(spawns::SpotTeam::Ct) >= 10, "{map}: both teams get spawn points");
+        assert_eq!(team(spawns::SpotTeam::T) + team(spawns::SpotTeam::Ct), f.len(), "{map}: every point has a team");
+        let mut ids = BTreeSet::new();
+        for s in &f.spawns {
+            assert!(ids.insert(s.id), "{map}: id {} twice", s.id);
+            assert!(s.group.is_empty() && s.tags.is_empty(), "{map} #{}", s.id);
+            for v in [s.pos.x, s.pos.y, s.pos.z, s.ang.y] {
+                assert!(v.is_finite() && v.abs() < 16384.0, "{map} #{}: {v} is off the map", s.id);
+            }
+            assert!(s.ang.x.abs() <= 89.0, "{map} #{}: pitch {}", s.id, s.ang.x);
+        }
+        // Points far enough apart for the picker (no two on the same spot).
+        for (i, a) in f.spawns.iter().enumerate() {
+            for b in &f.spawns[i + 1..] {
+                assert!(a.distance(b.pos) > 16.0, "{map}: #{} and #{} are on the same spot", a.id, b.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn bundled_spawn_points_until_an_admin_edits_them() {
+    use crate::editor::{self, Source};
+    let t = TestServer::start();
+    let admin = t.player("Admin");
+    t.op(admin);
+    let file = |t: &TestServer| t.run(|ctx| ctx.files().read_string(&spawns::file_name(&super::settings(ctx).spawn_dir, &ctx.map_name())).unwrap());
+    // de_dust2 comes with spawn points.
+    let bundled = t.run(|ctx| editor::custom(ctx));
+    assert!(bundled.len() > 40, "{}", bundled.len());
+    assert_eq!(t.run(|ctx| editor::source(ctx)), (Source::Bundled, true));
+    assert!(file(&t).is_none(), "reading them writes nothing");
+    assert!(!t.action(admin, "dmspawnreset", &[]).ok, "nothing edited yet");
+    let view = t.action(admin, "dmspawns", &[]);
+    assert!(format!("{:?}", view.view).contains("NockyCZ"), "the list says where they come from");
+    // The first edit saves this map's own copy, which wins from then on.
+    assert!(t.action(admin, "dmspawndel", &["1"]).ok);
+    assert_eq!(t.run(|ctx| editor::custom(ctx).len()), bundled.len() - 1);
+    assert_eq!(t.run(|ctx| editor::source(ctx)), (Source::Edited, true));
+    assert!(format!("{:?}", t.action(admin, "dmspawns", &[]).view).contains("dmspawnreset"), "the list offers the way back");
+    // Deleting them all keeps them deleted (an empty file), also after a map change.
+    assert!(t.action(admin, "dmspawnclear", &[]).ok);
+    assert!(file(&t).is_some(), "an empty file stays: the bundled points must not come back");
+    t.change_map("de_dust2");
+    assert!(t.run(|ctx| editor::custom(ctx).is_empty()));
+    // The reset brings them back.
+    let out = t.action(admin, "dmspawnreset", &[]);
+    assert!(out.ok, "{}", out.message);
+    assert!(file(&t).is_none());
+    assert_eq!(t.run(|ctx| editor::custom(ctx)), bundled);
+    assert_eq!(t.run(|ctx| editor::source(ctx)).0, Source::Bundled);
+    // A map without bundled points has nothing to go back to.
+    t.change_map("cs_office");
+    assert!(!t.action(admin, "dmspawnreset", &[]).ok);
+}
+
+#[test]
+fn team_mode_uses_the_team_of_custom_points() {
+    let t = TestServer::start();
+    t.run(|ctx| {
+        let mut s = super::settings(ctx);
+        let all = crate::editor::custom(ctx);
+        assert!(all.iter().any(|p| p.team == spawns::SpotTeam::Ct));
+        // Free for all: every point.
+        assert_eq!(super::candidates(ctx, &s, csrs::Team::Terrorist).len(), all.len());
+        ctx.kv().set(super::K_MODE, &crate::rules::Mode::Team).unwrap();
+        assert_eq!(super::candidates(ctx, &s, csrs::Team::Terrorist).len(), all.len(), "own spawns off");
+        s.team_mode_own_spawns = true;
+        let ts = super::candidates(ctx, &s, csrs::Team::Terrorist);
+        assert!(!ts.is_empty() && ts.len() < all.len());
+        assert!(ts.iter().all(|p| p.fits(csrs::Team::Terrorist)));
+    });
+}
+
+/// The cache (kept across hot reloads) follows the files on disk.
+#[test]
+fn spawn_files_changed_on_disk_are_read_again() {
+    let t = TestServer::start();
+    t.change_map("cs_office");
+    let name = t.run(|ctx| spawns::file_name(&super::settings(ctx).spawn_dir, "cs_office"));
+    assert!(t.run(|ctx| crate::editor::custom(ctx)).is_empty());
+    // A file appears (written by hand, or copied in): the next lookup sees it.
+    let mut f = spawns::SpawnFile::new("cs_office");
+    f.add(spawns::Spot::default());
+    f.add(spawns::Spot::facing(csrs::Vector::new(500.0, 0.0, 0.0), 90.0));
+    t.run(|ctx| ctx.files().write(&name, f.to_toml("")).unwrap());
+    assert_eq!(t.run(|ctx| crate::editor::custom(ctx).len()), 2);
+    // Changed by hand: read again.
+    f.remove(1);
+    t.run(|ctx| ctx.files().write(&name, f.to_toml("by hand")).unwrap());
+    assert_eq!(t.run(|ctx| crate::editor::custom(ctx).len()), 1);
+    t.run(|ctx| ctx.files().remove(&name).unwrap());
+    assert!(t.run(|ctx| crate::editor::custom(ctx)).is_empty());
 }

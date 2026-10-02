@@ -8,10 +8,14 @@ hands out weapons for the round type.
 
 ## How it plays
 
-- **Sites and spawns.** Spawns are saved per map and site by admins in game,
-  in `data/spawns/<map>.toml`. A site can be played once it has at least one
-  T *planter* spawn and one CT spawn. No spawn data ships with the plugin. On a
-  map without spawns, retakes refuses to start and says how to add them.
+- **Sites and spawns.** Spawns are per map and site. A site can be played
+  once it has at least one T *planter* spawn and one CT spawn. The plugin
+  comes with spawns for `de_ancient`, `de_ancient_night`, `de_anubis`,
+  `de_cache`, `de_dust2`, `de_inferno`, `de_mirage`, `de_nuke`,
+  `de_overpass`, `de_train` and `de_vertigo` (see
+  [Bundled spawns](#bundled-spawns)). On any other map, admins add them in
+  game. On a map without spawns, retakes refuses to start and says how to
+  add them.
 - **The bomb.** With `plant_mode = "auto"` (the default), a ticking
   `planted_c4` is spawned at the planter's spawn when freeze time ends, and
   the game rules are told a bomb is planted. cs2-retakes plants the same way.
@@ -57,6 +61,7 @@ hands out weapons for the round type.
 | `!retakedelspawn [id]` | `retakes.admin` | Delete a spawn by id, or the one you stand on |
 | `!retakegoto <id>` | `retakes.admin` | Teleport to a spawn |
 | `!retakespawns` | `retakes.admin` | This map's spawns with Go / Delete links (a view) |
+| `!retakeresetspawns` | `retakes.admin` | Delete this map's edited spawns and use the bundled ones again (asks first) |
 
 Each action is also a console command (`cr_retakes`), a form in the UI and
 `POST /api/retakes/<name>`. Views are `GET`. `!guns` and `!awp` are names
@@ -82,8 +87,31 @@ scramble, spawn editor) and, while retakes is on, **Stop retakes**.
    while standing on it.
 
 The file is plain TOML (`[[spawn]]` with `id`, `team`, `group` = site,
-`tags = ["planter"]`, `x y z pitch yaw`). If you edit it by hand, change the
-map once (or reload the plugin) so the cache is read again.
+`tags = ["planter"]`, `x y z pitch yaw`). If you edit it by hand, the next
+round (or `!retakespawns`) reads it again: the cache follows the file's size
+and modified time.
+
+## Bundled spawns
+
+The files in the plugin's `spawns/` folder were converted from
+**cs2-retakes** by **B3none** (<https://github.com/B3none/cs2-retakes>,
+GPL-3.0, `RetakesPlugin/map_config/*.json`). `spawns/SOURCES.md` lists the
+commit, the maps with their spawn counts, and how the format was converted.
+
+- Retakes reads `data/spawns/<map>.toml` first. Only if there is no such
+  file does it use the bundled `spawns/<map>.toml`.
+- The first edit on a bundled map (adding or removing a spawn) saves the
+  whole set, with the change, to `data/spawns/<map>.toml`. From then on that
+  file is used, even if every spawn in it is deleted: the map then has no
+  spawns until you add some or reset it.
+- `!retakeresetspawns` (or *Reset to bundled spawns* in `!retakespawns`)
+  deletes the data folder's file, and the map uses the bundled spawns again.
+  On a map without bundled spawns it refuses, so it never deletes a map's
+  only spawns.
+- `!retakespawns` and `!retakeedit` say whether the map uses the bundled
+  spawns or ones edited on this server.
+- A plugin update can change the bundled files. Maps you edited keep your
+  file.
 
 ## Settings (`config.toml`, or `crs_retakes_<name>` in server.cfg)
 
@@ -134,7 +162,9 @@ map once (or reload the plugin) so the cache is read again.
   `mode_stop`, `is_active`) and tests.
 - `actions.rs`: actions, views, menu tiles and the `jointeam` listener.
 - `round.rs`: the round flow, planting, points and the info panel.
-- `state.rs`: the session, the spawn cache and messages.
+- `state.rs`: the session, the spawn cache (data folder first, then the
+  bundled `spawns/`) and messages.
+- `spawns/`: the bundled spawn files and their `SOURCES.md`.
 - `settings.rs`: `config.toml`.
 - `stats.rs`: session points and ranking.
 
@@ -157,8 +187,11 @@ Developed with inspiration from:
 - **cs2-retakes** by **B3none**, for CS2 / CounterStrikeSharp:
   <https://github.com/B3none/cs2-retakes> (GPL-3.0). The CS2 auto plant
   technique (a `planted_c4` entity plus the game rules' bomb-planted flag),
-  team moves in `round_prestart`, and the default values in
-  `cfg/retakes.cfg`.
+  team moves in `round_prestart`, the default values in `cfg/retakes.cfg`,
+  and the bundled spawns in `spawns/` (its `map_config` files, converted;
+  see `spawns/SOURCES.md`).
 
 No code was copied from either project. This plugin is a new implementation
-for csrs, written against their documented behaviour.
+for csrs, written against their documented behaviour. The only thing taken
+from cs2-retakes is its spawn data, which keeps its GPL-3.0 licence and
+credit in `spawns/SOURCES.md`.

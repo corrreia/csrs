@@ -22,6 +22,10 @@ rotate on a timer, and a session scoreboard with kill streaks.
   sight; if none qualifies, the free one farthest from the enemies. Source
   (`spawn_source`): custom spawns of the map if any, else the map's
   `info_deathmatch_spawn` points, else both teams' spawns.
+- **Bundled spawn points**: the plugin comes with custom spawn points for
+  `de_dust2`, `de_inferno`, `de_mirage`, `de_thera` and `de_vertigo` (see
+  [Bundled spawn points](#bundled-spawn-points)). They have a team, which team
+  deathmatch uses with `team_mode_own_spawns`.
 - **Spawn protection**: `protection_secs`, no damage taken, the player is
   tinted; it ends early when they shoot or hurt someone.
 - **Weapons**: a window (`!guns` or `!weapons`, or the Weapons tile) with a primary tab
@@ -41,7 +45,9 @@ rotate on a timer, and a session scoreboard with kill streaks.
   one you stand on, delete all, go to one, show beams on them, list them.
   Saved per map in `data/spawns/<map>.toml` (the `csrs::spawns` format; a
   spot's number is its `id` there). A file that can't be read is not used and
-  not saved over: the editor refuses until it is fixed or deleted.
+  not saved over: the editor refuses until it is fixed or deleted. On a map
+  with bundled spawn points, the editor starts from those, and
+  `!dmspawnreset` goes back to them.
 - **Game mode**: `dm` is an `#[action(mode)]` and the plugin exports
   `mode_active`, `mode_busy` and `mode_stop`, so the core asks before stopping
   another running mode and refuses while one is busy (a match being played).
@@ -66,7 +72,8 @@ rotate on a timer, and a session scoreboard with kill streaks.
 | `dmspawnclear` | `deathmatch.spawns` | Delete all custom spawns of the map |
 | `dmspawngo <n>` | `deathmatch.spawns` | Teleport to spawn N |
 | `dmspawnshow` | `deathmatch.spawns` | Show / hide beams on the spawn points |
-| `dmspawns` (view) | `deathmatch.spawns` | List them, with Go and Delete links |
+| `dmspawns` (view) | `deathmatch.spawns` | List them, with Go and Delete links, and where they come from |
+| `dmspawnreset` | `deathmatch.spawns` | Delete this map's edited spawn points and use the bundled ones again (asks first) |
 
 Each is `cr_<name>` in the console, `!<name>` in chat, a form in the UI and
 `POST /api/deathmatch/<name>`. `!guns` and `!weapons` are names other modes
@@ -103,13 +110,35 @@ setting is also `crs_deathmatch_<name>`. Groups:
   `streak_end_announce_min`, `ui_enabled`, `info_panel`, `info_top`,
   `info_refresh_secs`
 
+## Bundled spawn points
+
+The files in the plugin's `spawns/` folder were converted from
+**CS2-Deathmatch** by **NockyCZ** (<https://github.com/NockyCZ/CS2-Deathmatch>,
+MIT, `Spawns Locations/*.json`). `spawns/SOURCES.md` lists the commit, the
+maps with their counts, the conversion and the source's licence.
+
+- Deathmatch reads `data/<spawn_dir>/<map>.toml` first. Only if there is no
+  such file does it use the bundled `spawns/<map>.toml`.
+- The first edit on a bundled map (adding or deleting a point) saves the
+  whole set, with the change, to the data folder. From then on that file is
+  used. Deleting every point (`dmspawnclear`) leaves an empty file there, so
+  the map uses its own spawns and the bundled points don't come back by
+  themselves.
+- `!dmspawnreset` (or *Reset to bundled spawns* in `!dmspawns`) deletes the
+  data folder's file, and the map uses the bundled points again. On a map
+  without bundled points it refuses.
+- `!dmspawns` and `!dmspawnshow` say whether the map uses the bundled points
+  or ones edited on this server.
+
 ## Code layout
 
 - `plugin.rs`: lifecycle, mode actions, exports, spawn/death/damage events,
   the built-in copies of the cfg files.
 - `rules.rs`: presets, rotation, loadout per preset, kill rewards (pure).
 - `ui.rs`: weapon window, chat fallback, info panel, menu tiles.
-- `editor.rs`: the spawn editor actions.
+- `editor.rs`: the spawn editor actions, and reading the map's custom spawns
+  (data folder first, then the bundled `spawns/`).
+- `spawns/`: the bundled spawn points and their `SOURCES.md`.
 - `stats.rs`: session stats, streaks, leaderboard.
 - From the SDK: `csrs::weapons` (weapon catalog, pools, `Prefs`, `Loadout` +
   `give`, `refill`, `set_health`), `csrs::spawns` (map spawn entities, the
@@ -128,7 +157,9 @@ Developed with inspiration from:
   modes, spawn editor).
 - **CS2-Deathmatch** by **NockyCZ**,
   <https://github.com/NockyCZ/CS2-Deathmatch> (MIT): custom spawn points per
-  map, per-mode configs and gun selection on CS2.
+  map, per-mode configs and gun selection on CS2. The bundled spawn points in
+  `spawns/` are its `Spawns Locations` files, converted (see
+  `spawns/SOURCES.md`, which carries its licence).
 
 No code was copied from either project; this plugin is written from scratch
 on the csrs SDK.
