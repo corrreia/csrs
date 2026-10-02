@@ -1,27 +1,34 @@
 # Developing csrs
 
-Working on csrs itself: the repository, building, testing, CI, and how the
-core works inside.
+Working on csrs itself: the repository, building, testing, CI, and how hot
+reload works. How the pieces fit together: [architecture](architecture.md).
 
 ## Layout
 
 ```
 shim/                C++ Metamod plugin object + KHook hooks + hl2sdk glue
-crates/csrs-core     the host: plugin manager, commands, events, perms, stores, scheduler, UI kit
-crates/csrs-abi      the C ABI between host and plugins (#[repr(C)], versioned) + UI wire format
+crates/csrs-core     the core in the game: plugin manager, commands, events, perms, stores, scheduler, UI kit, link
+crates/csrs-ipc      the link between supervisor and core: messages, framing, the heartbeat page
+crates/csrs-server   the supervisor (`csrs server ...`): install, launch, watchdog, updates, builds, API, extensions
+crates/csrs-gamedata gamedata files, signature patterns, on-disk checks of the game's binaries, the feed
+crates/csrs-abi      the C ABI between core and plugins (#[repr(C)], versioned) + UI / action wire formats
 crates/csrs          the plugin SDK (what plugins depend on)
-crates/csrs-macros   #[command], #[event], #[handler], ... proc macros
+crates/csrs-macros   #[action], #[command], #[event], #[handler], ... proc macros
 crates/csrs-perms    the permission engine (pure Rust, unit tested)
+crates/csrs-build    plugin manifests and packaging (the supervisor and `csrs build` share it)
+crates/csrs-cli      the `csrs` binary: plugin tools + `csrs server`
+crates/csrs-ext      the client library extensions are written with
+extensions/          csrs-webhook, csrs-discord, csrs-ntfy, csrs-alertmanager, csrs-prometheus
 gamedata/            vtable offsets / signatures that change with CS2 updates
 addon/               the csrs_ui Panorama addon (client side of the UI kit)
-plugins/             match, practice, inventory
-examples/plugins/    demo (cargo project), stress (reload test), econ, showcase, hello.rs
+plugins/             match, practice, inventory, admin
+examples/plugins/    demo (cargo project), stress (reload test), econ, showcase, uitest, hello.rs, chaos.rs
 ```
 
 ## Building
 
 Requirements: Rust (rustup), g++ and make. The two SDKs csrs is built against
-are git submodules in `third_party/`, pinned to the commits it was tested with:
+are submodules in `third_party/`, pinned to the commits it was tested with:
 
 | Submodule | What for |
 |---|---|
@@ -29,23 +36,46 @@ are git submodules in `third_party/`, pinned to the commits it was tested with:
 | `third_party/metamod-source` ([alliedmodders/metamod-source](https://github.com/alliedmodders/metamod-source), with its own submodules: KHook, amtl, manifests) | the Metamod plugin API and the hooking library |
 
 ```sh
-git clone --recurse-submodules <this repo>
-# or, in an existing clone:
-git submodule update --init --recursive
-
-make            # -> build/package/addons/{metamod/csrs.vdf, csrs/...}
-make deploy     # copies build/package/addons into DEPLOY_HOST:DEPLOY_PATH
+make            # -> build/package/ (addons/{metamod/csrs.vdf, csrs/...} + VERSION)
+make cli        # -> target/release/csrs
 ```
 
-The package contains `csrs.so`, the gamedata, and the SDK sources used to
-compile `.rs` plugins on the server.
+The package contains `csrs.so`, the gamedata, the SDK sources the supervisor
+builds plugins with, and `VERSION` (`<crate version>+<commit>`, `.dirty` with
+uncommitted changes). The supervisor installs it as a version of its own
+(`csrs server upgrade --from build/package`).
 
-## Testing a running server
+## The dev loop
 
-`tools/uitest.py` checks a live server end to end, the way a player would use
-it, with the fixtures of the `uitest` plugin (`examples/plugins/uitest`: one
-action per shape of form, views, every kind of menu tile, a window with every
-kit component; inert until the runner arms it):
+The dev server (`DEPLOY_HOST`, default `root@192.0.2.10`) runs the supervisor
+as `cs2server` under systemd (unit `csrs-main`, home `/home/cs2server/csrs`).
+
+```sh
+make deploy       # package → the VM → csrs server upgrade (the server restarts with it; WHEN=now|empty|free)
+make deploy-all   # also the csrs binary: stops the supervisor, installs both, starts it again
+```
+
+A change to the core or the shim needs `make deploy`; a change to the
+supervisor needs `make deploy-all`; a plugin is copied into
+`instances/main/plugins/` and the supervisor rebuilds and reloads it.
+
+On the server: `runuser -l cs2server -c "csrs server status"` (and `logs -f`,
+`console`, `exec <line>`, `crashes`, `events -f`...).
+
+## Testing
+
+| What | How |
+|---|---|
+| Unit tests | `cargo test --workspace` |
+| The supervisor, end to end without CS2 | `cargo test -p csrs-server --test supervisor`: a real supervisor on a temporary home with a fake `cs2` (`crates/csrs-server/fakegame/`) that speaks the link and can crash, hang, hold restarts and publish events. It covers start and link, the console, forwarded API routes, the event stream, crash → restart with the reason, quarantine, hang detection, holds and `free`/`empty` restarts, stop/start, shutdown |
+| Plugins | `csrs check` / `csrs test` (the fake host in `csrs::testing`) |
+| A live server | `tools/uitest.py` (below) |
+| The watchdog on a live server | the `chaos` plugin (below) |
+
+**`tools/uitest.py`** checks a live server end to end, the way a player would
+use it, with the fixtures of the `uitest` plugin (`examples/plugins/uitest`:
+one action per shape of form, views, every kind of menu tile, a window with
+every kit component; inert until the runner arms it):
 
 ```sh
 tools/uitest.py              # menu, forms, views, commands page, kit, HTTP API
@@ -53,30 +83,40 @@ tools/uitest.py --modes      # also practice / match mode (only when nobody is p
 tools/uitest.py -k inline -v # one check, showing every click
 ```
 
-It opens the menu for an empty player slot, presses buttons with
-`cr_uiclick`, reads back what the HUD entity holds for that slot (the classes
-and texts a client would be sent) and checks what each action was called
-with. It also checks the server log for errors during the run, and ends with
-the list of things only a person in game can check (what the client draws,
-typing in chat, `!bot`).
+It runs console commands through `csrs server exec` over SSH, opens the menu
+for an empty player slot, presses buttons with `cr_uiclick`, reads back what
+the HUD entity holds for that slot and checks what each action was called
+with. It also checks the csrs log for errors during the run, and ends with the
+list of things only a person in game can check.
+
+**`examples/plugins/chaos.rs`** breaks the server on purpose (only on a test
+server): copy it into `instances/main/plugins/`, then from the console
+`cr_chaos segv` (a crash in a plugin), `cr_chaos abort`, `cr_chaos hang 60`
+(no frames: the supervisor dumps and restarts), `cr_chaos restart [when]`,
+`cr_chaos hold` / `release`.
+
+`tools/stress-reload.sh N` hot-reloads the `stress` example N times and
+reports memory and mapped copies (1,500 reloads keep RSS flat with a single
+mapped copy). It still assumes the old LinuxGSM/tmux setup and needs porting
+to `csrs server exec`.
 
 ## Continuous integration
 
 `tools/ci.sh` (also `.github/workflows/ci.yml`) builds the workspace, runs the
-unit tests, runs `csrs check` and `csrs test` on every bundled and example
-plugin, and the Python tools' tests. Not covered: the C++ shim and anything
-needing CS2 (`tools/uitest.py` and the update watcher below, on the dev server).
+unit tests (the supervisor's fake-game test included), runs `csrs check` and
+`csrs test` on every bundled and example plugin, and the Python tools' tests.
+Not covered: the C++ shim and anything needing CS2 (`tools/uitest.py` on the
+dev server; the supervisor checks every CS2 update itself and writes a
+report).
 
-## Development
-
-`tools/console.sh "cr_plugins list" "cr_selftest"` sends console commands to
-the dev server (LinuxGSM) and prints the output. `tools/stress-reload.sh N`
-(run on the server) hot-reloads the `stress` example N times and reports memory
-and mapped copies; 1,500 reloads keep RSS flat with a single mapped copy.
+Gone: `tools/console.sh` (now `csrs server exec`), `tools/cs2_update_watch.sh`
+and its cron job (the supervisor's update handling),
+`tools/gamedata_check.py` (crates/csrs-gamedata; its tests moved with it).
 
 ## How hot reload works
 
-1. The new build is loaded from a unique file name and validated first.
+1. The supervisor builds the new version and sends `load`. The core loads it
+   from a unique file name and validates it first.
 2. The old version's `#[on_unload]` handlers run, its background threads are
    joined, its thread-local destructors run, its commands/events are
    unregistered and the library is `dlclose`d. `cr_plugins list` reports how
@@ -89,5 +129,5 @@ on the game thread run at unload and the plugin's pthread keys are deleted,
 which lets glibc really unmap each old copy (otherwise every reload would leak
 a copy and a pthread key, and the process aborts after ~1,000 reloads).
 
-Host-owned state (stores, pending timers) is untouched, and timers find
-their handler by name in the new version.
+Host-owned state (stores, pending timers, holds) is untouched, and timers
+find their handler by name in the new version.

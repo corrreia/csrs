@@ -1,6 +1,61 @@
 # Plan: csrs below the server (the supervisor)
 
-Status: proposal, revised twice on 2026-10-02 (second review: csrs is one bundle). Nothing here is built yet.
+Status: **built** (2026-10-02), on branch `supervisor`. Below is the plan as it
+was agreed (revised twice on 2026-10-02; second review: csrs is one bundle).
+How it works now: [architecture](architecture.md); how to run it:
+[server-admin](server-admin.md).
+
+## Built, and where it differs from this plan
+
+All phases (0–6) are implemented: crates/csrs-ipc (the link), crates/csrs-server
+(`csrs server ...`), crates/csrs-gamedata, crates/csrs-ext and the five
+extensions, the core's `link.rs`, the SDK's `csrs::server`, and the match
+plugin's hold and crash recovery. The dev VM was rebuilt on it (LinuxGSM and
+the cron watcher removed).
+
+Different from the plan:
+
+- **std threads, not tokio.** One thread owns the supervisor's state; the
+  pty, the link, HTTP connections and background jobs are threads that send it
+  events. The HTTP server is the small hand-written one the core had, moved.
+- **Plugin folder watching is a 1 s poll** on the supervisor's builder thread,
+  not inotify. It is off the game thread, which was the point.
+- **`+servercfgfile csrs-<name>/server.cfg`** instead of `+exec`: CS2 runs it at
+  every map start.
+- **The console's `exec`** writes to the pty and returns what the game printed
+  during `--wait` seconds, or until a line with `--until` text appears. It
+  doesn't go through the core (the `exec` link message exists but is unused;
+  exact capture through tier0's logging listeners wasn't tried).
+- **Builds before a start don't block**: the supervisor waits in a `building`
+  state (answering requests) until the builder reports back or
+  `[plugins] timeout` passes.
+- **A csrs upgrade that doesn't load** (no `hello` within `startup`) is rolled
+  back too, not only one that crashes.
+- `[updates.csrs]` is parsed but not used yet: `upgrade --when` decides.
+- Extensions shipped: csrs-webhook, csrs-discord, csrs-ntfy,
+  csrs-alertmanager, csrs-prometheus.
+
+The unknowns of §13, as far as they are answered:
+
+| Question | Answer |
+|---|---|
+| CS2 under a plain pty | works: console input and `quit` (verified on the dev VM; `tools/uitest.py` passes 27/27 through `csrs server exec`) |
+| Steam's UpToDateCheck | takes `PatchVersion` from `steam.inf` as is (`1.41.8.8`; verified) |
+| `servercfgfile` | exists in CS2 (verified) |
+| Frames while hibernating, `ServerHibernationUpdate` | the hook is in the shim; not tried live (the VM runs with `sv_hibernate_when_empty 0`) |
+| `tgkill(game thread, SIGABRT)` for hang dumps | tested against the fake game in CI; not yet live |
+| gdb dumps | not tried live; under Yama `ptrace_scope = 1` gdb (a child of the supervisor, not of the game) may be refused |
+| What the parent sees on a crash | the wait status and csrs's report; tested with the fake game, not yet with a real crash |
+| SteamCMD while the server runs | not needed: the server is always stopped first |
+| `mp_backup_round_file` paths | not tried; match's recovery uses the prefix it already set |
+
+Not yet verified on a live server: a real CS2 update through the supervisor,
+crash/hang recovery of the real game (quarantine, safe mode, vanilla), a csrs
+upgrade that rolls back, match recovery after a real crash, the private i386
+loader for SteamCMD (unit-tested; the VM has system 32-bit libraries), and the
+extensions against the real supervisor.
+
+---
 
 Today csrs only lives **inside** the game: Metamod loads `csrs.so`, and
 everything around the process is held together by LinuxGSM (install, start,

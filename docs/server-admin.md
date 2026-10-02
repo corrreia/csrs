@@ -1,41 +1,305 @@
-# Running csrs on a server
+# Running a server
 
-For server owners: install, manage plugins and permissions, settings, and what
-keeps a server healthy (crash reports, data safety, CS2 updates).
+For server owners. csrs is one bundle: the **supervisor** (`csrs server ...`)
+installs CS2, Metamod, MultiAddonManager and csrs, starts the game, watches
+it, restarts it and updates it; the **framework** runs inside the game and
+loads the plugins. Installing from nothing: [getting started](getting-started.md).
+How the two halves work together: [architecture](architecture.md).
 
-## Installing on a server
+`csrs.so` only works under its supervisor: started by hand (without the
+supervisor's `$CSRS_LINK`), it says so in the console and loads no plugins.
 
-1. Metamod:Source 2.0 (dev build 1467 or newer) with the usual
-   `Game csgo/addons/metamod` line in `game/csgo/gameinfo.gi`.
-   CS2 updates overwrite `gameinfo.gi`, so re-add that line after each update.
-2. Copy `build/package/addons` into `game/csgo/`.
-3. For `.rs` plugins, install Rust for the user running the server:
-   `curl https://sh.rustup.rs | sh -s -- -y --profile minimal`.
-   Prebuilt `.so` plugins don't need it.
-4. Consider `sv_hibernate_when_empty 0`: while the server hibernates no frames
-   run, so file watching and timers pause until someone joins.
+## The commands
 
-Check with `meta list` and `cr_plugins list`.
+`csrs server help` is the reference. All of them take `--home <dir>`
+(default `~/csrs`, or `$CSRS_HOME`).
+
+| Command | What it does |
+|---|---|
+| `init [--game <CS2 install>] [--import <old addons/csrs>]` | make a server home; use an existing CS2 install; take plugins, configs and data from an old install |
+| `install [--package <dir\|.tar.gz>] [--validate] [--rust] [--no-game]` | SteamCMD, CS2, Metamod, MultiAddonManager, the csrs package, the `gameinfo.gi` line; `--rust` installs Rust for building plugins |
+| `systemd [--user <name>]` | print a systemd unit (installing it is the one step that needs root) |
+| `config` | every setting in effect, each marked `# default` unless csrs.toml sets it |
+| `check` | csrs.toml, the files, versions, gamedata (every signature checked against the game files) |
+| `run` | the supervisor, in the foreground (systemd runs this) |
+| `status [--json]` | state, map, players, frame time, versions, holds, planned restarts, plugins, last crash |
+| `start` / `stop [reason]` | start or stop the game (a stopped server stays stopped across supervisor restarts) |
+| `restart [--when now\|empty\|free] [--in 5m] [reason]` | plan a restart (below) |
+| `cancel` | call off a planned restart or update |
+| `console` | the game's console: watch it and type commands; Ctrl-D leaves |
+| `exec <line>... [--wait <s>] [--until <text>]` | run console lines and print what they printed |
+| `logs [-f] [-n N] [--supervisor]` | the console's last lines (`-f` follows), or the supervisor's log |
+| `events [-f] [-n N] [--types a.*,b]` | the event log (below) |
+| `update [--check]` | update CS2 now, or only ask Steam |
+| `upgrade --from <dir\|.tar.gz> [--when now\|empty\|free]` | install a csrs package; the server restarts with it |
+| `rollback` | back to the previous csrs version |
+| `plugins [build <name>]` | plugin builds and their errors; build one again |
+| `backup` | back up now |
+| `crashes` | the crash history, quarantined plugins, safe mode |
+| `quarantine release <plugin>` | let a quarantined plugin load again |
+| `hold <id> <reason>` / `release <id>` | delay planned restarts / stop delaying them |
+| `extensions` | managed extensions and their state |
+
+Commands other than `init`, `install`, `run`, `systemd`, `config` and `check`
+talk to the running supervisor through its control socket
+(`run/supervisor.sock`, only this user can open it).
+
+In game (permissions in brackets): `cr_restart [now|empty|free] [reason]`
+(`csrs.server.restart`, default: when empty), `cr_server`
+(`csrs.server.status`: how the server started, planned restarts, holds,
+quarantined plugins).
+
+## The server home
+
+```
+~/csrs/
+  csrs.toml                     the supervisor's settings (below)
+  cs2/                          CS2 (SteamCMD's install folder: game/bin, game/csgo)
+  steamcmd/                     SteamCMD (+ a private 32-bit loader if the system has none)
+  packages/csrs/<version>/      csrs packages; current -> one of them, previous -> the one before
+  packages/metamod/, packages/multiaddonmanager/
+  instances/main/               everything that is yours (back this up)
+    plugins/                    the plugins (folders, .rs files, .so files)
+    configs/                    core.toml, permissions.toml, menu.toml, command_overrides.toml, lang/
+    data/                       stores of single-file plugins
+    cfg/                        server.cfg (runs at every map start), map cfgs
+    cache/                      plugin builds, prepared gamedata
+    logs/                       console-*.log, supervisor-*.log, csrs-*.log, crash-*.txt, hang-*.txt
+    backups/<YYYYMMDD>/         daily backups
+    events/                     the event log
+    reports/                    one report per CS2 update and csrs upgrade (latest.txt)
+    extensions/<name>/          each extension's own folder
+    supervisor-state.json       crash history, quarantine, last map
+  secrets/                      one file per secret (GSLT, tokens, webhooks), mode 0700
+  run/                          sockets and the heartbeat page
+```
+
+The game sees csrs through links the supervisor keeps in place:
+`cs2/game/csgo/addons/csrs` points at `packages/csrs/current/addons/csrs`, and
+`cs2/game/csgo/cfg/csrs-main` at `instances/main/cfg`. The CS2 folder is
+disposable: `csrs server install` puts it back.
+
+## csrs.toml
+
+Every key has a default; an empty file is a working setup. `csrs server config`
+prints all of them, `csrs server check` refuses bad values with the reason
+(unknown keys are refused too, so typos don't go unnoticed). Durations are
+written `"15s"`, `"5m"`, `"2h30m"`, `"1d"`; `""` or `"off"` turns a limit off.
+
+| Section | Keys (default) |
+|---|---|
+| `[paths]` | `game` (`"cs2"`), `packages`, `instances`, `steamcmd`, `secrets`, `run`: relative to the home, or absolute (`game` can point at an existing install) |
+| `[server]` | `name` (`"main"`: the instance, and the `server` permission context), `ip` (`"0.0.0.0"`), `port` (27015), `maxplayers` (16), `map` (`"de_dust2"`: the first start), `restore_map` (true: after a restart, the map that was running), `args` (`[]`: anything else for the command line), `gslt` (`"gslt"`: file in secrets/ with the Game Server Login Token), `web_api_key` (`"webapi"`: file in secrets/, `-authkey` for workshop maps), `env` (`{}`), `no_hibernation` (true: `sv_hibernate_when_empty 0`) |
+| `[addons]` | `client` (`["3810441827"]`, the csrs UI addon: workshop items every player downloads), `server` (`[]`: items the server mounts), `extra` (more lines for MultiAddonManager's cfg) |
+| `[watchdog]` | `startup` (`"3m"`: csrs must connect within this), `hang` (`"15s"`: no frame for this long = hung), `map_change` (`"5m"`: the limit while a map loads), `stop_grace` (`"30s"`: after `quit`, before SIGTERM), `backoff` (`["5s", "15s", "1m", "5m"]`: waits between restarts after crashes), `hang_dump` (`"auto"`: gdb if installed, then the crash handler; `"gdb"`, `"signal"`, `"off"`) |
+| `[crashes]` | `quarantine` (`{ enabled = true, crashes = 2, of_last = 3, within = "1h" }`), `rollback_after_upgrade` (`"1h"`), `safe_mode` (`{ enabled = true, crashes = 3, within = "10m" }`), `vanilla_fallback` (true), `reset_after` (`"1h"`), `keep_reports` (50) |
+| `[restart]` | `schedule` (`[]`, e.g. `[{ at = "05:00", when = "empty", max_wait = "2h" }]`), `max_hold` (`"3h"`: how long holds may delay a restart), `notice` (`["5m", "1m", "30s", "10s"]`: what players are told before a planned restart) |
+| `[updates.cs2]` | `check_every` (`"5m"`), `policy` (`"when_empty"`; `asap`, `when_free`, `window`, `manual`), `window` (`""`, for `policy = "window"`: `"04:00-07:00"`), `max_wait` (`"2h"`), `validate` (false), `if_csrs_broken` (`"vanilla"`: keep CS2 running without csrs; or `"stop"`) |
+| `[updates.csrs]` | the same keys; not used yet (`upgrade --when` decides when an upgrade restarts) |
+| `[versions]` | `metamod` (`"2.0.0-git1472"`), `multiaddonmanager` (`"1.6.2"`), `multiaddonmanager_runtime` (`"steamrt3"`), `keep` (3 csrs versions kept) |
+| `[steamcmd]` | `app` (730), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
+| `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token) |
+| `[plugins]` | `watch` (true: rebuild and reload on change), `build_before_start` (true), `cargo` (`""`: ~/.cargo/bin/cargo, then PATH), `strip` (false: no debug info, smaller but backtraces lose file:line), `priority` (`"idle"`; `low`, `normal`: how builds compete with the game for the CPU), `timeout` (`"15m"`) |
+| `[gamedata]` | `feed` (`"https://gamedata.cssharp.dev/latest.json"`; `""` = never) |
+| `[backups]` | `enabled` (true), `daily` (`"04:30"`), `keep_days` (7) |
+| `[logs]` | `keep_days` (14), `events_keep_days` (7) |
+| `[extensions.<name>]` | `enabled`, `run`, `events`, `allow`, `config`, `env` (below) |
+
+What happens in game stays in the instance's `configs/core.toml`: command
+prefix and chat triggers, the `server` permission context, the UI kit.
+Secrets are always files in `secrets/`, never values in csrs.toml.
+
+## Restarts, holds and notices
+
+A restart can be asked for by an admin (`csrs server restart`, `cr_restart`,
+the API), a schedule (`[restart] schedule`), a CS2 update, a csrs upgrade, a
+plugin (`ctx.server().restart`) or an extension with the `restart` scope. It
+happens:
+
+- `now`: right away;
+- `empty`: when no human is on;
+- `free`: when nothing holds it.
+
+`--in 5m` (or a schedule's `max_wait`, an update's `max_wait`) sets a deadline:
+then it happens anyway. While people play, they are told at each `notice`
+step ("Server restart in 1 min: ..."), in their language, and plugins get
+`#[on_restart_notice]`. A `free` restart waits at most `[restart] max_hold`.
+
+**Holds**: a plugin or extension says "not now" with a reason (the match plugin
+holds while a match is running). `status` lists them; `hold`/`release` from
+the shell. A hold older than `max_hold` expires.
+
+Before stopping, the game gets a last word: plugins run `#[on_server_stopping]`,
+stores are flushed, then `quit`; after `stop_grace` SIGTERM, 10 s later
+SIGKILL. The server comes back on the map that was running (`restore_map`).
+
+## CS2 updates
+
+Every `check_every` the supervisor asks Steam whether the installed version
+(`PatchVersion` in `steam.inf`) is still current; a `MasterRequestRestart` in
+the console makes it ask at once. When an update is out:
+
+1. the event `update.available`; the update is planned per `policy`
+   (`when_empty` by default, at the latest after `max_wait`; `manual` only
+   reports it: run `csrs server update`);
+2. graceful stop, SteamCMD `app_update`, the Metamod line back into
+   `gameinfo.gi`, every signature checked against the new files (broken ones
+   taken from `[gamedata] feed` only if they match exactly once);
+3. start, then `cr_selftest`, the gamedata state and the plugin states over the
+   link;
+4. a report in `instances/main/reports/` (`latest.txt` points at the newest)
+   and the event `update.finished` with `ok`.
+
+If csrs doesn't load after the update, `if_csrs_broken` decides: keep CS2
+running without it (`vanilla`, the default: players keep a server) or stop.
+
+## Upgrades: csrs, Metamod, MultiAddonManager
+
+```sh
+csrs server upgrade --from build/package --when empty
+```
+
+unpacks the package as a new version in `packages/csrs/`, points `current` at
+it (the running server keeps the old one mapped), checks the gamedata, and
+restarts per `--when`; then the same checks and report as an update. If the
+new version doesn't load, or crashes within `[crashes] rollback_after_upgrade`,
+the supervisor goes back to the previous version by itself
+(`upgrade.rolled_back`). `csrs server rollback` does it by hand.
+
+Metamod and MultiAddonManager are pinned in `[versions]`: change the version
+and run `csrs server install --no-game` (with the supervisor stopped).
+
+## Crashes and hangs
+
+When the game crashes (in a plugin, the core or the game), csrs's crash handler
+writes `logs/crash-<time>.txt` first: the signal and address, **the plugin
+whose code was running**, a backtrace, csrs and CS2 versions, the loaded
+plugins and the last 100 log lines. The supervisor then adds a symbolized
+backtrace (function and `file:line`, through `addr2line`), publishes
+`server.crashed` and starts the server again after the `backoff`, on the same
+map. Plugins can ask why their server started (`ctx.server().start()`); the
+match plugin uses it to bring a running match back at its last round backup.
+
+**Hangs**: the game thread bumps a counter on a shared page every frame. No
+frame for `[watchdog] hang` (15 s; `map_change` while a map loads) means the
+server is stuck: the supervisor dumps every thread with gdb if it is installed,
+then sends SIGABRT to the game thread, so the crash handler writes that
+thread's stack and the plugin that was running, and restarts it
+(`server.hung`). While the server hibernates (empty, with
+`no_hibernation = false`) no frames run and nothing is counted as a hang.
+
+**Crash loops** (`[crashes]`, every rule can be turned off):
+
+| Pattern (defaults) | What happens |
+|---|---|
+| the same plugin named in 2 of the last 3 crashes within an hour | it is **quarantined**: not loaded again, `cr_plugins list` says why; `csrs server quarantine release <plugin>` or `cr_plugins release <plugin>` |
+| crashes within an hour of a csrs upgrade | **rollback** to the previous csrs version |
+| 3 crashes in 10 minutes, no plugin named | **safe mode**: the next start loads no plugins |
+| still crashing in safe mode | **vanilla**: CS2 without Metamod and csrs |
+| an hour without a crash | the counters reset; after `reset_after` in safe mode or vanilla the next start is a normal one |
+
+`csrs server crashes` shows all of it; `cr_crashes` in the console lists the
+reports. If csrs never connects after a start (`[watchdog] startup`), the
+supervisor reports `csrs.not_loaded` with the reason it finds in the console
+(Metamod not loaded, csrs failed to load).
+
+## The HTTP API
+
+The supervisor serves it on `[api] bind` (`127.0.0.1:27080`). Plugin routes go
+to the game over the link; the supervisor's own routes answer even while the
+game is down (`/api/server` then says why, and plugin routes answer 503).
+
+- **Plugin actions** (from the game): `GET /api`, `/api/openapi.json`,
+  `/api/server`, `/api/plugins`, `GET /api/<plugin>`, `POST /api/<plugin>/<action>`,
+  `GET /api/<plugin>/<view>`. Calls run as the server console.
+- **The supervisor**: `GET /api/supervisor` (status), `POST /api/supervisor/`
+  `start`, `stop`, `restart` (`{"when", "in", "reason"}`), `cancel`, `update`
+  (`{"check": true}`), `upgrade` (`{"from", "when"}`), `rollback`, `backup`,
+  `hold` / `release` (`{"id", "reason"}`), `exec` (`{"lines": [...], "wait", "until"}`),
+  `quarantine/release` (`{"plugin"}`), `plugins/build` (`{"key"}`);
+  `GET /api/supervisor/crashes`, `extensions`, `plugins`, `logs?n=200`,
+  `config`, `console` (server-sent events).
+- **Events**: `GET /api/events?since=<seq>&types=server.*,update.*` (server-sent
+  events), `/api/events/last`, `/api/events/recent?n=50`.
+
+Who may do what:
+
+- without a token (`[api] token` empty): everything, but the API only listens
+  on a loopback address and refuses web browsers (requests with an `Origin`)
+  and other host names (DNS rebinding);
+- with an admin token (16+ characters, in a file in `secrets/`): every request
+  needs `Authorization: Bearer <token>`; only then may `bind` be a public
+  address, and browsers may call it;
+- an extension's token: only its scopes (below);
+- the control socket (`csrs server ...`): everything.
+
+## Events and extensions
+
+Everything that happens goes into the event log
+(`instances/main/events/`, kept `events_keep_days`), numbered: `server.starting`,
+`server.started`, `server.stopped`, `server.crashed`, `server.hung`,
+`server.not_started`, `csrs.not_loaded`, `plugin.quarantined`,
+`restart.scheduled`, `restart.cancelled`, `restart.held`, `update.available`,
+`update.finished`, `upgrade.finished`, `upgrade.rolled_back`, `backup.created`,
+from the game `player.connected`, `player.disconnected`, `map.started`,
+`plugin.loaded`, `plugin.failed`, and what plugins publish as `<plugin>.<kind>`
+(`match.ended`). `csrs server events -f` follows it.
+
+**Extensions** are separate programs that react to events and call the API:
+notifications, alerting, metrics. A broken one can't take the supervisor down.
+csrs ships `csrs-webhook`, `csrs-discord`, `csrs-ntfy`, `csrs-alertmanager` and
+`csrs-prometheus` ([extensions/README.md](../extensions/README.md), each with
+its own README). Enable one in csrs.toml:
+
+```toml
+[extensions.discord]
+enabled = true
+run = "extensions/csrs-discord"            # the program, relative to the home
+events = ["server.*", "update.*", "plugin.quarantined", "match.ended"]
+allow = ["events"]                          # what its token may do
+config = { webhook = "discord-webhook" }    # passed to it as JSON; names a file in secrets/
+```
+
+Build the program (`cargo build --release -p csrs-discord`) and copy it to
+`~/csrs/extensions/csrs-discord`; `enabled` is false unless set. The
+supervisor starts it with its token and config, restarts it with a backoff
+when it exits, and shows it in `csrs server extensions`. Scopes for `allow`:
+`events`, `status`, `actions` (or `actions:<plugin>.*`), `hold`, `restart`,
+`console`, `admin`. An extension that remembers where it stopped in the event
+log gets every event once it is back, even the ones from while it was
+restarting. Programs that run elsewhere use an admin token and
+`GET /api/events` the same way.
 
 ## Plugin management
 
+The supervisor watches `instances/main/plugins/` (once a second), builds what
+changed (source plugins with `[plugins] cargo`, at idle CPU priority) and tells
+the game to load it: a hot reload. A build that fails keeps the running
+version. Before every start all plugins are built first
+(`build_before_start`), so the server comes up with them ready.
+
 ```
-cr_plugins list | info <name> | load <name> | unload <name> | reload [name] | errors [name]
+csrs server plugins               # builds: ok, building, failed (with the compiler's error)
+csrs server plugins build <name>  # build one again
+```
+
+In the game console:
+
+```
+cr_plugins list | info <name> | load <name> | unload <name> | reload [name] | errors [name] | release <name>
 cr_selftest     # checks gamedata offsets/signatures, schema fields, entity system,
-                # event manager and the usermessage pipeline; run it after CS2 updates
+                # event manager and the usermessage pipeline
 cr_help
 ```
 
-With `auto_reload = true` (default, `configs/core.toml`) the host watches
-`plugins/` every second: new files load, changed files hot-reload, deleted
-files unload. A build that fails to compile or load never replaces the
-running version; the error is logged and shown by `cr_plugins errors`.
+`load`/`reload` ask the supervisor to build again; `unload` keeps a plugin
+unloaded until its files change; `release` lets a quarantined plugin load.
 `cr_plugins list` also shows plugins waiting for or blocked by their
 dependencies, and `cr_plugins info <name>` the whole manifest.
 
 ## Permissions
 
-`addons/csrs/configs/permissions.toml`, reloaded when it changes:
+`instances/main/configs/permissions.toml`, reloaded when it changes:
 
 ```toml
 [groups.default]
@@ -76,7 +340,7 @@ comment above every setting), and every plain setting is also a console
 variable `crs_<plugin>_<setting>` for `server.cfg`, map cfgs and the console:
 
 ```
-crs_match_knife_round 0        // in server.cfg, a map cfg, or the console
+crs_match_knife_round 0        // in instances/main/cfg/server.cfg, a map cfg, or the console
 cr_settings match              // current values, and which differ from config.toml
 cr_settings match save         // write the current values into config.toml
 cr_settings match reset        // back to config.toml's values
@@ -85,7 +349,7 @@ cr_settings match reset        // back to config.toml's values
 Values set from cfg files or the console last until the server restarts;
 `config.toml` holds the starting values. Details: [writing plugins: settings](writing-plugins.md#settings-configtoml-and-crs_plugin_setting-for-servercfg).
 
-## Data safety
+## Backups and data safety
 
 Plugin stores (`ctx.store()`: bans, lineups, match history...) are kept safe:
 every change is appended to `store.journal` the moment it's made, so a crash
@@ -93,54 +357,33 @@ loses nothing (the journal is replayed at the next load); the full
 `store.json` is written every few seconds to a temporary file, synced to disk
 and renamed over the old one; a `store.json` that can't be read is kept aside
 as `store.json.corrupt-<time>` and the newest backup is used instead of
-starting empty. Every day `backups/<YYYYMMDD>/` gets every plugin's
-`store.json` and `config.toml` and `permissions.toml`; 7 days are kept.
+starting empty.
 
-## Crash reports
+The supervisor backs up every day at `[backups] daily` (and on
+`csrs server backup`): `instances/main/backups/<YYYYMMDD>/` gets every
+plugin's `store.json` and `config.toml`, `permissions.toml` and the other
+configs, the instance's cfg files and csrs.toml; `keep_days` (7) are kept.
 
-If the server dies on a crash (in a plugin, the core or the game), csrs writes
-`logs/crash-<time>.txt` first: the signal and address, **the plugin whose code
-was running**, a backtrace, csrs/CS2 versions, the loaded plugins and the last
-100 log lines; then the game's own crash handling runs as before. At the next
-start the core logs that the server crashed and adds a symbolized backtrace to
-the report (function names and `file:line`, through `addr2line`). `cr_crashes`
-lists the last reports. Copies of plugin libraries a crashed or killed process
-left in `cache/loaded/` are removed at startup.
+## Logs
 
-## Surviving CS2 updates
+| File (in `instances/main/logs/`) | What |
+|---|---|
+| `console-<date>.log` | everything the game printed (and what was typed: `> line`) |
+| `supervisor-<date>.log` | the supervisor: starts, stops, crashes, builds, updates, extensions' output |
+| `csrs-<date>.log` | the framework inside the game |
+| `crash-<time>.txt`, `hang-<time>.txt` | crash reports, gdb dumps of hangs |
 
-(What is still to do, up to a fully unattended pipeline: `TODO.md`.)
-
-Signatures (byte patterns of game functions) and offsets break when Valve
-changes the game. Two tools:
-
-- `tools/gamedata_check.py --game <server>/game <gamedata.json files>` checks,
-  without running the game, that every signature matches exactly once in the
-  new binaries (none: the function changed; several: the pattern is too short).
-- **The core repairs broken signatures itself**: when one isn't found at
-  startup, it takes the same-named signature from CounterStrikeSharp's
-  published gamedata (`gamedata_feed` in core.toml, default
-  `https://gamedata.cssharp.dev/latest.json`, `""` turns it off), but only if
-  that pattern matches exactly once in the running game. Fixes are cached per
-  CS2 build (`gamedata/gamedata.feed.json`). Offsets can't be verified that
-  way, so differences are only reported. `cr_gamedata` shows every signature
-  and where fixes came from; `cr_gamedata update` checks the feed now.
-- `tools/cs2_update_watch.sh --install root@<server>` installs an hourly job on
-  a test server: it updates CS2 (LinuxGSM), and for each new build puts back
-  the Metamod line updates remove from `gameinfo.gi`, restarts, runs the
-  signature check, `cr_selftest` (offsets, schema, engine interfaces) and lists
-  plugins that didn't load. Reports: `/root/csrs-update-reports/<build>.txt`
-  (`latest.txt`), one line in syslog (`journalctl -t csrs-watch`).
+Kept `[logs] keep_days` (14). Under systemd the supervisor's lines are also in
+`journalctl -u csrs-main`.
 
 ## Notes and limits
 
-- Updating `csrs.so` itself needs a server restart (it stays pinned in memory
-  so it can be unloaded safely); plugins hot-reload without one.
-- Load csrs at server start (via Metamod), not with a late `meta load`:
-  game events are captured when the engine loads its event files at startup.
+- A new `csrs.so` needs a server restart (it stays pinned in memory so it can
+  be unloaded safely); `upgrade` does that restart for you. Plugins hot-reload
+  without one. A new supervisor binary needs the supervisor restarted, which
+  restarts the game.
 - Printing to bots is skipped (they have no network channel).
-- Single-file plugins get `serde` (with `derive`) automatically, so
-  `#[derive(Serialize, Deserialize)]` from the prelude works.
+- Single-file plugins get `serde` (with `derive`) automatically.
 - Linux only; Windows servers are not a goal.
-- On-screen UI only renders for players who have the `csrs_ui` addon; check
-  `ui::enabled(p)` and fall back to chat menus.
+- On-screen UI only renders for players who have the `csrs_ui` addon; plugins
+  check `ui::enabled(p)` and fall back to chat menus.

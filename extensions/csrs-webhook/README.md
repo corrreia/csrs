@@ -5,6 +5,7 @@ system's incoming webhook, an automation tool.
 
 ```toml
 [extensions.webhook]
+enabled = true
 run = "extensions/csrs-webhook"
 events = ["server.*", "update.*", "match.ended"]
 allow = ["events"]

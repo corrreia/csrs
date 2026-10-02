@@ -4,6 +4,7 @@ A `/metrics` endpoint for Prometheus.
 
 ```toml
 [extensions.prometheus]
+enabled = true
 run = "extensions/csrs-prometheus"
 allow = ["events", "status"]
 config = { bind = "127.0.0.1:9187" }
