@@ -74,6 +74,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-alertmanager"
+version = "0.1.0"
+dependencies = [
+ "csrs-ext",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "csrs-build"
 version = "0.1.0"
 dependencies = [
@@ -88,6 +97,7 @@ version = "0.1.0"
 dependencies = [
  "csrs-abi",
  "csrs-build",
+ "csrs-server",
 ]
 
 [[package]]
@@ -105,6 +115,24 @@ dependencies = [
  "serde_json",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "csrs-discord"
+version = "0.1.0"
+dependencies = [
+ "csrs-ext",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "csrs-ext"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -135,11 +163,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-ntfy"
+version = "0.1.0"
+dependencies = [
+ "csrs-ext",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "csrs-perms"
 version = "0.1.0"
 dependencies = [
  "serde",
  "toml",
+]
+
+[[package]]
+name = "csrs-prometheus"
+version = "0.1.0"
+dependencies = [
+ "csrs-ext",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "csrs-server"
+version = "0.1.0"
+dependencies = [
+ "csrs-abi",
+ "csrs-build",
+ "csrs-gamedata",
+ "csrs-ipc",
+ "libc",
+ "serde",
+ "serde_json",
+ "toml",
+ "ureq",
+]
+
+[[package]]
+name = "csrs-webhook"
+version = "0.1.0"
+dependencies = [
+ "csrs-ext",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

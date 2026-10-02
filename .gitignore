@@ -5,3 +5,4 @@ __pycache__/
 # Runtime data and server-side settings written by plugins
 /plugins/*/data/
 /examples/plugins/*/data/
+.claude/worktrees/

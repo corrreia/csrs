@@ -12,6 +12,13 @@ members = [
     "crates/csrs-cli",
     "crates/csrs-ipc",
     "crates/csrs-gamedata",
+    "crates/csrs-server",
+    "crates/csrs-ext",
+    "extensions/csrs-webhook",
+    "extensions/csrs-discord",
+    "extensions/csrs-ntfy",
+    "extensions/csrs-alertmanager",
+    "extensions/csrs-prometheus",
 
 ]
 
