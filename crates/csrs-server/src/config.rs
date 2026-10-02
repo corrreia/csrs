@@ -231,11 +231,14 @@ pub struct UpdatePolicy {
     pub validate: bool,
     /// csrs doesn't load after the update: vanilla (keep CS2 running) | stop
     pub if_csrs_broken: String,
+    /// `[updates.csrs]` only: a release manifest (`{"version", "url", "sha256"}`)
+    /// to install new csrs versions from ("" = none: `csrs server upgrade` only).
+    pub channel: String,
 }
 
 impl Default for UpdatePolicy {
     fn default() -> Self {
-        UpdatePolicy { check_every: "5m".into(), policy: "when_empty".into(), window: String::new(), max_wait: "2h".into(), validate: false, if_csrs_broken: "vanilla".into() }
+        UpdatePolicy { check_every: "5m".into(), policy: "when_empty".into(), window: String::new(), max_wait: "2h".into(), validate: false, if_csrs_broken: "vanilla".into(), channel: String::new() }
     }
 }
 

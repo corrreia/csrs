@@ -46,6 +46,35 @@ fn lock(home: &Home) -> Result<std::fs::File, String> {
     Ok(f)
 }
 
+/// The bundle's supervisor: a csrs package carries the `csrs` binary it was
+/// built with, and the supervisor runs that one (systemd only launches it).
+pub fn bundle_binary(home: &Home) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let b = home.csrs_current().join("csrs");
+    let m = std::fs::metadata(&b).ok()?;
+    (m.is_file() && m.permissions().mode() & 0o111 != 0).then(|| std::fs::canonicalize(&b).unwrap_or(b))
+}
+
+/// Runs the package's supervisor instead of this binary, if they differ.
+fn trampoline(home: &Home) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    if std::env::var_os("CSRS_TRAMPOLINED").is_some() {
+        unsafe { std::env::remove_var("CSRS_TRAMPOLINED") };
+        return Ok(());
+    }
+    if std::env::var_os("CSRS_NO_BUNDLE").is_some() {
+        return Ok(());
+    }
+    let Some(b) = bundle_binary(home) else { return Ok(()) };
+    if std::fs::canonicalize("/proc/self/exe").ok().as_deref() == Some(b.as_path()) {
+        return Ok(());
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    eprintln!("csrs: running the csrs package's supervisor ({})", b.display());
+    let err = std::process::Command::new(&b).args(&args).env("CSRS_TRAMPOLINED", "1").exec();
+    Err(format!("exec {}: {err}", b.display()))
+}
+
 fn bind_unix(path: &std::path::Path) -> Result<UnixListener, String> {
     let _ = std::fs::remove_file(path);
     let l = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -63,6 +92,13 @@ pub fn run(home: Home) -> Result<(), String> {
         return Err(format!("{} has problems:\n  {}", home.config_file.display(), problems.join("\n  ")));
     }
     home.make_dirs().map_err(|e| e.to_string())?;
+    trampoline(&home)?;
+    for s in [home.control_socket(), home.link_socket()] {
+        // sockaddr_un holds 108 bytes.
+        if s.as_os_str().len() > 100 {
+            return Err(format!("{} is too long for a Unix socket (100 characters at most): set [paths] run to a shorter folder", s.display()));
+        }
+    }
     let _lock = lock(&home)?;
     util::log_init(&home.logs());
     util::prune_dated(&home.logs(), "console-", ".log", home.cfg.logs.keep_days);

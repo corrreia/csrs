@@ -5,6 +5,8 @@
 #                   server restarts with it, WHEN=now|empty|free, default now)
 #   make deploy-all also the csrs binary, and restart the supervisor (systemd)
 #   make deploy-supervisor  only the csrs binary: `csrs server reload` (the game keeps running)
+#   make release    build/release/csrs-<version>.tar.gz + latest.json (for [updates.csrs] channel;
+#                   RELEASE_URL: where the tarball will be, default: next to latest.json)
 #   make addon      compile the Panorama UI addon (addon/) into build/csrs_ui/csrs_ui.vpk
 #                   (+ loose files in build/csrs_ui/game), no Workshop Tools needed
 
@@ -57,7 +59,7 @@ RUST_LIB := target/release/libcsrs_core.a
 LIBS := $(SDK)/lib/linux64/interfaces.a $(SDK)/lib/linux64/mathlib.a $(SDK)/lib/linux64/release/libprotobuf.a \
 	-L$(SDK)/lib/linux64 -ltier0 -lgcc_s -lpthread -ldl -lm -lrt
 
-.PHONY: all rust cli deploy deploy-all deploy-supervisor clean package addon workshop
+.PHONY: all rust cli deploy deploy-all deploy-supervisor release clean package addon workshop
 
 all: $(BIN)/csrs.so package
 
@@ -87,7 +89,7 @@ $(BIN)/csrs.so: $(OBJS) rust shim/exports.map
 
 SDK_CRATES := csrs csrs-abi csrs-macros
 
-package: $(BIN)/csrs.so
+package: $(BIN)/csrs.so cli
 	@mkdir -p $(PKG)/metamod $(PKG)/csrs/gamedata $(PKG)/csrs/sdk $(PKG)/csrs/plugins
 	cp shim/csrs.vdf $(PKG)/metamod/csrs.vdf
 	cp gamedata/gamedata.json $(PKG)/csrs/gamedata/gamedata.json
@@ -95,6 +97,8 @@ package: $(BIN)/csrs.so
 	for c in $(SDK_CRATES); do mkdir -p $(PKG)/csrs/sdk/$$c && cp -r crates/$$c/Cargo.toml crates/$$c/src $(PKG)/csrs/sdk/$$c/ && if [ -f crates/$$c/build.rs ]; then cp crates/$$c/build.rs $(PKG)/csrs/sdk/$$c/; fi; done
 	python3 tools/fix_sdk_manifests.py $(PKG)/csrs/sdk
 	echo "$(VERSION)" > $(OUT)/package/VERSION
+	# The bundle: the supervisor that goes with this csrs.so.
+	cp target/release/csrs $(OUT)/package/csrs
 
 cli:
 	$(CARGO) build --release -p csrs-cli
@@ -112,7 +116,15 @@ deploy-all: all cli
 
 deploy-supervisor: cli
 	scp -q target/release/csrs $(DEPLOY_HOST):/tmp/csrs.new
-	ssh $(DEPLOY_HOST) 'install -m 755 /tmp/csrs.new /usr/local/bin/csrs && runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) reload'
+	ssh $(DEPLOY_HOST) 'install -m 755 /tmp/csrs.new /usr/local/bin/csrs && install -o $(DEPLOY_USER) -m 755 /tmp/csrs.new $(DEPLOY_HOME)/packages/csrs/current/csrs && runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) reload'
+
+RELEASE_URL ?=
+release: all
+	@mkdir -p $(OUT)/release
+	tar -C $(OUT) -czf $(OUT)/release/csrs-$(VERSION).tar.gz package
+	python3 -c 'import hashlib,json,sys; v,f,u=sys.argv[1:4]; s=hashlib.sha256(open(f,"rb").read()).hexdigest(); n=f.rsplit("/",1)[-1]; json.dump({"version": v, "url": (u.rstrip("/")+"/"+n) if u else n, "sha256": s}, open(sys.argv[4],"w"), indent=2)' \
+		"$(VERSION)" $(OUT)/release/csrs-$(VERSION).tar.gz "$(RELEASE_URL)" $(OUT)/release/latest.json
+	@cat $(OUT)/release/latest.json; echo
 
 addon:
 	python3 tools/panorama/build_addon.py addon -o $(OUT)/csrs_ui/csrs_ui.vpk --out-dir $(OUT)/csrs_ui/game

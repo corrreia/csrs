@@ -79,6 +79,8 @@ pub enum Job {
     BuiltForStart(String),
     /// Another instance's CS2 update finished: start now.
     UpdateLockFree(StartReason),
+    /// The release channel: a new version downloaded (version, file), or nothing new.
+    Channel(Result<Option<(String, PathBuf)>, String>),
     Backup(Result<String, String>),
 }
 
@@ -128,6 +130,8 @@ struct Saved {
     stopped: bool,
     restarts: u64,
     last_backup_day: String,
+    /// csrs versions that failed (rolled back): never installed from the channel again.
+    failed_versions: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -223,6 +227,15 @@ struct Checks {
     deadline: Instant,
 }
 
+/// A planned restart and a report in progress, carried through a re-exec.
+#[derive(Serialize, Deserialize, Default)]
+struct Carried {
+    planned: Option<(String, When, Option<u64>, String, String, StartReason)>,
+    checks: Option<(String, String, String, Vec<String>, u32)>,
+    /// No game was running: start it with this reason.
+    start: Option<StartReason>,
+}
+
 /// What a re-executed supervisor needs to take over the running game.
 #[derive(Serialize, Deserialize)]
 pub struct Handoff {
@@ -238,6 +251,8 @@ pub struct Handoff {
     ready: bool,
     plugins: Vec<PluginBrief>,
     holds: Vec<(String, String, String, u64)>,
+    #[serde(default)]
+    carried: Carried,
 }
 
 pub struct Sup {
@@ -268,6 +283,10 @@ pub struct Sup {
     last_status_sent: Instant,
     /// How long the previous game process ran (for the next start info).
     last_uptime: u64,
+    next_channel_check: Instant,
+    channel_busy: bool,
+    /// The previous supervisor process (a reload) wants the game started like this.
+    carried_start: Option<StartReason>,
 }
 
 fn now() -> Instant {
@@ -308,6 +327,9 @@ impl Sup {
             next_backup,
             last_status_sent: now(),
             last_uptime: 0,
+            next_channel_check: now() + Duration::from_secs(60),
+            channel_busy: false,
+            carried_start: None,
         }
     }
 
@@ -368,6 +390,11 @@ impl Sup {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let _ = std::fs::remove_file(path);
         let h: Handoff = serde_json::from_str(&text).map_err(|e| format!("handoff: {e}"))?;
+        self.restore_carried(h.carried);
+        if h.pid == 0 {
+            // No game was running.
+            return Ok(());
+        }
         if unsafe { libc::kill(h.pid, 0) } != 0 {
             return Err(format!("the game (pid {}) is gone", h.pid));
         }
@@ -433,12 +460,38 @@ impl Sup {
         Ok(())
     }
 
+    fn restore_carried(&mut self, c: Carried) {
+        if let Some((kind, when, deadline, reason, by, start)) = c.planned {
+            info!("the planned {kind} ({reason}) carries on");
+            self.planned = Some(Planned { kind, when, window: String::new(), deadline, reason, by, sent: Vec::new(), after: After::Restart(start), created: unix_now() });
+        }
+        if let Some((kind, from, to, lines, problems)) = c.checks {
+            self.checks = Some(Checks { kind, from, to, lines, pending: Vec::new(), problems, deadline: now() + Duration::from_secs(900) });
+        }
+        self.carried_start = c.start;
+    }
+
+    fn carry(&self) -> Carried {
+        let planned = self.planned.as_ref().and_then(|p| match &p.after {
+            After::Restart(r) => Some((p.kind.clone(), p.when, p.deadline, p.reason.clone(), p.by.clone(), r.clone())),
+            _ => {
+                warn!("the planned {} can't be carried through the reload; ask for it again", p.kind);
+                None
+            }
+        });
+        let checks = self.checks.as_ref().map(|c| (c.kind.clone(), c.from.clone(), c.to.clone(), c.lines.clone(), c.problems));
+        Carried { planned, checks, start: None }
+    }
+
     /// `csrs server reload`: exec the binary again, handing the game over.
-    fn reexec(&mut self) -> Result<(), String> {
+    /// The binary is the csrs package's own (the bundle), else the one running.
+    fn reexec(&mut self, start: Option<StartReason>) -> Result<(), String> {
         use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
         let handoff_path = self.home().run.join(format!("{}.handoff.json", self.home().name()));
         let holds: Vec<(String, String, String, u64)> = self.holds.iter().filter(|h| !h.from_core).map(|h| (h.id.clone(), h.by.clone(), h.reason.clone(), h.since)).collect();
+        let mut carried = self.carry();
+        carried.start = start;
         let fd = match &self.run {
             Run::Running(p) if p.stopping.is_none() => {
                 let fd = p.input.as_raw_fd();
@@ -455,6 +508,7 @@ impl Sup {
                     ready: p.ready,
                     plugins: p.plugins.clone(),
                     holds,
+                    carried,
                 };
                 std::fs::write(&handoff_path, serde_json::to_string(&h).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
                 unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
@@ -463,21 +517,19 @@ impl Sup {
             Run::Running(_) => return Err("the server is stopping".into()),
             Run::Busy(w) => return Err(format!("busy: {w}")),
             Run::Building { .. } => return Err("building plugins for a start".into()),
-            _ => None,
+            _ => {
+                let h = Handoff { pid: 0, fd: -1, started_unix: 0, uptime: 0, start: StartInfo::default(), map: String::new(), vanilla: false, safe_mode: false, hello: None, ready: false, plugins: Vec::new(), holds, carried };
+                std::fs::write(&handoff_path, serde_json::to_string(&h).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                None
+            }
         };
-        if self.planned.is_some() {
-            warn!("a planned restart is dropped by the reload; ask for it again if it's still wanted");
-        }
         self.ext.stop_all();
         self.save();
         let args: Vec<String> = std::env::args().collect();
-        let exe = args.first().cloned().unwrap_or_else(|| "csrs".into());
-        info!("re-executing {exe} (the game keeps running)");
+        let exe = crate::bundle_binary(self.home()).unwrap_or_else(|| std::path::PathBuf::from(args.first().cloned().unwrap_or_else(|| "csrs".into())));
+        info!("re-executing {} (the game keeps running)", exe.display());
         let mut cmd = std::process::Command::new(&exe);
-        cmd.args(&args[1..]);
-        if fd.is_some() {
-            cmd.env("CSRS_HANDOFF", &handoff_path);
-        }
+        cmd.args(&args[1..]).env("CSRS_HANDOFF", &handoff_path).env("CSRS_TRAMPOLINED", "1");
         let err = cmd.exec();
         // Only reached if exec failed.
         if let Some(fd) = fd {
@@ -485,7 +537,7 @@ impl Sup {
         }
         let _ = std::fs::remove_file(&handoff_path);
         self.ext.start_all(&self.sh);
-        Err(format!("exec {exe}: {err}"))
+        Err(format!("exec {}: {err}", exe.display()))
     }
 
     pub fn run(mut self) {
@@ -500,6 +552,8 @@ impl Sup {
         self.builds.start(&self.sh);
         if matches!(self.run, Run::Running(_)) {
             // Adopted from the previous supervisor process.
+        } else if let Some(r) = self.carried_start.take() {
+            self.start_game(r);
         } else if self.saved.stopped {
             self.run = Run::Stopped("stopped by an admin (csrs server start)".into());
             info!("the server was stopped by an admin before: not starting it (csrs server start)");
@@ -587,6 +641,7 @@ impl Sup {
         self.planned_tick();
         self.schedule_tick();
         self.update_tick();
+        self.channel_tick();
         self.checks_tick();
         self.ext.tick(&self.sh);
         if self.link.is_some() && self.last_status_sent.elapsed() >= Duration::from_secs(5) {
@@ -885,6 +940,7 @@ impl Sup {
                 Ok((now_v, from)) => {
                     warn!("csrs {from} didn't load after the upgrade: rolled back to {now_v}");
                     crate::packages::discard_failed(self.home(), &from);
+                    self.saved.failed_versions.push(from.clone());
                     self.event("upgrade.rolled_back", json!({"package": "csrs", "from": from, "to": now_v, "why": format!("it didn't load: {reason}")}));
                     self.saved.upgraded_at = None;
                     self.dirty = true;
@@ -1025,6 +1081,7 @@ impl Sup {
                 Ok((now_v, from)) => {
                     warn!("crashes right after upgrading csrs: rolled back from {from} to {now_v}");
                     crate::packages::discard_failed(self.home(), &from);
+                    self.saved.failed_versions.push(from.clone());
                     self.event("upgrade.rolled_back", json!({"package": "csrs", "from": from, "to": now_v, "why": "crashes after the upgrade"}));
                     self.saved.upgraded_at = None;
                     self.saved.crashes.clear();
@@ -1367,6 +1424,25 @@ impl Sup {
         });
     }
 
+    /// `[updates.csrs] channel`: new csrs versions from a release manifest.
+    fn channel_tick(&mut self) {
+        let u = self.home().cfg.updates.csrs.clone();
+        if u.channel.is_empty() || self.channel_busy || now() < self.next_channel_check {
+            return;
+        }
+        let Some(every) = dur(&u.check_every, Duration::from_secs(300)) else { return };
+        self.next_channel_check = now() + every;
+        self.channel_busy = true;
+        let current = crate::packages::csrs_current(self.home()).unwrap_or_default();
+        let failed = self.saved.failed_versions.clone();
+        let dir = self.home().packages.join("csrs");
+        let tx = self.sh.tx.lock().unwrap().clone();
+        std::thread::spawn(move || {
+            let r = crate::packages::from_channel(&u.channel, &current, &failed, &dir);
+            let _ = tx.send(Ev::Job(Job::Channel(r)));
+        });
+    }
+
     fn on_update_available(&mut self, to: String) {
         let from = game::patch_version(&self.home().csgo()).unwrap_or_default();
         if self.update_available.as_deref() != Some(to.as_str()) {
@@ -1439,6 +1515,33 @@ impl Sup {
                 }
             }
             Job::Gdb => {}
+            Job::Channel(r) => {
+                self.channel_busy = false;
+                match r {
+                    Ok(None) => {}
+                    Ok(Some((v, file))) => {
+                        let current = crate::packages::csrs_current(self.home()).unwrap_or_default();
+                        info!("csrs {v} is out (release channel; running {current})");
+                        self.event("upgrade.available", json!({"package": "csrs", "from": current, "to": v}));
+                        let policy = self.home().cfg.updates.csrs.policy.clone();
+                        if policy == "manual" {
+                            info!("[updates.csrs] policy = manual: install it with `csrs server upgrade --from {}`", file.display());
+                            return;
+                        }
+                        let (tx, _rx) = channel();
+                        let when = crate::config::policy_when(&policy);
+                        if let Some(r) = self.on_req(Req::Upgrade { from: file.clone(), when, by: "channel".into() }, &tx) {
+                            if r.0 != 200 {
+                                warn!("the channel's csrs {v} couldn't be installed: {}", r.1["message"]);
+                                self.saved.failed_versions.push(v);
+                                self.dirty = true;
+                            }
+                        }
+                        let _ = std::fs::remove_file(&file);
+                    }
+                    Err(e) => warn!("release channel: {e}"),
+                }
+            }
             Job::UpdateLockFree(reason) => {
                 if matches!(self.run, Run::Busy(_)) {
                     self.run = Run::Stopped(String::new());
@@ -1644,7 +1747,22 @@ impl Sup {
                         }
                     });
                     let deadline = if when == When::Now { None } else { dur(&self.home().cfg.updates.csrs.max_wait, Duration::from_secs(7200)).map(|d| unix_now() + d.as_secs()) };
-                    self.plan("upgrade", when, deadline, &reason, &by, After::Restart(StartReason::Upgrade { package: "csrs".into(), from: prev.unwrap_or_default(), to: v.clone() }));
+                    let start = StartReason::Upgrade { package: "csrs".into(), from: prev.unwrap_or_default(), to: v.clone() };
+                    // The package carries a new supervisor: switch to it first (the game keeps running).
+                    let new_binary = crate::bundle_binary(self.home()).filter(|b| std::fs::canonicalize("/proc/self/exe").ok().as_deref() != Some(b.as_path()));
+                    if new_binary.is_some() && matches!(self.run, Run::Running(_) | Run::Stopped(_) | Run::Waiting { .. }) && std::env::var_os("CSRS_NO_BUNDLE").is_none() {
+                        let running = matches!(self.run, Run::Running(_));
+                        if running {
+                            self.planned = Some(Planned { kind: "upgrade".into(), when, window: String::new(), deadline, reason: reason.clone(), by: by.clone(), sent: Vec::new(), after: After::Restart(start.clone()), created: unix_now() });
+                        }
+                        let _ = reply.send((200, json!({"ok": true, "message": format!("csrs {v} installed; the supervisor switches to it, then the server restarts with it ({})", when.as_str())})));
+                        std::thread::sleep(Duration::from_millis(300));
+                        if let Err(e) = self.reexec(if running { None } else { Some(start) }) {
+                            error!("switching to the new supervisor failed: {e}");
+                        }
+                        return None;
+                    }
+                    self.plan("upgrade", when, deadline, &reason, &by, After::Restart(start));
                     ok(format!("csrs {v} installed; the server restarts with it ({})", when.as_str()))
                 }
                 Err(e) => bad(400, e),
@@ -1754,7 +1872,7 @@ impl Sup {
                 // Answer first: the exec ends this process image.
                 let _ = reply.send((200, json!({"ok": true, "message": "reloading the supervisor; the game keeps running"})));
                 std::thread::sleep(Duration::from_millis(300));
-                match self.reexec() {
+                match self.reexec(None) {
                     Ok(()) => None,
                     Err(e) => {
                         error!("reload failed: {e}");
