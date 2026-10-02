@@ -5,10 +5,8 @@ use std::ffi::{CStr, CString, c_char, c_void};
 
 unsafe extern "C" {
     pub fn shim_con_print(msg: *const c_char);
-    pub fn shim_log(msg: *const c_char);
     pub fn shim_server_command(cmd: *const c_char);
     pub fn shim_client_console_print(slot: i32, msg: *const c_char);
-    pub fn shim_client_xuid(slot: i32) -> u64;
 
     pub fn shim_curtime() -> f32;
     pub fn shim_tickcount() -> i32;
@@ -66,7 +64,6 @@ unsafe extern "C" {
     pub fn shim_vscript_function(entity: *mut c_void, name: *const c_char) -> *mut c_void;
     pub fn shim_dispatch_spawn_kv(spawn_fn: *mut c_void, entity: *mut c_void, keys: *const *const c_char, values: *const *const c_char, count: i32) -> bool;
     pub fn shim_set_hud_vtable(vtable: *mut *mut c_void);
-    pub fn shim_hud_available() -> bool;
     pub fn shim_hud_set_class(layout: *mut c_void, slot: i32, panel: *const c_char, cls: *const c_char, status: i32) -> bool;
     pub fn shim_hud_set_text(layout: *mut c_void, slot: i32, panel: *const c_char, var: *const c_char, value: *const c_char, set: bool) -> bool;
     pub fn shim_hud_capture(layout: *mut c_void, slot: i32, set: i32) -> i32;
