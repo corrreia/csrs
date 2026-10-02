@@ -446,10 +446,8 @@ void CsrsPlugin::HookEventManager(void **vtable)
 extern "C" {
 
 void shim_con_print(const char *msg) { META_CONPRINT(msg); }
-void shim_log(const char *msg) { META_LOG(g_PLAPI, "%s", msg); }
 void shim_server_command(const char *cmd) { g_engine->ServerCommand(cmd); }
 void shim_client_console_print(int slot, const char *msg) { g_engine->ClientPrintf(CPlayerSlot(slot), msg); }
-uint64_t shim_client_xuid(int slot) { return g_engine->GetClientXUID(CPlayerSlot(slot)); }
 
 static CGlobalVars *Globals()
 {
@@ -1137,7 +1135,6 @@ static const CsHudLayoutInfo &HudInfo()
 	return info;
 }
 
-bool shim_hud_available() { return HudInfo().ok && g_hudDialogVarVtable; }
 
 // slot < 0 = the global (all players) state.
 static char *HudState(void *layout, int slot)

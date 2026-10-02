@@ -42,10 +42,8 @@ bool rs_on_client_usermessage(int slot, int type, const void *data, uint32_t siz
 
 // ---- Shim services -----------------------------------------------------------
 void shim_con_print(const char *msg);
-void shim_log(const char *msg);
 void shim_server_command(const char *cmd);
 void shim_client_console_print(int slot, const char *msg);
-uint64_t shim_client_xuid(int slot);
 
 float shim_curtime(void);
 int shim_tickcount(void);
@@ -157,7 +155,6 @@ bool shim_post_usermessage(const char *name, const uint8_t *data, size_t len, ui
 
 bool shim_dispatch_spawn_kv(void *spawn_fn, void *entity, const char *const *keys, const char *const *values, int count);
 void shim_set_hud_vtable(void **vtable);
-bool shim_hud_available(void);
 bool shim_hud_set_class(void *layout, int slot, const char *panel, const char *cls, int status);
 bool shim_hud_set_text(void *layout, int slot, const char *panel, const char *var, const char *value, bool set);
 int shim_hud_capture(void *layout, int slot, int set);
