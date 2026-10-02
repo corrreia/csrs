@@ -3,7 +3,7 @@
 use csrs::prelude::*;
 
 use crate::ladder::RoundType;
-use crate::loadout::Armor;
+use csrs::weapons::Armor;
 
 /// Multi-1v1 arenas: settings.
 #[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
@@ -55,13 +55,11 @@ pub struct Settings {
     pub force_end_fallback_secs: f32,
     /// Seconds after the round ends before players are moved to their next arena's team.
     pub team_switch_delay_secs: f32,
-    /// Rating a new player starts with.
-    pub start_rating: f32,
-    /// Elo K factor: how many points one round can move.
+    /// Elo K factor: how many rating points one arena can move (ratings live in ranks, scope "arena").
     pub rating_k: f32,
     /// Rounds against a bot change the player's rating and record.
     pub rate_bot_rounds: bool,
-    /// Players on one page of !arenatop.
+    /// Players on one page of !top.
     pub top_page_size: u32,
     /// Show the info panel (arena, opponent, round type, rating) to players with the UI kit.
     pub ui_info: bool,
@@ -97,7 +95,6 @@ impl Default for Settings {
             round_end_delay_secs: 1.5,
             force_end_fallback_secs: 3.0,
             team_switch_delay_secs: 0.5,
-            start_rating: 1000.0,
             rating_k: 24.0,
             rate_bot_rounds: false,
             top_page_size: 10,
@@ -127,6 +124,7 @@ impl Settings {
             RoundType::Pistol => &self.armor_pistol,
             RoundType::Knife => &self.armor_knife,
         })
+        .unwrap_or(Armor::None)
     }
     /// Whether a map is an arena map (for autostart).
     pub fn is_arena_map(&self, map: &str) -> bool {
@@ -156,7 +154,8 @@ mod tests {
         assert!(s.is_arena_map("am_grass2") && s.is_arena_map("AM_Dust") && !s.is_arena_map("de_dust2"));
         assert!(!s.bots_for_odd());
         assert_eq!(s.armor_for(RoundType::Awp), Armor::Helmet);
-        assert!(crate::loadout::normalize(&s.default_rifle).is_some());
-        assert!(crate::loadout::normalize(&s.default_pistol).is_some());
+        use csrs::weapons::{category, Category};
+        assert_eq!(category(&s.default_rifle), Some(Category::Rifle));
+        assert_eq!(category(&s.default_pistol), Some(Category::Pistol));
     }
 }
