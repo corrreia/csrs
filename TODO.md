@@ -14,8 +14,11 @@ In order. Linux only: Windows servers are not a goal.
       and other host names (DNS rebinding) are refused and no CORS headers sent.
 - [ ] **Gamedata from CounterStrikeSharp's feed** (Stage 1 below): fetch, verify
       against our binary, apply.
-- [ ] **Saved data can't be lost**: atomic writes everywhere (stores, bans,
-      lineups, match history) and a rolling backup.
+- [x] **Saved data can't be lost**: every store change is journaled at once
+      (a crash loses nothing; replayed at load), full saves are synced before
+      replacing the file, an unreadable store is set aside (never overwritten)
+      and its newest backup used; daily backups of stores, configs and
+      permissions in `backups/<date>/`, 7 days kept.
 
 ### 🟠 High
 - [ ] **License** (the user's decision): blocks crates.io, contributors, the repository.

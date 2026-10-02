@@ -4,6 +4,7 @@
 // The rs_* entry points receive raw pointers from the C++ shim by design.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+mod backup;
 mod commands;
 mod crash;
 mod compile;
@@ -365,6 +366,8 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
         }
         if do_flush {
             state::with_stores(|s| s.flush());
+            // Once a day (the first flush of the day): stores, configs, permissions.
+            backup::daily();
         }
         if do_scan {
             poll_authorized();

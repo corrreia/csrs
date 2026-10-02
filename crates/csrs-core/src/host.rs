@@ -332,9 +332,7 @@ unsafe extern "C" fn h_store_set(plugin: u32, scope: u32, key: Str, value: Bytes
     let (key, value) = (unsafe { s(key) }.to_string(), unsafe { value.as_slice() }.to_vec());
     with_stores(|st| match scope {
         SCOPE_PERSISTENT => {
-            let entry = st.persistent_mut(&pk);
-            entry.0.insert(key, value);
-            entry.1 = true;
+            st.persistent_put(&pk, &key, Some(value));
         }
         _ => {
             st.memory.entry(pk).or_default().insert(key, value);
@@ -346,12 +344,7 @@ unsafe extern "C" fn h_store_remove(plugin: u32, scope: u32, key: Str) -> bool {
     let Some(pk) = state::plugin_key(plugin) else { return false };
     let key = unsafe { s(key) };
     with_stores(|st| match scope {
-        SCOPE_PERSISTENT => {
-            let entry = st.persistent_mut(&pk);
-            let removed = entry.0.remove(key).is_some();
-            entry.1 |= removed;
-            removed
-        }
+        SCOPE_PERSISTENT => st.persistent_put(&pk, key, None),
         _ => st.memory.get_mut(&pk).is_some_and(|m| m.remove(key).is_some()),
     })
     .unwrap_or(false)
