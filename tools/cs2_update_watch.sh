@@ -120,6 +120,15 @@ sys.exit(1 if bad else 0)' || problems=$((problems + 1))
       echo "cr_selftest:"
       echo "$selftest" | sed 's/^/  /'
       echo "$selftest" | grep -q " 0 failed" || problems=$((problems + 1))
+      # Signatures the core fixed from the gamedata feed at startup, offsets that differ.
+      n=$(wc -l < "$log_file")
+      tmux -S "$sock" send-keys -t cs2server "cr_gamedata" ENTER 9>&-
+      sleep 3
+      gd=$(tail -n +$((n + 1)) "$log_file" | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -E "MISSING|fixed from|offset .*: ours|feed:")
+      echo
+      echo "cr_gamedata (fixes from the feed, missing signatures, offset differences):"
+      if [ -n "$gd" ]; then echo "$gd" | sed 's/^/  /'; else echo "  nothing to report"; fi
+      echo "$gd" | grep -q "MISSING" && problems=$((problems + 1))
     else
       echo "cr_selftest: server console not reachable"
       problems=$((problems + 1))

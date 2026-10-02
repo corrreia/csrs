@@ -344,12 +344,7 @@ fn own_library() -> Option<std::path::PathBuf> {
 
 /// csrs and CS2 versions for the report header.
 pub fn header(root: &std::path::Path) -> String {
-    // root = game/csgo/addons/csrs; the app manifest is next to game/.
-    let manifest = root.ancestors().nth(4).map(|s| s.join("steamapps/appmanifest_730.acf"));
-    let build = manifest
-        .and_then(|m| std::fs::read_to_string(m).ok())
-        .and_then(|t| t.lines().find(|l| l.contains("\"buildid\"")).map(|l| l.split('"').filter(|x| !x.trim().is_empty()).nth(1).unwrap_or("?").to_string()))
-        .unwrap_or_else(|| "?".into());
+    let build = crate::gamedata::cs2_build(root);
     let lib = own_library().and_then(|p| file_id(&p)).unwrap_or_else(|| "?".into());
     format!("csrs {} (ABI {}), CS2 build {build}\ncsrs.so: {lib}", env!("CARGO_PKG_VERSION"), csrs_abi::ABI_VERSION)
 }

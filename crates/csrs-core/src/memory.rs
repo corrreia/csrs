@@ -81,6 +81,23 @@ impl Module {
         None
     }
 
+    /// How many places in executable segments match a pattern (counting stops at `limit`).
+    pub fn count_signature(&self, pattern: &str, limit: usize) -> usize {
+        let Some(pat) = parse_pattern(pattern) else { return 0 };
+        let mut n = 0;
+        for seg in self.segments.iter().filter(|s| s.exec) {
+            let hay = Self::bytes(seg);
+            let mut from = 0;
+            while n < limit
+                && let Some(off) = scan(&hay[from..], &pat)
+            {
+                n += 1;
+                from += off + 1;
+            }
+        }
+        n
+    }
+
     fn find_bytes(&self, needle: &[u8], exec: Option<bool>) -> Vec<usize> {
         let mut out = Vec::new();
         for seg in self.segments.iter().filter(|s| exec.is_none_or(|e| s.exec == e)) {

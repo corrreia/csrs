@@ -12,8 +12,12 @@ In order. Linux only: Windows servers are not a goal.
 - [x] **No unsafe HTTP API**: refuses to start on a non-loopback address without
       an `api_token` (16+ characters); without a token, browser requests (Origin)
       and other host names (DNS rebinding) are refused and no CORS headers sent.
-- [ ] **Gamedata from CounterStrikeSharp's feed** (Stage 1 below): fetch, verify
-      against our binary, apply.
+- [x] **Gamedata from CounterStrikeSharp's feed** (Stage 1 below): at startup,
+      signatures that aren't found are taken from `gamedata_feed` (default
+      gamedata.cssharp.dev) only if they match exactly once in the running game;
+      cached per CS2 build in `gamedata/gamedata.feed.json`; offset differences
+      reported, not applied; `cr_gamedata [update]`; in the watcher's reports.
+      (Inventory's signatures from Ian Lucas's files: still to do.)
 - [x] **Saved data can't be lost**: every store change is journaled at once
       (a crash loses nothing; replayed at load), full saves are synced before
       replacing the file, an unreadable store is set aside (never overwritten)
@@ -77,7 +81,7 @@ both, but publishing to crates.io is only for the second.
 
 ### Stage 1: use what others already publish (cheap, covers most of it)
 
-- [ ] **Core gamedata from CounterStrikeSharp's feed.** `https://gamedata.cssharp.dev/latest.json`
+- [x] **Core gamedata from CounterStrikeSharp's feed** (done 2026-10-02, see Priorities). `https://gamedata.cssharp.dev/latest.json`
       (and `/<patch>.json`; [roflmuffin/CS2-Gamedata](https://github.com/roflmuffin/CS2-Gamedata), MIT,
       checked against every build by their CI). Same names and format as ours;
       on 2026-10-01 all 24 of our core entries were identical to theirs. When a
