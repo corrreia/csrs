@@ -118,6 +118,13 @@ pub enum HandlerKind {
     /// A client sent a usermessage to the server (e.g. custom HUD clicks).
     /// `name` = message type number or "*"; `payload` = protobuf bytes; can block.
     ClientUserMessage = 21,
+    /// A planned restart or stop is coming. `payload` = JSON `Notice`
+    /// (`{"kind","at","reason","seconds"}`; `kind` "restart", "update", "upgrade" or "stop").
+    RestartNotice = 22,
+    /// A pending restart was called off. `payload` = JSON `{"reason": "..."}`.
+    NoticeCancelled = 23,
+    /// The server is about to stop (graceful stop by the supervisor): last chance to save.
+    ServerStopping = 24,
 }
 
 /// Result of a trace (`HostApi::trace`).
@@ -169,6 +176,9 @@ impl HandlerKind {
             19 => HandlerKind::EntityOutput,
             20 => HandlerKind::CheckTransmit,
             21 => HandlerKind::ClientUserMessage,
+            22 => HandlerKind::RestartNotice,
+            23 => HandlerKind::NoticeCancelled,
+            24 => HandlerKind::ServerStopping,
             _ => return None,
         })
     }
@@ -319,6 +329,32 @@ pub const CALL_FAILED: i32 = 2;
 pub const SCOPE_MEMORY: u32 = 0;
 /// Saved to disk, survives restarts.
 pub const SCOPE_PERSISTENT: u32 = 1;
+
+/// `HostApi::server` operations. Payloads and results are JSON.
+/// No payload; the sink gets the JSON `StartInfo` (why this server process started).
+pub const SERVER_START: u32 = 1;
+/// Payload `{"when": "now|empty|free", "reason": "..."}`: ask the supervisor for a restart.
+pub const SERVER_RESTART: u32 = 2;
+/// Payload `{"id": "...", "reason": "..."}`: delay planned restarts until released.
+pub const SERVER_HOLD: u32 = 3;
+/// Payload `{"id": "..."}`.
+pub const SERVER_RELEASE: u32 = 4;
+/// Payload `{"kind": "match.ended", "body": <any JSON>}`: an event for the
+/// supervisor's extensions; the host namespaces `kind` as `<plugin>.<kind>`.
+pub const SERVER_PUBLISH: u32 = 5;
+/// No payload; the sink gets the supervisor's status (JSON object).
+pub const SERVER_STATUS: u32 = 6;
+
+/// `HostApi::server` results.
+pub const SERVER_OK: i32 = 0;
+/// The link to the supervisor is down; the request is queued and sent when it is back.
+pub const SERVER_QUEUED: i32 = 1;
+/// The plugin didn't declare the capability (`server` or `events`).
+pub const SERVER_DENIED: i32 = 2;
+/// The payload couldn't be read.
+pub const SERVER_BAD: i32 = 3;
+/// Not available (no supervisor information yet, or an unknown operation).
+pub const SERVER_UNAVAILABLE: i32 = 4;
 
 /// Function table the host gives every plugin. Engine functions must only be
 /// called from the game thread (inside a handler); `post`, `log` and the
@@ -522,4 +558,9 @@ pub struct HostApi {
     /// Every plugin the host knows (loaded, compiling, waiting, blocked, failed, unloaded):
     /// msgpack `Vec<manifest::PluginStatus>`.
     pub plugins_info: unsafe extern "C" fn(sink: Sink, ud: *mut c_void),
+
+    // --- the supervisor ---
+    /// `SERVER_*` operation with a JSON payload; results that carry data go
+    /// to `sink` (JSON). Returns `SERVER_OK`, `SERVER_QUEUED`, ...
+    pub server: unsafe extern "C" fn(plugin: u32, op: u32, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32,
 }

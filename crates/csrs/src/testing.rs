@@ -143,6 +143,18 @@ struct State {
     /// config.toml as last seen: (modified, size) and its plain values.
     config_seen: Option<(std::time::SystemTime, u64)>,
     config_values: HashMap<String, String>,
+    /// The supervisor (`ctx.server()`, `ctx.events()`).
+    sup: FakeSupervisor,
+}
+
+#[derive(Default)]
+struct FakeSupervisor {
+    start: Option<serde_json::Value>,
+    status: Option<serde_json::Value>,
+    link_down: bool,
+    restarts: Vec<(crate::server::When, String)>,
+    holds: Vec<(String, String)>,
+    published: Vec<(String, serde_json::Value)>,
 }
 
 struct FakeEvent {
@@ -204,6 +216,7 @@ impl TestServer {
             settings: HashMap::new(),
             config_seen: None,
             config_values: HashMap::new(),
+            sup: FakeSupervisor::default(),
         });
         // A real load starts with fresh plugin memory; so does each test server.
         crate::config::reset();
@@ -647,6 +660,55 @@ impl TestServer {
 
     // --- internals --------------------------------------------------------
 
+    // --- the supervisor ------------------------------------------------------
+
+    /// What `ctx.server().start()` returns (default: a fresh start).
+    pub fn set_start(&self, info: crate::server::StartInfo) {
+        with(|s| s.sup.start = serde_json::to_value(info).ok());
+    }
+
+    /// What `ctx.server().status()` returns (default: `None`).
+    pub fn set_server_status(&self, status: serde_json::Value) {
+        with(|s| s.sup.status = Some(status));
+    }
+
+    /// Simulates the link to the supervisor being down: requests are `Sent::Queued`.
+    pub fn set_link_down(&self, down: bool) {
+        with(|s| s.sup.link_down = down);
+    }
+
+    /// Restarts the plugin asked for: (when, reason).
+    pub fn restarts(&self) -> Vec<(crate::server::When, String)> {
+        with(|s| s.sup.restarts.clone())
+    }
+
+    /// The plugin's current holds: (id, reason).
+    pub fn holds(&self) -> Vec<(String, String)> {
+        with(|s| s.sup.holds.clone())
+    }
+
+    /// Events the plugin published: (kind as extensions see it, `<plugin>.<kind>`; body).
+    pub fn published(&self) -> Vec<(String, serde_json::Value)> {
+        with(|s| s.sup.published.clone())
+    }
+
+    /// The supervisor announces a planned restart: runs `#[on_restart_notice]`.
+    pub fn restart_notice(&self, notice: crate::server::RestartNotice) {
+        let body = serde_json::to_vec(&notice).unwrap_or_default();
+        self.run_kind(HandlerKind::RestartNotice, |c| c.payload = Bytes::new(&body));
+    }
+
+    /// The pending restart was called off: runs `#[on_notice_cancelled]`.
+    pub fn notice_cancelled(&self, reason: &str) {
+        let body = serde_json::to_vec(&serde_json::json!({ "reason": reason })).unwrap_or_default();
+        self.run_kind(HandlerKind::NoticeCancelled, |c| c.payload = Bytes::new(&body));
+    }
+
+    /// A graceful stop is coming: runs `#[on_server_stopping]`.
+    pub fn server_stopping(&self) {
+        self.run_kind(HandlerKind::ServerStopping, |_| {});
+    }
+
     fn run_kind(&self, kind: HandlerKind, setup: impl Fn(&mut RawCall)) {
         for h in HANDLERS.iter().filter(|h| h.kind == kind) {
             let mut call = raw_call(kind);
@@ -837,6 +899,62 @@ unsafe extern "C" fn t_print_all(dest: i32, msg: Str) {
 unsafe extern "C" fn t_server_command(cmd: Str) {
     let c = unsafe { s(cmd) }.trim().to_string();
     with(|st| st.server_commands.push(c));
+}
+unsafe extern "C" fn t_server(_plugin: u32, op: u32, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
+    let bytes = unsafe { payload.as_slice() };
+    let req: serde_json::Value = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        match serde_json::from_slice(bytes) {
+            Ok(v) => v,
+            Err(_) => return SERVER_BAD,
+        }
+    };
+    let text = |k: &str| req.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let give = |v: &serde_json::Value| {
+        let out = serde_json::to_vec(v).unwrap_or_default();
+        unsafe { sink(ud, Bytes::new(&out)) };
+    };
+    with(|st| {
+        let sent = if st.sup.link_down { SERVER_QUEUED } else { SERVER_OK };
+        match op {
+            SERVER_START => {
+                give(st.sup.start.as_ref().unwrap_or(&serde_json::json!({"reason": "fresh"})));
+                SERVER_OK
+            }
+            SERVER_STATUS => match &st.sup.status {
+                Some(v) => {
+                    give(v);
+                    SERVER_OK
+                }
+                None => SERVER_UNAVAILABLE,
+            },
+            SERVER_RESTART => {
+                let Some(when) = req.get("when").and_then(|w| serde_json::from_value(w.clone()).ok()) else { return SERVER_BAD };
+                st.sup.restarts.push((when, text("reason").unwrap_or_default()));
+                sent
+            }
+            SERVER_HOLD => {
+                let Some(id) = text("id") else { return SERVER_BAD };
+                let reason = text("reason").unwrap_or_default();
+                st.sup.holds.retain(|(i, _)| *i != id);
+                st.sup.holds.push((id, reason));
+                sent
+            }
+            SERVER_RELEASE => {
+                let Some(id) = text("id") else { return SERVER_BAD };
+                st.sup.holds.retain(|(i, _)| *i != id);
+                sent
+            }
+            SERVER_PUBLISH => {
+                let Some(kind) = text("kind") else { return SERVER_BAD };
+                let body = req.get("body").cloned().unwrap_or(serde_json::Value::Null);
+                st.sup.published.push((format!("{}.{kind}", st.key), body));
+                sent
+            }
+            _ => SERVER_UNAVAILABLE,
+        }
+    })
 }
 unsafe extern "C" fn t_curtime() -> f32 {
     with(|st| st.now as f32)
@@ -1271,6 +1389,7 @@ static TEST_API: HostApi = HostApi {
     perms_groups: t_no_data,
     perms_set_group: t_perms_set_group,
     plugins_info: t_plugins_info,
+    server: t_server,
 };
 
 #[cfg(test)]
@@ -1376,5 +1495,82 @@ mod tests {
             assert!(f.write("../escape", "x").is_err());
         });
         assert!(t.temp_dir().join("data/a/b.txt").exists());
+    }
+}
+
+#[cfg(test)]
+mod server_tests {
+    use super::*;
+    use crate::server::{RestartNotice, Sent, StartInfo, StartReason, When};
+
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn seen() -> Vec<String> {
+        std::mem::take(&mut *SEEN.lock().unwrap())
+    }
+
+    #[crate::on_restart_notice]
+    fn notice(ctx: &mut crate::Ctx, n: &RestartNotice) {
+        SEEN.lock().unwrap().push(format!("notice {} {} {}", n.kind, n.seconds, n.reason));
+        let _ = ctx.server().hold("save", "saving");
+    }
+
+    #[crate::on_notice_cancelled]
+    fn cancelled(_ctx: &mut crate::Ctx, c: &crate::server::NoticeCancelled) {
+        SEEN.lock().unwrap().push(format!("cancelled {}", c.reason));
+    }
+
+    #[crate::on_server_stopping]
+    fn stopping(ctx: &mut crate::Ctx) {
+        SEEN.lock().unwrap().push("stopping".into());
+        let _ = ctx.server().release("save");
+    }
+
+    #[test]
+    fn start_info_restarts_holds_and_events() {
+        let t = TestServer::start();
+        seen();
+        assert_eq!(t.run(|ctx| ctx.server().start()), StartInfo::default(), "a fresh start by default");
+        let crash = StartInfo {
+            reason: StartReason::Crash { report: "logs/crash-1.txt".into(), plugin: "match".into(), signal: "SIGSEGV".into() },
+            previous_map: "de_nuke".into(),
+            ..Default::default()
+        };
+        t.set_start(crash.clone());
+        assert_eq!(t.run(|ctx| ctx.server().start()), crash);
+
+        assert_eq!(t.run(|ctx| ctx.server().restart(When::Free, "map pool changed")), Ok(Sent::Sent));
+        assert_eq!(t.restarts(), [(When::Free, "map pool changed".to_string())]);
+
+        t.run(|ctx| {
+            ctx.server().hold("live", "a match is live").unwrap();
+            ctx.server().hold("live", "overtime").unwrap();
+        });
+        assert_eq!(t.holds(), [("live".to_string(), "overtime".to_string())], "same id replaces the reason");
+        t.set_link_down(true);
+        assert_eq!(t.run(|ctx| ctx.server().release("live")), Ok(Sent::Queued));
+        t.set_link_down(false);
+        assert!(t.holds().is_empty());
+
+        t.run(|ctx| ctx.events().publish("ended", &serde_json::json!({"score": [16, 9]})).unwrap());
+        assert_eq!(t.published(), [("plugin.ended".to_string(), serde_json::json!({"score": [16, 9]}))]);
+
+        assert_eq!(t.run(|ctx| ctx.server().status()), None);
+        t.set_server_status(serde_json::json!({"state": "running"}));
+        assert_eq!(t.run(|ctx| ctx.server().status()), Some(serde_json::json!({"state": "running"})));
+    }
+
+    #[test]
+    fn notices_and_stopping() {
+        let t = TestServer::start();
+        seen();
+        t.restart_notice(RestartNotice { kind: "update".into(), at: 0, reason: "CS2 update".into(), seconds: 60 });
+        assert_eq!(seen(), ["notice update 60 CS2 update"]);
+        assert_eq!(t.holds(), [("save".to_string(), "saving".to_string())]);
+        t.notice_cancelled("an admin called it off");
+        assert_eq!(seen(), ["cancelled an admin called it off"]);
+        t.server_stopping();
+        assert_eq!(seen(), ["stopping"]);
+        assert!(t.holds().is_empty());
     }
 }
