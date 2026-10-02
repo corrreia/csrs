@@ -296,5 +296,9 @@ pub struct MenuEntry {
     pub permission: String,
     /// What matters right now ("your turn", the running mode): drawn lit and first.
     pub highlight: bool,
+    /// A folder shared with other plugins' tiles (`"modes"` for game modes):
+    /// with two or more tiles in it the menu shows one folder tile that opens
+    /// them; a lone one is a tile of its own. Empty: no folder.
+    pub folder: String,
     pub action: Option<Action>,
 }

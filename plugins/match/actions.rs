@@ -445,9 +445,23 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let t = |key: &str| ctx.t(Some(p), key, &[]);
     let s = load_state(ctx);
     let mut v = Vec::new();
+    let admin = is_admin(Caller::Player(p));
+    let on_team = matches!(side_of(p), TEAM_CT | TEAM_T);
     match s.phase {
-        // Match mode off: nothing of the match is on the players' menu.
-        Phase::Warmup if !s.open => {}
+        // Match mode off: starting one is a game mode, for whoever may (the
+        // action's permission), lit once there are enough people on the teams.
+        Phase::Warmup if !s.open => {
+            let n = config(ctx).players_per_team.max(1);
+            let on_teams = ctx.players().filter(|q| !q.is_bot() && matches!(side_of(*q), TEAM_CT | TEAM_T)).count();
+            v.push(
+                MenuEntry::action(ctx.t(Some(p), "ui_hub_match", &[("n", &n.to_string())]), "matchmode")
+                    .subtitle(t("ui_hub_match_sub"))
+                    .icon("votereadyformatch")
+                    .mode()
+                    .highlight(on_teams >= 2 * n as usize)
+                    .order(11),
+            );
+        }
         Phase::Warmup => {
             let coach = coach::is_coach(ctx, p);
             if !coach && matches!(side_of(p), TEAM_CT | TEAM_T) {
@@ -468,11 +482,25 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
             v.push(MenuEntry::new(t("ui_hub_stay"), run("stay")).icon("check").highlight(mine).order(0));
             v.push(MenuEntry::new(t("ui_hub_switch"), run("switch")).icon("switch_teams_dead").highlight(mine).order(1));
         }
+        // A team's pauses for its players; an admin who isn't playing pauses
+        // and resumes the match itself.
         Phase::Live if !s.is_paused() => {
-            v.push(MenuEntry::new(t("ui_hub_pause"), run("pause")).icon("votepausematch"));
-            v.push(MenuEntry::new(t("ui_hub_tech"), run("tech")).icon("warning"));
+            if on_team {
+                v.push(MenuEntry::new(t("ui_hub_pause"), run("pause")).icon("votepausematch"));
+                v.push(MenuEntry::new(t("ui_hub_tech"), run("tech")).icon("warning"));
+            } else if admin {
+                v.push(MenuEntry::action(t("ui_hub_pause"), "forcepause").subtitle(t("ui_hub_pause_admin_sub")).icon("votepausematch"));
+            }
         }
-        Phase::Live => v.push(MenuEntry::new(t("ui_hub_unpause"), run("unpause")).icon("play").highlight(true)),
+        Phase::Live => {
+            let by_admin = s.pause.as_ref().is_some_and(|x| x.kind == PauseKind::Admin);
+            if on_team && !by_admin {
+                v.push(MenuEntry::new(t("ui_hub_unpause"), run("unpause")).icon("play").highlight(true));
+            }
+            if admin {
+                v.push(MenuEntry::action(t("ui_hub_unpause_now"), "forceunpause").subtitle(t("ui_hub_unpause_now_sub")).icon("play").highlight(!on_team || by_admin).order(1));
+            }
+        }
         _ => {}
     }
     // The veto board is this plugin's own screen (map tiles with the ban/pick state).

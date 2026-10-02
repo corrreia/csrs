@@ -34,6 +34,10 @@
 
 use csrs_abi::Bytes;
 pub use csrs_abi::ui::Action;
+/// Most tiles a window shows (more are left out: page them).
+pub use csrs_abi::ui::TILES;
+/// The menu folder for tiles that start a game mode (`MenuEntry::mode`).
+pub const MODES: &str = "modes";
 use csrs_abi::ui::{self as spec, *};
 use serde::Serialize;
 
@@ -744,6 +748,19 @@ impl MenuEntry {
     pub fn highlight(mut self, on: bool) -> MenuEntry {
         self.0.highlight = on;
         self
+    }
+    /// Put the tile in a folder shared with other plugins' tiles of the same
+    /// name: when two or more are on offer the menu shows one folder tile that
+    /// opens them, a lone one stays a tile of its own. For plugins that belong
+    /// together (practice and match share `"modes"`); most tiles need none.
+    /// The folder's name comes from the host's `folder_<name>` translation.
+    pub fn folder(mut self, name: impl Into<String>) -> MenuEntry {
+        self.0.folder = name.into();
+        self
+    }
+    /// This tile starts a game mode: the `"modes"` folder ("Game mode").
+    pub fn mode(self) -> MenuEntry {
+        self.folder(MODES)
     }
 }
 

@@ -48,6 +48,9 @@ pub struct Config {
     pub log_file: bool,
     /// Map pool for the Maps tab, !map name completion and !mapvote.
     pub maps: Vec<MapEntry>,
+    /// Installed maps left out of the menu's map list (`*` at the start or end
+    /// matches anything): the game's own helper maps.
+    pub map_list_hide: Vec<String>,
 }
 
 impl Default for Config {
@@ -80,6 +83,7 @@ impl Default for Config {
             ]
             .map(MapEntry::new)
             .to_vec(),
+            map_list_hide: ["*_vanity", "workshop_preview_*", "graphics_settings", "lobby_mapveto"].map(String::from).to_vec(),
         }
     }
 }

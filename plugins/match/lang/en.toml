@@ -238,6 +238,11 @@ ui_hub_control = "Match control"
 ui_hub_series = "Series"
 ui_hub_control_sub = "Start, pause, restore, settings"
 ui_hub_series_sub = "Best of 3, map veto"
+ui_hub_match = "{n}v{n} match"
+ui_hub_match_sub = "Teams ready up, then it starts"
+ui_hub_pause_admin_sub = "Pause the match (admin)"
+ui_hub_unpause_now = "Unpause now"
+ui_hub_unpause_now_sub = "Resume without waiting for the teams"
 
 # views (plain text: shown on screen and in the console)
 view_matchstatus = "Match status"

@@ -81,6 +81,19 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         area("hub_plugins", "plugins", "refresh", 40),
         area("hub_permissions", "permissions", "key", 50),
     ];
+    // The map is a thing to do, not only an admin area: one tile in Play, with
+    // the current map, for whoever may change it.
+    let map = ctx.map_name();
+    let pic = maps::picture(&map);
+    let tile = MenuEntry::new(t("hub_map"), csrs::ui::act("admin_map_grid", &0usize))
+        .id("map")
+        .subtitle(maps::title(ctx, Some(p), &map))
+        .permission("admin.map")
+        .order(12);
+    v.push(match pic {
+        Some(pic) => tile.map(pic),
+        None => tile.icon("votechangelevel"),
+    });
     // A running map vote is for everyone, and it is what matters right now.
     if let Some(vote) = maps::active(ctx) {
         let voted = vote.votes.contains_key(&p.slot);
@@ -174,7 +187,7 @@ mod tests {
         missing.sort();
         missing.dedup();
         // Literals that look like keys but aren't (audit log action names, handlers).
-        missing.retain(|m| !["vote_cancel", "admin_steamid", "admin_vote", "admin_vote_tick", "admin_changelevel", "admin_expire", "admin_enforce_ban"].contains(&m.as_str()));
+        missing.retain(|m| !["vote_cancel", "admin_steamid", "admin_vote", "admin_vote_tick", "admin_changelevel", "admin_map_grid", "admin_expire", "admin_enforce_ban"].contains(&m.as_str()));
         assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
     }
 
@@ -232,7 +245,7 @@ mod tests {
         let en = entries(include_str!("lang/en.toml"));
         let keys = en_keys();
         let all: Vec<Declared> = declared(include_str!("commands.rs")).into_iter().chain(declared(include_str!("views.rs"))).collect();
-        assert_eq!(all.len(), 37, "actions + views found in the source");
+        assert_eq!(all.len(), 38, "actions + views found in the source");
         assert!(all.iter().any(|d| d.name == "ban" && d.params == ["target", "length", "reason"] && d.confirm));
         let mut missing = Vec::new();
         for d in &all {
