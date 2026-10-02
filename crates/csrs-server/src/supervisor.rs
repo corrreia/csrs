@@ -864,6 +864,7 @@ impl Sup {
             match crate::packages::rollback_csrs(self.home()) {
                 Ok((now_v, from)) => {
                     warn!("csrs {from} didn't load after the upgrade: rolled back to {now_v}");
+                    crate::packages::discard_failed(self.home(), &from);
                     self.event("upgrade.rolled_back", json!({"package": "csrs", "from": from, "to": now_v, "why": format!("it didn't load: {reason}")}));
                     self.saved.upgraded_at = None;
                     self.dirty = true;
@@ -1003,6 +1004,7 @@ impl Sup {
             match crate::packages::rollback_csrs(self.home()) {
                 Ok((now_v, from)) => {
                     warn!("crashes right after upgrading csrs: rolled back from {from} to {now_v}");
+                    crate::packages::discard_failed(self.home(), &from);
                     self.event("upgrade.rolled_back", json!({"package": "csrs", "from": from, "to": now_v, "why": "crashes after the upgrade"}));
                     self.saved.upgraded_at = None;
                     self.saved.crashes.clear();
