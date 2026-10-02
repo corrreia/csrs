@@ -339,6 +339,18 @@ fn uitest_caps(ctx: &mut Ctx) -> CmdResult {
     Ok(())
 }
 
+/// `cr_uitest_crash i-mean-it`: crashes the server (a write through a null
+/// pointer inside this plugin), to test crash reports. Console only.
+#[command("uitest_crash", usage = "i-mean-it", who = "console", min_args = 1)]
+fn uitest_crash(ctx: &mut Ctx, args: Args) -> CmdResult {
+    if args.req(0, "confirmation")? != "i-mean-it" {
+        return Err("this crashes the server: cr_uitest_crash i-mean-it".into());
+    }
+    ctx.reply("uitest: crashing the server on purpose");
+    unsafe { std::ptr::null_mut::<u32>().write_volatile(1) };
+    Ok(())
+}
+
 /// Settings, for the runner's settings checks.
 #[derive(Serialize, Deserialize, csrs::Config)]
 #[serde(default)]

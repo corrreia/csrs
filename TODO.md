@@ -1,5 +1,49 @@
 # TODO
 
+## Priorities (2026-10-02)
+
+In order. Linux only: Windows servers are not a goal.
+
+### 🔴 Critical
+- [x] **Crash reporting**: `logs/crash-<time>.txt` with the signal, the plugin that
+      was running, a backtrace, the loaded plugins and the last log lines; at the
+      next start the core announces it and adds a symbolized backtrace (function,
+      file:line); `cr_crashes` lists them. Leftover library copies are cleaned.
+- [x] **No unsafe HTTP API**: refuses to start on a non-loopback address without
+      an `api_token` (16+ characters); without a token, browser requests (Origin)
+      and other host names (DNS rebinding) are refused and no CORS headers sent.
+- [ ] **Gamedata from CounterStrikeSharp's feed** (Stage 1 below): fetch, verify
+      against our binary, apply.
+- [ ] **Saved data can't be lost**: atomic writes everywhere (stores, bans,
+      lineups, match history) and a rolling backup.
+
+### 🟠 High
+- [ ] **License** (the user's decision): blocks crates.io, contributors, the repository.
+- [ ] **The UI on real screens**: every window and tile in game, 16:9 and 5:4 stretched.
+- [ ] **Plugin `Cargo.lock` + `--locked` builds**.
+- [ ] **Practice's grenade functions by name** (no own signatures).
+- [ ] **Getting-started docs** (install, first plugin, first test) and split the README.
+- [ ] **Watcher notifications** (phone / GitHub issue when a CS2 build breaks something).
+
+### 🟡 Medium
+- [ ] **Database layer** (async MySQL/SQLite, results on the game thread).
+- [ ] **Publish the SDK to crates.io** + release workflow (after the license).
+- [ ] **Plugin repository** + `cr_plugins install`.
+- [ ] **Settings page** in `!menu` / the API (edit, save, reset `crs_` settings).
+- [ ] **The plugins people look for**: retakes, deathmatch, rock-the-vote, ranks.
+- [ ] **The C++ shim in CI**.
+
+### 🟢 Later
+- [ ] Unattended gamedata recovery (Stages 3–4 below).
+- [ ] Signed gamedata channel (Stage 5).
+- [ ] Custom HTTP routes for plugins (webhooks).
+- [ ] A plugin's commands and endpoints visible before install.
+- [ ] Admin opt-out of csrs editing config files; no "Unknown command" for
+      `crs_` lines of a removed plugin.
+- [ ] Docs site; the SDK on docs.rs.
+
+---
+
 ## Keep csrs working through CS2 updates, without a person
 
 Goal: when Valve ships a CS2 update, csrs notices, re-learns what moved,

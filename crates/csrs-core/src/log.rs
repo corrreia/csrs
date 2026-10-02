@@ -47,6 +47,7 @@ fn write_file(line: &str) {
 pub fn line(level: &str, source: &str, msg: &str) {
     let text = if level.is_empty() { format!("[{source}] {msg}") } else { format!("[{source}] {level}: {msg}") };
     write_file(&text);
+    crate::crash::remember(&format!("{} {text}", timestamp()));
     if crate::is_game_thread() {
         ffi::con_print(&format!("{text}\n"));
     } else {

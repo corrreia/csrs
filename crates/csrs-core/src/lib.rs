@@ -5,6 +5,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 mod commands;
+mod crash;
 mod compile;
 mod dispatch;
 mod events;
@@ -115,6 +116,10 @@ fn init(late: bool) -> Result<(), String> {
         let _ = std::fs::create_dir_all(d);
     }
     log::init(paths.root.join("logs"));
+    crash::install(&paths.root.join("logs"), crash::header(&paths.root));
+    crash::announce(&paths.root.join("logs"));
+    // After a crash or a killed process, copies of plugin libraries stay behind.
+    plugins::clean_loaded(&paths.cache.join("loaded"));
     let _ = host::PATHS.set(paths.clone());
 
     let core_toml = paths.configs.join("core.toml");

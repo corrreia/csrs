@@ -471,9 +471,12 @@ Custom screens stay possible (`csrs::ui` windows), and windows opened from the
 hub take the hub's frame (size and position) unless they call `.floating()`,
 so everything looks like one app. The HTTP API runs calls as the server
 console and listens on `api_bind` from core.toml (`127.0.0.1:27080` by
-default). Out of the box it has **no authentication**, which is only safe on
-localhost; set `api_token` in core.toml and every request needs
-`Authorization: Bearer <token>`.
+default). Out of the box it has **no authentication**, so it protects itself:
+it only answers on this machine, and refuses requests from web browsers and for
+other host names (so a web page opened on the server can't use it). Set
+`api_token` (16+ characters) in core.toml and every request needs
+`Authorization: Bearer <token>`; only then can `api_bind` be a public address
+(the API refuses to start otherwise) and browsers call it.
 
 ### The `!menu` hub
 
@@ -713,6 +716,17 @@ built with until its author rebuilds it). `strip_plugins = true` in core.toml
 builds plugins without debug info: about 10x smaller files, but crash
 backtraces lose file and line numbers.
 
+## Crash reports
+
+If the server dies on a crash (in a plugin, the core or the game), csrs writes
+`logs/crash-<time>.txt` first: the signal and address, **the plugin whose code
+was running**, a backtrace, csrs/CS2 versions, the loaded plugins and the last
+100 log lines; then the game's own crash handling runs as before. At the next
+start the core logs that the server crashed and adds a symbolized backtrace to
+the report (function names and `file:line`, through `addr2line`). `cr_crashes`
+lists the last reports. Copies of plugin libraries a crashed or killed process
+left in `cache/loaded/` are removed at startup.
+
 ## Plugin management
 
 ```
@@ -738,7 +752,7 @@ dependencies, and `cr_plugins info <name>` the whole manifest.
 - Printing to bots is skipped (they have no network channel).
 - Single-file plugins get `serde` (with `derive`) automatically, so
   `#[derive(Serialize, Deserialize)]` from the prelude works.
-- Linux only for now.
+- Linux only; Windows servers are not a goal.
 - On-screen UI only renders for players who have the `csrs_ui` addon; check
   `ui::enabled(p)` and fall back to chat menus.
 
