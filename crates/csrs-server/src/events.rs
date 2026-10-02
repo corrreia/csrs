@@ -41,13 +41,9 @@ pub struct Events {
     cond: Condvar,
 }
 
-/// Does `kind` match one of the globs (`server.*`, `*`, `match.ended`)? No globs = everything.
+/// Does `kind` match one of the globs (`server.*`, `*.ended`, `*`, `match.ended`)? No globs = everything.
 pub fn matches(globs: &[String], kind: &str) -> bool {
-    globs.is_empty()
-        || globs.iter().any(|g| {
-            let g = g.trim();
-            g == "*" || g == kind || g.strip_suffix('*').is_some_and(|p| kind.starts_with(p))
-        })
+    globs.is_empty() || csrs_ipc::glob::matches_any(globs, kind)
 }
 
 impl Events {
@@ -167,5 +163,9 @@ mod tests {
         assert!(matches(&["server.*".into()], "server.crashed"));
         assert!(!matches(&["server.*".into()], "update.available"));
         assert!(matches(&["match.ended".into(), "*".into()], "anything"));
+        // The same globs extensions use (csrs-ext): a leading or inner * too.
+        assert!(matches(&["*.ended".into()], "match.ended"));
+        assert!(matches(&["s?rver.*".into()], "server.hung"));
+        assert!(!matches(&["*.ended".into()], "match.started"));
     }
 }
