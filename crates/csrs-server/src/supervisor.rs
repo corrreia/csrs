@@ -1530,13 +1530,12 @@ impl Sup {
                         }
                         let (tx, _rx) = channel();
                         let when = crate::config::policy_when(&policy);
-                        if let Some(r) = self.on_req(Req::Upgrade { from: file.clone(), when, by: "channel".into() }, &tx) {
-                            if r.0 != 200 {
+                        if let Some(r) = self.on_req(Req::Upgrade { from: file.clone(), when, by: "channel".into() }, &tx)
+                            && r.0 != 200 {
                                 warn!("the channel's csrs {v} couldn't be installed: {}", r.1["message"]);
                                 self.saved.failed_versions.push(v);
                                 self.dirty = true;
                             }
-                        }
                         let _ = std::fs::remove_file(&file);
                     }
                     Err(e) => warn!("release channel: {e}"),
