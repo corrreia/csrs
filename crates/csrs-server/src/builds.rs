@@ -238,7 +238,14 @@ pub fn build(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKin
     let out_dir = cache.join("built");
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let out = out_dir.join(format!("{key}.so"));
-    std::fs::copy(&lib, &out).map_err(|e| e.to_string())?;
+    // Unchanged builds keep the copy (and its time): the core then doesn't reload it.
+    let same = |a: &Path, b: &Path| -> bool {
+        let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+        x.len() == y.len() && x.modified().ok() <= y.modified().ok()
+    };
+    if !same(&lib, &out) {
+        std::fs::copy(&lib, &out).map_err(|e| e.to_string())?;
+    }
     Ok(out)
 }
 

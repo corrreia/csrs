@@ -887,6 +887,7 @@ pub fn unload(key: &str, reload: bool) -> bool {
     }
     if !reload {
         crate::settings::forget(key);
+        crate::link::plugin_gone(key);
         remember_for_crashes();
         log::info(&format!("unloaded plugin '{}'", plugin.name));
     }

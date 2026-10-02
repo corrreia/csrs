@@ -51,6 +51,10 @@ struct State {
     phase: Option<Phase>,
     first_frame_done: bool,
     notice: Option<Notice>,
+    /// Holds this server's plugins have (sent again to a new supervisor).
+    holds: Vec<(String, String, String)>,
+    /// Plugin libraries loaded: key → (path, size, mtime), so the same build isn't loaded twice.
+    loaded: std::collections::HashMap<String, (String, u64, u64)>,
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -133,6 +137,18 @@ fn run_connection(stream: UnixStream) {
         && csrs_ipc::write_frame(&mut writer, &h).is_err()
     {
         return;
+    }
+    // A supervisor that (re)started knows nothing yet: holds, state and
+    // plugin states go out again.
+    let holds = with_state(|s| {
+        s.last_state = Default::default();
+        s.last_plugins.clear();
+        s.holds.clone()
+    });
+    for (id, plugin, reason) in holds {
+        if csrs_ipc::write_frame(&mut writer, &FromCore::Hold { id, plugin, reason }).is_err() {
+            return;
+        }
     }
     LINKED.store(true, Ordering::Relaxed);
     let alive = std::sync::Arc::new(AtomicBool::new(true));
@@ -414,7 +430,15 @@ fn handle(m: ToCore) {
                 return;
             }
             crate::plugins::building(&key, false);
-            let _ = crate::plugins::load(&key, std::path::Path::new(&lib), std::path::Path::new(&source));
+            // The same build again (a supervisor that restarted sends everything): nothing to do.
+            let (size, mtime) = stamp(&lib);
+            let loaded = with_core(|c| c.plugins.get(&key).is_some()).unwrap_or(false);
+            if loaded && with_state(|s| s.loaded.get(&key) == Some(&(lib.clone(), size, mtime))) {
+                return;
+            }
+            if crate::plugins::load(&key, std::path::Path::new(&lib), std::path::Path::new(&source)).is_ok() {
+                with_state(|s| s.loaded.insert(key.clone(), (lib, size, mtime)));
+            }
             crate::plugins::retry_blocked();
         }
         ToCore::Unload { key } => {
@@ -521,11 +545,31 @@ pub fn restart(when: When, reason: &str, by: &str) -> bool {
 }
 
 pub fn hold(id: &str, plugin: &str, reason: &str) -> bool {
+    with_state(|s| {
+        s.holds.retain(|(i, p, _)| !(i == id && p == plugin));
+        s.holds.push((id.into(), plugin.into(), reason.into()));
+    });
     send(FromCore::Hold { id: id.into(), plugin: plugin.into(), reason: reason.into() })
 }
 
 pub fn release(id: &str, plugin: &str) -> bool {
+    with_state(|s| s.holds.retain(|(i, p, _)| !(i == id && p == plugin)));
     send(FromCore::Release { id: id.into(), plugin: plugin.into() })
+}
+
+/// A plugin was unloaded: its holds go with it.
+pub fn plugin_gone(key: &str) {
+    let gone: Vec<String> = with_state(|s| s.holds.iter().filter(|(_, p, _)| p == key).map(|(i, _, _)| i.clone()).collect());
+    for id in gone {
+        release(&id, key);
+    }
+    with_state(|s| s.loaded.remove(key));
+}
+
+fn stamp(path: &str) -> (u64, u64) {
+    std::fs::metadata(path)
+        .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0)))
+        .unwrap_or_default()
 }
 
 /// `cr_server`: the supervisor's view.

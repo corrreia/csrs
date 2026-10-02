@@ -58,6 +58,8 @@ pub enum Req {
     Builds,
     Build { key: String },
     Backup,
+    /// Replace the supervisor with (a new version of) its binary; the game keeps running.
+    Reexec { by: String },
 }
 
 /// Background work finishing.
@@ -213,6 +215,23 @@ struct Checks {
     deadline: Instant,
 }
 
+/// What a re-executed supervisor needs to take over the running game.
+#[derive(Serialize, Deserialize)]
+pub struct Handoff {
+    pid: i32,
+    fd: i32,
+    started_unix: u64,
+    uptime: u64,
+    start: StartInfo,
+    map: String,
+    vanilla: bool,
+    safe_mode: bool,
+    hello: Option<(u32, String, String)>,
+    ready: bool,
+    plugins: Vec<PluginBrief>,
+    holds: Vec<(String, String, String, u64)>,
+}
+
 pub struct Sup {
     sh: Arc<Shared>,
     rx: Receiver<Ev>,
@@ -332,6 +351,131 @@ impl Sup {
     // The loop
     // -----------------------------------------------------------------------
 
+    /// Takes over a game a previous supervisor process started (`csrs server reload`).
+    pub fn adopt(&mut self, path: &std::path::Path) -> Result<(), String> {
+        use std::os::fd::FromRawFd;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let _ = std::fs::remove_file(path);
+        let h: Handoff = serde_json::from_str(&text).map_err(|e| format!("handoff: {e}"))?;
+        if unsafe { libc::kill(h.pid, 0) } != 0 {
+            return Err(format!("the game (pid {}) is gone", h.pid));
+        }
+        unsafe { libc::fcntl(h.fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        let input = unsafe { File::from_raw_fd(h.fd) };
+        let output = input.try_clone().map_err(|e| e.to_string())?;
+        self.pgen += 1;
+        let pgen = self.pgen;
+        let tx = self.sh.tx.lock().unwrap().clone();
+        let tx2 = tx.clone();
+        std::thread::Builder::new()
+            .name("game-output".into())
+            .spawn(move || crate::pty::read_lines(output, |line| {
+                let _ = tx2.send(Ev::Line { pgen, line });
+            }))
+            .ok();
+        let pid = h.pid;
+        std::thread::Builder::new()
+            .name("game-wait".into())
+            .spawn(move || {
+                use std::os::unix::process::ExitStatusExt;
+                let mut status = 0;
+                loop {
+                    let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+                    if r == pid || r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                        break;
+                    }
+                }
+                let _ = tx.send(Ev::Exited { pgen, status: std::process::ExitStatus::from_raw(status) });
+            })
+            .ok();
+        let beat = BeatPage::open(&self.home().beat_file()).ok();
+        let started = now().checked_sub(Duration::from_secs(h.uptime)).unwrap_or_else(now);
+        for (id, by, reason, since) in h.holds {
+            self.holds.push(Hold { id, by, reason, since, from_core: false });
+        }
+        info!("took over the running game (pid {pid}, up {})", format_duration(Duration::from_secs(h.uptime)));
+        self.run = Run::Running(Box::new(Proc {
+            pid,
+            input,
+            started,
+            started_unix: h.started_unix,
+            start: h.start,
+            beat,
+            last_frame: 0,
+            last_change: now(),
+            phase: Phase::Running,
+            hello: h.hello,
+            ready: h.ready,
+            plugins: h.plugins,
+            map: h.map,
+            humans: 0,
+            bots: 0,
+            vanilla: h.vanilla,
+            safe_mode: h.safe_mode,
+            not_loaded: false,
+            hung: None,
+            stopping: None,
+            frame_ms: None,
+            frames_window: (0, now()),
+        }));
+        Ok(())
+    }
+
+    /// `csrs server reload`: exec the binary again, handing the game over.
+    fn reexec(&mut self) -> Result<(), String> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let handoff_path = self.home().run.join("handoff.json");
+        let holds: Vec<(String, String, String, u64)> = self.holds.iter().filter(|h| !h.from_core).map(|h| (h.id.clone(), h.by.clone(), h.reason.clone(), h.since)).collect();
+        let fd = match &self.run {
+            Run::Running(p) if p.stopping.is_none() => {
+                let fd = p.input.as_raw_fd();
+                let h = Handoff {
+                    pid: p.pid,
+                    fd,
+                    started_unix: p.started_unix,
+                    uptime: p.started.elapsed().as_secs(),
+                    start: p.start.clone(),
+                    map: p.map.clone(),
+                    vanilla: p.vanilla,
+                    safe_mode: p.safe_mode,
+                    hello: p.hello.clone(),
+                    ready: p.ready,
+                    plugins: p.plugins.clone(),
+                    holds,
+                };
+                std::fs::write(&handoff_path, serde_json::to_string(&h).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+                Some(fd)
+            }
+            Run::Running(_) => return Err("the server is stopping".into()),
+            Run::Busy(w) => return Err(format!("busy: {w}")),
+            Run::Building { .. } => return Err("building plugins for a start".into()),
+            _ => None,
+        };
+        if self.planned.is_some() {
+            warn!("a planned restart is dropped by the reload; ask for it again if it's still wanted");
+        }
+        self.ext.stop_all();
+        self.save();
+        let args: Vec<String> = std::env::args().collect();
+        let exe = args.first().cloned().unwrap_or_else(|| "csrs".into());
+        info!("re-executing {exe} (the game keeps running)");
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(&args[1..]);
+        if fd.is_some() {
+            cmd.env("CSRS_HANDOFF", &handoff_path);
+        }
+        let err = cmd.exec();
+        // Only reached if exec failed.
+        if let Some(fd) = fd {
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+        let _ = std::fs::remove_file(&handoff_path);
+        self.ext.start_all(&self.sh);
+        Err(format!("exec {exe}: {err}"))
+    }
+
     pub fn run(mut self) {
         unsafe {
             for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
@@ -342,7 +486,9 @@ impl Sup {
         info!("csrs supervisor {} for instance '{}' in {}", env!("CARGO_PKG_VERSION"), self.home().name(), self.home().root.display());
         self.ext.start_all(&self.sh);
         self.builds.start(&self.sh);
-        if self.saved.stopped {
+        if matches!(self.run, Run::Running(_)) {
+            // Adopted from the previous supervisor process.
+        } else if self.saved.stopped {
             self.run = Run::Stopped("stopped by an admin (csrs server start)".into());
             info!("the server was stopped by an admin before: not starting it (csrs server start)");
         } else {
@@ -1524,6 +1670,19 @@ impl Sup {
             Req::Backup => {
                 self.backup();
                 ok("backing up".into())
+            }
+            Req::Reexec { by } => {
+                info!("{by} asked for a supervisor reload");
+                // Answer first: the exec ends this process image.
+                let _ = reply.send((200, json!({"ok": true, "message": "reloading the supervisor; the game keeps running"})));
+                std::thread::sleep(Duration::from_millis(300));
+                match self.reexec() {
+                    Ok(()) => None,
+                    Err(e) => {
+                        error!("reload failed: {e}");
+                        None
+                    }
+                }
             }
         }
     }

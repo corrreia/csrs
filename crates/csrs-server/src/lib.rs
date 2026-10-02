@@ -140,7 +140,15 @@ pub fn run(home: Home) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
 
-    Sup::new(sh.clone(), rx).run();
+    let mut sup = Sup::new(sh.clone(), rx);
+    // `csrs server reload`: a previous supervisor process handed the game over.
+    if let Some(path) = std::env::var_os("CSRS_HANDOFF") {
+        unsafe { std::env::remove_var("CSRS_HANDOFF") };
+        if let Err(e) = sup.adopt(std::path::Path::new(&path)) {
+            error!("couldn't take over the running game: {e}");
+        }
+    }
+    sup.run();
     let _ = std::fs::remove_file(home.control_socket());
     let _ = std::fs::remove_file(home.link_socket());
     Ok(())

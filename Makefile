@@ -4,6 +4,7 @@
 #   make deploy     package -> the dev server's supervisor (csrs server upgrade; the
 #                   server restarts with it, WHEN=now|empty|free, default now)
 #   make deploy-all also the csrs binary, and restart the supervisor (systemd)
+#   make deploy-supervisor  only the csrs binary: `csrs server reload` (the game keeps running)
 #   make addon      compile the Panorama UI addon (addon/) into build/csrs_ui/csrs_ui.vpk
 #                   (+ loose files in build/csrs_ui/game), no Workshop Tools needed
 
@@ -56,7 +57,7 @@ RUST_LIB := target/release/libcsrs_core.a
 LIBS := $(SDK)/lib/linux64/interfaces.a $(SDK)/lib/linux64/mathlib.a $(SDK)/lib/linux64/release/libprotobuf.a \
 	-L$(SDK)/lib/linux64 -ltier0 -lgcc_s -lpthread -ldl -lm -lrt
 
-.PHONY: all rust cli deploy deploy-all clean package addon workshop
+.PHONY: all rust cli deploy deploy-all deploy-supervisor clean package addon workshop
 
 all: $(BIN)/csrs.so package
 
@@ -108,6 +109,10 @@ deploy-all: all cli
 	tar -C $(OUT) -cf - package | ssh $(DEPLOY_HOST) 'tar -C /tmp/csrs-deploy -xf - && chown -R $(DEPLOY_USER): /tmp/csrs-deploy'
 	scp -q target/release/csrs $(DEPLOY_HOST):/tmp/csrs-deploy/csrs
 	ssh $(DEPLOY_HOST) 'systemctl stop $(DEPLOY_UNIT); install -m 755 /tmp/csrs-deploy/csrs /usr/local/bin/csrs && runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) install --no-game --package /tmp/csrs-deploy/package; systemctl start $(DEPLOY_UNIT)'
+
+deploy-supervisor: cli
+	scp -q target/release/csrs $(DEPLOY_HOST):/tmp/csrs.new
+	ssh $(DEPLOY_HOST) 'install -m 755 /tmp/csrs.new /usr/local/bin/csrs && runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) reload'
 
 addon:
 	python3 tools/panorama/build_addon.py addon -o $(OUT)/csrs_ui/csrs_ui.vpk --out-dir $(OUT)/csrs_ui/game
