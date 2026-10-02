@@ -197,9 +197,45 @@ pub fn write_package(key: &str, path: &Path, kind: SourceKind, sdk: &Path, dir: 
     Ok((manifest, format!("lib{}.so", crate_name(key))))
 }
 
+/// The plugin's own `Cargo.lock` (folder plugins ship it next to Cargo.toml):
+/// the exact dependency versions its author built and tested with.
+pub fn plugin_lock(path: &Path, kind: SourceKind) -> Option<PathBuf> {
+    (kind == SourceKind::Folder).then(|| path.join("Cargo.lock")).filter(|p| p.is_file())
+}
+
+/// Puts the plugin's Cargo.lock into the generated package (`dir`) so cargo
+/// uses those versions; returns whether there was one (then build `--locked`).
+pub fn use_lock(path: &Path, kind: SourceKind, dir: &Path) -> bool {
+    match plugin_lock(path, kind) {
+        Some(lock) => std::fs::copy(lock, dir.join("Cargo.lock")).is_ok(),
+        None => false,
+    }
+}
+
+/// Did cargo refuse because the lock file doesn't fit the package any more?
+pub fn lock_outdated(cargo_stderr: &str) -> bool {
+    cargo_stderr.contains("Cargo.lock") && (cargo_stderr.contains("needs to be updated") || cargo_stderr.contains("--locked"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_files() {
+        let dir = std::env::temp_dir().join(format!("csrs-lock-{}", std::process::id()));
+        let (plugin, pkg) = (dir.join("p"), dir.join("pkg"));
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::create_dir_all(&pkg).unwrap();
+        assert!(!use_lock(&plugin, SourceKind::Folder, &pkg));
+        std::fs::write(plugin.join("Cargo.lock"), "version = 4\n").unwrap();
+        assert!(use_lock(&plugin, SourceKind::Folder, &pkg));
+        assert_eq!(std::fs::read_to_string(pkg.join("Cargo.lock")).unwrap(), "version = 4\n");
+        assert!(!use_lock(&plugin.join("x.rs"), SourceKind::SingleFile, &pkg));
+        assert!(lock_outdated("error: the lock file /x/Cargo.lock needs to be updated but --locked was passed to prevent this"));
+        assert!(!lock_outdated("error[E0425]: cannot find value"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn parses_manifest_block() {

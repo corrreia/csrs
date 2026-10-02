@@ -27,7 +27,8 @@ In order. Linux only: Windows servers are not a goal.
 ### 🟠 High
 - [x] **License**: MIT (2026-10-02). `LICENSE`, `THIRD_PARTY.md` (the inventory port keeps Ian Lucas's MIT notice).
 - [ ] **The UI on real screens**: every window and tile in game, 16:9 and 5:4 stretched.
-- [ ] **Plugin `Cargo.lock` + `--locked` builds**.
+- [x] **Plugin `Cargo.lock` + `--locked` builds**: `csrs build` writes it; servers
+      build `--locked` with it, and fall back (with a warning) when it no longer fits.
 - [ ] **Practice's grenade functions by name** (no own signatures).
 - [ ] **Getting-started docs** (install, first plugin, first test) and split the README.
 - [ ] **Watcher notifications** (phone / GitHub issue when a CS2 build breaks something).

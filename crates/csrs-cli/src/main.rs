@@ -24,7 +24,9 @@ usage:
   csrs new <name> [--file]                      create a plugin (a folder; --file: one .rs file)
   csrs check [path]                             check the manifest and the code
   csrs test [path] [-- <cargo test args>]       run the plugin's tests against a fake server
-  csrs build [path] [--strip] [--out <dir>]     build a compiled plugin to share
+  csrs build [path] [--strip] [--out <dir>] [--update]
+                                                build a compiled plugin to share (and write
+                                                its Cargo.lock; --update picks newer versions)
 
 path: a plugin folder or .rs file (default: the current folder)
 options: --sdk <dir> (the folder holding the csrs SDK crates; or $CSRS_SDK)";
@@ -327,7 +329,22 @@ fn build(args: &[String]) -> Result<(), String> {
     let text = package::plugin_manifest_text(&p.path, p.kind)?;
     let m = Manifest::parse(&p.key, &text).map_err(|e| format!("manifest: {e}"))?;
     let (manifest, lib_file) = prepare(&p, &a, &Options { strip: a.flag("strip"), testing: false })?;
-    run_cargo("build", &manifest, &["--release", "--message-format=short"], &[], &[])?;
+    let pkg_dir = manifest.parent().unwrap_or(Path::new(".")).to_path_buf();
+    // Build with the plugin's Cargo.lock if it has one (`--update` refreshes it).
+    let locked = !a.flag("update") && package::use_lock(&p.path, p.kind, &pkg_dir);
+    if a.flag("update") {
+        let _ = std::fs::remove_file(pkg_dir.join("Cargo.lock"));
+    }
+    let extra: &[&str] = if locked { &["--release", "--message-format=short", "--locked"] } else { &["--release", "--message-format=short"] };
+    run_cargo("build", &manifest, extra, &[], &[]).map_err(|e| if locked { format!("{e} (the plugin's Cargo.lock doesn't fit: `csrs build --update` makes a new one)") } else { e })?;
+    // Ship the exact versions: servers build with them (`--locked`).
+    let mut wrote_lock = false;
+    if p.kind == SourceKind::Folder
+        && let Ok(lock) = std::fs::read(pkg_dir.join("Cargo.lock"))
+        && std::fs::read(p.path.join("Cargo.lock")).ok().as_deref() != Some(lock.as_slice())
+    {
+        wrote_lock = std::fs::write(p.path.join("Cargo.lock"), lock).is_ok();
+    }
     let lib = cache_dir().join("target/release").join(&lib_file);
     let bytes = std::fs::read(&lib).map_err(|e| format!("{}: {e}", lib.display()))?;
 
@@ -350,6 +367,11 @@ fn build(args: &[String]) -> Result<(), String> {
     println!("  {} {}, capabilities: {}", p.key, m.version, if !m.declared { "not declared".into() } else if m.capabilities.is_empty() { "none".into() } else { m.capabilities.join(", ") });
     if let Some(minor) = glibc_minor(&bytes) {
         println!("  needs glibc 2.{minor} or newer on the server (Ubuntu 22.04 has 2.35, Debian 12 2.36, Ubuntu 24.04 2.39)");
+    }
+    if wrote_lock {
+        println!("  wrote {}: the dependency versions it was built with; ship it with the plugin", p.path.join("Cargo.lock").display());
+    } else if locked {
+        println!("  built with the plugin's Cargo.lock");
     }
     if !a.flag("strip") {
         println!("  has debug info (readable crash backtraces); --strip makes it about 7x smaller");

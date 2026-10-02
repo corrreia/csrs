@@ -102,31 +102,47 @@ fn build(job: &Job) -> Result<PathBuf, String> {
         kind => csrs_build::package::write_package(&job.key, &job.source, kind, &job.paths.sdk, &dir, &opts)?,
     };
 
-    let mut cargo = Command::new(&job.cargo);
-    // Compiling uses every core for a minute; the game thread must never wait
-    // for it (players lag and get dropped), so rustc only gets idle CPU time.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cargo.pre_exec(|| {
-            libc::setpriority(libc::PRIO_PROCESS, 0, 19);
-            let param = libc::sched_param { sched_priority: 0 };
-            libc::sched_setscheduler(0, libc::SCHED_IDLE, &param);
-            Ok(())
-        });
-    }
-    let output = cargo
-        .arg("build")
-        .arg("--release")
-        .arg("--manifest-path")
-        .arg(&manifest)
-        .arg("--target-dir")
-        .arg(&target_dir)
-        .arg("--message-format=short")
-        .env("CARGO_TERM_COLOR", "never")
-        // Plugins bind their own TLS-destructor hook (see csrs::__private::tls).
-        .env("RUSTFLAGS", csrs_build::package::RUSTFLAGS)
-        .output()
-        .map_err(|e| format!("could not run {} ({e}); install Rust with rustup or set `cargo` in core.toml", job.cargo.display()))?;
+    // The plugin's Cargo.lock: build with exactly the versions its author tested.
+    let mut locked = csrs_build::package::use_lock(&job.source, job.kind, &dir);
+    let output = loop {
+        let mut cargo = Command::new(&job.cargo);
+        // Compiling uses every core for a minute; the game thread must never wait
+        // for it (players lag and get dropped), so rustc only gets idle CPU time.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cargo.pre_exec(|| {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+                let param = libc::sched_param { sched_priority: 0 };
+                libc::sched_setscheduler(0, libc::SCHED_IDLE, &param);
+                Ok(())
+            });
+        }
+        cargo
+            .arg("build")
+            .arg("--release")
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .arg("--target-dir")
+            .arg(&target_dir)
+            .arg("--message-format=short")
+            .env("CARGO_TERM_COLOR", "never")
+            // Plugins bind their own TLS-destructor hook (see csrs::__private::tls).
+            .env("RUSTFLAGS", csrs_build::package::RUSTFLAGS);
+        if locked {
+            cargo.arg("--locked");
+        }
+        let output = cargo.output().map_err(|e| format!("could not run {} ({e}); install Rust with rustup or set `cargo` in core.toml", job.cargo.display()))?;
+        if locked && !output.status.success() && csrs_build::package::lock_outdated(&String::from_utf8_lossy(&output.stderr)) {
+            // Usually this server's SDK is newer than the one the lock was made with.
+            crate::log::warn(&format!(
+                "plugin '{}': its Cargo.lock doesn't match its Cargo.toml or this server's csrs SDK any more; building with the newest compatible versions instead (the author's `csrs build --update` makes a new one)",
+                job.key
+            ));
+            locked = false;
+            continue;
+        }
+        break output;
+    };
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
