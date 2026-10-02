@@ -36,6 +36,7 @@ pub mod rng;
 pub mod modes;
 pub mod schema;
 pub mod server;
+pub mod teams;
 pub mod time;
 pub mod trace;
 pub mod ui;
