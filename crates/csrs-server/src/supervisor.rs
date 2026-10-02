@@ -72,8 +72,6 @@ pub enum Req {
 pub enum Job {
     UpdateCheck(Result<Option<String>, String>),
     UpdateDone { result: Result<(), String>, from: String },
-    Prepared { pgen: u64, result: Result<String, String> },
-    Gdb,
     Builds(crate::builds::Done),
     /// The plugins built before a start are ready.
     BuiltForStart(String),
@@ -300,7 +298,7 @@ impl Sup {
         let saved: Saved = std::fs::read_to_string(sh.home.state_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let schedules = Self::compute_schedules(&sh.home);
         let ext = crate::extensions::Manager::new(&sh);
-        let builds = crate::builds::Builder::new(&sh);
+        let builds = crate::builds::Builder::default();
         let next_backup = crate::util::parse_clock(&sh.home.cfg.backups.daily).map(|c| crate::util::next_clock(unix_now(), c)).unwrap_or(u64::MAX);
         Sup {
             sh,
@@ -651,7 +649,7 @@ impl Sup {
             let status = self.status();
             self.send(&ToCore::Status { status });
         }
-        if let Some(job) = self.builds.tick(&self.sh) {
+        if let Some(job) = self.builds.tick() {
             self.on_job(Job::Builds(job));
         }
         if unix_now() >= self.next_backup {
@@ -973,7 +971,6 @@ impl Sup {
         p.hung = Some(now());
         error!("the server stopped running frames {} ago: hung; dumping and restarting", format_duration(since));
         self.sh.console.push(&format!("[csrs] HANG: no frame for {}", format_duration(since)));
-        let tx = self.sh.tx.lock().unwrap().clone();
         std::thread::spawn(move || {
             let gdb = (mode == "auto" || mode == "gdb") && which("gdb");
             if gdb {
@@ -991,7 +988,6 @@ impl Sup {
             } else {
                 unsafe { libc::kill(pid, libc::SIGKILL) };
             }
-            let _ = tx.send(Ev::Job(Job::Gdb));
         });
     }
 
@@ -1511,12 +1507,6 @@ impl Sup {
                     }
                 }
             }
-            Job::Prepared { pgen: _, result } => {
-                if let Err(e) = result {
-                    warn!("gamedata: {e}");
-                }
-            }
-            Job::Gdb => {}
             Job::Channel(r) => {
                 self.channel_busy = false;
                 match r {
