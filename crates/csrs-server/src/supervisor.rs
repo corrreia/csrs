@@ -234,6 +234,7 @@ pub struct Sup {
     ext: crate::extensions::Manager,
     builds: crate::builds::Builder,
     next_backup: u64,
+    last_status_sent: Instant,
 }
 
 fn now() -> Instant {
@@ -272,6 +273,7 @@ impl Sup {
             ext,
             builds,
             next_backup,
+            last_status_sent: now(),
         }
     }
 
@@ -418,6 +420,11 @@ impl Sup {
         self.update_tick();
         self.checks_tick();
         self.ext.tick(&self.sh);
+        if self.link.is_some() && self.last_status_sent.elapsed() >= Duration::from_secs(5) {
+            self.last_status_sent = now();
+            let status = self.status();
+            self.send(&ToCore::Status { status });
+        }
         if let Some(job) = self.builds.tick(&self.sh) {
             self.on_job(Job::Builds(job));
         }
@@ -927,6 +934,11 @@ impl Sup {
                 self.on_check_reply(id, status, body);
             }
             FromCore::Build { key } => self.builds.request(&key),
+            FromCore::Unquarantine { plugin, by } => {
+                let tx = self.sh.tx.lock().unwrap().clone();
+                let (rtx, _rrx) = channel();
+                let _ = tx.send(Ev::Req(Req::Unquarantine { plugin, by }, rtx));
+            }
         }
     }
 

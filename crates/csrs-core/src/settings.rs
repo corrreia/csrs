@@ -220,7 +220,7 @@ fn register(core: &mut Core, key: &str, file: PathBuf, specs: Option<Vec<Setting
 /// At server start: every installed plugin's settings, from the files.
 pub fn preload(core: &mut Core) {
     let mut n = 0;
-    for (key, (source, _)) in crate::plugins::discover(&core.paths.plugins) {
+    for (key, (source, _)) in csrs_build::package::discover(&core.paths.plugins) {
         let file = config_file(core, &key, &source);
         if !file.exists() {
             continue;

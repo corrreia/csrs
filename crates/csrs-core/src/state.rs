@@ -55,24 +55,27 @@ pub fn plugin_key(id: u32) -> Option<String> {
 
 #[derive(Debug, Clone)]
 pub struct Paths {
-    /// `game/csgo/addons/csrs`
+    /// `game/csgo/addons/csrs` (a link to the csrs package): bin/, gamedata/, sdk/.
     pub root: PathBuf,
     pub plugins: PathBuf,
     pub configs: PathBuf,
     pub data: PathBuf,
     pub cache: PathBuf,
-    pub sdk: PathBuf,
+    pub logs: PathBuf,
+    pub backups: PathBuf,
 }
 
 impl Paths {
-    pub fn new(root: PathBuf) -> Paths {
+    /// `install`: next to csrs.so; `data_root`: the instance folder.
+    pub fn new(install: PathBuf, data_root: PathBuf) -> Paths {
         Paths {
-            plugins: root.join("plugins"),
-            configs: root.join("configs"),
-            data: root.join("data"),
-            cache: root.join("cache"),
-            sdk: root.join("sdk"),
-            root,
+            plugins: data_root.join("plugins"),
+            configs: data_root.join("configs"),
+            data: data_root.join("data"),
+            cache: data_root.join("cache"),
+            logs: data_root.join("logs"),
+            backups: data_root.join("backups"),
+            root: install,
         }
     }
     pub fn plugin_config(&self, key: &str) -> PathBuf {
@@ -104,15 +107,8 @@ pub struct Config {
     /// Chat triggers: public (`!slay`) and silent (`/slay`).
     pub chat_trigger: String,
     pub silent_chat_trigger: String,
-    /// Watch `plugins/` and hot-reload on change.
+    /// Watch permissions.toml and command_overrides.toml and reload them on change.
     pub auto_reload: bool,
-    /// Path to `cargo` for compiling `.rs` plugins (default: ~/.cargo/bin/cargo, then PATH).
-    pub cargo: Option<String>,
-    /// Build plugins without debug info: about 10x smaller files, barely less
-    /// memory, but crash backtraces lose file and line numbers. Off by default.
-    pub strip_plugins: bool,
-    /// Where to get fixed signatures when a CS2 update breaks ours ("" = never).
-    pub gamedata_feed: String,
     /// Value of the `server` permission context.
     pub server_name: String,
     /// Log every permission check.
@@ -121,11 +117,6 @@ pub struct Config {
     pub ui_enabled: bool,
     /// The kit's layout path inside the addon.
     pub ui_layout: String,
-    /// HTTP API listen address ("" = off).
-    pub api_bind: String,
-    /// Token every API request must send (`Authorization: Bearer <token>`).
-    /// Empty = no authentication: only safe while `api_bind` stays on 127.0.0.1.
-    pub api_token: String,
 }
 
 impl Default for Config {
@@ -135,15 +126,10 @@ impl Default for Config {
             chat_trigger: "!".into(),
             silent_chat_trigger: "/".into(),
             auto_reload: true,
-            cargo: None,
-            strip_plugins: false,
-            gamedata_feed: crate::gamedata::DEFAULT_FEED.into(),
             server_name: "main".into(),
             verbose_permissions: false,
             ui_enabled: true,
             ui_layout: "panorama/layout/custom_game/csrs_ui.xml".into(),
-            api_bind: "127.0.0.1:27080".into(),
-            api_token: String::new(),
         }
     }
 }

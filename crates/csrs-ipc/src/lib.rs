@@ -165,6 +165,8 @@ pub enum FromCore {
     Reply { id: u64, status: u16, body: Value },
     /// A plugin should be built (again): `cr_plugins load|reload <name>`.
     Build { key: String },
+    /// An in-game admin released a plugin from quarantine (`cr_plugins release`).
+    Unquarantine { plugin: String, by: String },
 }
 
 /// Supervisor → core.

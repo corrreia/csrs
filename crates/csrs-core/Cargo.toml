@@ -12,6 +12,7 @@ crate-type = ["staticlib", "rlib"]
 csrs-abi = { path = "../csrs-abi", features = ["serde"] }
 csrs-perms = { path = "../csrs-perms" }
 csrs-build = { path = "../csrs-build" }
+csrs-ipc = { path = "../csrs-ipc" }
 csrs-gamedata = { path = "../csrs-gamedata" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -1,6 +1,9 @@
-# Builds build/package/addons/... ready to copy into game/csgo.
-#   make            release build of csrs.so
-#   make deploy     build + copy to the dev server (DEPLOY_HOST, DEPLOY_PATH)
+# Builds build/package (addons/... + VERSION): the csrs package the supervisor installs.
+#   make            release build of csrs.so and the package
+#   make cli        the csrs binary (plugin tools + the supervisor: csrs server ...)
+#   make deploy     package -> the dev server's supervisor (csrs server upgrade; the
+#                   server restarts with it, WHEN=now|empty|free, default now)
+#   make deploy-all also the csrs binary, and restart the supervisor (systemd)
 #   make addon      compile the Panorama UI addon (addon/) into build/csrs_ui/csrs_ui.vpk
 #                   (+ loose files in build/csrs_ui/game), no Workshop Tools needed
 
@@ -13,7 +16,11 @@ PKG    := $(OUT)/package/addons
 BIN    := $(PKG)/csrs/bin/linuxsteamrt64
 
 DEPLOY_HOST ?= root@10.10.0.186
-DEPLOY_PATH ?= /home/cs2server/serverfiles/game/csgo
+DEPLOY_USER ?= cs2server
+DEPLOY_HOME ?= /home/cs2server/csrs
+DEPLOY_UNIT ?= csrs-main
+WHEN ?= now
+VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)+$(shell git rev-parse --short HEAD 2>/dev/null || echo dev)$(shell git diff --quiet HEAD 2>/dev/null || echo .dirty)
 
 DEFINES := -DMETA_IS_SOURCE2 -DSE_CS2=25 -DSOURCE_ENGINE=25 -DGAME_DLL -DRAD_TELEMETRY_DISABLED \
 	-D_LINUX -DLINUX -DPOSIX -DGNUC -DCOMPILER_GCC -DPLATFORM_64BITS -DX64BITS -D_FILE_OFFSET_BITS=64 \
@@ -49,7 +56,7 @@ RUST_LIB := target/release/libcsrs_core.a
 LIBS := $(SDK)/lib/linux64/interfaces.a $(SDK)/lib/linux64/mathlib.a $(SDK)/lib/linux64/release/libprotobuf.a \
 	-L$(SDK)/lib/linux64 -ltier0 -lgcc_s -lpthread -ldl -lm -lrt
 
-.PHONY: all rust deploy clean package addon workshop
+.PHONY: all rust cli deploy deploy-all clean package addon workshop
 
 all: $(BIN)/csrs.so package
 
@@ -86,10 +93,21 @@ package: $(BIN)/csrs.so
 	rm -rf $(PKG)/csrs/sdk/*
 	for c in $(SDK_CRATES); do mkdir -p $(PKG)/csrs/sdk/$$c && cp -r crates/$$c/Cargo.toml crates/$$c/src $(PKG)/csrs/sdk/$$c/ && if [ -f crates/$$c/build.rs ]; then cp crates/$$c/build.rs $(PKG)/csrs/sdk/$$c/; fi; done
 	python3 tools/fix_sdk_manifests.py $(PKG)/csrs/sdk
+	echo "$(VERSION)" > $(OUT)/package/VERSION
+
+cli:
+	$(CARGO) build --release -p csrs-cli
 
 deploy: all
-	tar -C $(OUT)/package -cf - addons | ssh $(DEPLOY_HOST) 'tar -C $(DEPLOY_PATH) -xf -'
-	ssh $(DEPLOY_HOST) 'chown -R cs2server:cs2server $(DEPLOY_PATH)/addons/csrs $(DEPLOY_PATH)/addons/metamod/csrs.vdf'
+	ssh $(DEPLOY_HOST) 'rm -rf /tmp/csrs-deploy && mkdir -p /tmp/csrs-deploy'
+	tar -C $(OUT) -cf - package | ssh $(DEPLOY_HOST) 'tar -C /tmp/csrs-deploy -xf - && chown -R $(DEPLOY_USER): /tmp/csrs-deploy'
+	ssh $(DEPLOY_HOST) 'runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) upgrade --from /tmp/csrs-deploy/package --when $(WHEN)'
+
+deploy-all: all cli
+	ssh $(DEPLOY_HOST) 'rm -rf /tmp/csrs-deploy && mkdir -p /tmp/csrs-deploy'
+	tar -C $(OUT) -cf - package | ssh $(DEPLOY_HOST) 'tar -C /tmp/csrs-deploy -xf - && chown -R $(DEPLOY_USER): /tmp/csrs-deploy'
+	scp -q target/release/csrs $(DEPLOY_HOST):/tmp/csrs-deploy/csrs
+	ssh $(DEPLOY_HOST) 'systemctl stop $(DEPLOY_UNIT); install -m 755 /tmp/csrs-deploy/csrs /usr/local/bin/csrs && runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) install --no-game --package /tmp/csrs-deploy/package; systemctl start $(DEPLOY_UNIT)'
 
 addon:
 	python3 tools/panorama/build_addon.py addon -o $(OUT)/csrs_ui/csrs_ui.vpk --out-dir $(OUT)/csrs_ui/game

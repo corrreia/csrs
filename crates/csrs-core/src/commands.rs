@@ -8,7 +8,7 @@ use crate::plugins;
 use crate::state::{Command, Core, with_core};
 
 pub const BUILTINS: &[(&str, &str, &str)] = &[
-    ("plugins", "csrs.plugins", "list | info <name> | load <name> | unload <name> | reload [name] | errors [name]"),
+    ("plugins", "csrs.plugins", "list | info <name> | load <name> | unload <name> | reload [name] | errors [name] | release <name>"),
     ("perms", "csrs.perms", "user <target> info|check|set|unset|parent ... | group <name> ... | groups | tree [prefix] | reload | verbose on|off"),
     ("help", "", "list the commands you can use"),
     ("selftest", "csrs.selftest", "check gamedata, schema and engine access (run after CS2 updates)"),
@@ -18,6 +18,8 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("uiclick", "csrs.debug", "<slot> <button id>: simulate a UI kit click (testing)"),
     ("crashes", "csrs.plugins", "the last crash reports (logs/crash-*.txt)"),
     ("gamedata", "csrs.selftest", "[update]: signatures and where fixes came from; update = check the gamedata feed now"),
+    ("restart", "csrs.server.restart", "[now|empty|free] [reason]: ask the supervisor to restart the server (default: when it is empty)"),
+    ("server", "csrs.server.status", "the supervisor's view: how the server started, planned restarts, holds, quarantined plugins"),
     ("settings", "csrs.settings", "[plugin] [save|reset]: plugin settings (crs_<plugin>_<setting>); save writes the current values to config.toml"),
 ];
 
@@ -304,9 +306,25 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
         "perms" => cmd_perms(args),
         "help" => cmd_help(slot),
         "selftest" => cmd_selftest(),
+        "server" => crate::link::command(),
+        "restart" => {
+            let (when, rest) = match args.first().and_then(|a| csrs_ipc::When::parse(a)) {
+                Some(w) => (w, &args[1..]),
+                None => (csrs_ipc::When::Empty, args),
+            };
+            let reason = if rest.is_empty() { "asked in game".to_string() } else { rest.join(" ") };
+            let by = if slot < 0 { "console".to_string() } else { with_core(|c| c.player(slot).map(|p| p.name.clone())).flatten().unwrap_or_else(|| format!("#{slot}")) };
+            if !crate::link::supervised() {
+                "[csrs] not started by the supervisor: nobody to restart the server".to_string()
+            } else if crate::link::restart(when, &reason, &by) {
+                format!("[csrs] restart asked for ({}): {reason}", when.as_str())
+            } else {
+                "[csrs] the supervisor isn't linked right now; the request is sent when it is back".to_string()
+            }
+        }
         "settings" => crate::settings::command(args),
         "gamedata" => crate::gamedata::command(args),
-        "crashes" => crate::state::with_core(|c| crate::crash::command(&c.paths.root.join("logs"))).unwrap_or_default(),
+        "crashes" => crate::state::with_core(|c| crate::crash::command(&c.paths.logs)).unwrap_or_default(),
         "uiclick" if slot < 0 => match (args.first().and_then(|s| s.parse::<i32>().ok()), args.get(1)) {
             (Some(s), Some(b)) => format!("[csrs] click {b} on slot {s}: {}", if crate::ui::simulate_click(s, b) { "routed" } else { "not ours" }),
             _ => "[csrs] usage: uiclick <slot> <button id>".into(),
@@ -341,6 +359,11 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
     for line in out.lines() {
         reply(slot, from_chat, line);
     }
+}
+
+/// `cr_selftest`'s text (also the supervisor's check after updates).
+pub fn selftest_text() -> String {
+    cmd_selftest()
 }
 
 fn cmd_selftest() -> String {
@@ -485,10 +508,8 @@ fn cmd_plugins(args: &[String]) -> String {
             Ok(m) => format!("[csrs] {m}"),
             Err(e) => format!("[csrs] {e}"),
         },
-        ("reload", None) => {
-            plugins::scan(true);
-            "[csrs] rescanning all plugins".into()
-        }
+        ("reload", None) => format!("[csrs] {}", plugins::reload_all()),
+        ("release", Some(k)) => crate::link::release_quarantine(&k, "console"),
         ("unload", Some(k)) => match plugins::unload_by_admin(&k) {
             Ok(()) => format!("[csrs] unloaded '{k}' (it reloads when its source changes)"),
             Err(e) => format!("[csrs] {e}"),
