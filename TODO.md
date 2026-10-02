@@ -25,6 +25,8 @@ In order. Linux only: Windows servers are not a goal.
       permissions in `backups/<date>/`, 7 days kept.
 
 ### 🟠 High
+- [ ] **The supervisor** (csrs below the server: install, launch, watchdog, updates,
+      restarts, API): plan in `docs/supervisor-plan.md`.
 - [x] **License**: MIT (2026-10-02). `LICENSE`, `THIRD_PARTY.md` (the inventory port keeps Ian Lucas's MIT notice).
 - [ ] **The UI on real screens**: every window and tile in game, 16:9 and 5:4 stretched.
 - [x] **Plugin `Cargo.lock` + `--locked` builds**: `csrs build` writes it; servers
@@ -32,7 +34,8 @@ In order. Linux only: Windows servers are not a goal.
 - [ ] **Practice's grenade functions by name** (no own signatures).
 - [x] **Getting-started docs** and the README split: `docs/getting-started.md`,
       `docs/writing-plugins.md`, `docs/server-admin.md`, `docs/development.md`.
-- [ ] **Watcher notifications** (phone / GitHub issue when a CS2 build breaks something).
+- [ ] **Watcher notifications** (phone / GitHub issue when a CS2 build breaks something):
+      part of the supervisor now (`docs/supervisor-plan.md` 8.13).
 
 ### 🟡 Medium
 - [ ] **Database layer** (async MySQL/SQLite, results on the game thread).
