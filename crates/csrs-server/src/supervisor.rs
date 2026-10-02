@@ -734,7 +734,14 @@ impl Sup {
             self.run = Run::Stopped(format!("can't start: {e}"));
             return;
         }
-        let map = if self.home().cfg.server.restore_map && !self.saved.last_map.is_empty() { self.saved.last_map.clone() } else { self.home().cfg.server.map.clone() };
+        // The last map, if the game can start on it (a Workshop map is started
+        // by its id); otherwise the configured one.
+        let last = &self.saved.last_map;
+        let map = if self.home().cfg.server.restore_map && !last.is_empty() && game::map_exists(self.home(), last) {
+            last.clone()
+        } else {
+            self.home().cfg.server.map.clone()
+        };
         let launch = game::command(self.home(), &LaunchOptions { map: map.clone(), safe_mode, vanilla });
         let beat = if vanilla {
             None
