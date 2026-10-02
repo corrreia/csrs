@@ -89,6 +89,13 @@ csrs test retakes           # the plugin's tests against a fake server
 csrs build retakes --strip  # dist/retakes/ (retakes.so + lang/...), ready for plugins/
 ```
 
+`csrs build` also writes the plugin's `Cargo.lock` (the exact dependency
+versions it was built and tested with): ship it with the plugin's source, and
+servers build it with those versions (`--locked`). If it no longer fits (the
+plugin's Cargo.toml changed, or the server's csrs SDK did), the server says so
+and builds with the newest compatible versions instead; `csrs build --update`
+makes a new one.
+
 `csrs check` reads the code for calls that need a capability (`.kick(`,
 `#[event_pre]`...) and warns about undeclared ones; it reads text, so a line
 can opt out with a `// csrs-check: ignore` comment. `csrs build` says which
