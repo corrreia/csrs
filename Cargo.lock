@@ -96,6 +96,7 @@ version = "0.1.0"
 dependencies = [
  "csrs-abi",
  "csrs-build",
+ "csrs-gamedata",
  "csrs-perms",
  "libc",
  "rmp-serde",
@@ -104,6 +105,14 @@ dependencies = [
  "serde_json",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "csrs-gamedata"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "ureq",
 ]
 

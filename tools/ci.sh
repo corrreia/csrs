@@ -34,7 +34,6 @@ done
 
 step "python tools"
 python3 -m unittest discover -s tools/panorama -p 'test_*.py'
-python3 tools/test_gamedata_check.py
 
 if [ ${#failed[@]} -gt 0 ]; then
   printf '\nFAILED: %s\n' "${failed[@]}"

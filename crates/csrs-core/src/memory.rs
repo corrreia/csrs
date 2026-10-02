@@ -1,6 +1,9 @@
-//! Module maps, IDA-style signature scanning and Itanium RTTI vtable lookup.
+//! Module maps, IDA-style signature scanning (patterns from `csrs-gamedata`)
+//! and Itanium RTTI vtable lookup.
 
 use std::ffi::{CStr, c_int, c_void};
+
+use csrs_gamedata::{Pattern, find_bytes};
 
 #[derive(Debug, Clone)]
 pub struct Segment {
@@ -72,28 +75,19 @@ impl Module {
 
     /// Scans executable segments for an IDA-style pattern (`48 8B ? 05`).
     pub fn find_signature(&self, pattern: &str) -> Option<usize> {
-        let pat = parse_pattern(pattern)?;
-        for seg in self.segments.iter().filter(|s| s.exec) {
-            if let Some(off) = scan(Self::bytes(seg), &pat) {
-                return Some(seg.start + off);
-            }
-        }
-        None
+        let pat = Pattern::parse(pattern).ok()?;
+        self.segments.iter().filter(|s| s.exec).find_map(|seg| pat.find(Self::bytes(seg)).map(|off| seg.start + off))
     }
 
     /// How many places in executable segments match a pattern (counting stops at `limit`).
     pub fn count_signature(&self, pattern: &str, limit: usize) -> usize {
-        let Some(pat) = parse_pattern(pattern) else { return 0 };
+        let Ok(pat) = Pattern::parse(pattern) else { return 0 };
         let mut n = 0;
         for seg in self.segments.iter().filter(|s| s.exec) {
-            let hay = Self::bytes(seg);
-            let mut from = 0;
-            while n < limit
-                && let Some(off) = scan(&hay[from..], &pat)
-            {
-                n += 1;
-                from += off + 1;
+            if n >= limit {
+                break;
             }
+            n += pat.count(Self::bytes(seg), limit - n);
         }
         n
     }
@@ -103,7 +97,7 @@ impl Module {
         for seg in self.segments.iter().filter(|s| exec.is_none_or(|e| s.exec == e)) {
             let hay = Self::bytes(seg);
             let mut from = 0;
-            while let Some(pos) = find(&hay[from..], needle) {
+            while let Some(pos) = find_bytes(&hay[from..], needle) {
                 out.push(seg.start + from + pos);
                 from += pos + 1;
             }
@@ -185,64 +179,12 @@ pub fn normalize(path: &str) -> String {
     if path.starts_with('/') { format!("/{joined}") } else { joined }
 }
 
-fn parse_pattern(pattern: &str) -> Option<Vec<Option<u8>>> {
-    pattern
-        .split_whitespace()
-        .map(|t| if t.starts_with('?') { Some(None) } else { u8::from_str_radix(t, 16).ok().map(Some) })
-        .collect()
-}
-
-fn scan(hay: &[u8], pat: &[Option<u8>]) -> Option<usize> {
-    if pat.is_empty() || hay.len() < pat.len() {
-        return None;
-    }
-    let first = pat.iter().position(|b| b.is_some())?;
-    let fb = pat[first].unwrap();
-    let mut i = 0;
-    while i + pat.len() <= hay.len() {
-        let p = memchr(fb, &hay[i + first..hay.len() - (pat.len() - first - 1)])?;
-        let start = i + p;
-        if pat.iter().enumerate().all(|(j, b)| b.is_none_or(|b| hay[start + j] == b)) {
-            return Some(start);
-        }
-        i = start + 1;
-    }
-    None
-}
-
-fn memchr(b: u8, hay: &[u8]) -> Option<usize> {
-    hay.iter().position(|&x| x == b)
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() {
-        return None;
-    }
-    let mut i = 0;
-    while i + needle.len() <= hay.len() {
-        let p = memchr(needle[0], &hay[i..=hay.len() - needle.len()])?;
-        let start = i + p;
-        if &hay[start..start + needle.len()] == needle {
-            return Some(start);
-        }
-        i = start + 1;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn pattern_scan() {
-        let hay = [0x00, 0x48, 0x8B, 0x05, 0x10, 0x48, 0x89, 0xE5];
-        let pat = parse_pattern("48 89 ? ").unwrap();
-        assert_eq!(scan(&hay, &pat), Some(5));
-        let pat = parse_pattern("8B ? 10").unwrap();
-        assert_eq!(scan(&hay, &pat), Some(2));
-        assert_eq!(scan(&hay, &parse_pattern("FF").unwrap()), None);
-        assert_eq!(find(b"abc17Foo\0", b"17Foo\0"), Some(3));
+    fn normalizes_paths() {
         assert_eq!(normalize("/g/bin/linuxsteamrt64/../../csgo/bin/linuxsteamrt64//libserver.so"), "/g/csgo/bin/linuxsteamrt64/libserver.so");
     }
 }

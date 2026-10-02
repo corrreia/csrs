@@ -1,0 +1,197 @@
+//! csrs gamedata: vtable offsets and function signatures that change with CS2
+//! updates, and the tools to check them.
+//!
+//! - [`GamedataFile`]: the format of `gamedata/gamedata.json` (the core's) and
+//!   `plugins/<name>/gamedata.json` (a plugin's own):
+//!   `{ "offsets": { "Name": { "linux": 1, "windows": 2 } },
+//!      "signatures": { "Name": { "library": "server", "linux": "55 48 ..." } } }`
+//! - [`Pattern`]: IDA-style patterns, used for the core's in-memory scan and
+//!   for the on-disk checks, so both agree on what "matches exactly once" means.
+//! - [`check`]: every signature against the game's binaries on disk, without
+//!   running the game (each must match exactly once in its library's code).
+//! - [`prepare`]: what the supervisor runs before launching the game: the check,
+//!   plus same-named fixes from CounterStrikeSharp's published gamedata
+//!   ([`feed`]) where ours no longer match, written to `gamedata.prepared.json`
+//!   for the core to use.
+
+pub mod check;
+pub mod elf;
+pub mod feed;
+pub mod pattern;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+pub use check::{Entry, FileResult, Prepared, PreparedFile, PreparedGamedata, PreparedSignature, Report, Source, Status, check, prepare};
+pub use elf::Library;
+pub use pattern::{Pattern, find_bytes};
+
+/// CounterStrikeSharp's published, CI-checked gamedata.
+pub const DEFAULT_FEED: &str = "https://gamedata.cssharp.dev/latest.json";
+
+/// File name of what [`prepare`] writes (in the data root's `cache/`).
+pub const PREPARED_FILE: &str = "gamedata.prepared.json";
+
+/// A signature: the library it lives in and its Linux pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    pub library: String,
+    pub pattern: String,
+}
+
+/// One gamedata file (Linux values only; Windows ones are ignored).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GamedataFile {
+    pub offsets: BTreeMap<String, i32>,
+    pub signatures: BTreeMap<String, Signature>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct PlatformValue<T> {
+    pub linux: Option<T>,
+    #[allow(dead_code)]
+    pub windows: Option<T>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SignatureEntry {
+    #[serde(default = "default_library")]
+    pub library: String,
+    #[serde(flatten)]
+    pub pattern: PlatformValue<String>,
+}
+
+fn default_library() -> String {
+    "server".into()
+}
+
+/// An offset: `{ "linux": 1, "windows": 2 }`, or a plain number (plugins' files).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawOffset {
+    Plain(i32),
+    Platform(PlatformValue<i32>),
+}
+
+/// A signature entry; anything else under "signatures" is ignored.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawSignature {
+    Entry(SignatureEntry),
+    Other(#[allow(dead_code)] serde_json::Value),
+}
+
+#[derive(Deserialize, Default)]
+struct RawFile {
+    #[serde(default)]
+    offsets: BTreeMap<String, RawOffset>,
+    #[serde(default)]
+    signatures: BTreeMap<String, RawSignature>,
+}
+
+impl GamedataFile {
+    pub fn parse(text: &str) -> Result<GamedataFile, String> {
+        let raw: RawFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        Ok(GamedataFile {
+            offsets: raw
+                .offsets
+                .into_iter()
+                .filter_map(|(k, v)| match v {
+                    RawOffset::Plain(o) => Some((k, o)),
+                    RawOffset::Platform(p) => p.linux.map(|o| (k, o)),
+                })
+                .collect(),
+            signatures: raw
+                .signatures
+                .into_iter()
+                .filter_map(|(k, v)| match v {
+                    RawSignature::Entry(e) => e.pattern.linux.map(|pattern| (k, Signature { library: e.library, pattern })),
+                    RawSignature::Other(_) => None,
+                })
+                .collect(),
+        })
+    }
+
+    pub fn load(path: &Path) -> Result<GamedataFile, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// How the path of a loaded library ends (to find it among the process's modules).
+pub fn library_suffix(lib: &str) -> String {
+    match lib {
+        "server" => "csgo/bin/linuxsteamrt64/libserver.so".into(),
+        "engine" => "bin/linuxsteamrt64/libengine2.so".into(),
+        other => format!("lib{other}.so"),
+    }
+}
+
+/// Where a library lives under the game folder (the one holding `bin/` and `csgo/`).
+pub fn library_file(game: &Path, lib: &str) -> Option<PathBuf> {
+    let candidates: Vec<String> = match lib {
+        "server" => vec!["csgo/bin/linuxsteamrt64/libserver.so".into()],
+        "engine" => vec!["bin/linuxsteamrt64/libengine2.so".into()],
+        other => vec![format!("bin/linuxsteamrt64/lib{other}.so"), format!("csgo/bin/linuxsteamrt64/lib{other}.so")],
+    };
+    candidates.into_iter().map(|rel| game.join(rel)).find(|p| p.is_file())
+}
+
+/// The CS2 build of a game folder (the one holding `bin/` and `csgo/`): the
+/// build id from Steam's app manifest (`steamapps/` next to it or inside it),
+/// else `PatchVersion` from `csgo/steam.inf`, else `?`.
+pub fn build_id(game: &Path) -> String {
+    let manifest = [game.join("steamapps"), game.parent().map(|p| p.join("steamapps")).unwrap_or_default()]
+        .into_iter()
+        .map(|d| d.join("appmanifest_730.acf"))
+        .find_map(|m| std::fs::read_to_string(m).ok());
+    if let Some(id) = manifest.as_deref().and_then(|t| t.lines().find(|l| l.contains("\"buildid\""))).and_then(|l| l.split('"').filter(|x| !x.trim().is_empty()).nth(1)) {
+        return id.to_string();
+    }
+    std::fs::read_to_string(game.join("csgo/steam.inf"))
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("PatchVersion=").map(|v| format!("patch {}", v.trim()))))
+        .unwrap_or_else(|| "?".into())
+}
+
+/// Unix time in seconds.
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_format() {
+        let f = GamedataFile::parse(
+            r#"{"_comment": "x", "offsets": {"A": {"linux": 7, "windows": 8}, "W": {"windows": 1}, "P": 29},
+                "signatures": {"S": {"library": "engine2", "linux": "55 48"}, "D": {"linux": "90"}, "Win": {"windows": "90"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(f.offsets.get("A"), Some(&7));
+        assert!(!f.offsets.contains_key("W"));
+        assert_eq!(f.offsets.get("P"), Some(&29), "plain numbers (plugins' files)");
+        assert_eq!(f.signatures["S"], Signature { library: "engine2".into(), pattern: "55 48".into() });
+        assert_eq!(f.signatures["D"].library, "server");
+        assert!(!f.signatures.contains_key("Win"));
+        assert_eq!(GamedataFile::parse("{}").unwrap(), GamedataFile::default());
+    }
+
+    #[test]
+    fn build_ids() {
+        let root = std::env::temp_dir().join(format!("csrs-gd-build-{}", std::process::id()));
+        let game = root.join("serverfiles/game");
+        std::fs::create_dir_all(game.join("csgo")).unwrap();
+        assert_eq!(build_id(&game), "?");
+        std::fs::write(game.join("csgo/steam.inf"), "ClientVersion=1\nPatchVersion=1.41.8.8\n").unwrap();
+        assert_eq!(build_id(&game), "patch 1.41.8.8");
+        std::fs::create_dir_all(root.join("serverfiles/steamapps")).unwrap();
+        std::fs::write(root.join("serverfiles/steamapps/appmanifest_730.acf"), "\"AppState\"\n{\n\t\"buildid\"\t\t\"25640462\"\n}\n").unwrap();
+        assert_eq!(build_id(&game), "25640462");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
