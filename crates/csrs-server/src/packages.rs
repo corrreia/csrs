@@ -95,6 +95,27 @@ pub fn rollback_csrs(home: &Home) -> Result<(String, String), String> {
     Ok((prev, cur))
 }
 
+/// Deletes a version that failed (after an automatic rollback), so a manual
+/// `rollback` never goes back to it: `previous` becomes the newest other one.
+pub fn discard_failed(home: &Home, failed: &str) {
+    let dir = csrs_dir(home);
+    if csrs_current(home).as_deref() == Some(failed) {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(dir.join(failed));
+    if csrs_previous(home).as_deref() == Some(failed) {
+        let cur = csrs_current(home);
+        match csrs_versions(home).into_iter().find(|v| Some(v) != cur.as_ref()) {
+            Some(v) => {
+                let _ = set_link(&dir, "previous", &v);
+            }
+            None => {
+                let _ = std::fs::remove_file(dir.join("previous"));
+            }
+        }
+    }
+}
+
 /// Every unpacked csrs version, newest first.
 pub fn csrs_versions(home: &Home) -> Vec<String> {
     let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(csrs_dir(home))
@@ -199,6 +220,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(h.csrs_current().join("addons/csrs/bin/linuxsteamrt64/csrs.so")).unwrap(), "0.1.0+b");
         assert_eq!(rollback_csrs(&h).unwrap(), ("0.1.0+a".into(), "0.1.0+b".into()));
         assert_eq!(csrs_current(&h).as_deref(), Some("0.1.0+a"));
+        // b failed: gone, and not the rollback target any more.
+        discard_failed(&h, "0.1.0+b");
+        assert!(!h.packages.join("csrs/0.1.0+b").exists());
+        assert_eq!(csrs_previous(&h), None);
         // The same version again gets its own folder.
         fake_package(&src, "0.1.0+a");
         let (v, _) = install_csrs(&h, &src).unwrap();
