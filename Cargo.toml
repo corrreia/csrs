@@ -10,6 +10,12 @@ members = [
     "crates/csrs-perms",
     "crates/csrs-build",
     "crates/csrs-cli",
+    "crates/csrs-ext",
+    "extensions/csrs-webhook",
+    "extensions/csrs-discord",
+    "extensions/csrs-ntfy",
+    "extensions/csrs-alertmanager",
+    "extensions/csrs-prometheus",
 
 ]
 
