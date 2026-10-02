@@ -40,7 +40,9 @@ In order. Linux only: Windows servers are not a goal.
 - [ ] **The UI on real screens**: every window and tile in game, 16:9 and 5:4 stretched.
 - [x] **Plugin `Cargo.lock` + `--locked` builds**: `csrs build` writes it; servers
       build `--locked` with it, and fall back (with a warning) when it no longer fits.
-- [ ] **Practice's grenade functions by name** (no own signatures).
+- [x] **Practice's grenade functions**: its own 5 `::Create` signatures
+      (`plugins/practice/gamedata.json`), each checked to load its projectile
+      classname; nothing more needed.
 - [x] **Getting-started docs** and the README split: `docs/getting-started.md`,
       `docs/writing-plugins.md`, `docs/server-admin.md`, `docs/development.md`.
 - [x] **Watcher notifications**: extensions (`extensions/`: Discord, ntfy,
@@ -104,10 +106,8 @@ both, but publishing to crates.io is only for the second.
       signature fails, the supervisor fetches the feed, takes the same-named
       entries and keeps the ones that match exactly once in *our* binary.
       Credit them in `THIRD_PARTY.md` (done) and docs/server-admin.md.
-- [ ] **Inventory plugin from Ian Lucas's files.** 12 of its 14 signatures are
-      tracked by [ianlucas/cs2-signatures](https://github.com/ianlucas/cs2-signatures),
-      from `resources/gamedata/signatures.jsonc` in his `cs2-ss2-inventory-simulator`
-      repo. Check that repo's license first.
+- [x] ~~**Inventory plugin from Ian Lucas's files.**~~ Not needed: inventory
+      keeps its own `gamedata.json`.
 - [ ] Watch the tracker's status page as an early warning (another project's
       breakage for a function we use).
 
@@ -117,8 +117,8 @@ both, but publishing to crates.io is only for the second.
       runtime instead (schema system, VScript / `cs_script` bindings such as
       `Instance.SpawnGrenadeProjectile`, engine interfaces, entity inputs, game
       events)? Each one moved there never breaks again.
-- [ ] Practice's 5 grenade `::Create` signatures first: nobody else publishes them,
-      and they were found through a script binding in the first place.
+- [x] ~~Practice's 5 grenade `::Create` signatures first~~: kept as they are
+      (found through `Instance.SpawnGrenadeProjectile`, each checked at load).
 
 ### Stage 3: learn new signatures ourselves
 
