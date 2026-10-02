@@ -10,6 +10,7 @@ restarts, CS2 updates and their checks, upgrades and rollbacks, match results.
 
 ```toml
 [extensions.discord]
+enabled = true
 run = "extensions/csrs-discord"
 allow = ["events"]
 config = { webhook = "discord", mention = "123456789012345678" }
