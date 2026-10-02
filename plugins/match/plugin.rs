@@ -377,8 +377,9 @@ fn practice_active(ctx: &Ctx) -> bool {
     ctx.call::<(), bool>("practice", "is_active", &()).unwrap_or(false)
 }
 
+/// The match is starting: every other game mode ends (`csrs::modes`).
 fn stop_practice(ctx: &Ctx) {
-    let _: Result<bool> = ctx.call("practice", "stop", &"match starting".to_string());
+    csrs::modes::stop_others(ctx, "match", "match starting");
 }
 
 /// Scores (team1, team2) using the sides of round `round` (0-based).
@@ -1302,9 +1303,9 @@ fn do_open(ctx: &Ctx) -> Outcome {
     if s.open {
         return fail(ctx, "match_already_on", &[]);
     }
-    // Match mode replaces practice mode (a match in progress is never replaced).
-    if practice_active(ctx) {
-        stop_practice(ctx);
+    // Match mode replaces another game mode, unless that one can't be interrupted.
+    if let Err(busy) = csrs::modes::take_over(ctx, "match", "match mode starting") {
+        return fail(ctx, "mode_busy", &[("plugin", &busy)]);
     }
     set_match_open(ctx, true);
     let out = announced(ctx, "match_on", &[]);
@@ -1526,14 +1527,21 @@ fn state(ctx: &mut Ctx, _req: ()) -> Result<String> {
 }
 
 /// True while a match is running: knife, side choice, live or paused.
+/// Game modes (`csrs::modes`): a match being played, or a veto, can't be interrupted.
+#[export]
+fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    let s = load_state(ctx);
+    Ok(s.phase != Phase::Warmup || matches!(veto::load(ctx).stage, series::Stage::Veto))
+}
+
 /// Another game mode is starting: turn match mode off if no match has started
 /// (no veto running either). True if match mode is off now.
 #[export]
-fn close_mode(ctx: &mut Ctx, _reason: String) -> Result<bool> {
-    let s = load_state(ctx);
-    if s.phase != Phase::Warmup || matches!(veto::load(ctx).stage, series::Stage::Veto) {
+fn mode_stop(ctx: &mut Ctx, _reason: String) -> Result<bool> {
+    if mode_busy(ctx, ())? {
         return Ok(false);
     }
+    let s = load_state(ctx);
     if s.open {
         if veto::load(ctx).stage == series::Stage::Setup {
             veto::cancel(ctx);

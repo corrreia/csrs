@@ -43,6 +43,7 @@ the primitives you use. This file is the map and the rules.
 | settings | `#[derive(Serialize, Deserialize, Config)] #[serde(default)]` struct, doc comment on every field; `ctx.config::<T>()` (cached, cheap); every plain field is also `crs_<plugin>_<field>` for server.cfg; `#[config(secret)]` for tokens; `#[on_config_change]` | "Settings" |
 | timers | `ctx.schedule_in` / `schedule_every` with a handler **name** and a payload; they survive reloads | "State" |
 | plugin-to-plugin | `#[export] fn x(ctx, req) -> Result<R>` and `ctx.call::<Req, R>("other", "x", &req)`, which fails quietly when the other plugin is missing. Declare it as an optional dependency | "ConVars and plugin-to-plugin calls" |
+| game modes | `csrs::modes::take_over` / `busy` / `stop_others`, with `mode_busy` and `mode_stop` exports; `MenuEntry::mode()` | "The `!menu` hub" |
 | translations | `lang/en.toml` + `lang/pt.toml`, `ctx.t(Some(p), "key", &[("name", v)])`, colour tags `{green}` | "Menus, translations, colours" |
 | the supervisor | `ctx.server().start()` (why this process started, including after a crash), `hold` / `release` (no planned restart mid-match), `restart(When::Empty, ..)`, `#[on_restart_notice]`, `ctx.events().publish(kind, json)` (extensions see `<plugin>.<kind>`) | "The server: restarts, holds, notices, events" |
 | game access | `ctx.players()`, `ctx.targets("@ct")`, `Player`, `Pawn`, `Controller`, entities, `csrs::schema` typed classes (offsets by name at runtime), `entity.script_function("Name")` | "Game access", "Generated classes" |
@@ -69,10 +70,20 @@ the primitives you use. This file is the map and the rules.
 - **Folders are the plugin's call.** Plugins that belong together put their
   tiles in one shared folder with `.folder("name")`: two or more become one
   folder tile, a lone one stays a tile. A tile that starts a game mode is
-  `.mode()` (the "Game mode" folder that practice and match share). Starting
-  a mode replaces an idle one (practice, or match mode before a match has
-  started), never a match in progress. Don't invent a folder for one plugin's
-  own tiles: use a group page (`MenuEntry::group`) or your own window.
+  `.mode()` (the "Game mode" folder that practice and match share). Don't
+  invent a folder for one plugin's own tiles: use a group page
+  (`MenuEntry::group`) or your own window.
+- **One game mode at a time.** A mode plugin exports `mode_busy` and
+  `mode_stop(reason)` and starts with `csrs::modes::take_over(ctx, "<key>",
+  reason)`, which refuses while another mode is busy and ends the others.
+- **Shared logic is a layer, not a copy.** When two plugins need the same
+  thing (a timer, spawn sets, team balance, loadouts, map votes, player
+  stats), it lives in one plugin that exports it, and the others declare it
+  as a dependency and `ctx.call` it. Look for an existing layer before writing
+  your own.
+- **Credit what inspired you.** The plugin's README names the plugins it is
+  modelled on (project, author, link, licence), and so does a line in the
+  doc comment at the top of `plugin.rs`.
 - **Game-thread budget.** Handlers run on the game thread. More than about
   240 ms spent on one client's messages gets that client kicked with
   `NETWORK_DISCONNECT_OVERFLOW`, and anything over a few ms is a slow-handler

@@ -491,9 +491,9 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let title = t(ctx, p, "ui_hub_practice", &[]);
     if !util::active(ctx) {
         // A game mode, for whoever may start it (the `prac` action's permission);
-        // not while a match is being played. Lit for someone alone on the server.
-        let state: Result<String> = ctx.call("match", "state", &());
-        if state.as_deref().is_ok_and(|s| crate::MATCH_IN_PROGRESS.contains(&s)) {
+        // not while another mode can't be interrupted (a match being played).
+        // Lit for someone alone on the server.
+        if csrs::modes::busy(ctx, "practice").is_some() {
             return Vec::new();
         }
         let alone = ctx.players().filter(|q| !q.is_bot()).count() == 1;

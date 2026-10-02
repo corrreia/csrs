@@ -395,9 +395,14 @@ tile there. That keeps it small however many plugins are loaded.
   decides, not the server owner. `.mode()` is the `"modes"` folder (**Game
   mode**), for tiles that start a game mode: practice and match both use it.
   The running mode's own tile (its window, its controls) has no folder.
-  Starting a mode should replace one that is idle (practice ends match mode
-  before a match has started, and the other way round), never a match in
-  progress. A new folder's name is the host's `folder_<name>` translation.
+  A new folder's name is the host's `folder_<name>` translation.
+- **One game mode at a time** (`csrs::modes`). A mode plugin exports
+  `mode_busy` (true while something people care about must not be cut short:
+  a match being played) and `mode_stop(reason)` (end your mode if it isn't
+  busy; true if it's off afterwards), and calls
+  `csrs::modes::take_over(ctx, "<your plugin>", reason)` when it starts: that
+  refuses if another mode is busy and ends the others. No plugin needs to
+  know which other modes are installed.
 
 ```rust
 use csrs::ui::{act, MenuEntry};

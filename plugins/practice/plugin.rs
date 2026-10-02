@@ -46,8 +46,6 @@ permissions! {
 /// States of the match plugin in which practice mode can't start: a match is
 /// running, or match mode is on and players are readying up ("warmup"; "idle"
 /// is match mode off). Practice and matches are separate modes.
-/// Match states practice never replaces: a match is being played.
-pub(crate) const MATCH_IN_PROGRESS: &[&str] = &["knife", "side_choice", "live", "paused"];
 
 const K_HINT_TIMER: &str = "hint_timer";
 const K_HINT_N: &str = "hint_n";
@@ -148,16 +146,10 @@ fn prac(ctx: &mut Ctx) -> Result<String> {
     if util::active(ctx) {
         return Err(util::tr(ctx, "already_active", &[]).into());
     }
-    // The match plugin may not be installed: any error means "no match".
-    let state: Result<String> = ctx.call("match", "state", &());
-    if let Ok(state) = state {
-        if MATCH_IN_PROGRESS.contains(&state.as_str()) {
-            return Err(util::tr(ctx, "match_in_progress", &[("state", &state)]).into());
-        }
-        // Match mode before the match: practice replaces it (unless a veto is running).
-        if state == "warmup" && !ctx.call::<String, bool>("match", "close_mode", &"practice starting".to_string()).unwrap_or(false) {
-            return Err(util::tr(ctx, "match_mode_on", &[("state", &state)]).into());
-        }
+    // Practice replaces another game mode (match mode before the match...),
+    // unless that one can't be interrupted (a match being played).
+    if let Err(busy) = csrs::modes::take_over(ctx, "practice", "practice starting") {
+        return Err(util::tr(ctx, "mode_busy", &[("plugin", &busy)]).into());
     }
     enter(ctx)?;
     let by = ctx.caller().name();
@@ -299,6 +291,19 @@ fn on_round_end(ctx: &mut Ctx, _ev: events::EventRoundEnd) -> Result<()> {
 // ---------------------------------------------------------------------------
 // Exports (see the module docs)
 // ---------------------------------------------------------------------------
+
+/// Game modes (`csrs::modes`): practice can always make way for another mode.
+#[export]
+fn mode_busy(_ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(false)
+}
+
+/// Another game mode is starting: leave practice mode. Always off afterwards.
+#[export]
+fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
+    stop(ctx, reason)?;
+    Ok(true)
+}
 
 /// `practice::is_active(()) -> bool`
 #[export]

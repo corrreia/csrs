@@ -146,38 +146,12 @@ pub struct LaunchOptions {
     pub vanilla: bool,
 }
 
-/// How to start on `map`: a Workshop map (its id, or the name of one already
-/// downloaded) needs `host_workshop_map <id>`; anything else is `+map <name>`.
-pub fn map_args(home: &Home, map: &str) -> [String; 2] {
-    if !map.is_empty() && map.bytes().all(|b| b.is_ascii_digit()) {
-        return ["+host_workshop_map".into(), map.into()];
-    }
-    if !home.csgo().join("maps").join(format!("{map}.vpk")).exists()
-        && let Some(id) = workshop_id_of(home, map)
-    {
-        return ["+host_workshop_map".into(), id];
-    }
-    ["+map".into(), map.into()]
-}
-
-/// Can the game start on `map`: an installed map, a Workshop id, or a
-/// downloaded Workshop map's name?
+/// Can the game start on `map`: is it installed? A Workshop map can't be a
+/// start map: `+host_workshop_map` on the command line leaves the server idle
+/// with no map (it needs Steam, which comes up later), and `+map <its name>` is
+/// "invalid map name".
 pub fn map_exists(home: &Home, map: &str) -> bool {
-    map.bytes().all(|b| b.is_ascii_digit()) || home.csgo().join("maps").join(format!("{map}.vpk")).exists() || workshop_id_of(home, map).is_some()
-}
-
-/// The Workshop id of a downloaded map, from the `publish_data.txt` the game
-/// writes next to it (`"source_folder" "fy_pool_day"`).
-fn workshop_id_of(home: &Home, map: &str) -> Option<String> {
-    let dir = home.game().join("bin/linuxsteamrt64/steamapps/workshop/content/730");
-    std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
-        let text = std::fs::read_to_string(e.path().join("publish_data.txt")).ok()?;
-        let folder = text.lines().find_map(|l| {
-            let mut q = l.trim().split('"').filter(|s| !s.trim().is_empty());
-            (q.next()? == "source_folder").then(|| q.next().map(str::to_string)).flatten()
-        })?;
-        folder.eq_ignore_ascii_case(map).then(|| e.file_name().to_string_lossy().into_owned())
-    })
+    !map.is_empty() && home.csgo().join("maps").join(format!("{map}.vpk")).exists()
 }
 
 pub fn command(home: &Home, o: &LaunchOptions) -> Launch {
@@ -200,7 +174,7 @@ pub fn command(home: &Home, o: &LaunchOptions) -> Launch {
     rest.extend(["+servercfgfile".into(), format!("csrs-{}/server.cfg", home.name())]);
     rest.extend(s.args.iter().cloned());
     if !o.map.is_empty() {
-        rest.extend(map_args(home, &o.map));
+        rest.extend(["+map".into(), o.map.clone()]);
     }
     shown += &format!(" {}", rest.join(" "));
     args.extend(rest);
@@ -274,21 +248,15 @@ mod tests {
         std::fs::remove_dir_all(&h.root).ok();
     }
 
-    /// A Workshop map can't start with `+map <name>` ("invalid map name": the
-    /// server sat loading with no map): it starts with `host_workshop_map <id>`.
+    /// The last map is only a start map if it's installed: a Workshop map left
+    /// the server sitting with no map.
     #[test]
-    fn workshop_maps_start_by_id() {
+    fn only_installed_maps_are_start_maps() {
         let h = crate::home::temp_home("ws");
         std::fs::create_dir_all(h.csgo().join("maps")).unwrap();
         std::fs::write(h.csgo().join("maps/de_mirage.vpk"), "").unwrap();
-        let ws = h.game().join("bin/linuxsteamrt64/steamapps/workshop/content/730/3070923343");
-        std::fs::create_dir_all(&ws).unwrap();
-        std::fs::write(ws.join("publish_data.txt"), "\"publish_data\"\n{\n\t\"title\"\t\t\"Pool Day (Classic)\"\n\t\"source_folder\"\t\t\"fy_pool_day\"\n}\n").unwrap();
-        assert_eq!(map_args(&h, "de_mirage"), ["+map", "de_mirage"]);
-        assert_eq!(map_args(&h, "fy_pool_day"), ["+host_workshop_map", "3070923343"]);
-        assert_eq!(map_args(&h, "3070923343"), ["+host_workshop_map", "3070923343"]);
-        assert!(map_exists(&h, "de_mirage") && map_exists(&h, "fy_pool_day"));
-        assert!(!map_exists(&h, "de_gone"), "a map that's gone falls back to the configured one");
+        assert!(map_exists(&h, "de_mirage"));
+        assert!(!map_exists(&h, "fy_pool_day") && !map_exists(&h, "3070923343") && !map_exists(&h, ""));
         std::fs::remove_dir_all(&h.root).ok();
     }
 }
