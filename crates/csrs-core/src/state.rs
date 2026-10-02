@@ -111,6 +111,8 @@ pub struct Config {
     /// Build plugins without debug info: about 10x smaller files, barely less
     /// memory, but crash backtraces lose file and line numbers. Off by default.
     pub strip_plugins: bool,
+    /// Where to get fixed signatures when a CS2 update breaks ours ("" = never).
+    pub gamedata_feed: String,
     /// Value of the `server` permission context.
     pub server_name: String,
     /// Log every permission check.
@@ -135,6 +137,7 @@ impl Default for Config {
             auto_reload: true,
             cargo: None,
             strip_plugins: false,
+            gamedata_feed: crate::gamedata::DEFAULT_FEED.into(),
             server_name: "main".into(),
             verbose_permissions: false,
             ui_enabled: true,

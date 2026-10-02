@@ -143,6 +143,14 @@ changes the game. Two tools:
 - `tools/gamedata_check.py --game <server>/game <gamedata.json files>` checks,
   without running the game, that every signature matches exactly once in the
   new binaries (none: the function changed; several: the pattern is too short).
+- **The core repairs broken signatures itself**: when one isn't found at
+  startup, it takes the same-named signature from CounterStrikeSharp's
+  published gamedata (`gamedata_feed` in core.toml, default
+  `https://gamedata.cssharp.dev/latest.json`, `""` turns it off), but only if
+  that pattern matches exactly once in the running game. Fixes are cached per
+  CS2 build (`gamedata/gamedata.feed.json`). Offsets can't be verified that
+  way, so differences are only reported. `cr_gamedata` shows every signature
+  and where fixes came from; `cr_gamedata update` checks the feed now.
 - `tools/cs2_update_watch.sh --install root@<server>` installs an hourly job on
   a test server: it updates CS2 (LinuxGSM), and for each new build puts back
   the Metamod line updates remove from `gameinfo.gi`, restarts, runs the

@@ -17,6 +17,7 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("uiversion", "", "show which copy of the UI addon your game has, and which one the server expects"),
     ("uiclick", "csrs.debug", "<slot> <button id>: simulate a UI kit click (testing)"),
     ("crashes", "csrs.plugins", "the last crash reports (logs/crash-*.txt)"),
+    ("gamedata", "csrs.selftest", "[update]: signatures and where fixes came from; update = check the gamedata feed now"),
     ("settings", "csrs.settings", "[plugin] [save|reset]: plugin settings (crs_<plugin>_<setting>); save writes the current values to config.toml"),
 ];
 
@@ -304,6 +305,7 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
         "help" => cmd_help(slot),
         "selftest" => cmd_selftest(),
         "settings" => crate::settings::command(args),
+        "gamedata" => crate::gamedata::command(args),
         "crashes" => crate::state::with_core(|c| crate::crash::command(&c.paths.root.join("logs"))).unwrap_or_default(),
         "uiclick" if slot < 0 => match (args.first().and_then(|s| s.parse::<i32>().ok()), args.get(1)) {
             (Some(s), Some(b)) => format!("[csrs] click {b} on slot {s}: {}", if crate::ui::simulate_click(s, b) { "routed" } else { "not ours" }),
