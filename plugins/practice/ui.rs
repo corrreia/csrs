@@ -15,12 +15,13 @@
 use std::collections::BTreeMap;
 
 use csrs::action::Outcome;
+use csrs::grenades::GrenadeKind;
 use csrs::prelude::*;
 use csrs::schema::MoveType_t;
 use csrs::ui::{self, Accent, Cell, MenuEntry, Position, Row, Status, Toast, Tone, Window, act};
 
-use crate::grenade::{GrenadeKind, kind_name};
 use crate::nades::Lineup;
+use crate::util::kind_name;
 use crate::{extras, history, nades, tools, util};
 
 /// Lineups/throws per page (the kit shows up to 10 rows).
@@ -110,18 +111,6 @@ pub enum UiAct {
 /// Lineups shown for a filter, in list order.
 pub fn filtered(all: &[Lineup], filter: Option<GrenadeKind>) -> Vec<&Lineup> {
     all.iter().filter(|l| filter.is_none_or(|k| l.grenade == Some(k))).collect()
-}
-
-/// Weapon picture for a grenade (incendiary for CT molotovs).
-pub fn weapon(kind: Option<GrenadeKind>, item_index: u16, team: Team) -> Option<&'static str> {
-    Some(match kind? {
-        GrenadeKind::Smoke => "smokegrenade",
-        GrenadeKind::Flash => "flashbang",
-        GrenadeKind::He => "hegrenade",
-        GrenadeKind::Decoy => "decoy",
-        GrenadeKind::Molotov if item_index == 48 || (item_index == 0 && team == Team::CounterTerrorist) => "incgrenade",
-        GrenadeKind::Molotov => "molotov",
-    })
 }
 
 /// "12s", "3m 05s", "1h 02m".
@@ -308,7 +297,7 @@ fn nades_page(ctx: &Ctx, p: Player, mut w: Window, v: &mut View, all: &[Lineup])
             meta.push(l.author.clone());
         }
         let mut row = Row::new(&l.name).subtitle(desc).meta(meta.join(" · ")).on_click(run("loadnade", &[&l.name]));
-        if let Some(wpn) = weapon(l.grenade, 0, team) {
+        if let Some(wpn) = l.grenade.map(|k| k.item_name(team)) {
             row = row.weapon(wpn);
         }
         if nades::may_delete(Some(p), l) {
@@ -342,7 +331,7 @@ fn throws_page(ctx: &Ctx, p: Player, mut w: Window, h: &history::History) -> Win
             .active(h.cursor == Some(n - 1))
             .button(t(ctx, p, "ui_l_goto", &[]), run("back", &[&n.to_string()]))
             .primary_button(title(ctx, p, "rethrow"), run("throwindex", &[&n.to_string()]));
-        if let Some(wpn) = weapon(th.kind, th.projectile.map(|pr| pr.item_index).unwrap_or(0), team) {
+        if let Some(wpn) = th.kind.map(|k| k.item_name_of(th.projectile.map_or(0, |pr| pr.item_def), team)) {
             row = row.weapon(wpn);
         }
         w = w.row(row);
@@ -603,12 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn pictures_and_times() {
-        assert_eq!(weapon(Some(GrenadeKind::Molotov), 48, Team::Terrorist), Some("incgrenade"));
-        assert_eq!(weapon(Some(GrenadeKind::Molotov), 46, Team::CounterTerrorist), Some("molotov"));
-        assert_eq!(weapon(Some(GrenadeKind::Molotov), 0, Team::CounterTerrorist), Some("incgrenade"));
-        assert_eq!(weapon(Some(GrenadeKind::Smoke), 0, Team::Terrorist), Some("smokegrenade"));
-        assert_eq!(weapon(None, 0, Team::Terrorist), None);
+    fn times() {
         assert_eq!(ago(4.9), "4s");
         assert_eq!(ago(125.0), "2m 05s");
         assert_eq!(ago(3720.0), "1h 02m");

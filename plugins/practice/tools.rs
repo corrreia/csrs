@@ -7,7 +7,7 @@ use csrs::action::Choice;
 use csrs::prelude::*;
 use csrs::schema::{CBaseEntity, CBeam, Color, MoveType_t, SpawnPoint};
 
-use crate::grenade::CLEARABLE;
+use csrs::grenades::CLEARABLE;
 use crate::util::{self, Spot};
 
 pub const K_GOD: &str = "god";
