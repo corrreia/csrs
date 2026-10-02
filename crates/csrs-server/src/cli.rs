@@ -27,6 +27,7 @@ running
   run                     the supervisor, in the foreground (systemd runs this)
   status [--json]         state, versions, players, holds, crashes
   start | stop [reason]
+  reload                  restart the supervisor itself (e.g. a new csrs binary); the game keeps running
   restart [--when now|empty|free] [--in 5m] [reason]
   cancel                  call off a planned restart or update
   console                 the game's console (type commands; Ctrl-D leaves)
@@ -177,6 +178,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         }
         "rollback" => say_call(&root, "POST", "/api/supervisor/rollback", json!({})),
         "backup" => say_call(&root, "POST", "/api/supervisor/backup", json!({})),
+        "reload" => say_call(&root, "POST", "/api/supervisor/reload", json!({})),
         "hold" => {
             let id = rest.first().ok_or("hold <id> <reason>")?;
             say_call(&root, "POST", "/api/supervisor/hold", json!({"id": id, "reason": rest[1..].join(" ")}))
