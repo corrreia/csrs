@@ -141,11 +141,8 @@ fn run_connection(stream: UnixStream) {
     let rt = std::thread::Builder::new()
         .name("csrs-link-read".into())
         .spawn(move || {
-            loop {
-                match csrs_ipc::read_frame::<_, ToCore>(&mut reader) {
-                    Ok(Some(m)) => IN.lock().unwrap_or_else(|p| p.into_inner()).push(m),
-                    _ => break,
-                }
+            while let Ok(Some(m)) = csrs_ipc::read_frame::<_, ToCore>(&mut reader) {
+                IN.lock().unwrap_or_else(|p| p.into_inner()).push(m);
             }
             alive2.store(false, Ordering::SeqCst);
             OUT_CV.notify_all();

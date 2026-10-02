@@ -40,6 +40,7 @@ changes
   update [--check]        update CS2 now (or only check)
   upgrade --from <dir|.tar.gz> [--when now|empty|free]
                           install a csrs package; the server restarts with it
+                          (when: default from [updates.csrs] policy)
   rollback                back to the previous csrs version
   plugins [build <name>]  plugin builds
   backup                  back up stores, configs and permissions now
@@ -172,7 +173,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let a = Args::parse(rest, &["from", "when"]);
             let from = a.value("from").ok_or("upgrade needs --from <package folder or .tar.gz>")?;
             let from = std::fs::canonicalize(from).map_err(|e| format!("{from}: {e}"))?;
-            say_call(&root, "POST", "/api/supervisor/upgrade", json!({"from": from.display().to_string(), "when": a.value("when").unwrap_or("empty")}))
+            say_call(&root, "POST", "/api/supervisor/upgrade", json!({"from": from.display().to_string(), "when": a.value("when").unwrap_or("")}))
         }
         "rollback" => say_call(&root, "POST", "/api/supervisor/rollback", json!({})),
         "backup" => say_call(&root, "POST", "/api/supervisor/backup", json!({})),
@@ -454,6 +455,9 @@ fn check(root: &Path) -> Result<(), String> {
         && let Err(e) = crate::http::check_bind(&home.cfg.api.bind, &home.secret(&home.cfg.api.token).unwrap_or_default())
     {
         problems.push(e);
+    }
+    if home.cfg.api.bind.is_empty() && home.cfg.extensions.values().any(|e| e.enabled) {
+        problems.push("extensions need the HTTP API, but [api] bind is empty: none will start".into());
     }
     if home.secret(&home.cfg.server.gslt).is_none() {
         ok.push("no GSLT (secrets/gslt): Steam logs the server in anonymously (fine for a private server; a GSLT gives it a lasting identity)".into());

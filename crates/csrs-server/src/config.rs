@@ -365,9 +365,10 @@ impl Default for Logs {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Extension {
+    /// `false` keeps the configuration but doesn't run it.
     pub enabled: bool,
     /// The program (and arguments), relative to the server home or absolute.
     pub run: String,
@@ -379,6 +380,21 @@ pub struct Extension {
     pub config: toml::Table,
     /// Extra environment.
     pub env: BTreeMap<String, String>,
+}
+
+impl Default for Extension {
+    fn default() -> Self {
+        Extension { enabled: true, run: String::new(), events: Vec::new(), allow: Vec::new(), config: toml::Table::new(), env: BTreeMap::new() }
+    }
+}
+
+/// `[updates.*] policy` as a restart condition (window and manual wait for an empty server).
+pub fn policy_when(policy: &str) -> csrs_ipc::When {
+    match policy {
+        "asap" => csrs_ipc::When::Now,
+        "when_free" => csrs_ipc::When::Free,
+        _ => csrs_ipc::When::Empty,
+    }
 }
 
 /// The duration of a key that `check` already validated (bad values fall back to `default`).
