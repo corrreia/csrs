@@ -1,5 +1,5 @@
 {
-  "_comment": "csrs gamedata for CS2 (linux). Values change with game updates; a missing or stale entry only disables the feature that uses it.",
+  "_comment": "csrs gamedata for CS2 (linux). Values change with game updates; a missing or stale entry only disables the feature that uses it. The five *Projectile::Create grenade factories (csrs::grenades) were found via the game's own Instance.SpawnGrenadeProjectile (point_script) call sites in libserver.so (CS2 1.41.8.6); csrs::grenades also checks each function loads its projectile classname before calling it.",
   "offsets": {
     "GameEntitySystem": {
       "windows": 88,
@@ -109,6 +109,26 @@
       "library": "server",
       "windows": "40 53 48 83 EC ? 4C 89 4C 24 ? 48 8B D9 45 8B C8",
       "linux": "55 48 89 E5 53 48 89 FB 48 83 EC ? E8 ? ? ? ? 48 89 D8 48 8B 5D ? C9 C3 CC CC CC CC CC CC 48 B8"
+    },
+    "CSmokeGrenadeProjectile::Create": {
+      "library": "server",
+      "linux": "55 4C 89 C1 48 89 E5 41 57 49 89 FF 41 56 45 89 CE 41 55 4D 89 C5 41 54 53 48 81 EC 78 01 00 00 48 89 95 78 FE FF FF 48 89 F2 48 89 FE 48 8D 3D ? ? ? ? E8 ? ? ? ?"
+    },
+    "CFlashbangProjectile::Create": {
+      "library": "server",
+      "linux": "55 4C 89 C1 48 89 E5 41 57 45 89 CF 41 56 49 89 FE 41 55 49 89 D5 48 89 F2 48 89 FE 41 54 48 8D 3D ? ? ? ? 4D 89 C4 53 48 83 EC 08"
+    },
+    "CHEGrenadeProjectile::Create": {
+      "library": "server",
+      "linux": "55 4C 89 C1 48 89 E5 41 57 49 89 FF 41 56 49 89 D6 48 89 F2 48 89 FE 41 55 48 8D 3D ? ? ? ? 4D 89 C5"
+    },
+    "CMolotovProjectile::Create": {
+      "library": "server",
+      "linux": "55 48 8D 05 ? ? ? ? 48 89 E5 41 57 41 56 41 55 41 54 49 89 FC 53 48 81 EC 48 01 00 00 4C 8D 35 ? ? ? ?"
+    },
+    "CDecoyProjectile::Create": {
+      "library": "server",
+      "linux": "55 4C 89 C1 48 89 E5 41 57 45 89 CF 41 56 49 89 FE 41 55 49 89 D5 48 89 F2 48 89 FE 41 54 48 8D 3D ? ? ? ? 4D 89 C4 53 48 83 EC 48"
     }
   }
 }
