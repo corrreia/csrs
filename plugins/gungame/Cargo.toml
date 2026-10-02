@@ -7,7 +7,7 @@ license = "MIT"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]
-capabilities = ["server_commands", "hooks"]
+capabilities = ["server_commands", "client_commands", "hooks"]
 
 [package.metadata.csrs.dependencies]
 rtv = { version = "*", optional = true }  # its map vote after a win
