@@ -52,9 +52,25 @@ fn absolute(p: &Path) -> PathBuf {
 
 impl Home {
     pub fn load(root: &Path) -> Result<Home, String> {
+        Self::load_instance(root, None)
+    }
+
+    /// Instance `name` of the home (None: the default one).
+    pub fn load_instance(root: &Path, name: Option<&str>) -> Result<Home, String> {
         let config_file = root.join("csrs.toml");
-        let cfg = Config::load(&config_file)?;
+        let cfg = Config::load_instance(&config_file, name)?;
         Ok(Home::with(root, config_file, cfg))
+    }
+
+    /// The other instances of this home that run from the same CS2 install.
+    pub fn peers(&self) -> Vec<Home> {
+        self.cfg
+            .instance_names()
+            .into_iter()
+            .filter(|n| n != self.name())
+            .filter_map(|n| Home::load_instance(&self.root, Some(&n)).ok())
+            .filter(|h| h.install == self.install)
+            .collect()
     }
 
     pub fn with(root: &Path, config_file: PathBuf, cfg: Config) -> Home {
@@ -124,7 +140,7 @@ impl Home {
         self.instance.join("supervisor-state.json")
     }
     pub fn control_socket(&self) -> PathBuf {
-        self.run.join("supervisor.sock")
+        self.run.join(format!("{}.ctl", self.name()))
     }
     pub fn link_socket(&self) -> PathBuf {
         self.run.join(format!("{}.sock", self.name()))
@@ -133,7 +149,11 @@ impl Home {
         self.run.join(format!("{}.beat", self.name()))
     }
     pub fn pid_file(&self) -> PathBuf {
-        self.run.join("supervisor.pid")
+        self.run.join(format!("{}.pid", self.name()))
+    }
+    /// Held by whoever updates the CS2 install (other instances on it wait).
+    pub fn update_lock(&self) -> PathBuf {
+        self.install.join(".csrs-update.lock")
     }
     /// The csrs package in use.
     pub fn csrs_current(&self) -> PathBuf {
