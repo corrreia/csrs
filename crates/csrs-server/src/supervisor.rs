@@ -609,7 +609,11 @@ impl Sup {
             p.bots = s.bots;
             let (f0, t0) = p.frames_window;
             let el = t0.elapsed();
-            if el >= Duration::from_secs(5) {
+            if p.phase != Phase::Running {
+                // Map loads aren't frame times.
+                p.frame_ms = None;
+                p.frames_window = (s.frame, now());
+            } else if el >= Duration::from_secs(5) {
                 let frames = s.frame.saturating_sub(f0);
                 p.frame_ms = if frames > 0 { Some(el.as_secs_f64() * 1000.0 / frames as f64) } else { None };
                 p.frames_window = (s.frame, now());
@@ -760,6 +764,15 @@ impl Sup {
 
     fn on_line(&mut self, line: &str) {
         self.sh.console.push(line);
+        // Metamod says csrs failed to load: no need to wait for `startup`.
+        if line.contains("Failed to load plugin") && line.contains("csrs")
+            && let Some(p) = self.proc()
+            && p.hello.is_none()
+            && !p.not_loaded
+        {
+            p.not_loaded = true;
+            self.on_not_loaded();
+        }
         if (line.contains("MasterRequestRestart") || line.contains("Your server needs to be restarted in order to receive the latest update"))
             && !self.update_checking && self.planned.as_ref().is_none_or(|p| p.kind != "update") {
                 info!("Steam says the server is out of date: checking for the update now");

@@ -217,6 +217,10 @@ pub fn retry_blocked() {
             let keys: Vec<String> = core.plugins.blocked.keys().cloned().collect();
             let mut ready = Vec::new();
             for k in keys {
+                // Blocked by the supervisor (quarantine, safe mode): it decides when.
+                if core.plugins.blocked[&k].lib.as_os_str().is_empty() {
+                    continue;
+                }
                 let outcome = {
                     let b = &core.plugins.blocked[&k];
                     resolve(&core.plugins, &k, &b.manifest)
