@@ -903,6 +903,22 @@ unsafe extern "C" fn t_server_command(cmd: Str) {
     let c = unsafe { s(cmd) }.trim().to_string();
     with(|st| st.server_commands.push(c));
 }
+/// Game modes from the mocked exports (`mock_export(.., "mode_busy", ..)`).
+unsafe extern "C" fn t_modes(query: u32, except: Str, sink: Sink, ud: *mut c_void) {
+    let except = unsafe { except.as_str() }.to_string();
+    let export = if query == csrs_abi::MODES_BUSY { crate::modes::BUSY } else { crate::modes::ACTIVE };
+    let mut keys: Vec<String> = with(|s| s.exports.keys().filter(|(p, f)| *p != except && f == export).map(|(p, _)| p.clone()).collect());
+    keys.sort();
+    let unit = rmp_serde::to_vec_named(&()).unwrap_or_default();
+    for key in keys {
+        let answer = with(|s| s.exports.get(&(key.clone(), export.to_string())).and_then(|f| f(&unit)));
+        if answer.and_then(|b| rmp_serde::from_slice::<bool>(&b).ok()).unwrap_or(false) {
+            unsafe { give(sink, ud, key.as_bytes()) };
+            return;
+        }
+    }
+}
+
 unsafe extern "C" fn t_shutting_down() -> bool {
     false
 }
@@ -1409,6 +1425,7 @@ static TEST_API: HostApi = HostApi {
     plugins_info: t_plugins_info,
     server: t_server,
     shutting_down: t_shutting_down,
+    modes: t_modes,
 };
 
 #[cfg(test)]

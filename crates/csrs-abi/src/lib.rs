@@ -566,4 +566,13 @@ pub struct HostApi {
     /// True while csrs itself is unloading (the server is shutting down): the
     /// game world may already be torn down.
     pub shutting_down: unsafe extern "C" fn() -> bool,
+    /// Game modes (`csrs::modes`): writes to `sink` the key of a plugin other
+    /// than `except` whose mode is busy (`query` = `MODES_BUSY`) or running
+    /// (`MODES_ACTIVE`); nothing if there is none. Answers are cached for the
+    /// current tick, so menus asking it in every tile cost one call per plugin.
+    pub modes: unsafe extern "C" fn(query: u32, except: Str, sink: Sink, ud: *mut c_void),
 }
+
+/// `HostApi::modes` queries.
+pub const MODES_BUSY: u32 = 0;
+pub const MODES_ACTIVE: u32 = 1;
