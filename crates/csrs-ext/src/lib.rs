@@ -149,6 +149,8 @@ pub struct Client {
     config: Value,
     state: Option<PathBuf>,
     secrets: Option<PathBuf>,
+    /// `events` from csrs.toml (`CSRS_EXT_EVENTS`): what the admin wants this extension to get.
+    events: Vec<String>,
     agent: ureq::Agent,
 }
 
@@ -220,6 +222,7 @@ impl Client {
             config: Value::Object(Default::default()),
             state: None,
             secrets: None,
+            events: Vec::new(),
             agent: agent(Some(Duration::from_secs(20))),
         }
     }
@@ -237,6 +240,7 @@ impl Client {
         }
         c.state = var("CSRS_EXT_STATE").map(PathBuf::from);
         c.secrets = var("CSRS_SECRETS").map(PathBuf::from);
+        c.events = var("CSRS_EXT_EVENTS").map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
         Ok(c)
     }
 
@@ -402,7 +406,8 @@ impl Client {
     /// failing handler a few times and then skips that event. Returns only
     /// for errors reconnecting can't fix (bad token, bad configuration).
     ///
-    /// The config key `types` (a list), if set, replaces `types`; `from_start
+    /// What the admin chose wins over `types`: the config key `types` (a
+    /// list), else the extension's `events` in csrs.toml; `from_start
     /// = true` makes a first run start from the oldest event the supervisor
     /// keeps instead of from now.
     pub fn run<F: FnMut(&Event) -> Result<(), String>>(&self, types: &[&str], mut handler: F) -> Error {
@@ -413,6 +418,7 @@ impl Client {
     pub fn run_with<F: FnMut(&Event) -> Result<(), String>>(&self, types: &[&str], handler: &mut F, opts: &RunOptions) -> Error {
         let types: Vec<String> = match self.config.get("types").and_then(Value::as_array) {
             Some(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            None if !self.events.is_empty() => self.events.clone(),
             None => types.iter().map(|s| s.to_string()).collect(),
         };
         let from_start = self.config.get("from_start").and_then(Value::as_bool).unwrap_or(false);

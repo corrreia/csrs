@@ -392,6 +392,7 @@ impl Sup {
             })
             .ok();
         let beat = BeatPage::open(&self.home().beat_file()).ok();
+        let frame = beat.as_ref().map(|b| b.beat().snapshot().frame).unwrap_or(0);
         let started = now().checked_sub(Duration::from_secs(h.uptime)).unwrap_or_else(now);
         for (id, by, reason, since) in h.holds {
             self.holds.push(Hold { id, by, reason, since, from_core: false });
@@ -404,7 +405,7 @@ impl Sup {
             started_unix: h.started_unix,
             start: h.start,
             beat,
-            last_frame: 0,
+            last_frame: frame,
             last_change: now(),
             phase: Phase::Running,
             hello: h.hello,
@@ -419,7 +420,7 @@ impl Sup {
             hung: None,
             stopping: None,
             frame_ms: None,
-            frames_window: (0, now()),
+            frames_window: (frame, now()),
         }));
         Ok(())
     }
