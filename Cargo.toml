@@ -10,6 +10,7 @@ members = [
     "crates/csrs-perms",
     "crates/csrs-build",
     "crates/csrs-cli",
+    "crates/csrs-ipc",
 
 ]
 
