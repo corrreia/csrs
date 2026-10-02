@@ -40,6 +40,7 @@ pub mod server;
 pub mod spawns;
 pub mod teams;
 pub mod time;
+pub mod timer;
 pub mod trace;
 pub mod ui;
 pub mod weapons;
