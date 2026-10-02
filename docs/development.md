@@ -51,13 +51,15 @@ The dev server (`DEPLOY_HOST`, default `root@192.0.2.10`) runs the supervisor
 as `cs2server` under systemd (unit `csrs-main`, home `/home/cs2server/csrs`).
 
 ```sh
-make deploy       # package → the VM → csrs server upgrade (the server restarts with it; WHEN=now|empty|free)
-make deploy-all   # also the csrs binary: stops the supervisor, installs both, starts it again
+make deploy             # package → the VM → csrs server upgrade (the server restarts with it; WHEN=now|empty|free)
+make deploy-supervisor  # the csrs binary → csrs server reload (the game keeps running)
+make deploy-all         # both: stops the supervisor, installs both, starts it again
 ```
 
 A change to the core or the shim needs `make deploy`; a change to the
-supervisor needs `make deploy-all`; a plugin is copied into
-`instances/main/plugins/` and the supervisor rebuilds and reloads it.
+supervisor needs `make deploy-supervisor` (or `deploy-all` when the link
+protocol changed); a plugin is copied into `instances/main/plugins/` and the
+supervisor rebuilds and reloads it.
 
 On the server: `runuser -l cs2server -c "csrs server status"` (and `logs -f`,
 `console`, `exec <line>`, `crashes`, `events -f`...).
@@ -95,10 +97,17 @@ server): copy it into `instances/main/plugins/`, then from the console
 (no frames: the supervisor dumps and restarts), `cr_chaos restart [when]`,
 `cr_chaos hold` / `release`.
 
-`tools/stress-reload.sh N` hot-reloads the `stress` example N times and
-reports memory and mapped copies (1,500 reloads keep RSS flat with a single
-mapped copy). It still assumes the old LinuxGSM/tmux setup and needs porting
-to `csrs server exec`.
+`tools/stress-reload.sh N` (run on the server as root) hot-reloads the
+`stress` example N times through `csrs server exec` and reports memory and
+mapped copies (1,500 reloads kept RSS flat with a single mapped copy).
+
+## Containers
+
+`docker/Dockerfile` builds an image with the `csrs` binary and the package
+(`make cli package` first); its entry point (`docker/entrypoint.sh`) makes the
+server home in the volume on the first start, installs or updates CS2 and the
+packages, and runs the supervisor. `CSRS_API_TOKEN`, `CSRS_GSLT` and
+`CSRS_RUST=1` set it up. Not built or run yet.
 
 ## Continuous integration
 

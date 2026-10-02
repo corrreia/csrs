@@ -24,14 +24,15 @@ supervisor's `$CSRS_LINK`), it says so in the console and loads no plugins.
 | `run` | the supervisor, in the foreground (systemd runs this) |
 | `status [--json]` | state, map, players, frame time, versions, holds, planned restarts, plugins, last crash |
 | `start` / `stop [reason]` | start or stop the game (a stopped server stays stopped across supervisor restarts) |
+| `reload` | restart the supervisor itself (a new `csrs` binary, a changed csrs.toml): the game keeps running |
 | `restart [--when now\|empty\|free] [--in 5m] [reason]` | plan a restart (below) |
 | `cancel` | call off a planned restart or update |
 | `console` | the game's console: watch it and type commands; Ctrl-D leaves |
-| `exec <line>... [--wait <s>] [--until <text>]` | run console lines and print what they printed |
+| `exec <line>... [--wait <s>] [--until <text>]` | run console lines and print what they printed during `--wait` seconds (default 1.5), or until a line containing `<text>` |
 | `logs [-f] [-n N] [--supervisor]` | the console's last lines (`-f` follows), or the supervisor's log |
 | `events [-f] [-n N] [--types a.*,b]` | the event log (below) |
 | `update [--check]` | update CS2 now, or only ask Steam |
-| `upgrade --from <dir\|.tar.gz> [--when now\|empty\|free]` | install a csrs package; the server restarts with it |
+| `upgrade --from <dir\|.tar.gz> [--when now\|empty\|free]` | install a csrs package; the server restarts with it (when: `[updates.csrs]` unless given) |
 | `rollback` | back to the previous csrs version |
 | `plugins [build <name>]` | plugin builds and their errors; build one again |
 | `backup` | back up now |
@@ -42,7 +43,17 @@ supervisor's `$CSRS_LINK`), it says so in the console and loads no plugins.
 
 Commands other than `init`, `install`, `run`, `systemd`, `config` and `check`
 talk to the running supervisor through its control socket
-(`run/supervisor.sock`, only this user can open it).
+(`run/supervisor.sock`, only this user can open it). Unix socket paths are
+limited to about 100 characters: a home deep in the file system needs a
+shorter `[paths] run`.
+
+`reload` replaces the supervisor process with its binary again (same process
+id, so systemd doesn't notice): the game's console and process are handed
+over, the core reconnects and sends its holds and state again, and plugins
+whose build didn't change aren't loaded again. Use it after installing a new
+`csrs` binary or changing csrs.toml (a planned restart in progress is
+dropped). Changes to the csrs package itself need `upgrade` (the game loads
+`csrs.so` at start).
 
 In game (permissions in brackets): `cr_restart [now|empty|free] [reason]`
 (`csrs.server.restart`, default: when empty), `cr_server`
@@ -95,7 +106,7 @@ written `"15s"`, `"5m"`, `"2h30m"`, `"1d"`; `""` or `"off"` turns a limit off.
 | `[crashes]` | `quarantine` (`{ enabled = true, crashes = 2, of_last = 3, within = "1h" }`), `rollback_after_upgrade` (`"1h"`), `safe_mode` (`{ enabled = true, crashes = 3, within = "10m" }`), `vanilla_fallback` (true), `reset_after` (`"1h"`), `keep_reports` (50) |
 | `[restart]` | `schedule` (`[]`, e.g. `[{ at = "05:00", when = "empty", max_wait = "2h" }]`), `max_hold` (`"3h"`: how long holds may delay a restart), `notice` (`["5m", "1m", "30s", "10s"]`: what players are told before a planned restart) |
 | `[updates.cs2]` | `check_every` (`"5m"`), `policy` (`"when_empty"`; `asap`, `when_free`, `window`, `manual`), `window` (`""`, for `policy = "window"`: `"04:00-07:00"`), `max_wait` (`"2h"`), `validate` (false), `if_csrs_broken` (`"vanilla"`: keep CS2 running without csrs; or `"stop"`) |
-| `[updates.csrs]` | the same keys; not used yet (`upgrade --when` decides when an upgrade restarts) |
+| `[updates.csrs]` | `policy` and `max_wait`: when an upgrade restarts the server (`upgrade --when` overrides it) |
 | `[versions]` | `metamod` (`"2.0.0-git1472"`), `multiaddonmanager` (`"1.6.2"`), `multiaddonmanager_runtime` (`"steamrt3"`), `keep` (3 csrs versions kept) |
 | `[steamcmd]` | `app` (730), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
 | `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token) |
