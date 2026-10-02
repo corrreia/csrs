@@ -258,6 +258,8 @@ pub struct Sup {
     builds: crate::builds::Builder,
     next_backup: u64,
     last_status_sent: Instant,
+    /// How long the previous game process ran (for the next start info).
+    last_uptime: u64,
 }
 
 fn now() -> Instant {
@@ -297,6 +299,7 @@ impl Sup {
             builds,
             next_backup,
             last_status_sent: now(),
+            last_uptime: 0,
         }
     }
 
@@ -698,7 +701,7 @@ impl Sup {
                 }
             })
             .ok();
-        let start = StartInfo { reason: reason.clone(), previous_map: self.saved.last_map.clone(), previous_uptime: 0, safe_mode };
+        let start = StartInfo { reason: reason.clone(), previous_map: self.saved.last_map.clone(), previous_uptime: self.last_uptime, safe_mode };
         self.event("server.starting", json!({"reason": reason_name(&reason), "map": map, "safe_mode": safe_mode, "vanilla": vanilla}));
         if vanilla {
             self.event("server.started", json!({"map": map, "reason": reason_name(&reason), "vanilla": true}));
@@ -936,6 +939,7 @@ impl Sup {
             let _ = tx.send((503, json!({"ok": false, "message": "the server stopped"})));
         }
         let uptime = p.started.elapsed().as_secs();
+        self.last_uptime = uptime;
         if !p.map.is_empty() {
             self.saved.last_map = p.map.clone();
         }
