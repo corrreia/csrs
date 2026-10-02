@@ -3,10 +3,10 @@
 
 use csrs::prelude::*;
 
-use crate::timer::jumps::Tracker;
-use crate::timer::run::Run;
-use crate::timer::spot::Spot;
-use crate::timer::zones::ZoneId;
+use csrs::timer::Run;
+use csrs::timer::game::Spot;
+use csrs::timer::jumps::Tracker;
+use csrs::timer::zones::{Track, ZoneKind};
 
 const K_RUN: &str = "kz_run";
 const K_CPS: &str = "kz_cps";
@@ -67,16 +67,16 @@ impl Checkpoints {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StartPos {
-    pub course: u32,
+    pub track: Track,
     pub spot: Spot,
 }
 
-/// Per-tick tracking: jump stats and the admin zones the player stands in.
+/// Per-tick tracking: jump stats and the drawn zones the player stands in.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tracking {
     pub jumps: Tracker,
-    pub zones: Vec<ZoneId>,
+    pub zones: Vec<ZoneKind>,
     /// Ticks until the next HUD update.
     pub hud_wait: i64,
 }
@@ -95,12 +95,18 @@ impl Default for Prefs {
     }
 }
 
-pub fn run(p: Player) -> Option<Run> {
-    p.data().get::<Option<Run>>(K_RUN).flatten()
+/// The player's run (idle when they have none).
+pub fn run(p: Player) -> Run {
+    p.data().get(K_RUN).unwrap_or_default()
 }
 
-pub fn set_run(p: Player, r: Option<&Run>) {
-    let _ = p.data().set(K_RUN, &r);
+/// The run while its timer runs (paused or not).
+pub fn running(p: Player) -> Option<Run> {
+    Some(run(p)).filter(Run::is_running)
+}
+
+pub fn set_run(p: Player, r: &Run) {
+    let _ = p.data().set(K_RUN, r);
 }
 
 pub fn checkpoints(p: Player) -> Checkpoints {
@@ -162,7 +168,7 @@ pub fn set_noblock_saved(p: Player, v: Option<(u8, u8)>) {
 
 /// Everything about the player's runs (map change, KZ mode ending). Preferences stay.
 pub fn reset(p: Player) {
-    set_run(p, None);
+    set_run(p, &Run::default());
     set_checkpoints(p, &Checkpoints::default());
     set_start_pos(p, None);
     set_tracking(p, &Tracking::default());

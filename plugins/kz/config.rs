@@ -72,7 +72,7 @@ pub struct Settings {
     /// Landing and jumping again within this many ticks is a bhop.
     pub bhop_ticks: u32,
 
-    /// Minimum height (units) of a zone drawn with !kzzone.
+    /// Height (units) of a zone drawn with !kzzone, above the higher corner.
     pub zone_min_height: f32,
     /// Seconds between KZ tips in chat (0 = off).
     pub hint_interval_secs: u32,

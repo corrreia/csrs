@@ -13,13 +13,16 @@ a speedometer and jump stats.
   `climb_endbutton` (bonuses: `climb_bonusN_startbutton`...) and
   `trigger_multiple`s named `timer_startzone` / `timer_endzone` start and
   finish runs. Maps without them get zones drawn by an admin (`!kzzone`),
-  stored per map. Noclip, dying, spectating and changing teams stop the timer.
+  saved in `zones/<map>.toml` in this folder (the SDK's zone file, the same
+  format surf uses; drawing a main start zone turns the map's own buttons off
+  unless the file says `use_map_triggers = true`). Noclip, dying, spectating
+  and changing teams stop the timer.
 - **Runs.** A run without teleports is a **PRO** run, any teleport makes it a
   **TP** run. Each map and course has a PRO board and a TP board (by default
   the TP board also counts PRO runs: the "overall" board). Records are
   announced, personal bests too (configurable), and a new map record is sent
   to the supervisor's extensions as the `kz.record` event (map, course, board,
-  player, ticks, time, previous holder).
+  player, `ms`, seconds, time, teleports, previous holder).
 - **HUD.** Time, speed and checkpoint/teleport counts on the UI kit's status
   strip (or as centre text without the kit). Spectators see the HUD of the
   player they watch.
@@ -31,10 +34,11 @@ a speedometer and jump stats.
   personal bests and records) and the admin section has a "KZ zones and
   times" page.
 
-The game-mode convention: exports `mode_busy(()) -> bool` and
-`mode_stop(reason) -> bool`, starts with `csrs::modes::take_over` and never
-during a match (`match::state` in knife / side_choice / live / paused). Also
-exports `is_active(()) -> bool`.
+The game-mode convention (`csrs::modes`): exports `mode_active`, `mode_busy`
+and `mode_stop(reason)`, and `!kz` is the mode's start action
+(`#[action(mode)]`): csrs asks before stopping another running mode and
+refuses while one is busy (a match being played). The auto-start on climb
+maps uses `csrs::modes::take_over`. Also exports `is_active(()) -> bool`.
 
 ## Commands
 
@@ -48,24 +52,25 @@ and `POST /api/kz/<name>` (views: `GET`).
 | `!kzmenu` | `!kzm` | `kz.use` | Open the KZ window |
 | `!cp` | `!checkpoint` | `kz.use` | Save a checkpoint (on the ground) |
 | `!tp` | `!gocheck` | `kz.use` | Back to the current checkpoint |
-| `!prevcp` / `!nextcp` | `!prev` / `!next` | `kz.use` | Step through checkpoints |
+| `!prev` / `!next` | `!prevcp` / `!nextcp` | `kz.use` | Step through checkpoints |
 | `!undo` | `!undotp` | `kz.use` | Back to where you were before the last teleport |
-| `!kzpause` | `!resume` | `kz.use` | Pause (frozen in place) or resume the timer |
-| `!kzstart` | `!r`, `!restart` | `kz.use` | Back to where you last started |
-| `!kzstop` | `!stoptimer` | `kz.use` | Stop the timer |
-| `!kznc` | `!nc` | `kz.use` | Noclip (stops the timer) |
+| `!pause` | `!resume` | `kz.use` | Pause (frozen in place) or resume the timer |
+| `!r` | `!restart`, `!start` | `kz.use` | Back to where you last started |
+| `!stop` | `!stoptimer` | `kz.use` | Stop the timer |
+| `!nc` | `!noclip` | `kz.use` | Noclip (stops the timer) |
 | `!kzhud` | | `kz.use` | Timer display on/off |
 | `!ljstats` | `!jumpstats` | `kz.use` | Jump stats on/off |
-| `!kzpb [player]` | `!pb` | `kz.use` | Personal bests on this map |
-| `!kztop [pro\|tp] [course] [page]` | `!maptop`, `!wr` | `kz.use` | The map's fastest times |
+| `!pb [player]` | `!kzpb` | `kz.use` | Personal bests on this map |
+| `!top [pro\|tp] [course] [page]` | `!wr`, `!maptop`, `!kztop` | `kz.use` | The map's fastest times |
 | `!kzzone <start\|end> <1\|2> [course]` | | `kz.zones` (op) | Draw a zone: corner 1, then the opposite corner 2 |
 | `!kzdelzone <start\|end> [course]` | | `kz.zones` | Delete a drawn zone |
 | `!kzzones` | | `kz.zones` | The drawn zones of this map |
 | `!kzdeltimes <steamid>` | | `kz.records.admin` (op) | Remove a player's times on this map |
 
-`!pause` and `!start` are the names KZ players know, but the match plugin owns
-those commands (the first plugin to register a name keeps it), so here they
-are `!kzpause` / `!resume` and `!kzstart` / `!r`. Bind keys for the rest:
+These are the names KZ players know. Other mode plugins (match, practice,
+surf) have some of them too: a shared name goes to the mode that is running,
+so while KZ mode is on `!pause`, `!r` and `!nc` are KZ's. `!kzpb` and
+`!kztop` always reach KZ's records. Bind keys:
 `bind 1 cr_cp; bind 2 cr_tp; bind 3 cr_r`.
 
 ## Settings
@@ -97,12 +102,17 @@ map cfg. The main ones:
 
 ## Layout
 
-- `timer/`: the shared climb-timer layer (runs, zones, records, jump stats,
-  spots). It depends only on `csrs` and `serde`, so surf, bhop and other
-  timed modes can share it.
-- `cfgfile.rs`: runs the cfg files (self-contained).
+The timer layer is the SDK's `csrs::timer`, shared with surf and bhop: zone
+names and the zone file (`zones`, `MapZones`), runs (`Run`: button presses,
+zone enter/leave, pauses, checkpoint and teleport counts, in milliseconds),
+boards per map, course and style (`records`: here the styles `pro` and `tp`,
+stored as `times/<map>/<course>/<style>`), time formatting (`format`), jump
+stats (`jumps`) and the pawn side (`game`: spots, teleports, noclip, the
+player a spectator watches). The cfg files run through `csrs::cfgfile`.
+
 - `plugin.rs` (mode, exports, map entities, tick, events), `actions.rs`,
-  `game.rs` (timer in play, records, jump reports), `ui.rs` (HUD, window,
+  `game.rs` (zone events, finishing runs, records and their announcements,
+  jump reports, noblock, this map's zones and boards), `ui.rs` (HUD, window,
   menu), `player.rs` (per-player state), `config.rs`, `lang/en.toml`,
   `lang/pt.toml`.
 

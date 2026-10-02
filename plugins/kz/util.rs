@@ -1,6 +1,7 @@
 //! Small shared helpers: mode state, translated output.
 
 use csrs::prelude::*;
+use csrs::timer::Track;
 
 /// kv key: whether KZ mode is on (memory: survives hot reloads, not restarts).
 const K_ACTIVE: &str = "active";
@@ -38,8 +39,11 @@ pub fn announce_except(ctx: &Ctx, except: Option<Player>, key: &str, args: &[(&s
 }
 
 /// "Main" / "Bonus 2", in the reader's language.
-pub fn course_name(ctx: &Ctx, who: Option<Player>, course: u32) -> String {
-    if course == 0 { ctx.t(who, "ui_course_main", &[]) } else { ctx.t(who, "ui_course_bonus", &[("n", &course.to_string())]) }
+pub fn course_name(ctx: &Ctx, who: Option<Player>, track: Track) -> String {
+    match track {
+        Track::Main => ctx.t(who, "ui_course_main", &[]),
+        Track::Bonus(n) => ctx.t(who, "ui_course_bonus", &[("n", &n.to_string())]),
+    }
 }
 
 /// `[("k", String)]` -> `[("k", &str)]` for `ctx.t`.
