@@ -799,3 +799,10 @@ a copy and a pthread key, and the process aborts after ~1,000 reloads).
 
 Host-owned state (stores, pending timers) is untouched, and timers find
 their handler by name in the new version.
+
+## License
+
+MIT (`LICENSE`). Third-party code and notices: `THIRD_PARTY.md` (the inventory
+plugin is a port of Ian Lucas's MIT-licensed Inventory Simulator plugin; its
+notice is in `plugins/inventory/LICENSE-inventory-simulator.txt`). Plugins you
+write are yours: license them as you like (`license = "..."` in their Cargo.toml).

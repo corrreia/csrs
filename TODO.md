@@ -25,7 +25,7 @@ In order. Linux only: Windows servers are not a goal.
       permissions in `backups/<date>/`, 7 days kept.
 
 ### 🟠 High
-- [ ] **License** (the user's decision): blocks crates.io, contributors, the repository.
+- [x] **License**: MIT (2026-10-02). `LICENSE`, `THIRD_PARTY.md` (the inventory port keeps Ian Lucas's MIT notice).
 - [ ] **The UI on real screens**: every window and tile in game, 16:9 and 5:4 stretched.
 - [ ] **Plugin `Cargo.lock` + `--locked` builds**.
 - [ ] **Practice's grenade functions by name** (no own signatures).
@@ -166,7 +166,7 @@ new CS2 build (watcher, hourly)
 ### Stage 6: publishing the SDK to crates.io automatically
 
 Prerequisites (decisions and accounts that are the user's):
-- [ ] Choose the license (MIT/Apache allows closed-source plugins, GPL doesn't).
+- [x] License: MIT (allows closed-source plugins).
 - [ ] crates.io account: `cargo login` by the user; reserve `csrs-sdk`, `csrs-abi`,
       `csrs-macros` (and `csrs-build`). `csrs` itself is taken.
 - [ ] A crates.io API token **scoped to publish-update of those crates only**,

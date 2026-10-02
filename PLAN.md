@@ -560,7 +560,7 @@ Each phase ends with something runnable. The riskiest parts come first.
 ## 12. Open questions
 
 1. **Linux only at first?** (Recommended.)
-2. **License:** MIT/Apache or GPLv3?
+2. ~~**License**~~ decided 2026-10-02: **MIT** (`LICENSE`; third-party notices in `THIRD_PARTY.md`).
 3. **Must it coexist with CSS on the same server?** KHook makes this workable; it affects which hooks we can supersede.
 4. ~~**Name / prefixes**~~ decided 2026-10-01: `csrs`; commands people run are `cr_<command>` (chat `!command`); plugin settings are `crs_<plugin>_<setting>` console variables (for server.cfg and map cfgs).
 
