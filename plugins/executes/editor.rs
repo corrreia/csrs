@@ -11,13 +11,12 @@
 use std::collections::BTreeMap;
 
 use csrs::action::{Link, Rest, Row, View};
+use csrs::grenades::{self, Flight, GrenadeKind};
 use csrs::prelude::*;
-use csrs::schema::CBaseCSGrenadeProjectile;
+use csrs::spawns::{self, Spot};
 
-use crate::grenades::{self, GrenadeKind, PROJECTILES};
 use crate::scenario::{Grenade, MapScenarios, Scenario, Site};
-use crate::spots::{self, Spot};
-use crate::{fail, game, scenarios, store, tell, tr};
+use crate::{fail, scenarios, store, tell, tr};
 
 const K_EDITING: &str = "editing";
 const K_EDITING_CONSOLE: &str = "editing_console";
@@ -123,7 +122,7 @@ fn exedit(ctx: &mut Ctx, #[param(title = "Scenario", presets_from = "crate::scen
 fn exspawn(ctx: &mut Ctx, #[param(title = "Team", choices = "t,ct")] team: String) -> Result<String> {
     let p = player(ctx)?;
     let (mut data, i) = editing(ctx)?;
-    let Some(spot) = spots::capture(p) else { return fail(ctx, "must_be_alive", &[]) };
+    let Some(spot) = spawns::capture(p) else { return fail(ctx, "must_be_alive", &[]) };
     let s = &mut data.scenarios[i];
     let (list, side) = match team.trim().to_ascii_lowercase().as_str() {
         "t" => (&mut s.t_spawns, "T"),
@@ -164,7 +163,7 @@ fn exnade(
 
 #[on_entity_spawned]
 fn projectile_spawned(ctx: &mut Ctx, e: Entity) -> Result<()> {
-    if !PROJECTILES.contains(&e.classname().as_str()) {
+    if !grenades::is_projectile(&e.classname()) {
         return Ok(());
     }
     if ctx.kv().get::<BTreeMap<i32, Armed>>(K_ARMED).is_none_or(|m| m.is_empty()) {
@@ -176,12 +175,8 @@ fn projectile_spawned(ctx: &mut Ctx, e: Entity) -> Result<()> {
 
 #[handler]
 fn record_throw(ctx: &mut Ctx, handle: u32) -> Result<()> {
-    let Some(e) = Entity::from_handle(handle) else { return Ok(()) };
-    let Some(kind) = GrenadeKind::from_projectile(&e.classname()) else { return Ok(()) };
-    let proj = unsafe { CBaseCSGrenadeProjectile::from_entity(e) };
-    let Some(thrower) = proj.thrower() else { return Ok(()) };
-    let Some(ctrl) = Pawn::from(thrower).controller() else { return Ok(()) };
-    let p = Player::from_slot(ctrl.index() - 1);
+    let Some(rec) = Entity::from_handle(handle).and_then(grenades::record) else { return Ok(()) };
+    let Some(p) = rec.thrower else { return Ok(()) };
     let mut armed: BTreeMap<i32, Armed> = ctx.kv().get(K_ARMED).unwrap_or_default();
     let Some(a) = armed.remove(&p.slot) else { return Ok(()) };
     ctx.kv().set(K_ARMED, &armed)?;
@@ -189,21 +184,8 @@ fn record_throw(ctx: &mut Ctx, handle: u32) -> Result<()> {
         tell(ctx, p, "nade_expired", &[]);
         return Ok(());
     }
-    let Some(origin) = e.origin() else { return Ok(()) };
-    let angles = proj.body_component().and_then(|b| b.scene_node()).map(|n| n.abs_rotation()).unwrap_or_default();
-    let velocity = e.velocity().unwrap_or_default();
-    let spin = proj.ang_velocity();
-    let g = Grenade {
-        kind,
-        pos: [origin.x, origin.y, origin.z],
-        ang: [angles.x, angles.y, angles.z],
-        velocity: [velocity.x, velocity.y, velocity.z],
-        spin: [spin.x, spin.y, spin.z],
-        delay: a.delay,
-        item_def: proj.item_index(),
-        min_terrorists: 0,
-        name: a.name,
-    };
+    let kind = rec.kind;
+    let g = Grenade::from_flight(kind, &rec.flight, a.delay, a.name);
     let l = scenarios(ctx);
     let Some(i) = l.data.find(&a.scenario) else {
         tell(ctx, p, "no_such_scenario", &[("name", &a.scenario)]);
@@ -212,7 +194,7 @@ fn record_throw(ctx: &mut Ctx, handle: u32) -> Result<()> {
     let mut data = l.data;
     data.scenarios[i].grenades.push(g);
     let n = data.scenarios[i].grenades.len().to_string();
-    let kind_txt = ctx.t(Some(p), kind_key(kind), &[]);
+    let kind_txt = ctx.t(Some(p), &kind_key(kind), &[]);
     match store(ctx, data) {
         Ok(()) => tell(ctx, p, "nade_recorded", &[("kind", &kind_txt), ("n", &n), ("name", &a.scenario)]),
         Err(why) => tell(ctx, p, "file_broken", &[("why", &why)]),
@@ -220,15 +202,9 @@ fn record_throw(ctx: &mut Ctx, handle: u32) -> Result<()> {
     Ok(())
 }
 
-/// Translation key of a grenade kind's name.
-pub fn kind_key(kind: GrenadeKind) -> &'static str {
-    match kind {
-        GrenadeKind::Smoke => "kind_smoke",
-        GrenadeKind::Flash => "kind_flash",
-        GrenadeKind::He => "kind_he",
-        GrenadeKind::Molotov => "kind_molotov",
-        GrenadeKind::Decoy => "kind_decoy",
-    }
+/// Translation key of a grenade kind's name (`kind_smoke`).
+pub fn kind_key(kind: GrenadeKind) -> String {
+    format!("kind_{}", kind.name())
 }
 
 /// Add a grenade thrown from your eyes the way you look (worked out, not recorded).
@@ -244,22 +220,13 @@ fn exnadehere(
     let (mut data, i) = editing(ctx)?;
     let (Some(eye), Some(ang)) = (p.eye_position().filter(|_| p.is_alive()), p.eye_angles()) else { return fail(ctx, "must_be_alive", &[]) };
     let (origin, angles, velocity) = grenades::estimate_throw(eye, ang, strength.unwrap_or(1.0));
+    let flight = Flight { origin, angles, velocity, ang_velocity: Vector::new(600.0, 0.0, 0.0), item_def: 0 };
     let s = &mut data.scenarios[i];
-    s.grenades.push(Grenade {
-        kind,
-        pos: [origin.x, origin.y, origin.z],
-        ang: [angles.x, angles.y, angles.z],
-        velocity: [velocity.x, velocity.y, velocity.z],
-        spin: [600.0, 0.0, 0.0],
-        delay: delay.unwrap_or(0.0),
-        item_def: 0,
-        min_terrorists: 0,
-        name: String::new(),
-    });
+    s.grenades.push(Grenade::from_flight(kind, &flight, delay.unwrap_or(0.0), String::new()));
     let n = s.grenades.len().to_string();
     let name = s.name.clone();
     save(ctx, data)?;
-    let kind_txt = tr(ctx, kind_key(kind), &[]);
+    let kind_txt = tr(ctx, &kind_key(kind), &[]);
     Ok(tr(ctx, "nade_added", &[("kind", &kind_txt), ("n", &n), ("name", &name)]))
 }
 
@@ -374,7 +341,7 @@ fn exshow(ctx: &mut Ctx) -> View {
     let s = &data.scenarios[i];
     let mut v = View::new(tr(ctx, "view_show_title", &[("name", &s.name)])).text(summary(ctx, s));
     let spot_row = |team: &str, n: usize, sp: &Spot| {
-        Row::new(format!("{team} {n}")).subtitle(format!("{:.0} {:.0} {:.0}", sp.pos[0], sp.pos[1], sp.pos[2])).link(Link::new(tr(ctx, "view_show_goto", &[]), "exgoto", &[&team.to_ascii_lowercase(), &n.to_string()]))
+        Row::new(format!("{team} {n}")).subtitle(format!("{:.0} {:.0} {:.0}", sp.pos.x, sp.pos.y, sp.pos.z)).link(Link::new(tr(ctx, "view_show_goto", &[]), "exgoto", &[&team.to_ascii_lowercase(), &n.to_string()]))
     };
     for (n, sp) in s.t_spawns.iter().enumerate() {
         v = v.row(spot_row("T", n + 1, sp).image("i-map_t_onmap"));
@@ -383,12 +350,12 @@ fn exshow(ctx: &mut Ctx) -> View {
         v = v.row(spot_row("CT", n + 1, sp).image("i-map_ct_onmap"));
     }
     for (n, g) in s.grenades.iter().enumerate() {
-        let kind = tr(ctx, kind_key(g.kind), &[]);
+        let kind = tr(ctx, &kind_key(g.kind), &[]);
         let title = if g.name.is_empty() { format!("{kind} {}", n + 1) } else { format!("{kind} {}: {}", n + 1, g.name) };
         v = v.row(
             Row::new(title)
                 .subtitle(tr(ctx, "view_show_nade", &[("delay", &format!("{:.1}", g.delay))]))
-                .image(format!("w-{}", g.kind.weapon(Team::Terrorist)))
+                .image(format!("w-{}", g.kind.item_name_of(g.item_def, Team::Terrorist)))
                 .link(Link::new(tr(ctx, "view_show_goto", &[]), "exgoto", &["nade", &(n + 1).to_string()])),
         );
     }
@@ -403,14 +370,17 @@ fn exgoto(ctx: &mut Ctx, #[param(title = "What", choices = "t,ct,nade")] what: S
     let s = &data.scenarios[i];
     let n = number as usize;
     let spot = match what.trim().to_ascii_lowercase().as_str() {
-        "t" => s.t_spawns.get(n.wrapping_sub(1)).copied(),
-        "ct" => s.ct_spawns.get(n.wrapping_sub(1)).copied(),
+        "t" => s.t_spawns.get(n.wrapping_sub(1)).cloned(),
+        "ct" => s.ct_spawns.get(n.wrapping_sub(1)).cloned(),
         // Stand where the grenade leaves the hand (eyes about 64 units up).
-        "nade" => s.grenades.get(n.wrapping_sub(1)).map(|g| Spot { pos: [g.pos[0], g.pos[1], g.pos[2] - 64.0], ang: g.ang }),
+        "nade" => s.grenades.get(n.wrapping_sub(1)).map(|g| {
+            let o = g.origin();
+            Spot::new(Vector::new(o.x, o.y, o.z - spawns::EYE_HEIGHT), g.angles())
+        }),
         _ => return fail(ctx, "bad_what", &[]),
     };
     let Some(spot) = spot else { return fail(ctx, "no_such_number", &[("n", &n.to_string())]) };
-    if !spots::teleport(p, &spot) {
+    if !spawns::teleport(p, &spot) {
         return fail(ctx, "must_be_alive", &[]);
     }
     Ok(tr(ctx, "teleported", &[("what", &format!("{} {n}", what.to_ascii_uppercase()))]))
@@ -440,8 +410,8 @@ fn extest(ctx: &mut Ctx) -> Result<String> {
 fn preview_nade(ctx: &mut Ctx, job: Preview) {
     let l = scenarios(ctx);
     let Some(g) = l.data.find(&job.scenario).and_then(|i| l.data.scenarios[i].grenades.get(job.index).cloned()) else { return };
-    if let Err(e) = game::throw(ctx, &g, Team::Terrorist) {
-        warn!("test throw of '{}' grenade {} failed: {e:?}", job.scenario, job.index + 1);
+    if let Err(e) = grenades::spawn(ctx, &g.throw(Team::Terrorist)) {
+        warn!("test throw of '{}' grenade {} failed: {e}", job.scenario, job.index + 1);
         for p in ctx.players().filter(|p| p.has_permission("executes.edit")) {
             tell(ctx, p, "throw_failed", &[("n", &(job.index + 1).to_string())]);
         }

@@ -3,10 +3,9 @@
 //! thrown for the Terrorists when the round goes live. Stored per map in
 //! `data/scenarios/<map>.toml` (see the README for the format).
 
+use csrs::grenades::{Flight, GrenadeKind, Throw};
 use csrs::prelude::*;
-
-use crate::grenades::GrenadeKind;
-use crate::spots::Spot;
+use csrs::spawns::Spot;
 
 /// Bomb site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -58,6 +57,46 @@ pub struct Grenade {
     /// A note for editors ("window smoke").
     #[serde(default)]
     pub name: String,
+}
+
+fn arr(v: Vector) -> [f32; 3] {
+    [v.x, v.y, v.z]
+}
+
+fn vec3(a: [f32; 3]) -> Vector {
+    Vector::new(a[0], a[1], a[2])
+}
+
+impl Grenade {
+    /// A grenade thrown the way `flight` says, `delay` seconds after the round goes live.
+    pub fn from_flight(kind: GrenadeKind, f: &Flight, delay: f32, name: String) -> Grenade {
+        Grenade {
+            kind,
+            pos: arr(f.origin),
+            ang: arr(f.angles),
+            velocity: arr(f.velocity),
+            spin: arr(f.ang_velocity),
+            delay,
+            item_def: f.item_def,
+            min_terrorists: 0,
+            name,
+        }
+    }
+
+    /// Where it starts.
+    pub fn origin(&self) -> Vector {
+        vec3(self.pos)
+    }
+
+    /// The angles it leaves the hand with.
+    pub fn angles(&self) -> Vector {
+        vec3(self.ang)
+    }
+
+    /// The throw for `team` (no thrower), for `csrs::grenades::spawn`.
+    pub fn throw(&self, team: Team) -> Throw {
+        Throw::new(self.kind, team, self.origin(), self.angles(), vec3(self.velocity)).with_spin(vec3(self.spin)).with_item_def(self.item_def)
+    }
 }
 
 fn yes() -> bool {
@@ -174,10 +213,12 @@ pub fn pick(list: &[Scenario], players: usize, site: Option<Site>, last: Option<
 
 #[cfg(test)]
 mod tests {
+    use csrs::spawns;
+
     use super::*;
 
     fn spot() -> Spot {
-        Spot { pos: [1.0, 2.0, 3.0], ang: [0.0, 90.0, 0.0] }
+        Spot::facing(Vector::new(1.0, 2.0, 3.0), 90.0)
     }
 
     fn scen(name: &str, site: Site, weight: u32) -> Scenario {
@@ -262,15 +303,31 @@ velocity = [400.0, 0.0, 200.0]
 delay = 1.5
 name = "jungle"
 "#;
-        let m: MapScenarios = toml::from_str(text).unwrap();
+        let t = csrs::testing::TestServer::start();
+        let read = |text: &str| {
+            t.run(|ctx| {
+                ctx.files().write("scenarios/de_x.toml", text).unwrap();
+                spawns::load_as::<MapScenarios>(&ctx.files(), crate::FOLDER, "de_x").unwrap()
+            })
+        };
+        let m = read(text);
         let s = &m.scenarios[0];
         assert_eq!((s.name.as_str(), s.site, s.weight, s.enabled), ("A split", Site::A, 2, true));
-        assert_eq!(s.ct_spawns[0].ang, [0.0; 3]);
+        assert_eq!(s.t_spawns[0].pos, Vector::new(-300.0, 1200.5, -160.0), "the old pos = [..] form still reads");
+        assert_eq!(s.ct_spawns[0].ang, Vector::default());
         assert_eq!(s.grenades[0].kind, GrenadeKind::Smoke);
         assert_eq!(m.find("a SPLIT"), Some(0));
-        let again: MapScenarios = toml::from_str(&toml::to_string_pretty(&m).unwrap()).unwrap();
-        assert_eq!(again, m);
+        assert_eq!(read(&spawns::to_toml(&m, "").unwrap()), m, "what the editor writes reads back");
         assert_eq!(Site::parse("b"), Some(Site::B));
         assert_eq!(Site::parse("c"), None);
+    }
+
+    #[test]
+    fn grenades_from_flights() {
+        let f = Flight { origin: Vector::new(1.0, 2.0, 3.0), angles: Vector::new(-10.0, 90.0, 0.0), velocity: Vector::new(400.0, 0.0, 200.0), ang_velocity: Vector::new(600.0, 0.0, 0.0), item_def: 48 };
+        let g = Grenade::from_flight(GrenadeKind::Molotov, &f, 1.5, "window".into());
+        let t = g.throw(Team::Terrorist);
+        assert_eq!((t.origin, t.angles, t.velocity, t.ang_velocity, t.item_def), (f.origin, f.angles, f.velocity, f.ang_velocity, 48));
+        assert_eq!((g.delay, g.name.as_str()), (1.5, "window"));
     }
 }

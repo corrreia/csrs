@@ -6,12 +6,6 @@ description = "Executes: Terrorists execute onto a site with scripted utility wh
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]
-capabilities = ["server_commands", "convars", "entities", "hooks"]
-
-[package.metadata.csrs.dependencies]
-match = { version = "*", optional = true }     # no executes while a match is played
-practice = { version = "*", optional = true }  # replaced when executes starts
+capabilities = ["server_commands", "client_commands", "convars", "entities", "hooks"]
 
 [dependencies]
-serde_json = "1"
-toml = "0.9"

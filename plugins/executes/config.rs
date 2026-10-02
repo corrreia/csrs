@@ -2,6 +2,7 @@
 //! plain setting is also `crs_executes_<name>` for server.cfg.
 
 use csrs::prelude::*;
+use csrs::teams::{Ratio, Rotation, Side};
 
 /// Executes settings.
 #[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
@@ -123,6 +124,17 @@ impl Default for Settings {
 impl Settings {
     pub fn round_weights(&self) -> [u32; 3] {
         [self.pistol_round_weight, self.force_round_weight, self.full_round_weight]
+    }
+
+    /// The team rules: CT defends at `t_ratio`, the best Ts promoted after a
+    /// T win (if `rotate_on_t_win`), a scramble after a CT streak.
+    pub fn rotation(&self) -> Rotation {
+        Rotation::new(Ratio::from_t_share(self.t_ratio), Side::Ct).promote(self.rotate_on_t_win).scramble_after(self.scramble_after_ct_wins)
+    }
+
+    /// `awp_chance` as a percentage.
+    pub fn awp_percent(&self) -> u32 {
+        (self.awp_chance.clamp(0.0, 1.0) * 100.0).round() as u32
     }
 
     pub fn utility_at_round_start(&self) -> bool {
