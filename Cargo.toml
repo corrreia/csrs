@@ -31,3 +31,22 @@ license = "MIT"
 [profile.release]
 debug = 1
 panic = "unwind"
+
+# The csrs binary (supervisor + plugin tools) and the extensions: function
+# names stay for backtraces, file:line info goes (40 MB -> about 10 MB each).
+[profile.release.package.csrs-cli]
+strip = "debuginfo"
+[profile.release.package.csrs-server]
+strip = "debuginfo"
+[profile.release.package.csrs-webhook]
+strip = "debuginfo"
+[profile.release.package.csrs-discord]
+strip = "debuginfo"
+[profile.release.package.csrs-ntfy]
+strip = "debuginfo"
+[profile.release.package.csrs-alertmanager]
+strip = "debuginfo"
+[profile.release.package.csrs-prometheus]
+strip = "debuginfo"
+[profile.release.package.csrs-panel]
+strip = "debuginfo"
