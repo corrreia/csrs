@@ -8,9 +8,9 @@
 //! - the map's start and end buttons (`climb_startbutton` / `climb_endbutton`,
 //!   bonus `climb_bonusN_...`) and timer triggers (`timer_startzone` /
 //!   `timer_endzone`) start and stop each player's timer; maps without them get
-//!   zones drawn by an admin (`!kzzone`), stored per map;
+//!   zones drawn by an admin (`!kzzone`), in `zones/<map>.toml`;
 //! - `!cp` saves a checkpoint, `!tp` goes back to it (`!prev`, `!next`, `!undo`),
-//!   `!resume` pauses and resumes, `!r` goes back to the start, `!nc` flies (and
+//!   `!pause` pauses and resumes, `!r` goes back to the start, `!nc` flies (and
 //!   stops the timer, as do dying and spectating);
 //! - finished runs are PRO (no teleports) or TP; each map has personal bests
 //!   and records per course on a PRO and a TP board (`!pb`, `!wr`), records are
@@ -18,10 +18,10 @@
 //! - a speedometer with the timer (the UI kit's strip, or centre text) and jump
 //!   stats (long jump and bhop distances, take-off and top speed).
 //!
-//! The timer, zones, records and jump stats are one self-contained layer
-//! (`timer/`) other timed modes can share.
+//! Zones, runs, records and jump stats are the SDK's `csrs::timer` (shared with
+//! surf and bhop); the cfg files are `csrs::cfgfile`.
 //!
-//! Exports: `mode_busy(()) -> bool`, `mode_stop(reason) -> bool` (the game-mode
+//! Exports: `mode_active`, `mode_busy`, `mode_stop(reason)` (the game-mode
 //! convention, `csrs::modes`), `is_active(()) -> bool`.
 //!
 //! Developed with inspiration from GOKZ by the KZGlobalTeam (GPL-3.0) and
@@ -31,16 +31,16 @@
 use csrs::prelude::*;
 
 mod actions;
-mod cfgfile;
 mod config;
 mod game;
 mod player;
-mod timer;
 mod ui;
 mod util;
 
-use crate::timer::spot;
-use crate::timer::zones::{self, ZoneKind};
+use csrs::cfgfile;
+use csrs::timer::ZoneEvent;
+use csrs::timer::game as pawns;
+
 use crate::util::{announce, announce_except, tr};
 
 plugin! {
@@ -57,10 +57,7 @@ permissions! {
 }
 
 /// This plugin's key (its folder name) for `csrs::modes`.
-const ME: &str = "kz";
-
-/// Match states KZ never replaces: a match is being played.
-pub(crate) const MATCH_IN_PROGRESS: &[&str] = &["knife", "side_choice", "live", "paused"];
+pub(crate) const ME: &str = "kz";
 
 const K_HINT_TIMER: &str = "tips_timer";
 const K_HINT_N: &str = "tips_n";
@@ -128,11 +125,11 @@ fn leave(ctx: &Ctx) -> bool {
         ctx.kv().remove(K_HINT_TIMER);
     }
     for p in ctx.players() {
-        if let Some(pawn) = spot::live_pawn(p)
+        if let Some(pawn) = pawns::live_pawn(p)
             && pawn.move_type() != csrs::schema::MoveType_t::MOVETYPE_WALK
-            && (spot::is_noclip(pawn) || player::pause_spot(p).is_some())
+            && (pawns::is_noclip(pawn) || player::pause_spot(p).is_some())
         {
-            spot::set_move_type(pawn, csrs::schema::MoveType_t::MOVETYPE_WALK);
+            pawns::set_move_type(pawn, csrs::schema::MoveType_t::MOVETYPE_WALK);
         }
         game::undo_noblock(p);
         player::reset(p);
@@ -143,22 +140,6 @@ fn leave(ctx: &Ctx) -> bool {
     true
 }
 
-/// Starts KZ mode if nothing stops it: a match in progress or another busy mode.
-fn try_start(ctx: &Ctx) -> std::result::Result<(), String> {
-    if util::active(ctx) {
-        return Err(tr(ctx, "err_already_active", &[]));
-    }
-    // The match plugin may not be installed: any error means "no match".
-    if let Ok(state) = ctx.call::<(), String>("match", "state", &())
-        && MATCH_IN_PROGRESS.contains(&state.as_str())
-    {
-        return Err(tr(ctx, "err_match_in_progress", &[("state", &state)]));
-    }
-    if let Err(busy) = csrs::modes::take_over(ctx, ME, "kz starting") {
-        return Err(tr(ctx, "err_mode_busy", &[("mode", &busy)]));
-    }
-    enter(ctx).map_err(|e| e.message().to_string())
-}
 
 fn print_help(ctx: &Ctx) {
     for key in HELP {
@@ -167,9 +148,13 @@ fn print_help(ctx: &Ctx) {
 }
 
 /// Start KZ mode for everyone: climb movement settings, timer, checkpoints, records.
-#[action(group = "mode", permission = "kz.toggle", image = "i-exojump", order = 1, title = "Start KZ", confirm = "Start KZ mode for everyone?")]
+/// (Another running game mode: csrs asks before stopping it, and refuses while it's busy.)
+#[action(mode, group = "mode", permission = "kz.toggle", image = "i-exojump", order = 1, title = "Start KZ", confirm = "Start KZ mode for everyone?")]
 fn kz(ctx: &mut Ctx) -> Result<String> {
-    try_start(ctx)?;
+    if util::active(ctx) {
+        return Err(tr(ctx, "err_already_active", &[]).into());
+    }
+    enter(ctx)?;
     let by = ctx.caller().name();
     announce_except(ctx, ctx.caller().player(), "msg_mode_on", &[("name", &by)]);
     print_help(ctx);
@@ -261,12 +246,14 @@ fn kz_map_check(ctx: &mut Ctx) -> Result<()> {
     let map = ctx.map_name();
     match map_action(util::active(ctx), cfg.is_climb_map(&map), cfg.auto_start, cfg.stop_on_other_maps) {
         MapAction::Nothing => {}
-        MapAction::Start => match try_start(ctx) {
+        // Not an action: end idle modes ourselves, never a busy one (a match being played).
+        MapAction::Start => match csrs::modes::take_over(ctx, ME, "kz starting") {
             Ok(()) => {
+                enter(ctx)?;
                 announce(ctx, "msg_mode_auto", &[("map", &map)]);
                 print_help(ctx);
             }
-            Err(why) => info!("kz: not starting on {map}: {}", colors::strip(&why)),
+            Err(busy) => info!("kz: not starting on {map}: {} is busy", busy),
         },
         MapAction::Reapply => {
             enter(ctx)?;
@@ -284,10 +271,16 @@ fn kz_map_check(ctx: &mut Ctx) -> Result<()> {
 // Exports: the game-mode convention (csrs::modes)
 // ---------------------------------------------------------------------------
 
+/// Is KZ mode on?
+#[export]
+fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(util::active(ctx))
+}
+
 /// Busy only with `busy_while_running` and someone's timer running.
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    let busy = util::active(ctx) && config::get(ctx).busy_while_running && ctx.players().any(|p| player::run(p).is_some());
+    let busy = util::active(ctx) && config::get(ctx).busy_while_running && ctx.players().any(|p| player::running(p).is_some());
     Ok(busy)
 }
 
@@ -311,45 +304,30 @@ fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 // The map's timer buttons and triggers
 // ---------------------------------------------------------------------------
 
-#[entity_output("func_button", "OnPressed")]
-fn button_pressed(ctx: &mut Ctx, out: Output) -> HookResult {
-    if !util::active(ctx) {
-        return HookResult::Continue;
+/// A timer button pressed or trigger touched: the zone event it is.
+fn entity_zone(ctx: &Ctx, out: &Output, event: fn(csrs::timer::ZoneKind) -> ZoneEvent) {
+    if util::active(ctx)
+        && let Some((p, kind)) = pawns::output_zone(out, |name| game::entity_kind(ctx, name))
+    {
+        game::zone_event(ctx, p, event(kind));
     }
-    let Some((kind, course)) = out.caller.and_then(|b| zones::classify(&b.name())) else { return HookResult::Continue };
-    let Some(p) = out.activator.and_then(spot::player_of) else { return HookResult::Continue };
-    match kind {
-        ZoneKind::Start => {
-            game::start_timer(ctx, p, course, true);
-        }
-        ZoneKind::End => game::finish(ctx, p, course),
-    }
-    HookResult::Continue
 }
 
-/// A timer trigger touched: `entered` = OnStartTouch.
-fn trigger_touch(ctx: &Ctx, out: &Output, entered: bool) {
-    if !util::active(ctx) {
-        return;
-    }
-    let Some(id) = out.caller.and_then(|t| zones::classify(&t.name())) else { return };
-    let Some(p) = out.activator.and_then(spot::player_of) else { return };
-    if entered {
-        game::zone_entered(ctx, p, id);
-    } else {
-        game::zone_left(ctx, p, id);
-    }
+#[entity_output("func_button", "OnPressed")]
+fn button_pressed(ctx: &mut Ctx, out: Output) -> HookResult {
+    entity_zone(ctx, &out, ZoneEvent::Press);
+    HookResult::Continue
 }
 
 #[entity_output("trigger_multiple", "OnStartTouch")]
 fn trigger_entered(ctx: &mut Ctx, out: Output) -> HookResult {
-    trigger_touch(ctx, &out, true);
+    entity_zone(ctx, &out, ZoneEvent::Enter);
     HookResult::Continue
 }
 
 #[entity_output("trigger_multiple", "OnEndTouch")]
 fn trigger_left(ctx: &mut Ctx, out: Output) -> HookResult {
-    trigger_touch(ctx, &out, false);
+    entity_zone(ctx, &out, ZoneEvent::Leave);
     HookResult::Continue
 }
 
@@ -364,16 +342,12 @@ fn tick(ctx: &mut Ctx) {
     }
     let cfg = config::get(ctx);
     let now = game::now(ctx);
-    let zones = game::cached_zones(ctx);
     for p in ctx.players().filter(|p| !p.is_bot()) {
-        match spot::live_pawn(p) {
+        match pawns::live_pawn(p) {
             Some(pawn) => {
-                let r = game::tick_player(ctx, p, pawn, &cfg, &zones, now);
-                for id in r.left {
-                    game::zone_left(ctx, p, id);
-                }
-                for id in r.entered {
-                    game::zone_entered(ctx, p, id);
+                let r = game::tick_player(ctx, p, pawn, &cfg, now);
+                for ev in r.zones {
+                    game::zone_event(ctx, p, ev);
                 }
                 if let Some(j) = r.jump {
                     game::report_jump(ctx, p, &j, &cfg);
@@ -388,8 +362,8 @@ fn tick(ctx: &mut Ctx) {
                 tr.hud_wait -= 1;
                 if tr.hud_wait <= 0 {
                     tr.hud_wait = game::hud_interval_ticks(&cfg);
-                    if let Some(q) = spot::observed(p) {
-                        ui::draw_hud(ctx, p, q, spot::live_pawn(q), &cfg, now);
+                    if let Some(q) = pawns::observed(p) {
+                        ui::draw_hud(ctx, p, q, pawns::live_pawn(q), &cfg, now);
                     }
                 }
                 player::set_tracking(p, &tr);
@@ -479,6 +453,7 @@ mod tests {
 
     use csrs::prelude::Player;
     use csrs::testing::TestServer;
+    use csrs::timer::ZoneEvent;
 
     use super::{MapAction, map_action};
 
@@ -606,16 +581,6 @@ mod tests {
     }
 
     #[test]
-    fn refuses_during_a_match() {
-        let t = TestServer::start();
-        let admin = t.player("Admin");
-        t.op(admin);
-        t.mock_export("match", "state", |_: ()| "live".to_string());
-        let out = t.action(admin, "kz", &[]);
-        assert!(!out.ok && out.message.contains("live"), "{}", out.message);
-    }
-
-    #[test]
     fn climb_maps_start_it() {
         let t = TestServer::start();
         let _p = t.player("Climber");
@@ -641,8 +606,8 @@ mod tests {
     /// A run finished at the map's end: times, PRO/TP boards, records and the event.
     #[test]
     fn finishing_records_times() {
-        use crate::timer::records;
-        use crate::timer::run::{Run, RunKind};
+        use csrs::timer::records::{self, Board};
+        use csrs::timer::{Run, Track, ZoneKind};
         let t = TestServer::start();
         let (admin, bob) = (t.player("Admin"), t.player("Bob"));
         t.op(admin);
@@ -650,72 +615,70 @@ mod tests {
         t.advance(4.0);
         assert!(t.run(|ctx| super::util::active(ctx)));
         t.take_printed();
-        let start = |p: Player| t.run(|ctx| crate::player::set_run(p, Some(&Run::start(0, super::game::now(ctx)))));
-        let finish = |p: Player| t.run(|ctx| super::game::finish(ctx, p, 0));
+        let start = |p: Player, teleports: u32| {
+            t.run(|ctx| {
+                let mut r = Run::default();
+                r.start(Track::Main, super::game::now(ctx));
+                r.teleports = teleports;
+                crate::player::set_run(p, &r);
+            })
+        };
+        let end = |p: Player, track: Track| t.run(|ctx| super::game::zone_event(ctx, p, ZoneEvent::Press(ZoneKind::End(track))));
+        let finish = |p: Player| end(p, Track::Main);
+        let board = |kind: &str| t.run(|ctx| records::load(&ctx.store(), "kz_test", Track::Main, kind));
+        let size = |b: &Board| b.times.len();
 
         // Admin: a PRO run of 2 s, the first time on the map.
-        start(admin);
+        start(admin, 0);
         t.advance(2.0);
         finish(admin);
-        assert!(t.run(|_| crate::player::run(admin)).is_none(), "the run ended");
-        let recs = t.run(|ctx| records::load(ctx, super::game::RECORDS, "kz_test"));
-        let pro = recs.board(0, RunKind::Pro).unwrap();
-        assert_eq!(pro.entries.len(), 1);
-        assert_eq!(pro.entries[0].ticks, 128);
-        assert_eq!(recs.board(0, RunKind::Tp).unwrap().entries.len(), 1, "PRO runs count overall");
+        assert!(t.run(|_| crate::player::running(admin)).is_none(), "the run ended");
+        let pro = board("pro");
+        assert_eq!(size(&pro), 1);
+        assert_eq!(pro.times[0].ms, 2000);
+        assert_eq!(size(&board("tp")), 1, "PRO runs count overall");
         assert!(t.printed_to(bob).iter().any(|l| l.contains("NEW PRO RECORD")), "{:?}", t.printed_to(bob));
         let ev = t.published();
-        assert!(ev.iter().any(|(k, b)| k == "kz.record" && b["board"] == "pro" && b["ticks"] == 128), "{ev:?}");
+        assert!(ev.iter().any(|(k, b)| k == "kz.record" && b["board"] == "pro" && b["ms"] == 2000), "{ev:?}");
 
         // Bob: a faster TP run: TP record, PRO record untouched.
-        t.run(|ctx| {
-            let mut r = Run::start(0, super::game::now(ctx));
-            r.teleport();
-            crate::player::set_run(bob, Some(&r));
-        });
+        start(bob, 1);
         t.advance(1.0);
         finish(bob);
-        let recs = t.run(|ctx| records::load(ctx, super::game::RECORDS, "kz_test"));
-        assert_eq!(recs.board(0, RunKind::Pro).unwrap().entries.len(), 1);
-        let tp = recs.board(0, RunKind::Tp).unwrap();
-        assert_eq!(tp.best().unwrap().steamid, bob.steamid());
+        assert_eq!(size(&board("pro")), 1);
+        assert_eq!(board("tp").record().unwrap().steamid, bob.steamid());
         assert!(t.printed_to(admin).iter().any(|l| l.contains("NEW TP RECORD")));
 
         // A slower TP run: no new best, Bob is told how far off he was.
-        t.run(|ctx| {
-            let mut r = Run::start(0, super::game::now(ctx));
-            r.teleport();
-            crate::player::set_run(bob, Some(&r));
-        });
+        start(bob, 1);
         t.advance(3.0);
         t.take_printed();
         finish(bob);
         assert!(t.printed_to(bob).iter().any(|l| l.contains("Your best")), "{:?}", t.printed_to(bob));
 
         // Another course's end doesn't finish this run.
-        start(bob);
-        t.run(|ctx| super::game::finish(ctx, bob, 1));
-        assert!(t.run(|_| crate::player::run(bob)).is_some());
+        start(bob, 0);
+        end(bob, Track::Bonus(1));
+        assert!(t.run(|_| crate::player::running(bob)).is_some());
 
         // Views and the admin's clean-up.
-        let out = t.action(bob, "kzpb", &[]);
+        let out = t.action(bob, "pb", &[]);
         assert!(out.ok, "{}", out.message);
         let out = t.action(admin, "kzdeltimes", &[&bob.steamid().to_string()]);
         assert!(out.ok, "{}", out.message);
-        let recs = t.run(|ctx| records::load(ctx, super::game::RECORDS, "kz_test"));
-        assert!(recs.board(0, RunKind::Tp).unwrap().rank_of(bob.steamid()).is_none());
+        assert!(board("tp").pb(bob.steamid()).is_none());
     }
 
     #[test]
     fn actions_need_kz_mode() {
         let t = TestServer::start();
         let p = t.player("Climber");
-        for a in ["cp", "tp", "kzpause", "kzstart", "kznc", "kzstop"] {
+        for a in ["cp", "tp", "pause", "r", "nc", "stop"] {
             let out = t.action(p, a, &[]);
             assert!(!out.ok, "{a} ran with KZ mode off");
         }
         // Records views work any time; nobody has a time yet.
-        let out = t.action(p, "kztop", &[]);
+        let out = t.action(p, "top", &[]);
         assert!(out.ok, "{}", out.message);
     }
 }

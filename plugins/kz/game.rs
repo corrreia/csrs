@@ -2,114 +2,186 @@
 //! triggers or admin zones), stopping them when something would cheat the
 //! clock, records and their announcements, jump stats, noblock.
 
+use std::sync::Mutex;
+
 use csrs::prelude::*;
 use csrs::schema::{CCSPlayerPawn, MoveType_t};
+use csrs::timer::game::{self as pawns, Spot};
+use csrs::timer::jumps::{Jump, JumpKind, Params};
+use csrs::timer::records::Submitted;
+use csrs::timer::zones::{self, NamePatterns, Track, ZoneKind};
+use csrs::timer::{self, Effect, Finish, MapZones, Phase, Records, Time, ZoneEvent, format};
 
 use crate::config::{self, Settings};
 use crate::player::{self, StartPos};
-use crate::timer::jumps::{Jump, JumpKind};
-use crate::timer::records::{self, Record};
-use crate::timer::run::{Run, RunKind};
-use crate::timer::spot::{self, Spot};
-use crate::timer::zones::{self, MapZones, ZoneId, ZoneKind};
-use crate::timer::{self, format_diff, format_time};
 use crate::util::{self, announce, announce_except, course_name, tell};
-
-/// Store key prefixes (`<prefix><map>`).
-pub const RECORDS: &str = "records:";
-pub const ZONES: &str = "zones:";
-/// kv: this map's admin zones (read every tick, so not from the store).
-const K_ZONES_CACHE: &str = "zones_cache";
 
 pub fn now(ctx: &Ctx) -> i64 {
     ctx.tick() as i64
 }
 
-// ---------------------------------------------------------------------------
-// Zones drawn by admins
-// ---------------------------------------------------------------------------
-
-pub fn cached_zones(ctx: &Ctx) -> MapZones {
-    ctx.kv().get(K_ZONES_CACHE).unwrap_or_default()
+/// A time as players read it: `12.34`, `1:02.50` (hundredths, truncated).
+pub fn time(ms: u64) -> String {
+    format::short(ms, 2)
 }
 
-/// Re-reads this map's zones into the per-tick cache.
-pub fn refresh_zones(ctx: &Ctx) {
-    let z = zones::load(ctx, ZONES, &ctx.map_name());
-    let _ = ctx.kv().set(K_ZONES_CACHE, &z);
+/// The board a run goes on: PRO (no teleports) or TP. Its key is the run's
+/// style on the `csrs::timer` boards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunKind {
+    Pro,
+    Tp,
 }
 
-pub fn save_zones(ctx: &Ctx, z: &MapZones) -> Result<()> {
-    zones::save(ctx, ZONES, &ctx.map_name(), z)?;
-    ctx.kv().set(K_ZONES_CACHE, z)
-}
+impl RunKind {
+    pub const ALL: [RunKind; 2] = [RunKind::Pro, RunKind::Tp];
 
-/// A player stepped into a zone (an admin box or the map's trigger).
-pub fn zone_entered(ctx: &Ctx, p: Player, (kind, course): ZoneId) {
-    match kind {
-        ZoneKind::Start => {
-            // Standing in the start zone: the clock waits until they leave.
-            if player::run(p).is_some() {
-                player::set_run(p, None);
-            }
-            if let Some(pawn) = spot::live_pawn(p)
-                && let Some(s) = spot::spot_of(pawn)
-            {
-                player::set_start_pos(p, Some(StartPos { course, spot: Spot { vel: Vector::default(), ..s } }));
-            }
+    /// The kind of a run with this many teleports.
+    pub fn of(teleports: u32) -> RunKind {
+        if teleports == 0 { RunKind::Pro } else { RunKind::Tp }
+    }
+
+    /// "pro" / "tp" (boards, parameters, API, events).
+    pub fn key(self) -> &'static str {
+        match self {
+            RunKind::Pro => "pro",
+            RunKind::Tp => "tp",
         }
-        ZoneKind::End => finish(ctx, p, course),
+    }
+
+    /// "PRO" / "TP" (what players read; the same in every language).
+    pub fn label(self) -> &'static str {
+        match self {
+            RunKind::Pro => "PRO",
+            RunKind::Tp => "TP",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<RunKind> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pro" | "p" => Some(RunKind::Pro),
+            "tp" | "nub" | "overall" | "t" => Some(RunKind::Tp),
+            _ => None,
+        }
     }
 }
 
-/// A player left a zone.
-pub fn zone_left(ctx: &Ctx, p: Player, (kind, course): ZoneId) {
-    if kind == ZoneKind::Start {
-        start_timer(ctx, p, course, false);
-    }
+// ---------------------------------------------------------------------------
+// This map: its zones (zones/<map>.toml + the map's buttons and triggers) and records
+// ---------------------------------------------------------------------------
+
+pub struct World {
+    pub zones: MapZones,
+    pub records: Records,
 }
+
+/// A cache, rebuilt after a hot reload or a map change from the zone file and the store.
+static WORLD: Mutex<Option<World>> = Mutex::new(None);
+
+/// Re-reads this map's zone file and forgets the loaded records.
+pub fn refresh_zones(ctx: &Ctx) {
+    let map = ctx.map_name();
+    let zones = MapZones::load(&ctx.files(), &map, NamePatterns::default(), true);
+    if let Some(e) = &zones.error {
+        warn!("kz: {}: {e}", zones::ZoneFile::path(&map));
+    }
+    *WORLD.lock().unwrap_or_else(|p| p.into_inner()) = Some(World { zones, records: Records::new(&map) });
+}
+
+/// Runs `f` on this map's zones and records (loaded the first time).
+pub fn world<R>(ctx: &Ctx, f: impl FnOnce(&mut World) -> R) -> R {
+    if WORLD.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
+        refresh_zones(ctx);
+    }
+    let mut w = WORLD.lock().unwrap_or_else(|p| p.into_inner());
+    f(w.as_mut().expect("loaded above"))
+}
+
+/// Writes the zone file after an admin edit.
+pub fn save_zones(ctx: &Ctx, z: &mut MapZones) -> Result<()> {
+    z.refresh();
+    z.save(&ctx.files(), &format!("KZ zones of {} (!kzzone)", z.map))
+}
+
+/// The drawn zones a player at `pos` stands in.
+fn boxes_at(ctx: &Ctx, pos: Vector) -> Vec<ZoneKind> {
+    world(ctx, |w| if w.zones.boxes.is_empty() { Vec::new() } else { w.zones.boxes_at(pos) })
+}
+
+/// The zone the map entity `name` is (a timer button or trigger).
+pub fn entity_kind(ctx: &Ctx, name: &str) -> Option<ZoneKind> {
+    world(ctx, |w| w.zones.entity_kind(name))
+}
+
+/// Where `!r` puts a player without a start of their own: the file's saved
+/// start, else the floor of the drawn start box.
+pub fn start_spot(ctx: &Ctx, track: Track) -> Option<(Vector, Option<Vector>)> {
+    world(ctx, |w| w.zones.spot(ZoneKind::Start(track)))
+}
+
 
 // ---------------------------------------------------------------------------
 // Starting, stopping, finishing
 // ---------------------------------------------------------------------------
 
-/// Starts (or restarts) the player's run of `course`. `here_is_start`: this
-/// spot becomes their `!start` position (a start button; zones set it on entry).
-pub fn start_timer(ctx: &Ctx, p: Player, course: u32, here_is_start: bool) -> bool {
-    if !util::active(ctx) || p.is_bot() {
-        return false;
+fn here_is_start(p: Player, track: Track) {
+    if let Some(s) = pawns::spot(p) {
+        player::set_start_pos(p, Some(StartPos { track, spot: Spot { vel: Vector::default(), ..s } }));
     }
-    let Some(pawn) = spot::live_pawn(p) else { return false };
-    if spot::is_noclip(pawn) {
-        tell(ctx, p, "msg_no_start_noclip", &[]);
-        return false;
-    }
-    let cfg = config::get(ctx);
-    if here_is_start && let Some(s) = spot::spot_of(pawn) {
-        player::set_start_pos(p, Some(StartPos { course, spot: Spot { vel: Vector::default(), ..s } }));
-    }
-    if cfg.clear_checkpoints_on_start {
-        player::set_checkpoints(p, &Default::default());
-    }
-    player::set_pause_spot(p, None);
-    player::set_run(p, Some(&Run::start(course, now(ctx))));
-    let key = if course == 0 { "msg_timer_started" } else { "msg_timer_started_bonus" };
-    tell(ctx, p, key, &[("course", &course_name(ctx, Some(p), course))]);
-    true
 }
 
-/// Ends the player's run without a time. `why` is told to them (None = silently).
-pub fn stop_timer(ctx: &Ctx, p: Player, why: Option<&str>) -> bool {
-    if player::run(p).is_none() {
-        return false;
+/// A zone event for a player: a button pressed, a trigger or drawn box
+/// entered or left. Starts, restarts and finishes their run.
+pub fn zone_event(ctx: &Ctx, p: Player, ev: ZoneEvent) {
+    if !util::active(ctx) || p.is_bot() {
+        return;
     }
-    player::set_run(p, None);
+    let mut run = player::run(p);
+    if matches!(ev, ZoneEvent::Press(ZoneKind::Start(_)) | ZoneEvent::Leave(ZoneKind::Start(_))) {
+        // Only a live player who walks starts a run (a dying pawn leaves its zones too).
+        let Some(pawn) = pawns::live_pawn(p) else { return };
+        if pawns::is_noclip(pawn) {
+            if run.phase == Phase::InStart || matches!(ev, ZoneEvent::Press(_)) {
+                tell(ctx, p, "msg_no_start_noclip", &[]);
+            }
+            run.reset();
+            player::set_run(p, &run);
+            return;
+        }
+    }
+    let effect = run.handle(ev, now(ctx));
+    player::set_run(p, &run);
+    match effect {
+        // Standing in the start zone: the clock waits until they leave.
+        Some(Effect::EnteredStart { track, .. }) => here_is_start(p, track),
+        Some(Effect::Started { track, .. }) => {
+            if matches!(ev, ZoneEvent::Press(_)) {
+                here_is_start(p, track);
+            }
+            if config::get(ctx).clear_checkpoints_on_start {
+                player::set_checkpoints(p, &Default::default());
+            }
+            player::set_pause_spot(p, None);
+            let key = if track == Track::Main { "msg_timer_started" } else { "msg_timer_started_bonus" };
+            tell(ctx, p, key, &[("course", &course_name(ctx, Some(p), track))]);
+        }
+        Some(Effect::Finished(f)) => finish(ctx, p, &f),
+        _ => {}
+    }
+}
+
+/// Ends the player's run without a time (standing in a start zone stays
+/// so: leaving it starts the next run). `why` is told to them (None = silently).
+pub fn stop_timer(ctx: &Ctx, p: Player, why: Option<&str>) -> bool {
+    let Some(mut run) = player::running(p) else { return false };
+    run.reset();
+    player::set_run(p, &run);
     if player::pause_spot(p).is_some() {
         player::set_pause_spot(p, None);
-        if let Some(pawn) = spot::live_pawn(p)
+        if let Some(pawn) = pawns::live_pawn(p)
             && pawn.move_type() == MoveType_t::MOVETYPE_NONE
         {
-            spot::set_move_type(pawn, MoveType_t::MOVETYPE_WALK);
+            pawns::set_move_type(pawn, MoveType_t::MOVETYPE_WALK);
         }
     }
     if let Some(key) = why {
@@ -118,44 +190,55 @@ pub fn stop_timer(ctx: &Ctx, p: Player, why: Option<&str>) -> bool {
     true
 }
 
-/// The player reached the end of `course`.
-pub fn finish(ctx: &Ctx, p: Player, course: u32) {
-    let Some(run) = player::run(p) else { return };
-    if run.course != course || run.is_paused() || p.is_bot() {
-        return;
-    }
-    let f = run.finish(now(ctx));
-    player::set_run(p, None);
+/// Puts a finished run on its board (a PRO run also on the TP board when that
+/// is the overall one). Results: its own board, then the TP board for a PRO run.
+fn submit(ctx: &Ctx, f: &Finish, p: Player, kind: RunKind, cfg: &Settings) -> (Option<Submitted>, Option<Submitted>) {
+    let store = ctx.store();
+    let entry = Time::from_finish(f, p.steamid(), &p.name(), timer::unix_now());
+    let max = cfg.max_records_per_board;
+    world(ctx, |w| {
+        let mut put = |style: &str| match w.records.submit(&store, f.track, style, entry.clone(), max) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                warn!("kz: couldn't save the times of {}: {}", w.records.map(), e.message());
+                None
+            }
+        };
+        let own = put(kind.key());
+        let tp = (kind == RunKind::Pro && cfg.tp_board_includes_pro).then(|| put(RunKind::Tp.key())).flatten();
+        (own, tp)
+    })
+}
+
+/// The player reached the end of their run's course.
+pub fn finish(ctx: &Ctx, p: Player, f: &Finish) {
     let cfg = config::get(ctx);
     let map = ctx.map_name();
-    let mut recs = records::load(ctx, RECORDS, &map);
-    let rec = Record { steamid: p.steamid(), name: p.name(), ticks: f.ticks, checkpoints: f.checkpoints, teleports: f.teleports, at: timer::unix_now() };
-    let res = recs.submit(course, f.kind, rec, cfg.tp_board_includes_pro, cfg.max_records_per_board);
-    if let Err(e) = records::save(ctx, RECORDS, &map, &recs) {
-        warn!("kz: couldn't save the records of {map}: {}", e.message());
-    }
+    let kind = RunKind::of(f.teleports);
+    let (own, tp) = submit(ctx, f, p, kind, &cfg);
+    let track = f.track;
 
-    let time = format_time(f.ticks);
+    let time_s = time(f.ms);
     let name = p.name();
-    let base = [("name", name.clone()), ("time", time.clone()), ("kind", f.kind.label().to_string()), ("tps", f.teleports.to_string()), ("cps", f.checkpoints.to_string())];
+    let base = [("name", name.clone()), ("time", time_s.clone()), ("kind", kind.label().to_string()), ("tps", f.teleports.to_string()), ("cps", f.saves.to_string())];
     // Everyone reads the course name in their own language.
     for q in ctx.players().filter(|q| !q.is_bot()) {
         let mut a = base.to_vec();
-        a.push(("course", course_name(ctx, Some(q), course)));
-        let key = if f.kind == RunKind::Pro { "msg_finished_pro" } else { "msg_finished_tp" };
+        a.push(("course", course_name(ctx, Some(q), track)));
+        let key = if kind == RunKind::Pro { "msg_finished_pro" } else { "msg_finished_tp" };
         q.print_chat(ctx.t(Some(q), key, &util::args(&a)));
     }
 
-    let Some(own) = res.own(f.kind) else { return };
+    let Some(own) = own else { return };
     let rank = [("rank", own.rank.to_string()), ("total", own.total.to_string())];
-    if own.map_record {
+    if own.new_record {
         let prev = own.previous_record.as_ref();
         for q in ctx.players().filter(|q| !q.is_bot()) {
             let mut a = base.to_vec();
-            a.push(("course", course_name(ctx, Some(q), course)));
+            a.push(("course", course_name(ctx, Some(q), track)));
             match prev {
                 Some(r) => {
-                    a.push(("diff", format_diff(f.ticks - r.ticks)));
+                    a.push(("diff", format::diff(f.ms, r.ms, 2)));
                     a.push(("holder", r.name.clone()));
                     q.print_chat(ctx.t(Some(q), "msg_record_beaten", &util::args(&a)));
                 }
@@ -163,14 +246,14 @@ pub fn finish(ctx: &Ctx, p: Player, course: u32) {
             }
         }
         if cfg.publish_records {
-            publish_record(ctx, &map, course, f.kind, p, f.ticks, f.teleports, prev);
+            publish_record(ctx, &map, track, kind, p, f, prev);
         }
     } else if own.improved {
         let mut a = base.to_vec();
         a.extend(rank.iter().cloned());
-        let key = match own.previous {
+        let key = match own.previous_pb {
             Some(prev) => {
-                a.push(("diff", format_diff(f.ticks - prev)));
+                a.push(("diff", format::diff(f.ms, prev, 2)));
                 "msg_pb_improved"
             }
             None => "msg_pb_first",
@@ -180,44 +263,42 @@ pub fn finish(ctx: &Ctx, p: Player, course: u32) {
         } else {
             tell(ctx, p, key, &util::args(&a));
         }
-    } else if let Some(prev) = own.previous {
-        let mut a = vec![("diff", format_diff(f.ticks - prev)), ("pb", format_time(prev))];
+    } else if let Some(prev) = own.previous_pb {
+        let mut a = vec![("diff", format::diff(f.ms, prev, 2)), ("pb", time(prev))];
         a.extend(rank.iter().cloned());
         tell(ctx, p, "msg_pb_missed", &util::args(&a));
     }
     // A PRO run can also be the fastest run overall.
-    if f.kind == RunKind::Pro
-        && let Some(tp) = &res.tp
-        && tp.map_record
+    if let Some(tp) = &tp
+        && tp.new_record
     {
         // (Not for the very first time on the map: that is the record already announced.)
         if tp.previous_record.is_some() {
             announce(ctx, "msg_record_overall_too", &util::args(&base));
         }
         if cfg.publish_records {
-            publish_record(ctx, &map, course, RunKind::Tp, p, f.ticks, f.teleports, tp.previous_record.as_ref());
+            publish_record(ctx, &map, track, RunKind::Tp, p, f, tp.previous_record.as_ref());
         }
     }
 }
 
 /// `kz.record` for the supervisor's extensions.
-#[allow(clippy::too_many_arguments)]
-fn publish_record(ctx: &Ctx, map: &str, course: u32, kind: RunKind, p: Player, ticks: i64, teleports: u32, previous: Option<&Record>) {
+fn publish_record(ctx: &Ctx, map: &str, track: Track, kind: RunKind, p: Player, f: &Finish, previous: Option<&Time>) {
     let body = serde_json::json!({
         "map": map,
-        "course": course,
+        "course": track.course(),
         "board": kind.key(),
         "steamid": p.steamid().to_string(),
         "name": p.name(),
-        "ticks": ticks,
-        "seconds": timer::ticks_to_secs(ticks),
-        "time": format_time(ticks),
-        "teleports": teleports,
+        "ms": f.ms,
+        "seconds": f.ms as f64 / 1000.0,
+        "time": time(f.ms),
+        "teleports": f.teleports,
         "previous": previous.map(|r| serde_json::json!({
             "steamid": r.steamid.to_string(),
             "name": r.name,
-            "ticks": r.ticks,
-            "time": format_time(r.ticks),
+            "ms": r.ms,
+            "time": time(r.ms),
         })),
     });
     if let Err(e) = ctx.events().publish("record", &body) {
@@ -231,28 +312,25 @@ fn publish_record(ctx: &Ctx, map: &str, course: u32, kind: RunKind, p: Player, t
 
 /// What one tick found for a player, applied after their tracking is saved.
 pub struct TickResult {
-    pub entered: Vec<ZoneId>,
-    pub left: Vec<ZoneId>,
+    pub zones: Vec<ZoneEvent>,
     pub jump: Option<Jump>,
     pub draw_hud: bool,
 }
 
-pub fn tick_player(ctx: &Ctx, p: Player, pawn: CCSPlayerPawn, cfg: &Settings, zones: &MapZones, now: i64) -> TickResult {
+pub fn tick_player(ctx: &Ctx, p: Player, pawn: CCSPlayerPawn, cfg: &Settings, now: i64) -> TickResult {
     let mut tr = player::tracking(p);
-    let mut out = TickResult { entered: Vec::new(), left: Vec::new(), jump: None, draw_hud: false };
+    let mut out = TickResult { zones: Vec::new(), jump: None, draw_hud: false };
     // No flying through a run. Pausing (frozen) is fine.
-    if spot::is_noclip(pawn) && player::run(p).is_some() {
+    if pawns::is_noclip(pawn) && player::running(p).is_some() {
         stop_timer(ctx, p, Some("msg_stopped_noclip"));
     }
-    if let Some(s) = spot::sample(pawn, now) {
-        let params = crate::timer::jumps::Params { min_jump_speed: 100.0, bhop_ticks: cfg.bhop_ticks as i64, offset: cfg.jump_distance_offset };
+    if let Some(s) = pawns::sample(pawn, now) {
+        let params = Params { min_jump_speed: 100.0, bhop_ticks: cfg.bhop_ticks as i64, offset: cfg.jump_distance_offset };
         out.jump = tr.jumps.sample(s, params);
-        if !zones.is_empty() {
-            let inside = zones.at(s.pos);
-            let ch = zones::changes(&tr.zones, &inside);
+        let inside = boxes_at(ctx, s.pos);
+        if inside != tr.zones {
+            out.zones = zones::changes(&tr.zones, &inside);
             tr.zones = inside;
-            out.entered = ch.entered;
-            out.left = ch.left;
         }
     }
     tr.hud_wait -= 1;
@@ -300,7 +378,7 @@ pub fn apply_noblock(ctx: &Ctx, p: Player) {
     if !cfg.noblock {
         return;
     }
-    let Some(pawn) = spot::live_pawn(p) else { return };
+    let Some(pawn) = pawns::live_pawn(p) else { return };
     let Some(col) = pawn.collision() else { return };
     let group = cfg.noblock_collision_group.min(u8::MAX as u32) as u8;
     let attr = col.collision_attribute();
@@ -318,7 +396,7 @@ pub fn apply_noblock(ctx: &Ctx, p: Player) {
 pub fn undo_noblock(p: Player) {
     let Some((group, attr_group)) = player::noblock_saved(p) else { return };
     player::set_noblock_saved(p, None);
-    let Some(pawn) = spot::live_pawn(p) else { return };
+    let Some(pawn) = pawns::live_pawn(p) else { return };
     let Some(col) = pawn.collision() else { return };
     col.set_collision_group(group);
     if let Some(a) = col.collision_attribute() {
@@ -330,6 +408,16 @@ pub fn undo_noblock(p: Player) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_kinds() {
+        assert_eq!(RunKind::of(0), RunKind::Pro);
+        assert_eq!(RunKind::of(1), RunKind::Tp);
+        assert_eq!(RunKind::parse("TP"), Some(RunKind::Tp));
+        assert_eq!(RunKind::parse("pro"), Some(RunKind::Pro));
+        assert_eq!(RunKind::parse("x"), None);
+        assert_eq!(time(62_500), "1:02.50");
+    }
 
     #[test]
     fn reportable_jumps() {

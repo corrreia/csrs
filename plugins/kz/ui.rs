@@ -10,14 +10,12 @@ use csrs::prelude::*;
 use csrs::schema::CCSPlayerPawn;
 use csrs::ui::{self, Accent, Cell, MenuEntry, Position, Row, Status, Toast, Tone, Window, act};
 
+use csrs::timer::game as pawns;
+use csrs::timer::{Run, speed};
+
 use crate::config::{self, HudStyle, Settings};
-use crate::game;
+use crate::game::{self, RunKind, time};
 use crate::player;
-use crate::timer::jumps::horizontal_speed;
-use crate::timer::records;
-use crate::timer::run::RunKind;
-use crate::timer::spot;
-use crate::timer::format_time;
 use crate::util::{self, course_name};
 
 fn t(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) -> String {
@@ -45,14 +43,15 @@ pub struct HudLine {
     pub tps: u32,
 }
 
-pub fn hud_line(run: Option<&crate::timer::run::Run>, now: i64, speed: f32) -> HudLine {
+pub fn hud_line(run: &Run, now: i64, speed: f32) -> HudLine {
+    let on = run.is_running();
     HudLine {
-        time: run.map(|r| format_time(r.elapsed(now))),
-        kind: run.map(|r| r.kind()),
-        paused: run.is_some_and(|r| r.is_paused()),
+        time: run.elapsed(now).map(time),
+        kind: on.then(|| RunKind::of(run.teleports)),
+        paused: run.is_paused(),
         speed: speed.max(0.0).round() as u32,
-        cps: run.map(|r| r.checkpoints).unwrap_or(0),
-        tps: run.map(|r| r.teleports).unwrap_or(0),
+        cps: if on { run.saves } else { 0 },
+        tps: if on { run.teleports } else { 0 },
     }
 }
 
@@ -67,9 +66,8 @@ pub fn draw_hud(ctx: &Ctx, viewer: Player, subject: Player, pawn: Option<CCSPlay
         HudStyle::Auto => HudStyle::Center,
         s => s,
     };
-    let speed = pawn.and_then(|pw| pw.as_entity().velocity()).map(horizontal_speed).unwrap_or(0.0);
-    let run = player::run(subject);
-    let line = hud_line(run.as_ref(), now, speed);
+    let speed = pawn.and_then(|pw| pw.as_entity().velocity()).map(speed::horizontal).unwrap_or(0.0);
+    let line = hud_line(&player::run(subject), now, speed);
     let speed_s = t(ctx, viewer, "hud_speed", &[("speed", &line.speed.to_string())]);
     let counts = t(ctx, viewer, "hud_counts", &[("cps", &line.cps.to_string()), ("tps", &line.tps.to_string())]);
     let time = match (&line.time, line.paused) {
@@ -124,11 +122,11 @@ pub fn clear_all(ctx: &Ctx) {
 // The KZ window
 // ---------------------------------------------------------------------------
 
-const CHECKPOINTS: [&str; 5] = ["cp", "tp", "prevcp", "nextcp", "undo"];
-const TIMER: [&str; 4] = ["kzpause", "kzstart", "kzstop", "kznc"];
+const CHECKPOINTS: [&str; 5] = ["cp", "tp", "prev", "next", "undo"];
+const TIMER: [&str; 4] = ["pause", "r", "stop", "nc"];
 const MINE: [&str; 2] = ["kzhud", "ljstats"];
 /// Actions after which the window closes so the player can move.
-const CLOSING: [&str; 6] = ["tp", "prevcp", "nextcp", "undo", "kzstart", "kznc"];
+const CLOSING: [&str; 6] = ["tp", "prev", "next", "undo", "r", "nc"];
 
 /// What a click does (the payload of `kz_ui`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,16 +145,16 @@ fn cells(ctx: &Ctx, p: Player, keys: &[&str], active: impl Fn(&str) -> bool) -> 
 
 fn window(ctx: &Ctx, p: Player) -> Window {
     let map = ctx.map_name();
-    let run = player::run(p);
-    let course = run.as_ref().map(|r| r.course).or_else(|| player::start_pos(p).map(|s| s.course)).unwrap_or(0);
-    let course_s = course_name(ctx, Some(p), course);
+    let run = player::running(p);
+    let track = run.as_ref().map(|r| r.track).or_else(|| player::start_pos(p).map(|s| s.track)).unwrap_or_default();
+    let course_s = course_name(ctx, Some(p), track);
     let status = match &run {
-        Some(r) => t(ctx, p, "ui_running", &[("time", &format_time(r.elapsed(game::now(ctx)))), ("kind", r.kind().label())]),
+        Some(r) => t(ctx, p, "ui_running", &[("time", &time(r.elapsed(game::now(ctx)).unwrap_or(0))), ("kind", RunKind::of(r.teleports).label())]),
         None => t(ctx, p, "ui_not_running", &[]),
     };
     let prefs = player::prefs(p);
-    let paused = run.as_ref().is_some_and(|r| r.is_paused());
-    let noclip = spot::live_pawn(p).is_some_and(spot::is_noclip);
+    let paused = run.as_ref().is_some_and(Run::is_paused);
+    let noclip = pawns::live_pawn(p).is_some_and(pawns::is_noclip);
     let (n, total) = player::checkpoints(p).position();
     let mut w = Window::new(t(ctx, p, "ui_title", &[]))
         .subtitle(format!("{map} · {course_s} · {status}"))
@@ -164,30 +162,31 @@ fn window(ctx: &Ctx, p: Player) -> Window {
         .position(Position::Right)
         .on_close(click(UiAct::Closed))
         .grid(t(ctx, p, "ui_checkpoints", &[("n", &n.to_string()), ("total", &total.to_string())]), cells(ctx, p, &CHECKPOINTS, |_| false))
-        .grid(t(ctx, p, "ui_timer", &[]), cells(ctx, p, &TIMER, |k| (k == "kzpause" && paused) || (k == "kznc" && noclip)))
+        .grid(t(ctx, p, "ui_timer", &[]), cells(ctx, p, &TIMER, |k| (k == "pause" && paused) || (k == "nc" && noclip)))
         .grid(t(ctx, p, "ui_mine", &[]), cells(ctx, p, &MINE, |k| if k == "kzhud" { prefs.hud } else { prefs.jumpstats }));
-    // Personal bests and records of this course (one store read, on clicks only).
-    let recs = records::load(ctx, game::RECORDS, &map);
+    // Personal bests and records of this course (read from the store once per map).
+    let store = ctx.store();
     for kind in RunKind::ALL {
-        let board = recs.board(course, kind);
-        let wr = board.and_then(|b| b.best());
-        let mine = board.and_then(|b| b.rank_of(p.steamid()));
+        let (wr, mine) = game::world(ctx, |w| {
+            let b = w.records.board(&store, track, kind.key());
+            (b.record().map(|r| (r.ms, r.name.clone())), b.pb(p.steamid()).map(|(rank, r)| (rank, r.ms)))
+        });
         let sub = match wr {
-            Some(r) => t(ctx, p, "ui_record_by", &[("time", &format_time(r.ticks)), ("name", &r.name)]),
+            Some((ms, name)) => t(ctx, p, "ui_record_by", &[("time", &time(ms)), ("name", &name)]),
             None => t(ctx, p, "ui_no_record", &[]),
         };
         let meta = match mine {
-            Some((rank, r)) => t(ctx, p, "ui_your_pb", &[("time", &format_time(r.ticks)), ("rank", &rank.to_string())]),
+            Some((rank, ms)) => t(ctx, p, "ui_your_pb", &[("time", &time(ms)), ("rank", &rank.to_string())]),
             None => t(ctx, p, "ui_no_pb", &[]),
         };
         let row = Row::new(kind.label())
             .subtitle(sub)
             .meta(meta)
             .tone(if mine.is_some_and(|(r, _)| r == 1) { Tone::Good } else { Tone::Info })
-            .button(t(ctx, p, "ui_l_top", &[]), ui::run_action("kztop", &[kind.key(), &course.to_string()]));
+            .button(t(ctx, p, "ui_l_top", &[]), ui::run_action("top", &[kind.key(), &track.course().to_string()]));
         w = w.row(row);
     }
-    w.grid("", [Cell::new(title(ctx, p, "kzpb")).on_click(ui::run_action("kzpb", &[]))]).footer(t(ctx, p, "ui_footer", &[]))
+    w.grid("", [Cell::new(title(ctx, p, "pb")).on_click(ui::run_action("pb", &[]))]).footer(t(ctx, p, "ui_footer", &[]))
 }
 
 /// Opens (or redraws) the KZ window.
@@ -259,9 +258,8 @@ fn kz_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let name = t(ctx, p, "hub_kz", &[]);
     if !util::active(ctx) {
-        // A game mode, for whoever may start it; not while a match is played.
-        let state: Result<String> = ctx.call("match", "state", &());
-        if state.as_deref().is_ok_and(|s| crate::MATCH_IN_PROGRESS.contains(&s)) {
+        // A game mode, for whoever may start it; not while another mode is busy (a match being played).
+        if csrs::modes::busy(ctx, crate::ME).is_some() {
             return Vec::new();
         }
         let climb_map = config::get(ctx).is_climb_map(&ctx.map_name());
@@ -278,21 +276,22 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timer::run::Run;
+    use csrs::timer::Track;
 
     #[test]
     fn hud_lines() {
-        let l = hud_line(None, 100, 250.4);
+        let l = hud_line(&Run::default(), 100, 250.4);
         assert_eq!(l, HudLine { time: None, kind: None, paused: false, speed: 250, cps: 0, tps: 0 });
-        let mut r = Run::start(0, 0);
-        r.checkpoint();
+        let mut r = Run::default();
+        r.start(Track::Main, 0);
+        r.save_checkpoint();
         r.teleport();
-        let l = hud_line(Some(&r), 64 * 61, 0.0);
+        let l = hud_line(&r, 64 * 61, 0.0);
         assert_eq!(l.time.as_deref(), Some("1:01.00"));
         assert_eq!(l.kind, Some(RunKind::Tp));
         assert_eq!((l.cps, l.tps), (1, 1));
         r.pause(64);
-        assert!(hud_line(Some(&r), 1000, 0.0).paused);
+        assert!(hud_line(&r, 1000, 0.0).paused);
     }
 
     #[test]
@@ -307,7 +306,7 @@ mod tests {
     #[test]
     fn window_buttons_are_actions() {
         let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
-        for a in CHECKPOINTS.iter().chain(&TIMER).chain(&MINE).chain(&CLOSING).chain(&["kzpb", "kztop", "kz", "kzoff"]) {
+        for a in CHECKPOINTS.iter().chain(&TIMER).chain(&MINE).chain(&CLOSING).chain(&["pb", "top", "kz", "kzoff"]) {
             assert!(names.contains(a), "no action {a}");
         }
     }
