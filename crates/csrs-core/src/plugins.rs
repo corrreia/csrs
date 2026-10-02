@@ -853,6 +853,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     }
     // Its settings' console variables (types and secrets from the plugin itself).
     crate::settings::adopt(key);
+    remember_for_crashes();
     retry_blocked();
     Ok(())
 }
@@ -1012,9 +1013,26 @@ pub fn unload(key: &str, reload: bool) -> bool {
     }
     if !reload {
         crate::settings::forget(key);
+        remember_for_crashes();
         log::info(&format!("unloaded plugin '{}'", plugin.name));
     }
     true
+}
+
+/// The loaded plugins, for a crash report.
+fn remember_for_crashes() {
+    let text = with_core(|c| {
+        c.plugins
+            .loaded
+            .iter()
+            .map(|p| {
+                let lib = p.lib_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                format!("  {} {} ({}; SDK {}; {lib})\n", p.key, p.version, if is_binary(&p.source) { "compiled .so" } else { "source" }, if p.manifest.build.sdk.is_empty() { "?" } else { &p.manifest.build.sdk })
+            })
+            .collect::<String>()
+    })
+    .unwrap_or_default();
+    crate::crash::set_plugins(text);
 }
 
 /// Rebuilds per-kind handler lists used on hot paths.
@@ -1050,6 +1068,26 @@ fn rebuild_caches(core: &mut Core) {
 pub fn is_mapped(path: &Path) -> bool {
     let needle = path.to_string_lossy();
     std::fs::read_to_string("/proc/self/maps").map(|m| m.lines().any(|l| l.ends_with(needle.as_ref()))).unwrap_or(false)
+}
+
+/// Deletes the copies of plugin libraries left in cache/loaded by a process
+/// that didn't unload its plugins (a crash, a kill); the ones mapped stay.
+pub fn clean_loaded(loaded_dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(loaded_dir) else { return };
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    let (mut n, mut bytes) = (0, 0u64);
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "so") && !maps.contains(p.to_string_lossy().as_ref()) {
+            bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(&p).is_ok() {
+                n += 1;
+            }
+        }
+    }
+    if n > 0 {
+        log::info(&format!("removed {n} leftover plugin library copies from cache/loaded ({} MB)", bytes / 1_000_000));
+    }
 }
 
 /// Number of plugin libraries under cache/loaded still mapped into the process.

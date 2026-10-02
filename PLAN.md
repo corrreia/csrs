@@ -534,7 +534,7 @@ Each phase ends with something runnable. The riskiest parts come first.
   (skins), and servers without network access (vendored installs).
 
 ### Phase 6: hardening and extras
-- Windows build. Standalone gameinfo.gi loader (no Metamod).
+- ~~Windows build~~: not a goal (decided 2026-10-02: Linux servers only). Standalone gameinfo.gi loader (no Metamod).
 - MySQL/Postgres + multi-server permission sync. Gamedata CI validation against new CS2 builds.
 - Docs site. Benchmarks.
 - Optional wasm tier for untrusted plugins, reusing the same descriptor/handler model.

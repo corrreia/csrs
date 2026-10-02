@@ -14,9 +14,13 @@
 //!
 //! Replies are JSON: `{"ok": true, "message": "...", "data": ..., "view": ...}`.
 //! Calls run as the server console. With `api_token` set in core.toml every
-//! request needs `Authorization: Bearer <token>`; without it there is no
-//! authentication at all, which is only safe while the listener stays on
-//! `api_bind`'s default, 127.0.0.1.
+//! request needs `Authorization: Bearer <token>`. Without one there is no
+//! authentication, so:
+//! - the API only starts on a loopback address (`api_bind`'s default,
+//!   127.0.0.1); any other address needs an `api_token` of 16+ characters;
+//! - requests from web browsers are refused (they carry an `Origin` header) and
+//!   so are requests for another host name (DNS rebinding), so a web page open
+//!   on the same machine can't use the API either.
 //!
 //! Requests are served on a background thread but executed on the game thread
 //! (`poll`, every frame), since plugins only run there.
@@ -40,6 +44,9 @@ struct Request {
     body: String,
     /// The `Authorization` header's bearer token.
     token: Option<String>,
+    /// `Origin` (sent by web browsers) and `Host` headers.
+    origin: Option<String>,
+    host: Option<String>,
 }
 
 struct Job {
@@ -49,6 +56,51 @@ struct Job {
 
 static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 static STARTED: Mutex<Option<String>> = Mutex::new(None);
+/// An api_token is configured (then browsers may call the API: they need the token).
+static TOKEN_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Is the listen address only reachable from this machine?
+fn is_loopback(bind: &str) -> bool {
+    if let Ok(addr) = bind.parse::<std::net::SocketAddr>() {
+        return addr.ip().is_loopback();
+    }
+    let host = bind.rsplit_once(':').map(|(h, _)| h).unwrap_or(bind);
+    host.eq_ignore_ascii_case("localhost")
+}
+
+/// May the API listen on `bind` with this token?
+pub fn check_bind(bind: &str, token: &str) -> Result<(), String> {
+    if is_loopback(bind) {
+        return Ok(());
+    }
+    if token.is_empty() {
+        return Err(format!("api_bind {bind} is reachable from other machines and api_token is empty: anyone could run admin actions. Set an api_token (16+ characters) or bind 127.0.0.1"));
+    }
+    if token.len() < 16 {
+        return Err(format!("api_token is too short ({} characters) for an API reachable from other machines (api_bind {bind}); use 16 or more", token.len()));
+    }
+    Ok(())
+}
+
+/// Without a token, refuse what a web page could send: anything with an
+/// `Origin` (cross-site requests) or for a host name that isn't this machine
+/// (DNS rebinding). `None` = allowed.
+fn browser_guard(token_set: bool, origin: Option<&str>, host: Option<&str>) -> Option<&'static str> {
+    if token_set {
+        return None;
+    }
+    if origin.is_some() {
+        return Some("requests from web browsers need an api_token (set one in core.toml)");
+    }
+    if let Some(h) = host {
+        let name = if h.starts_with('[') { h.split(']').next().map(|x| format!("{x}]")).unwrap_or_default() } else { h.rsplit_once(':').map(|(n, _)| n.to_string()).unwrap_or_else(|| h.to_string()) };
+        let local = name.eq_ignore_ascii_case("localhost") || name == "[::1]" || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        if !local {
+            return Some("this API only answers to localhost / 127.0.0.1 without an api_token");
+        }
+    }
+    None
+}
 
 /// Starts the listener once (core init / config reload).
 pub fn start(bind: &str, token: &str) {
@@ -56,13 +108,15 @@ pub fn start(bind: &str, token: &str) {
     if started.as_deref() == Some(bind) || bind.is_empty() {
         return;
     }
+    if let Err(e) = check_bind(bind, token) {
+        log::error(&format!("HTTP API not started: {e}"));
+        return;
+    }
+    TOKEN_SET.store(!token.is_empty(), std::sync::atomic::Ordering::Relaxed);
     match TcpListener::bind(bind) {
         Ok(listener) => {
-            let auth = if token.is_empty() { "no authentication: keep it private" } else { "requests need the api_token" };
+            let auth = if token.is_empty() { "no authentication: this machine only, no browsers" } else { "requests need the api_token" };
             log::info(&format!("HTTP API listening on http://{bind}/api ({auth})"));
-            if token.is_empty() && !bind.starts_with("127.") && !bind.starts_with("localhost") && !bind.starts_with("[::1]") {
-                log::warn("HTTP API: reachable from other machines without a token; set api_token in core.toml");
-            }
             *started = Some(bind.to_string());
             std::thread::Builder::new()
                 .name("csrs-api".into())
@@ -83,7 +137,9 @@ fn serve(stream: TcpStream) {
         Ok(s) => s,
         Err(_) => return,
     });
+    let token_set = TOKEN_SET.load(std::sync::atomic::Ordering::Relaxed);
     let (status, body) = match read_request(&mut reader) {
+        Some(req) if let Some(why) = browser_guard(token_set, req.origin.as_deref(), req.host.as_deref()) => (403, json!({"ok": false, "message": why}).to_string()),
         Some(req) if req.method == "OPTIONS" => (204, String::new()),
         Some(req) => {
             let (tx, rx) = channel();
@@ -97,17 +153,20 @@ fn serve(stream: TcpStream) {
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         422 => "Unprocessable Entity",
         _ => "Error",
     };
+    // Browsers may only call it when a token protects it.
+    let cors = if token_set {
+        "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\n"
+    } else {
+        ""
+    };
     let mut out = stream;
-    let _ = write!(
-        out,
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
+    let _ = write!(out, "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{cors}Connection: close\r\n\r\n{body}", body.len());
 }
 
 fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
@@ -118,6 +177,7 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
     let target = parts.next()?.to_string();
     let mut length = 0usize;
     let mut token = None;
+    let (mut origin, mut host) = (None, None);
     loop {
         let mut h = String::new();
         if r.read_line(&mut h).ok()? == 0 {
@@ -136,6 +196,12 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
         {
             let v = v.trim();
             token = Some(v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).unwrap_or(v).trim().to_string());
+        } else if let Some((k, v)) = h.split_once(':') {
+            match k.trim().to_ascii_lowercase().as_str() {
+                "origin" => origin = Some(v.trim().to_string()),
+                "host" => host = Some(v.trim().to_string()),
+                _ => {}
+            }
         }
     }
     if length > 1 << 20 {
@@ -152,7 +218,7 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
             (decode(k), decode(v))
         })
         .collect();
-    Some(Request { method, path: decode(path), query, body: String::from_utf8_lossy(&body).into_owned(), token })
+    Some(Request { method, path: decode(path), query, body: String::from_utf8_lossy(&body).into_owned(), token, origin, host })
 }
 
 /// Percent-decoding (`+` as space in queries is close enough here).
@@ -406,6 +472,27 @@ fn openapi() -> Value {
 mod tests {
     use super::*;
     use csrs_abi::actions::ParamSpec;
+
+    #[test]
+    fn unsafe_binds_are_refused() {
+        assert!(check_bind("127.0.0.1:27080", "").is_ok());
+        assert!(check_bind("[::1]:27080", "").is_ok());
+        assert!(check_bind("localhost:27080", "").is_ok());
+        assert!(check_bind("0.0.0.0:27080", "").unwrap_err().contains("api_token is empty"));
+        assert!(check_bind("192.0.2.10:27080", "short").unwrap_err().contains("too short"));
+        assert!(check_bind("0.0.0.0:27080", "a-long-enough-token-123").is_ok());
+    }
+
+    #[test]
+    fn browsers_need_a_token() {
+        assert!(browser_guard(false, None, Some("127.0.0.1:27080")).is_none(), "curl / scripts on the machine");
+        assert!(browser_guard(false, None, None).is_none());
+        assert!(browser_guard(false, Some("https://evil.example"), Some("127.0.0.1:27080")).is_some(), "a web page");
+        assert!(browser_guard(false, Some("null"), Some("localhost:27080")).is_some());
+        assert!(browser_guard(false, None, Some("evil.example:27080")).is_some(), "DNS rebinding");
+        assert!(browser_guard(false, None, Some("[::1]:27080")).is_none());
+        assert!(browser_guard(true, Some("https://panel.example"), Some("panel.example")).is_none(), "with a token, anything that has it");
+    }
 
     #[test]
     fn tokens() {
