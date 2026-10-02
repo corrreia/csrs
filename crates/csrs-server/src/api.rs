@@ -139,6 +139,18 @@ pub fn route(sh: &Arc<Shared>, req: Request, who: Caller) -> Reply {
             Reply::Stream(Box::new(move |w| event_stream(&sh, since, &globs, w)))
         }
         (_, ["api", "events", ..]) => deny("events"),
+        // One description of the whole API: the core's plugin actions and the supervisor's routes.
+        ("GET", ["api", "openapi.json"]) => {
+            if !who.may("status") && !who.may_action("") {
+                return deny("status");
+            }
+            let (s, v) = sh.ask(Req::Core { method: "GET".into(), path: req.path.clone(), query: Vec::new(), body: String::new() }, Duration::from_secs(15));
+            let mut cache = sh.openapi_core.lock().unwrap_or_else(|p| p.into_inner());
+            if s == 200 && v.get("paths").is_some() {
+                *cache = Some(v);
+            }
+            Reply::Json(200, crate::openapi::merged(cache.as_ref()))
+        }
         // The core's routes.
         (m @ ("GET" | "POST"), ["api", ..]) => {
             let plugin_route = segs.len() >= 2 && !matches!(segs[1], "server" | "plugins" | "openapi.json");

@@ -112,6 +112,9 @@ fn lifecycle() {
     // The core's routes go over the link.
     let v = get(&sock, "/api/plugins");
     assert_eq!(v["echo"], "GET /api/plugins", "{v}");
+    // One API description, with the supervisor's routes in it.
+    let spec = get(&sock, "/api/openapi.json");
+    assert!(spec["paths"]["/api/supervisor/restart"]["post"].is_object(), "{spec}");
 
     // Events from the core reach the event log and the stream.
     let last = get(&sock, "/api/events/last")["seq"].as_u64().unwrap();

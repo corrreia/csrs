@@ -99,6 +99,8 @@ pub struct Shared {
     /// token → caller (the admin token and the extensions' tokens).
     pub tokens: Mutex<Vec<(String, Caller)>>,
     pub admin_token: String,
+    /// The core's part of `/api/openapi.json`, the last one it gave.
+    pub openapi_core: Mutex<Option<Value>>,
 }
 
 impl Shared {

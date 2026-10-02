@@ -18,6 +18,7 @@ pub mod game;
 pub mod gamedata;
 pub mod home;
 pub mod http;
+pub mod openapi;
 pub mod packages;
 pub mod pty;
 pub mod steam;
@@ -115,6 +116,7 @@ pub fn run(home: Home) -> Result<(), String> {
         tx: Mutex::new(tx.clone()),
         tokens: Mutex::new(Vec::new()),
         admin_token: admin_token.clone(),
+        openapi_core: Mutex::new(None),
         home: home.clone(),
     });
 
