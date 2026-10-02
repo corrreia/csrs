@@ -101,7 +101,8 @@ fn gg_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let admin = MenuEntry::group(t("ui_hub_admin", &[]), "control").id("control").subtitle(t("ui_hub_admin_sub", &[])).section("admin").icon("armsrace").order(43);
     let g = game::load(ctx);
     if !g.active {
-        if crate::match_in_progress(ctx).is_some() {
+        // No start tile while another mode can't be stopped (a match being played).
+        if csrs::modes::busy(ctx, crate::KEY).is_some() {
             return vec![admin];
         }
         let start = MenuEntry::action(t("ui_hub_start", &[]), "gungame").id("gungame").subtitle(t("ui_hub_start_sub", &[])).icon("armsrace").mode().order(12);
@@ -109,9 +110,9 @@ fn gg_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     }
     let lad = config::get(ctx).ladder();
     let mut tile = match g.players.get(&p.slot).and_then(|pr| game::level_of(&lad, pr).map(|l| (pr, l))) {
-        Some((pr, level)) => MenuEntry::action(t("ui_hub_level", &[("level", &(pr.level + 1).to_string()), ("total", &lad.len().to_string())]), "ggtop")
+        Some((pr, level)) => MenuEntry::action(t("ui_hub_level", &[("level", &(pr.level + 1).to_string()), ("total", &lad.len().to_string())]), "top")
             .weapon(&level.weapon),
-        None => MenuEntry::action(t("ui_hub_running", &[]), "ggtop").icon("armsrace"),
+        None => MenuEntry::action(t("ui_hub_running", &[]), "top").icon("armsrace"),
     };
     tile = tile.id("gungame").subtitle(leader_text(ctx, p, &g)).highlight(true).order(0);
     vec![tile, admin]

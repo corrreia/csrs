@@ -6,7 +6,8 @@ or the golden knife in the Arms Race ladder) wins.
 
 - **Ladder**: built-in presets (`classic`, `armsrace`, `pistols`, `short`) or
   your own list (`ladder_preset = "custom"`, `ladder = [...]`). An entry like
-  `"awp:2"` makes that level take 2 kills.
+  `"awp:2"` makes that level take 2 kills. Weapon names can be any spelling
+  `csrs::weapons` knows (`"ak"`, `"m4a1-s"`, `"weapon_awp"`).
 - **Kill rules**: kills per level. A knife kill moves you up one level at once
   (`knife_pro`) and steals a level from the victim (`knife_steals`). It can't
   skip the grenade level unless `knife_skips_nade` is on. Suicides, world
@@ -28,9 +29,12 @@ or the golden knife in the Arms Race ladder) wins.
 - **News**: the plugin tells everyone when someone takes the lead or reaches
   the grenade or knife level. A banner shows when someone reaches the last
   level and when someone wins.
-- **After a win**: the admin plugin's map vote runs (`cr_mapvote`) if the
-  admin plugin is installed. If the map stays the same, a new game starts. If
-  the admin plugin isn't installed, a new game starts after `end_delay_secs`.
+- **After a win**: the map vote of the [rtv](../rtv/README.md) plugin runs
+  (its `start_map_vote` export: nominations and rtv's map pool, plus "don't
+  change"), `end_delay_secs` after the win. The voted map loads at once. If
+  "don't change" wins or nobody votes, a new game starts on this map right
+  away (or after `map_vote_wait_secs` if rtv never answers). Without rtv (or
+  with `end_action = "restart"`), a new game starts after `end_delay_secs`.
 - **Info panel** (UI kit): your level, your weapon, how many kills you need
   for the next level, and the current leader.
 
@@ -38,17 +42,18 @@ or the golden knife in the Arms Race ladder) wins.
 
 GunGame follows the csrs game-mode convention (`csrs::modes`):
 
-- Its start tile is in the shared **Game mode** folder of `!menu`.
-- Starting GunGame ends any other mode that is idle. It refuses to start if
-  another mode reports that it is busy, or while a match is in progress (the
-  match plugin's `knife`, `side_choice`, `live` or `paused` states).
+- Its start tile is in the shared **Game mode** folder of `!menu`. It is
+  hidden while another mode is busy (a match being played).
+- `!gungame` is a mode action (`#[action(mode)]`): when another mode is
+  running, the core asks before stopping it, and refuses while it is busy.
 - Exports:
+  - `mode_active(()) -> bool`: GunGame is on.
   - `mode_busy(()) -> bool`: true while a game is in progress with at least
     two human players and at least one of them past level 1. A game where
     nobody has scored yet, or one that someone has already won, is not
     protected.
   - `mode_stop(reason) -> bool`
-  - `is_active(()) -> bool`
+  - `map_voted(VoteResult) -> bool`: rtv's answer to the map vote.
 - `cfg/gungame.cfg` is run when GunGame starts and `cfg/gungame_exit.cfg`
   when it stops. Change the exit cfg to match your server's normal settings.
 
@@ -61,11 +66,14 @@ GunGame follows the csrs game-mode convention (`csrs::modes`):
 | `!ggrestart` | `gungame.admin` (op) | start a new game on this map |
 | `!ggladder <classic\|armsrace\|pistols\|short\|custom>` | `gungame.admin` | change the ladder until the server restarts (a running game starts again) |
 | `!ggsetlevel <player> <level>` | `gungame.admin` | put a player on a level |
-| `!gglevel` | `gungame.use` (everyone) | your level, weapon and kills to go |
-| `!ggtop` (view) | `gungame.use` | the standings |
+| `!level` (`!gglevel`) | `gungame.use` (everyone) | your level, weapon and kills to go |
+| `!leader` (`!ggleader`) | `gungame.use` | who leads, on which level and weapon |
+| `!top` (`!ggtop`, view) | `gungame.use` | the standings |
 
 Every action is also available as `cr_<name>` in the console, as a form in the
-UI and as `POST /api/gungame/<name>`.
+UI and as `POST /api/gungame/<name>` (`GET` for the view). `!level`,
+`!leader` and `!top` are names other plugins may have too: while GunGame
+runs, they are GunGame's; the `gg` names always are.
 
 ## Menu
 
@@ -106,22 +114,26 @@ variable `crs_gungame_<name>`, so you can set it in `server.cfg`.
 | `block_drop` | true | no dropping weapons |
 | `announce_leader` | true | tell everyone when the lead changes |
 | `announce_levels` | true | tell everyone when someone reaches the grenade or knife level |
-| `end_action` | `mapvote` | `mapvote` (the admin plugin's vote) or `restart` |
+| `end_action` | `mapvote` | `mapvote` (rtv's vote, if rtv is loaded) or `restart` |
 | `end_delay_secs` | 8 | seconds from the win to the vote or restart |
-| `map_vote_wait_secs` | 40 | seconds to wait after the vote; if the map didn't change, a new game starts |
+| `map_vote_wait_secs` | 40 | longest wait for the vote; if the map didn't change by then, a new game starts |
 | `keep_on_map_change` | true | GunGame stays on after a map change |
 | `ui_enabled` | true | info panel and banners |
 
 ## Files
 
 - `plugin.rs`: actions, the view, the exports and the mode lifecycle.
-- `game.rs`: game state, game events, weapons, respawns and the end of a game.
+- `game.rs`: game state, game events, weapons, respawns and the end of a game
+  (the rtv map vote).
 - `ladder.rs`: the rules as pure functions (tested).
 - `ui.rs`: the info panel, the banners and the menu tiles.
 - `config.rs`: the settings.
-- `loadout.rs`, `life.rs` and `cfgfile.rs`: shared layers (weapon
-  allocation, respawn and spawn protection, cfg files). They don't depend on
-  the rest of the plugin, so they can move to a shared library plugin later.
+- `life.rs`: respawn and spawn protection. It doesn't depend on the rest of
+  the plugin, so it can move to the SDK later.
+- From the SDK: `csrs::weapons` (weapon names and aliases, display names,
+  giving the level's loadout, what may be picked up) and `csrs::cfgfile`
+  (running the mode cfg files).
+- Optional dependency: `rtv` (the map vote after a win).
 - `lang/en.toml` and `lang/pt.toml`: the plugin's text.
 
 ## Inspired by / credits

@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 
 use csrs::prelude::*;
+use csrs::weapons::{self, Armor, Loadout};
 
-use crate::cfgfile;
 use crate::config::{self, Settings};
 use crate::ladder::{self, Change, Kill, Level, Milestone, Progress};
-use crate::{life, loadout, ui};
+use crate::{life, ui};
 
 const K_GAME: &str = "game";
 /// Mirror of `Game::active`, read on every damage event (cheaper than the whole game).
@@ -81,9 +81,9 @@ pub fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)], weapon: Option<&str
 /// A weapon's name for a reader: `wpn_<name>` from lang/ (knives, grenades),
 /// otherwise its display name (brand names are the same in every language).
 pub fn weapon_title(ctx: &Ctx, reader: Option<Player>, weapon: &str) -> String {
-    let key = format!("wpn_{}", loadout::short(weapon));
+    let key = format!("wpn_{}", weapons::short(weapon));
     let t = ctx.t(reader, &key, &[]);
-    if t != key { t } else { loadout::display_name(weapon) }
+    if t != key { t } else { weapons::title(weapon) }
 }
 
 // ---------------------------------------------------------------------------
@@ -94,18 +94,18 @@ pub fn weapon_title(ctx: &Ctx, reader: Option<Player>, weapon: &str) -> String {
 /// then the level's weapon (given last so it is in hand).
 pub fn items_for(s: &Settings, level: &Level) -> Vec<String> {
     let mut items = Vec::new();
-    if let Some(armor) = loadout::Armor::parse(&s.armor).item() {
+    if let Some(armor) = Armor::parse(&s.armor).unwrap_or(Armor::Helmet).item() {
         items.push(armor.to_string());
     }
     if level.weapon == "knifegg" {
-        items.push(loadout::class("knifegg"));
+        items.push(weapons::class("knifegg"));
     } else if level.is_knife() {
-        items.push(loadout::class("knife"));
+        items.push(weapons::class("knife"));
     } else {
         if s.always_knife {
-            items.push(loadout::class("knife"));
+            items.push(weapons::class("knife"));
         }
-        items.push(loadout::class(&level.weapon));
+        items.push(weapons::class(&level.weapon));
     }
     items
 }
@@ -145,7 +145,7 @@ pub fn enter(ctx: &Ctx) {
     let old = load(ctx);
     save(ctx, &Game { active: true, number: old.number + 1, ..Game::default() });
     let s = config::get(ctx);
-    cfgfile::exec(ctx, &s.enter_cfg, DEFAULT_ENTER);
+    csrs::cfgfile::exec(ctx, &s.enter_cfg, DEFAULT_ENTER);
     apply_teams(ctx, &s);
     ui::draw_all(ctx);
 }
@@ -167,7 +167,7 @@ pub fn leave(ctx: &Ctx) -> bool {
     }
     ui::clear_all(ctx);
     let s = config::get(ctx);
-    cfgfile::exec(ctx, &s.exit_cfg, DEFAULT_EXIT);
+    csrs::cfgfile::exec(ctx, &s.exit_cfg, DEFAULT_EXIT);
     true
 }
 
@@ -188,7 +188,7 @@ pub fn new_game(ctx: &Ctx) {
     ui::draw_all(ctx);
 }
 
-/// Strips the player and gives what their level gets.
+/// Strips the player and gives what their level gets (the level's weapon in hand).
 pub fn equip(ctx: &Ctx, p: Player) {
     let g = load(ctx);
     let Some(prog) = g.players.get(&p.slot).copied().filter(|_| g.active) else { return };
@@ -198,7 +198,7 @@ pub fn equip(ctx: &Ctx, p: Player) {
     let items = items_for(&s, level);
     let _ = p.data().set(K_HELD, &items);
     let _ = p.data().set(K_EQUIPPED_AT, &ctx.curtime());
-    loadout::equip(p, &items);
+    weapons::give(p, &Loadout::from_items(&items));
 }
 
 /// Sets a player's level by hand (the admin action). Returns the new progress.
@@ -366,9 +366,31 @@ fn react(ctx: &Ctx, s: &Settings, lad: &[Level], killer: Player, kill: Kill, cha
     Ok(())
 }
 
-/// The admin plugin is loaded (it runs the map vote).
-fn admin_loaded(ctx: &Ctx) -> bool {
-    ctx.plugins().iter().any(|p| p.key == "admin" && p.state == "loaded")
+/// rtv's `start_map_vote` request (a serde-compatible copy of `plugins/rtv`'s `MapVoteRequest`).
+#[derive(Debug, Default, Serialize)]
+struct MapVoteRequest {
+    maps: Vec<String>,
+    title: String,
+    keep: bool,
+    secs: u32,
+    then: String,
+    notify_plugin: String,
+    notify_export: String,
+}
+
+/// The part of rtv's `VoteResult` this plugin reads.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct VoteResult {
+    /// The winning option: a map id, `@keep` ("don't change"), `None` for no votes.
+    pub winner: Option<String>,
+}
+
+/// Asks rtv for a map vote (nominations and its pool, "don't change" included;
+/// the winner loads at once). False when rtv isn't loaded or refused (a vote runs).
+fn start_map_vote(ctx: &Ctx) -> bool {
+    let req = MapVoteRequest { keep: true, then: "now".into(), notify_plugin: crate::KEY.into(), notify_export: "map_voted".into(), ..Default::default() };
+    ctx.call::<_, bool>("rtv", "start_map_vote", &req).unwrap_or(false)
 }
 
 #[handler]
@@ -378,8 +400,7 @@ fn gg_after_win(ctx: &mut Ctx, number: u32) -> Result<()> {
         return Ok(());
     }
     let s = config::get(ctx);
-    if s.end_action.trim().eq_ignore_ascii_case("mapvote") && admin_loaded(ctx) {
-        ctx.server_command("cr_mapvote");
+    if s.end_action.trim().eq_ignore_ascii_case("mapvote") && start_map_vote(ctx) {
         announce(ctx, "gg_mapvote", &[], None);
         // If the map changes, the map start begins a new game; if it doesn't, this does.
         ctx.schedule_in_map(Duration::from_secs_f32(s.map_vote_wait_secs.max(5.0)), "gg_new_game", &number)?;
@@ -397,6 +418,18 @@ fn gg_new_game(ctx: &mut Ctx, number: u32) {
         new_game(ctx);
         announce(ctx, "gg_new_game", &[], None);
     }
+}
+
+/// `gungame::map_voted(VoteResult)`: rtv's answer. When the map stays ("don't
+/// change" or no votes), the new game starts now instead of after the wait.
+#[export]
+pub fn map_voted(ctx: &mut Ctx, r: VoteResult) -> Result<bool> {
+    let g = load(ctx);
+    if g.active && g.ended && r.winner.as_deref().is_none_or(|w| w.starts_with('@')) {
+        new_game(ctx);
+        announce(ctx, "gg_new_game", &[], None);
+    }
+    Ok(true)
 }
 
 #[event]
@@ -420,7 +453,7 @@ fn gg_thrown(ctx: &mut Ctx, ev: events::EventGrenadeThrown) -> Result<()> {
     let Some(p) = ev.userid() else { return Ok(()) };
     let held: Vec<String> = p.data().get(K_HELD).unwrap_or_default();
     let thrown = ev.weapon();
-    if let Some(item) = held.iter().find(|h| loadout::is_grenade(h) && loadout::same(h, &thrown)) {
+    if let Some(item) = held.iter().find(|h| weapons::is_grenade(h) && weapons::same(h, &thrown)) {
         let secs = config::get(ctx).nade_refill_secs.max(0.05);
         ctx.schedule_in(Duration::from_secs_f32(secs), "gg_refill", &(p.slot, item.clone(), load(ctx).number))?;
     }
@@ -435,7 +468,7 @@ fn gg_refill(ctx: &mut Ctx, req: (i32, String, u32)) {
     let p = Player::from_slot(slot);
     let held: Vec<String> = p.data().get(K_HELD).unwrap_or_default();
     if g.active && g.number == number && held.contains(&item) {
-        loadout::give(p, &item);
+        weapons::give_item(p, &item);
     }
 }
 
@@ -446,7 +479,7 @@ fn gg_pickup(ctx: &mut Ctx, ev: events::EventItemPickup) -> Result<()> {
     }
     let Some(p) = ev.userid() else { return Ok(()) };
     let held: Vec<String> = p.data().get(K_HELD).unwrap_or_default();
-    if held.is_empty() || loadout::pickup_allowed(&ev.item(), &held) || !config::get(ctx).block_pickups {
+    if held.is_empty() || weapons::pickup_allowed(&ev.item(), &held) || !config::get(ctx).block_pickups {
         return Ok(());
     }
     // Strip and give again (at most twice a second, so a name the game reports
@@ -537,7 +570,7 @@ mod tests {
         assert_eq!(items_for(&bare, &lad[2]), vec!["weapon_knife"]);
         // What they were given can be picked up again (a refilled grenade).
         let held = items_for(&bare, &lad[1]);
-        assert!(loadout::pickup_allowed("hegrenade", &held));
-        assert!(!loadout::pickup_allowed("ak47", &held));
+        assert!(weapons::pickup_allowed("hegrenade", &held));
+        assert!(!weapons::pickup_allowed("ak47", &held));
     }
 }
