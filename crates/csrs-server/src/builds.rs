@@ -18,7 +18,6 @@ use csrs_build::package::{self, SourceKind};
 use csrs_ipc::ToCore;
 use serde_json::{Value, json};
 
-use crate::config::dur;
 use crate::supervisor::Shared;
 use crate::util::log;
 
@@ -43,9 +42,12 @@ struct State {
     building: Option<String>,
 }
 
+/// Called with a summary when a "build everything" request finished.
+type Done2 = Box<dyn FnOnce(String) + Send>;
+
 enum Cmd {
-    /// Build everything that changed, then answer.
-    All(Sender<String>),
+    /// Build everything that changed, then call back.
+    All(Done2),
     Build(String),
 }
 
@@ -96,15 +98,11 @@ impl Builder {
         }
     }
 
-    /// Builds what changed before a start (waits up to `[plugins] timeout`).
-    pub fn build_all_now(&self, sh: &Shared) -> String {
-        let Some(c) = &self.cmd else { return String::new() };
-        let (tx, rx) = channel();
-        if c.send(Cmd::All(tx)).is_err() {
-            return String::new();
+    /// Builds what changed (before a start); `done` gets a summary when finished.
+    pub fn build_all(&self, done: impl FnOnce(String) + Send + 'static) {
+        if let Some(c) = &self.cmd {
+            let _ = c.send(Cmd::All(Box::new(done)));
         }
-        let limit = dur(&sh.home.cfg.plugins.timeout, Duration::from_secs(900)).unwrap_or(Duration::from_secs(900));
-        rx.recv_timeout(limit).unwrap_or_else(|_| "still building (the server starts anyway; plugins load when they're ready)".into())
     }
 
     pub fn status(&self) -> Value {
@@ -251,7 +249,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
     let mut settling: HashMap<String, u128> = HashMap::new();
     let mut forced: HashSet<String> = HashSet::new();
     let mut first = true;
-    let mut waiters: Vec<Sender<String>> = Vec::new();
+    let mut waiters: Vec<Done2> = Vec::new();
     loop {
         let mut all_now = false;
         match cmds.recv_timeout(Duration::from_secs(1)) {
@@ -334,7 +332,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
         first = false;
         if all_now {
             for w in waiters.drain(..) {
-                let _ = w.send(summary.join(", "));
+                w(summary.join(", "));
             }
         }
     }

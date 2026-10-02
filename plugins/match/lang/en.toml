@@ -395,3 +395,9 @@ ui_veto_title_short = "Map veto"
 "group.series" = "Series"
 "group.admin" = "Admin"
 "group.info" = "Info"
+
+# After a crash or hang (the supervisor restarts the server).
+recovered = "The server restarted after a crash. The match is back at round {green}{round}{default}, paused: both teams type {green}!unpause{default} when everyone is back."
+recovered_no_backup = "The server restarted after a crash. There was no round backup: the match starts again from the first round."
+recover_knife = "The server restarted during the knife round: ready up again ({green}!ready{default})."
+recover_other_map = "The server restarted on another map than the match's ({map}): the match was ended."

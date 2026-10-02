@@ -147,7 +147,7 @@ pub fn is_wingman(ctx: &Ctx) -> bool {
 
 /// The `game/csgo` directory (where the game writes round backups and demos).
 pub fn csgo_dir(ctx: &Ctx) -> Option<PathBuf> {
-    ctx.plugin_dir().ancestors().find(|d| d.join("gameinfo.gi").is_file()).map(|d| d.to_path_buf())
+    Some(ctx.game_dir()).filter(|d| d.join("gameinfo.gi").is_file())
 }
 
 /// Local ("YYYY-MM-DD", "HH-MM-SS"). The UTC offset comes from `date +%z`

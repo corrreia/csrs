@@ -97,7 +97,7 @@ pub fn route(sh: &Arc<Shared>, req: Request, who: Caller) -> Reply {
                 return err(400, "{\"lines\": [\"status\"]}");
             }
             let wait = body.get("wait").and_then(Value::as_f64).unwrap_or(1.5).clamp(0.0, 30.0);
-            exec(sh, lines, by, Duration::from_secs_f64(wait))
+            exec(sh, lines, by, Duration::from_secs_f64(wait), body.get("until").and_then(Value::as_str))
         }
         ("POST", ["api", "supervisor", "quarantine", "release"]) => ask(sh, Req::Unquarantine { plugin: s("plugin"), by }),
         ("POST", ["api", "supervisor", "plugins", "build"]) => ask(sh, Req::Build { key: s("key") }),
@@ -172,8 +172,9 @@ fn types(req: &Request) -> Vec<String> {
     req.q("types").map(|t| t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
 }
 
-/// Writes console lines and collects what the game printed in the next `wait`.
-fn exec(sh: &Shared, lines: Vec<String>, by: String, wait: Duration) -> Reply {
+/// Writes console lines and collects what the game printed in the next `wait`
+/// (with `until`: as soon as a line containing it was printed).
+fn exec(sh: &Shared, lines: Vec<String>, by: String, wait: Duration, until: Option<&str>) -> Reply {
     let (status, v) = sh.ask(Req::Console { lines: lines.clone(), by }, Duration::from_secs(5));
     if status != 200 {
         return Reply::Json(status, v);
@@ -189,7 +190,15 @@ fn exec(sh: &Shared, lines: Vec<String>, by: String, wait: Duration) -> Reply {
             seen = n + 1;
             last = Instant::now();
         }
-        if start.elapsed() >= wait && last.elapsed() >= Duration::from_millis(300) || start.elapsed() > wait + Duration::from_secs(5) {
+        if let Some(u) = until
+            && got.iter().any(|(_, l)| l.contains(u))
+        {
+            // Give the rest of that output a moment.
+            std::thread::sleep(Duration::from_millis(150));
+            seen = sh.console.next();
+            break;
+        }
+        if until.is_some() && start.elapsed() >= wait || until.is_none() && start.elapsed() >= wait && last.elapsed() >= Duration::from_millis(300) || start.elapsed() > wait + Duration::from_secs(5) {
             break;
         }
     }
