@@ -600,7 +600,9 @@ impl Sup {
         // Heartbeat.
         if let Some(b) = &p.beat {
             let s = b.beat().snapshot();
-            if s.frame != p.last_frame {
+            // A new frame, or a new phase (waking from hibernation, a map
+            // loaded): the hang clock starts again.
+            if s.frame != p.last_frame || s.phase() != p.phase {
                 p.last_frame = s.frame;
                 p.last_change = now();
             }
