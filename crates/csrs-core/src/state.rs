@@ -189,6 +189,9 @@ pub struct Core {
     pub players: Vec<Option<PlayerInfo>>,
     pub plugins: Plugins,
     pub commands: HashMap<String, Command>,
+    /// Other plugins' commands of the same name: the one whose game mode is
+    /// running gets it (`modes`), otherwise the one in `commands`.
+    pub command_alternates: HashMap<String, Vec<Command>>,
     pub events: HashMap<String, Vec<Target>>,
     pub listened_events: HashSet<String>,
     pub events_ready: bool,

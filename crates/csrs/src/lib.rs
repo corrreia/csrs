@@ -23,6 +23,7 @@
 //! }
 //! ```
 
+pub mod cfgfile;
 pub mod colors;
 pub mod action;
 pub mod entity;
@@ -30,6 +31,7 @@ pub mod hud;
 pub mod events;
 pub mod i18n;
 pub mod menu;
+pub mod rng;
 pub mod modes;
 pub mod schema;
 pub mod server;

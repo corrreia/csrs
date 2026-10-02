@@ -73,8 +73,13 @@ fn route(req: &Request) -> (u16, String) {
                 Value::Object(req.query.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect())
             };
             let args = args_from_json(&spec, &values);
+            // `"replace": true`: stop a running game mode for this one (`modes`).
+            if matches!(values.get("replace"), Some(Value::Bool(true))) || values.get("replace").and_then(Value::as_str) == Some("true") {
+                crate::modes::approve(-1, plugin, action);
+            }
             let out = actions::run(plugin, action, args, -1, csrs_abi::actions::SURFACE_API);
-            (if out.ok { 200 } else { 422 }, outcome_json(&out).to_string())
+            let conflict = !out.ok && out.json.contains("\"conflict\"");
+            (if out.ok { 200 } else if conflict { 409 } else { 422 }, outcome_json(&out).to_string())
         }
         (_, ["api", ..]) => (405, json!({"ok": false, "message": "use GET or POST"}).to_string()),
         _ => not_found("route"),

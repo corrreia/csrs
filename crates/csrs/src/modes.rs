@@ -1,8 +1,22 @@
 //! Game modes (practice, a match, retakes, deathmatch...) are plugins, and at
-//! most one runs at a time. A mode plugin exports two functions and calls
-//! [`take_over`] when it starts, so no plugin needs to know the others:
+//! most one runs at a time. A mode plugin exports three functions and marks
+//! the action that starts it `#[action(mode)]`; no plugin needs to know the
+//! others:
+//!
+//! - When that action is run while another mode is running, csrs asks first
+//!   ("Practice is running. Stop it and start the 5v5 match?": a page in the
+//!   UI, the same command again in chat or the console, `"replace": true` in
+//!   the API) and stops the other one; while the other one is busy it refuses.
+//! - Commands several mode plugins have (`!r`, `!guns`) go to the one whose
+//!   mode is running.
+//! - [`take_over`] is for starts that aren't an action (a mode that starts by
+//!   itself on its maps): it ends idle modes without asking.
 //!
 //! ```ignore
+//! /// Is the mode running?
+//! #[export]
+//! fn mode_active(ctx: &mut Ctx, _: ()) -> Result<bool> { Ok(active(ctx)) }
+//!
 //! /// Something people care about is in progress: don't end it for another mode.
 //! #[export]
 //! fn mode_busy(ctx: &mut Ctx, _: ()) -> Result<bool> { Ok(round_running(ctx)) }
@@ -11,11 +25,8 @@
 //! #[export]
 //! fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> { Ok(stop(ctx, &reason)) }
 //!
-//! #[action(title = "Start retakes")]
+//! #[action(mode, title = "Start retakes")]
 //! fn retakes(ctx: &mut Ctx) -> Outcome {
-//!     if let Err(busy) = csrs::modes::take_over(ctx, "retakes", "retakes starting") {
-//!         return Outcome::err(format!("{busy} is in progress"));
-//!     }
 //!     start(ctx)
 //! }
 //! ```
@@ -27,12 +38,18 @@ use crate::Ctx;
 use csrs_abi::manifest::STATE_LOADED;
 
 /// Export names of the convention.
+pub const ACTIVE: &str = "mode_active";
 pub const BUSY: &str = "mode_busy";
 pub const STOP: &str = "mode_stop";
 
 /// Loaded plugins other than `me` (by key).
 fn others(ctx: &Ctx, me: &str) -> Vec<String> {
     ctx.plugins().into_iter().filter(|p| p.state == STATE_LOADED && p.key != me).map(|p| p.key).collect()
+}
+
+/// The plugin (key) whose game mode is running, if any; `me` is skipped.
+pub fn active(ctx: &Ctx, me: &str) -> Option<String> {
+    others(ctx, me).into_iter().find(|k| ctx.call::<(), bool>(k, ACTIVE, &()).unwrap_or(false))
 }
 
 /// The first other mode plugin that is busy (`mode_busy` true), by key.

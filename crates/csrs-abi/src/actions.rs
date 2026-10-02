@@ -117,6 +117,9 @@ pub struct ActionSpec {
     pub player_only: bool,
     /// In the UI, close the window after it succeeds (teleports, spawns...).
     pub close: bool,
+    /// Starts a game mode: when another mode is running, csrs asks before it
+    /// stops that one (or refuses while it is busy). See `csrs::modes`.
+    pub mode: bool,
 }
 
 impl Default for ActionSpec {
@@ -138,6 +141,7 @@ impl Default for ActionSpec {
             order: 0,
             player_only: false,
             close: false,
+            mode: false,
         }
     }
 }

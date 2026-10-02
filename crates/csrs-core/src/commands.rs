@@ -244,8 +244,17 @@ pub fn run_line(slot: i32, line: &str) {
 }
 
 fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool, silent: bool) {
+    // A name several plugins have: the one whose game mode is running.
+    let Some((primary, alternates)) = with_core(|c| c.commands.get(name).map(|p| (p.clone(), c.command_alternates.get(name).cloned().unwrap_or_default()))).flatten() else {
+        return;
+    };
+    let chosen = if alternates.is_empty() {
+        primary
+    } else {
+        std::iter::once(primary.clone()).chain(alternates).find(|c| crate::modes::is_active(&c.plugin_key)).unwrap_or(primary)
+    };
     let Some((cmd, allowed)) = with_core(|c| {
-        let mut cmd = c.commands.get(name)?.clone();
+        let mut cmd = chosen;
         if let Some(node) = c.command_overrides.get(name) {
             cmd.permission = node.clone();
         }
@@ -279,6 +288,13 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
         }
         None => builtin(slot, name, &argv[1..], from_chat),
         Some(func) => {
+            // An action that starts a game mode while another runs (`modes`).
+            if let Some(spec) = crate::actions::spec_for_command(&cmd.plugin_key, name, slot)
+                && let Err(refused) = crate::actions::gate_or_ask(&cmd.plugin_key, &spec, slot, if from_chat || slot >= 0 { "chat" } else { "console" })
+            {
+                reply(slot, from_chat, &refused.message);
+                return;
+            }
             let strs: Vec<Str> = argv.iter().map(|a| Str::new(a)).collect();
             let mut call = dispatch::raw_call(HandlerKind::Command);
             call.caller_slot = slot;

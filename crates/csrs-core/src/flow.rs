@@ -431,6 +431,10 @@ fn step(slot: i32) {
     let group = title_of(&spec);
     let crumbs = crumb(&l, &[&name, &group, &spec.title]);
     let Some(p) = spec.params.get(idx) else {
+        // Another game mode is running: this page asks instead of the confirmation.
+        if replace_page(slot, &plugin, &spec) {
+            return;
+        }
         if !spec.confirm.is_empty() {
             let mut w = frame(&spec.title, crumbs);
             w.text = actions::fill(&spec.confirm, &spec, &shown);
@@ -646,8 +650,28 @@ fn commit_picks(slot: i32) -> bool {
     })
 }
 
+/// "Practice is running. Stop it and start the 5v5 match?" when `spec` starts
+/// a game mode while another one runs (`modes`). True if it was shown.
+fn replace_page(slot: i32, plugin: &str, spec: &ActionSpec) -> bool {
+    let actions::Gate::Ask(other) = actions::gate(plugin, spec, slot) else { return false };
+    let l = lang::of(slot);
+    let mode = crate::modes::title(&other);
+    let mut w = frame(&l.f("mode_replace_title", &[("mode", &mode)]), crumb(&l, &[&plugin_name(plugin), &title_of(spec), &spec.title]));
+    w.text = l.f("mode_replace_text", &[("mode", &mode), ("this", &crate::modes::title(plugin))]);
+    let ok = Cell { label: l.f("mode_replace_button", &[("mode", &mode)]), style: "primary".into(), action: Some(host_action("replace", &())), ..Default::default() };
+    let no = Cell { label: l.t("cancel"), action: Some(host_action("cancel", &())), ..Default::default() };
+    w.grid.push(GridRow { title: String::new(), cells: vec![ok, no] });
+    ui::show_host_window(slot, w);
+    true
+}
+
 fn run(slot: i32) {
     if !commit_picks(slot) {
+        return;
+    }
+    if let Some((plugin, spec)) = with(|s| s.forms.get(&slot).map(|f| (f.plugin.clone(), f.spec.clone())))
+        && replace_page(slot, &plugin, &spec)
+    {
         return;
     }
     let Some(f) = with(|s| s.forms.remove(&slot)) else { return };
@@ -754,6 +778,13 @@ pub fn click(slot: i32, name: &str, payload: &[u8]) -> bool {
             }
         }
         "confirm" => run(slot),
+        // "Stop practice and start": agreed, so the action stops the other mode.
+        "replace" => {
+            if let Some((plugin, action)) = with(|s| s.forms.get(&slot).map(|f| (f.plugin.clone(), f.spec.name.clone()))) {
+                crate::modes::approve(slot, &plugin, &action);
+                run(slot);
+            }
+        }
         "cancel" => {
             with(|s| s.forms.remove(&slot));
             show(slot);
