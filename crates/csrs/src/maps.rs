@@ -507,6 +507,21 @@ pub fn played_recently(recent: &[Played], current: &str, n: usize, m: &Map) -> b
     cur.is_map(m) || recent.iter().rev().take(n + 1).any(|p| p.is_map(m))
 }
 
+/// A map name usable in file names and store keys: the last path part
+/// (`workshop/<id>/De_X` -> `de_x`), lower case, anything but letters, digits,
+/// `_` and `-` replaced by `_` (`"unknown"` when empty). Every SDK module that
+/// keeps something per map (spawns, zones, records) names it with this.
+pub fn safe_name(map: &str) -> String {
+    safe_key(map.rsplit(['/', '\\']).next().unwrap_or(map))
+}
+
+/// `s` lower case with anything but letters, digits, `_` and `-` replaced by
+/// `_` (`"unknown"` when empty): any part of a file name or store key.
+pub fn safe_key(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c.to_ascii_lowercase() } else { '_' }).collect();
+    if s.is_empty() { "unknown".into() } else { s }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
