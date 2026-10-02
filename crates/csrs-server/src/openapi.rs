@@ -128,14 +128,4 @@ mod tests {
         assert_eq!(ids.len(), n);
     }
 
-    /// Every documented route is one `api::route` knows (its source names it).
-    #[test]
-    fn documented_routes_exist() {
-        let src = include_str!("api.rs");
-        for (_, path, ..) in ROUTES {
-            let segs: Vec<String> = path.trim_start_matches('/').split('/').map(|s| format!("\"{s}\"")).collect();
-            let last = segs.last().unwrap();
-            assert!(src.contains(last.as_str()), "{path}: no route for {last} in api.rs");
-        }
-    }
 }

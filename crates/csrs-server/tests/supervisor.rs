@@ -115,6 +115,16 @@ fn lifecycle() {
     // One API description, with the supervisor's routes in it.
     let spec = get(&sock, "/api/openapi.json");
     assert!(spec["paths"]["/api/supervisor/restart"]["post"].is_object(), "{spec}");
+    // Every read route it describes answers (the live streams aside).
+    for (path, ops) in spec["paths"].as_object().unwrap() {
+        let Some(op) = ops.get("get") else { continue };
+        let ours = op["tags"].as_array().is_some_and(|t| t.iter().any(|t| t == "Supervisor" || t == "Events"));
+        if !ours || op["responses"]["200"]["content"]["text/event-stream"].is_object() {
+            continue;
+        }
+        let (status, _) = unix_request(&sock, "GET", path, None).unwrap();
+        assert!(status != 404 && status != 405, "documented {path} answers {status}");
+    }
 
     // Events from the core reach the event log and the stream.
     let last = get(&sock, "/api/events/last")["seq"].as_u64().unwrap();

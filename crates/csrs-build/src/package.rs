@@ -248,6 +248,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn discovery() {
+        let dir = std::env::temp_dir().join(format!("csrs-discover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a/plugin.rs"), "").unwrap();
+        std::fs::write(dir.join("a.rs"), "").unwrap();
+        std::fs::write(dir.join("b.so"), "").unwrap();
+        std::fs::write(dir.join("b.rs"), "").unwrap();
+        std::fs::write(dir.join("c.rs"), "").unwrap();
+        std::fs::write(dir.join("notes.txt"), "").unwrap();
+        std::fs::create_dir_all(dir.join("disabled")).unwrap();
+        std::fs::write(dir.join("disabled/d.rs"), "").unwrap();
+        let d = discover(&dir);
+        assert_eq!(d["a"].1, SourceKind::Folder, "a folder beats a file of the same name");
+        assert_eq!(d["b"].1, SourceKind::So, "a prebuilt .so beats a .rs of the same name");
+        assert_eq!(d["c"].1, SourceKind::SingleFile);
+        let mut keys: Vec<&String> = d.keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["a", "b", "c"], "disabled/ and other files are skipped");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn lock_files() {
         let dir = std::env::temp_dir().join(format!("csrs-lock-{}", std::process::id()));
         let (plugin, pkg) = (dir.join("p"), dir.join("pkg"));

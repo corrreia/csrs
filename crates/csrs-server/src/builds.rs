@@ -51,6 +51,7 @@ enum Cmd {
     Build(String),
 }
 
+#[derive(Default)]
 pub struct Builder {
     state: Arc<Mutex<State>>,
     cmd: Option<Sender<Cmd>>,
@@ -58,10 +59,6 @@ pub struct Builder {
 }
 
 impl Builder {
-    pub fn new(_sh: &Shared) -> Builder {
-        Builder { state: Arc::new(Mutex::new(State::default())), cmd: None, out: None }
-    }
-
     pub fn start(&mut self, sh: &Arc<Shared>) {
         let (ctx, crx) = channel();
         let (otx, orx) = channel();
@@ -73,7 +70,7 @@ impl Builder {
     }
 
     /// Messages the builder produced since the last tick.
-    pub fn tick(&mut self, _sh: &Shared) -> Option<Done> {
+    pub fn tick(&mut self) -> Option<Done> {
         let rx = self.out.as_ref()?;
         let messages: Vec<ToCore> = rx.try_iter().collect();
         if messages.is_empty() { None } else { Some(Done { messages }) }
@@ -354,21 +351,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovery_order() {
+    fn runtime_folders_dont_trigger_rebuilds() {
         let dir = std::env::temp_dir().join(format!("csrs-builds-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("a")).unwrap();
         std::fs::write(dir.join("a/plugin.rs"), "").unwrap();
-        std::fs::write(dir.join("a.rs"), "").unwrap();
-        std::fs::write(dir.join("b.so"), "").unwrap();
-        std::fs::write(dir.join("c.rs"), "").unwrap();
-        std::fs::create_dir_all(dir.join("disabled")).unwrap();
-        std::fs::write(dir.join("disabled/d.rs"), "").unwrap();
-        let d = discover(&dir);
-        assert_eq!(d["a"].1, SourceKind::Folder, "a folder beats a file of the same name");
-        assert_eq!(d["b"].1, SourceKind::So);
-        assert_eq!(d["c"].1, SourceKind::SingleFile);
-        assert!(!d.contains_key("disabled") && !d.contains_key("d"));
         let f1 = fingerprint(&dir.join("a"), SourceKind::Folder);
         std::fs::create_dir_all(dir.join("a/data")).unwrap();
         std::fs::write(dir.join("a/data/x.json"), "{}").unwrap();

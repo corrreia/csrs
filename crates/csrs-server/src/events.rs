@@ -146,8 +146,8 @@ mod tests {
         ev.publish("server.started", json!({"map": "de_dust2"}));
         ev.publish("player.connected", json!({"name": "a"}));
         ev.publish("server.crashed", json!({"plugin": "x"}));
-        assert_eq!(ev.after(0, &["server.*".into()], Duration::ZERO, 100), (ev.after(0, &["server.*".into()], Duration::ZERO, 100).0, 3));
-        assert_eq!(ev.after(0, &["server.*".into()], Duration::ZERO, 100).0.len(), 2);
+        let (matched, upto) = ev.after(0, &["server.*".into()], Duration::ZERO, 100);
+        assert_eq!((matched.len(), upto), (2, 3), "two match; scanned up to the newest, so a filtered stream doesn't rescan");
         assert_eq!(ev.after(0, &[], Duration::ZERO, 1).1, 1, "stopped early: continue after the first");
         assert_eq!(ev.after(1, &[], Duration::ZERO, 100).0.len(), 2);
         drop(ev);
