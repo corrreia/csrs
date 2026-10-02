@@ -30,6 +30,7 @@ pub mod hud;
 pub mod events;
 pub mod i18n;
 pub mod menu;
+pub mod modes;
 pub mod schema;
 pub mod server;
 pub mod time;

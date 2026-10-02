@@ -407,3 +407,4 @@ recovered = "O servidor reiniciou depois de um crash. A partida voltou à ronda 
 recovered_no_backup = "O servidor reiniciou depois de um crash. Não havia backup da ronda: a partida recomeça na primeira ronda."
 recover_knife = "O servidor reiniciou durante a ronda de faca: preparem-se outra vez ({green}!ready{default})."
 recover_other_map = "O servidor reiniciou noutro mapa que não o da partida ({map}): a partida terminou."
+mode_busy = "{plugin} está a decorrer e não pode ser parado agora."

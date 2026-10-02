@@ -734,8 +734,7 @@ impl Sup {
             self.run = Run::Stopped(format!("can't start: {e}"));
             return;
         }
-        // The last map, if the game can start on it (a Workshop map is started
-        // by its id); otherwise the configured one.
+        // The last map if it's installed (not a Workshop map); otherwise the configured one.
         let last = &self.saved.last_map;
         let map = if self.home().cfg.server.restore_map && !last.is_empty() && game::map_exists(self.home(), last) {
             last.clone()
