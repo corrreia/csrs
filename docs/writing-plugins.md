@@ -486,6 +486,64 @@ change_team, switch_team, respawn), entities (`ctx.create_entity`,
 `Entity`: `ent.get::<i32>("CBaseEntity", "m_iHealth")` / `ent.set(...)`
 (networked fields are marked changed automatically).
 
+### The server: restarts, holds, notices, events
+
+The supervisor runs the server process (it starts, watches, updates and
+restarts it). Plugins can see why the server started, ask for a restart,
+keep a planned restart from happening at a bad moment, hear about one
+coming, and send events to the supervisor's extensions (Discord, webhooks,
+alerting):
+
+```rust
+use csrs::server::{RestartNotice, StartReason, When};
+
+#[on_load]
+fn load(ctx: &mut Ctx) -> CmdResult {
+    let start = ctx.server().start();               // why this process started
+    if let StartReason::Crash { plugin, .. } = &start.reason {
+        warn!("the server crashed (plugin: {plugin}); map was {}", start.previous_map);
+    }
+    Ok(())
+}
+
+#[action(title = "Go live")]
+fn live(ctx: &mut Ctx) -> CmdResult {
+    ctx.server().hold("live", "a match is live")?;  // planned restarts wait (up to max_hold)
+    Ok(())
+}
+
+#[action(title = "End match")]
+fn end(ctx: &mut Ctx) -> CmdResult {
+    ctx.server().release("live")?;
+    ctx.events().publish("ended", &serde_json::json!({"score": [16, 9]}))?;  // extensions see `match.ended`
+    ctx.server().restart(When::Empty, "new map pool")?;                      // or When::Now, When::Free
+    Ok(())
+}
+
+#[on_restart_notice]                       // when it's planned, then at each countdown step
+fn notice(ctx: &mut Ctx, n: &RestartNotice) {
+    // n.kind: "restart" | "update" | "upgrade" | "stop"; n.seconds = 0 while waiting for empty/free
+}
+
+#[on_notice_cancelled]
+fn called_off(ctx: &mut Ctx, c: &NoticeCancelled) {}
+
+#[on_server_stopping]                      // right before a graceful stop (not on a crash)
+fn stopping(ctx: &mut Ctx) {}
+```
+
+- `restart`, `hold` and `release` need the `server` capability, `publish` the
+  `events` capability. `start()` and `status()` need nothing.
+- They return `Sent::Sent`, or `Sent::Queued` while the link to the supervisor
+  is down for a moment (it restarts and upgrades itself); queued requests are
+  sent when it is back.
+- Holds belong to the host, like timers: they survive hot reloads and end when
+  the plugin is unloaded. Holding the same id again replaces its reason.
+- Players get the restart notices from the host already; `#[on_restart_notice]`
+  is for the plugin's own reaction (pause a match, save state).
+- In tests: `t.set_start(...)`, `t.restarts()`, `t.holds()`, `t.published()`,
+  `t.restart_notice(...)`, `t.notice_cancelled(..)`, `t.server_stopping()`.
+
 ## The manifest: what a plugin is, needs and may do
 
 Every plugin describes itself in its Cargo.toml (a single-file plugin, or a
@@ -539,6 +597,8 @@ entities, calling other plugins, its own convars. The rest needs a capability:
 | `permissions` | `ctx.set_user_group` |
 | `hud` | `csrs::hud` (raw `custom_hud_layout` control; the UI kit needs nothing) |
 | `hooks` | `#[event_pre]`, `#[command_listener]`, `#[on_take_damage]`, `#[entity_output]`, `#[on_check_transmit]`, `#[on_client_usermessage]`, `#[on_hud_click]` |
+| `server` | `ctx.server().restart`, `hold`, `release` |
+| `events` | `ctx.events().publish` |
 
 An undeclared call is refused (it does nothing and returns false/none) and the
 log says once which capability to add; undeclared hook handlers aren't

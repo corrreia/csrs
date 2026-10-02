@@ -57,6 +57,8 @@ pub const CAPABILITIES: &[(&str, &str)] = &[
     ("permissions", "change players' permission groups (saved to permissions.toml)"),
     ("hud", "drive custom_hud_layout panels directly (the UI kit needs nothing)"),
     ("hooks", "intercept the game: damage, transmit, entity outputs, client usermessages, pre-events and command listeners"),
+    ("server", "ask the supervisor to restart the server, and delay planned restarts (holds)"),
+    ("events", "publish events that the supervisor's extensions receive (Discord, webhooks...)"),
 ];
 
 /// Description of a capability, if it exists.

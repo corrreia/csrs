@@ -31,6 +31,7 @@ pub mod events;
 pub mod i18n;
 pub mod menu;
 pub mod schema;
+pub mod server;
 pub mod time;
 pub mod trace;
 pub mod ui;
@@ -56,7 +57,7 @@ use serde::de::DeserializeOwned;
 pub use csrs_macros::{
     action, command, command_listener, entity_output, event, event_pre, export, handler, menu_entries, view, on_entity_created, on_entity_deleted, on_entity_spawned,
     on_check_transmit, on_client_usermessage, on_hud_click, on_load, on_map_end, on_map_start, on_player_authorized, on_player_connect, on_player_disconnect, on_take_damage,
-    on_tick, on_unload, Config, on_config_change,
+    on_tick, on_unload, Config, on_config_change, on_notice_cancelled, on_restart_notice, on_server_stopping,
 };
 pub use config::Config;
 pub use files::Files;
@@ -72,7 +73,9 @@ pub mod prelude {
         PlayerData, Result, TimerId, action, colors, command, command_listener, entity_output, event, event_pre, events, export, handler, menu_entries, view,
         on_entity_created, on_entity_deleted, on_entity_spawned, on_load, on_map_end, on_map_start, on_player_authorized,
         on_player_connect, on_player_disconnect, on_take_damage, on_tick, on_unload, permissions, plugin, schema,
+        on_notice_cancelled, on_restart_notice, on_server_stopping,
     };
+    pub use crate::server::{NoticeCancelled, RestartNotice, StartInfo, StartReason, When};
     pub use crate::entity::{Controller, Entity, Pawn, Team, Vector};
     pub use crate::hud::{Hud, HudClick};
     pub use crate::schema::{EntityClass, SchemaClass};
@@ -1044,6 +1047,18 @@ impl<'a> Ctx<'a> {
         })
             .and_then(|b| rmp_serde::from_slice(&b).ok())
             .unwrap_or_default()
+    }
+
+    // --- the server process ---
+    /// The server process and its supervisor: why it started, restarts, holds
+    /// (see `csrs::server`).
+    pub fn server(&self) -> server::Server {
+        server::Server::new()
+    }
+    /// Events for the supervisor's extensions (Discord, webhooks...):
+    /// `ctx.events().publish("ended", &result)` arrives as `<plugin>.ended`.
+    pub fn events(&self) -> server::Events {
+        server::Events::new()
     }
 
     // --- plugins ---

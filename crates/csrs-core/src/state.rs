@@ -453,6 +453,9 @@ pub fn handler_kind_name(k: HandlerKind) -> &'static str {
         HandlerKind::EntityOutput => "entity_output",
         HandlerKind::CheckTransmit => "check_transmit",
         HandlerKind::ClientUserMessage => "client_usermessage",
+        HandlerKind::RestartNotice => "restart_notice",
+        HandlerKind::NoticeCancelled => "notice_cancelled",
+        HandlerKind::ServerStopping => "server_stopping",
     }
 }
 

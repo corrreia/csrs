@@ -37,6 +37,10 @@ const PATTERNS: &[(&str, &str, &str)] = &[
     ("#[on_check_transmit", "hooks", "#[on_check_transmit]"),
     ("#[on_client_usermessage", "hooks", "#[on_client_usermessage]"),
     ("#[on_hud_click", "hooks", "#[on_hud_click]"),
+    (".server().restart(", "server", "ctx.server().restart"),
+    (".server().hold(", "server", "ctx.server().hold"),
+    (".server().release(", "server", "ctx.server().release"),
+    (".events().publish(", "events", "ctx.events().publish"),
 ];
 
 fn sources(path: &Path, kind: SourceKind, out: &mut Vec<String>) {
@@ -113,6 +117,9 @@ mod tests {
         std::fs::write(&file, "fn a(p: Player) { p.kick(\"x\"); } // ctx.server_command(\"no\")\n#[command_listener(\"say\")]\nfn b() {}\n#[cfg(test)]\nmod tests { fn t() { e.spawn(); } }\nfn after() { e.accept_input(); }\nfn x() { ctx.set_convar(1); } // csrs-check: ignore\n").unwrap();
         let caps: Vec<String> = capabilities(&file, SourceKind::SingleFile).into_iter().map(|(c, _)| c).collect();
         assert_eq!(caps, ["kick", "entities", "hooks"]);
+        std::fs::write(&file, "fn a(ctx: &mut Ctx) { ctx.server().start(); ctx.server().hold(\"live\", \"x\"); ctx.events().publish(\"ended\", &1); }\n").unwrap();
+        let caps: Vec<String> = capabilities(&file, SourceKind::SingleFile).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(caps, ["server", "events"], "reading why it started needs nothing");
         let _ = std::fs::remove_dir_all(&dir);
         for (_, cap, _) in PATTERNS {
             assert!(csrs_abi::manifest::capability(cap).is_some(), "{cap}");
