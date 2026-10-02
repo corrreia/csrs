@@ -1425,15 +1425,21 @@ impl Sup {
             },
             Req::Update { check_only } => {
                 if check_only {
+                    // Steam answers in a moment; the main loop doesn't wait for it.
                     let pv = game::patch_version(&self.home().csgo()).unwrap_or_default();
-                    return match crate::steam::outdated(self.home().cfg.steamcmd.app, &pv) {
-                        Ok(None) => ok(format!("CS2 {pv} is up to date")),
-                        Ok(Some(to)) => {
-                            self.on_update_available(to.clone());
-                            ok(format!("CS2 {pv} is out of date: {to} is out"))
-                        }
-                        Err(e) => bad(502, e),
-                    };
+                    let app = self.home().cfg.steamcmd.app;
+                    let (tx, reply) = (self.sh.tx.lock().unwrap().clone(), reply.clone());
+                    std::thread::spawn(move || {
+                        let r = crate::steam::outdated(app, &pv);
+                        let answer = match &r {
+                            Ok(None) => (200, json!({"ok": true, "message": format!("CS2 {pv} is up to date")})),
+                            Ok(Some(to)) => (200, json!({"ok": true, "message": format!("CS2 {pv} is out of date: {to} is out")})),
+                            Err(e) => (502, json!({"ok": false, "message": e})),
+                        };
+                        let _ = reply.send(answer);
+                        let _ = tx.send(Ev::Job(Job::UpdateCheck(r)));
+                    });
+                    return None;
                 }
                 let from = game::patch_version(&self.home().csgo()).unwrap_or_default();
                 self.plan("update", When::Now, None, "CS2 update (asked by an admin)", "admin", After::Update { from });
@@ -1447,7 +1453,8 @@ impl Sup {
                     let reason = format!("csrs {} -> {v}", prev.clone().unwrap_or_else(|| "-".into()));
                     self.checks = Some(Checks { kind: "upgrade".into(), from: prev.clone().unwrap_or_default(), to: v.clone(), lines: vec![format!("csrs upgrade {reason} ({})", crate::util::timestamp(unix_now()))], pending: Vec::new(), problems: 0, deadline: now() + Duration::from_secs(900) });
                     self.offline_gamedata_check();
-                    self.plan("upgrade", when, None, &reason, &by, After::Restart(StartReason::Upgrade { package: "csrs".into(), from: prev.unwrap_or_default(), to: v.clone() }));
+                    let deadline = if when == When::Now { None } else { dur(&self.home().cfg.updates.csrs.max_wait, Duration::from_secs(7200)).map(|d| unix_now() + d.as_secs()) };
+                    self.plan("upgrade", when, deadline, &reason, &by, After::Restart(StartReason::Upgrade { package: "csrs".into(), from: prev.unwrap_or_default(), to: v.clone() }));
                     ok(format!("csrs {v} installed; the server restarts with it ({})", when.as_str()))
                 }
                 Err(e) => bad(400, e),

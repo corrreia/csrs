@@ -81,7 +81,8 @@ pub fn route(sh: &Arc<Shared>, req: Request, who: Caller) -> Reply {
             if from.is_empty() {
                 return err(400, "{\"from\": \"<package folder or .tar.gz on the server>\"}");
             }
-            let when = When::parse(&s("when")).unwrap_or(When::Empty);
+            // Without "when": [updates.csrs] policy.
+            let when = When::parse(&s("when")).unwrap_or_else(|| crate::config::policy_when(&sh.home.cfg.updates.csrs.policy));
             ask(sh, Req::Upgrade { from: from.into(), when, by })
         }
         ("POST", ["api", "supervisor", "rollback"]) => ask(sh, Req::Rollback { by }),

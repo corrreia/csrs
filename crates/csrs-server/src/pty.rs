@@ -58,6 +58,9 @@ pub fn spawn(l: &Launch) -> std::io::Result<Spawned> {
             for s in [libc::SIGPIPE, libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
                 libc::signal(s, libc::SIG_DFL);
             }
+            // Yama (ptrace_scope 1) only lets ancestors attach: let the
+            // supervisor's children (gdb for hang dumps) attach too.
+            libc::prctl(libc::PR_SET_PTRACER, libc::getppid() as libc::c_ulong, 0, 0, 0);
             Ok(())
         });
     }
