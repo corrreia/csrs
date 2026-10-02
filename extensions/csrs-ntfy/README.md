@@ -13,6 +13,7 @@ head -c 18 /dev/urandom | base64 | tr -d '/+=' > secrets/ntfy-topic
 
 ```toml
 [extensions.ntfy]
+enabled = true
 run = "extensions/csrs-ntfy"
 allow = ["events"]
 config = { topic = "ntfy-topic" }

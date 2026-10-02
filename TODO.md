@@ -6,27 +6,36 @@ In order. Linux only: Windows servers are not a goal.
 
 ### 🔴 Critical
 - [x] **Crash reporting**: `logs/crash-<time>.txt` with the signal, the plugin that
-      was running, a backtrace, the loaded plugins and the last log lines; at the
-      next start the core announces it and adds a symbolized backtrace (function,
-      file:line); `cr_crashes` lists them. Leftover library copies are cleaned.
+      was running, a backtrace, the loaded plugins and the last log lines; the
+      supervisor adds a symbolized backtrace (function, file:line) right after
+      the crash; `cr_crashes` / `csrs server crashes` list them. Leftover
+      library copies are cleaned.
 - [x] **No unsafe HTTP API**: refuses to start on a non-loopback address without
-      an `api_token` (16+ characters); without a token, browser requests (Origin)
-      and other host names (DNS rebinding) are refused and no CORS headers sent.
-- [x] **Gamedata from CounterStrikeSharp's feed** (Stage 1 below): at startup,
-      signatures that aren't found are taken from `gamedata_feed` (default
-      gamedata.cssharp.dev) only if they match exactly once in the running game;
-      cached per CS2 build in `gamedata/gamedata.feed.json`; offset differences
-      reported, not applied; `cr_gamedata [update]`; in the watcher's reports.
+      an admin token (16+ characters, `[api] token`); without a token, browser
+      requests (Origin) and other host names (DNS rebinding) are refused and no
+      CORS headers sent. Served by the supervisor since 2026-10-02.
+- [x] **Gamedata from CounterStrikeSharp's feed** (Stage 1 below): before every
+      start the supervisor checks every signature against the game files and
+      takes broken ones from `[gamedata] feed` (default gamedata.cssharp.dev)
+      only if they match exactly once; the result is `cache/gamedata.prepared.json`,
+      which the core reads (and checks again in memory); offset differences
+      reported, not applied; `cr_gamedata`; in the update reports.
       (Inventory's signatures from Ian Lucas's files: still to do.)
 - [x] **Saved data can't be lost**: every store change is journaled at once
       (a crash loses nothing; replayed at load), full saves are synced before
       replacing the file, an unreadable store is set aside (never overwritten)
-      and its newest backup used; daily backups of stores, configs and
-      permissions in `backups/<date>/`, 7 days kept.
+      and its newest backup used; daily backups (by the supervisor) of stores,
+      configs and permissions in `instances/<name>/backups/<date>/`, 7 days kept.
 
 ### 🟠 High
-- [ ] **The supervisor** (csrs below the server: install, launch, watchdog, updates,
-      restarts, API): plan in `docs/supervisor-plan.md`.
+- [x] **The supervisor** (2026-10-02; csrs is one bundle): install, launch,
+      watchdog (crashes, hangs), crash loops (quarantine, safe mode, vanilla,
+      rollback), planned restarts with holds and notices, CS2 updates,
+      upgrades, plugin builds, the API, events and extensions, backups.
+      `docs/supervisor-plan.md`, `docs/server-admin.md`.
+- [ ] **The supervisor on a real server for a week**: the hang dump (gdb and
+      SIGABRT) and hibernation live, a real CS2 update through it, a csrs
+      upgrade that fails and rolls back, match recovery after a real crash.
 - [x] **License**: MIT (2026-10-02). `LICENSE`, `THIRD_PARTY.md` (the inventory port keeps Ian Lucas's MIT notice).
 - [ ] **The UI on real screens**: every window and tile in game, 16:9 and 5:4 stretched.
 - [x] **Plugin `Cargo.lock` + `--locked` builds**: `csrs build` writes it; servers
@@ -34,8 +43,8 @@ In order. Linux only: Windows servers are not a goal.
 - [ ] **Practice's grenade functions by name** (no own signatures).
 - [x] **Getting-started docs** and the README split: `docs/getting-started.md`,
       `docs/writing-plugins.md`, `docs/server-admin.md`, `docs/development.md`.
-- [ ] **Watcher notifications** (phone / GitHub issue when a CS2 build breaks something):
-      part of the supervisor now (`docs/supervisor-plan.md` 8.13).
+- [x] **Watcher notifications**: extensions (`extensions/`: Discord, ntfy,
+      Alertmanager, webhooks, Prometheus) on the supervisor's event log.
 
 ### 🟡 Medium
 - [ ] **Database layer** (async MySQL/SQLite, results on the game thread).
@@ -75,11 +84,13 @@ both, but publishing to crates.io is only for the second.
 
 ### Already done
 
-- [x] Detection: `tools/cs2_update_watch.sh` on the dev VM, hourly: updates CS2,
-      restores the Metamod `gameinfo.gi` line, runs the signature check,
-      `cr_selftest` and the plugin states; reports in `/root/csrs-update-reports/`.
-- [x] `tools/gamedata_check.py`: each signature must match exactly once in the
-      new binaries (offline, 2.5 s).
+- [x] Detection: the supervisor asks Steam every `[updates.cs2] check_every`,
+      updates per its policy, puts back the Metamod `gameinfo.gi` line, checks
+      every signature, runs `cr_selftest` and the plugin states; reports in
+      `instances/<name>/reports/` and the `update.finished` event (replaced the
+      cron script `tools/cs2_update_watch.sh`, 2026-10-02).
+- [x] The offline signature check: each signature must match exactly once in
+      the new binaries (crates/csrs-gamedata, 0.5 s; was `tools/gamedata_check.py`).
 - [x] CI (`tools/ci.sh`, GitHub Actions): workspace, unit tests, `csrs check` /
       `csrs test` on every plugin, Python tools.
 - [x] The end-to-end suite on a live server: `tools/uitest.py`.
@@ -90,8 +101,8 @@ both, but publishing to crates.io is only for the second.
       (and `/<patch>.json`; [roflmuffin/CS2-Gamedata](https://github.com/roflmuffin/CS2-Gamedata), MIT,
       checked against every build by their CI). Same names and format as ours;
       on 2026-10-01 all 24 of our core entries were identical to theirs. When a
-      signature fails, the watcher fetches the feed, takes the same-named entries
-      and keeps the ones that match exactly once in *our* binary.
+      signature fails, the supervisor fetches the feed, takes the same-named
+      entries and keeps the ones that match exactly once in *our* binary.
       Credit them in `THIRD_PARTY.md` (done) and docs/server-admin.md.
 - [ ] **Inventory plugin from Ian Lucas's files.** 12 of its 14 signatures are
       tracked by [ianlucas/cs2-signatures](https://github.com/ianlucas/cs2-signatures),
@@ -135,12 +146,12 @@ For what is ours alone, or when the feeds are late.
 ### Stage 4: the unattended pipeline
 
 ```
-new CS2 build (watcher, hourly)
-  └─ gamedata_check fails?
+new CS2 build (the supervisor: update, check, report, update.finished event)
+  └─ a signature fails?
        ├─ 1. feeds (Stage 1): take verified entries
        ├─ 2. recovery tool (Stage 3): learn the rest
        ├─ 3. regenerate the SDK schema/events from a fresh dump (schemagen)
-       ├─ 4. gates: gamedata_check (exactly once), tools/ci.sh, deploy to the dev
+       ├─ 4. gates: the gamedata check (exactly once), tools/ci.sh, deploy to the dev
        │     server, cr_selftest, tools/uitest.py (26 checks), plugins all loaded
        ├─ 5. all green → branch + pull request with the report
        │     anything red → report + notification, a person looks
@@ -150,9 +161,11 @@ new CS2 build (watcher, hourly)
 
 - [ ] Dump the schema and events from the new build (Source2SchemaDumper or our
       own dumper from a running server), run `tools/schemagen/gen.py`, diff.
-- [ ] A GitHub token on the VM (made by the user, limited to this repo) so the
-      watcher can push a branch and open the pull request.
-- [ ] Notifications: phone (ntfy or similar) and/or a GitHub issue per failing build.
+- [ ] A GitHub token on the VM (made by the user, limited to this repo) so an
+      extension listening for `update.finished` can push a branch and open the
+      pull request.
+- [x] Notifications: the ntfy / Discord / Alertmanager / webhook extensions get
+      `update.finished` with `ok` and the report (a GitHub-issue extension: still to do).
 - [ ] Decide: auto-merge when every gate is green, or always wait for a person
       to press merge. (Recommendation: auto for gamedata-only fixes that pass
       every gate, a person for anything that changes code.)
