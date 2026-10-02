@@ -1,145 +1,32 @@
-//! Speedometer: horizontal speed, take-off speed of the last jump, best speed
-//! and the hop streak, per player, drawn on the UI kit's status strip (or as
-//! centre text for players without the kit), plus a horizontal speed cap.
+//! The bhop speedometer's drawing: a [`Reading`] (the speed maths and per
+//! player numbers are `csrs::timer::speed`) on the UI kit's status strip, or
+//! as centre text for players without the kit.
 //!
-//! Self-contained (no dependence on the rest of the bhop plugin) so it can move
-//! into a shared library plugin used by surf, kz and the other movement modes:
+//! - [`show`]: draws a reading with the player's translated [`Labels`]; only
+//!   sends what changed.
+//! - [`set_enabled`], [`hide`], [`reset`], [`forget`]: the per-player switch,
+//!   and clearing the drawing, the numbers, or both.
 //!
-//! - [`enabled`] / [`set_enabled`]: the per-player switch (falls back to a default).
-//! - [`on_jump`]: call from `player_jump`; returns the updated [`Stats`].
-//! - [`sample`]: call from the periodic update; returns the live [`Reading`].
-//! - [`show`]: draws a [`Reading`] with the caller's translated [`Labels`]
-//!   (status strip or centre text); only sends what changed.
-//! - [`hide`], [`reset`], [`forget`]: clear the drawing, the numbers, or both.
-//! - [`horizontal`], [`capped`], [`enforce_cap`]: speed maths and the cap.
-//!
-//! Everything lives in the player's `player.data()` under keys starting with
-//! `speedo_`, so it is gone when they disconnect and survives hot reloads.
+//! What was drawn last is kept in `player.data()` under `speedo_shown`, next
+//! to the SDK's `speedo_*` keys.
 
 use csrs::prelude::*;
+use csrs::timer::speed::{self, Reading, units};
 use csrs::ui::{self, Accent, Status, Tone};
 
-const K_ON: &str = "speedo_on";
-const K_STATS: &str = "speedo_stats";
 const K_SHOWN: &str = "speedo_shown";
 
-/// Horizontal speed (units per second) of a velocity.
-pub fn horizontal(v: Vector) -> f32 {
-    (v.x * v.x + v.y * v.y).sqrt()
-}
-
-/// `v` with its horizontal part scaled down to `cap` (vertical speed kept),
-/// or `None` when it is already within the cap (or the cap is off: `<= 0`).
-pub fn capped(v: Vector, cap: f32) -> Option<Vector> {
-    let h = horizontal(v);
-    if cap <= 0.0 || h <= cap || h <= f32::EPSILON {
-        return None;
-    }
-    let k = cap / h;
-    Some(Vector::new(v.x * k, v.y * k, v.z))
-}
-
-/// Slows a live pawn down to `cap` horizontal speed. Returns whether it did.
-pub fn enforce_cap(pawn: &Pawn, cap: f32) -> bool {
-    let Some(v) = pawn.velocity() else { return false };
-    match capped(v, cap) {
-        Some(new) => pawn.teleport(None, None, Some(new)),
-        None => false,
-    }
-}
-
-/// Whether the player's speedometer is on (`default` until they choose).
-pub fn enabled(p: Player, default: bool) -> bool {
-    p.data().get::<bool>(K_ON).unwrap_or(default)
-}
-
+/// Turns the player's speedometer on or off (off takes it off the screen).
 pub fn set_enabled(p: Player, on: bool) {
-    let _ = p.data().set(K_ON, &on);
+    speed::set_enabled(p, on);
     if !on {
         hide(p);
     }
 }
 
-/// One player's numbers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Stats {
-    /// Horizontal speed at the last take-off.
-    pub last_jump: f32,
-    /// Best horizontal speed seen since the last [`reset`].
-    pub max: f32,
-    /// Jumps in a row, each within the chain window of the one before.
-    pub hops: u32,
-    /// Game time of the last jump (`ctx.curtime()`).
-    pub last_jump_at: f32,
-}
-
-impl Stats {
-    /// A jump at `speed`, at game time `now`. A jump within `chain_secs` of
-    /// the previous one continues the streak; otherwise a new one starts.
-    pub fn jump(&mut self, speed: f32, now: f32, chain_secs: f32) {
-        let chained = self.hops > 0 && now >= self.last_jump_at && now - self.last_jump_at <= chain_secs;
-        self.hops = if chained { self.hops.saturating_add(1) } else { 1 };
-        self.last_jump = speed;
-        self.last_jump_at = now;
-        self.max = self.max.max(speed);
-    }
-
-    /// The streak is over once `chain_secs` passed without a jump.
-    pub fn expire(&mut self, now: f32, chain_secs: f32) {
-        if self.hops > 0 && (now < self.last_jump_at || now - self.last_jump_at > chain_secs) {
-            self.hops = 0;
-        }
-    }
-}
-
-pub fn stats(p: Player) -> Stats {
-    p.data().get(K_STATS).unwrap_or_default()
-}
-
-fn save(p: Player, s: &Stats) {
-    let _ = p.data().set(K_STATS, s);
-}
-
-/// Records a jump (call from `player_jump`) and returns the new numbers.
-pub fn on_jump(p: Player, speed: f32, now: f32, chain_secs: f32) -> Stats {
-    let mut s = stats(p);
-    s.jump(speed, now, chain_secs);
-    save(p, &s);
-    s
-}
-
-/// What the speedometer shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Reading {
-    pub speed: f32,
-    pub stats: Stats,
-}
-
-/// Reads the player's live speed, updates their best and streak, and returns
-/// what to show (`None` when they have no live pawn).
-pub fn sample(p: Player, now: f32, chain_secs: f32) -> Option<Reading> {
-    let pawn = p.pawn().filter(|pw| pw.is_alive())?;
-    let speed = horizontal(pawn.velocity()?);
-    Some(update(p, speed, now, chain_secs))
-}
-
-/// [`sample`] with a known speed (no game access; also what tests use).
-pub fn update(p: Player, speed: f32, now: f32, chain_secs: f32) -> Reading {
-    let mut s = stats(p);
-    let before = s;
-    s.max = s.max.max(speed);
-    s.expire(now, chain_secs);
-    if s != before {
-        save(p, &s);
-    }
-    Reading { speed, stats: s }
-}
-
-/// Forgets the best speed, last jump and streak.
+/// Forgets the best speed, last jump and streak; drawn again on the next update.
 pub fn reset(p: Player) {
-    save(p, &Stats::default());
-    // Drawn again on the next update.
+    speed::reset(p);
     let _ = p.data().set(K_SHOWN, &Shown::default());
 }
 
@@ -158,11 +45,6 @@ pub struct Labels {
     pub hops: String,
     /// Centre text: "{speed} u/s · jump {jump} · max {max}"
     pub center: String,
-}
-
-/// Whole units, as shown.
-pub fn units(v: f32) -> String {
-    format!("{}", v.max(0.0).round() as i64)
 }
 
 fn fill(template: &str, pairs: &[(&str, &str)]) -> String {
@@ -238,42 +120,13 @@ pub fn hide(p: Player) {
 /// Hides and forgets everything (the mode ended).
 pub fn forget(p: Player) {
     hide(p);
-    save(p, &Stats::default());
+    speed::reset(p);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn speed_maths() {
-        assert_eq!(horizontal(Vector::new(3.0, 4.0, 100.0)), 5.0);
-        assert_eq!(capped(Vector::new(300.0, 400.0, -50.0), 0.0), None, "0 = off");
-        assert_eq!(capped(Vector::new(300.0, 400.0, -50.0), 600.0), None);
-        let v = capped(Vector::new(300.0, 400.0, -50.0), 250.0).unwrap();
-        assert!((horizontal(v) - 250.0).abs() < 0.01);
-        assert_eq!(v.z, -50.0, "vertical speed kept");
-        assert_eq!(units(299.6), "300");
-        assert_eq!(units(-3.0), "0");
-    }
-
-    #[test]
-    fn hop_streaks() {
-        let mut s = Stats::default();
-        s.jump(300.0, 10.0, 1.0);
-        s.jump(320.0, 10.8, 1.0);
-        s.jump(340.0, 11.6, 1.0);
-        assert_eq!((s.hops, s.last_jump, s.max), (3, 340.0, 340.0));
-        s.expire(12.0, 1.0);
-        assert_eq!(s.hops, 3, "still within the window");
-        s.expire(13.0, 1.0);
-        assert_eq!(s.hops, 0);
-        s.jump(250.0, 20.0, 1.0);
-        assert_eq!((s.hops, s.max), (1, 340.0), "new streak, best kept");
-        // A map change resets the clock: never a negative gap.
-        s.jump(250.0, 1.0, 1.0);
-        assert_eq!(s.hops, 1);
-    }
+    use csrs::timer::speed::Stats;
 
     #[test]
     fn texts() {

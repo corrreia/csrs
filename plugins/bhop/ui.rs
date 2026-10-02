@@ -5,7 +5,9 @@
 use csrs::prelude::*;
 use csrs::ui::{self, Accent, Cell, MenuEntry, Toast, Tone, Window, act};
 
-use crate::{config, session, speedo};
+use csrs::timer::speed;
+
+use crate::{config, session};
 
 const K_OPEN: &str = "bhop_window_open";
 /// Speed cap presets in the window (0 = off).
@@ -41,7 +43,7 @@ fn window(ctx: &Ctx, p: Player) -> Window {
     let cfg = config::get(ctx);
     let s = session(ctx);
     let on_off = |b: bool| t(ctx, p, if b { "ui_on" } else { "ui_off" }, &[]);
-    let cap = if s.speed_cap > 0.0 { speedo::units(s.speed_cap) } else { on_off(false) };
+    let cap = if s.speed_cap > 0.0 { speed::units(s.speed_cap) } else { on_off(false) };
     let mut w = Window::new(t(ctx, p, "ui_title", &[]))
         .subtitle(t(ctx, p, "ui_subtitle", &[("auto", &on_off(s.auto_bhop)), ("cap", &cap)]))
         .accent(Accent::Teal)
@@ -49,7 +51,7 @@ fn window(ctx: &Ctx, p: Player) -> Window {
         .grid(
             t(ctx, p, "ui_you", &[]),
             [
-                Cell::new(title(ctx, p, "speed")).active(speedo::enabled(p, cfg.speedometer_default)).on_click(run("speed", &[])),
+                Cell::new(title(ctx, p, "speed")).active(speed::enabled(p, cfg.speedometer_default)).on_click(run("speed", &[])),
                 Cell::new(title(ctx, p, "speedreset")).on_click(run("speedreset", &[])),
             ],
         );
@@ -153,7 +155,8 @@ fn bhop_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let name = t(ctx, p, "hub_bhop", &[]);
     if !crate::active(ctx) {
-        if crate::match_in_progress(ctx).is_some() {
+        // Not while another mode can't be interrupted (a match being played).
+        if csrs::modes::busy(ctx, "bhop").is_some() {
             return Vec::new();
         }
         return vec![MenuEntry::action(name, "bhop").id("bhop").subtitle(t(ctx, p, "hub_bhop_off", &[])).icon("exojump").mode().order(20)];
