@@ -42,6 +42,7 @@ pub mod teams;
 pub mod time;
 pub mod trace;
 pub mod ui;
+pub mod weapons;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[doc(hidden)]
