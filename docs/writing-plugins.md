@@ -1,0 +1,565 @@
+# Writing plugins
+
+The reference for plugin authors. New here? Start with
+[getting started](getting-started.md).
+
+## The `csrs` tool: new, check, test, build
+
+`crates/csrs-cli` is the plugin author's tool (`cargo install --path crates/csrs-cli`,
+or `cargo run -p csrs-cli --`). It builds plugins exactly the way a server does
+(same generated package and flags, `crates/csrs-build`), in a shared cache
+(`~/.cache/csrs`) so the SDK compiles once:
+
+```sh
+csrs new retakes            # a plugin folder from the template (Cargo.toml + manifest,
+                            # plugin.rs with two actions and tests, lang/en.toml, lang/pt.toml)
+csrs new retakes --file     # the same as one retakes.rs
+csrs check retakes          # manifest, capabilities the code seems to need, compiles
+csrs test retakes           # the plugin's tests against a fake server
+csrs build retakes --strip  # dist/retakes/ (retakes.so + lang/...), ready for plugins/
+```
+
+`csrs build` also writes the plugin's `Cargo.lock` (the exact dependency
+versions it was built and tested with): ship it with the plugin's source, and
+servers build it with those versions (`--locked`). If it no longer fits (the
+plugin's Cargo.toml changed, or the server's csrs SDK did), the server says so
+and builds with the newest compatible versions instead; `csrs build --update`
+makes a new one.
+
+`csrs check` reads the code for calls that need a capability (`.kick(`,
+`#[event_pre]`...) and warns about undeclared ones; it reads text, so a line
+can opt out with a `// csrs-check: ignore` comment. `csrs build` says which
+glibc the library needs (a server with an older one can't load it).
+
+### Unit tests against a fake server (`csrs::testing`)
+
+The SDK's `testing` feature (turned on by `csrs test`) is a fake host: players,
+permissions, chat and console output, commands, actions, game events, timers,
+convars, stores and other plugins' exports, in memory. The plugin's handlers run
+as they would on a server:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use csrs::testing::TestServer;
+
+    #[test]
+    fn admins_give_coins() {
+        let t = TestServer::start();                 // loads the plugin (#[on_load])
+        let (alice, bob) = (t.player("Alice"), t.player("Bob"));
+        assert!(!t.action(alice, "give", &["#1", "50"]).ok); // needs econ.give
+        t.op(alice);                                 // or t.grant(alice, "econ.give")
+        assert_eq!(t.action(alice, "give", &["#1", "50"]).message, "Bob now has 50 coins");
+        assert!(t.printed_to(bob).iter().any(|l| l.starts_with("+50")));
+        t.chat(bob, "!balance");                     // commands, with the host's checks
+        t.event("player_death", &[("userid", bob.into())]);
+        t.advance(5.0);                              // ticks and timers
+        t.mock_export("ranks", "points", |steamid: u64| 1200u32); // another plugin
+    }
+}
+```
+
+Entities, pawns, teams and anything read from game memory are not simulated
+(they come back empty), nor the HUD, sounds or voice: keep that code thin and
+test the logic around it. `examples/plugins/econ` and the template have tests.
+
+## Writing a plugin
+
+### Plugin layout
+
+The recommended form is a folder; everything the plugin owns lives in it:
+
+```
+plugins/slay/
+  plugin.rs        # the code (or src/lib.rs + src/*.rs for bigger plugins)
+  Cargo.toml       # [package] (version, authors, manifest) and extra [dependencies]; csrs is provided
+  config.toml      # its settings: made from Default with comments (see Settings below)
+  lang/en.toml     # translations (lang/pt.toml, lang/de.json, ...)
+  data/            # the plugin's persistent store and files
+```
+
+Also supported: a single `plugins/slay.rs` (config in `configs/plugins/`, data in
+`data/slay/`), a prebuilt `plugins/slay.so`, or a folder with a prebuilt
+`slay.so`. If several exist with the same name: folder > `.so` > `.rs`.
+
+A complete plugin in one file:
+
+```rust
+//! ```cargo
+//! [dependencies]
+//! rand = "0.8"          # optional: any crates.io dependency
+//! ```
+use csrs::prelude::*;
+
+plugin! { name: "Hello", author: "you" }
+
+permissions! {
+    "hello.use" => { default: true, description: "Use !hello" },
+}
+
+#[command("hello", permission = "hello.use")]
+fn hello(ctx: &mut Ctx) -> CmdResult {
+    let n = ctx.kv().incr("hellos")?;          // survives hot reloads
+    ctx.reply(format!("Hello! (#{n})"));
+    Ok(())
+}
+
+#[event("player_death")]
+fn on_death(ctx: &mut Ctx, ev: &Event) -> Result<()> {
+    if let Some(victim) = ev.player("userid") {
+        ctx.schedule_in(Duration::from_secs(3), "comfort", &victim)?;   // by name, survives reloads
+    }
+    Ok(())
+}
+
+#[handler]
+fn comfort(_ctx: &mut Ctx, player: Player) {
+    player.print_chat("Unlucky!");
+}
+```
+
+Bigger plugins can be a normal cargo project in `plugins/<name>/`
+(`crate-type = ["cdylib"]`, `csrs = { path = "../../sdk/csrs" }`), or a
+prebuilt `<name>.so`. Prebuilt plugins must be linked with
+`-C link-arg=-Wl,-Bsymbolic` (see `.cargo/config.toml`) so they can be fully
+unloaded on reload; the host builds `.rs` and project plugins that way
+automatically.
+
+### Handlers
+
+| Attribute | Runs when | Extra parameters |
+|---|---|---|
+| `#[command("name", permission, usage, description, min_args, who)]` | `cr_name` in console, `!name` / `/name` (silent) in chat | `Args` |
+| `#[command_listener("jointeam")]` (or `"*"`) | before any command, including game commands; can block | `Args` |
+| `#[event("player_death")]` or `#[event] fn f(ctx, ev: EventPlayerDeath)` | a game event fired | `Event` / typed event |
+| `#[event_pre(...)]` | before a game event fires; can modify or block | `Event` / typed event |
+| `#[handler]` | a timer, `post` or menu choice targets it by name | payload (any serde type) |
+| `#[export]` | another plugin calls `ctx.call("<plugin>", "<name>", &req)` | request (serde) → `Result<Reply>` |
+| `#[on_take_damage]` | before damage is applied; can change or block it | `Damage` |
+| `#[entity_output("func_button", "OnPressed")]` (either may be `"*"`) | before an entity output fires; can block | `Output` |
+| `#[on_entity_created]` / `#[on_entity_spawned]` / `#[on_entity_deleted]` | entity lifecycle | `Entity` |
+| `#[on_load]` / `#[on_unload]` | plugin (re)loads / unloads (`ctx.is_reload()`) | |
+| `#[on_player_connect]` / `#[on_player_disconnect]` / `#[on_player_authorized]` | player joins / leaves / Steam-validated | `Player` |
+| `#[on_map_start]` / `#[on_map_end]` / `#[on_tick]` | map change / every frame | |
+
+Handlers return `()`, `Result<()>`, `CmdResult` or (for hooks and listeners)
+`HookResult` / `Result<HookResult>`: `Continue`, `Changed`, `Handled` (block)
+or `Stop` (block and skip other plugins). Errors and panics are caught, logged,
+and shown to the command caller. Commands can require a minimum argument
+count (`min_args = 2`) and restrict `who = "player"` or `"console"`; admins can
+remap any command's permission node in `configs/command_overrides.toml`.
+
+### State (host-owned)
+
+| API | Lifetime |
+|---|---|
+| `ctx.kv()` | memory; survives hot reloads, cleared on server restart |
+| `ctx.store()` | disk (`data/<plugin>/store.json`); survives restarts |
+| `player.data()` | per player; cleared on disconnect |
+| `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below) |
+| `ctx.files()` | the plugin's own files in its data folder (see below) |
+| `ctx.schedule_in/every(time, "handler", &payload)` | host timers; survive reloads |
+| `ctx.spawn(..)` + `ctx.poster().post("handler", &v)` | background work; joined on unload |
+
+Values are MessagePack-encoded serde types, so a new plugin version can read
+what the old one stored. Globals/statics are wiped on every reload, as with
+Workers.
+
+### Settings: `config.toml`, and `crs_<plugin>_<setting>` for server.cfg
+
+Two kinds of console names: `cr_<command>` are commands people run (`cr_ban`,
+`cr_plugins`; `!ban` in chat), `crs_<plugin>_<setting>` are plugin settings,
+what goes in `server.cfg` or a map cfg to configure a plugin
+(`crs_match_knife_round 0`).
+
+```rust
+/// Retakes settings.                         // -> the file's first comment
+#[derive(Serialize, Deserialize, Config)]
+#[serde(default)]
+struct Settings {
+    /// Seconds before the bomb is planted.   // -> the comment above the setting
+    plant_after: u32,
+    /// The stats service's token.
+    #[config(secret)]                         // never a console variable
+    stats_token: String,
+    /// Sites in rotation.
+    sites: Vec<String>,                       // lists stay in the file
+}
+let s = ctx.config::<Settings>()?;            // the current values; cheap
+
+#[on_config_change]                           // a setting changed (cfg, console, file edit)
+fn changed(ctx: &mut Ctx, settings: Vec<String>) { /* re-read what you keep */ }
+```
+
+- **`config.toml` holds the starting values.** `plugins/<name>/config.toml`
+  (single-file plugins: `configs/plugins/<name>.toml`), made from `Default` the
+  first time with every setting's comment. Settings a newer version adds are
+  appended; values, order and the admin's own comments are never touched
+  (settings without a comment get theirs). Plugins never write values to it.
+- **`crs_<plugin>_<setting>` holds the current value.** Every plain setting
+  (true/false, number, text) is a console variable, made by the core from
+  `config.toml` when the server starts, before `autoexec.cfg` / `server.cfg`
+  run, so those (and map cfgs, the console, RCON) can set it. Its type comes
+  from the Rust type (64-bit numbers are kept whole as text).
+- **Changes from cfg files and the console are temporary**: they last until the
+  server restarts and don't touch `config.toml`, so a mode's cfg (practice, a
+  scrim) can't leak into the saved settings. `cr_settings <plugin>` shows the
+  current values and which ones differ from the file; `cr_settings <plugin>
+  save` writes them to `config.toml`, `reset` goes back to it. Editing
+  `config.toml` applies the edited settings within a second.
+- **The plugin hears about every change** through `#[on_config_change]`;
+  `ctx.config()` always returns the current values.
+- **Secrets** (`#[config(secret)]`, and names like `*token*`, `*password*`,
+  `*secret*`, `*api_key*`, `*webhook*`) stay in `config.toml` only; they are
+  marked there so the core skips them even before the plugin loads.
+- A plugin's very first start has no `config.toml` yet, so `server.cfg` can set
+  its settings from the next start on. One settings struct per plugin (a
+  second one shares the same file and gets a warning).
+
+### Files
+
+`ctx.files()` is the plugin's own folder for files (`plugins/<name>/data/`,
+single-file plugins `data/<name>/`): `read`, `read_string`, `write` (atomic:
+a crash never leaves half a file), `append`, `list`, `remove`, `size`,
+`exists`. Names are relative paths inside the folder; `..` and absolute paths
+are refused, so a name typed by a player can't reach other files. It survives
+reloads and restarts; use it from `ctx.spawn` for big files.
+
+### Generated classes and typed events
+
+`csrs::schema` has typed wrappers for ~700 game classes (4,700+ fields) and
+~180 enums, generated from the game's schema dump by `tools/schemagen/gen.py`
+(`python3 tools/schemagen/gen.py` after refreshing `schema/server.json`).
+Offsets are resolved by name at runtime, never baked in, so they survive most
+CS2 updates. `csrs::events` has all 273 game events as typed structs (player
+and entity keys have setters for pre-hooks). Vectors and arrays of structs
+(`damage_list()`, `attributes()`, ...) are `StructVector<T>` / `StructArray<T>`,
+sized from the running game's schema (`T::class_size()`).
+
+Engine functions that CS2 exposes to VScript can be looked up by name, which
+survives updates better than signatures: `entity.script_function("SetGravity")`
+returns the native pointer (`this` first). `Entity::set_name` uses this.
+
+```rust
+use csrs::prelude::*;
+use csrs::schema::*;
+
+#[event]                                   // event name comes from the type
+fn on_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
+    info!("{:?} killed {:?} with {}", ev.attacker().map(|p| p.name()), ev.userid().map(|p| p.name()), ev.weapon());
+}
+
+let c = CCSPlayerController::from(player.controller()?);
+let pawn = c.player_pawn()?;
+pawn.set_health(pawn.health() + 25);       // networked setters notify clients
+for w in pawn.weapon_services()?.my_weapons().iter().flatten() {
+    info!("{} clip {}", w.as_entity().classname(), w.clip1());
+}
+if pawn.move_type() == MoveType_t::MOVETYPE_WALK { pawn.set_move_type(MoveType_t::MOVETYPE_NOCLIP); }
+let money = c.in_game_money_services().map(|m| m.account());
+```
+
+### On-screen UI (`csrs::ui`)
+
+A shared UI kit drawn from one Panorama layout (the `csrs_ui` Workshop addon,
+built from `addon/`, published once). Plugins describe what to show; the host
+draws it per player and runs your `#[handler]` with the payload you attached
+when something is clicked, like menus. Parts are independent, so one plugin can
+own a player's window while another shows the info panel.
+
+| | |
+|---|---|
+| `Window` | tabs, filter chips, text, picture tiles (maps/weapons), list rows with buttons, a button grid, pager, footer; accent, position, width |
+| `Status` | strip at the top: badge, 4 segments, hint |
+| `Info` | side panel: key/value lines and a progress bar |
+| `Toast` | stacked notifications (bottom right) |
+| `Banner` | big title ("KNIFE ROUND") |
+| `Prompt` | question with up to 5 clickable options (votes, confirmations) |
+
+```rust
+use csrs::ui::{self, act, Accent, Row, Tile, Toast, Window};
+
+#[command("maps")]
+fn maps(ctx: &mut Ctx, p: Player) -> CmdResult {
+    if !ui::enabled(p) {
+        return Ok(chat_menu(ctx, p)?);                     // no addon, or the player typed !hud
+    }
+    Window::new("Vote a map")
+        .accent(Accent::Gold)
+        .tile(Tile::new("Mirage").map("de_mirage").on_click(act("vote_map", &"de_mirage")))
+        .tile(Tile::new("Inferno").map("de_inferno").on_click(act("vote_map", &"de_inferno")))
+        .row(Row::new("AK-47").weapon("ak47").button("Buy", act("buy", &"weapon_ak47")))
+        .show(p);
+    Toast::new("Voting open").text("Pick a map").show(p);
+    Ok(())
+}
+
+#[handler]
+fn vote_map(ctx: &mut Ctx, map: String) -> Result<()> { ... }   // ctx.caller() = who clicked
+```
+
+`!hud` (built in) turns the kit off for a player; `ui::enabled(p)` then returns
+false so plugins can use chat menus. The practice plugin (window, status strip,
+pop-time toasts), the match plugin (veto board with map tiles, side prompt,
+knife/live banners, an info panel with phase, ready counts, score and series)
+and the inventory plugin ("loadout updated" toasts) use it. Settings: `ui_enabled` / `ui_layout` in `core.toml`.
+
+### Actions: one declaration, every surface
+
+Declare what your plugin can do once; csrs derives the console command, the
+chat command, the in-game UI and the HTTP API from it, so they always agree.
+
+```rust
+use csrs::action::{Outcome, Rest, Span, View, Row, Link};
+
+/// Ban a player.
+#[action(group = "players", permission = "admin.ban", image = "i-ban_global",
+         confirm = "Ban {target} for {length}?", danger, aliases = "b")]
+fn ban(ctx: &mut Ctx, target: Player,
+       #[param(presets = "30m,1d,7d,perm")] length: Span,
+       #[param(presets = "Cheating,Toxic,Griefing")] reason: Option<Rest>) -> Outcome {
+    // ... do it ...
+    Outcome::ok(format!("Banned {}", target.name()))
+}
+
+/// Current bans.
+#[view(group = "players", image = "i-ban_global", permission = "admin.bans")]
+fn bans(ctx: &mut Ctx, #[param(default = "1")] page: u32) -> View {
+    View::new("Bans").row(Row::new("Bob").subtitle("Toxic · 6d left")
+        .link(Link::new("Unban", "unban", &["76561198000000000"]).danger()))
+}
+```
+
+| Surface | What you get |
+|---|---|
+| Console / chat | `cr_ban <target> <length> [reason...]` and `!ban ...`: parsing, usage and errors from the parameter types |
+| UI | typing the command without its arguments opens its form: a page for what needs a list (players, picture tiles), then everything else on one screen (a row of buttons per parameter, typing in chat for anything not listed, and the button that runs it), then the result as a toast. The same form opens from tiles and buttons that name the action. Every action is also on the "Commands" page of `!menu`, and the ones that take a player on its "Players" page |
+| HTTP API | `POST /api/<plugin>/ban` with `{"target": "#3", "length": "1d"}`; views are `GET /api/<plugin>/bans?page=2`; `GET /api` and `/api/openapi.json` describe everything |
+
+Parameter types: `Player` (one online player), `Players` (`@all`, `@ct`...),
+`SteamId` (SteamID64 / `STEAM_X:Y:Z` / `[U:1:N]` / online player), `String`
+(one word), `Rest` (the rest of the line), numbers, `bool`, `Span` (`30m`,
+`7d`, `perm`), `Option<T>` (optional). `#[param(...)]`: `title`, `desc`,
+`default`, `choices = "a,b"` (only those), `presets = "a,b"` (suggestions),
+`min`, `max`. Action options: `group`, `permission`, `image`, `confirm`
+(`{param}` placeholders), `danger`, `aliases`, `hidden = "ui,api,chat,console"`,
+`order`, `player_only`, `title`, `summary` (default: the doc comment),
+`when = "fn"` (`fn(&Ctx) -> bool`: shown in the UI/API only while true, e.g. a
+feature switched off in config). `min`/`max` are enforced on every surface.
+`csrs::action::surface()` tells an action where it was run from (`console`,
+`chat`, `ui`, `api`); views can have an intro paragraph (`View::text`).
+Translations: `action.<name>`, `action.<name>.summary`, `action.<name>.confirm`,
+`action.<name>.<param>` in the plugin's lang files.
+
+Custom screens stay possible (`csrs::ui` windows), and windows opened from the
+hub take the hub's frame (size and position) unless they call `.floating()`,
+so everything looks like one app. The HTTP API runs calls as the server
+console and listens on `api_bind` from core.toml (`127.0.0.1:27080` by
+default). Out of the box it has **no authentication**, so it protects itself:
+it only answers on this machine, and refuses requests from web browsers and for
+other host names (so a web page opened on the server can't use it). Set
+`api_token` (16+ characters) in core.toml and every request needs
+`Authorization: Bearer <token>`; only then can `api_bind` be a public address
+(the API refuses to start otherwise) and browsers call it.
+
+### The `!menu` hub
+
+Every csrs server has `!menu` (one key opens and closes it: `bind n cr_menu`).
+It is the players' menu, so it is **curated, not generated**: an action is a
+command and an API endpoint, and it is on the menu only if its plugin puts a
+tile there. That keeps it small however many plugins are loaded.
+
+- **Sections, not plugins.** Tiles go in **Play** (the default: things to do),
+  **Me** (personal: skins, settings) or **Admin**. There is no tab per plugin,
+  and no tabs at all when only one section has tiles.
+- **What matters now comes first.** A `highlight`ed tile (the running mode,
+  "your turn") is lit and sorted first. Entries are recomputed each time the
+  menu opens, so they follow the game state; keep the function cheap (no disk).
+- **One home per thing.** A plugin with its own window puts one tile that opens
+  it, and its features live there, not also as menu pages.
+- **Permissions decide.** A tile for an action or a group only shows to players
+  who may run it; `.permission(..)` hides any tile.
+
+```rust
+use csrs::ui::{act, MenuEntry};
+
+#[menu_entries]                       // called when a player opens the hub
+fn entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
+    vec![
+        // Your own window (a back arrow to the hub is added for you).
+        MenuEntry::new("Shop", act("open_shop", &())).id("shop").subtitle("Buy weapons").weapon("ak47"),
+        // One action: runs it, asking for its parameters first.
+        MenuEntry::action("Spray", "spray").section("me").icon("sticker"),
+        // A page listing one group of your actions.
+        MenuEntry::group("Maps", "maps").section("admin").icon("votechangelevel"),
+    ]
+}
+```
+
+The host adds three tiles of its own: **Players** (Admin: pick a player, then
+see everything you may do to them, from every plugin, i.e. every action whose
+first parameter is a required player), **Commands** (everything you may run,
+by plugin: the UI's `!help`) and **On-screen UI** (turn the kit off).
+
+The server owner has the last word in `configs/menu.toml` (written on first
+run): the sections and their order, and per tile (`<plugin>.<id>`) its section,
+order, title or `hidden`; `hide = ["demo.*"]` drops a whole plugin. `cr_menu
+<slot>` in the server console lists the tiles a slot sees with their ids.
+
+Pictures: `.weapon(..)`, `.map(..)`, `.icon(..)` (the game's ~500 UI icons,
+listed in `addon/ui_icons.txt`), `.glyph("5v5")`, or your own:
+`Image::custom("logo")` for a PNG the addon ships (`addon/README.md` has how,
+the limits, what the game does and doesn't show, and what it costs on every
+player's machine). Players without the UI kit
+get the same tiles as a chat menu. `ui::open_hub(p)` opens it from code.
+
+The menu's own words (Players, Commands, Cancel...) follow each player's game
+language: English and Portuguese are built in, and
+`configs/lang/<language>.toml` (`de.toml`, ...) changes them or adds a
+language (keys in `crates/csrs-core/lang/en.toml`).
+
+### Custom layouts (`csrs::hud`)
+
+For a plugin that ships its own Panorama layout (own addon): `Hud::get(layout)`
+finds or creates its `custom_hud_layout` entity; `set_class` / `set_text` /
+`capture` per player or for everyone; clicks arrive in `#[on_hud_click]`.
+csrs clears a slot's HUD state when a new player takes it.
+
+Related: `Entity::spawn_with(&[("key", "value")])` spawns with keyvalues,
+`player.run_command("noclip")` runs a csrs command as that player (next frame),
+and `entity.script_function("SetGravity")` finds any function the game exposes
+to VScript.
+
+### Menus, translations, colours
+
+```rust
+Menu::new("Pick a weapon")
+    .item("AK-47", "give_weapon", &"weapon_ak47")?
+    .disabled("AWP (VIP only)")
+    .center()                         // or chat (default) / console
+    .show(player)?;
+
+#[handler]
+fn give_weapon(ctx: &mut Ctx, weapon: String) -> Result<()> {
+    let p = ctx.caller().player().ok_or("no player")?;
+    p.give_item(&weapon);
+    Ok(())
+}
+```
+
+Players choose with `!1`..`!9` (8/9 page, 0 exits) or the bindable
+`cr_1`..`cr_0`. Menus are host-owned, so they survive hot reloads.
+
+`ctx.t(Some(player), "welcome", &[("name", &player.name())])` looks the key up
+in `lang/<player language>.toml|json` (from their `cl_language`), falling back
+to English. Chat text accepts colour tags: `"{green}+100{default} coins"`
+(see `csrs::colors`).
+
+### ConVars and plugin-to-plugin calls
+
+```rust
+ctx.create_convar("slay_max", ConVarKind::Int, 3, "max slays per round")?;   // in #[on_load]
+let max: i32 = ctx.convar_as("slay_max").unwrap_or(3);
+ctx.set_convar("mp_roundtime", 2.5);
+player.replicate_convar("sv_cheats", "1");           // only that client
+
+// plugins/econ/plugin.rs
+#[export]
+fn balance(ctx: &mut Ctx, steamid: u64) -> Result<i64> { ... }
+// any other plugin
+let coins: i64 = ctx.call("econ", "balance", &player.steamid())?;
+```
+
+Plugin ConVars are removed on unload and keep their value across hot reloads.
+
+### Game access
+
+`ctx.players()`, `ctx.targets("@ct" | "@all" | "#3" | "name")` (respects
+immunity), `Player` (name, steamid, team, health, pawn, print_chat/center/alert/
+center_html/console, kick, client_command, language, give_item,
+remove_weapons, drop_active_weapon, switch_team, slay, replicate_convar,
+set_listen/set_voice_muted, play_sound, has_permission, immunity), `Pawn`
+(health, armor, kill, teleport, active_weapon), `Controller` (team,
+change_team, switch_team, respawn), entities (`ctx.create_entity`,
+`spawn`, `remove`, `accept_input`, `ctx.entities_by_class`), raw usermessages
+(`ctx.send_usermessage(name, protobuf_bytes)`), and schema access on any
+`Entity`: `ent.get::<i32>("CBaseEntity", "m_iHealth")` / `ent.set(...)`
+(networked fields are marked changed automatically).
+
+## The manifest: what a plugin is, needs and may do
+
+Every plugin describes itself in its Cargo.toml (a single-file plugin, or a
+folder without Cargo.toml, in the ```` ```cargo ```` block at the top of its
+code):
+
+```toml
+[package]
+version = "1.2.0"
+authors = ["Jane <jane@example.com>"]
+description = "Retake rounds"
+license = "MIT"
+repository = "https://github.com/jane/retakes"
+
+[package.metadata.csrs]
+csrs = ">=0.1"                          # optional: csrs versions it works with
+capabilities = ["entities", "convars"]  # what it may do
+
+[package.metadata.csrs.dependencies]    # other plugins, by their name in plugins/
+econ = "1"                                       # required
+match = { version = ">=1.0", optional = true }   # used if installed
+```
+
+`plugin!` embeds the Cargo.toml in the library, so a prebuilt `.so` carries its
+manifest too, and csrs reads it before any of the plugin's code runs.
+
+**Dependencies.** A plugin whose required dependency is not installed, failed
+to load, or is loaded in a version that doesn't match is not loaded; the
+reason is in the log, `cr_plugins list/info/errors`, the admin Plugins page and
+`GET /api/plugins`. One whose dependencies are still compiling waits for them
+and loads right after. Optional dependencies only decide the order (two plugins
+may optionally use each other; match and practice do). A plugin that other
+loaded plugins require can't be unloaded (`cr_plugins unload` says who needs
+it); deleting its files unloads them first, and they come back when it does.
+Calls between plugins still go through `ctx.call`, which fails quietly when the
+other plugin isn't there.
+
+**Capabilities.** Most of the API is open to every plugin: chat and centre
+text, menus, the UI kit, actions, stores, timers, events, reading players and
+entities, calling other plugins, its own convars. The rest needs a capability:
+
+| capability | allows |
+|---|---|
+| `server_commands` | `ctx.server_command`, `Player::run_command` |
+| `client_commands` | `Player::client_command`, `Player::play_sound` |
+| `kick` | `Player::kick` |
+| `convars` | `ctx.set_convar` on convars the plugin didn't create, `replicate_convar` |
+| `entities` | creating, spawning, removing and renaming entities, `accept_input` |
+| `usermessages` | `send_usermessage` |
+| `voice` | `set_listen`, `set_voice_muted` |
+| `permissions` | `ctx.set_user_group` |
+| `hud` | `csrs::hud` (raw `custom_hud_layout` control; the UI kit needs nothing) |
+| `hooks` | `#[event_pre]`, `#[command_listener]`, `#[on_take_damage]`, `#[entity_output]`, `#[on_check_transmit]`, `#[on_client_usermessage]`, `#[on_hud_click]` |
+
+An undeclared call is refused (it does nothing and returns false/none) and the
+log says once which capability to add; undeclared hook handlers aren't
+registered. A plugin with no `[package.metadata.csrs]` at all is not checked
+(plugins from before manifests); csrs warns about it when it loads.
+
+This makes what a plugin does visible and catches mistakes. **It is not a
+sandbox**: a plugin is native code inside the server process and can read and
+write game memory directly. Only install plugins you trust, from source you
+can read.
+
+Other plugins can read all of this with `ctx.plugins()`.
+
+**How a plugin was built.** Every plugin carries its own copy of the SDK (and
+of the parts of Rust's standard library it uses): about 0.7 MB per plugin, and
+0.7–2 MB of memory each in practice. Rust has no stable binary interface
+between separately built libraries, so plugins only share the C-level host
+table and copy data between each other (`ctx.call`). `plugin!` records the SDK
+version, its API level (how many host functions it knows) and the compiler;
+`cr_plugins info` shows them, and whether the plugin was installed as source
+(rebuilt with this server's SDK) or as a compiled `.so` (keeps the SDK it was
+built with until its author rebuilds it). `strip_plugins = true` in core.toml
+builds plugins without debug info: about 10x smaller files, but crash
+backtraces lose file and line numbers.
