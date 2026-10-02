@@ -981,7 +981,17 @@ pub fn mapped_plugin_libraries(loaded_dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
+static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True from the moment csrs starts unloading every plugin (server shutdown).
+pub fn shutting_down() -> bool {
+    SHUTTING_DOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// csrs is unloading (the server is shutting down): every plugin, which can
+/// tell with `ctx.is_shutdown()`.
 pub fn unload_all() {
+    SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
     // Dependents first: reverse load order.
     let keys: Vec<String> = with_core(|core| {
         core.plugins.blocked.clear();

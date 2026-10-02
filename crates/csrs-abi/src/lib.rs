@@ -563,4 +563,7 @@ pub struct HostApi {
     /// `SERVER_*` operation with a JSON payload; results that carry data go
     /// to `sink` (JSON). Returns `SERVER_OK`, `SERVER_QUEUED`, ...
     pub server: unsafe extern "C" fn(plugin: u32, op: u32, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32,
+    /// True while csrs itself is unloading (the server is shutting down): the
+    /// game world may already be torn down.
+    pub shutting_down: unsafe extern "C" fn() -> bool,
 }

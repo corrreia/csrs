@@ -900,6 +900,10 @@ unsafe extern "C" fn t_server_command(cmd: Str) {
     let c = unsafe { s(cmd) }.trim().to_string();
     with(|st| st.server_commands.push(c));
 }
+unsafe extern "C" fn t_shutting_down() -> bool {
+    false
+}
+
 unsafe extern "C" fn t_server(_plugin: u32, op: u32, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
     let bytes = unsafe { payload.as_slice() };
     let req: serde_json::Value = if bytes.is_empty() {
@@ -1390,6 +1394,7 @@ static TEST_API: HostApi = HostApi {
     perms_set_group: t_perms_set_group,
     plugins_info: t_plugins_info,
     server: t_server,
+    shutting_down: t_shutting_down,
 };
 
 #[cfg(test)]
