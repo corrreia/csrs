@@ -51,7 +51,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::rng::Rng;
 use crate::schema::{CBaseEntity, CCSPlayerPawn, CCSPlayer_ItemServices, CEconEntity, EntityClass, SchemaClass};
-use crate::{Ctx, Entity, Player, Team};
+use crate::{Ctx, Entity, Player};
 
 // ---------------------------------------------------------------------------
 // Sides and categories
