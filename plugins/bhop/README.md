@@ -16,9 +16,11 @@ Bunny hop mode and movement tools for csrs.
 - **Speed cap** (optional): anyone faster than it horizontally is slowed down
   to it, right after each jump and at every update.
 - **Game modes**: the start tile is in the shared "Game mode" folder of
-  `!menu`. Starting replaces an idle mode (`csrs::modes::take_over`), never a
-  match in progress. While bhop mode is on, one lit **Bhop** tile opens the bhop
-  window (speedometer, and the mode's switches for admins).
+  `!menu` (hidden while another mode is busy). `!bhop` is the mode's
+  `#[action(mode)]`: csrs asks before stopping another running mode and
+  refuses while one is busy (a match being played). While bhop mode is on, one
+  lit **Bhop** tile opens the bhop window (speedometer, and the mode's switches
+  for admins).
 
 Auto bhop is server-wide. CS2 reads `sv_autobunnyhopping` in the movement code
 it shares between the server and client prediction, and it has no per-player
@@ -42,10 +44,12 @@ so their client predicts the same), which the SDK doesn't offer.
 
 Each one is also `cr_<name>` in the console and `POST /api/bhop/<name>`. The
 admin switches last until the mode ends; the next start begins from the
-settings again.
+settings again. `!speed`, `!speedometer` and `!sr` are names other movement
+modes may share: they go to the mode that is running.
 
-Exports: `mode_busy(()) -> bool` (only with `protect_mode`), `mode_stop(reason)
--> bool`, `is_active(()) -> bool`.
+Exports (the game-mode convention, `csrs::modes`): `mode_active(()) -> bool`,
+`mode_busy(()) -> bool` (only with `protect_mode`), `mode_stop(reason) ->
+bool`.
 
 ## Settings (`config.toml`, or `crs_bhop_<name>` in server.cfg)
 
@@ -65,11 +69,14 @@ Exports: `mode_busy(()) -> bool` (only with `protect_mode`), `mode_stop(reason)
 | `hop_chain_secs` | 1.0 | Jumps closer than this continue the hop streak |
 | `ui_enabled` | true | Use the UI kit (status strip, window) |
 
-## Modules other plugins can share
+## Built on the SDK
 
-- `speedo.rs`: speedometer and speed cap (per-player stats, drawing,
-  `capped`/`enforce_cap`). It doesn't depend on the rest of the plugin.
-- `cfgfile.rs`: runs a mode's cfg file with a built-in fallback.
+- `csrs::timer::speed`: horizontal speed, the cap maths and the per-player
+  speedometer numbers (last jump, best speed, hop streak);
+  `csrs::timer::game::enforce_cap` slows a player down to the cap.
+  `speedo.rs` only draws them (status strip or centre text).
+- `csrs::cfgfile`: runs the enter and exit cfg files with a built-in fallback.
+- `csrs::modes`: the game-mode convention.
 
 ## Inspired by / credits
 

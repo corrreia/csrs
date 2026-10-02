@@ -8,9 +8,14 @@
 //! for players without the kit; `!speed` turns it on or off per player. An
 //! optional speed cap slows down anyone faster than it.
 //!
-//! Game modes: the start tile is in the shared "Game mode" folder, and
-//! starting replaces any idle mode (`csrs::modes::take_over`), never a match
-//! in progress. Exports `mode_busy`, `mode_stop` and `is_active`.
+//! Game modes: the start tile is in the shared "Game mode" folder and `!bhop`
+//! is the `#[action(mode)]`: the core asks before stopping another running
+//! mode and refuses while one is busy (a match being played). Exports
+//! `mode_active`, `mode_busy` and `mode_stop` (`csrs::modes`).
+//!
+//! The speed maths, per-player numbers and the speed cap are
+//! `csrs::timer::speed` / `csrs::timer::game`; the cfg files run through
+//! `csrs::cfgfile`. `speedo.rs` only draws.
 //!
 //! Auto bhop is server-wide: CS2 reads `sv_autobunnyhopping` in the shared
 //! movement code (server and client prediction) and has no per-player switch.
@@ -20,9 +25,9 @@
 //! README.md, "Inspired by / credits". No code was copied from them.
 
 use csrs::prelude::*;
+use csrs::timer::{game, speed};
 use std::collections::HashMap;
 
-mod cfgfile;
 mod config;
 mod speedo;
 mod ui;
@@ -41,9 +46,6 @@ permissions! {
 /// Built-in copies of the cfg files, used if they were deleted.
 const DEFAULT_ENTER: &str = include_str!("cfg/bhop.cfg");
 const DEFAULT_EXIT: &str = include_str!("cfg/bhop_exit.cfg");
-
-/// States of the match plugin in which bhop mode can't start (a match is being played).
-const MATCH_IN_PROGRESS: &[&str] = &["knife", "side_choice", "live", "paused"];
 
 const K_ACTIVE: &str = "active";
 const K_SESSION: &str = "session";
@@ -95,22 +97,6 @@ fn set_session(ctx: &Ctx, s: &Session) {
     ui::redraw_all(ctx);
 }
 
-/// The match plugin's state when a match is being played (missing plugin = none).
-pub fn match_in_progress(ctx: &Ctx) -> Option<String> {
-    let state: Result<String> = ctx.call("match", "state", &());
-    state.ok().filter(|s| MATCH_IN_PROGRESS.contains(&s.as_str()))
-}
-
-/// This plugin's key (its folder name in plugins/).
-fn my_key(ctx: &Ctx) -> String {
-    ctx.plugin_dir().file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty()).unwrap_or("bhop").to_string()
-}
-
-/// A plugin's display name, by key.
-fn plugin_name(ctx: &Ctx, key: &str) -> String {
-    ctx.plugins().into_iter().find(|p| p.key == key).map(|p| p.name).filter(|n| !n.is_empty()).unwrap_or_else(|| key.to_string())
-}
-
 /// Text in the language of whoever runs the current action.
 fn tr(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
     ctx.t(ctx.caller().player(), key, args)
@@ -152,7 +138,7 @@ fn enter(ctx: &Ctx) {
     let cfg = config::get(ctx);
     let s = Session::from_settings(&cfg);
     let _ = ctx.kv().set(K_ACTIVE, &true);
-    cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
+    csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     set_session(ctx, &s);
     ensure_timer(ctx);
 }
@@ -169,7 +155,7 @@ fn leave(ctx: &Ctx) -> bool {
         ctx.kv().remove(K_REAPPLY);
     }
     let cfg = config::get(ctx);
-    cfgfile::exec(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
+    csrs::cfgfile::exec(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     ui::close_all(ctx);
     if !cfg.speedometer_outside_mode {
         for p in ctx.players().filter(|p| !p.is_bot()) {
@@ -225,19 +211,19 @@ fn bhop_tick(ctx: &mut Ctx) {
     // Translations once per language per update.
     let mut by_lang: HashMap<String, speedo::Labels> = HashMap::new();
     for p in ctx.players() {
-        let Some(pawn) = p.pawn().filter(|pw| pw.is_alive()) else {
+        if game::live_pawn(p).is_none() {
             if !p.is_bot() {
                 speedo::hide(p);
             }
             continue;
-        };
-        if cap > 0.0 {
-            speedo::enforce_cap(&pawn, cap);
         }
-        if p.is_bot() || !speedo::enabled(p, cfg.speedometer_default) {
+        if cap > 0.0 {
+            game::enforce_cap(p, cap);
+        }
+        if p.is_bot() || !speed::enabled(p, cfg.speedometer_default) {
             continue;
         }
-        let Some(r) = speedo::sample(p, now, cfg.hop_chain_secs) else { continue };
+        let Some(r) = speed::sample(p, now, cfg.hop_chain_secs) else { continue };
         let l = by_lang.entry(p.language()).or_insert_with(|| labels(ctx, p));
         speedo::show(p, &r, l, ui::has_kit(ctx, p), now, cfg.center_resend_secs);
     }
@@ -264,18 +250,11 @@ fn require_active(ctx: &Ctx) -> Result<()> {
 }
 
 /// Start bunny hop mode for everyone: auto bhop, air strafing, no stamina, speedometer.
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-exojump", order = 1, when = "is_off",
+#[action(mode, group = "bhop", permission = "bhop.toggle", image = "i-exojump", order = 1, when = "is_off",
          title = "Start bhop", confirm = "Start bunny hop mode for everyone?")]
 fn bhop(ctx: &mut Ctx) -> Result<String> {
     if active(ctx) {
         return Err(tr(ctx, "err_already_active", &[]).into());
-    }
-    if let Some(state) = match_in_progress(ctx) {
-        return Err(tr(ctx, "err_match_in_progress", &[("state", &state)]).into());
-    }
-    let me = my_key(ctx);
-    if let Err(busy) = csrs::modes::take_over(ctx, &me, "bhop starting") {
-        return Err(tr(ctx, "err_mode_busy", &[("mode", &plugin_name(ctx, &busy))]).into());
     }
     enter(ctx);
     let by = ctx.caller().name();
@@ -305,7 +284,7 @@ fn speed(ctx: &mut Ctx, #[param(title = "On")] on: Option<bool>) -> Result<Strin
         return Err(tr(ctx, "err_not_active", &[]).into());
     }
     let cfg = config::get(ctx);
-    let on = on.unwrap_or(!speedo::enabled(p, cfg.speedometer_default));
+    let on = on.unwrap_or(!speed::enabled(p, cfg.speedometer_default));
     speedo::set_enabled(p, on);
     Ok(tr(ctx, if on { "msg_speedo_on" } else { "msg_speedo_off" }, &[]))
 }
@@ -392,8 +371,8 @@ fn on_jump(ctx: &mut Ctx, ev: events::EventPlayerJump) -> Result<()> {
         return Ok(());
     }
     if !p.is_bot() {
-        if let Some(v) = p.pawn().and_then(|pw| pw.velocity()) {
-            speedo::on_jump(p, speedo::horizontal(v), ctx.curtime(), config::get(ctx).hop_chain_secs);
+        if let Some(v) = game::velocity(p) {
+            speed::on_jump(p, speed::horizontal(v), ctx.curtime(), config::get(ctx).hop_chain_secs);
         }
     }
     // Cap right after the take-off (a frame later, outside the movement code).
@@ -409,9 +388,7 @@ fn bhop_cap(ctx: &mut Ctx, slot: i32) {
     if !active(ctx) || cap <= 0.0 {
         return;
     }
-    if let Some(pawn) = Player::from_slot(slot).pawn().filter(|pw| pw.is_alive()) {
-        speedo::enforce_cap(&pawn, cap);
-    }
+    game::enforce_cap(Player::from_slot(slot), cap);
 }
 
 #[on_map_start]
@@ -436,7 +413,7 @@ fn bhop_reapply(ctx: &mut Ctx) {
         // Keep the admins' switches of this run.
         let s = session(ctx);
         let cfg = config::get(ctx);
-        cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
+        csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
         set_session(ctx, &s);
         announce_except(ctx, None, "msg_still_on", &[]);
     }
@@ -445,6 +422,12 @@ fn bhop_reapply(ctx: &mut Ctx) {
 // ---------------------------------------------------------------------------
 // Exports (the game-mode convention, see csrs::modes)
 // ---------------------------------------------------------------------------
+
+/// `bhop::mode_active(()) -> bool`: is bhop mode on?
+#[export]
+fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(active(ctx))
+}
 
 /// `bhop::mode_busy(()) -> bool`: only with `protect_mode` on (free roam
 /// loses nothing when it ends).
@@ -471,12 +454,6 @@ fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
         announce_except(ctx, None, "msg_off_reason", &[("reason", reason)]);
     }
     Ok(true)
-}
-
-/// `bhop::is_active(()) -> bool`
-#[export]
-fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(active(ctx))
 }
 
 #[cfg(test)]
@@ -538,7 +515,7 @@ mod tests {
         let en = keys(EN);
         let prefixes = ["msg_", "err_", "ui_", "hub_", "speedo_"];
         // Literals that look like keys but aren't (player data keys).
-        let not_keys = ["speedo_on", "speedo_stats", "speedo_shown"];
+        let not_keys = ["speedo_shown"];
         let mut missing = BTreeSet::new();
         for src in SOURCES {
             for lit in src.split('"').skip(1).step_by(2) {
@@ -599,10 +576,10 @@ mod tests {
 
     #[test]
     fn builtin_cfgs_parse() {
-        let enter = super::cfgfile::parse(super::DEFAULT_ENTER);
+        let enter = csrs::cfgfile::parse(super::DEFAULT_ENTER);
         assert!(enter.iter().any(|l| l == "sv_enablebunnyhopping 1"));
         assert!(enter.iter().any(|l| l == "sv_staminajumpcost 0"));
-        let exit = super::cfgfile::parse(super::DEFAULT_EXIT);
+        let exit = csrs::cfgfile::parse(super::DEFAULT_EXIT);
         // Everything the mode turns on is turned off again on exit.
         let all_on = super::Session { auto_bhop: true, respawn: true, no_fall: true, speed_cap: 0.0 };
         for c in all_on.commands() {
@@ -646,16 +623,17 @@ mod tests {
         assert!(cmds.iter().any(|l| l == "mp_respawn_on_death_ct 0"), "{cmds:?}");
     }
 
+    /// `!bhop` is the mode action: the core asks before replacing another
+    /// mode and refuses during a match (not simulated by the test server).
     #[test]
-    fn no_bhop_during_a_match() {
+    fn start_is_the_mode_action() {
         let t = TestServer::start();
-        t.mock_export("match", "state", |_: ()| "live".to_string());
-        let admin = t.player("Admin");
-        t.op(admin);
-        let out = t.action(admin, "bhop", &[]);
-        assert!(!out.ok && out.message.contains("live"), "{}", out.message);
-        t.mock_export("match", "state", |_: ()| "warmup".to_string());
-        assert!(t.action(admin, "bhop", &[]).ok);
+        let specs = t.run(|ctx| csrs::__private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).collect::<Vec<_>>());
+        let modes: Vec<&str> = specs.iter().filter(|s| s.mode).map(|s| s.name.as_str()).collect();
+        assert_eq!(modes, ["bhop"]);
+        assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        started(&t);
+        assert!(t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
     }
 
     #[test]

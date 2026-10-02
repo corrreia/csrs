@@ -8,8 +8,5 @@ description = "Bunny hop mode: auto bhop, speedometer, speed cap, respawn, no fa
 [package.metadata.csrs]
 capabilities = ["server_commands"]
 
-[package.metadata.csrs.dependencies]
-match = { version = "*", optional = true }  # no bhop during a match
-
 [dependencies]
 rmp-serde = "1"
