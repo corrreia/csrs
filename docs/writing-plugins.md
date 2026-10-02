@@ -521,6 +521,27 @@ change_team, switch_team, respawn), entities (`ctx.create_entity`,
 `Entity`: `ent.get::<i32>("CBaseEntity", "m_iHealth")` / `ent.set(...)`
 (networked fields are marked changed automatically).
 
+### Shared building blocks
+
+What several game modes need is in the SDK once, so plugins don't each carry
+a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
+
+| Module | For |
+|---|---|
+| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active` |
+| `csrs::cfgfile` | a mode's enter / exit `.cfg` files, run through the console (`exec(ctx, "cfg/x.cfg", include_str!(..))`) |
+| `csrs::weapons` | every CS2 weapon and item (class, item definition, title, category, clip and reserve, side, price), the names people type, giving a whole `Loadout`, ammo refills, per-player weapon `Prefs`; `weapons::alloc` hands out pistol / force / full-buy rounds |
+| `csrs::spawns` | spawn points (`Spot` with team, group and tags), the map's own spawns, a per-map spawn file admins edit, picking (nearest, spread out, away from enemies and out of sight, clusters), editor markers |
+| `csrs::teams` | who plays and who waits (`Roster` with priority places), T:CT ratios, rotating teams after a round (promote the winners, scramble after a streak), moving players, refusing manual team joins |
+| `csrs::timer` | timed movement modes: zones from map triggers and buttons or drawn boxes, runs in ticks with stages and checkpoints, records per map, track and style, time formatting, speeds and jump stats |
+| `csrs::grenades` | throwing a grenade from code through the game's projectile factories (signatures in the core's gamedata, checked with every CS2 update), working out a throw from where someone looks, reading a real throw back |
+| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures), finding a typed name or Workshop link, the running map, how to change to one, recently played maps |
+| `csrs::rng` | a seedable random generator, so tests are deterministic |
+
+State that several plugins share lives in a plugin instead, which the others
+depend on and call: `ranks` (player points, ratings, `duel`, `top`), `rtv`
+(map votes and any other vote: `start_vote`, `start_map_vote`).
+
 ### The server: restarts, holds, notices, events
 
 The supervisor runs the server process (it starts, watches, updates and
