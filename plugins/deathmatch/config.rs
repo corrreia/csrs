@@ -89,7 +89,7 @@ pub struct Settings {
     pub defuse_kit: bool,
     /// Give everyone a Zeus x27.
     pub zeus: bool,
-    /// Primary weapons players can choose (without `weapon_`).
+    /// Primary weapons players can choose (any spelling: "ak47", "weapon_ak47", "ak").
     pub primaries: Vec<String>,
     /// Secondary weapons players can choose.
     pub secondaries: Vec<String>,

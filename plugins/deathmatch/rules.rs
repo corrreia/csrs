@@ -2,9 +2,10 @@
 //! weapons a preset allows, a player's loadout, kill rewards.
 
 use csrs::prelude::*;
+use csrs::rng::Rng;
+use csrs::weapons::{self, Armor, Loadout, Prefs, RANDOM};
 
 use crate::config::Settings;
-use crate::loadout::{self, Armor, Loadout, Prefs};
 
 /// Weapon rules that can rotate on a timer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -57,17 +58,19 @@ impl Preset {
         self != Preset::Random
     }
 
-    /// Primaries allowed (empty = none).
+    /// Primaries allowed, as class names (empty = none).
     pub fn primaries(self, s: &Settings) -> Vec<String> {
-        match self {
-            Preset::Pistols => Vec::new(),
-            Preset::Rifles => loadout::clean_pool(&s.rifles).into_iter().filter(|n| loadout::is_primary(n)).collect(),
-            _ => loadout::clean_pool(&s.primaries).into_iter().filter(|n| loadout::is_primary(n)).collect(),
-        }
+        let list = match self {
+            Preset::Pistols => return Vec::new(),
+            Preset::Rifles => &s.rifles,
+            _ => &s.primaries,
+        };
+        weapons::clean_pool(list).into_iter().filter(|n| weapons::is_primary(n)).collect()
     }
 
+    /// Pistols allowed, as class names.
     pub fn secondaries(self, s: &Settings) -> Vec<String> {
-        loadout::clean_pool(&s.secondaries).into_iter().filter(|n| !loadout::is_primary(n)).collect()
+        weapons::clean_pool(&s.secondaries).into_iter().filter(|n| weapons::is_secondary(n)).collect()
     }
 }
 
@@ -115,18 +118,28 @@ impl Mode {
     }
 }
 
-/// What a player gets this spawn. `rolls` are two random numbers.
-pub fn loadout_for(s: &Settings, preset: Preset, prefs: &Prefs, random: bool, team: Team, rolls: (u64, u64)) -> Loadout {
-    let (prim, sec) = if random || !preset.choice() { (loadout::RANDOM, loadout::RANDOM) } else { (prefs.primary.as_str(), prefs.secondary.as_str()) };
-    Loadout {
-        primary: loadout::choose(&preset.primaries(s), prim, rolls.0),
-        secondary: loadout::choose(&preset.secondaries(s), sec, rolls.1),
-        grenades: s.grenades.clone(),
-        armor: Armor::parse(&s.armor),
-        knife: true,
-        defuser: s.defuse_kit && team == Team::CounterTerrorist,
-        zeus: s.zeus,
+/// What a player gets this spawn: the choice in `prefs` where the preset
+/// allows it, otherwise (and with `random`) a random weapon.
+pub fn loadout_for(s: &Settings, preset: Preset, prefs: &Prefs, random: bool, team: Team, rng: &mut Rng) -> Loadout {
+    let (prim, sec) = if random || !preset.choice() { (RANDOM, RANDOM) } else { (prefs.primary(None), prefs.secondary(None)) };
+    let mut extras = s.grenades.clone();
+    if s.zeus {
+        extras.push("weapon_taser".into());
     }
+    Loadout {
+        primary: weapons::choose(&preset.primaries(s), prim, rng),
+        secondary: weapons::choose(&preset.secondaries(s), sec, rng),
+        extras,
+        armor: Armor::parse(&s.armor).unwrap_or(Armor::Helmet),
+        kit: s.defuse_kit && team == Team::CounterTerrorist,
+        ..Loadout::default()
+    }
+}
+
+/// A bot without random weapons: the first weapon of each of the preset's lists.
+pub fn first_choice(s: &Settings, preset: Preset) -> Prefs {
+    let first = |v: Vec<String>| v.into_iter().next().unwrap_or_default();
+    Prefs { primary: first(preset.primaries(s)), secondary: first(preset.secondaries(s)), ..Prefs::default() }
 }
 
 /// Health and armour after a kill.
@@ -174,32 +187,41 @@ mod tests {
     #[test]
     fn weapons_per_preset() {
         let s = Settings::default();
-        let prefs = Prefs { primary: "awp".into(), secondary: "deagle".into(), auto: true };
-        let normal = loadout_for(&s, Preset::Normal, &prefs, false, Team::Terrorist, (0, 0));
-        assert_eq!((normal.primary.as_deref(), normal.secondary.as_deref()), (Some("awp"), Some("deagle")));
-        let hs = loadout_for(&s, Preset::Headshot, &prefs, false, Team::Terrorist, (0, 0));
-        assert_eq!(hs.primary.as_deref(), Some("awp"));
-        let pistols = loadout_for(&s, Preset::Pistols, &prefs, false, Team::Terrorist, (0, 0));
-        assert_eq!((pistols.primary, pistols.secondary.as_deref()), (None, Some("deagle")));
+        let rng = &mut Rng::new(1);
+        let prefs = Prefs { primary: "awp".into(), secondary: "deagle".into(), ..Prefs::default() };
+        let normal = loadout_for(&s, Preset::Normal, &prefs, false, Team::Terrorist, rng);
+        assert_eq!((normal.primary.as_deref(), normal.secondary.as_deref()), (Some("weapon_awp"), Some("weapon_deagle")));
+        let hs = loadout_for(&s, Preset::Headshot, &prefs, false, Team::Terrorist, rng);
+        assert_eq!(hs.primary.as_deref(), Some("weapon_awp"));
+        let pistols = loadout_for(&s, Preset::Pistols, &prefs, false, Team::Terrorist, rng);
+        assert_eq!((pistols.primary, pistols.secondary.as_deref()), (None, Some("weapon_deagle")));
         // The AWP is no rifle: a random rifle instead.
-        let rifles = loadout_for(&s, Preset::Rifles, &prefs, false, Team::Terrorist, (3, 0));
-        assert!(s.rifles.contains(rifles.primary.as_ref().unwrap()));
-        // Random ignores the choice; different rolls give different guns.
-        let a = loadout_for(&s, Preset::Random, &prefs, false, Team::Terrorist, (0, 0));
-        let b = loadout_for(&s, Preset::Random, &prefs, false, Team::Terrorist, (1, 1));
-        assert_ne!(a.primary, b.primary);
-        assert!(Preset::Random.primaries(&s).contains(a.primary.as_ref().unwrap()));
+        let rifles = loadout_for(&s, Preset::Rifles, &prefs, false, Team::Terrorist, rng);
+        assert!(Preset::Rifles.primaries(&s).contains(rifles.primary.as_ref().unwrap()));
+        // Random ignores the choice, and not always the same gun.
+        let picks: std::collections::BTreeSet<String> = (0..20).filter_map(|_| loadout_for(&s, Preset::Random, &prefs, false, Team::Terrorist, rng).primary).collect();
+        assert!(picks.len() > 1, "{picks:?}");
+        assert!(picks.iter().all(|p| Preset::Random.primaries(&s).contains(p)));
         // Nothing chosen yet: still armed.
-        let none = loadout_for(&s, Preset::Normal, &Prefs::default(), false, Team::Terrorist, (5, 5));
+        let none = loadout_for(&s, Preset::Normal, &Prefs::default(), false, Team::Terrorist, rng);
         assert!(none.primary.is_some() && none.secondary.is_some());
-        // Defuse kits only for CTs.
-        let s2 = Settings { defuse_kit: true, ..Settings::default() };
-        assert!(loadout_for(&s2, Preset::Normal, &prefs, false, Team::CounterTerrorist, (0, 0)).defuser);
-        assert!(!loadout_for(&s2, Preset::Normal, &prefs, false, Team::Terrorist, (0, 0)).defuser);
+        // Bots without random weapons: the first of each list.
+        let bot = loadout_for(&s, Preset::Rifles, &first_choice(&s, Preset::Rifles), false, Team::Terrorist, rng);
+        assert_eq!((bot.primary.as_deref(), bot.secondary.as_deref()), (Some("weapon_ak47"), Some("weapon_glock")));
+        // Defuse kits only for CTs; the Zeus and grenades as extras.
+        let s2 = Settings { defuse_kit: true, zeus: true, grenades: vec!["hegrenade".into()], ..Settings::default() };
+        let ct = loadout_for(&s2, Preset::Normal, &prefs, false, Team::CounterTerrorist, rng);
+        assert!(ct.kit && ct.strip && ct.knife && ct.armor == Armor::Helmet);
+        assert_eq!(ct.extras, vec!["hegrenade", "weapon_taser"]);
+        assert!(!loadout_for(&s2, Preset::Normal, &prefs, false, Team::Terrorist, rng).kit);
         // A preset's pools only hold guns of the right kind.
-        let s3 = Settings { primaries: vec!["deagle".into(), "ak47".into()], secondaries: vec!["ak47".into(), "glock".into()], ..Settings::default() };
-        assert_eq!(Preset::Normal.primaries(&s3), vec!["ak47"]);
-        assert_eq!(Preset::Normal.secondaries(&s3), vec!["glock"]);
+        let s3 = Settings { primaries: vec!["deagle".into(), "ak47".into()], secondaries: vec!["ak47".into(), "glock".into(), "hegrenade".into()], ..Settings::default() };
+        assert_eq!(Preset::Normal.primaries(&s3), vec!["weapon_ak47"]);
+        assert_eq!(Preset::Normal.secondaries(&s3), vec!["weapon_glock"]);
+        // The default lists only name weapons the catalog knows.
+        for list in [&s.primaries, &s.secondaries, &s.rifles] {
+            assert!(weapons::unknown(list).is_empty(), "{list:?}");
+        }
     }
 
     #[test]

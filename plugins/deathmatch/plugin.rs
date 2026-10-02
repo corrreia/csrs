@@ -10,29 +10,29 @@
 //! "CS2-Deathmatch" by NockyCZ (<https://github.com/NockyCZ/CS2-Deathmatch>,
 //! MIT). No code was copied from either; see README.md.
 //!
-//! Game-mode contract (`csrs::modes`): exports `mode_busy(()) -> bool` and
-//! `mode_stop(reason) -> bool`; `!dm` ends the other idle modes and refuses
-//! while a match is being played.
+//! A game mode (`csrs::modes`): `!dm` is its `#[action(mode)]` start and it
+//! exports `mode_active`, `mode_busy` and `mode_stop`, so the core asks before
+//! replacing another running mode and refuses while one is busy (a match).
 //!
-//! Modules: `loadout`, `spawns` and `stats` are self-contained (no use of the
-//! rest of the plugin) so they can move into a shared library plugin.
+//! Weapons, spawn points and cfg files come from the SDK (`csrs::weapons`,
+//! `csrs::spawns`, `csrs::cfgfile`); `stats` (session K/D, streaks) is ours.
 
 use csrs::action::{Link, Row as ViewRow, View};
+use csrs::cfgfile;
 use csrs::prelude::*;
+use csrs::rng::Rng;
 use csrs::schema::{CBaseModelEntity, Color};
+use csrs::spawns::{self, PickRule, Spot};
+use csrs::weapons::{self, Prefs, Refill};
 
-mod cfgfile;
 mod config;
 mod editor;
-mod loadout;
 mod rules;
-mod spawns;
 mod stats;
 mod ui;
 
 use config::Settings;
 use rules::{Mode, Preset};
-use spawns::{PickRule, Spot};
 
 plugin! {
     name: "Deathmatch",
@@ -48,8 +48,19 @@ permissions! {
 
 /// Namespace of the weapon choices in the store.
 pub const NS: &str = "dm";
-/// Match states deathmatch never replaces: a match is being played.
-pub const MATCH_IN_PROGRESS: &[&str] = &["knife", "side_choice", "live", "paused"];
+
+/// Built-in copies of the cfg files, run when an admin deleted one.
+mod builtin {
+    pub const ENTER: &str = include_str!("cfg/dm.cfg");
+    pub const EXIT: &str = include_str!("cfg/dm_exit.cfg");
+    pub const FFA: &str = include_str!("cfg/ffa.cfg");
+    pub const TEAM: &str = include_str!("cfg/team.cfg");
+    pub const NORMAL: &str = include_str!("cfg/presets/normal.cfg");
+    pub const HEADSHOT: &str = include_str!("cfg/presets/headshot.cfg");
+    pub const PISTOLS: &str = include_str!("cfg/presets/pistols.cfg");
+    pub const RIFLES: &str = include_str!("cfg/presets/rifles.cfg");
+    pub const RANDOM: &str = include_str!("cfg/presets/random.cfg");
+}
 
 const K_ACTIVE: &str = "active";
 const K_MODE: &str = "mode";
@@ -62,7 +73,6 @@ const K_ROT_AT: &str = "rotation_at";
 const K_ROT_WARNED: &str = "rotation_warned";
 pub const K_CUSTOM: &str = "custom_spawns";
 const K_MAP_SPAWNS: &str = "map_spawns";
-pub const K_MARKERS: &str = "spawn_markers";
 const P_LIFE: &str = "dm.life";
 const P_PROT: &str = "dm.protected";
 
@@ -131,19 +141,8 @@ pub fn mode_name(ctx: &Ctx, p: Option<Player>, mode: Mode) -> String {
     ctx.t(p, &mode.key(), &[])
 }
 
-/// A random number (splitmix64 over the clock and a counter).
-pub fn roll() -> u64 {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-    let mut z = nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 /// This plugin's key (its folder name).
-fn own_key(ctx: &Ctx) -> String {
+pub fn own_key(ctx: &Ctx) -> String {
     ctx.plugin_dir().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "deathmatch".into())
 }
 
@@ -219,7 +218,7 @@ fn enter(ctx: &Ctx) -> Result<()> {
 
 /// The enter cfg, then the mode's and the preset's, and fresh spawn caches.
 fn apply_all(ctx: &Ctx, s: &Settings) {
-    cfgfile::exec(ctx, &s.enter_cfg, cfgfile::ENTER);
+    cfgfile::exec(ctx, &s.enter_cfg, builtin::ENTER);
     apply_mode(ctx, s, mode(ctx));
     apply_preset_cfg(ctx, s, preset(ctx));
     reset_rotation(ctx);
@@ -229,18 +228,18 @@ fn apply_all(ctx: &Ctx, s: &Settings) {
 
 fn apply_mode(ctx: &Ctx, s: &Settings, m: Mode) {
     match m {
-        Mode::Ffa => cfgfile::exec(ctx, &s.ffa_cfg, cfgfile::FFA),
-        Mode::Team => cfgfile::exec(ctx, &s.team_cfg, cfgfile::TEAM),
+        Mode::Ffa => cfgfile::exec(ctx, &s.ffa_cfg, builtin::FFA),
+        Mode::Team => cfgfile::exec(ctx, &s.team_cfg, builtin::TEAM),
     };
 }
 
 fn apply_preset_cfg(ctx: &Ctx, s: &Settings, p: Preset) {
     let builtin = match p {
-        Preset::Normal => cfgfile::PRESET_NORMAL,
-        Preset::Headshot => cfgfile::PRESET_HEADSHOT,
-        Preset::Pistols => cfgfile::PRESET_PISTOLS,
-        Preset::Rifles => cfgfile::PRESET_RIFLES,
-        Preset::Random => cfgfile::PRESET_RANDOM,
+        Preset::Normal => builtin::NORMAL,
+        Preset::Headshot => builtin::HEADSHOT,
+        Preset::Pistols => builtin::PISTOLS,
+        Preset::Rifles => builtin::RIFLES,
+        Preset::Random => builtin::RANDOM,
     };
     let path = format!("{}/{}.cfg", s.preset_cfg_dir.trim_end_matches('/'), p.name());
     cfgfile::exec(ctx, &path, builtin);
@@ -273,13 +272,13 @@ fn leave(ctx: &Ctx) -> bool {
     }
     let _ = ctx.kv().set(K_ACTIVE, &false);
     stop_tick(ctx);
-    spawns::hide_markers(ctx, K_MARKERS);
+    editor::MARKERS.hide(ctx);
     for p in ctx.players() {
         end_protection(ctx, p);
     }
     ui::stop(ctx);
     let s = settings(ctx);
-    cfgfile::exec(ctx, &s.exit_cfg, cfgfile::EXIT);
+    cfgfile::exec(ctx, &s.exit_cfg, builtin::EXIT);
     true
 }
 
@@ -302,21 +301,12 @@ fn set_preset(ctx: &Ctx, p: Preset) {
 // Actions: the mode
 // ---------------------------------------------------------------------------
 
-/// Start deathmatch for everyone: respawns, weapon choice, no rounds.
-#[action(group = "dm", permission = "deathmatch.toggle", image = "i-deathmatch", order = 1, title = "Start deathmatch", confirm = "Start deathmatch for everyone?", when = "crate::inactive")]
+/// Start deathmatch for everyone: respawns, weapon choice, no rounds. The
+/// core asks before stopping another running mode and refuses during a match.
+#[action(mode, group = "dm", permission = "deathmatch.toggle", image = "i-deathmatch", order = 1, title = "Start deathmatch", confirm = "Start deathmatch for everyone?", when = "crate::inactive")]
 fn dm(ctx: &mut Ctx) -> Result<String> {
     if active(ctx) {
         return Err(tr(ctx, "already_active", &[]).into());
-    }
-    // The match plugin may not be installed: any error means "no match".
-    let state: Result<String> = ctx.call("match", "state", &());
-    if let Ok(state) = &state
-        && MATCH_IN_PROGRESS.contains(&state.as_str())
-    {
-        return Err(tr(ctx, "match_in_progress", &[("state", state)]).into());
-    }
-    if let Err(busy) = csrs::modes::take_over(ctx, &own_key(ctx), "deathmatch starting") {
-        return Err(tr(ctx, "mode_busy", &[("plugin", &busy)]).into());
     }
     enter(ctx)?;
     let by = ctx.caller().name();
@@ -390,8 +380,8 @@ fn dmreset(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Choose your primary and secondary weapon.
-#[action(group = "player", permission = "deathmatch.use", image = "i-crosshair", order = 10, player_only, title = "Weapons", aliases = "dmweapons", when = "crate::active")]
-fn dmguns(ctx: &mut Ctx) -> Result<String> {
+#[action(group = "player", permission = "deathmatch.use", image = "i-crosshair", order = 10, player_only, title = "Weapons", aliases = "weapons,dmguns,dmweapons", when = "crate::active")]
+fn guns(ctx: &mut Ctx) -> Result<String> {
     let p = ctx.caller().player().ok_or_else(|| tr(ctx, "only_players", &[]))?;
     require_active(ctx)?;
     ui::open_weapons(ctx, p);
@@ -417,6 +407,12 @@ fn dmstats(ctx: &mut Ctx) -> View {
 // Exports
 // ---------------------------------------------------------------------------
 
+/// `mode_active(()) -> bool`: is deathmatch on?
+#[export]
+fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(active(ctx))
+}
+
 /// `mode_busy(()) -> bool`: true only while running with `busy_while_running`.
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
@@ -436,12 +432,6 @@ fn stop_for(ctx: &Ctx, reason: &str) -> bool {
         announce(ctx, "dm_off_reason", &[("reason", reason.trim())]);
     }
     true
-}
-
-/// `is_active(()) -> bool`
-#[export]
-fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(active(ctx))
 }
 
 // ---------------------------------------------------------------------------
@@ -489,7 +479,7 @@ fn map_spawns(ctx: &Ctx) -> MapSpawns {
     if let Some(m) = ctx.kv().get::<MapSpawns>(K_MAP_SPAWNS).filter(|m| m.map == map && !(m.dm.is_empty() && m.ct.is_empty() && m.t.is_empty())) {
         return m;
     }
-    let m = MapSpawns { map, dm: spawns::dm_spawns(ctx), ct: spawns::team_spawns(ctx, Team::CounterTerrorist), t: spawns::team_spawns(ctx, Team::Terrorist) };
+    let m = MapSpawns { map, dm: spawns::dm_spawns(ctx, false), ct: spawns::team_spawns(ctx, Team::CounterTerrorist, false), t: spawns::team_spawns(ctx, Team::Terrorist, false) };
     let _ = ctx.kv().set(K_MAP_SPAWNS, &m);
     m
 }
@@ -501,7 +491,7 @@ fn candidates(ctx: &Ctx, s: &Settings, team: Team) -> Vec<Spot> {
         if mode(ctx) == Mode::Team && s.team_mode_own_spawns {
             if team == Team::CounterTerrorist { m.ct.clone() } else { m.t.clone() }
         } else {
-            m.ct.iter().chain(m.t.iter()).copied().collect()
+            m.ct.iter().chain(m.t.iter()).cloned().collect()
         }
     };
     match s.spawn_source.trim().to_ascii_lowercase().as_str() {
@@ -525,7 +515,6 @@ fn is_enemy(ctx: &Ctx, a: Player, b: Player) -> bool {
 
 /// Moves a player who just spawned to a random spot away from enemies.
 fn place(ctx: &Ctx, s: &Settings, p: Player) {
-    let Some(pawn) = p.pawn().filter(|pw| pw.is_alive()) else { return };
     let spots = candidates(ctx, s, p.team());
     if spots.is_empty() {
         return;
@@ -540,21 +529,19 @@ fn place(ctx: &Ctx, s: &Settings, p: Player) {
         }
     }
     let rule = PickRule { min_enemy_distance: s.spawn_min_enemy_distance, min_player_distance: s.spawn_min_player_distance, max_attempts: s.spawn_max_attempts };
-    let positions: Vec<Vector> = spots.iter().map(|sp| sp.pos).collect();
     let los = s.spawn_line_of_sight;
-    let seen = |e: Vector, spot: Vector| los && spawns::visible(Vector::new(e.x, e.y, e.z + 64.0), spot);
-    if let Some(i) = spawns::pick(&positions, &enemies, &everyone, &rule, seen, roll()) {
-        pawn.teleport(Some(spots[i].pos), Some(spots[i].ang), Some(Vector::default()));
+    let seen = |e: Vector, spot: Vector| los && spawns::line_of_sight(e, spot);
+    if let Some(i) = spawns::pick(&spots, &enemies, &everyone, &rule, seen, &mut Rng::from_time()) {
+        spawns::teleport(p, &spots[i]);
     }
 }
 
 /// Gives a living player this spawn's weapons.
 pub fn equip(ctx: &Ctx, p: Player, s: &Settings) {
     let random = p.is_bot() && s.bots_random_weapons;
-    let prefs = if p.is_bot() { loadout::Prefs::default() } else { loadout::load_prefs(ctx, NS, p) };
-    let rolls = if p.is_bot() && !random { (0, 0) } else { (roll(), roll()) };
-    let l = rules::loadout_for(s, preset(ctx), &prefs, random, p.team(), rolls);
-    loadout::give(p, &l);
+    let prefs = if p.is_bot() { rules::first_choice(s, preset(ctx)) } else { Prefs::load(ctx, NS, p) };
+    let l = rules::loadout_for(s, preset(ctx), &prefs, random, p.team(), &mut Rng::from_time());
+    weapons::give(p, &l);
 }
 
 #[event]
@@ -585,7 +572,7 @@ fn dm_setup(ctx: &mut Ctx, data: (i32, u32)) -> Result<()> {
     if s.random_spawns {
         place(ctx, &s, p);
     }
-    loadout::set_health(p, s.start_hp.max(1));
+    weapons::set_health(p, s.start_hp);
     equip(ctx, p, &s);
     if s.protection_secs > 0.0 {
         p.data().set(P_PROT, &n)?;
@@ -593,7 +580,7 @@ fn dm_setup(ctx: &mut Ctx, data: (i32, u32)) -> Result<()> {
         ctx.schedule_in(Duration::from_secs_f32(s.protection_secs), "dm_unprotect", &(slot, n))?;
     }
     if !p.is_bot() && preset(ctx).choice() {
-        let prefs = loadout::load_prefs(ctx, NS, p);
+        let prefs = Prefs::load(ctx, NS, p);
         if (!prefs.chosen() && s.weapon_window_on_first_spawn) || (prefs.chosen() && !prefs.auto) {
             ui::open_weapons(ctx, p);
         }
@@ -714,13 +701,14 @@ fn reward(ctx: &Ctx, s: &Settings, a: Player, headshot: bool) {
     let Some(pawn) = a.pawn().filter(|pw| pw.is_alive()) else { return };
     let (hp, armor) = rules::kill_reward(s, pawn.health(), pawn.armor(), headshot);
     if hp != pawn.health() {
-        loadout::set_health(a, hp);
+        weapons::set_health(a, hp);
     }
     if armor != pawn.armor() {
         pawn.set_armor(armor);
     }
     if rules::refills(s, headshot) {
-        loadout::refill(a, s.refill_all_weapons, s.refill_clip_on_kill, s.refill_reserve_on_kill);
+        let which = if s.refill_all_weapons { Refill::All } else { Refill::Active };
+        weapons::refill(a, which, s.refill_clip_on_kill, s.refill_reserve_on_kill);
     }
 }
 
@@ -754,7 +742,7 @@ fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) -> Result<()> {
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) -> Result<()> {
     ctx.kv().remove(K_MAP_SPAWNS);
-    ctx.kv().remove(K_MARKERS);
+    ctx.kv().remove(editor::MARKERS.key);
     ctx.kv().remove(K_CUSTOM);
     if active(ctx) {
         if settings(ctx).keep_on_map_change {
