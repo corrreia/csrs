@@ -1,0 +1,734 @@
+//! Rock the vote, nominations, the end-of-map vote and map changes: the
+//! per-map state and what happens when a vote ends.
+//!
+//! The state is in the memory store (survives hot reloads) and starts over on
+//! every map; the maps played recently are in the disk store.
+
+use std::collections::BTreeSet;
+
+use csrs::prelude::*;
+use csrs::schema::*;
+use csrs::ui::{self, Accent, Banner};
+
+use crate::maps::{self, Installed, Played};
+use crate::vote::{self, Notify, Request, VoteOption, VoteResult};
+use crate::{Settings, cfg, logic};
+
+const K_STATE: &str = "state";
+/// The map we are loading (to remember a Workshop map by its id).
+const K_CHANGING_TO: &str = "changing_to";
+pub const TAG_RTV: &str = "rtv";
+pub const TAG_END: &str = "end";
+pub const TAG_EXT: &str = "ext";
+/// The `#[handler]` the vote engine reports to.
+const RESULT_HANDLER: &str = "handle_vote_result";
+/// Match plugin states in which a match is being played (match mode picks maps).
+const MATCH_BUSY: [&str; 5] = ["warmup", "knife", "side_choice", "live", "paused"];
+
+/// A player's nomination.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Nomination {
+    pub slot: i32,
+    pub name: String,
+    pub id: String,
+    pub title: String,
+}
+
+/// The map that loads next.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Next {
+    pub id: String,
+    pub title: String,
+}
+
+/// What happened on this map so far.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapState {
+    /// Game time the map started.
+    pub started: f32,
+    /// Rounds that ended (used when the game rules can't be read).
+    pub rounds: u32,
+    /// Slots of the players who rocked the vote.
+    pub rtv: BTreeSet<i32>,
+    pub noms: Vec<Nomination>,
+    pub next: Option<Next>,
+    pub end_vote_done: bool,
+    pub extends: u32,
+    /// Game time an rtv vote kept the map.
+    pub rtv_failed_at: Option<f32>,
+    /// An rtv vote picked the next map: no more !rtv.
+    pub rtv_done: bool,
+    /// Load this map when the round ends.
+    pub pending: Option<String>,
+    /// A map change is on its way.
+    pub changing: bool,
+    pub clock: Option<TimerId>,
+    /// An external map vote: what to do with its winner ("now", "round_end", "map_end", "").
+    pub ext_then: String,
+    /// The match is over (scoreboard): a map chosen now loads at once.
+    pub match_over: bool,
+}
+
+pub fn state(ctx: &Ctx) -> MapState {
+    ctx.kv().get(K_STATE).unwrap_or_default()
+}
+
+pub fn save(ctx: &Ctx, st: &MapState) {
+    let _ = ctx.kv().set(K_STATE, st);
+}
+
+fn edit<R>(ctx: &Ctx, f: impl FnOnce(&mut MapState) -> R) -> R {
+    let mut st = state(ctx);
+    let r = f(&mut st);
+    save(ctx, &st);
+    r
+}
+
+pub fn humans(ctx: &Ctx) -> Vec<Player> {
+    ctx.players().filter(|p| !p.is_bot()).collect()
+}
+
+/// Tells every human `key` (in their language) in chat.
+pub fn tell_all(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
+    for p in humans(ctx) {
+        p.print_chat(ctx.t(Some(p), key, args));
+    }
+}
+
+/// Tells every human but `except`.
+fn tell_others(ctx: &Ctx, except: Player, key: &str, args: &[(&str, &str)]) {
+    for p in humans(ctx).into_iter().filter(|p| p.slot != except.slot) {
+        p.print_chat(ctx.t(Some(p), key, args));
+    }
+}
+
+/// A refusal: a translation key and its arguments.
+pub type Refusal = (&'static str, Vec<(&'static str, String)>);
+
+pub fn text(ctx: &Ctx, reader: Option<Player>, r: &Refusal) -> String {
+    let args: Vec<(&str, &str)> = r.1.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    ctx.t(reader, r.0, &args)
+}
+
+// ---------------------------------------------------------------------------
+// The game
+// ---------------------------------------------------------------------------
+
+/// True while the match plugin runs a match (it picks its own maps).
+pub fn match_running(ctx: &Ctx) -> bool {
+    ctx.call::<(), String>("match", "state", &()).is_ok_and(|s| MATCH_BUSY.contains(&s.as_str()))
+}
+
+/// Why the plugin is idle right now (a translation key), if it is.
+pub fn blocked(ctx: &Ctx, cfg: &Settings) -> Option<&'static str> {
+    if !cfg.enabled {
+        Some("err_disabled")
+    } else if cfg.pause_during_match && match_running(ctx) {
+        Some("err_match")
+    } else {
+        None
+    }
+}
+
+fn rules(ctx: &Ctx) -> Option<CCSGameRules> {
+    let proxy = ctx.entities_by_class("cs_gamerules").into_iter().next()?;
+    // SAFETY: "cs_gamerules" entities are CCSGameRulesProxy.
+    unsafe { CCSGameRulesProxy::from_entity(proxy) }.game_rules()
+}
+
+pub fn in_warmup(ctx: &Ctx) -> bool {
+    rules(ctx).is_some_and(|r| r.warmup_period())
+}
+
+/// The higher of the two teams' scores.
+fn best_score(ctx: &Ctx) -> u32 {
+    ctx.entities_by_class("cs_team_manager")
+        .into_iter()
+        .filter(|e| matches!(e.team_num(), 2 | 3))
+        // SAFETY: "cs_team_manager" entities are CCSTeam.
+        .map(|e| unsafe { CCSTeam::from_entity(e) }.score().max(0) as u32)
+        .max()
+        .unwrap_or(0)
+}
+
+fn convar_f(ctx: &Ctx, name: &str) -> Option<f32> {
+    ctx.convar(name)?.trim().parse().ok()
+}
+
+/// Time and rounds left on the map.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Clock {
+    pub time_left: Option<f32>,
+    pub rounds_left: Option<u32>,
+    pub warmup: bool,
+}
+
+/// Reads the clock: `mp_timelimit` counts from the game rules' game start
+/// (after warmup; the map start without game rules), `mp_maxrounds` from the
+/// rounds played (and `mp_match_can_clinch`).
+pub fn clock(ctx: &Ctx, st: &MapState) -> Clock {
+    let r = rules(ctx);
+    let start = r.as_ref().map(|r| r.game_start_time()).filter(|t| *t > 0.0).unwrap_or(st.started);
+    let elapsed = (ctx.curtime() - start).max(0.0);
+    let played = r.as_ref().map(|r| r.total_rounds_played().max(0) as u32).unwrap_or(st.rounds);
+    let clinch = convar_f(ctx, "mp_match_can_clinch").is_none_or(|v| v != 0.0);
+    Clock {
+        time_left: logic::time_left(convar_f(ctx, "mp_timelimit").unwrap_or(0.0), elapsed),
+        rounds_left: logic::rounds_left(convar_f(ctx, "mp_maxrounds").unwrap_or(0.0) as i32, played, clinch, best_score(ctx)),
+        warmup: r.is_some_and(|r| r.warmup_period()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rock the vote
+// ---------------------------------------------------------------------------
+
+/// Who rocked the vote among the players connected (`leaving` = about to leave).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtvCount {
+    pub have: usize,
+    pub need: usize,
+    pub humans: usize,
+}
+
+pub fn rtv_count(ctx: &Ctx, cfg: &Settings, st: &MapState, leaving: Option<i32>) -> RtvCount {
+    let slots: Vec<i32> = humans(ctx).iter().map(|p| p.slot).filter(|s| Some(*s) != leaving).collect();
+    let have = st.rtv.iter().filter(|s| slots.contains(s)).count();
+    RtvCount { have, need: logic::rtv_needed(slots.len(), cfg.ratio), humans: slots.len() }
+}
+
+/// Why nobody can rock the vote right now (not about one player).
+pub fn rtv_closed(ctx: &Ctx, cfg: &Settings, st: &MapState, leaving: Option<i32>) -> Option<Refusal> {
+    if let Some(k) = blocked(ctx, cfg) {
+        return Some((k, vec![]));
+    }
+    if !cfg.rock_the_vote {
+        return Some(("err_rtv_off", vec![]));
+    }
+    if st.changing || st.pending.is_some() {
+        return Some(("err_changing", vec![]));
+    }
+    if vote::active(ctx).is_some() {
+        return Some(("err_vote_running", vec![]));
+    }
+    if st.rtv_done {
+        return Some(("err_rtv_done", vec![]));
+    }
+    let c = rtv_count(ctx, cfg, st, leaving);
+    if c.humans < cfg.min_players as usize {
+        return Some(("err_rtv_players", vec![("n", cfg.min_players.to_string())]));
+    }
+    let now = ctx.curtime();
+    let wait = cfg.delay_secs as f32 - (now - st.started);
+    if wait > 0.0 {
+        return Some(("err_rtv_early", vec![("time", logic::fmt_clock(wait))]));
+    }
+    if let Some(at) = st.rtv_failed_at {
+        let wait = cfg.retry_secs as f32 - (now - at);
+        if wait > 0.0 {
+            return Some(("err_rtv_retry", vec![("time", logic::fmt_clock(wait))]));
+        }
+    }
+    None
+}
+
+/// Why `p` can't rock the vote right now.
+pub fn rtv_refusal(ctx: &Ctx, cfg: &Settings, st: &MapState, p: Player) -> Option<Refusal> {
+    if let Some(r) = rtv_closed(ctx, cfg, st, None) {
+        return Some(r);
+    }
+    if st.rtv.contains(&p.slot) {
+        let c = rtv_count(ctx, cfg, st, None);
+        return Some(("err_rtv_already", vec![("have", c.have.to_string()), ("need", c.need.to_string())]));
+    }
+    None
+}
+
+/// `p` rocks the vote.
+pub fn rtv(ctx: &Ctx, p: Player) -> Result<String, String> {
+    let cfg = cfg(ctx);
+    let mut st = state(ctx);
+    if let Some(r) = rtv_refusal(ctx, &cfg, &st, p) {
+        return Err(text(ctx, Some(p), &r));
+    }
+    st.rtv.insert(p.slot);
+    save(ctx, &st);
+    let c = rtv_count(ctx, &cfg, &st, None);
+    let (have, need) = (c.have.to_string(), c.need.to_string());
+    tell_others(ctx, p, "rtv_added", &[("name", &p.name()), ("have", &have), ("need", &need)]);
+    let msg = ctx.t(Some(p), "ok_rtv", &[("have", &have), ("need", &need)]);
+    check_rtv(ctx, None);
+    Ok(msg)
+}
+
+/// Starts the vote (or the change) once enough players rocked it.
+pub fn check_rtv(ctx: &Ctx, leaving: Option<i32>) {
+    let cfg = cfg(ctx);
+    let mut st = state(ctx);
+    if st.rtv.is_empty() || rtv_closed(ctx, &cfg, &st, leaving).is_some() {
+        return;
+    }
+    let c = rtv_count(ctx, &cfg, &st, leaving);
+    if c.have == 0 || c.have < c.need {
+        return;
+    }
+    tell_all(ctx, "rtv_passed", &[("have", &c.have.to_string()), ("need", &c.need.to_string())]);
+    if let Some(next) = st.next.clone() {
+        // The end-of-map vote already picked the next map: go there.
+        st.rtv_done = true;
+        save(ctx, &st);
+        apply_change(ctx, &cfg, &next.id, &cfg.change_on);
+        return;
+    }
+    if let Err(e) = start_rtv_vote(ctx, "") {
+        tell_all(ctx, "err_vote_failed", &[("reason", &e)]);
+        edit(ctx, |st| st.rtv.clear());
+    }
+}
+
+/// The map options of a vote: nominations first, then random maps of the pool
+/// that weren't played recently.
+pub fn map_options(ctx: &Ctx, cfg: &Settings, st: &MapState, slots: usize) -> Vec<VoteOption> {
+    let recent = maps::recent(ctx);
+    let current = ctx.map_name();
+    let n = cfg.recent_maps as usize;
+    let pool = maps::pool_installed(ctx, cfg);
+    let nominated: Vec<String> = st.noms.iter().map(|n| n.id.clone()).collect();
+    let ids: Vec<String> = pool.iter().map(|m| m.id.clone()).collect();
+    let excluded = |id: &str| {
+        let map = pool.iter().find(|m| m.id == id).map(|m| m.map.as_str()).unwrap_or("");
+        maps::excluded(&recent, &current, n, id, map)
+    };
+    logic::vote_maps(&nominated, &ids, excluded, slots, vote::seed(ctx))
+        .into_iter()
+        .map(|id| {
+            let title = st.noms.iter().find(|n| n.id == id).map(|n| n.title.clone()).unwrap_or_else(|| maps::title(ctx, cfg, None, &id));
+            VoteOption::new(id.clone(), title, maps::image(&id))
+        })
+        .collect()
+}
+
+fn notify() -> Notify {
+    Notify { handler: RESULT_HANDLER.into(), ..Default::default() }
+}
+
+/// Starts the rock-the-vote vote (`by` = an admin forcing it, or "").
+pub fn start_rtv_vote(ctx: &Ctx, by: &str) -> Result<(), String> {
+    let cfg = cfg(ctx);
+    let st = state(ctx);
+    let mut options = map_options(ctx, &cfg, &st, logic::map_slots(cfg.vote_maps, cfg.keep_option));
+    if options.is_empty() {
+        return Err(ctx.t(ctx.caller().player(), "err_no_maps", &[]));
+    }
+    // One map alone is a yes/no question.
+    if cfg.keep_option || options.len() == 1 {
+        options.push(VoteOption::new(vote::KEEP, "", "i-cancel"));
+    }
+    vote::start(ctx, Request { tag: TAG_RTV.into(), title_key: "vote_title_rtv".into(), options, secs: cfg.vote_secs, tie: cfg.tie.clone(), by: by.into(), notify: notify(), ..Default::default() })
+}
+
+/// Starts the end-of-map vote.
+pub fn start_end_vote(ctx: &Ctx) -> Result<(), String> {
+    let cfg = cfg(ctx);
+    let st = state(ctx);
+    let extend = cfg.extend_option && st.extends < cfg.max_extends;
+    let mut options = map_options(ctx, &cfg, &st, logic::map_slots(cfg.vote_maps, extend));
+    if options.is_empty() {
+        return Err(ctx.t(None, "err_no_maps", &[]));
+    }
+    if options.len() == 1 && !extend {
+        // Nothing to choose.
+        set_next(ctx, &options[0].id, &options[0].label);
+        return Ok(());
+    }
+    if extend {
+        options.push(VoteOption::new(vote::EXTEND, "", "i-clock"));
+    }
+    vote::start(ctx, Request { tag: TAG_END.into(), title_key: "vote_title_end".into(), options, secs: cfg.vote_secs, tie: cfg.tie.clone(), notify: notify(), ..Default::default() })
+}
+
+/// Starts the end-of-map vote when the map is about to end.
+pub fn check_end_vote(ctx: &Ctx) {
+    let cfg = cfg(ctx);
+    let st = state(ctx);
+    if !cfg.end_vote || st.end_vote_done || st.next.is_some() || st.changing || st.pending.is_some() || vote::active(ctx).is_some() || blocked(ctx, &cfg).is_some() || humans(ctx).is_empty() {
+        return;
+    }
+    let c = clock(ctx, &st);
+    if c.warmup || !logic::end_vote_due(c.time_left, c.rounds_left, cfg.end_vote_secs_left, cfg.end_vote_rounds_left) {
+        return;
+    }
+    edit(ctx, |st| st.end_vote_done = true);
+    if let Err(e) = start_end_vote(ctx) {
+        info!("end-of-map vote: {e}");
+    }
+}
+
+fn set_next(ctx: &Ctx, id: &str, title: &str) {
+    let over = edit(ctx, |st| {
+        st.next = Some(Next { id: id.into(), title: title.into() });
+        st.match_over && !st.changing
+    });
+    tell_all(ctx, "next_set", &[("map", title)]);
+    if over {
+        // The vote ended on the scoreboard: load it before the game loads its own.
+        schedule_change(ctx, &cfg(ctx), id, 1);
+    }
+}
+
+/// Adds time or rounds to the map.
+pub fn extend(ctx: &Ctx, cfg: &Settings) {
+    let limit = convar_f(ctx, "mp_timelimit").unwrap_or(0.0);
+    let rounds = convar_f(ctx, "mp_maxrounds").unwrap_or(0.0);
+    if limit > 0.0 && cfg.extend_minutes > 0 {
+        ctx.set_convar("mp_timelimit", limit + cfg.extend_minutes as f32);
+        tell_all(ctx, "extended_time", &[("minutes", &cfg.extend_minutes.to_string())]);
+    }
+    if rounds > 0.0 && cfg.extend_rounds > 0 {
+        ctx.set_convar("mp_maxrounds", rounds as i64 + cfg.extend_rounds as i64);
+        tell_all(ctx, "extended_rounds", &[("rounds", &cfg.extend_rounds.to_string())]);
+    }
+    edit(ctx, |st| {
+        st.extends += 1;
+        st.end_vote_done = false;
+    });
+}
+
+/// Loads `id` now or after the round, as `mode` says ("now" / "round_end";
+/// during warmup always now).
+pub fn apply_change(ctx: &Ctx, cfg: &Settings, id: &str, mode: &str) {
+    if mode.eq_ignore_ascii_case("now") || in_warmup(ctx) {
+        change_now(ctx, cfg, id);
+        return;
+    }
+    edit(ctx, |st| st.pending = Some(id.to_string()));
+    let title = next_title(ctx, cfg, id);
+    tell_all(ctx, "change_after_round", &[("map", &title)]);
+}
+
+fn next_title(ctx: &Ctx, cfg: &Settings, id: &str) -> String {
+    state(ctx).next.filter(|n| n.id == id).map(|n| n.title).unwrap_or_else(|| maps::title(ctx, cfg, None, id))
+}
+
+/// Announces and loads `id` after `change_delay_secs` (or `delay`).
+pub fn change_now(ctx: &Ctx, cfg: &Settings, id: &str) {
+    schedule_change(ctx, cfg, id, cfg.change_delay_secs);
+}
+
+fn schedule_change(ctx: &Ctx, cfg: &Settings, id: &str, delay: u32) {
+    if maps::map_command(id).is_none() {
+        warn!("not a map: {id}");
+        return;
+    }
+    let title = next_title(ctx, cfg, id);
+    edit(ctx, |st| {
+        st.changing = true;
+        st.pending = None;
+    });
+    let _ = ctx.kv().set(K_CHANGING_TO, &id.to_string());
+    for p in humans(ctx) {
+        p.print_chat(ctx.t(Some(p), "changing_map", &[("map", &title), ("secs", &delay.to_string())]));
+        if ui::enabled(p) {
+            Banner::new(ctx.t(Some(p), "ui_changing_map", &[])).subtitle(title.clone()).accent(Accent::Gold).secs(delay.max(2) as f32).show(p);
+        }
+    }
+    info!("changing map to {id} in {delay}s");
+    // Map-scoped: if the game changes the map first, this doesn't run on the next one.
+    if let Err(e) = ctx.schedule_in_map(Duration::from_secs(delay as u64), "do_changelevel", &id.to_string()) {
+        warn!("map change timer: {}", e.message());
+    }
+}
+
+#[handler]
+fn do_changelevel(ctx: &mut Ctx, id: String) {
+    if let Some(cmd) = maps::map_command(&id) {
+        ctx.server_command(cmd);
+    }
+}
+
+/// The vote engine's report.
+#[handler]
+fn handle_vote_result(ctx: &mut Ctx, r: VoteResult) {
+    let cfg = cfg(ctx);
+    let map = r.winner.clone().filter(|w| w != vote::KEEP && w != vote::EXTEND);
+    match r.tag.as_str() {
+        TAG_RTV => {
+            if r.outcome == "cancelled" {
+                edit(ctx, |st| st.rtv.clear());
+                return;
+            }
+            match map {
+                Some(id) => {
+                    edit(ctx, |st| {
+                        st.rtv_done = true;
+                        st.next = Some(Next { id: id.clone(), title: r.label.clone() });
+                    });
+                    apply_change(ctx, &cfg, &id, &cfg.change_on);
+                }
+                None => {
+                    edit(ctx, |st| {
+                        st.rtv.clear();
+                        st.rtv_failed_at = Some(ctx.curtime());
+                    });
+                    tell_all(ctx, "rtv_failed", &[]);
+                }
+            }
+        }
+        TAG_END => {
+            if r.outcome == "cancelled" {
+                return;
+            }
+            if r.winner.as_deref() == Some(vote::EXTEND) {
+                extend(ctx, &cfg);
+                return;
+            }
+            let id = map.or_else(|| {
+                // Nobody voted: one of the maps on offer.
+                let ids: Vec<&String> = r.counts.iter().map(|(id, _)| id).filter(|id| *id != vote::KEEP && *id != vote::EXTEND).collect();
+                (!ids.is_empty()).then(|| ids[(vote::seed(ctx) % ids.len() as u64) as usize].clone())
+            });
+            if let Some(id) = id {
+                let title = maps::title(ctx, &cfg, None, &id);
+                let title = if r.winner.as_deref() == Some(id.as_str()) && !r.label.is_empty() { r.label.clone() } else { title };
+                set_next(ctx, &id, &title);
+            }
+        }
+        TAG_EXT => {
+            let then = state(ctx).ext_then;
+            let Some(id) = map else { return };
+            match then.as_str() {
+                "now" => {
+                    edit(ctx, |st| st.next = Some(Next { id: id.clone(), title: r.label.clone() }));
+                    change_now(ctx, &cfg, &id);
+                }
+                "round_end" => {
+                    edit(ctx, |st| st.next = Some(Next { id: id.clone(), title: r.label.clone() }));
+                    apply_change(ctx, &cfg, &id, "round_end");
+                }
+                "map_end" => set_next(ctx, &id, &r.label),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Nominations
+// ---------------------------------------------------------------------------
+
+/// Why nobody can nominate right now.
+pub fn nominate_closed(ctx: &Ctx, cfg: &Settings, st: &MapState) -> Option<&'static str> {
+    if let Some(k) = blocked(ctx, cfg) {
+        return Some(k);
+    }
+    if !cfg.nominate {
+        return Some("err_nominate_off");
+    }
+    if vote::active(ctx).is_some() {
+        return Some("err_vote_running");
+    }
+    if st.next.is_some() || st.changing || st.pending.is_some() {
+        return Some("err_next_decided");
+    }
+    None
+}
+
+/// The maps that can be nominated (`nominate_from`): reads folders for "all".
+pub fn candidates(ctx: &Ctx, cfg: &Settings) -> Vec<Installed> {
+    if cfg.nominate_from.eq_ignore_ascii_case("pool") { maps::pool_installed(ctx, cfg) } else { maps::installed(ctx, cfg) }
+}
+
+/// Most nominations (one vote's map options).
+pub fn max_nominations(cfg: &Settings) -> usize {
+    logic::map_slots(cfg.vote_maps, cfg.keep_option || cfg.extend_option)
+}
+
+/// Whether a map can't be nominated because it was played recently (or is on now).
+pub fn is_recent(ctx: &Ctx, cfg: &Settings, m: &Installed) -> bool {
+    maps::excluded(&maps::recent(ctx), &ctx.map_name(), cfg.recent_maps as usize, &m.id, &m.map)
+}
+
+/// `p` nominates the map they typed (one nomination per player: a new one replaces theirs).
+pub fn nominate(ctx: &Ctx, p: Player, typed: &str) -> Result<String, String> {
+    let cfg = cfg(ctx);
+    let mut st = state(ctx);
+    if let Some(k) = nominate_closed(ctx, &cfg, &st) {
+        return Err(ctx.t(Some(p), k, &[]));
+    }
+    let list = candidates(ctx, &cfg);
+    let Some(m) = maps::find(&list, typed).cloned() else {
+        return Err(ctx.t(Some(p), "err_unknown_map", &[("map", typed.trim())]));
+    };
+    if is_recent(ctx, &cfg, &m) {
+        return Err(ctx.t(Some(p), "err_recent", &[("map", &m.title)]));
+    }
+    if let Some(n) = st.noms.iter().find(|n| n.id.eq_ignore_ascii_case(&m.id)) {
+        return Err(if n.slot == p.slot { ctx.t(Some(p), "err_nominated_already", &[("map", &m.title)]) } else { ctx.t(Some(p), "err_taken", &[("map", &m.title), ("name", &n.name)]) });
+    }
+    let mine = st.noms.iter().position(|n| n.slot == p.slot);
+    if mine.is_none() && st.noms.len() >= max_nominations(&cfg) {
+        return Err(ctx.t(Some(p), "err_noms_full", &[("n", &st.noms.len().to_string())]));
+    }
+    let nom = Nomination { slot: p.slot, name: p.name(), id: m.id.clone(), title: m.title.clone() };
+    let key = match mine {
+        Some(i) => {
+            st.noms[i] = nom;
+            "nomination_changed"
+        }
+        None => {
+            st.noms.push(nom);
+            "nominated"
+        }
+    };
+    save(ctx, &st);
+    tell_others(ctx, p, key, &[("name", &p.name()), ("map", &m.title)]);
+    Ok(ctx.t(Some(p), "ok_nominated", &[("map", &m.title)]))
+}
+
+// ---------------------------------------------------------------------------
+// The map's life
+// ---------------------------------------------------------------------------
+
+/// The 5-second check for the end-of-map vote (map-scoped).
+pub fn start_clock(ctx: &Ctx) {
+    let id = ctx.schedule_every_map(Duration::from_secs(5), "clock_tick", &()).ok();
+    if let Some(old) = edit(ctx, |st| std::mem::replace(&mut st.clock, id)) {
+        ctx.cancel(old);
+    }
+}
+
+#[handler]
+fn clock_tick(ctx: &mut Ctx) {
+    check_end_vote(ctx);
+}
+
+/// A new map: remember it, start over.
+pub fn map_started(ctx: &Ctx) {
+    let cfg = cfg(ctx);
+    let map = ctx.map_name();
+    let to: Option<String> = ctx.kv().get(K_CHANGING_TO);
+    ctx.kv().remove(K_CHANGING_TO);
+    let id = to.filter(|t| maps::is_workshop(t)).unwrap_or_else(|| map.clone());
+    let mut recent = maps::recent(ctx);
+    maps::push_recent(&mut recent, Played { id, map }, cfg.recent_maps as usize + 1);
+    maps::save_recent(ctx, &recent);
+    // A clock started by a load just before this (first load) is replaced.
+    if let Some(old) = state(ctx).clock {
+        ctx.cancel(old);
+    }
+    save(ctx, &MapState { started: ctx.curtime(), ..Default::default() });
+    start_clock(ctx);
+}
+
+/// The plugin was loaded mid-map (not a hot reload): start this map's state.
+pub fn loaded_mid_map(ctx: &Ctx) {
+    let cfg = cfg(ctx);
+    let mut recent = maps::recent(ctx);
+    let map = ctx.map_name();
+    if !map.is_empty() && recent.last().is_none_or(|r| !r.is(&map, &map)) {
+        maps::push_recent(&mut recent, Played { id: map.clone(), map }, cfg.recent_maps as usize + 1);
+        maps::save_recent(ctx, &recent);
+    }
+    if ctx.kv().get::<MapState>(K_STATE).is_none() {
+        save(ctx, &MapState { started: ctx.curtime(), ..Default::default() });
+    }
+    if state(ctx).clock.is_none() {
+        start_clock(ctx);
+    }
+}
+
+pub fn round_started(ctx: &Ctx) {
+    check_end_vote(ctx);
+}
+
+pub fn round_ended(ctx: &Ctx) {
+    let cfg = cfg(ctx);
+    let pending = edit(ctx, |st| {
+        st.rounds += 1;
+        st.pending.clone()
+    });
+    if let Some(id) = pending {
+        change_now(ctx, &cfg, &id);
+    }
+}
+
+/// The match is over (scoreboard): load the voted map before the game loads its own.
+pub fn match_ended(ctx: &Ctx) {
+    let cfg = cfg(ctx);
+    let st = edit(ctx, |st| {
+        st.match_over = true;
+        st.clone()
+    });
+    if st.changing || blocked(ctx, &cfg).is_some() {
+        return;
+    }
+    let Some(next) = st.next.clone().map(|n| n.id).or(st.pending.clone()) else { return };
+    let delay = if cfg.end_change_secs > 0 { cfg.end_change_secs } else { (convar_f(ctx, "mp_match_restart_delay").unwrap_or(15.0) - 1.0).max(1.0) as u32 };
+    schedule_change(ctx, &cfg, &next, delay);
+}
+
+/// A player left: their rtv and nomination go; the rest may now be enough.
+pub fn player_left(ctx: &Ctx, p: Player) {
+    edit(ctx, |st| {
+        st.noms.retain(|n| n.slot != p.slot);
+        st.rtv.remove(&p.slot);
+    });
+    check_rtv(ctx, Some(p.slot));
+}
+
+// ---------------------------------------------------------------------------
+// Export: a map vote for other plugins
+// ---------------------------------------------------------------------------
+
+/// A map vote another plugin asks for (`start_map_vote`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapVoteRequest {
+    /// Map ids (names or Workshop ids); empty = nominations + random maps of the pool.
+    pub maps: Vec<String>,
+    /// The question ("" = "Vote for the next map").
+    pub title: String,
+    /// Add a "don't change" option.
+    pub keep: bool,
+    /// Vote length in seconds (0 = the vote_secs setting).
+    pub secs: u32,
+    /// What rtv does with the winner: "now", "round_end", "map_end" (load it when
+    /// the match ends) or "" (nothing: the caller acts on the result).
+    pub then: String,
+    /// Your export that gets the `VoteResult` (`tag` = "ext").
+    pub notify_plugin: String,
+    pub notify_export: String,
+}
+
+pub fn start_map_vote(ctx: &Ctx, req: MapVoteRequest) -> Result<(), String> {
+    let cfg = cfg(ctx);
+    let st = state(ctx);
+    let mut options: Vec<VoteOption> = if req.maps.is_empty() {
+        map_options(ctx, &cfg, &st, logic::map_slots(cfg.vote_maps, req.keep))
+    } else {
+        let known = maps::pool_installed(ctx, &cfg);
+        req.maps
+            .iter()
+            .filter(|m| maps::valid_map(m))
+            .take(logic::map_slots(vote::MAX_OPTIONS as u32, req.keep))
+            .map(|id| {
+                let title = known.iter().find(|k| k.id.eq_ignore_ascii_case(id)).map(|k| k.title.clone()).unwrap_or_else(|| maps::title(ctx, &cfg, None, id));
+                VoteOption::new(id.clone(), title, maps::image(id))
+            })
+            .collect()
+    };
+    if req.keep || options.len() == 1 {
+        options.push(VoteOption::new(vote::KEEP, "", "i-cancel"));
+    }
+    let secs = if req.secs == 0 { cfg.vote_secs } else { req.secs };
+    let notify = Notify { handler: RESULT_HANDLER.into(), plugin: req.notify_plugin.clone(), export: req.notify_export.clone() };
+    let title_key = if req.title.is_empty() { "vote_title" } else { "" };
+    let before = edit(ctx, |st| std::mem::replace(&mut st.ext_then, req.then.to_ascii_lowercase()));
+    vote::start(ctx, Request { tag: TAG_EXT.into(), title: req.title.clone(), title_key: title_key.into(), options, secs, tie: cfg.tie.clone(), notify, ..Default::default() }).inspect_err(|_| {
+        edit(ctx, |st| st.ext_then = before);
+    })
+}

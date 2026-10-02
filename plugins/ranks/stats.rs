@@ -1,0 +1,616 @@
+//! The player-stats layer: one record per player and scope, the leaderboard
+//! of each scope, and the scoring maths. Everything else in the plugin (game
+//! events, commands, the exports other plugins call) goes through here, so a
+//! database can replace the storage by changing this file only.
+//!
+//! **Scopes.** Stats are kept per scope: a name for one table ("global", a map
+//! name, or a mode's own like "arena"). The plugin's own counting uses the
+//! scope from the settings ([`current_scope`]); other plugins name theirs.
+//!
+//! **Storage** (the plugin store, `data/store.json`; MessagePack with named
+//! fields, so new fields only need `#[serde(default)]`):
+//! - `p:<scope>:<steamid>`: a player's [`Stats`];
+//! - `i:<scope>`: the scope's leaderboard, `[(steamid, points, kills)]`, best first;
+//! - `scopes`: every scope that has data.
+//!
+//! **Cost.** Changes only touch memory ([`update`] is a hash-map lookup); they
+//! reach the store in batches with [`flush`] (round end, map end, a timer,
+//! unload), one small write per changed player plus the leaderboard. Records of
+//! players who left are dropped from memory after a flush.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use csrs::prelude::*;
+
+use crate::config::{self, RankDef};
+
+/// The scope used when the settings don't name another.
+pub const GLOBAL: &str = "global";
+
+/// One player's stats in one scope.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stats {
+    /// The name last seen.
+    pub name: String,
+    /// Points (fixed mode) or rating (elo mode).
+    pub points: i64,
+    pub kills: u32,
+    pub deaths: u32,
+    pub headshots: u32,
+    pub assists: u32,
+    pub mvps: u32,
+    pub bomb_plants: u32,
+    pub bomb_defuses: u32,
+    pub hostages_rescued: u32,
+    pub rounds_won: u32,
+    pub rounds_lost: u32,
+    pub teamkills: u32,
+    pub suicides: u32,
+    /// Unix time of the first and the last change.
+    pub first_seen: u64,
+    pub last_seen: u64,
+}
+
+impl Stats {
+    pub fn new(points: i64, name: &str) -> Stats {
+        let now = unix_now();
+        Stats { name: name.into(), points, first_seen: now, last_seen: now, ..Default::default() }
+    }
+
+    /// Kills per death (kills when there are no deaths).
+    pub fn kd(&self) -> f64 {
+        if self.deaths == 0 { self.kills as f64 } else { self.kills as f64 / self.deaths as f64 }
+    }
+
+    /// Share of kills that were headshots, 0-100.
+    pub fn hs_percent(&self) -> u32 {
+        if self.kills == 0 { 0 } else { (self.headshots as u64 * 100 / self.kills as u64) as u32 }
+    }
+}
+
+/// What a change did to a player's points (and kills, which decide being ranked).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Change {
+    pub steamid: u64,
+    pub before: i64,
+    pub after: i64,
+    pub kills_before: u32,
+    pub kills_after: u32,
+}
+
+impl Change {
+    pub fn delta(&self) -> i64 {
+        self.after - self.before
+    }
+}
+
+/// A place in a leaderboard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Placed {
+    /// 1 = best.
+    pub position: u32,
+    pub steamid: u64,
+    pub stats: Stats,
+}
+
+pub fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Scoring
+// ---------------------------------------------------------------------------
+
+/// The chance (0-1) that a player rated `a` beats one rated `b` (ELO).
+pub fn elo_expected(a: i64, b: i64) -> f64 {
+    1.0 / (1.0 + 10f64.powf((b - a) as f64 / 400.0))
+}
+
+/// Points the winner takes from the loser: `k` times how unlikely the win
+/// was, at least 1 (so every kill counts) when `k` is positive.
+pub fn elo_delta(k: f64, winner: i64, loser: i64) -> i64 {
+    if k <= 0.0 {
+        return 0;
+    }
+    ((k * (1.0 - elo_expected(winner, loser))).round() as i64).max(1)
+}
+
+/// The rank (index into `ranks`, lowest first) for these points, or `None`
+/// (unranked: fewer kills than `min_kills`, or below the lowest rank).
+pub fn level(ranks: &[RankDef], points: i64, kills: u32, min_kills: u32) -> Option<usize> {
+    if kills < min_kills {
+        return None;
+    }
+    ranks.iter().rposition(|r| points >= r.points)
+}
+
+// ---------------------------------------------------------------------------
+// Memory
+// ---------------------------------------------------------------------------
+
+/// (steamid, points, kills): one leaderboard line.
+type Entry = (u64, i64, u32);
+
+#[derive(Default)]
+struct Scope {
+    /// Records in memory: online players, and anyone changed since the last flush.
+    stats: HashMap<u64, Stats>,
+    /// Changed since the last flush.
+    dirty: HashSet<u64>,
+    /// The leaderboard, loaded on first use.
+    index: Option<Vec<Entry>>,
+    /// Records changed since the index was last brought up to date.
+    stale: HashSet<u64>,
+}
+
+#[derive(Default)]
+struct Cache {
+    scopes: HashMap<String, Scope>,
+    /// Scopes known to have data (`scopes` key), loaded on first use.
+    known: Option<HashSet<String>>,
+}
+
+/// Plugin memory: wiped on reload, so [`flush`] runs on unload and everything
+/// else is loaded again on demand.
+static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+/// Starts with empty memory (on load: a test server, unlike a reload, keeps statics).
+pub fn clear_memory() {
+    *CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+fn with<R>(f: impl FnOnce(&mut Cache) -> R) -> R {
+    let mut g = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    f(g.get_or_insert_with(Cache::default))
+}
+
+fn key(scope: &str, sid: u64) -> String {
+    format!("p:{scope}:{sid}")
+}
+
+fn index_key(scope: &str) -> String {
+    format!("i:{scope}")
+}
+
+const K_SCOPES: &str = "scopes";
+
+fn sort(index: &mut [Entry]) {
+    index.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
+}
+
+impl Scope {
+    fn load<'a>(&'a mut self, ctx: &Ctx, scope: &str, sid: u64) -> Option<&'a mut Stats> {
+        if !self.stats.contains_key(&sid) {
+            let s: Stats = ctx.store().get(&key(scope, sid))?;
+            self.stats.insert(sid, s);
+        }
+        self.stats.get_mut(&sid)
+    }
+
+    fn index<'a>(&'a mut self, ctx: &Ctx, scope: &str) -> &'a mut Vec<Entry> {
+        if self.index.is_none() {
+            let mut v: Vec<Entry> = ctx.store().get(&index_key(scope)).unwrap_or_default();
+            sort(&mut v);
+            self.index = Some(v);
+        }
+        // Bring the changed records in (one pass, then one sort).
+        if !self.stale.is_empty() {
+            let changed: HashMap<u64, (i64, u32)> = self.stale.drain().filter_map(|sid| self.stats.get(&sid).map(|s| (sid, (s.points, s.kills)))).collect();
+            let index = self.index.as_mut().unwrap();
+            let mut seen = HashSet::new();
+            for e in index.iter_mut() {
+                if let Some((p, k)) = changed.get(&e.0) {
+                    (e.1, e.2) = (*p, *k);
+                    seen.insert(e.0);
+                }
+            }
+            index.extend(changed.iter().filter(|(sid, _)| !seen.contains(*sid)).map(|(sid, (p, k))| (*sid, *p, *k)));
+            sort(index);
+        }
+        self.index.as_mut().unwrap()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The API
+// ---------------------------------------------------------------------------
+
+/// The scope the plugin's own counting uses, from the settings: `scope_name`,
+/// else the map for "per_map", else "global".
+pub fn current_scope(ctx: &Ctx) -> String {
+    let c = config::cfg();
+    let name = c.scope_name.trim();
+    if !name.is_empty() {
+        return clean_scope(name);
+    }
+    if c.scope.eq_ignore_ascii_case("per_map") {
+        let map = ctx.map_name();
+        // A Workshop map's name can be a path; keep the last part.
+        let map = map.rsplit(['/', '\\']).next().unwrap_or(&map).to_string();
+        if !map.is_empty() {
+            return clean_scope(&map);
+        }
+    }
+    GLOBAL.into()
+}
+
+/// Scope names are store keys: lowercase letters, digits, `_`, `-`, `.`.
+pub fn clean_scope(raw: &str) -> String {
+    let s: String = raw.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).take(64).collect();
+    if s.is_empty() { GLOBAL.into() } else { s }
+}
+
+/// A player's stats (memory, else the store). `None`: never seen in this scope.
+pub fn get(ctx: &Ctx, scope: &str, sid: u64) -> Option<Stats> {
+    if sid == 0 {
+        return None;
+    }
+    with(|c| c.scopes.entry(scope.into()).or_default().load(ctx, scope, sid).cloned())
+}
+
+/// Changes a player's stats in memory (created with `start_points` when new):
+/// `f` edits them, then points are kept at or above `min_points`, the name is
+/// updated (when given) and the record is saved at the next [`flush`].
+/// SteamID 0 (bots) has no stats: nothing happens.
+pub fn update(ctx: &Ctx, scope: &str, sid: u64, name: &str, f: impl FnOnce(&mut Stats)) -> Change {
+    if sid == 0 {
+        return Change::default();
+    }
+    let c = config::cfg();
+    with(|cache| {
+        let sc = cache.scopes.entry(scope.into()).or_default();
+        if sc.load(ctx, scope, sid).is_none() {
+            sc.stats.insert(sid, Stats::new(c.start_points, name));
+        }
+        let s = sc.stats.get_mut(&sid).unwrap();
+        let (before, kills_before) = (s.points, s.kills);
+        f(s);
+        s.points = s.points.max(c.min_points);
+        if !name.is_empty() {
+            s.name = name.into();
+        }
+        s.last_seen = unix_now();
+        let ch = Change { steamid: sid, before, after: s.points, kills_before, kills_after: s.kills };
+        sc.dirty.insert(sid);
+        sc.stale.insert(sid);
+        ch
+    })
+}
+
+/// Adds (or takes away, when negative) points.
+pub fn add_points(ctx: &Ctx, scope: &str, sid: u64, name: &str, points: i64) -> Change {
+    update(ctx, scope, sid, name, |s| s.points = s.points.saturating_add(points))
+}
+
+/// Sets the points (a rating another plugin keeps here).
+pub fn set_points(ctx: &Ctx, scope: &str, sid: u64, name: &str, points: i64) -> Change {
+    update(ctx, scope, sid, name, |s| s.points = points)
+}
+
+/// A player joined: their record is loaded (or made), with their current name.
+pub fn touch(ctx: &Ctx, scope: &str, sid: u64, name: &str) {
+    if sid == 0 {
+        return;
+    }
+    let known = get(ctx, scope, sid);
+    if known.as_ref().is_none_or(|s| s.name != name) {
+        update(ctx, scope, sid, name, |_| {});
+    }
+}
+
+/// The points of a player (`start_points` when they have none yet).
+pub fn points(ctx: &Ctx, scope: &str, sid: u64) -> i64 {
+    get(ctx, scope, sid).map(|s| s.points).unwrap_or_else(|| config::cfg().start_points)
+}
+
+/// Writes every changed record and the leaderboards they are in, then drops
+/// from memory the records of players not in `online`. Returns how many
+/// records were written.
+pub fn flush(ctx: &Ctx, online: &HashSet<u64>) -> usize {
+    let mut written = 0;
+    let mut new_scopes = Vec::new();
+    with(|cache| {
+        for (name, sc) in cache.scopes.iter_mut() {
+            if !sc.dirty.is_empty() {
+                for sid in std::mem::take(&mut sc.dirty) {
+                    if let Some(s) = sc.stats.get(&sid) {
+                        if let Err(e) = ctx.store().set(&key(name, sid), s) {
+                            error!("ranks: could not save {sid}: {}", e.message());
+                        }
+                        written += 1;
+                    }
+                }
+                let index = sc.index(ctx, name);
+                if let Err(e) = ctx.store().set(&index_key(name), index) {
+                    error!("ranks: could not save the {name} leaderboard: {}", e.message());
+                }
+                new_scopes.push(name.clone());
+            }
+            sc.stats.retain(|sid, _| online.contains(sid) || sc.dirty.contains(sid));
+        }
+        // Leaderboards of scopes nobody plays now don't need to stay in memory.
+        cache.scopes.retain(|_, sc| !sc.stats.is_empty() || !sc.dirty.is_empty());
+        if !new_scopes.is_empty() {
+            let known = known_scopes(ctx, cache);
+            let before = known.len();
+            known.extend(new_scopes);
+            if known.len() != before {
+                let mut list: Vec<&String> = known.iter().collect();
+                list.sort();
+                let _ = ctx.store().set(K_SCOPES, &list);
+            }
+        }
+    });
+    written
+}
+
+fn known_scopes<'a>(ctx: &Ctx, cache: &'a mut Cache) -> &'a mut HashSet<String> {
+    cache.known.get_or_insert_with(|| ctx.store().get::<Vec<String>>(K_SCOPES).unwrap_or_default().into_iter().collect())
+}
+
+/// Every scope with data, sorted.
+pub fn scopes(ctx: &Ctx) -> Vec<String> {
+    with(|cache| {
+        let mut all: HashSet<String> = known_scopes(ctx, cache).clone();
+        all.extend(cache.scopes.iter().filter(|(_, s)| !s.dirty.is_empty()).map(|(n, _)| n.clone()));
+        let mut v: Vec<String> = all.into_iter().collect();
+        v.sort();
+        v
+    })
+}
+
+/// Players with at least `min_kills`, best first: how many there are, and the
+/// `count` from `offset` (0-based) with their stats.
+pub fn top(ctx: &Ctx, scope: &str, offset: usize, count: usize, min_kills: u32) -> (Vec<Placed>, u32) {
+    with(|cache| {
+        let sc = cache.scopes.entry(scope.into()).or_default();
+        let ranked: Vec<u64> = sc.index(ctx, scope).iter().filter(|e| e.2 >= min_kills).map(|e| e.0).collect();
+        let total = ranked.len() as u32;
+        let page = ranked
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(count)
+            .filter_map(|(i, sid)| {
+                // Not kept in memory: a page is a handful of store reads.
+                let stats = sc.stats.get(sid).cloned().or_else(|| ctx.store().get(&key(scope, *sid)))?;
+                Some(Placed { position: i as u32 + 1, steamid: *sid, stats })
+            })
+            .collect();
+        (page, total)
+    })
+}
+
+/// A player's place among the players with at least `min_kills`, and how many
+/// there are; `None` if they aren't one of them.
+pub fn position(ctx: &Ctx, scope: &str, sid: u64, min_kills: u32) -> (Option<u32>, u32) {
+    with(|cache| {
+        let sc = cache.scopes.entry(scope.into()).or_default();
+        let mut place = None;
+        let mut total = 0;
+        for e in sc.index(ctx, scope).iter().filter(|e| e.2 >= min_kills) {
+            total += 1;
+            if e.0 == sid {
+                place = Some(total);
+            }
+        }
+        (place, total)
+    })
+}
+
+/// Deletes a player's stats in every scope. True if there were any.
+pub fn remove_player(ctx: &Ctx, sid: u64) -> bool {
+    let all = scopes(ctx);
+    with(|cache| {
+        let mut found = false;
+        for scope in &all {
+            let sc = cache.scopes.entry(scope.clone()).or_default();
+            found |= sc.stats.remove(&sid).is_some();
+            sc.dirty.remove(&sid);
+            sc.stale.remove(&sid);
+            found |= ctx.store().remove(&key(scope, sid));
+            let index = sc.index(ctx, scope);
+            if let Some(i) = index.iter().position(|e| e.0 == sid) {
+                index.remove(i);
+                found = true;
+                let _ = ctx.store().set(&index_key(scope), index);
+            }
+        }
+        found
+    })
+}
+
+/// Forgets everything at once (memory, leaderboards, the list of scopes) and
+/// returns the player records still in the store, by scope, for the caller to
+/// remove a batch at a time ([`remove_records`]): until then they are only
+/// garbage nothing reads, except a returning player's record, which `wipe`
+/// removes right away for everyone in `online`.
+pub fn wipe(ctx: &Ctx, online: &HashSet<u64>) -> Vec<(String, Vec<u64>)> {
+    let all = scopes(ctx);
+    let mut left = Vec::new();
+    with(|cache| {
+        for scope in &all {
+            let sc = cache.scopes.entry(scope.clone()).or_default();
+            let mut sids: Vec<u64> = sc.index(ctx, scope).iter().map(|e| e.0).collect();
+            sids.retain(|sid| {
+                if online.contains(sid) {
+                    ctx.store().remove(&key(scope, *sid));
+                    false
+                } else {
+                    true
+                }
+            });
+            ctx.store().remove(&index_key(scope));
+            left.push((scope.clone(), sids));
+        }
+        cache.scopes.clear();
+        cache.known = Some(HashSet::new());
+        ctx.store().remove(K_SCOPES);
+    });
+    left
+}
+
+/// Removes these players' records of a scope from the store.
+pub fn remove_records(ctx: &Ctx, scope: &str, sids: &[u64]) {
+    for sid in sids {
+        ctx.store().remove(&key(scope, *sid));
+    }
+}
+
+/// Every record of a scope (from the store, with unsaved changes), best first.
+/// Reads the whole scope: for exports, not for game events.
+pub fn all(ctx: &Ctx, scope: &str) -> Vec<(u64, Stats)> {
+    with(|cache| {
+        let sc = cache.scopes.entry(scope.into()).or_default();
+        let sids: Vec<u64> = sc.index(ctx, scope).iter().map(|e| e.0).collect();
+        sids.into_iter().filter_map(|sid| sc.stats.get(&sid).cloned().or_else(|| ctx.store().get(&key(scope, sid))).map(|s| (sid, s))).collect()
+    })
+}
+
+/// Writes records into a scope (replacing those players' stats), straight to
+/// the store, with the leaderboard.
+pub fn put_records(ctx: &Ctx, scope: &str, records: Vec<(u64, Stats)>) {
+    if records.is_empty() {
+        return;
+    }
+    with(|cache| {
+        let sc = cache.scopes.entry(scope.into()).or_default();
+        for (sid, s) in records.into_iter().filter(|(sid, _)| *sid != 0) {
+            let _ = ctx.store().set(&key(scope, sid), &s);
+            if let Some(cached) = sc.stats.get_mut(&sid) {
+                *cached = s;
+            } else {
+                // Only so the leaderboard picks it up; dropped at the next flush.
+                sc.stats.insert(sid, s);
+            }
+            sc.dirty.remove(&sid);
+            sc.stale.insert(sid);
+        }
+        let index = sc.index(ctx, scope);
+        let _ = ctx.store().set(&index_key(scope), index);
+        let known = known_scopes(ctx, cache);
+        if known.insert(scope.to_string()) {
+            let mut list: Vec<&String> = known.iter().collect();
+            list.sort();
+            let _ = ctx.store().set(K_SCOPES, &list);
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Export / import (JSON)
+// ---------------------------------------------------------------------------
+
+/// An export file: `data/exports/<scope>-<time>.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Export {
+    pub version: u32,
+    pub scope: String,
+    pub exported_at: u64,
+    pub players: Vec<ExportedPlayer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportedPlayer {
+    /// SteamID64 as text (JSON numbers lose precision in many tools).
+    pub steamid: String,
+    #[serde(flatten)]
+    pub stats: Stats,
+}
+
+pub fn export(ctx: &Ctx, scope: &str) -> Export {
+    Export {
+        version: 1,
+        scope: scope.into(),
+        exported_at: unix_now(),
+        players: all(ctx, scope).into_iter().map(|(sid, stats)| ExportedPlayer { steamid: sid.to_string(), stats }).collect(),
+    }
+}
+
+impl Export {
+    /// The records, without unreadable SteamIDs.
+    pub fn records(self) -> Vec<(u64, Stats)> {
+        self.players.into_iter().filter_map(|p| p.steamid.trim().parse::<u64>().ok().filter(|s| *s != 0).map(|sid| (sid, p.stats))).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(id: &str, points: i64) -> RankDef {
+        RankDef { id: id.into(), points, name: String::new(), tag: String::new(), color: String::new() }
+    }
+
+    #[test]
+    fn elo() {
+        assert!((elo_expected(1000, 1000) - 0.5).abs() < 1e-9);
+        assert_eq!(elo_delta(24.0, 1000, 1000), 12);
+        // Beating someone much stronger is worth more than beating someone weaker.
+        assert!(elo_delta(24.0, 1000, 1400) > 20);
+        assert_eq!(elo_delta(24.0, 1400, 1000), 2);
+        // Always at least a point; nothing with k = 0.
+        assert_eq!(elo_delta(24.0, 3000, 0), 1);
+        assert_eq!(elo_delta(0.0, 1000, 1000), 0);
+        // The two sides add up to k.
+        let (a, b) = (1100, 950);
+        assert!((elo_expected(a, b) + elo_expected(b, a) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn levels() {
+        let ranks = [r("a", 0), r("b", 100), r("c", 250)];
+        assert_eq!(level(&ranks, 0, 0, 0), Some(0));
+        assert_eq!(level(&ranks, 99, 0, 0), Some(0));
+        assert_eq!(level(&ranks, 100, 0, 0), Some(1));
+        assert_eq!(level(&ranks, 10_000, 0, 0), Some(2));
+        assert_eq!(level(&ranks, -5, 0, 0), None, "below the lowest rank");
+        assert_eq!(level(&ranks, 300, 4, 5), None, "not enough kills yet");
+        assert_eq!(level(&ranks, 300, 5, 5), Some(2));
+        assert_eq!(level(&[], 300, 5, 0), None);
+    }
+
+    #[test]
+    fn ratios() {
+        let s = Stats { kills: 10, deaths: 4, headshots: 3, ..Default::default() };
+        assert_eq!(s.kd(), 2.5);
+        assert_eq!(s.hs_percent(), 30);
+        assert_eq!(Stats { kills: 3, ..Default::default() }.kd(), 3.0);
+        assert_eq!(Stats::default().hs_percent(), 0);
+    }
+
+    #[test]
+    fn leaderboard_order() {
+        let mut v = vec![(3, 100, 1), (1, 200, 0), (2, 100, 5), (4, 100, 5)];
+        sort(&mut v);
+        assert_eq!(v.iter().map(|e| e.0).collect::<Vec<_>>(), [1, 2, 4, 3], "points, then kills, then steamid");
+    }
+
+    #[test]
+    fn scope_names() {
+        assert_eq!(clean_scope("De_Dust2"), "de_dust2");
+        assert_eq!(clean_scope("p:x y/z"), "pxyz");
+        assert_eq!(clean_scope("  "), "global");
+    }
+
+    #[test]
+    fn records_survive_versions() {
+        // An older record without the newer fields still reads.
+        #[derive(Serialize)]
+        struct Old {
+            name: &'static str,
+            points: i64,
+            kills: u32,
+        }
+        let bytes = rmp_serde::to_vec_named(&Old { name: "a", points: 1200, kills: 3 }).unwrap();
+        let s: Stats = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!((s.points, s.kills, s.deaths), (1200, 3, 0));
+        // JSON exports round trip.
+        let e = Export { version: 1, scope: "global".into(), exported_at: 5, players: vec![ExportedPlayer { steamid: "76561198000000001".into(), stats: s.clone() }] };
+        let back: Export = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back.records(), vec![(76561198000000001, s)]);
+    }
+}

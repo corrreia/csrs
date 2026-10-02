@@ -1,0 +1,140 @@
+//! `config.toml`, created from `Settings::default()` on first load. Every
+//! plain setting is also `crs_executes_<name>` for server.cfg.
+
+use csrs::prelude::*;
+
+/// Executes settings.
+#[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
+#[serde(default)]
+pub struct Settings {
+    /// Chat prefix, with colour tags.
+    pub chat_prefix: String,
+    /// Config file run when executes starts (relative to the plugin folder).
+    pub enter_cfg: String,
+    /// Config file run when executes ends.
+    pub exit_cfg: String,
+    /// Keep executes on across map changes (re-runs the enter cfg).
+    pub keep_on_map_change: bool,
+    /// Players in the game at once (the others wait in the queue; 0 = no limit).
+    pub max_players: u32,
+    /// Players needed before scenarios are played.
+    pub min_players: u32,
+    /// Share of the players who attack (Terrorists), e.g. 0.55: 5 of 9.
+    pub t_ratio: f32,
+    /// Count bots as players (handy for testing scenarios).
+    pub count_bots: bool,
+    /// Scramble the teams after the Counter-Terrorists win this many rounds in a row (0 = never).
+    pub scramble_after_ct_wins: u32,
+    /// After a Terrorist win, the best Terrorists (by kills) move to CT.
+    pub rotate_on_t_win: bool,
+    /// Players with this permission get the front of the queue.
+    pub queue_priority_permission: String,
+    /// Executes can't be replaced by another game mode while at least two people play it.
+    pub busy_while_playing: bool,
+    /// Turn off the other bomb site, so the Terrorists must hit the scenario's site.
+    pub disable_other_site: bool,
+    /// Tell the Counter-Terrorists which site is being executed.
+    pub tell_ct_site: bool,
+    /// Round time in seconds for scenarios without their own (0 = the cfg's mp_roundtime_defuse).
+    pub round_time_secs: u32,
+    /// When the scripted utility is thrown: "freeze_end" (when the round goes live) or "round_start" (during freeze time).
+    pub utility_at: String,
+    /// Extra seconds before the scripted utility (added to each grenade's own delay).
+    pub utility_delay_secs: f32,
+    /// At most this many scripted grenades per Terrorist (0 = all of the scenario's).
+    pub utility_per_terrorist: f32,
+    /// Chance of a pistol round (weight against the other two).
+    pub pistol_round_weight: u32,
+    /// Chance of a force-buy round (weight).
+    pub force_round_weight: u32,
+    /// Chance of a full-buy round (weight).
+    pub full_round_weight: u32,
+    /// Take every weapon away before giving the loadout.
+    pub strip_weapons: bool,
+    /// Give the bomb to a random Terrorist.
+    pub give_bomb: bool,
+    /// AWPs per team on full-buy rounds.
+    pub awps_per_team: u32,
+    /// Chance (0..1) of each of those AWPs being handed out.
+    pub awp_chance: f32,
+    /// Pistol round, Terrorists. Items, first = primary; "a|b" = one of them.
+    pub loadout_pistol_t: Vec<String>,
+    /// Pistol round, Counter-Terrorists.
+    pub loadout_pistol_ct: Vec<String>,
+    /// Force-buy round, Terrorists.
+    pub loadout_force_t: Vec<String>,
+    /// Force-buy round, Counter-Terrorists.
+    pub loadout_force_ct: Vec<String>,
+    /// Full-buy round, Terrorists.
+    pub loadout_full_t: Vec<String>,
+    /// Full-buy round, Counter-Terrorists.
+    pub loadout_full_ct: Vec<String>,
+}
+
+fn list(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            chat_prefix: "{gold}[Executes]{default}".into(),
+            enter_cfg: "cfg/executes.cfg".into(),
+            exit_cfg: "cfg/executes_exit.cfg".into(),
+            keep_on_map_change: true,
+            max_players: 9,
+            min_players: 2,
+            t_ratio: 0.55,
+            count_bots: true,
+            scramble_after_ct_wins: 5,
+            rotate_on_t_win: true,
+            queue_priority_permission: "executes.priority".into(),
+            busy_while_playing: true,
+            disable_other_site: true,
+            tell_ct_site: false,
+            round_time_secs: 0,
+            utility_at: "freeze_end".into(),
+            utility_delay_secs: 0.0,
+            utility_per_terrorist: 0.0,
+            pistol_round_weight: 15,
+            force_round_weight: 25,
+            full_round_weight: 60,
+            strip_weapons: true,
+            give_bomb: true,
+            awps_per_team: 1,
+            awp_chance: 0.5,
+            loadout_pistol_t: list(&["weapon_glock|weapon_p250|weapon_tec9", "item_kevlar"]),
+            loadout_pistol_ct: list(&["weapon_usp_silencer|weapon_hkp2000|weapon_p250|weapon_fiveseven", "item_kevlar", "item_defuser"]),
+            loadout_force_t: list(&["weapon_galilar|weapon_mac10|weapon_ssg08", "weapon_glock|weapon_deagle", "item_kevlar", "weapon_flashbang"]),
+            loadout_force_ct: list(&["weapon_famas|weapon_mp9|weapon_ssg08", "weapon_usp_silencer|weapon_deagle", "item_kevlar", "item_defuser", "weapon_flashbang"]),
+            loadout_full_t: list(&["weapon_ak47", "weapon_glock", "item_assaultsuit", "weapon_flashbang"]),
+            loadout_full_ct: list(&[
+                "weapon_m4a1|weapon_m4a1_silencer",
+                "weapon_usp_silencer",
+                "item_assaultsuit",
+                "item_defuser",
+                "weapon_flashbang",
+                "weapon_smokegrenade|weapon_hegrenade|weapon_incgrenade",
+            ]),
+        }
+    }
+}
+
+impl Settings {
+    pub fn round_weights(&self) -> [u32; 3] {
+        [self.pistol_round_weight, self.force_round_weight, self.full_round_weight]
+    }
+
+    pub fn utility_at_round_start(&self) -> bool {
+        self.utility_at.trim().eq_ignore_ascii_case("round_start")
+    }
+}
+
+/// The current settings (defaults if config.toml is broken, so a typo never
+/// stops the mode).
+pub fn get(ctx: &Ctx) -> Settings {
+    ctx.config::<Settings>().unwrap_or_else(|e| {
+        warn!("bad config, using defaults: {}", e.message());
+        Settings::default()
+    })
+}

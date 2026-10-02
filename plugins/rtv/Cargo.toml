@@ -1,0 +1,15 @@
+# Only [package] (including [package.metadata.csrs]) and [dependencies] are used; csrs and serde are provided.
+[package]
+authors = ["csrs"]
+version = "1.0.0"
+description = "Rock the vote, nominations and the end-of-map vote: players choose the next map"
+
+# What the plugin may do and which plugins it works with (see csrs_abi::manifest).
+[package.metadata.csrs]
+# server_commands: changelevel / host_workshop_map; convars: extend mp_timelimit / mp_maxrounds.
+capabilities = ["server_commands", "convars"]
+
+[package.metadata.csrs.dependencies]
+match = { version = "*", optional = true }  # idle while a match is played
+
+[dependencies]
