@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::loadout::{is_grenade, is_knife, is_known, short};
+use csrs::weapons::{self, Category, is_grenade, is_knife};
 
 /// One rung of the ladder: the weapon and the kills it takes to move on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub fn preset(name: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// Parses ladder entries: `"ak47"`, `"weapon_awp"`, `"awp:2"` (2 kills on
+/// Parses ladder entries: `"ak47"`, `"weapon_awp"`, `"ak"`, `"awp:2"` (2 kills on
 /// that level). Gun levels take `gun_kills` kills, grenade and knife levels
 /// `special_kills`, unless the entry says. Unknown weapons are left out and
 /// returned as the second value.
@@ -63,11 +63,11 @@ pub fn parse<S: AsRef<str>>(entries: &[S], gun_kills: u32, special_kills: u32) -
             Some((n, k)) => (n, k.trim().parse::<u32>().ok()),
             None => (raw, None),
         };
-        let weapon = short(name);
-        if !is_known(&weapon) {
+        // Any spelling the SDK knows ("ak", "m4a1-s"); worn equipment isn't a level.
+        let Some(weapon) = weapons::find(name).filter(|w| w.category != Category::Equipment).map(|w| w.short().to_string()) else {
             bad.push(raw.to_string());
             continue;
-        }
+        };
         let default = if is_knife(&weapon) || is_grenade(&weapon) { special_kills } else { gun_kills };
         levels.push(Level { weapon, kills: kills.unwrap_or(default).max(1) });
     }
@@ -298,8 +298,9 @@ mod tests {
 
     #[test]
     fn parsing() {
-        let (l, bad) = parse(&["weapon_AK47", "awp:3", "hegrenade", "ak74", "", "knife"], 2, 1);
-        assert_eq!(bad, vec!["ak74"]);
+        let (l, bad) = parse(&["weapon_AK47", "awp:3", "hegrenade", "ak74", "", "knife", "kevlar"], 2, 1);
+        assert_eq!(bad, vec!["ak74", "kevlar"]);
+        assert_eq!(parse(&["ak", "m4a1-s"], 1, 1).0.iter().map(|x| x.weapon.as_str()).collect::<Vec<_>>(), ["ak47", "m4a1_silencer"], "aliases");
         assert_eq!(l.iter().map(|x| (x.weapon.as_str(), x.kills)).collect::<Vec<_>>(), vec![("ak47", 2), ("awp", 3), ("hegrenade", 1), ("knife", 1)]);
         assert_eq!(parse(&["awp:0"], 2, 1).0[0].kills, 1, "at least one kill");
         assert_eq!(build("custom", &["nothing"], 1, 1).len(), CLASSIC.len(), "falls back to classic");

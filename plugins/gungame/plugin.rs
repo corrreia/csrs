@@ -9,27 +9,25 @@
 //! - Rules (all settings): kills per level, knife kills steal a level,
 //!   suicides and teamkills lose one, turbo (new weapon at once), handicap
 //!   for late joiners, free-for-all or teams, spawn protection.
-//! - After a win: the admin plugin's map vote (`cr_mapvote`) if it is
-//!   installed, otherwise a new game on the same map.
+//! - After a win: rtv's map vote (`start_map_vote`) if rtv is loaded,
+//!   otherwise a new game on the same map.
+//! - Players: `!level`, `!leader`, `!top` (also `!gglevel`, `!ggleader`, `!ggtop`).
 //!
-//! Game-mode contract (`csrs::modes`): exports `mode_busy(()) -> bool` (a game
-//! with two or more humans where someone got past level 1) and
-//! `mode_stop(reason) -> bool`; starting takes over from idle modes and
-//! refuses while a match (the `match` plugin) is in progress.
+//! Game-mode contract (`csrs::modes`): `!gungame` is `#[action(mode)]` (the
+//! core asks before stopping another mode, and refuses while one is busy);
+//! exports `mode_active`, `mode_busy` (a game with two or more humans where
+//! someone got past level 1) and `mode_stop(reason)`.
 //!
-//! Shared layers, kept free of GunGame code so they can move to a library
-//! plugin: `loadout` (weapon names, strip-and-give), `life` (respawn, spawn
-//! protection), `cfgfile` (mode cfg files).
+//! From the SDK: `csrs::weapons` (names, loadouts), `csrs::cfgfile` (the mode
+//! cfg files). `life` (respawn, spawn protection) is still local.
 
 use csrs::action::{Row as ViewRow, View};
 use csrs::prelude::*;
 
-mod cfgfile;
 mod config;
 mod game;
 mod ladder;
 mod life;
-mod loadout;
 mod ui;
 
 use game::tr;
@@ -46,16 +44,8 @@ permissions! {
     "gungame.use" => { default: true, description: "See your level and the standings" },
 }
 
-/// This plugin's key (its folder name), for `csrs::modes`.
-const KEY: &str = "gungame";
-
-/// States of the match plugin in which another mode can't start.
-const MATCH_IN_PROGRESS: &[&str] = &["knife", "side_choice", "live", "paused"];
-
-/// The match plugin's state if a match is being played (missing plugin = none).
-pub(crate) fn match_in_progress(ctx: &Ctx) -> Option<String> {
-    ctx.call::<(), String>("match", "state", &()).ok().filter(|s| MATCH_IN_PROGRESS.contains(&s.as_str()))
-}
+/// This plugin's key (its folder name), for `csrs::modes` and rtv's answer.
+pub(crate) const KEY: &str = "gungame";
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
@@ -115,17 +105,11 @@ fn settings_changed(ctx: &mut Ctx, names: Vec<String>) {
 // ---------------------------------------------------------------------------
 
 /// Start GunGame for everyone: each kill gives the next weapon, the first to win with the knife wins.
-#[action(group = "control", permission = "gungame.toggle", image = "i-armsrace", order = 1, title = "Start GunGame",
+#[action(mode, group = "control", permission = "gungame.toggle", image = "i-armsrace", order = 1, title = "Start GunGame",
          confirm = "Start GunGame for everyone?")]
 fn gungame(ctx: &mut Ctx) -> Result<String> {
     if game::active(ctx) {
         return Err(tr(ctx, "err_already_on", &[]).into());
-    }
-    if let Some(state) = match_in_progress(ctx) {
-        return Err(tr(ctx, "err_match", &[("state", &state)]).into());
-    }
-    if let Err(busy) = csrs::modes::take_over(ctx, KEY, "gungame starting") {
-        return Err(tr(ctx, "err_busy", &[("plugin", &busy)]).into());
     }
     game::enter(ctx);
     let by = ctx.caller().name();
@@ -195,8 +179,8 @@ fn ggsetlevel(ctx: &mut Ctx, target: Player, #[param(title = "Level", min = 1)] 
 }
 
 /// Your level, weapon and the kills to the next one.
-#[action(permission = "gungame.use", image = "i-info", order = 6, title = "My level", player_only, when = "crate::game::active")]
-fn gglevel(ctx: &mut Ctx) -> Result<String> {
+#[action(permission = "gungame.use", image = "i-info", order = 6, title = "My level", player_only, aliases = "gglevel", when = "crate::game::active")]
+fn level(ctx: &mut Ctx) -> Result<String> {
     let Some(p) = ctx.caller().player() else { return Err(tr(ctx, "err_players_only", &[]).into()) };
     let g = game::load(ctx);
     if !g.active {
@@ -213,9 +197,27 @@ fn gglevel(ctx: &mut Ctx) -> Result<String> {
     ]))
 }
 
+/// Who leads, on which level and weapon.
+#[action(permission = "gungame.use", image = "i-leader", order = 7, title = "Leader", aliases = "ggleader", when = "crate::game::active")]
+fn leader(ctx: &mut Ctx) -> Result<String> {
+    let g = game::load(ctx);
+    if !g.active {
+        return Err(tr(ctx, "err_off", &[]).into());
+    }
+    let lad = config::get(ctx).ladder();
+    let Some((slot, prog)) = g.leader.and_then(|s| g.players.get(&s).map(|p| (s, p))) else { return Ok(tr(ctx, "ok_leader_none", &[])) };
+    let weapon = game::level_of(&lad, prog).map(|l| game::weapon_title(ctx, ctx.caller().player(), &l.weapon)).unwrap_or_default();
+    Ok(tr(ctx, "ok_leader", &[
+        ("name", &Player::from_slot(slot).name()),
+        ("level", &(prog.level + 1).to_string()),
+        ("total", &lad.len().to_string()),
+        ("weapon", &weapon),
+    ]))
+}
+
 /// Who is on which level.
-#[view(permission = "gungame.use", image = "i-leader", order = 7, title = "GunGame standings")]
-fn ggtop(ctx: &mut Ctx) -> View {
+#[view(permission = "gungame.use", image = "i-leader", order = 8, title = "GunGame standings", aliases = "ggtop")]
+fn top(ctx: &mut Ctx) -> View {
     let who = ctx.caller().player();
     let g = game::load(ctx);
     let lad = config::get(ctx).ladder();
@@ -248,6 +250,12 @@ fn ggtop(ctx: &mut Ctx) -> View {
 // Exports (the game-mode contract, see `csrs::modes`)
 // ---------------------------------------------------------------------------
 
+/// `gungame::mode_active(()) -> bool`: GunGame is on.
+#[export]
+fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(game::active(ctx))
+}
+
 /// `gungame::mode_busy(()) -> bool`: a game worth protecting is running (two
 /// or more humans, someone past level 1, nobody has won yet).
 #[export]
@@ -269,12 +277,6 @@ fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
     game::leave(ctx);
     game::announce(ctx, "gg_off_reason", &[("reason", reason.trim())], None);
     Ok(true)
-}
-
-/// `gungame::is_active(()) -> bool`
-#[export]
-fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(game::active(ctx))
 }
 
 #[cfg(test)]
@@ -343,7 +345,8 @@ mod tests {
         }
         assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
         // Knives and grenades have translated names.
-        for (w, _) in crate::loadout::WEAPONS.iter().filter(|(w, _)| crate::loadout::is_knife(w) || crate::loadout::is_grenade(w) || *w == "taser") {
+        use csrs::weapons::{self, Category};
+        for w in weapons::of_category(Category::Grenade).map(|w| w.short()).chain(["knife", "knifegg", "taser"]) {
             assert!(en.contains(&format!("wpn_{w}")), "missing wpn_{w}");
         }
     }
@@ -428,16 +431,21 @@ mod tests {
         assert!(!t.action(admin, "ggstop", &[]).ok);
     }
 
+    /// The core checks other modes (a match being played refuses) because
+    /// `!gungame` is a mode action; the plugin answers the mode exports.
     #[test]
-    fn refuses_during_a_match() {
+    fn is_a_game_mode() {
         let t = TestServer::start();
         let admin = t.player("Admin");
         t.op(admin);
-        t.mock_export("match", "state", |_: ()| "live".to_string());
-        let out = t.action(admin, "gungame", &[]);
-        assert!(!out.ok && out.message.contains("live"), "{}", out.message);
-        t.mock_export("match", "state", |_: ()| "warmup".to_string());
+        let spec = t.run(|ctx| csrs::__private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).find(|s| s.name == "gungame").unwrap());
+        assert!(spec.mode);
+        let active = |t: &TestServer| t.run(|ctx| crate::mode_active(ctx, ()).unwrap());
+        assert!(!active(&t));
         assert!(t.action(admin, "gungame", &[]).ok);
+        assert!(active(&t));
+        assert!(t.run(|ctx| crate::mode_stop(ctx, "test".into()).unwrap()), "idle: it stops");
+        assert!(!active(&t));
     }
 
     #[test]
@@ -476,12 +484,51 @@ mod tests {
         // Kills after the win change nothing.
         kill(&t, b, a, "ak47");
         assert_eq!(progress(&t, b).unwrap().level, 0);
-        // No admin plugin: a new game on the same map after the delay.
+        // No rtv: a new game on the same map after the delay.
         let restarts = t.server_commands().iter().filter(|c| *c == "mp_restartgame 1").count();
         t.advance(9.0);
         let g = t.run(|ctx| game::load(ctx));
         assert!(!g.ended && g.players.is_empty(), "{g:?}");
         assert_eq!(t.server_commands().iter().filter(|c| *c == "mp_restartgame 1").count(), restarts + 1);
+    }
+
+    /// After a win, rtv runs the map vote; when the map stays, a new game starts at once.
+    #[test]
+    fn a_win_starts_rtvs_map_vote() {
+        use std::sync::{Arc, Mutex};
+        let t = TestServer::start();
+        let (a, b) = (t.player("Alice"), t.player("Bob"));
+        t.op(a);
+        let asked: Arc<Mutex<Vec<(String, bool, String, String)>>> = Arc::default();
+        let log = asked.clone();
+        t.mock_export("rtv", "start_map_vote", move |r: RtvRequest| {
+            log.lock().unwrap().push((r.then, r.keep, r.notify_plugin, r.notify_export));
+            true
+        });
+        assert!(t.action(a, "ggladder", &["short"]).ok);
+        assert!(t.action(a, "gungame", &[]).ok);
+        spawn(&t, a);
+        spawn(&t, b);
+        assert!(t.action(a, "ggsetlevel", &["Alice", "6"]).ok);
+        kill(&t, a, b, "knife");
+        t.advance(9.0);
+        assert_eq!(*asked.lock().unwrap(), [("now".to_string(), true, "gungame".to_string(), "map_voted".to_string())]);
+        assert!(t.run(|ctx| game::load(ctx).ended), "waits for the vote");
+        // "Don't change" won: a new game here, now.
+        let r = game::VoteResult { winner: Some("@keep".into()) };
+        assert!(t.run(|ctx| game::map_voted(ctx, r).unwrap()));
+        let g = t.run(|ctx| game::load(ctx));
+        assert!(g.active && !g.ended && g.players.is_empty(), "{g:?}");
+    }
+
+    /// What rtv receives (its `MapVoteRequest`).
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct RtvRequest {
+        then: String,
+        keep: bool,
+        notify_plugin: String,
+        notify_export: String,
     }
 
     #[test]
@@ -526,10 +573,13 @@ mod tests {
         assert!(t.action(a, "ggrestart", &[]).ok);
         assert!(!t.action(b, "ggrestart", &[]).ok);
         spawn(&t, b);
-        let out = t.action(b, "gglevel", &[]);
+        let out = t.action(b, "level", &[]);
         assert!(out.ok && out.message.contains("Glock"), "{}", out.message);
-        let top = t.action(b, "ggtop", &[]);
+        assert!(t.chat(b, "!gglevel").iter().any(|l| l.contains("Glock")), "the old name still works");
+        let top = t.action(b, "top", &[]);
         assert!(top.ok);
+        let out = t.action(b, "leader", &[]);
+        assert!(out.ok && out.message.contains("Nobody"), "{}", out.message);
         assert!(!t.action(a, "ggladder", &["nonsense"]).ok);
     }
 

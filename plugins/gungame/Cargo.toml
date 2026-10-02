@@ -10,7 +10,6 @@ license = "MIT"
 capabilities = ["server_commands", "hooks"]
 
 [package.metadata.csrs.dependencies]
-match = { version = "*", optional = true }  # no GunGame during a match
-admin = { version = "*", optional = true }  # its map vote after a win
+rtv = { version = "*", optional = true }  # its map vote after a win
 
 [dependencies]

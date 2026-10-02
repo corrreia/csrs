@@ -57,11 +57,11 @@ pub struct Settings {
     pub announce_leader: bool,
     /// Tell everyone when someone reaches the grenade or knife level.
     pub announce_levels: bool,
-    /// After a win: "mapvote" (the admin plugin's !mapvote, if installed) or "restart".
+    /// After a win: "mapvote" (rtv's map vote, if rtv is loaded) or "restart".
     pub end_action: String,
     /// Seconds between the win and the map vote or restart.
     pub end_delay_secs: f32,
-    /// Seconds a map vote gets before a new game starts on the same map (when the map didn't change).
+    /// Seconds to wait for the map vote before a new game starts on the same map (when the map didn't change).
     pub map_vote_wait_secs: f32,
     /// Keep GunGame on across map changes (re-applies the enter cfg).
     pub keep_on_map_change: bool,
