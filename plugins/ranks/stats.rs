@@ -20,9 +20,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use csrs::prelude::*;
+use csrs::timer::unix_now;
 
 use crate::config::{self, RankDef};
 
@@ -94,10 +94,6 @@ pub struct Placed {
     pub position: u32,
     pub steamid: u64,
     pub stats: Stats,
-}
-
-pub fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -218,29 +214,66 @@ impl Scope {
 // The API
 // ---------------------------------------------------------------------------
 
+/// The running game mode (another plugin's key, `csrs::modes::active`), asked
+/// at most every two seconds: the scope is read on every kill, and asking
+/// means a call to each plugin. [`forget_mode`] asks again next time.
+static MODE: Mutex<Option<(f32, Option<String>)>> = Mutex::new(None);
+
+fn running_mode(ctx: &Ctx) -> Option<String> {
+    let now = ctx.curtime();
+    let mut g = MODE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((at, mode)) = g.as_ref()
+        && now >= *at
+        && now - at < 2.0
+    {
+        return mode.clone();
+    }
+    let mode = csrs::modes::active(ctx, "ranks");
+    *g = Some((now, mode.clone()));
+    mode
+}
+
+/// Asks for the running mode again on the next scope lookup (a round started,
+/// the map changed, players came or went, settings changed).
+pub fn forget_mode() {
+    *MODE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 /// The scope the plugin's own counting uses, from the settings: `scope_name`,
-/// else the map for "per_map", else "global".
+/// else the map for "per_map", the running mode for "mode", else "global".
 pub fn current_scope(ctx: &Ctx) -> String {
     let c = config::cfg();
+    scope_for(&c, &ctx.map_name(), || running_mode(ctx))
+}
+
+/// [`current_scope`] without the game: `mode` is only asked for the "mode" scope.
+pub fn scope_for(c: &config::Settings, map: &str, mode: impl FnOnce() -> Option<String>) -> String {
     let name = c.scope_name.trim();
     if !name.is_empty() {
         return clean_scope(name);
     }
-    if c.scope.eq_ignore_ascii_case("per_map") {
-        let map = ctx.map_name();
-        // A Workshop map's name can be a path; keep the last part.
-        let map = map.rsplit(['/', '\\']).next().unwrap_or(&map).to_string();
-        if !map.is_empty() {
-            return clean_scope(&map);
-        }
+    if c.scope.eq_ignore_ascii_case("per_map") && !map.trim().is_empty() {
+        // A Workshop map's name can be a path: the SDK keeps the last part.
+        return csrs::maps::safe_name(map);
+    }
+    if c.scope.eq_ignore_ascii_case("mode")
+        && let Some(mode) = mode()
+    {
+        return clean_scope(&mode);
     }
     GLOBAL.into()
 }
 
-/// Scope names are store keys: lowercase letters, digits, `_`, `-`, `.`.
+/// Scope names are store keys (`csrs::maps::safe_key`: lowercase letters,
+/// digits, `_`, `-`; at most 64), "global" when empty.
 pub fn clean_scope(raw: &str) -> String {
-    let s: String = raw.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).take(64).collect();
-    if s.is_empty() { GLOBAL.into() } else { s }
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return GLOBAL.into();
+    }
+    let mut s = csrs::maps::safe_key(raw);
+    s.truncate(64);
+    s
 }
 
 /// A player's stats (memory, else the store). `None`: never seen in this scope.
@@ -592,8 +625,24 @@ mod tests {
     #[test]
     fn scope_names() {
         assert_eq!(clean_scope("De_Dust2"), "de_dust2");
-        assert_eq!(clean_scope("p:x y/z"), "pxyz");
+        assert_eq!(clean_scope("p:x y/z"), "p_x_y_z");
         assert_eq!(clean_scope("  "), "global");
+    }
+
+    #[test]
+    fn scopes_from_settings() {
+        let mut c = config::Settings::default();
+        let no_mode = || None;
+        let retakes = || Some("Retakes".to_string());
+        assert_eq!(scope_for(&c, "de_dust2", retakes), "global", "global ignores modes");
+        c.scope = "per_map".into();
+        assert_eq!(scope_for(&c, "workshop/123/De_Vertigo", no_mode), "de_vertigo");
+        assert_eq!(scope_for(&c, "", no_mode), "global");
+        c.scope = "mode".into();
+        assert_eq!(scope_for(&c, "de_dust2", retakes), "retakes");
+        assert_eq!(scope_for(&c, "de_dust2", no_mode), "global", "no mode running");
+        c.scope_name = "Arena".into();
+        assert_eq!(scope_for(&c, "de_dust2", retakes), "arena", "scope_name wins");
     }
 
     #[test]

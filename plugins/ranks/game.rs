@@ -46,6 +46,7 @@ pub fn clear_memory() {
 /// Forget the cached checks (players came or went, a round started, settings changed).
 pub fn invalidate() {
     GATE.lock().unwrap_or_else(|p| p.into_inner()).valid = false;
+    stats::forget_mode();
 }
 
 fn in_warmup(ctx: &Ctx) -> bool {
@@ -89,7 +90,7 @@ pub fn counting(ctx: &Ctx) -> bool {
 }
 
 fn playing(t: Team) -> bool {
-    matches!(t, Team::Terrorist | Team::CounterTerrorist)
+    csrs::teams::Side::of(t).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -414,31 +415,21 @@ fn ranks_map_start(ctx: &mut Ctx) {
 // Clan tag
 // ---------------------------------------------------------------------------
 
-/// Tag strings handed to the game, by text. The game keeps the pointer, so they
-/// are never freed; there is one per distinct tag (a reload makes new ones).
-static TAGS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
-
-fn intern(text: &str) -> *const std::ffi::c_char {
-    let mut tags = TAGS.lock().unwrap_or_else(|p| p.into_inner());
-    let map = tags.get_or_insert_with(HashMap::new);
-    if let Some(p) = map.get(text) {
-        return *p as *const std::ffi::c_char;
-    }
-    let clean: String = text.chars().filter(|c| *c != '\0').take(32).collect();
-    let p = std::ffi::CString::new(clean).unwrap_or_default().into_raw() as *const std::ffi::c_char;
-    map.insert(text.into(), p as usize);
-    p
+/// True while `match` shows its READY / NOT READY tags: it puts back the tag
+/// it found when the ready-up ends, and the rank tag returns on the next spawn.
+fn readying_up(ctx: &Ctx) -> bool {
+    ctx.call::<(), String>("match", "state", &()).is_ok_and(|s| s == "warmup")
 }
 
 /// Shows the player's rank tag on the scoreboard (when `clan_tag` is on).
 pub fn apply_tag(ctx: &Ctx, p: Player) {
     let c = cfg();
-    if !c.clan_tag || p.is_bot() {
+    if !c.clan_tag || p.is_bot() || readying_up(ctx) {
         return;
     }
-    let Some(ctrl) = p.controller() else { return };
     let s = stats::get(ctx, &stats::current_scope(ctx), p.steamid()).unwrap_or_default();
-    let tag = stats::level(&c.ranks, s.points, s.kills, c.min_kills).map(|i| c.ranks[i].tag.clone()).unwrap_or_default();
-    // m_szClan is a string pointer (CUtlSymbolLarge): point it at our copy.
-    ctrl.set::<*const std::ffi::c_char>("CCSPlayerController", "m_szClan", intern(&tag));
+    let tag = stats::level(&c.ranks, s.points, s.kills, c.min_kills).map(|i| c.ranks[i].tag.as_str()).unwrap_or_default();
+    if p.clan_tag() != tag {
+        p.set_clan_tag(tag);
+    }
 }

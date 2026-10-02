@@ -10,6 +10,7 @@ capabilities = ["events"]
 
 [package.metadata.csrs.dependencies]
 practice = { version = "*", optional = true }  # stats pause while practice mode is on
+match = { version = "*", optional = true }     # no rank clan tags while it shows ready-up tags
 
 [dependencies]
 rmp-serde = "1"
