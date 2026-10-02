@@ -62,10 +62,11 @@ impl Home {
         Ok(Home::with(root, config_file, cfg))
     }
 
-    /// The other instances of this home that run from the same CS2 install.
+    /// The other instances of this home that run from the same CS2 install
+    /// (read from csrs.toml now: instances may have been added since).
     pub fn peers(&self) -> Vec<Home> {
-        self.cfg
-            .instance_names()
+        let names = Config::load(&self.config_file).map(|c| c.instance_names()).unwrap_or_else(|_| self.cfg.instance_names());
+        names
             .into_iter()
             .filter(|n| n != self.name())
             .filter_map(|n| Home::load_instance(&self.root, Some(&n)).ok())
