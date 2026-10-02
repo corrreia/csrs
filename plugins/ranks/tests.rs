@@ -267,6 +267,9 @@ fn per_map_scope() {
     t.event("round_end", &[("winner", 1.into())]);
     assert_eq!(t.run(|ctx| crate::stats::get(ctx, "de_dust2", a.steamid())).unwrap().kills, 1);
     assert_eq!(t.run(|ctx| crate::stats::get(ctx, "de_mirage", a.steamid())).unwrap().kills, 1);
+    // A table per game mode: "global" while none runs.
+    set(&t, "scope", "mode");
+    assert_eq!(t.run(|ctx| crate::stats::current_scope(ctx)), "global");
     // A mode's cfg names its own table.
     set(&t, "scope_name", "Retakes");
     assert_eq!(t.run(|ctx| crate::stats::current_scope(ctx)), "retakes");

@@ -42,7 +42,9 @@ pub struct Settings {
     pub mode: String,
     /// ELO K-factor: the most points one kill can move (elo mode).
     pub elo_k: f64,
-    /// Where stats are kept: "global" (one table for the server) or "per_map" (one per map).
+    /// Where stats are kept: "global" (one table for the server), "per_map" (one
+    /// per map) or "mode" (one per running game mode, retakes, deathmatch...;
+    /// "global" while none runs).
     pub scope: String,
     /// Keeps stats in a table of this name instead (a mode's cfg can set
     /// crs_ranks_scope_name retakes to keep its own). "" = from `scope`.
@@ -101,8 +103,8 @@ pub struct Settings {
     /// Tell players the points of each kill and objective right away (the round
     /// summary is quieter).
     pub point_messages: bool,
-    /// Show the rank's tag as the scoreboard clan tag. Writes the controller's
-    /// m_szClan directly: off by default; the game may put the player's own tag back.
+    /// Show the rank's tag as the scoreboard clan tag (not while `match` shows
+    /// its ready-up tags). Off by default: the game may put the player's own tag back.
     pub clan_tag: bool,
     /// Seconds between saves when rounds don't end (deathmatch, surf...); saves also
     /// happen at each round end and map end.

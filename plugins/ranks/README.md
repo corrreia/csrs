@@ -22,8 +22,9 @@ plugins use.
   (`steamid`, `name`, `scope`, `rank`, `rank_name`, `level`, `previous_rank`, `points`).
 - **Round summary**: after each round, each player hears the points it gave or
   took (`round_summary`); per-kill messages are optional (`point_messages`).
-- **Scoreboard clan tag** with the rank's tag (`clan_tag`, off by default: it
-  writes the controller's `m_szClan` directly).
+- **Scoreboard clan tag** with the rank's tag (`clan_tag`, off by default: the
+  game may put the player's own tag back). Not while `match` shows its READY /
+  NOT READY tags; the rank tag returns on the next spawn.
 
 ## Commands and actions
 
@@ -49,7 +50,7 @@ section, with your rank and points; it opens the Ranks page.
 | `enabled` | true | count stats at all |
 | `mode` | "fixed" | "fixed" or "elo" |
 | `elo_k` | 24 | the most points one kill moves (elo) |
-| `scope` | "global" | "global" or "per_map" |
+| `scope` | "global" | "global", "per_map", or "mode" (a table per running game mode: retakes, deathmatch...; "global" while none runs) |
 | `scope_name` | "" | keep stats in this table instead (a mode's cfg: `crs_ranks_scope_name retakes`) |
 | `start_points` / `min_points` | 1000 / 0 | where new players start, the floor |
 | `points_kill` / `points_death` | 5 / -3 | fixed mode |
