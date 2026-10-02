@@ -47,7 +47,8 @@ changes
   backup                  back up stores, configs and permissions now
 
 problems
-  crashes                 the crash history and quarantined plugins
+  crashes [clear]         the crash history and quarantined plugins (clear: forget it;
+                          the next start is a normal one, not safe mode or vanilla)
   quarantine release <plugin>
   hold <id> <reason> | release <id>
   extensions              managed extensions and their state";
@@ -192,6 +193,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
                 Ok(())
             }
         },
+        "crashes" if rest.first().map(String::as_str) == Some("clear") => say_call(&root, "POST", "/api/supervisor/crashes/clear", json!({})),
         "crashes" => {
             let v = call(&load(&root)?, "GET", "/api/supervisor/crashes", None)?;
             print_list(&v["crashes"], |c| {

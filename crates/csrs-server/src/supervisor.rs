@@ -53,6 +53,8 @@ pub enum Req {
     /// A request for the core's own routes.
     Core { method: String, path: String, query: Vec<(String, String)>, body: String },
     Crashes,
+    /// Forget the crash history; the next start is a normal one (not safe mode or vanilla).
+    ClearCrashes { by: String },
     Unquarantine { plugin: String, by: String },
     Extensions,
     Builds,
@@ -1654,6 +1656,19 @@ impl Sup {
                 None
             }
             Req::Crashes => Some((200, json!({"crashes": self.saved.crashes, "quarantined": self.saved.quarantined, "safe_mode": self.saved.safe_mode, "vanilla": self.saved.vanilla}))),
+            Req::ClearCrashes { by } => {
+                let (safe, vanilla) = (self.saved.safe_mode, self.saved.vanilla);
+                self.saved.crashes.clear();
+                self.saved.safe_mode = false;
+                self.saved.vanilla = false;
+                self.dirty = true;
+                info!("crash history cleared by {by}");
+                let running_reduced = matches!(&self.run, Run::Running(p) if p.safe_mode || p.vanilla);
+                ok(format!(
+                    "crash history cleared{}",
+                    if running_reduced { "; the server runs in safe mode / vanilla until its next restart (csrs server restart)" } else if safe || vanilla { "; the next start is a normal one" } else { "" }
+                ))
+            }
             Req::Unquarantine { plugin, by } => {
                 let n = self.saved.quarantined.len();
                 self.saved.quarantined.retain(|q| q.plugin != plugin);
