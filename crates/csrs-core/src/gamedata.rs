@@ -19,7 +19,7 @@ use csrs_gamedata::{GamedataFile, PREPARED_FILE, PreparedFile, Source};
 use crate::memory::Module;
 use crate::state::{Config, Paths};
 
-pub use csrs_gamedata::{DEFAULT_FEED, library_suffix};
+pub use csrs_gamedata::library_suffix;
 
 #[derive(Default)]
 pub struct GameData {
@@ -176,9 +176,6 @@ pub fn command(args: &[String]) -> String {
     crate::state::with_core(|c| c.gamedata.describe()).unwrap_or_default()
 }
 
-/// Every second on the game thread. Nothing to do any more: the supervisor
-/// prepares gamedata before launch (kept so the frame loop doesn't change).
-pub fn poll() {}
 
 #[cfg(test)]
 mod tests {

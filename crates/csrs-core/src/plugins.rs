@@ -1,9 +1,8 @@
-//! Plugin discovery, loading, hot reload and unloading.
+//! Plugin loading, hot reload and unloading.
 //!
-//! Plugin sources in `plugins/`:
-//! - `name.so`       prebuilt plugin
-//! - `name.rs`       single-file plugin, compiled by the host
-//! - `name/`         cargo project (Cargo.toml), compiled by the host
+//! The supervisor watches `plugins/`, builds what changed and sends `Load`
+//! (and `Unload` when a source is gone) over the link (`link.rs`); this module
+//! loads what it is given. Plugin forms: `name.so`, `name.rs`, `name/`.
 //!
 //! Reload protocol (game thread): load + validate the new library first (a
 //! broken build never replaces a working one), then run the old version's
@@ -28,7 +27,6 @@ use std::time::SystemTime;
 use csrs_abi::manifest::{self as mf, DependencyStatus, PluginStatus};
 use csrs_abi::{ABI_VERSION, ENTRY_SYMBOL, EntryFn, HandlerFn, HandlerKind, HostApi, PluginDescriptor, RawCall, Str};
 
-use crate::compile::{Compiler, Done, Job, SourceKind};
 use crate::dispatch;
 use crate::log;
 use crate::manifest::Manifest;
@@ -109,16 +107,11 @@ pub struct Plugins {
     pub next_id: u32,
     pub load_counter: u64,
     pub errors: HashMap<String, String>,
-    /// Last fingerprint processed per plugin key.
-    pub seen: HashMap<String, (PathBuf, SourceKind, u128)>,
+    /// Being built by the supervisor.
     pub compiling: HashSet<String>,
-    pub compiler: Option<Compiler>,
-    /// Keys the admin unloaded manually; not auto-loaded again until changed.
+    /// Keys the admin unloaded manually (until the supervisor sends them again).
     pub suppressed: HashMap<String, u128>,
-    /// Changed sources waiting for their fingerprint to settle (a file being
-    /// copied or saved is only picked up once it stopped changing).
-    pub settling: HashMap<String, u128>,
-    /// Plugin sources present in plugins/ at the last scan.
+    /// Plugins the supervisor told us about (built, building or failed).
     pub found: HashSet<String>,
     pub blocked: HashMap<String, Blocked>,
 }
@@ -276,7 +269,7 @@ fn dependents_deep(p: &Plugins, key: &str) -> Vec<String> {
 }
 
 /// Unloads `key` and every loaded plugin that needs it; those wait (blocked) until it is back.
-fn unload_with_dependents(key: &str) {
+pub fn unload_with_dependents(key: &str) {
     let deps = with_core(|core| dependents_deep(&core.plugins, key)).unwrap_or_default();
     for d in deps {
         let info = with_core(|core| {
@@ -402,183 +395,53 @@ pub fn status_all() -> Vec<PluginStatus> {
 }
 
 // ---------------------------------------------------------------------------
-// Discovery
+// What the supervisor says
 // ---------------------------------------------------------------------------
 
-enum Action {
-    /// (key, library, source)
-    Load(String, PathBuf, PathBuf),
-    Compile(String, PathBuf, SourceKind),
-    Unload(String),
-}
-
-fn fingerprint(path: &Path, kind: SourceKind) -> u128 {
-    fn walk(dir: &Path, top: bool, acc: &mut u128, stamp: &dyn Fn(&Path) -> u128) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-        entries.sort();
-        for p in entries {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if p.is_dir() {
-                // Runtime-owned folders never trigger a rebuild.
-                if !(top && matches!(name, "data" | "lang" | "target")) && !name.starts_with('.') {
-                    walk(&p, false, acc, stamp);
-                }
-            } else if name.ends_with(".rs") || name == "Cargo.toml" || name.ends_with(".so") {
-                *acc = acc.wrapping_mul(31).wrapping_add(stamp(&p));
-            }
-        }
-    }
-    fn stamp(p: &Path) -> u128 {
-        std::fs::metadata(p)
-            .map(|m| {
-                let t = m.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-                t ^ (m.len() as u128) << 64
-            })
-            .unwrap_or(0)
-    }
-    match kind {
-        SourceKind::So | SourceKind::SingleFile => stamp(path),
-        SourceKind::Folder | SourceKind::FolderSo => {
-            let mut acc = 0u128;
-            walk(path, true, &mut acc, &stamp);
-            acc
-        }
-    }
-}
-
-/// Lists plugin sources: key → (path, kind).
-pub fn discover(dir: &Path) -> HashMap<String, (PathBuf, SourceKind)> {
-    let mut out = HashMap::new();
-    let Ok(rd) = std::fs::read_dir(dir) else { return out };
-    for e in rd.flatten() {
-        let path = e.path();
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
-        if stem.starts_with('.') || stem == "disabled" {
-            continue;
-        }
-        let kind = if path.is_dir() {
-            if crate::compile::folder_entry(&path).is_some() {
-                Some(SourceKind::Folder)
-            } else if crate::compile::folder_library(&path, &stem).is_some() {
-                Some(SourceKind::FolderSo)
-            } else {
-                None
-            }
-        } else {
-            match path.extension().and_then(|x| x.to_str()) {
-                Some("so") => Some(SourceKind::So),
-                Some("rs") => Some(SourceKind::SingleFile),
-                _ => None,
-            }
-        };
-        if let Some(kind) = kind {
-            // Priority for the same name: folder > prebuilt .so > single .rs.
-            let rank = |k: SourceKind| match k {
-                SourceKind::Folder | SourceKind::FolderSo => 3,
-                SourceKind::So => 2,
-                SourceKind::SingleFile => 1,
-            };
-            if out.get(&stem).is_none_or(|(_, k)| rank(*k) < rank(kind)) {
-                out.insert(stem, (path, kind));
-            }
-        }
-    }
-    out
-}
-
-/// Periodic scan: compares `plugins/` with what's loaded and acts on changes.
-pub fn scan(force_all: bool) {
-    let actions = with_core(|core| {
-        let found = discover(&core.paths.plugins);
-        let mut actions = Vec::new();
-        for (key, (path, kind)) in &found {
-            let fp = fingerprint(path, *kind);
-            let unchanged = core.plugins.seen.get(key).is_some_and(|(p, k, f)| p == path && k == kind && *f == fp);
-            if (unchanged && !force_all) || core.plugins.compiling.contains(key) {
-                continue;
-            }
-            if core.plugins.suppressed.get(key).is_some_and(|f| *f == fp) {
-                continue;
-            }
-            if !force_all && core.plugins.settling.insert(key.clone(), fp) != Some(fp) {
-                continue; // changed since the last scan; wait until it is stable
-            }
-            core.plugins.settling.remove(key);
-            core.plugins.suppressed.remove(key);
-            core.plugins.seen.insert(key.clone(), (path.clone(), *kind, fp));
-            match kind {
-                SourceKind::So => actions.push(Action::Load(key.clone(), path.clone(), path.clone())),
-                SourceKind::FolderSo => {
-                    if let Some(lib) = crate::compile::folder_library(path, key) {
-                        actions.push(Action::Load(key.clone(), lib, path.clone()));
-                    }
-                }
-                _ => actions.push(Action::Compile(key.clone(), path.clone(), *kind)),
-            }
-        }
-        for p in &core.plugins.loaded {
-            if !found.contains_key(&p.key) {
-                actions.push(Action::Unload(p.key.clone()));
-            }
-        }
-        core.plugins.seen.retain(|k, _| found.contains_key(k));
-        core.plugins.blocked.retain(|k, _| found.contains_key(k));
-        core.plugins.errors.retain(|k, _| found.contains_key(k));
-        core.plugins.found = found.keys().cloned().collect();
-        actions
-    })
-    .unwrap_or_default();
-
-    for action in actions {
-        match action {
-            Action::Load(key, lib, source) => {
-                let _ = load(&key, &lib, &source);
-            }
-            Action::Compile(key, path, kind) => start_compile(&key, &path, kind),
-            Action::Unload(key) => {
-                log::info(&format!("plugin '{key}' was removed from plugins/, unloading"));
-                unload_with_dependents(&key);
-            }
-        }
-    }
-    retry_blocked();
-}
-
-pub fn start_compile(key: &str, path: &Path, kind: SourceKind) {
+/// The supervisor is building `key` (or finished).
+pub fn building(key: &str, on: bool) {
     with_core(|core| {
-        let cargo = crate::compile::find_cargo(core.config.cargo.as_deref());
-        let job = Job { key: key.to_string(), source: path.to_path_buf(), kind, paths: core.paths.clone(), cargo, strip: core.config.strip_plugins };
-        if core.plugins.compiler.is_none() {
-            core.plugins.compiler = Some(Compiler::spawn());
+        core.plugins.found.insert(key.to_string());
+        core.plugins.suppressed.remove(key);
+        if on {
+            core.plugins.compiling.insert(key.to_string());
+            core.plugins.blocked.remove(key);
+        } else {
+            core.plugins.compiling.remove(key);
         }
-        core.plugins.compiling.insert(key.to_string());
-        core.plugins.blocked.remove(key);
-        log::info(&format!("compiling plugin '{key}' ({})...", path.display()));
-        core.plugins.compiler.as_ref().unwrap().submit(job);
     });
 }
 
-/// Called every frame: loads finished builds.
-pub fn poll_compiler() {
-    let done: Vec<Done> = with_core(|core| core.plugins.compiler.as_ref().map(|c| c.poll()).unwrap_or_default()).unwrap_or_default();
-    let any = !done.is_empty();
-    for d in done {
-        with_core(|core| core.plugins.compiling.remove(&d.key));
-        match d.result {
-            Ok(lib) => {
-                log::info(&format!("compiled plugin '{}' in {:.1}s", d.key, d.seconds));
-                let _ = load(&d.key, &lib, &d.source);
-            }
-            Err(e) => {
-                log::error(&format!("plugin '{}' failed to compile:\n{e}", d.key));
-                with_core(|core| core.plugins.errors.insert(d.key.clone(), e));
-            }
-        }
-    }
-    if any {
-        retry_blocked();
-    }
+/// A build failed: the running version (if any) stays.
+pub fn failed(key: &str, error: &str) {
+    with_core(|core| {
+        core.plugins.found.insert(key.to_string());
+        core.plugins.errors.insert(key.to_string(), error.to_string())
+    });
+    retry_blocked();
+}
+
+/// Not loaded for a reason the supervisor gave (quarantine, safe mode).
+pub fn mark_blocked(key: &str, source: &str, reason: &str) {
+    log::warn(&format!("plugin '{key}' not loaded: {reason}"));
+    with_core(|core| {
+        core.plugins.found.insert(key.to_string());
+        core.plugins.compiling.remove(key);
+        core.plugins.blocked.insert(key.to_string(), Blocked { lib: PathBuf::new(), source: PathBuf::from(source), manifest: Manifest::default(), reason: reason.to_string(), waiting: false });
+    });
+}
+
+/// The source is gone: unload it (and what needs it).
+pub fn forget(key: &str) {
+    unload_with_dependents(key);
+    with_core(|core| {
+        core.plugins.found.remove(key);
+        core.plugins.blocked.remove(key);
+        core.plugins.errors.remove(key);
+        core.plugins.compiling.remove(key);
+        core.plugins.suppressed.remove(key);
+    });
+    retry_blocked();
 }
 
 // ---------------------------------------------------------------------------
@@ -630,7 +493,7 @@ fn read_manifest(handle: *mut c_void, key: &str) -> Result<Manifest, String> {
 
 /// Installed as a compiled library rather than source the server builds.
 pub fn is_binary(source: &Path) -> bool {
-    if source.is_dir() { crate::compile::folder_entry(source).is_none() } else { source.extension().is_some_and(|x| x == "so") }
+    if source.is_dir() { csrs_build::package::folder_entry(source).is_none() } else { source.extension().is_some_and(|x| x == "so") }
 }
 
 fn dlerror() -> String {
@@ -731,6 +594,10 @@ fn build_plugin(key: &str, source: &Path, origin: &Path, o: Opened) -> Plugin {
 
 /// Loads (or hot-reloads) plugin `key` from library `lib`.
 pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
+    with_core(|core| {
+        core.plugins.found.insert(key.to_string());
+        core.plugins.suppressed.remove(key);
+    });
     // Folder plugins keep config.toml, data/ and lang/ in their own folder.
     let folder = if source.is_dir() { Some(source.to_path_buf()) } else { None };
     {
@@ -749,6 +616,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
         Ok(o) => o,
         Err(OpenError::Failed(e)) => {
             log::error(&format!("failed to load plugin '{key}': {e}"));
+            crate::link::event("plugin.failed", serde_json::json!({"plugin": key, "error": e}));
             with_core(|core| {
                 core.plugins.blocked.remove(key);
                 core.plugins.errors.insert(key.to_string(), e.clone())
@@ -853,6 +721,8 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     }
     // Its settings' console variables (types and secrets from the plugin itself).
     crate::settings::adopt(key);
+    let version = with_core(|c| c.plugins.get(key).map(|p| p.version.clone())).flatten().unwrap_or_default();
+    crate::link::event("plugin.loaded", serde_json::json!({"plugin": key, "version": version, "reload": is_reload}));
     remember_for_crashes();
     retry_blocked();
     Ok(())
@@ -1118,34 +988,27 @@ pub fn unload_all() {
     }
 }
 
-/// Manual reload/load by key (from the console command).
+/// `cr_plugins load|reload <name>`: the supervisor builds it again and sends it.
 pub fn reload_key(key: &str) -> Result<String, String> {
-    let dir = with_core(|core| core.paths.plugins.clone()).ok_or("core not initialized")?;
-    let found = discover(&dir);
-    let (path, kind) = found.get(key).cloned().ok_or_else(|| format!("no plugin source named '{key}' in plugins/"))?;
-    with_core(|core| {
-        core.plugins.suppressed.remove(key);
-        core.plugins.seen.insert(key.to_string(), (path.clone(), kind, fingerprint(&path, kind)));
-    });
-    match kind {
-        SourceKind::So => load(key, &path, &path).map(|_| format!("loaded '{key}'")),
-        SourceKind::FolderSo => {
-            let lib = crate::compile::folder_library(&path, key).ok_or("folder has no prebuilt library")?;
-            load(key, &lib, &path).map(|_| format!("loaded '{key}'"))
-        }
-        _ => {
-            start_compile(key, &path, kind);
-            Ok(format!("compiling '{key}'; it will load when the build finishes"))
-        }
+    if !crate::link::supervised() {
+        return Err("plugins are loaded by the supervisor (csrs server run)".into());
     }
+    with_core(|core| core.plugins.suppressed.remove(key));
+    crate::link::send(csrs_ipc::FromCore::Build { key: key.to_string() });
+    Ok(format!("asked the supervisor to build and load '{key}'"))
+}
+
+/// `cr_plugins reload`: every plugin again.
+pub fn reload_all() -> String {
+    let keys: Vec<String> = with_core(|core| core.plugins.found.iter().cloned().collect()).unwrap_or_default();
+    for k in &keys {
+        crate::link::send(csrs_ipc::FromCore::Build { key: k.clone() });
+    }
+    format!("asked the supervisor to rebuild {} plugin(s)", keys.len())
 }
 
 pub fn suppress(key: &str) {
-    with_core(|core| {
-        if let Some((path, kind, _)) = core.plugins.seen.get(key).cloned() {
-            core.plugins.suppressed.insert(key.to_string(), fingerprint(&path, kind));
-        }
-    });
+    with_core(|core| core.plugins.suppressed.insert(key.to_string(), 0));
 }
 
 impl Drop for Plugins {

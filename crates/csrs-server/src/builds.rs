@@ -150,44 +150,7 @@ fn fingerprint(path: &Path, kind: SourceKind) -> u128 {
     }
 }
 
-/// Plugin sources: key → (path, kind). Folder > prebuilt .so > single .rs for one name.
-pub fn discover(dir: &Path) -> HashMap<String, (PathBuf, SourceKind)> {
-    let mut out: HashMap<String, (PathBuf, SourceKind)> = HashMap::new();
-    let Ok(rd) = std::fs::read_dir(dir) else { return out };
-    for e in rd.flatten() {
-        let path = e.path();
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
-        if stem.starts_with('.') || stem == "disabled" {
-            continue;
-        }
-        let kind = if path.is_dir() {
-            if package::folder_entry(&path).is_some() {
-                Some(SourceKind::Folder)
-            } else if package::folder_library(&path, &stem).is_some() {
-                Some(SourceKind::FolderSo)
-            } else {
-                None
-            }
-        } else {
-            match path.extension().and_then(|x| x.to_str()) {
-                Some("so") => Some(SourceKind::So),
-                Some("rs") => Some(SourceKind::SingleFile),
-                _ => None,
-            }
-        };
-        let rank = |k: SourceKind| match k {
-            SourceKind::Folder | SourceKind::FolderSo => 3,
-            SourceKind::So => 2,
-            SourceKind::SingleFile => 1,
-        };
-        if let Some(kind) = kind
-            && out.get(&stem).is_none_or(|(_, k)| rank(*k) < rank(kind))
-        {
-            out.insert(stem, (path, kind));
-        }
-    }
-    out
-}
+pub use csrs_build::package::discover;
 
 fn find_cargo(configured: &str) -> PathBuf {
     if !configured.is_empty() {

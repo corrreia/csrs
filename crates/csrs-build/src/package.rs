@@ -65,6 +65,32 @@ pub fn source_kind(path: &Path, key: &str) -> Option<SourceKind> {
     }
 }
 
+/// Every plugin in a `plugins/` folder: id → (path, kind). For one name a
+/// folder beats a prebuilt `.so`, which beats a single `.rs`.
+/// `plugins/disabled/` and dot files are skipped.
+pub fn discover(dir: &Path) -> std::collections::HashMap<String, (PathBuf, SourceKind)> {
+    let mut out: std::collections::HashMap<String, (PathBuf, SourceKind)> = std::collections::HashMap::new();
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    let rank = |k: SourceKind| match k {
+        SourceKind::Folder | SourceKind::FolderSo => 3,
+        SourceKind::So => 2,
+        SourceKind::SingleFile => 1,
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        let Some(key) = plugin_key(&path) else { continue };
+        if key.starts_with('.') || key == "disabled" {
+            continue;
+        }
+        if let Some(kind) = source_kind(&path, &key)
+            && out.get(&key).is_none_or(|(_, k)| rank(*k) < rank(kind))
+        {
+            out.insert(key, (path, kind));
+        }
+    }
+    out
+}
+
 /// Plugin id of a path: the file or folder name without extension.
 pub fn plugin_key(path: &Path) -> Option<String> {
     path.file_stem().and_then(|s| s.to_str()).map(str::to_string)

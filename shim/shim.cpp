@@ -159,6 +159,7 @@ public:
 	void OnLevelShutdown() override;
 
 	KHook::Return<void> Hook_GameFrame(ISource2Server *, bool simulating, bool bFirstTick, bool bLastTick);
+	KHook::Return<void> Hook_ServerHibernationUpdate(ISource2Server *, bool hibernating);
 	KHook::Return<bool> Hook_ClientConnect(ISource2GameClients *, CPlayerSlot slot, const char *pszName, uint64 xuid,
 										   const char *pszNetworkID, bool unk1, CBufferString *pRejectReason);
 	KHook::Return<void> Hook_ClientPutInServer(ISource2GameClients *, CPlayerSlot slot, char const *pszName, int type, uint64 xuid);
@@ -192,6 +193,7 @@ struct CsrsPlugin::Hooks
 {
 	Hooks(CsrsPlugin *p)
 		: GameFrame(&ISource2Server::GameFrame, p, nullptr, &CsrsPlugin::Hook_GameFrame),
+		  ServerHibernationUpdate(&ISource2Server::ServerHibernationUpdate, p, nullptr, &CsrsPlugin::Hook_ServerHibernationUpdate),
 		  ClientConnect(&ISource2GameClients::ClientConnect, p, nullptr, &CsrsPlugin::Hook_ClientConnect),
 		  ClientPutInServer(&ISource2GameClients::ClientPutInServer, p, nullptr, &CsrsPlugin::Hook_ClientPutInServer),
 		  ClientDisconnect(&ISource2GameClients::ClientDisconnect, p, &CsrsPlugin::Hook_ClientDisconnect, nullptr),
@@ -203,6 +205,7 @@ struct CsrsPlugin::Hooks
 	{
 	}
 	KHook::Virtual<ISource2Server, void, bool, bool, bool> GameFrame;
+	KHook::Virtual<ISource2Server, void, bool> ServerHibernationUpdate;
 	KHook::Virtual<ISource2GameClients, bool, CPlayerSlot, const char *, uint64, const char *, bool, CBufferString *> ClientConnect;
 	KHook::Virtual<ISource2GameClients, void, CPlayerSlot, char const *, int, uint64> ClientPutInServer;
 	KHook::Virtual<ISource2GameClients, void, CPlayerSlot, ENetworkDisconnectionReason, const char *, uint64, const char *> ClientDisconnect;
@@ -253,6 +256,7 @@ bool CsrsPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t maxlen, bo
 	g_gameEventManager = nullptr;
 	m_hooks = new Hooks(this);
 	m_hooks->GameFrame.Add(g_server);
+	m_hooks->ServerHibernationUpdate.Add(g_server);
 	m_hooks->ClientConnect.Add(g_gameclients);
 	m_hooks->ClientPutInServer.Add(g_gameclients);
 	m_hooks->ClientDisconnect.Add(g_gameclients);
@@ -280,6 +284,7 @@ bool CsrsPlugin::Unload(char *error, size_t maxlen)
 	if (m_hooks)
 	{
 		m_hooks->GameFrame.Remove(g_server);
+		m_hooks->ServerHibernationUpdate.Remove(g_server);
 		m_hooks->ClientConnect.Remove(g_gameclients);
 		m_hooks->ClientPutInServer.Remove(g_gameclients);
 		m_hooks->ClientDisconnect.Remove(g_gameclients);
@@ -343,6 +348,15 @@ KHook::Return<void> CsrsPlugin::Hook_ClientSvcUserMessage(ISource2GameClients *,
 {
 	if (g_alive && rs_on_client_usermessage(slot.Get(), type, buf, size))
 		return {KHook::Action::Supersede};
+	return {KHook::Action::Ignore};
+}
+
+// The engine stops running frames while the server is empty (sv_hibernate_when_empty):
+// the supervisor must not take that for a hang.
+KHook::Return<void> CsrsPlugin::Hook_ServerHibernationUpdate(ISource2Server *, bool hibernating)
+{
+	if (g_alive)
+		rs_on_hibernation(hibernating);
 	return {KHook::Action::Ignore};
 }
 

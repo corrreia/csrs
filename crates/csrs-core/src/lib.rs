@@ -7,7 +7,6 @@
 mod backup;
 mod commands;
 mod crash;
-mod compile;
 mod dispatch;
 mod events;
 mod ffi;
@@ -18,6 +17,7 @@ mod flow;
 mod host;
 mod hub;
 mod lang;
+mod link;
 mod log;
 pub(crate) use csrs_build::manifest;
 mod memory;
@@ -86,42 +86,36 @@ meta = { immunity = "100" }
 # permissions = ["-slay.all"]
 "#;
 
-const DEFAULT_CORE: &str = r#"# csrs core settings
+const DEFAULT_CORE: &str = r#"# csrs core settings (in game). The server itself (API, plugin builds,
+# updates, restarts) is set up in the supervisor's csrs.toml.
 command_prefix = "cr_"        # console commands: cr_<name>
 chat_trigger = "!"            # public chat commands: !name
 silent_chat_trigger = "/"     # hidden chat commands: /name
-auto_reload = true            # watch plugins/ and hot-reload on change
+auto_reload = true            # reload permissions.toml / command_overrides.toml when they change
 server_name = "main"          # value of the `server` permission context
 verbose_permissions = false
-# cargo = "/home/cs2server/.cargo/bin/cargo"
-# Build plugins without debug info: ~10x smaller files, barely less memory,
-# but crash backtraces lose file and line numbers.
-strip_plugins = false
-# When a CS2 update breaks a signature, fixed ones are taken from here (only
-# those that match exactly once in the running game). "" = never.
-# gamedata_feed = "https://gamedata.cssharp.dev/latest.json"
 
 # On-screen UI kit: players need the csrs_ui Workshop addon (see addon/README.md).
 ui_enabled = true
 ui_layout = "panorama/layout/custom_game/csrs_ui.xml"
-
-# HTTP API: every plugin action as an endpoint (/api, /api/openapi.json).
-# Calls run as the server console. "" turns it off.
-api_bind = "127.0.0.1:27080"
-# Set a token and every request needs "Authorization: Bearer <token>". Without
-# one there is no authentication: fine on 127.0.0.1, never on a public address.
-# api_token = ""
 "#;
+
+/// The instance folder the supervisor gives us (`$CSRS_DATA`), or (started
+/// without one) `addons/csrs` itself.
+fn data_root(install: &std::path::Path) -> PathBuf {
+    std::env::var_os(csrs_ipc::ENV_DATA).map(PathBuf::from).unwrap_or_else(|| install.to_path_buf())
+}
 
 fn init(late: bool) -> Result<(), String> {
     tls::set_game_thread();
-    let paths = Paths::new(root_dir());
-    for d in [&paths.plugins, &paths.configs, &paths.data, &paths.cache, &paths.configs.join("plugins")] {
+    let install = root_dir();
+    let paths = Paths::new(install.clone(), data_root(&install));
+    for d in [&paths.plugins, &paths.configs, &paths.data, &paths.cache, &paths.logs, &paths.configs.join("plugins")] {
         let _ = std::fs::create_dir_all(d);
     }
-    log::init(paths.root.join("logs"));
-    crash::install(&paths.root.join("logs"), crash::header(&paths.root));
-    crash::announce(&paths.root.join("logs"));
+    log::init(paths.logs.clone());
+    crash::install(&paths.logs, crash::header(&paths.root));
+    crash::announce(&paths.logs);
     // After a crash or a killed process, copies of plugin libraries stay behind.
     plugins::clean_loaded(&paths.cache.join("loaded"));
     let _ = host::PATHS.set(paths.clone());
@@ -134,7 +128,6 @@ fn init(late: bool) -> Result<(), String> {
         .ok()
         .and_then(|t| toml::from_str(&t).map_err(|e| log::error(&format!("core.toml: {e}"))).ok())
         .unwrap_or_default();
-    api::start(&config.api_bind, &config.api_token);
 
     let perms_path = paths.permissions();
     if !perms_path.exists() {
@@ -146,6 +139,7 @@ fn init(late: bool) -> Result<(), String> {
     });
 
     let mut gamedata = gamedata::load_for_startup(&paths, &config);
+    let cs2_build = gamedata::cs2_build(&paths.root);
     match gamedata.offset("GameEntitySystem") {
         Some(o) => unsafe { ffi::shim_set_entity_system_offset(o) },
         None => log::warn("gamedata offset GameEntitySystem missing: entity access disabled"),
@@ -230,6 +224,8 @@ fn init(late: bool) -> Result<(), String> {
     }
     *CORE.lock().unwrap() = Some(core);
     log::info(&format!("csrs {} loaded (ABI {})", env!("CARGO_PKG_VERSION"), csrs_abi::ABI_VERSION));
+    // Plugins come from the supervisor once the link is up.
+    link::init(cs2_build);
     Ok(())
 }
 
@@ -277,10 +273,7 @@ fn populate_players(core: &mut Core) {
 #[unsafe(no_mangle)]
 pub extern "C" fn rs_on_load(late: bool, error: *mut c_char, maxlen: usize) -> bool {
     guard("load", false, || match init(late) {
-        Ok(()) => {
-            plugins::scan(true);
-            true
-        }
+        Ok(()) => true,
         Err(e) => {
             let bytes = e.as_bytes();
             let n = bytes.len().min(maxlen.saturating_sub(1));
@@ -305,7 +298,7 @@ pub extern "C" fn rs_on_unload() {
                     unsafe { ffi::shim_unregister_command(cmd.engine_handle) };
                 }
             }
-            drop(core); // joins the compiler thread
+            drop(core);
         }
         log::info("csrs unloaded");
         log::shutdown();
@@ -320,6 +313,7 @@ pub extern "C" fn rs_on_all_plugins_loaded() {}
 #[unsafe(no_mangle)]
 pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool) {
     guard("game frame", (), || {
+        link::frame();
         let pending: Vec<String> = std::mem::take(&mut *state::PENDING_CONSOLE.lock().unwrap());
         for line in pending {
             ffi::con_print(&format!("{line}\n"));
@@ -332,7 +326,7 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
         let (do_scan, do_flush, perms_changed) = with_core(|c| {
             c.frame += 1;
             let now = Instant::now();
-            let scan = c.config.auto_reload && now.duration_since(c.last_scan) >= Duration::from_secs(1);
+            let scan = now.duration_since(c.last_scan) >= Duration::from_secs(1);
             if scan {
                 c.last_scan = now;
             }
@@ -340,7 +334,7 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
             if flush {
                 c.last_flush = now;
             }
-            let perms_changed = scan && {
+            let perms_changed = scan && c.config.auto_reload && {
                 let m = std::fs::metadata(c.paths.permissions()).and_then(|m| m.modified()).ok();
                 m.is_some() && m != c.perms_mtime
             };
@@ -360,34 +354,26 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
                 }
             });
         }
-        if do_scan {
-            plugins::scan(false);
-        }
         if do_flush {
             state::with_stores(|s| s.flush());
-            // Once a day (the first flush of the day): stores, configs, permissions.
-            backup::daily();
         }
         if do_scan {
             poll_authorized();
             with_core(|c| {
                 let m = std::fs::metadata(c.paths.configs.join("command_overrides.toml")).and_then(|m| m.modified()).ok();
-                if m.is_some() && m != c.overrides_mtime {
+                if c.config.auto_reload && m.is_some() && m != c.overrides_mtime {
                     commands::load_overrides(c);
                     log::info("command_overrides.toml changed, reloaded");
                 }
             });
         }
-        plugins::poll_compiler();
         // About once a second: settings set from cfg files / the console, edited config.toml.
         if with_core(|c| c.frame % 64 == 0).unwrap_or(false) {
             settings::watch();
-            gamedata::poll();
         }
         dispatch::run_scheduled();
         menus::tick();
         ui::tick();
-        api::poll();
         dispatch::broadcast(HandlerKind::Tick, || dispatch::raw_call(HandlerKind::Tick), "on_tick");
     })
 }
@@ -397,6 +383,7 @@ pub extern "C" fn rs_on_level_init(map: *const c_char) {
     guard("level init", (), || {
         let map = unsafe { ffi::from_cstr(map) }.into_owned();
         log::info(&format!("map start: {map}"));
+        link::on_level_init(&map);
         ui::on_map_start();
         dispatch::broadcast(HandlerKind::MapStart, || dispatch::raw_call(HandlerKind::MapStart), "on_map_start");
     })
@@ -433,7 +420,14 @@ pub extern "C" fn rs_on_level_shutdown() {
     guard("level shutdown", (), || {
         with_core(|c| c.timers.retain(|t| t.flags & csrs_abi::TIMER_STOP_ON_MAP_CHANGE == 0));
         dispatch::broadcast(HandlerKind::MapEnd, || dispatch::raw_call(HandlerKind::MapEnd), "on_map_end");
+        link::on_level_shutdown();
     })
+}
+
+/// `ISource2Server::ServerHibernationUpdate`: the engine stops (or resumes) running frames.
+#[unsafe(no_mangle)]
+pub extern "C" fn rs_on_hibernation(hibernating: bool) {
+    guard("hibernation", (), || link::on_hibernation(hibernating))
 }
 
 #[unsafe(no_mangle)]
@@ -465,9 +459,12 @@ pub extern "C" fn rs_on_client_put_in_server(slot: i32, name: *const c_char, xui
             if let Some(p) = c.players.get_mut(slot as usize) {
                 let bot = xuid == 0;
                 let steamid = if bot { 0 } else { xuid };
-                *p = Some(PlayerInfo { name, steamid, bot, in_game: true });
+                *p = Some(PlayerInfo { name: name.clone(), steamid, bot, in_game: true });
             }
         });
+        if xuid != 0 {
+            link::event("player.connected", serde_json::json!({"name": name, "steamid": xuid.to_string(), "slot": slot}));
+        }
         host::hud_reset_slot(slot);
         ui::reset_slot(slot);
         dispatch::broadcast(HandlerKind::PlayerConnect, || plugins::raw_call_for_player(HandlerKind::PlayerConnect, slot), "on_player_connect");
@@ -477,6 +474,11 @@ pub extern "C" fn rs_on_client_put_in_server(slot: i32, name: *const c_char, xui
 #[unsafe(no_mangle)]
 pub extern "C" fn rs_on_client_disconnect(slot: i32, _reason: i32) {
     guard("client disconnect", (), || {
+        if let Some(p) = with_core(|c| c.players.get(slot as usize).cloned().flatten()).flatten()
+            && !p.bot
+        {
+            link::event("player.disconnected", serde_json::json!({"name": p.name, "steamid": p.steamid.to_string(), "slot": slot}));
+        }
         dispatch::broadcast(HandlerKind::PlayerDisconnect, || plugins::raw_call_for_player(HandlerKind::PlayerDisconnect, slot), "on_player_disconnect");
         menus::close(slot);
         ui::reset_slot(slot);

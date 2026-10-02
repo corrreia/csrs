@@ -107,6 +107,7 @@ dependencies = [
  "csrs-abi",
  "csrs-build",
  "csrs-gamedata",
+ "csrs-ipc",
  "csrs-perms",
  "libc",
  "rmp-serde",

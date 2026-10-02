@@ -809,9 +809,70 @@ unsafe extern "C" fn h_plugins_info(sink: Sink, ud: *mut c_void) {
     }
 }
 
-// TODO(supervisor): real implementation in link.rs
-unsafe extern "C" fn h_server(_plugin: u32, _op: u32, _payload: Bytes, _sink: Sink, _ud: *mut c_void) -> i32 {
-    csrs_abi::SERVER_UNAVAILABLE
+/// The supervisor, for plugins (`csrs::server`): JSON in and out, see csrs-abi `SERVER_*`.
+unsafe extern "C" fn h_server(plugin: u32, op: u32, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
+    use csrs_abi::{SERVER_BAD, SERVER_DENIED, SERVER_OK, SERVER_QUEUED, SERVER_UNAVAILABLE};
+    let key = state::plugin_key(plugin).unwrap_or_default();
+    let allows = |cap: &str| with_core(|c| c.plugins.get(&key).is_none_or(|p| p.manifest.allows(cap))).unwrap_or(true);
+    let body: serde_json::Value = if payload.len == 0 { serde_json::Value::Null } else { serde_json::from_slice(unsafe { payload.as_slice() }).unwrap_or(serde_json::Value::Null) };
+    let text = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let sent = |linked: bool| if linked { SERVER_OK } else { SERVER_QUEUED };
+    if !crate::link::supervised() && op != csrs_abi::SERVER_START {
+        return SERVER_UNAVAILABLE;
+    }
+    match op {
+        csrs_abi::SERVER_START => {
+            if let Ok(b) = serde_json::to_vec(&crate::link::start_info()) {
+                unsafe { give(sink, ud, &b) }
+            }
+            SERVER_OK
+        }
+        csrs_abi::SERVER_STATUS => {
+            let s = crate::link::status();
+            if s.is_null() {
+                return SERVER_UNAVAILABLE;
+            }
+            if let Ok(b) = serde_json::to_vec(&s) {
+                unsafe { give(sink, ud, &b) }
+            }
+            SERVER_OK
+        }
+        csrs_abi::SERVER_RESTART | csrs_abi::SERVER_HOLD | csrs_abi::SERVER_RELEASE if !allows("server") => {
+            refused("server", "server restart/hold");
+            SERVER_DENIED
+        }
+        csrs_abi::SERVER_RESTART => {
+            let Some(when) = csrs_ipc::When::parse(&text("when")) else { return SERVER_BAD };
+            sent(crate::link::restart(when, &text("reason"), &key))
+        }
+        csrs_abi::SERVER_HOLD => {
+            let id = text("id");
+            if id.is_empty() {
+                return SERVER_BAD;
+            }
+            sent(crate::link::hold(&id, &key, &text("reason")))
+        }
+        csrs_abi::SERVER_RELEASE => {
+            let id = text("id");
+            if id.is_empty() {
+                return SERVER_BAD;
+            }
+            sent(crate::link::release(&id, &key))
+        }
+        csrs_abi::SERVER_PUBLISH if !allows("events") => {
+            refused("events", "events publish");
+            SERVER_DENIED
+        }
+        csrs_abi::SERVER_PUBLISH => {
+            let kind = text("kind");
+            if kind.is_empty() || kind.contains(char::is_whitespace) {
+                return SERVER_BAD;
+            }
+            let body = body.get("body").cloned().unwrap_or(serde_json::Value::Null);
+            sent(crate::link::send(csrs_ipc::FromCore::Event { kind: format!("{key}.{kind}"), body }))
+        }
+        _ => SERVER_BAD,
+    }
 }
 
 // --- capabilities ------------------------------------------------------------

@@ -233,64 +233,17 @@ fn running_plugin() -> Option<String> {
     keys.as_ref()?.get(&id).cloned()
 }
 
-/// At start: tells about crash reports nobody has seen yet, and adds a
-/// symbolized backtrace to them (the libraries are still on disk then).
+/// At start: tells about crash reports nobody has seen yet.
 pub fn announce(logs: &std::path::Path) {
     for (path, first) in reports(logs, usize::MAX).into_iter().rev() {
         let seen = path.with_extension("seen");
         if seen.exists() {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(&path)
-            && !text.contains("\nsymbolized backtrace")
-        {
-            let lines = symbolize(&text);
-            if !lines.is_empty() {
-                let mut out = text;
-                out.push_str("\nsymbolized backtrace (function, then file:line; inlined calls indented):\n");
-                out.push_str(&lines);
-                let _ = std::fs::write(&path, out);
-            }
-        }
+        // The supervisor adds the symbolized backtrace right after the crash.
         crate::log::error(&format!("the server crashed before this start: {first} (report: {})", path.display()));
         let _ = std::fs::write(&seen, "");
     }
-}
-
-/// `addr2line` for the frames of a report: `path(+0xOFFSET) [address]` lines.
-fn symbolize(report: &str) -> String {
-    let mut out = String::new();
-    // The core may have been updated since the crash: its frames would be wrong.
-    let crashed_core = report.lines().find_map(|l| l.strip_prefix("csrs.so: ")).map(str::trim).unwrap_or("?");
-    let mut core_changed = false;
-    for (i, line) in report.lines().skip_while(|l| !l.starts_with("backtrace")).skip(1).take_while(|l| !l.trim().is_empty()).enumerate() {
-        let Some((path, rest)) = line.split_once("(+") else { continue };
-        let Some(offset) = rest.split(')').next() else { continue };
-        let file = std::path::Path::new(path);
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // Only our own libraries: csrs.so and plugins (the game's are stripped).
-        if !(name == "csrs.so" || path.contains("/cache/loaded/")) || !file.exists() {
-            continue;
-        }
-        if name == "csrs.so" && file_id(file).as_deref() != Some(crashed_core) {
-            if !core_changed {
-                out.push_str("  (csrs.so was updated since the crash: its frames are left out)\n");
-                core_changed = true;
-            }
-            continue;
-        }
-        let Ok(o) = std::process::Command::new("addr2line").args(["-f", "-C", "-i", "-e", path, offset]).output() else { return out };
-        let text = String::from_utf8_lossy(&o.stdout);
-        let pairs: Vec<&str> = text.lines().collect();
-        for (j, chunk) in pairs.chunks(2).enumerate() {
-            let func = chunk.first().copied().unwrap_or("??");
-            let at = chunk.get(1).copied().unwrap_or("??");
-            let at = at.rsplit_once("/src/").map(|(_, f)| format!("src/{f}")).unwrap_or_else(|| at.to_string());
-            let indent = if j == 0 { format!("  #{i:<2} ") } else { "       ".to_string() };
-            out.push_str(&format!("{indent}{func}  ({name})\n       {at}\n"));
-        }
-    }
-    out
 }
 
 /// The newest `max` reports: (path, summary line).
