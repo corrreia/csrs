@@ -259,6 +259,18 @@ a separate process the supervisor starts with its own token (scoped by
 `allow`), its config as JSON and a state folder; crates/csrs-ext is the client
 library the bundled extensions (`extensions/`) are written with.
 
+## The bundle and instances
+
+A csrs package (`make package`: `addons/`, `VERSION`, and the `csrs` binary)
+is both halves at one version. The supervisor runs the binary of the package
+in use (re-executing into it at start and after an upgrade, in the same
+process, so the game keeps running), so installing a package, by hand or from
+`[updates.csrs] channel`, updates the supervisor and, at the next game start,
+the core. Several instances (`[instances.<name>]`) share one CS2 install and
+the packages; each has its own supervisor process; a lock file on the install
+(`.csrs-update.lock`) makes one of them update CS2 while the others are
+stopped.
+
 ## Repository layout
 
 ```

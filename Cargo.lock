@@ -173,6 +173,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "csrs-panel"
+version = "0.1.0"
+dependencies = [
+ "csrs-ext",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "csrs-perms"
 version = "0.1.0"
 dependencies = [

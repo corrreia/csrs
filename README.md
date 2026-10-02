@@ -8,8 +8,8 @@ bundle:
   MultiAddonManager, starts the game, watches it (crashes, hangs), restarts it
   (on a schedule, when it is empty, when a match is over), updates it when
   Valve ships an update, builds the plugins, keeps the console and logs,
-  serves the HTTP API and runs extensions (Discord, ntfy, Alertmanager,
-  Prometheus, webhooks).
+  serves the HTTP API and runs extensions (a web panel, Discord, ntfy,
+  Alertmanager, Prometheus, webhooks). Several servers can share one install.
 - **The framework** in the game: plugins, permissions, stores, the UI kit.
 
 What plugins get:

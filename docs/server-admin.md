@@ -43,7 +43,7 @@ supervisor's `$CSRS_LINK`), it says so in the console and loads no plugins.
 
 Commands other than `init`, `install`, `run`, `systemd`, `config` and `check`
 talk to the running supervisor through its control socket
-(`run/supervisor.sock`, only this user can open it). Unix socket paths are
+(`run/<instance>.ctl`, only this user can open it). Unix socket paths are
 limited to about 100 characters: a home deep in the file system needs a
 shorter `[paths] run`.
 
@@ -106,7 +106,7 @@ written `"15s"`, `"5m"`, `"2h30m"`, `"1d"`; `""` or `"off"` turns a limit off.
 | `[crashes]` | `quarantine` (`{ enabled = true, crashes = 2, of_last = 3, within = "1h" }`), `rollback_after_upgrade` (`"1h"`), `safe_mode` (`{ enabled = true, crashes = 3, within = "10m" }`), `vanilla_fallback` (true), `reset_after` (`"1h"`), `keep_reports` (50) |
 | `[restart]` | `schedule` (`[]`, e.g. `[{ at = "05:00", when = "empty", max_wait = "2h" }]`), `max_hold` (`"3h"`: how long holds may delay a restart), `notice` (`["5m", "1m", "30s", "10s"]`: what players are told before a planned restart) |
 | `[updates.cs2]` | `check_every` (`"5m"`), `policy` (`"when_empty"`; `asap`, `when_free`, `window`, `manual`), `window` (`""`, for `policy = "window"`: `"04:00-07:00"`), `max_wait` (`"2h"`), `validate` (false), `if_csrs_broken` (`"vanilla"`: keep CS2 running without csrs; or `"stop"`) |
-| `[updates.csrs]` | `policy` and `max_wait`: when an upgrade restarts the server (`upgrade --when` overrides it) |
+| `[updates.csrs]` | `policy` and `max_wait`: when an upgrade restarts the server (`upgrade --when` overrides it); `channel` (`""`): a release manifest to install new versions from (below); `check_every` (`"5m"`) |
 | `[versions]` | `metamod` (`"2.0.0-git1472"`), `multiaddonmanager` (`"1.6.2"`), `multiaddonmanager_runtime` (`"steamrt3"`), `keep` (3 csrs versions kept) |
 | `[steamcmd]` | `app` (730), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
 | `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token) |
@@ -114,7 +114,8 @@ written `"15s"`, `"5m"`, `"2h30m"`, `"1d"`; `""` or `"off"` turns a limit off.
 | `[gamedata]` | `feed` (`"https://gamedata.cssharp.dev/latest.json"`; `""` = never) |
 | `[backups]` | `enabled` (true), `daily` (`"04:30"`), `keep_days` (7) |
 | `[logs]` | `keep_days` (14), `events_keep_days` (7) |
-| `[extensions.<name>]` | `enabled`, `run`, `events`, `allow`, `config`, `env` (below) |
+| `[extensions.<name>]` | `enabled` (true), `run`, `events`, `allow`, `config`, `env` (below) |
+| `[instances.<name>]` | another server from the same install: only what differs, e.g. `[instances.retake.server] port = 27016` (below) |
 
 What happens in game stays in the instance's `configs/core.toml`: command
 prefix and chat triggers, the `server` permission context, the UI kit.
@@ -179,6 +180,59 @@ the supervisor goes back to the previous version by itself
 
 Metamod and MultiAddonManager are pinned in `[versions]`: change the version
 and run `csrs server install --no-game` (with the supervisor stopped).
+
+**The bundle updates itself.** A csrs package carries the `csrs` binary it was
+built with, and the supervisor always runs the binary of the package in use
+(the `csrs` that systemd starts only launches it). After `upgrade`, the
+supervisor first replaces itself with the new binary (like `reload`: the game
+keeps running, the planned restart and the report carry over), then restarts
+the game with the new `csrs.so`.
+
+**A release channel.** With `[updates.csrs] channel = "https://.../latest.json"`
+the supervisor checks it every `check_every`. The manifest is
+`{"version": "...", "url": "...", "sha256": "..."}` (`url` may be relative to
+the manifest; `make release` writes both files into `build/release/`). A new
+version is downloaded, its checksum checked, installed like `upgrade`, and the
+server restarts with it per `policy` (`manual`: only the `upgrade.available`
+event). A version that was rolled back is never installed from the channel
+again.
+
+## Several servers from one install
+
+```sh
+csrs server instance add retake --port 27016     # [instances.retake] in csrs.toml, instances/retake/
+csrs server -i retake systemd > /etc/systemd/system/csrs-retake.service   # as root, then enable it
+csrs server instances                            # every instance and its state
+csrs server -i retake status                     # -i / --instance (or $CSRS_INSTANCE) picks one
+```
+
+An instance is everything in csrs.toml with `[instances.<name>]` on top (only
+what differs: port, API address, map, policies, extensions). Each one has its
+own supervisor process, folder (`instances/<name>/`: plugins, configs, data,
+logs...), sockets and cfg, and they share the CS2 install and the packages.
+`check` refuses two instances with the same port or API address, and
+different `[addons]` on one install (MultiAddonManager has one config per
+install).
+
+Updates are coordinated through a lock on the install: the instance that
+updates CS2 first asks the others to stop (each by its own `[updates.cs2]`
+policy), waits until they did, runs SteamCMD, and they all start on the new
+files; an instance that would start meanwhile waits. A csrs upgrade on one
+instance (the package is shared) tells the others, which restart with it by
+their own `[updates.csrs]` policy. The vanilla fallback changes the shared
+`gameinfo.gi` while that instance starts; the others put the Metamod line back
+at their next start.
+
+## Containers and panels
+
+`docker/Dockerfile` runs the supervisor as the container's entry point
+(`docker/entrypoint.sh`: the server home in a volume, CS2 installed at the first
+start). With `CSRS_CONSOLE_STDIO=1` (set by the entry point) the game's console
+goes to stdout and lines on stdin are console commands, so `docker attach` and
+panels like Pterodactyl (`docker/pterodactyl-egg.json`, which also passes
+`SERVER_PORT`) show and drive it. Neither has been built or tried yet.
+
+A web panel for the server is an extension: [csrs-panel](../extensions/csrs-panel/README.md).
 
 ## Crashes and hangs
 

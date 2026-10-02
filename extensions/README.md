@@ -12,6 +12,7 @@ extension can't take the server or the supervisor down.
 | [csrs-ntfy](csrs-ntfy) | phone notifications through ntfy |
 | [csrs-alertmanager](csrs-alertmanager) | Prometheus Alertmanager alerts |
 | [csrs-prometheus](csrs-prometheus) | a `/metrics` exporter |
+| [csrs-panel](csrs-panel) | a web panel: status, console, events, plugins, crashes, every plugin action |
 
 ## Writing one
 

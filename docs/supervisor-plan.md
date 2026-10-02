@@ -39,8 +39,23 @@ Different from the plan:
   holds and state again, and plugins whose build didn't change aren't loaded
   again. `make deploy-supervisor` uses it.
 - **A Docker image** (`docker/Dockerfile`, a "later" item): the supervisor is the
-  entry point, CS2 and the instance live in a volume. Not built or run yet
-  (no Docker access on the dev machine).
+  entry point, CS2 and the instance live in a volume; the console on
+  stdin/stdout (`CSRS_CONSOLE_STDIO`); a Pterodactyl egg
+  (`docker/pterodactyl-egg.json`). Not built or run yet (no Docker access on the
+  dev machine).
+- **Several servers from one install** (a "later" item): `[instances.<name>]`
+  overrides, one supervisor process per instance, CS2 updates coordinated
+  through a lock on the install (the updater waits until the others stopped),
+  csrs upgrades passed on. Tested on the dev VM with two servers (a coordinated
+  update: the second stopped by its policy, waited, both came back).
+- **A release channel** (a "later" item): `[updates.csrs] channel`, a manifest
+  with version, url and sha256 (`make release`). Packages carry the supervisor
+  binary and the supervisor runs that one, so an upgrade (from the channel or
+  by hand) updates both halves: the supervisor re-executes into the new binary
+  first, then restarts the game. Tested on the dev VM against a local channel.
+- **A web panel** (a "later" item) as an extension: csrs-panel (status,
+  players, plugins, crashes, live console and events, every plugin action as a
+  form; Basic auth). Tried on the dev VM in a browser.
 - Extensions shipped: csrs-webhook, csrs-discord, csrs-ntfy,
   csrs-alertmanager, csrs-prometheus. An extension receives the event types
   its `events` in csrs.toml lists (config `types` overrides them).

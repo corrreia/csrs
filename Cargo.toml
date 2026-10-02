@@ -19,6 +19,7 @@ members = [
     "extensions/csrs-ntfy",
     "extensions/csrs-alertmanager",
     "extensions/csrs-prometheus",
+    "extensions/csrs-panel",
 
 ]
 
