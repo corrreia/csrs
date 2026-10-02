@@ -120,6 +120,22 @@ impl<E: std::fmt::Display> From<E> for Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// A C string that lives for the rest of the process, one per distinct text:
+/// string schema fields (`CUtlSymbolLarge`) point at memory the game keeps
+/// reading, so it must outlive the call and the plugin's own reloads.
+fn interned(text: &str) -> *const std::ffi::c_char {
+    static TEXTS: std::sync::Mutex<Option<std::collections::HashMap<String, usize>>> = std::sync::Mutex::new(None);
+    let clean: String = text.chars().filter(|c| *c != '\0').take(32).collect();
+    let mut g = TEXTS.lock().unwrap_or_else(|p| p.into_inner());
+    let map = g.get_or_insert_with(Default::default);
+    if let Some(p) = map.get(&clean) {
+        return *p as *const std::ffi::c_char;
+    }
+    let p = std::ffi::CString::new(clean.clone()).unwrap_or_default().into_raw() as *const std::ffi::c_char;
+    map.insert(clean, p as usize);
+    p
+}
 /// Return type of command handlers. `Err` is shown to the caller.
 pub type CmdResult = Result<()>;
 
@@ -549,6 +565,22 @@ impl Player {
     }
     pub fn pawn(&self) -> Option<Pawn> {
         self.controller()?.pawn()
+    }
+    /// The scoreboard clan tag ("" = none).
+    pub fn clan_tag(&self) -> String {
+        let Some(c) = self.controller() else { return String::new() };
+        match c.get::<*const std::ffi::c_char>("CCSPlayerController", "m_szClan") {
+            Some(p) if !p.is_null() => unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned(),
+            _ => String::new(),
+        }
+    }
+    /// Shows `tag` as the player's scoreboard clan tag ("" clears it; at most
+    /// 32 characters). The game may put the player's own tag back (on
+    /// reconnect, or when they change it), so set it again where it matters.
+    /// Each distinct text is kept for the life of the process.
+    pub fn set_clan_tag(&self, tag: &str) -> bool {
+        let Some(c) = self.controller() else { return false };
+        c.set::<*const std::ffi::c_char>("CCSPlayerController", "m_szClan", interned(tag))
     }
     pub fn is_alive(&self) -> bool {
         self.pawn().is_some_and(|p| p.is_alive())

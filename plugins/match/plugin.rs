@@ -144,6 +144,15 @@ pub struct Config {
     pub series_lock_teams: bool,
     /// Seconds before loading the first map after the veto.
     pub series_map_change_delay_secs: u32,
+    /// While players ready up, show READY / NOT READY as their scoreboard clan
+    /// tag (their own tag comes back afterwards).
+    pub ready_tags: bool,
+    /// Scoreboard tag of a ready player.
+    pub ready_tag: String,
+    /// Scoreboard tag of a player who isn't ready.
+    pub not_ready_tag: String,
+    /// Scoreboard tag of a coach while players ready up ("" = their own tag).
+    pub coach_tag: String,
 }
 
 impl Default for Config {
@@ -177,6 +186,10 @@ impl Default for Config {
             series_ready_each_map: true,
             series_lock_teams: true,
             series_map_change_delay_secs: 10,
+            ready_tags: true,
+            ready_tag: "READY".into(),
+            not_ready_tag: "NOT READY".into(),
+            coach_tag: "COACH".into(),
         }
     }
 }
@@ -305,6 +318,7 @@ fn show_info(ctx: &Ctx) {
     let c = config(ctx);
     let r = roster(ctx, &s);
     let on = ready_up_on(ctx, &s, &r);
+    ready_tags(ctx, &s, &c, on);
     for p in ctx.players().filter(|p| !p.is_bot() && ui::enabled(*p)) {
         if !on {
             ui::clear_info(p);
@@ -325,6 +339,42 @@ fn show_info(ctx: &Ctx) {
             info = info.line(t("ui_info_series", &[]), csrs::colors::strip(&line));
         }
         info.show(p);
+    }
+}
+
+/// Player data key: the clan tag a player had before the ready-up tags.
+const OWN_TAG_KEY: &str = "match_own_tag";
+
+/// READY / NOT READY / COACH on the scoreboard while players ready up
+/// (`ready_tags`); everyone's own tag back once it's over. Runs with the info
+/// panel (every state change and every 2 s), and only writes what changed.
+fn ready_tags(ctx: &Ctx, s: &MatchState, c: &Config, on: bool) {
+    for p in ctx.players().filter(|p| !p.is_bot()) {
+        let want = if !(on && c.ready_tags) {
+            None
+        } else if coach::is_coach(ctx, p) {
+            (!c.coach_tag.is_empty()).then(|| c.coach_tag.clone())
+        } else if matches!(side_of(p), TEAM_CT | TEAM_T) {
+            Some(if s.is_ready(ready_key(p)) { c.ready_tag.clone() } else { c.not_ready_tag.clone() })
+        } else {
+            None
+        };
+        let own = p.data().get::<Option<String>>(OWN_TAG_KEY).flatten();
+        match (want, own) {
+            (Some(tag), own) => {
+                if own.is_none() {
+                    let _ = p.data().set(OWN_TAG_KEY, &Some(p.clan_tag()));
+                }
+                if p.clan_tag() != tag {
+                    p.set_clan_tag(&tag);
+                }
+            }
+            (None, Some(own)) => {
+                p.set_clan_tag(&own);
+                let _ = p.data().set(OWN_TAG_KEY, &None::<String>);
+            }
+            (None, None) => {}
+        }
     }
 }
 
