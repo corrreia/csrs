@@ -1,6 +1,6 @@
 # Plan: csrs below the server (the supervisor)
 
-Status: proposal, revised 2026-10-02 after the first review. Nothing here is built yet.
+Status: proposal, revised twice on 2026-10-02 (second review: csrs is one bundle). Nothing here is built yet.
 
 Today csrs only lives **inside** the game: Metamod loads `csrs.so`, and
 everything around the process is held together by LinuxGSM (install, start,
@@ -9,9 +9,14 @@ SSH and the manual steps in `docs/server-admin.md`.
 
 This plan adds the other half: a **supervisor**, a normal Rust process that
 owns the CS2 server process. It installs and updates the game, starts it,
-watches it, restarts it, and keeps what must outlive a crash (console, logs,
-the HTTP API, the event stream extensions listen to). The in-game half stays
-what it is. Valve's binary is in the middle; we don't reimplement it.
+watches it, restarts it, builds the plugins, and keeps what must outlive a
+crash (console, logs, the HTTP API, the event stream extensions listen to).
+Valve's binary is in the middle; we don't reimplement it.
+
+**csrs becomes one bundle**: the supervisor and the in-game framework are one
+product with one version, one release and one install. `csrs.so` is always
+started by its supervisor. Splitting them again later stays possible because
+they only meet at one documented, versioned boundary (§9).
 
 This is a design for csrs, not a copy of how the dev server is set up today.
 The dev server is a test box: it gets rebuilt from scratch with the
@@ -21,6 +26,7 @@ supervisor (§11).
  systemd (or docker, or a panel)
    └─ csrs server run                          the supervisor
         │  SteamCMD: install / update CS2, Metamod, MultiAddonManager, csrs
+        │  plugin builds (before launch and on change), gamedata check, backups
         │  launch: args, env, gameinfo.gi, pty console, logs
         │  watchdog: exit → crash report → restart; hang → stack dump → restart
         │  restarts: scheduled, on update, on request; waits for holds; tells players
@@ -47,8 +53,8 @@ supervisor (§11).
    `csrs server config` prints the effective configuration with each value's
    origin (default / file), and `csrs server check` refuses invalid values
    with the reason.
-3. **The supervisor is optional, but never a reason to build something
-   twice** (§2).
+3. **One bundle** (§2). Everything that doesn't need game memory leaves
+   the game process; what stays inside is what only the game can do.
 4. **Keep Metamod.** The supervisor re-adds the `gameinfo.gi` line before
    every launch, which was the reason for a "standalone loader". Metamod
    gives KHook, coexistence with other Metamod plugins, and
@@ -67,71 +73,63 @@ supervisor (§11).
    is the only root step; the supervisor prints it.
 8. **Linux only**, as already decided. **tokio in the supervisor only.**
 
-## 2. Optional supervisor: what it costs, and the rule that keeps it cheap
+## 2. One bundle: what it changes
 
-The question was: if the in-game framework must keep working alone, does that
-hold back what we build? It does only if we let it, so there is a rule:
+Decided 2026-10-02: csrs is the supervisor plus the framework, together.
+Servers where you can only upload `addons/` are not a target. A manual
+install (copying `addons/` into `game/csgo/`) is no longer supported.
 
-> **Each feature has one implementation, in the process where it belongs.**
-> Features that need control of the process exist only under the supervisor.
-> Without one they are absent and say so (`NotSupervised`, a line in
-> `cr_server`). They are never re-implemented inside the game to fill the gap.
+### Where each part lives
 
-What that means feature by feature:
+The rule: **the game process keeps only what needs the game's memory or its
+thread.** Everything else runs in the supervisor, where it can't stall a
+frame, can't be lost in a game crash, and can run while the game is down.
 
-| Feature | Lives in | Without a supervisor |
-|---|---|---|
-| plugins, hot reload, permissions, stores, UI, actions, settings | core | all there (today's csrs) |
-| plugin builds and folder watching | core (moved off the game thread, §8.9) | the same |
-| "why did this server start" (`ctx.server().start()`) | core: it already finds the crash report of the previous run at startup; the supervisor adds detail (hang, update, planned restart) | crash or fresh only |
-| watchdog, hang detection, restarts, crash-loop handling, quarantine | supervisor | absent: whatever runs the server restarts it |
-| holds, restart notices, `ctx.server().restart()` | supervisor (+ the core's half of the link) | absent (`NotSupervised`) |
-| CS2 updates, csrs/Metamod upgrades and rollback | supervisor | manual, as today |
-| HTTP API routes (plugin actions) | core (the router in `api.rs`) | the same routes |
-| HTTP listener | supervisor; the core's small listener stays for manual installs | the core's listener |
-| event log and extensions | supervisor | absent; plugins still have their own HTTP calls |
+| Part | Today | In the bundle | Why |
+|---|---|---|---|
+| plugins, hot reload, permissions, stores, UI, actions, settings, menus, events, hooks | core | core | they touch the game |
+| HTTP API **listener** | core (`api.rs`, a thread in the game) | supervisor | answers while the game is down; one place for auth; no sockets in the game |
+| HTTP API **routes** for plugin actions | core | core, reached over the link | they run plugin code |
+| plugin **folder watching** | core, every second **on the game thread** | supervisor (inotify) | nothing on the game thread |
+| plugin **builds** (cargo) | core, a child of the game process | supervisor | rustc never competes from inside the game's process tree; plugins are **built before the game starts**, so a fresh server comes up with every plugin ready instead of compiling for minutes after the map loads; a build that fails is reported before a restart, not after |
+| gamedata **feed** (downloads from gamedata.cssharp.dev) | core (`ureq` in the game) | supervisor, before launch, checked offline against the game files | no network code in the game; the core reads a prepared file |
+| crash report **symbolization** (addr2line) | core, at the next start | supervisor, right after the crash | the report is complete when the event goes out |
+| **backups** of stores, configs, permissions | core, once a day | supervisor, when stopped and daily (the stores' journal makes a running copy consistent) | also works while the game is down |
+| console log, crash reports, update reports | LinuxGSM, core | supervisor | |
 
-**What we really lose by keeping it optional:**
+What the core loses: `api.rs`'s listener, `compile.rs`, the folder scan,
+`backup.rs`, the feed client and `ureq`, `crash.rs`'s symbolizer. What it
+gains: `link.rs` (and the heartbeat).
 
-- **Two install stories** in the docs (supervised first; "without the
-  supervisor" as a short section).
-- **A small listener in the core** that stays (it exists today, it stays
-  frozen; auth rules live in one shared function so the two can't drift).
-- **Plugins handle `NotSupervised`** for the few server functions; the SDK
-  makes that one `if`.
-- **A second test matrix row**: CI runs the plugin tests once per mode only
-  for `csrs::server`.
+### The link may drop; the game never does
 
-**What we keep:** everyone on rented servers and game panels, where you can
-upload `addons/` but not change how the process starts. That is most CS2
-community servers. If it turns out nobody uses standalone mode, deleting it
-later is cheap, because by the rule above it is a subset, not a fork.
+The supervisor restarts and upgrades itself sometimes. While the link is
+down the core keeps the game running exactly as before: holds, events and
+restart requests queue (bounded) and are sent when the supervisor is back;
+plugin loads wait; nobody is kicked. The core doesn't reach for another
+supervisor.
 
-**Would requiring the supervisor give us more?** Coupling them is acceptable
-(decided 2026-10-02). It would save the listener above, the second install
-story and the `NotSupervised` cases, and nothing else, because of one fact:
-**the core needs a "no supervisor right now" path anyway.** The supervisor
-restarts and upgrades itself, and the core must keep the game running while
-the link is down (holds and events queue, restart requests wait). Standalone
-mode is that same path, never connected. Requiring the supervisor removes
-almost no code and loses the rented servers. If that ever changes, the switch
-is small: refuse to load without `CSRS_LINK`, delete the core's listener.
+### Without a supervisor at all
 
-**Recommendation: keep it optional with this rule; develop, test and
-document supervised first.** Standalone gets no features of its own and is
-tested only for "loads, plugins work, `NotSupervised` is reported". The one thing I'd not do
-is the earlier idea of moving plugin builds into the supervisor: that would
-have meant two build paths. Moving the folder watching off the game thread
-inside the core fixes the actual problem for both modes (§8.9).
+If `csrs.so` is loaded without one (`CSRS_LINK` missing: someone ran the game
+by hand, or a broken setup), it says so in the console and loads **no
+plugins**. It doesn't half-work: a framework without its builds, API and
+watchdog would just be a confusing different product.
+
+### What we give up, honestly
+
+- Rented servers and panels where you can't change how the server starts.
+- A `csrs.so` that's useful on its own. If we ever want that back, the
+  boundary is the link: a small "embedded supervisor" inside the core could
+  answer it. Not planned.
 
 ## 3. What stays the same
 
 - Plugins, the SDK, the C ABI, the plugin model, hot reload. A plugin written
-  today runs unchanged under the supervisor.
+  today runs unchanged in the bundle.
 - `cr_` commands, `crs_` settings, permissions, stores, the UI kit.
-- A manual install (`addons/` copied into `game/csgo/`) keeps working.
 
-New things for plugins are additions (§9); the host interface stays
+New things for plugins are additions (§10); the host interface stays
 append-only.
 
 ## 4. On-disk layout: the server home
@@ -171,7 +169,8 @@ The core's `Paths` splits in two:
 
 - **install root** (`bin/`, `gamedata/`, `sdk/`): next to `csrs.so`, as today;
 - **data root** (`plugins/`, `configs/`, `data/`, `cache/`, `logs/`, `backups/`):
-  `$CSRS_DATA` when set, otherwise `addons/csrs/` (manual installs, unchanged).
+  `$CSRS_DATA`, given by the supervisor. Nothing of yours lives in the game
+  folder any more.
 
 `gamedata/gamedata.feed.json` (written at runtime) moves to the data root's
 `cache/`, so packages stay read-only. Versioned package folders are what make
@@ -241,13 +240,23 @@ multiaddonmanager = "1.6.2"
 bind = "127.0.0.1:27080"           # same rules as today: a token for anything but loopback
 # token = "api"                    # file in secrets/
 
+[plugins]
+watch = true                       # rebuild and reload on change
+build_before_start = true          # every plugin built before the game starts
+cargo = ""                         # default: ~/.cargo/bin/cargo, then PATH
+strip = false                      # no debug info: smaller, but backtraces lose file:line
+priority = "idle"                  # idle | low | normal: how builds compete with the game
+
+[gamedata]
+feed = "https://gamedata.cssharp.dev/latest.json"   # "" = never
+
 [extensions.<name>]                # §7
 ```
 
 Rule for what goes where: **the process, files, network and extensions go in
-`csrs.toml`; what happens in game stays in `configs/core.toml`.** Under the
-supervisor, core.toml's `api_bind` / `api_token` are ignored (the core opens
-no listener of its own).
+`csrs.toml`; what happens in game stays in `configs/core.toml`.** `api_bind`,
+`api_token`, `cargo`, `strip_plugins`, `auto_reload` and `gamedata_feed` move
+from core.toml to `csrs.toml` (`[api]`, `[plugins]`, `[gamedata]`).
 
 ## 6. Lifecycle and the watchdog
 
@@ -383,9 +392,9 @@ already the game's folder (Metamod, csrs) and `addon/` is the UI addon.
 
 - `init` writes the home layout and a `csrs.toml` with nothing in it but
   comments (defaults apply). `--game <dir>` adopts an existing CS2 install
-  (moved, or left in place via `[paths] game`); `--from-manual <addons/csrs>`
-  moves an existing manual install's plugins, configs and data into the
-  instance.
+  (moved, or left in place via `[paths] game`); `--import <addons/csrs>`
+  moves plugins, configs and data from an old csrs install (like the dev
+  server's) into the instance.
 - `install`: SteamCMD from Valve, the private i386 loader (or the exact `apt`
   line if that can't work), `app_update 730` as anonymous, Metamod and
   MultiAddonManager at the pinned versions, the csrs package, the symlinks.
@@ -399,7 +408,7 @@ already the game's folder (Metamod, csrs) and `addon/` is the UI addon.
 - Command line: `-dedicated -port … -maxplayers … +map … +exec csrs-<name>/server.cfg`,
   the GSLT and Web API key from `secrets/`, then `args`.
 - Before every launch: the Metamod line in `gameinfo.gi` (CRLF kept), the
-  symlinks, an offline check of the package's gamedata (8.6).
+  symlinks, gamedata (8.10), plugin builds (8.9).
 - The game gets a pty (it reads its console from stdin, as under tmux) and
   its own session, so stopping the supervisor's process group doesn't kill it
   before the graceful stop.
@@ -479,32 +488,44 @@ check (every check_every: Steam Web API UpToDateCheck; console "MasterRequestRes
 
 ### 8.8 HTTP API
 
-- The listener moves into the supervisor (`[api]`, the same auth rules as
-  today, from one shared function).
-- Plugin routes (`/api/<plugin>/…`) are forwarded to the core over the link;
-  the router stays in the core. The core's own listener stays for manual
-  installs.
+- The listener is the supervisor's (`[api]`, the same auth rules as today:
+  loopback without a token, 16+ characters otherwise, no browsers without a
+  token). The core's listener is deleted.
+- Plugin routes (`/api/<plugin>/…`, `/api/openapi.json`) are forwarded to the
+  core over the link; the router stays in the core.
 - Supervisor routes: `/api/supervisor` (state, versions, holds, crashes,
-  updates, extensions), `restart`, `stop`, `start`, `update`, `hold`, `logs`,
-  `events` (server-sent events), `console`.
+  updates, extensions, plugin builds), `restart`, `stop`, `start`, `update`,
+  `hold`, `logs`, `events` (server-sent events), `console`.
 - While the game is down, `/api/server` answers with the state ("updating
   CS2") and plugin routes answer 503 with `Retry-After`.
 - A web panel is a later, separate plan (it can be an extension too).
 
-### 8.9 Plugin folder watching off the game thread (core, both modes)
+### 8.9 Plugin builds and watching
 
-Not a supervisor feature, but found while planning it: the core scans
-`plugins/` every second **on the game thread** (`plugins::scan`: directory
-walk and fingerprints). It moves to a background thread with inotify, which
-only hands "these changed" to the game thread. Builds already run on a
-background thread at idle priority and stay where they are.
+- The supervisor watches the instance's `plugins/` (inotify), builds with
+  `csrs-build` (the same packaging as today, at `[plugins] priority`), and
+  sends `load { key, path }`; the core loads, unloads and reports, as it does
+  when a build finishes today.
+- Before every start, all plugins are built (`build_before_start`); the game
+  starts with them ready. `csrs server status` shows builds in progress and
+  errors; `cr_plugins` still shows them in game.
+- Failed builds keep the running version, as today.
+- `csrs server plugins build|list|errors` from the shell.
 
-### 8.10 Several servers on one machine (later)
+### 8.10 Gamedata before launch
+
+- Before launch the supervisor checks every signature (core and plugins)
+  against the game files on disk, takes missing ones from the feed only if
+  they match exactly once, and writes the result to the instance's cache with
+  where each one came from. The core reads that file and verifies again in
+  memory (cheap), with no network.
+
+### 8.11 Several servers on one machine (later)
 
 `[instances.<name>]` with their own port, cfg, data root and socket; one
 shared `game/` and `packages/`; one supervisor; `csrs server -i <name> …`.
 
-### 8.11 Containers and panels (later)
+### 8.12 Containers and panels (later)
 
 A Docker image with the supervisor as its entry point; CS2 in a volume. A
 Pterodactyl egg on top: the panel's console is the supervisor's
@@ -560,15 +581,13 @@ Supervisor → core:
 ## 10. For plugins: `csrs::server` and `csrs::events`
 
 ```rust
-ctx.server().supervised() -> bool
 ctx.server().start() -> &StartInfo
-//   reason: Fresh | Crash { report, plugin }            (both modes)
-//         | Planned { reason } | Hang | Update { from, to }   (supervised)
+//   reason: Fresh | Planned { reason } | Crash { report, plugin } | Hang | Update { from, to }
 //   previous_map, uptime_before
-ctx.server().restart(When::Empty, "map pool changed")?;  // Err(NotSupervised) without one
+ctx.server().restart(When::Empty, "map pool changed")?;  // queued while the link is down
 ctx.server().hold("live", "a match is live")?;           // host-owned like timers; released on unload
 ctx.server().release("live");
-ctx.events().publish("match.ended", &result)?;          // → extensions as `match.ended`; no-op without a supervisor
+ctx.events().publish("match.ended", &result)?;          // → extensions as `match.ended`
 
 #[on_restart_notice]  fn notice(ctx: &mut Ctx, n: &RestartNotice) { … }
 #[on_server_stopping] fn stopping(ctx: &mut Ctx) { … }
@@ -600,13 +619,15 @@ about the supervisor.
 
 | What | Change |
 |---|---|
-| `csrs-core` | `Paths` split (`CSRS_DATA`); `link.rs`; `api.rs` split into router and listener; quarantine; holds; events; folder watching off the game thread |
+| `csrs-core` | data root from `CSRS_DATA`; `link.rs`; no plugins without a link; `api.rs` keeps the router only; quarantine; holds; events; reads prepared gamedata; loads what the supervisor built |
 | `shim/` | `ServerHibernationUpdate` hook |
 | `csrs-abi`, `csrs`, `csrs-macros` | `csrs::server`, `csrs::events`, the two handler kinds, the capabilities (append-only) |
 | `csrs-cli` | `server` subcommands |
+| `csrs-build` | used by the supervisor for plugin builds (no longer by the core) |
+| configs | `api_*`, `cargo`, `strip_plugins`, `auto_reload`, `gamedata_feed` move from core.toml to `csrs.toml` |
 | `Makefile` | `deploy` = package + `csrs server upgrade` on the VM |
 | `tools/uitest.py` | `csrs server exec` / `logs` instead of tmux, LinuxGSM's log path, SSH log tailing |
-| `docs/getting-started.md` | starts with `csrs server init` + `install`; the manual install moves to `server-admin.md` |
+| `docs/` | getting started is `csrs server init` + `install`; the manual install steps (Metamod line, copying `addons/`) are deleted |
 
 ### Deleted
 
@@ -619,6 +640,11 @@ about the supervisor.
 | "Watcher notifications" (TODO.md) | extensions | phase 3 |
 | `tools/gamedata_check.py`, `tools/test_gamedata_check.py` | `csrs-gamedata` (same tests) | phase 4 |
 | `tools/fix_sdk_manifests.py` | packaging in `csrs-build` | phase 4, optional |
+| the core's HTTP listener (`api.rs`: socket, request parsing, auth) | the supervisor's listener | phase 2 |
+| `csrs-core/src/compile.rs`, the folder scan in `plugins.rs` | the supervisor's builds and watching | phase 6 |
+| `csrs-core/src/backup.rs` | the supervisor's backups | phase 6 |
+| the feed client in `gamedata.rs`, `ureq` in the core | gamedata prepared before launch | phase 4 |
+| the symbolizer in `crash.rs` | the supervisor, right after the crash | phase 5 |
 
 ### The dev server
 
@@ -646,7 +672,7 @@ rough, in working days.
 ### Phase 1: `csrs server run`, the VM rebuilt on it (4–6 days)
 
 - `csrs-server`: `csrs.toml` with defaults, `config`, `check`, the home layout,
-  `init` (`--game`, `--from-manual`), launch, logs, restart with backoff,
+  `init` (`--game`, `--import`), launch, logs, restart with backoff,
   graceful stop, `status/start/stop/restart/console/exec/logs`, `systemd`.
 - Core: `CSRS_DATA`.
 - `fakegame` tests in CI.
@@ -655,18 +681,23 @@ rough, in working days.
 **Done when:** the VM runs under the supervisor for 48 h; `kill -9`,
 `cr_chaos segv` and a reboot all come back by themselves; `uitest.py` passes.
 
-### Phase 2: the link (4–5 days)
+### Phase 2: the link and the API (5–7 days)
 
 - `csrs-ipc`; core `link.rs` (hello, ready, state, heartbeat, phases incl.
-  hibernation); hang detection and dumps; "csrs didn't load"; graceful stop;
-  `exec` and `check` over the link.
+  hibernation, queueing while the link is down); no plugins without a link;
+  hang detection and dumps; "csrs didn't load"; graceful stop; `exec` and
+  `check` over the link.
+- The API listener in the supervisor, plugin routes over the link,
+  supervisor routes, answers while the game is down; the core's listener
+  deleted.
 - `csrs::server` v1, `cr_restart`, `cr_server`, notices.
-- Folder watching off the game thread (§8.9).
 
 **Done when:** `cr_chaos hang 60` is caught within 15 s with the game
 thread's stack and the plugin's name in the report, and the server is back;
 `csrs server restart --when-free` waits for a match hold, and players see the
-notices.
+notices; `curl /api/server` answers during a restart; `uitest.py` passes
+against the supervisor's API; restarting the supervisor alone doesn't
+disturb a game in progress.
 
 ### Phase 3: events and extensions (3–4 days)
 
@@ -683,7 +714,8 @@ notifier while the server crashes still delivers the message once it's back;
 
 - SteamCMD without root; `install`; Metamod, MultiAddonManager and csrs as
   pinned packages; `upgrade`, `rollback`.
-- `csrs-gamedata` (core moved onto it; the Python checker deleted).
+- `csrs-gamedata` (core moved onto it; the Python checker deleted);
+  gamedata prepared before launch, the feed client and `ureq` out of the core.
 - CS2 update detection, every `policy`, the flow, reports, events.
 
 **Done when:** the VM's game is deleted and `csrs server install` brings back
@@ -694,26 +726,28 @@ itself.
 ### Phase 5: crashes that fix themselves (3–4 days)
 
 - Quarantine, safe mode, vanilla fallback, rollback on upgrade crashes, each
-  as configured in `[crashes]`; `StartInfo` in both modes; same-map restarts;
-  `match` crash recovery.
+  as configured in `[crashes]`; `StartInfo`; same-map restarts; `match`
+  crash recovery; symbolized reports right after the crash.
 
 **Done when:** a plugin that crashes the server on map start is quarantined
 after the second crash and the server stays up with everything else; a live
 match survives `cr_chaos segv` with score and series restored.
 
-### Phase 6: the API in the supervisor, and the rest of the extensions (3–4 days)
+### Phase 6: plugin builds out of the game, and the rest of the extensions (4–5 days)
 
-- The listener in the supervisor, plugin routes over the link, supervisor
-  routes, answers while the game is down.
+- Watching and builds in the supervisor, `build_before_start`, `load` over
+  the link; `compile.rs`, the folder scan and `backup.rs` deleted from the
+  core; backups in the supervisor.
 - `csrs-alertmanager`, `csrs-prometheus`.
 
-**Done when:** `curl /api/server` answers during a restart; `uitest.py`
-passes against the supervisor's API; an Alertmanager alert fires on a hang
-and resolves when the server is back.
+**Done when:** a fresh start has every plugin loaded within seconds of the
+map loading; hot reload is as fast as today or faster; the csrs log has no
+`slow` lines from plugin scanning; an Alertmanager alert fires on a hang and
+resolves when the server is back.
 
 ### Later
 
-Several instances (8.10), the Docker image and Pterodactyl egg (8.11), a web
+Several instances (8.11), the Docker image and Pterodactyl egg (8.12), a web
 panel, upgrading the supervisor without stopping the game (pass the pty and
 socket to the new process), a csrs release channel for `[updates.csrs]`.
 
@@ -732,9 +766,10 @@ socket to the new process), a csrs release channel for `[updates.csrs]`.
 
 ## 14. Decided (2026-10-02)
 
-- Coupling the supervisor and the framework is acceptable; the plan keeps
-  the supervisor optional anyway, under the one-implementation rule, because
-  it costs almost nothing (§2). Supervised is the primary mode.
+- **csrs is one bundle**: supervisor + framework, one version and one install;
+  `csrs.so` loads no plugins without its supervisor; servers where you can
+  only upload `addons/` are not a target. Splitting later stays possible at
+  the link (§2).
 - Everything configurable with defaults (§1.2, §5); `~/csrs` is the default
   home.
 - CS2 updates: configurable `policy`, default `when_empty`.
