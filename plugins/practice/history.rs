@@ -8,25 +8,11 @@
 use std::collections::BTreeMap;
 
 use csrs::action::{Choice, Outcome, Rest};
+use csrs::grenades::{self, Flight, GrenadeKind, SpawnError};
 use csrs::prelude::*;
-use csrs::schema::{CBaseCSGrenadeProjectile, CCSPlayerPawn};
+use csrs::schema::CCSPlayerPawn;
 
-use crate::grenade::{GrenadeKind, PROJECTILES, kind_name};
-use crate::natives;
-use crate::util::{self, Spot};
-
-/// What a projectile looked like right after it was thrown.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Projectile {
-    pub origin: Vector,
-    pub angles: Vector,
-    pub velocity: Vector,
-    #[serde(default)]
-    pub ang_velocity: Vector,
-    /// Item definition index of the grenade (molotov vs incendiary, ...).
-    #[serde(default)]
-    pub item_index: u16,
-}
+use crate::util::{self, Spot, kind_name};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Throw {
@@ -34,7 +20,8 @@ pub struct Throw {
     pub kind: Option<GrenadeKind>,
     /// Game time (`ctx.curtime()`) of the throw.
     pub at: f32,
-    pub projectile: Option<Projectile>,
+    /// How it left the hand (older saves name `item_def` `item_index`; both read).
+    pub projectile: Option<Flight>,
     /// Seconds to wait before re-throwing it (!delay).
     #[serde(default)]
     pub delay: f32,
@@ -70,7 +57,7 @@ impl History {
 
     /// Adds projectile data to the newest matching throw from the last 2 s.
     /// Returns false if there is none (the caller then records a new throw).
-    pub fn attach(&mut self, kind: GrenadeKind, now: f32, p: Projectile) -> bool {
+    pub fn attach(&mut self, kind: GrenadeKind, now: f32, p: Flight) -> bool {
         for t in self.throws.iter_mut().rev().take(4) {
             if now - t.at > 2.0 {
                 break;
@@ -160,8 +147,7 @@ const K_OWN: &str = "own_projectiles";
 
 #[on_entity_spawned]
 fn on_spawned(ctx: &mut Ctx, e: Entity) -> Result<()> {
-    let class = e.classname();
-    if !PROJECTILES.contains(&class.as_str()) || !util::active(ctx) {
+    if !grenades::is_projectile(&e.classname()) || !util::active(ctx) {
         return Ok(());
     }
     // Velocity and thrower are set after spawning: read it next frame.
@@ -188,18 +174,11 @@ fn record_projectile(ctx: &mut Ctx, handle: u32) {
         return;
     }
     let Some(e) = Entity::from_handle(handle) else { return };
-    let Some(kind) = GrenadeKind::from_projectile(&e.classname()) else { return };
-    let proj = unsafe { CBaseCSGrenadeProjectile::from_entity(e) };
-    let Some(thrower) = proj.thrower() else { return };
-    let Some(ctrl) = Pawn::from(thrower).controller() else { return };
-    let p = Player::from_slot(ctrl.index() - 1);
+    let Some(grenades::Recorded { kind, flight: data, thrower: Some(p) }) = grenades::record(e) else { return };
     if !p.is_connected() || p.is_bot() {
         return;
     }
     let now = ctx.curtime();
-    let Some(origin) = e.origin() else { return };
-    let angles = proj.body_component().and_then(|b| b.scene_node()).map(|n| n.abs_rotation()).unwrap_or_default();
-    let data = Projectile { origin, angles, velocity: e.velocity().unwrap_or_default(), ang_velocity: proj.ang_velocity(), item_index: proj.item_index() };
 
     let mut h = history(ctx, p);
     if !h.attach(kind, now, data) {
@@ -274,7 +253,7 @@ pub fn throw_choices(ctx: &Ctx) -> Vec<Choice> {
         .filter_map(|row| crate::ui::throw_number(h.throws.len(), row))
         .map(|n| {
             let t = &h.throws[n - 1];
-            let image = crate::ui::weapon(t.kind, t.projectile.map(|pr| pr.item_index).unwrap_or(0), team).map(csrs::ui::Image::weapon).unwrap_or_default();
+            let image = t.kind.map(|k| csrs::ui::Image::weapon(k.item_name_of(t.projectile.map_or(0, |pr| pr.item_def), team))).unwrap_or_default();
             Choice { value: n.to_string(), label: format!("#{n} {}", kind_name(ctx, Some(p), t.kind)), image }
         })
         .collect()
@@ -338,52 +317,24 @@ fn mark_own(ctx: &Ctx, handle: u32) {
     });
 }
 
-/// Without the game's factory, a flashbang still works as a plain entity
-/// (MatchZy does the same): create, spawn, then launch it.
-fn flash_without_factory(ctx: &Ctx, p: Player, data: &Projectile) -> bool {
-    let Some(e) = ctx.create_entity("flashbang_projectile") else { return false };
-    mark_own(ctx, e.handle());
-    e.spawn();
-    let g = unsafe { CBaseCSGrenadeProjectile::from_entity(e) };
-    g.set_initial_position(data.origin);
-    g.set_initial_velocity(data.velocity);
-    if let Some(pawn) = util::live_pawn(p) {
-        g.set_thrower(Some(&pawn));
-        g.set_original_thrower(Some(&pawn));
-        g.set_owner_entity(Some(&util::base_entity(pawn)));
-        g.set_team_num(pawn.team_num());
-    }
-    e.teleport(Some(data.origin), Some(data.angles), Some(data.velocity));
-    true
-}
-
 /// Throws `t` again for `p`, right now. The error (in `p`'s language) says why it can't.
 fn rethrow_now(ctx: &Ctx, p: Player, t: &Throw) -> std::result::Result<(), String> {
     let kind_txt = kind_name(ctx, Some(p), t.kind);
     let why = |key: &str| ctx.t(Some(p), key, &[("kind", &kind_txt)]);
     let (Some(kind), Some(data)) = (t.kind, t.projectile) else { return Err(why("rethrow_no_data")) };
-    let pawn = util::live_pawn(p);
-    let team = p.team();
-    let item_def = if data.item_index != 0 { i32::from(data.item_index) } else { natives::default_item_def(kind, team) };
-    let spawn = natives::Spawn {
-        kind,
-        origin: data.origin,
-        angles: data.angles,
-        velocity: data.velocity,
-        ang_velocity: data.ang_velocity,
-        item_def,
-        team,
-        thrower: pawn.map(|pw| pw.as_ptr()).unwrap_or(std::ptr::null_mut()),
-    };
-    match natives::spawn(ctx, &spawn) {
+    let mut throw = data.to_throw(kind, p.team());
+    if let Some(pawn) = util::live_pawn(p) {
+        throw = throw.with_thrower(pawn);
+    }
+    // A flashbang without its factory falls back to a plain launched entity.
+    match grenades::spawn(ctx, &throw) {
         Ok(e) => {
             mark_own(ctx, e.handle());
             Ok(())
         }
-        Err(natives::Unavailable::Factory) if kind == GrenadeKind::Flash && flash_without_factory(ctx, p, &data) => Ok(()),
-        Err(natives::Unavailable::Factory) => Err(why("rethrow_unavailable")),
-        Err(natives::Unavailable::BadData) => Err(why("rethrow_no_data")),
-        Err(natives::Unavailable::Failed) => Err(why("rethrow_failed")),
+        Err(SpawnError::Unavailable { .. }) => Err(why("rethrow_unavailable")),
+        Err(SpawnError::BadData) => Err(why("rethrow_no_data")),
+        Err(SpawnError::Failed) => Err(why("rethrow_failed")),
     }
 }
 
@@ -541,7 +492,7 @@ mod tests {
 
     #[test]
     fn attaches_projectiles() {
-        let p = Projectile { origin: Vector::new(1.0, 2.0, 3.0), angles: Vector::default(), velocity: Vector::default(), ang_velocity: Vector::default(), item_index: 0 };
+        let p = Flight { origin: Vector::new(1.0, 2.0, 3.0), ..Flight::default() };
         let mut h = History::default();
         h.push(t(10.0), 10);
         assert!(!h.attach(GrenadeKind::Flash, 10.1, p)); // other kind
@@ -549,6 +500,42 @@ mod tests {
         assert!(!h.attach(GrenadeKind::Smoke, 10.2, p)); // already has one
         h.push(t(20.0), 10);
         assert!(!h.attach(GrenadeKind::Smoke, 25.0, p)); // too late
+    }
+
+    /// Throws recorded before the move to `csrs::grenades` (capitalised kinds,
+    /// `Projectile { .., item_index }`) still read, e.g. a pending !delay
+    /// rethrow's timer payload after a hot reload.
+    #[test]
+    fn old_throws_load() {
+        #[derive(Serialize)]
+        enum OldKind {
+            Molotov,
+        }
+        #[derive(Serialize)]
+        struct OldProjectile {
+            origin: Vector,
+            angles: Vector,
+            velocity: Vector,
+            item_index: u16,
+        }
+        #[derive(Serialize)]
+        struct OldThrow {
+            spot: Spot,
+            kind: Option<OldKind>,
+            at: f32,
+            projectile: Option<OldProjectile>,
+        }
+        let old = OldThrow {
+            spot: Spot::default(),
+            kind: Some(OldKind::Molotov),
+            at: 4.0,
+            projectile: Some(OldProjectile { origin: Vector::new(1.0, 2.0, 3.0), angles: Vector::default(), velocity: Vector::new(0.0, 0.0, 300.0), item_index: 48 }),
+        };
+        let back: Throw = rmp_serde::from_slice(&rmp_serde::to_vec_named(&old).unwrap()).unwrap();
+        let f = back.projectile.unwrap();
+        assert_eq!((back.kind, back.at, back.delay), (Some(GrenadeKind::Molotov), 4.0, 0.0));
+        assert_eq!((f.origin, f.velocity, f.item_def, f.ang_velocity), (Vector::new(1.0, 2.0, 3.0), Vector::new(0.0, 0.0, 300.0), 48, Vector::default()));
+        assert_eq!(f.to_throw(GrenadeKind::Molotov, Team::CounterTerrorist).item_def_or_default(), 48);
     }
 
     #[test]

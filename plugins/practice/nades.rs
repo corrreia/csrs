@@ -4,8 +4,9 @@
 use csrs::action::{Choice, Link, Outcome, Rest, Row as ViewRow, View};
 use csrs::prelude::*;
 
-use crate::grenade::{GrenadeKind, kind_name};
-use crate::util::{self, Spot};
+use csrs::grenades::GrenadeKind;
+
+use crate::util::{self, Spot, kind_name};
 
 pub const MAX_NAME: usize = 32;
 const MAX_DESC: usize = 120;
@@ -142,7 +143,7 @@ fn truncate(s: &str, max: usize) -> String {
 
 /// Picture of a lineup's grenade (for the UI).
 fn picture(l: &Lineup, team: Team) -> String {
-    crate::ui::weapon(l.grenade, 0, team).map(csrs::ui::Image::weapon).unwrap_or_default()
+    l.grenade.map(|k| csrs::ui::Image::weapon(k.item_name(team))).unwrap_or_default()
 }
 
 /// The map's lineups, for the UI's picker of !loadnade.
@@ -427,6 +428,35 @@ mod tests {
         assert_eq!(find(&all, "xbx").unwrap().name, "xbox");
         assert!(find(&all, "zzzz").is_none());
         assert!(find(&all, "  ").is_none());
+    }
+
+    /// Lineups saved before the grenade kinds moved to `csrs::grenades`
+    /// (capitalised kind names) still load from the store (MessagePack, named fields).
+    #[test]
+    fn old_saved_lineups_load() {
+        #[derive(Serialize)]
+        #[allow(dead_code)]
+        enum OldKind {
+            Smoke,
+            Molotov,
+        }
+        #[derive(Serialize)]
+        struct OldLineup {
+            name: String,
+            spot: Spot,
+            grenade: Option<OldKind>,
+        }
+        let old = vec![
+            OldLineup { name: "a".into(), spot: Spot { pos: Vector::new(1.0, 2.0, 3.0), ang: Vector::default() }, grenade: Some(OldKind::Molotov) },
+            OldLineup { name: "b".into(), spot: Spot::default(), grenade: None },
+        ];
+        let bytes = rmp_serde::to_vec_named(&old).unwrap();
+        let back: Vec<Lineup> = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!((back[0].grenade, back[0].spot.pos), (Some(GrenadeKind::Molotov), Vector::new(1.0, 2.0, 3.0)));
+        assert_eq!(back[1].grenade, None);
+        // And what is saved now reads back.
+        let again: Vec<Lineup> = rmp_serde::from_slice(&rmp_serde::to_vec_named(&back).unwrap()).unwrap();
+        assert_eq!(again[0].grenade, Some(GrenadeKind::Molotov));
     }
 
     #[test]

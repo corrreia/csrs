@@ -1,7 +1,8 @@
 //! Shared helpers: practice state, translated output, pawn access, teleports.
 
+use csrs::grenades::GrenadeKind;
 use csrs::prelude::*;
-use csrs::schema::{CBaseEntity, CCSPlayerPawn, CCSPlayer_MovementServices};
+use csrs::schema::{CCSPlayerPawn, CCSPlayer_MovementServices};
 
 use crate::config::Config;
 
@@ -36,6 +37,14 @@ pub fn config(ctx: &Ctx) -> Config {
 /// Text in the language of whoever runs the current action or command.
 pub fn tr(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
     ctx.t(ctx.caller().player(), key, args)
+}
+
+/// Translated short name of an optional grenade ("Smoke", or "Spot" for none).
+pub fn kind_name(ctx: &Ctx, p: Option<Player>, kind: Option<GrenadeKind>) -> String {
+    match kind {
+        Some(k) => ctx.t(p, &format!("kind_{}", k.name()), &[]),
+        None => ctx.t(p, "kind_none", &[]),
+    }
 }
 
 /// Chat message to one player, in their language (bots are skipped).
@@ -107,11 +116,6 @@ pub fn is_crouched(pawn: CCSPlayerPawn) -> bool {
 pub fn movement(pawn: CCSPlayerPawn) -> Option<CCSPlayer_MovementServices> {
     // Player pawns always carry CCSPlayer_MovementServices.
     pawn.movement_services().map(|m| unsafe { m.cast::<CCSPlayer_MovementServices>() })
-}
-
-/// The pawn as a plain `CBaseEntity` (for handle setters that want one).
-pub fn base_entity(pawn: CCSPlayerPawn) -> CBaseEntity {
-    unsafe { CBaseEntity::from_entity(pawn.as_entity()) }
 }
 
 /// Wall-clock milliseconds (for the stopwatch; game time resets on map change).

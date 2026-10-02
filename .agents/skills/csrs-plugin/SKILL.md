@@ -16,7 +16,7 @@ the primitives you use. This file is the map and the rules.
    - `plugins/match`: a game mode with phases, stores, holds, a veto window,
      menu tiles that follow the state, and exports.
    - `plugins/practice`: a mode with its own window, status strip and toasts,
-     plus its own gamedata.
+     throwing grenades through `csrs::grenades`.
    - `plugins/admin`: many actions in groups, views, and the map grid.
    - `plugins/inventory`: views, settings and a web service.
    - `examples/plugins/econ`: a small plugin with tests.
@@ -96,10 +96,13 @@ the primitives you use. This file is the map and the rules.
   warning in the log. Use `ctx.spawn` plus `ctx.poster().post(..)` for disk,
   network or heavy work.
 - **Signatures last.** Find things by name first: the schema, events, entity
-  inputs, `script_function`. A plugin that needs a signature ships its own
-  `gamedata.json`, scans for it itself and checks the function before calling
-  it. `plugins/practice/natives.rs` checks that each grenade factory loads its
-  projectile's classname.
+  inputs, `script_function`. A signature the SDK needs for everyone goes in
+  the core's `gamedata/gamedata.json`, where the supervisor checks it with
+  every CS2 update (the grenade factories `csrs::grenades` uses are there).
+  Call a signature only after checking it is the right function:
+  `crates/csrs/src/grenades.rs` checks that each factory loads its
+  projectile's classname. A plugin's very own signature can ship in its own
+  `gamedata.json`.
 - **Text** goes in `lang/en.toml` and `lang/pt.toml`, never as literals in the
   code. Plugins have a test that every key used exists, so keep it passing.
 - **Saved data survives versions**: use MessagePack with named fields, and put
