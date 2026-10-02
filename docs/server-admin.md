@@ -36,7 +36,7 @@ supervisor's `$CSRS_LINK`), it says so in the console and loads no plugins.
 | `rollback` | back to the previous csrs version |
 | `plugins [build <name>]` | plugin builds and their errors; build one again |
 | `backup` | back up now |
-| `crashes` | the crash history, quarantined plugins, safe mode |
+| `crashes [clear]` | the crash history, quarantined plugins, safe mode; `clear` forgets it (the next start is normal again) |
 | `quarantine release <plugin>` | let a quarantined plugin load again |
 | `hold <id> <reason>` / `release <id>` | delay planned restarts / stop delaying them |
 | `extensions` | managed extensions and their state |

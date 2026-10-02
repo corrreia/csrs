@@ -102,6 +102,7 @@ pub fn route(sh: &Arc<Shared>, req: Request, who: Caller) -> Reply {
             exec(sh, lines, by, Duration::from_secs_f64(wait), body.get("until").and_then(Value::as_str))
         }
         ("POST", ["api", "supervisor", "quarantine", "release"]) => ask(sh, Req::Unquarantine { plugin: s("plugin"), by }),
+        ("POST", ["api", "supervisor", "crashes", "clear"]) => ask(sh, Req::ClearCrashes { by }),
         ("POST", ["api", "supervisor", "plugins", "build"]) => ask(sh, Req::Build { key: s("key") }),
         ("GET", ["api", "supervisor", rest @ ..]) => {
             if !who.may("status") {
