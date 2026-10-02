@@ -88,6 +88,10 @@ struct Cached {
 
 /// Files read, by path: re-read only when their modification time or size changes.
 static FILES: Mutex<Option<HashMap<PathBuf, Cached>>> = Mutex::new(None);
+/// The settings of an unchanged file, parsed (defaults filled in), by (path, type):
+/// plugins read their config often (in menus, per item), and parsing it each
+/// time cost milliseconds on the game thread.
+static PARSED: Mutex<Option<HashMap<(PathBuf, &'static str), ((SystemTime, u64), toml::Table)>>> = Mutex::new(None);
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let m = std::fs::metadata(path).ok()?;
@@ -121,6 +125,7 @@ fn write(path: &Path, text: &str) -> Result<()> {
 #[allow(dead_code)]
 pub(crate) fn reset() {
     *FILES.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *PARSED.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// `# ` comment lines for a doc comment.
@@ -255,6 +260,15 @@ fn same(a: &toml::Value, b: &toml::Value) -> bool {
 }
 
 pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
+    // The file hasn't changed since it was parsed: only the console variables can differ.
+    let key = (path.to_path_buf(), std::any::type_name::<T>());
+    if let Some(now) = stamp(path) {
+        let cached = PARSED.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&key).filter(|(s, _)| *s == now).map(|(_, full)| full.clone()));
+        if let Some(full) = cached {
+            let plugin = plugin_key(path);
+            return with_convars::<T>(ctx, &plugin, full, path);
+        }
+    }
     let (text, before) = match read(path) {
         Some(t) => t,
         None => {
@@ -266,7 +280,7 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
     let table: toml::Table = toml::from_str(&text).map_err(|e| Error(format!("{}: {e}", path.display())))?;
     let value: T = table.clone().try_into().map_err(|e| Error(format!("{}: {e}", path.display())))?;
     // Every setting with its value from the file (defaults filled in).
-    let mut full: toml::Table = toml::from_str(&toml::to_string(&value)?).map_err(|e| Error(e.to_string()))?;
+    let full: toml::Table = toml::from_str(&toml::to_string(&value)?).map_err(|e| Error(e.to_string()))?;
 
     // Settings added by a newer version, comments for settings without one.
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| Error(format!("{}: {e}", path.display())))?;
@@ -312,18 +326,24 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
         }
     }
 
-    // The console variables hold the current values (set by a cfg, the console...).
-    let mut changed = false;
+    if let Some(now) = stamp(path) {
+        PARSED.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key, (now, full.clone()));
+    }
+    let _ = value;
+    with_convars::<T>(ctx, &plugin, full, path)
+}
+
+/// The file's settings with the console variables' current values (set by a cfg, the console...).
+fn with_convars<T: Config>(ctx: &Ctx, plugin: &str, mut full: toml::Table, path: &Path) -> Result<T> {
     for spec in specs::<T>().into_iter().filter(|s| !s.secret) {
         let Some(file_value) = full.get(&spec.key).cloned() else { continue };
-        if let Some(current) = ctx.convar(&setting_convar(&plugin, &spec.key)).and_then(|t| parse_like(&file_value, &t))
+        if let Some(current) = ctx.convar(&setting_convar(plugin, &spec.key)).and_then(|t| parse_like(&file_value, &t))
             && !same(&current, &file_value)
         {
             full.insert(spec.key.clone(), current);
-            changed = true;
         }
     }
-    if changed { full.try_into().map_err(|e| Error(format!("{}: {e}", path.display()))) } else { Ok(value) }
+    full.try_into().map_err(|e| Error(format!("{}: {e}", path.display())))
 }
 
 /// A settings type registered by `#[derive(Config)]`.
