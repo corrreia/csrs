@@ -6,19 +6,16 @@
 //! `admin` (site, scramble, the spawn editor).
 
 use csrs::action::{Choice, Link, Row, View};
+use csrs::cfgfile;
 use csrs::prelude::*;
+use csrs::spawns::{self, MarkerStyle, Spot, SpotTeam};
+use csrs::teams::{self, Joined, Side, TeamChoice, stable_key as key};
 use csrs::ui::{Image, MenuEntry};
+use csrs::weapons::{self, Prefs};
 
 use crate::round;
 use crate::settings;
-use crate::shared::cfgfile;
-use crate::shared::loadout::{self, Prefs};
-use crate::shared::spawns::{self, MarkerStyle, Spawn};
-use crate::shared::teams::Side;
-use crate::state::{self, PLANTER, SITES, Session, announce, announce_except, key, tr};
-
-/// Match states retakes never interrupts.
-pub const MATCH_IN_PROGRESS: &[&str] = &["knife", "side_choice", "live", "paused"];
+use crate::state::{self, MARKERS, PLANTER, PREFS, SITES, Session, announce, announce_except, tr};
 
 /// Built-in copies of the cfg files, used if they were deleted.
 const DEFAULT_ENTER: &str = include_str!("cfg/retakes.cfg");
@@ -27,25 +24,15 @@ const DEFAULT_EXIT: &str = include_str!("cfg/retakes_exit.cfg");
 /// How close (units) an admin must stand to a spawn to remove it without its id.
 const NEAR: f32 = 128.0;
 
-fn match_state(ctx: &Ctx) -> Option<String> {
-    ctx.call::<(), String>("match", "state", &()).ok()
-}
-
-fn match_in_progress(ctx: &Ctx) -> Option<String> {
-    match_state(ctx).filter(|s| MATCH_IN_PROGRESS.contains(&s.as_str()))
-}
-
 // ---------------------------------------------------------------------------
 // Starting and stopping
 // ---------------------------------------------------------------------------
 
-/// Starts retakes: checks, takes over from other modes, runs the enter cfg.
+/// Starts retakes: checks the spawns, runs the enter cfg. Another running
+/// mode was already stopped (or refused) by the core: `start` is a mode action.
 pub fn start(ctx: &Ctx) -> Result<String, String> {
     if state::active(ctx) {
         return Err(tr(ctx, "already_on", &[]));
-    }
-    if let Some(st) = match_in_progress(ctx) {
-        return Err(tr(ctx, "match_in_progress", &[("state", &st)]));
     }
     let map = ctx.map_name();
     if let Some(e) = state::spawn_error(ctx) {
@@ -54,9 +41,6 @@ pub fn start(ctx: &Ctx) -> Result<String, String> {
     let set = state::spawn_set(ctx);
     if state::playable_sites(&set).is_empty() {
         return Err(tr(ctx, "no_spawns", &[("map", &map), ("count", &set.len().to_string())]));
-    }
-    if let Err(busy) = csrs::modes::take_over(ctx, &state::plugin_key(ctx), "retakes starting") {
-        return Err(tr(ctx, "mode_busy", &[("plugin", &busy)]));
     }
     enter(ctx);
     let by = ctx.caller().name();
@@ -70,12 +54,12 @@ fn enter(ctx: &Ctx) {
     let mut s = Session { active: true, ..Default::default() };
     // Players on a team first (they were playing), then the others.
     let players: Vec<Player> = ctx.players().collect();
-    for p in players.iter().filter(|p| state::side(**p).is_some()) {
-        s.queue.push(key(*p));
+    for p in players.iter().filter(|p| teams::side_of(**p).is_some()) {
+        s.roster.join(key(*p), false);
     }
     if cfg.auto_queue {
         for p in &players {
-            s.queue.push(key(*p));
+            s.roster.join(key(*p), false);
         }
     }
     state::save(ctx, &s);
@@ -107,7 +91,7 @@ fn reapply_cfg(ctx: &mut Ctx) {
 }
 
 /// Start retakes: the bomb is planted, Ts hold the site, CTs retake it.
-#[action(group = "mode", permission = "retakes.admin", image = "i-bomb_c4", order = 1, title = "Start retakes", confirm = "Start retakes for everyone?")]
+#[action(mode, group = "mode", permission = "retakes.admin", image = "i-bomb_c4", order = 1, title = "Start retakes", confirm = "Start retakes for everyone?")]
 fn retakes(ctx: &mut Ctx) -> Result<String, String> {
     start(ctx)
 }
@@ -148,13 +132,13 @@ pub fn gun_choices(ctx: &Ctx) -> Vec<Choice> {
         }
     }
     let mut out = vec![Choice { value: "random".into(), label: tr(ctx, "guns_random", &[]), image: "i-random".into() }];
-    out.extend(names.into_iter().map(|w| Choice { label: loadout::weapon_label(&w), image: format!("w-{}", loadout::weapon_image(&w)), value: w }));
+    out.extend(names.into_iter().map(|w| Choice { label: weapons::title(&w), image: format!("w-{}", weapons::image(&w)), value: w }));
     out
 }
 
 /// Choose the weapon you get as T or CT (random: no preference).
-#[action(group = "play", permission = "retakes.use", image = "i-loadout", order = 10, player_only, title = "Guns")]
-fn retakeguns(
+#[action(group = "play", permission = "retakes.use", image = "i-loadout", order = 10, player_only, title = "Guns", aliases = "retakeguns")]
+fn guns(
     ctx: &mut Ctx,
     #[param(title = "Side", choices = "t,ct")] side: String,
     #[param(title = "Slot", choices = "primary,pistol")] slot: String,
@@ -171,30 +155,27 @@ fn retakeguns(
     let chosen = if random {
         String::new()
     } else {
-        let w = weapon.trim().to_ascii_lowercase();
-        let w = if w.starts_with("weapon_") { w } else { format!("weapon_{w}") };
-        if !list.contains(&w) {
-            let options: Vec<String> = list.iter().map(|w| loadout::weapon_label(w)).collect();
-            return Err(tr(ctx, "guns_not_allowed", &[("weapon", &loadout::weapon_label(&w)), ("side", &side_name), ("slot", &slot_name), ("options", &options.join(", "))]));
+        let w = weapons::class(&weapon);
+        if !list.iter().any(|l| weapons::same(l, &w)) {
+            let options: Vec<String> = list.iter().map(|w| weapons::title(w)).collect();
+            return Err(tr(ctx, "guns_not_allowed", &[("weapon", &weapons::title(&w)), ("side", &side_name), ("slot", &slot_name), ("options", &options.join(", "))]));
         }
         w
     };
-    let id = key(p);
-    let mut prefs = state::prefs(ctx, id);
+    let mut prefs = Prefs::load(ctx, PREFS, p);
     prefs.set(side, primary, chosen.clone());
-    state::set_prefs(ctx, id, &prefs);
-    let shown = if random { tr(ctx, "guns_random", &[]) } else { loadout::weapon_label(&chosen) };
+    prefs.save(ctx, PREFS, p);
+    let shown = if random { tr(ctx, "guns_random", &[]) } else { weapons::title(&chosen) };
     Ok(tr(ctx, "guns_set", &[("side", &side_name), ("slot", &slot_name), ("weapon", &shown)]))
 }
 
 /// Ask for the AWP on full-buy rounds (one per team, random among those who want it).
-#[action(group = "play", permission = "retakes.use", image = "w-awp", order = 11, player_only, title = "AWP")]
-fn retakeawp(ctx: &mut Ctx, #[param(title = "Want the AWP (skip: switch)")] on: Option<bool>) -> Result<String, String> {
+#[action(group = "play", permission = "retakes.use", image = "w-awp", order = 11, player_only, title = "AWP", aliases = "retakeawp")]
+fn awp(ctx: &mut Ctx, #[param(title = "Want the AWP (skip: switch)")] on: Option<bool>) -> Result<String, String> {
     let p = me(ctx)?;
-    let id = key(p);
-    let mut prefs = state::prefs(ctx, id);
+    let mut prefs = Prefs::load(ctx, PREFS, p);
     prefs.awp = on.unwrap_or(!prefs.awp);
-    state::set_prefs(ctx, id, &prefs);
+    prefs.save(ctx, PREFS, p);
     Ok(tr(ctx, if prefs.awp { "awp_on" } else { "awp_off" }, &[]))
 }
 
@@ -203,13 +184,8 @@ fn retakeawp(ctx: &mut Ctx, #[param(title = "Want the AWP (skip: switch)")] on: 
 fn retakejoin(ctx: &mut Ctx) -> Result<String, String> {
     let p = me(ctx)?;
     let mut s = require_on(ctx)?;
-    let id = key(p);
-    if s.playing.contains(&id) {
-        return Err(tr(ctx, "already_playing", &[]));
-    }
-    s.sitting_out.retain(|x| *x != id);
-    let pos = s.queue.push(id);
-    let total = s.queue.len();
+    let Joined::Waiting(pos) = s.roster.join(key(p), false) else { return Err(tr(ctx, "already_playing", &[])) };
+    let total = s.roster.waiting.len();
     state::save(ctx, &s);
     round::show_info(ctx);
     Ok(tr(ctx, "queue_joined", &[("pos", &pos.to_string()), ("total", &total.to_string())]))
@@ -220,18 +196,9 @@ fn retakejoin(ctx: &mut Ctx) -> Result<String, String> {
 fn retakeleave(ctx: &mut Ctx) -> Result<String, String> {
     let p = me(ctx)?;
     let mut s = require_on(ctx)?;
-    let id = key(p);
-    s.playing.retain(|x| *x != id);
-    s.queue.remove(id);
-    if !s.sitting_out.contains(&id) {
-        s.sitting_out.push(id);
-    }
+    s.roster.sit_out(key(p));
     state::save(ctx, &s);
-    if state::side(p).is_some()
-        && let Some(c) = p.controller()
-    {
-        c.change_team(Team::Spectator);
-    }
+    teams::to_spectator(p);
     round::show_info(ctx);
     Ok(tr(ctx, "sitting_out", &[]))
 }
@@ -287,44 +254,35 @@ fn retakescramble(ctx: &mut Ctx) -> Result<String, String> {
 // Admin: the spawn editor
 // ---------------------------------------------------------------------------
 
-fn marker_style(s: &Spawn) -> MarkerStyle {
-    use csrs::schema::Color;
+fn marker_style(s: &Spot) -> MarkerStyle {
     if s.has_tag(PLANTER) {
-        MarkerStyle { color: Color::rgba(255, 40, 40, 255), height: 140.0 }
-    } else if s.fits_team("ct") && !s.fits_team("t") {
-        MarkerStyle { color: Color::rgba(40, 120, 255, 255), height: 90.0 }
+        MarkerStyle::rgb(255, 40, 40).height(140.0)
+    } else if s.team == SpotTeam::Ct {
+        MarkerStyle::rgb(40, 120, 255).height(90.0)
     } else {
-        MarkerStyle { color: Color::rgba(255, 165, 0, 255), height: 90.0 }
+        MarkerStyle::rgb(255, 165, 0).height(90.0)
     }
 }
 
 /// Redraws the markers if the editor is on.
 fn refresh_markers(ctx: &Ctx) {
-    if let Some(old) = state::markers(ctx) {
-        spawns::hide_markers(&old);
-        let set = state::spawn_set(ctx);
-        let all: Vec<&Spawn> = set.spawns.iter().collect();
-        state::set_markers(ctx, Some(spawns::show_markers(ctx, &all, &marker_style)));
+    if state::editor_on(ctx) {
+        MARKERS.show(ctx, &state::spawn_set(ctx).spawns, marker_style);
     }
 }
 
 /// Show or hide the spawn markers (T orange, CT blue, planter red and taller).
 #[action(group = "admin", permission = "retakes.admin", image = "i-edit", order = 40, title = "Spawn editor")]
 fn retakeedit(ctx: &mut Ctx, #[param(title = "Markers on (skip: switch)")] on: Option<bool>) -> Result<String, String> {
-    let shown = state::markers(ctx);
-    let want = on.unwrap_or(shown.is_none());
-    if let Some(old) = shown {
-        spawns::hide_markers(&old);
-        state::set_markers(ctx, None);
-    }
+    let want = on.unwrap_or(!state::editor_on(ctx));
+    MARKERS.hide(ctx);
     if !want {
         return Ok(tr(ctx, "editor_off", &[]));
     }
     let set = state::spawn_set(ctx);
-    let all: Vec<&Spawn> = set.spawns.iter().collect();
-    let handles = spawns::show_markers(ctx, &all, &marker_style);
-    state::set_markers(ctx, Some(handles));
-    let sites: Vec<String> = SITES.iter().map(|site| format!("{site}: {}T/{}CT", set.of(site, "t").len(), set.of(site, "ct").len())).collect();
+    MARKERS.show(ctx, &set.spawns, marker_style);
+    let count = |site: &str, team| set.of(site, Some(team)).len();
+    let sites: Vec<String> = SITES.iter().map(|site| format!("{site}: {}T/{}CT", count(site, Team::Terrorist), count(site, Team::CounterTerrorist))).collect();
     Ok(tr(ctx, "editor_on", &[("count", &set.len().to_string()), ("sites", &sites.join(", "))]))
 }
 
@@ -342,13 +300,9 @@ fn retakeaddspawn(
     if planter && side != Side::T {
         return Err(tr(ctx, "planter_t_only", &[]));
     }
-    let pawn = p.pawn().filter(|pw| pw.is_alive()).ok_or_else(|| tr(ctx, "must_be_alive", &[]))?;
-    let pos = pawn.origin().ok_or_else(|| tr(ctx, "must_be_alive", &[]))?;
-    let ang = p.eye_angles().unwrap_or_default();
-    let mut spawn = Spawn::new(side.short(), &site, pos, Vector::new(0.0, ang.y, 0.0));
-    if planter {
-        spawn.tags.push(PLANTER.into());
-    }
+    let spawn = spawns::capture(p).ok_or_else(|| tr(ctx, "must_be_alive", &[]))?.level();
+    let spawn = spawn.with_team(SpotTeam::of(side.team())).with_group(site);
+    let spawn = if planter { spawn.with_tag(PLANTER) } else { spawn };
     let mut set = state::spawn_set(ctx);
     let id = set.add(spawn);
     state::save_spawns(ctx, &set).map_err(|e| tr(ctx, "spawn_save_failed", &[("error", &e)]))?;
@@ -357,8 +311,8 @@ fn retakeaddspawn(
     Ok(tr(ctx, "spawn_added", &[("id", &id.to_string()), ("what", &what), ("map", &ctx.map_name())]))
 }
 
-fn spawn_desc(ctx: &Ctx, s: &Spawn) -> String {
-    let side = tr(ctx, if s.team == "ct" { "side_ct" } else { "side_t" }, &[]);
+fn spawn_desc(ctx: &Ctx, s: &Spot) -> String {
+    let side = tr(ctx, if s.team == SpotTeam::Ct { "side_ct" } else { "side_t" }, &[]);
     let planter = if s.has_tag(PLANTER) { tr(ctx, "spawn_planter", &[]) } else { String::new() };
     format!("{side} · {} {}{planter}", tr(ctx, "site", &[]), s.group)
 }
@@ -387,8 +341,9 @@ fn retakegoto(ctx: &mut Ctx, #[param(title = "Spawn id", min = 1)] id: u32) -> R
     let p = me(ctx)?;
     let set = state::spawn_set(ctx);
     let s = set.get(id).ok_or_else(|| tr(ctx, "spawn_unknown", &[("id", &id.to_string())]))?;
-    let pawn = p.pawn().filter(|pw| pw.is_alive()).ok_or_else(|| tr(ctx, "must_be_alive", &[]))?;
-    pawn.teleport(Some(s.pos()), Some(s.angles()), Some(Vector::default()));
+    if !spawns::teleport(p, s) {
+        return Err(tr(ctx, "must_be_alive", &[]));
+    }
     Ok(tr(ctx, "spawn_teleported", &[("id", &id.to_string()), ("what", &spawn_desc(ctx, s))]))
 }
 
@@ -406,13 +361,13 @@ fn retakespawns(ctx: &mut Ctx) -> View {
     if set.is_empty() {
         return v.empty(tr(ctx, "view_spawns_empty", &[]));
     }
-    let mut list: Vec<&Spawn> = set.spawns.iter().collect();
-    list.sort_by_key(|s| (s.group.to_ascii_uppercase(), s.team != "t", !s.has_tag(PLANTER), s.id));
+    let mut list: Vec<&Spot> = set.spawns.iter().collect();
+    list.sort_by_key(|s| (s.group.to_ascii_uppercase(), s.team != SpotTeam::T, !s.has_tag(PLANTER), s.id));
     v.rows(list.into_iter().map(|s| {
         let id = s.id.to_string();
-        let icon = if s.team == "ct" { "map_ct_onmap" } else { "map_t_onmap" };
+        let icon = if s.team == SpotTeam::Ct { "map_ct_onmap" } else { "map_t_onmap" };
         Row::new(format!("#{id} · {}", spawn_desc(ctx, s)))
-            .subtitle(format!("{:.0} {:.0} {:.0}", s.x, s.y, s.z))
+            .subtitle(format!("{:.0} {:.0} {:.0}", s.pos.x, s.pos.y, s.pos.z))
             .image(Image::icon(icon))
             .field("id", s.id)
             .link(Link::new(tr(ctx, "view_go", &[]), "retakegoto", &[&id]))
@@ -430,8 +385,9 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let s = state::load(ctx);
     let mut v = Vec::new();
     if !s.active {
-        // A game mode, not while a match is being played. Lit when the map has spawns and people to play.
-        if match_in_progress(ctx).is_none() {
+        // A game mode, not while another one is busy (a match being played).
+        // Lit when the map has spawns and people to play.
+        if csrs::modes::busy(ctx, &state::plugin_key(ctx)).is_none() {
             let set = state::spawn_set(ctx);
             let sites = state::playable_sites(&set);
             let sub = if sites.is_empty() { t("hub_start_no_spawns", &[]) } else { t("hub_start_sub", &[("sites", &sites.join(" + "))]) };
@@ -441,14 +397,14 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     } else {
         // The players' page: guns, AWP, queue, points; the subtitle says where you are.
         let id = key(p);
-        let prefs: Prefs = state::prefs(ctx, id);
+        let prefs = Prefs::load(ctx, PREFS, p);
         let mut parts = Vec::new();
         if let Some(site) = &s.site {
             parts.push(t("hub_site", &[("site", site)]));
         }
-        if let Some(pos) = s.queue.position(id) {
+        if let Some(pos) = s.roster.position(&id) {
             parts.push(t("hub_queue", &[("pos", &pos.to_string())]));
-        } else if s.sitting_out.contains(&id) {
+        } else if s.roster.is_watching(&id) {
             parts.push(t("info_sitting_out", &[]));
         }
         if prefs.awp {
@@ -456,7 +412,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         }
         let label = |side: Side| {
             let w = prefs.primary(side);
-            if w.is_empty() { t("guns_random", &[]) } else { loadout::weapon_label(w) }
+            if w.is_empty() { t("guns_random", &[]) } else { weapons::title(w) }
         };
         parts.push(format!("{} / {}", label(Side::T), label(Side::Ct)));
         v.push(MenuEntry::group(t("hub_play", &[]), "play").id("play").subtitle(parts.join(" · ")).icon("bomb_c4").highlight(true).order(-5));
@@ -482,25 +438,12 @@ fn jointeam(ctx: &mut Ctx, args: Args) -> HookResult {
     if !s.active {
         return HookResult::Continue;
     }
-    let target = args.get(0).and_then(|a| a.trim().parse::<u8>().ok()).unwrap_or(0);
-    let id = key(p);
-    if target == 1 {
-        s.playing.retain(|x| *x != id);
-        s.queue.remove(id);
-        if !s.sitting_out.contains(&id) {
-            s.sitting_out.push(id);
-        }
-        state::save(ctx, &s);
-        return HookResult::Continue;
-    }
-    if s.playing.contains(&id) {
-        state::tell(ctx, p, "teams_locked", &[]);
-        return HookResult::Handled;
-    }
-    s.sitting_out.retain(|x| *x != id);
-    let pos = s.queue.push(id);
-    let total = s.queue.len();
+    let choice = teams::choose_team(&mut s.roster, key(p), teams::requested_team(args.get(0)), false);
     state::save(ctx, &s);
-    state::tell(ctx, p, "queue_joined", &[("pos", &pos.to_string()), ("total", &total.to_string())]);
-    HookResult::Handled
+    match choice {
+        TeamChoice::Watch => {}
+        TeamChoice::Locked => state::tell(ctx, p, "teams_locked", &[]),
+        TeamChoice::Queued(pos) => state::tell(ctx, p, "queue_joined", &[("pos", &pos.to_string()), ("total", &s.roster.waiting.len().to_string())]),
+    }
+    choice.hook()
 }

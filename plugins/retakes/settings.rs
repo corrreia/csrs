@@ -3,9 +3,11 @@
 
 use csrs::prelude::*;
 
-use crate::shared::loadout::{Armor, SideTier, Table, Tier};
-use crate::shared::stats::Rules;
-use crate::shared::teams::{Ratio, Rotation, Side};
+use csrs::teams::{Ratio, Rotation, Side};
+use csrs::weapons::Armor;
+use csrs::weapons::alloc::{SideTier, Table, Tier};
+
+use crate::stats::Rules;
 
 /// Retakes settings.
 #[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
@@ -92,7 +94,7 @@ pub struct Settings {
     pub full_grenades: u32,
     /// Full buy: percent of CTs with a defuse kit.
     pub full_kits_percent: u32,
-    /// Full buy: AWPs per team, for players who want one (!retakeawp).
+    /// Full buy: AWPs per team, for players who want one (!awp).
     pub full_awps: u32,
     /// Force buy: AWPs per team.
     pub force_awps: u32,
@@ -180,11 +182,12 @@ impl Default for Settings {
 
 impl Settings {
     pub fn ratio(&self) -> Ratio {
-        Ratio { t: self.t_ratio, ct: self.ct_ratio }
+        Ratio::new(self.t_ratio, self.ct_ratio)
     }
 
+    /// T defends the planted site; CT winners take their places.
     pub fn rotation(&self) -> Rotation {
-        Rotation { ratio: self.ratio(), defenders: Side::T, scramble_after: self.scramble_after_t_wins }
+        Rotation::new(self.ratio(), Side::T).scramble_after(self.scramble_after_t_wins)
     }
 
     pub fn auto_plant(&self) -> bool {
@@ -207,7 +210,7 @@ impl Settings {
             pistol: Tier {
                 t: SideTier { primary: Vec::new(), secondary: self.pistol_t_secondary.clone() },
                 ct: SideTier { primary: Vec::new(), secondary: self.pistol_ct_secondary.clone() },
-                armor: Armor::parse(&self.pistol_armor),
+                armor: armor(&self.pistol_armor),
                 grenades: self.pistol_grenades,
                 kit_percent: self.pistol_kits_percent,
                 awps: 0,
@@ -215,7 +218,7 @@ impl Settings {
             force: Tier {
                 t: SideTier { primary: self.force_t_primary.clone(), secondary: self.force_t_secondary.clone() },
                 ct: SideTier { primary: self.force_ct_primary.clone(), secondary: self.force_ct_secondary.clone() },
-                armor: Armor::parse(&self.force_armor),
+                armor: armor(&self.force_armor),
                 grenades: self.force_grenades,
                 kit_percent: self.force_kits_percent,
                 awps: self.force_awps,
@@ -223,7 +226,7 @@ impl Settings {
             full: Tier {
                 t: SideTier { primary: self.full_t_primary.clone(), secondary: self.full_t_secondary.clone() },
                 ct: SideTier { primary: self.full_ct_primary.clone(), secondary: self.full_ct_secondary.clone() },
-                armor: Armor::parse(&self.full_armor),
+                armor: armor(&self.full_armor),
                 grenades: self.full_grenades,
                 kit_percent: self.full_kits_percent,
                 awps: self.full_awps,
@@ -233,6 +236,11 @@ impl Settings {
             awp: self.awp_weapon.clone(),
         }
     }
+}
+
+/// Unknown armour names give none, as before.
+fn armor(raw: &str) -> Armor {
+    Armor::parse(raw).unwrap_or(Armor::None)
 }
 
 /// The current settings (defaults if the file is broken, so a typo never stops the mode).

@@ -1,6 +1,6 @@
-//! Player points and stats for a session (pure; the plugin feeds it game
-//! events). Two scopes: the session totals and the current round's points
-//! (cleared with [`Board::new_round`]).
+//! Player points and stats for a retakes session (pure; the plugin feeds it
+//! game events). Two scopes: the session totals and the current round's
+//! points (cleared with [`Board::new_round`]).
 
 use std::collections::BTreeMap;
 
@@ -114,11 +114,6 @@ impl Board {
 
     pub fn get(&self, id: u64) -> Option<&Line> {
         self.lines.get(&id)
-    }
-
-    pub fn clear(&mut self) {
-        self.lines.clear();
-        self.round.clear();
     }
 }
 

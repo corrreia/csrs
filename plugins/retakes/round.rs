@@ -13,15 +13,16 @@
 //!   shows them.
 
 use csrs::prelude::*;
+use csrs::rng::Rng;
 use csrs::schema::*;
+use csrs::spawns::{self, SpawnFile, Spot};
+use csrs::teams::{self, Change, Side, side_of as side, stable_key as key};
 use csrs::ui::{self, Accent, Banner, Info, Tone};
+use csrs::weapons::alloc::{self, RoundType, Seat};
+use csrs::weapons::{self, Prefs};
 
 use crate::settings::{self, Settings};
-use crate::shared::loadout::{self, RoundType, Seat};
-use crate::shared::rng::Rng;
-use crate::shared::spawns::{self, Spawn, SpawnSet};
-use crate::shared::teams::{self, Change, Side, Teams};
-use crate::state::{self, PLANTER, Session, announce, key, player, side, tell};
+use crate::state::{self, PLANTER, PREFS, Session, announce, player, tell};
 
 /// `round_end` reason: the game commencing (not a real round).
 const REASON_GAME_COMMENCING: i32 = 16;
@@ -46,15 +47,15 @@ pub fn choose_site(playable: &[String], forced: Option<&str>, setting: &str, rng
 /// Where everyone starts.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Placement {
-    pub spots: Vec<(u64, Spawn)>,
+    pub spots: Vec<(u64, Spot)>,
     pub planter: Option<u64>,
 }
 
 /// Puts the Ts on the site's T spawns (one of them, the planter, on a planter
 /// spawn) and the CTs on its CT spawns.
-pub fn place(t: &[u64], ct: &[u64], set: &SpawnSet, site: &str, rng: &mut Rng) -> Placement {
-    let t_spawns = set.of(site, "t");
-    let planter_spawns: Vec<&Spawn> = t_spawns.iter().copied().filter(|s| s.has_tag(PLANTER)).collect();
+pub fn place(t: &[u64], ct: &[u64], set: &SpawnFile, site: &str, rng: &mut Rng) -> Placement {
+    let t_spawns = set.of(site, Some(Team::Terrorist));
+    let planter_spawns: Vec<&Spot> = t_spawns.iter().copied().filter(|s| s.has_tag(PLANTER)).collect();
     let mut out = Placement::default();
     let mut rest_t: Vec<u64> = t.to_vec();
     if !t.is_empty()
@@ -65,7 +66,7 @@ pub fn place(t: &[u64], ct: &[u64], set: &SpawnSet, site: &str, rng: &mut Rng) -
         out.spots.push((planter, spot.clone()));
         out.planter = Some(planter);
         // Other Ts: the plain T spawns first, then the other planter spawns.
-        let mut others: Vec<&Spawn> = t_spawns.iter().copied().filter(|s| !s.has_tag(PLANTER)).collect();
+        let mut others: Vec<&Spot> = t_spawns.iter().copied().filter(|s| !s.has_tag(PLANTER)).collect();
         if others.len() < rest_t.len() {
             others.extend(planter_spawns.iter().copied().filter(|s| s.id != spot.id));
         }
@@ -76,7 +77,7 @@ pub fn place(t: &[u64], ct: &[u64], set: &SpawnSet, site: &str, rng: &mut Rng) -
     } else {
         out.spots.extend(spawns::distribute(&rest_t, &t_spawns, rng));
     }
-    out.spots.extend(spawns::distribute(ct, &set.of(site, "ct"), rng));
+    out.spots.extend(spawns::distribute(ct, &set.of(site, Some(Team::CounterTerrorist)), rng));
     out
 }
 
@@ -92,30 +93,6 @@ fn rules(ctx: &Ctx) -> Option<CCSGameRules> {
 
 fn freeze_over(ctx: &Ctx) -> bool {
     rules(ctx).is_some_and(|r| !r.freeze_period())
-}
-
-/// Moves a player to a side: switch (no death) from the other side, join from spectators.
-fn move_to(p: Player, to: Side) {
-    let team = Team::from_num(to.team_num());
-    match side(p) {
-        Some(s) if s == to => {}
-        Some(_) => {
-            p.switch_team(team);
-        }
-        None => {
-            if let Some(c) = p.controller() {
-                c.change_team(team);
-            }
-        }
-    }
-}
-
-fn to_spectators(p: Player) {
-    if side(p).is_some()
-        && let Some(c) = p.controller()
-    {
-        c.change_team(Team::Spectator);
-    }
 }
 
 /// Spawns a ticking `planted_c4` at `pos` for site `site` (0 = A, 1 = B), like
@@ -161,74 +138,44 @@ pub fn prepare_round(ctx: &Ctx) {
     let cfg = settings::get(ctx);
     let mut s = state::load(ctx);
     let present: Vec<(u64, Player)> = ctx.players().map(|p| (key(p), p)).collect();
-    let here = |id: u64| present.iter().any(|(k, _)| *k == id);
-    s.playing.retain(|id| here(*id));
-    s.queue.retain(here);
-    s.sitting_out.retain(|id| here(*id));
+    s.roster.retain(|id| present.iter().any(|(k, _)| k == id));
 
-    // Who is on which side now; players who left their side go back to the queue.
-    let mut cur = Teams::default();
-    for id in s.playing.clone() {
-        match player(ctx, id).and_then(side) {
-            Some(Side::T) => cur.t.push(id),
-            Some(Side::Ct) => cur.ct.push(id),
-            None => {
-                s.playing.retain(|x| *x != id);
-                if !s.sitting_out.contains(&id) {
-                    s.queue.push_front(id);
-                }
-            }
+    // Players who left their side go back to the front of the queue.
+    for id in s.roster.playing.clone() {
+        if player(ctx, id).and_then(side).is_none() {
+            s.roster.requeue(id);
         }
     }
     // Players the session doesn't know yet (joined a team, or connected).
     for (id, p) in &present {
-        if s.playing.contains(id) || s.queue.position(*id).is_some() || s.sitting_out.contains(id) {
-            continue;
-        }
-        if side(*p).is_some() || cfg.auto_queue {
-            s.queue.push(*id);
+        if !s.roster.knows(id) && (side(*p).is_some() || cfg.auto_queue) {
+            s.roster.join(*id, false);
         }
     }
 
-    let newcomers = s.queue.take_free_seats(cur.len(), cfg.max_players.max(1) as usize);
+    let newcomers = s.roster.fill(cfg.max_players.max(1) as usize);
     let winner = s.last_winner.take();
-    let round_points: Vec<(u64, i64)> = cur.all().iter().map(|id| (*id, s.stats.round_points(*id))).collect();
-    let score = |id: u64| round_points.iter().find(|(k, _)| *k == id).map(|(_, p)| *p).unwrap_or(0);
-    let mut rng = Rng::from_time();
-    let (teams, change) = teams::rotate(&cur, &newcomers, winner, s.t_streak, &cfg.rotation(), s.scramble_next, &score, &mut rng);
+    let seats = s.roster.seats(|id| if newcomers.contains(id) { None } else { player(ctx, *id).and_then(side) }, |id| s.stats.round_points(*id));
+    let (teams, change) = teams::rotate(&seats, winner, &mut s.streak, &cfg.rotation(), s.scramble_next, &mut Rng::from_time());
     match change {
-        Change::Scrambled => {
-            s.t_streak = 0;
-            announce(ctx, "teams_scrambled", &[]);
-        }
+        Change::Scrambled => announce(ctx, "teams_scrambled", &[]),
         Change::Promoted => announce(ctx, "teams_rotated", &[]),
         Change::Kept => {}
     }
     s.scramble_next = false;
-    s.playing.extend(newcomers.iter().copied());
 
-    for id in &teams.t {
-        if let Some(p) = player(ctx, *id) {
-            move_to(p, Side::T);
-        }
-    }
-    for id in &teams.ct {
-        if let Some(p) = player(ctx, *id) {
-            move_to(p, Side::Ct);
-        }
-    }
+    // Everyone on their side, everyone else watching.
+    teams::apply(ctx, &teams, |p| Some(key(p)));
     for id in &newcomers {
         if let Some(p) = player(ctx, *id) {
             tell(ctx, p, "queue_your_turn", &[]);
         }
     }
-    // Everyone not playing watches; queued players hear where they are.
+    // Queued players hear where they are.
+    let waiting = s.roster.waiting.len().to_string();
     for (id, p) in &present {
-        if teams.side_of(*id).is_none() {
-            to_spectators(*p);
-            if let Some(pos) = s.queue.position(*id) {
-                tell(ctx, *p, "queue_position", &[("pos", &pos.to_string()), ("total", &s.queue.len().to_string())]);
-            }
+        if let Some(pos) = s.roster.position(id) {
+            tell(ctx, *p, "queue_position", &[("pos", &pos.to_string()), ("total", &waiting)]);
         }
     }
 
@@ -269,7 +216,7 @@ fn setup_round(ctx: &mut Ctx, round_id: u64) {
     let cfg = settings::get(ctx);
     let mut t = Vec::new();
     let mut ct = Vec::new();
-    for id in &s.playing {
+    for id in &s.roster.playing {
         match player(ctx, *id).filter(|p| p.is_alive()).and_then(side) {
             Some(Side::T) => t.push(*id),
             Some(Side::Ct) => ct.push(*id),
@@ -288,21 +235,26 @@ fn setup_round(ctx: &mut Ctx, round_id: u64) {
         announce(ctx, "no_spawns_round", &[("map", &ctx.map_name())]);
         return;
     };
-    let rt = loadout::round_type(s.rounds, cfg.pistol_rounds, &cfg.round_types, [cfg.weight_pistol, cfg.weight_force, cfg.weight_full], &mut rng);
+    let rt = alloc::round_type(s.rounds, cfg.pistol_rounds, &cfg.round_types, [cfg.weight_pistol, cfg.weight_force, cfg.weight_full], &mut rng);
     s.rounds += 1;
     let placement = place(&t, &ct, &set, &site, &mut rng);
     for (id, spot) in &placement.spots {
-        if let Some(pawn) = player(ctx, *id).and_then(|p| p.pawn()).filter(|p| p.is_alive()) {
-            pawn.teleport(Some(spot.pos()), Some(spot.angles()), Some(Vector::default()));
+        if let Some(p) = player(ctx, *id) {
+            spawns::teleport(p, spot);
         }
         if Some(*id) == placement.planter {
-            let _ = ctx.kv().set(K_BOMB_SPOT, &spot.pos());
+            let _ = ctx.kv().set(K_BOMB_SPOT, &spot.pos);
         }
     }
-    let seats: Vec<Seat> = t.iter().map(|id| (*id, Side::T)).chain(ct.iter().map(|id| (*id, Side::Ct))).map(|(id, side)| Seat { id, side, prefs: state::prefs(ctx, id) }).collect();
-    for (id, l) in loadout::allocate(&cfg.table(), rt, &seats, &mut rng) {
-        if let Some(pawn) = player(ctx, id).and_then(|p| p.pawn()) {
-            loadout::give(pawn, &l);
+    let seats: Vec<Seat> = t
+        .iter()
+        .map(|id| (*id, Side::T))
+        .chain(ct.iter().map(|id| (*id, Side::Ct)))
+        .filter_map(|(id, side)| Some(Seat { id, side, prefs: Prefs::load(ctx, PREFS, player(ctx, id)?) }))
+        .collect();
+    for (id, l) in alloc::allocate(&cfg.table(), rt, &seats, &mut rng) {
+        if let Some(p) = player(ctx, id) {
+            weapons::give(p, &l);
         }
     }
     s.site = Some(site.clone());
@@ -332,12 +284,12 @@ fn setup_round(ctx: &mut Ctx, round_id: u64) {
 }
 
 fn round_type_name(ctx: &Ctx, p: Option<Player>, rt: RoundType) -> String {
-    ctx.t(p, &format!("round_{}", rt.name()), &[])
+    ctx.t(p, rt.key(), &[])
 }
 
 fn announce_round(ctx: &Ctx, s: &Session, cfg: &Settings, site: &str, rt: RoundType) {
-    let t_count = s.playing.iter().filter(|id| player(ctx, **id).and_then(side) == Some(Side::T)).count();
-    let ct_count = s.playing.iter().filter(|id| player(ctx, **id).and_then(side) == Some(Side::Ct)).count();
+    let t_count = s.roster.playing.iter().filter(|id| player(ctx, **id).and_then(side) == Some(Side::T)).count();
+    let ct_count = s.roster.playing.iter().filter(|id| player(ctx, **id).and_then(side) == Some(Side::Ct)).count();
     for p in ctx.players().filter(|p| !p.is_bot()) {
         let kind = round_type_name(ctx, Some(p), rt);
         let args = [("site", site), ("type", kind.as_str()), ("t", &t_count.to_string()), ("ct", &ct_count.to_string())];
@@ -435,21 +387,22 @@ fn on_round_end(ctx: &mut Ctx, ev: events::EventRoundEnd) {
     let cfg = settings::get(ctx);
     let winner = Side::from_team_num(ev.winner().clamp(0, 255) as u8);
     s.last_winner = winner;
-    s.t_streak = teams::next_streak(s.t_streak, Side::T, winner);
+    s.streak.record(winner);
+    let t_streak = s.streak.of(Side::T);
     s.live = false;
     if let Some(w) = winner {
-        let ids: Vec<u64> = s.playing.iter().copied().filter(|id| player(ctx, *id).and_then(side) == Some(w)).collect();
+        let ids: Vec<u64> = s.roster.playing.iter().copied().filter(|id| player(ctx, *id).and_then(side) == Some(w)).collect();
         s.stats.round_won(&cfg.rules(), &ids);
     }
     state::save(ctx, &s);
     let site = s.site.clone().unwrap_or_default();
     match winner {
         Some(Side::T) => {
-            let left = cfg.scramble_after_t_wins.saturating_sub(s.t_streak);
+            let left = cfg.scramble_after_t_wins.saturating_sub(t_streak);
             if cfg.scramble_after_t_wins > 0 && left == 0 {
-                announce(ctx, "won_t_scramble", &[("site", &site), ("streak", &s.t_streak.to_string())]);
+                announce(ctx, "won_t_scramble", &[("site", &site), ("streak", &t_streak.to_string())]);
             } else {
-                announce(ctx, "won_t", &[("site", &site), ("streak", &s.t_streak.to_string())]);
+                announce(ctx, "won_t", &[("site", &site), ("streak", &t_streak.to_string())]);
             }
         }
         Some(Side::Ct) => announce(ctx, "won_ct", &[("site", &site)]),
@@ -465,8 +418,8 @@ fn on_connect(ctx: &mut Ctx, p: Player) {
         return;
     }
     let id = key(p);
-    if !s.playing.contains(&id) && !s.sitting_out.contains(&id) {
-        s.queue.push(id);
+    if !s.roster.knows(&id) {
+        s.roster.join(id, false);
         state::save(ctx, &s);
     }
 }
@@ -477,11 +430,9 @@ fn on_disconnect(ctx: &mut Ctx, p: Player) {
     if !s.active {
         return;
     }
-    let id = key(p);
-    s.playing.retain(|x| *x != id);
-    s.queue.remove(id);
-    s.sitting_out.retain(|x| *x != id);
-    state::save(ctx, &s);
+    if s.roster.leave(&key(p)) {
+        state::save(ctx, &s);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -509,7 +460,7 @@ pub fn show_info(ctx: &Ctx) {
             info = info.line(t("info_round", &[]), round_type_name(ctx, Some(p), rt));
         }
         if cfg.scramble_after_t_wins > 0 {
-            info = info.line(t("info_streak", &[]), format!("{} / {}", s.t_streak, cfg.scramble_after_t_wins));
+            info = info.line(t("info_streak", &[]), format!("{} / {}", s.streak.of(Side::T), cfg.scramble_after_t_wins));
         }
         let points = s.stats.points(id).to_string();
         let rank = s.stats.rank(id, Some(&online)).map(|(r, n)| format!(" (#{r}/{n})")).unwrap_or_default();
@@ -517,9 +468,9 @@ pub fn show_info(ctx: &Ctx) {
         if let Some(best) = s.stats.ranking().into_iter().find(|x| online.contains(x)).and_then(|x| s.stats.get(x)) {
             info = info.line(t("info_leader", &[]), format!("{} · {}", best.name, best.points));
         }
-        if let Some(pos) = s.queue.position(id) {
-            info = info.line_tone(t("info_queue", &[]), format!("#{pos} / {}", s.queue.len()), Some(Tone::Warn));
-        } else if s.sitting_out.contains(&id) {
+        if let Some(pos) = s.roster.position(&id) {
+            info = info.line_tone(t("info_queue", &[]), format!("#{pos} / {}", s.roster.waiting.len()), Some(Tone::Warn));
+        } else if s.roster.is_watching(&id) {
             info = info.line_tone(t("info_queue", &[]), t("info_sitting_out", &[]), Some(Tone::Muted));
         }
         info.show(p);
@@ -537,29 +488,28 @@ pub fn clear_info(ctx: &Ctx) {
 mod tests {
     use super::*;
 
-    fn set() -> SpawnSet {
-        let mut set = SpawnSet::default();
-        let mut add = |team: &str, site: &str, planter: bool, x: f32| {
-            let mut s = Spawn::new(team, site, Vector::new(x, 0.0, 0.0), Vector::default());
-            if planter {
-                s.tags.push(PLANTER.into());
-            }
-            set.add(s);
+    use csrs::spawns::SpotTeam;
+
+    fn set() -> SpawnFile {
+        let mut set = SpawnFile::default();
+        let mut add = |team: SpotTeam, site: &str, planter: bool, x: f32| {
+            let s = Spot::new(Vector::new(x, 0.0, 0.0), Vector::default()).with_team(team).with_group(site);
+            set.add(if planter { s.with_tag(PLANTER) } else { s });
         };
-        add("t", "A", true, 1.0);
-        add("t", "A", false, 2.0);
-        add("t", "A", false, 3.0);
-        add("ct", "A", false, 10.0);
-        add("ct", "A", false, 11.0);
-        add("t", "B", false, 20.0);
-        add("ct", "B", false, 30.0);
+        add(SpotTeam::T, "A", true, 1.0);
+        add(SpotTeam::T, "A", false, 2.0);
+        add(SpotTeam::T, "A", false, 3.0);
+        add(SpotTeam::Ct, "A", false, 10.0);
+        add(SpotTeam::Ct, "A", false, 11.0);
+        add(SpotTeam::T, "B", false, 20.0);
+        add(SpotTeam::Ct, "B", false, 30.0);
         set
     }
 
     #[test]
     fn sites_need_a_planter_and_a_ct_spawn() {
         assert_eq!(state::playable_sites(&set()), vec!["A".to_string()]);
-        assert!(state::playable_sites(&SpawnSet::default()).is_empty());
+        assert!(state::playable_sites(&SpawnFile::default()).is_empty());
     }
 
     #[test]
@@ -588,7 +538,7 @@ mod tests {
             let mut others: Vec<u32> = p.spots.iter().filter(|s| [1, 2, 3].contains(&s.0) && s.0 != planter).map(|s| s.1.id).collect();
             others.sort();
             assert_eq!(others, vec![2, 3]);
-            assert!(p.spots.iter().filter(|s| s.0 >= 4).all(|s| s.1.team == "ct"));
+            assert!(p.spots.iter().filter(|s| s.0 >= 4).all(|s| s.1.team == SpotTeam::Ct));
         }
         // Site B has no planter spawn: no planter.
         assert!(place(&[1], &[2], &set, "B", &mut Rng::new(1)).planter.is_none());
