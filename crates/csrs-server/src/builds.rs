@@ -244,7 +244,11 @@ pub fn build(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKin
         x.len() == y.len() && x.modified().ok() <= y.modified().ok()
     };
     if !same(&lib, &out) {
-        std::fs::copy(&lib, &out).map_err(|e| e.to_string())?;
+        // A hard link costs no space (the core copies what it loads anyway).
+        let _ = std::fs::remove_file(&out);
+        if std::fs::hard_link(&lib, &out).is_err() {
+            std::fs::copy(&lib, &out).map_err(|e| e.to_string())?;
+        }
     }
     Ok(out)
 }

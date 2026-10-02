@@ -113,6 +113,22 @@ pub fn install(home: &Home, log: &mut dyn FnMut(&str)) -> Result<(), String> {
     Ok(())
 }
 
+/// The game server loads Steam's client library from `~/.steam/sdk64` (and
+/// sdk32): links to SteamCMD's copies when they aren't there.
+pub fn ensure_sdk_links(home: &Home) {
+    let Ok(user_home) = std::env::var("HOME") else { return };
+    for (sdk, dir) in [("sdk64", "linux64"), ("sdk32", "linux32")] {
+        let target = home.steamcmd.join(dir).join("steamclient.so");
+        let link = Path::new(&user_home).join(".steam").join(sdk).join("steamclient.so");
+        if link.exists() || !target.exists() {
+            continue;
+        }
+        let _ = std::fs::create_dir_all(link.parent().unwrap());
+        let _ = std::fs::remove_file(&link);
+        let _ = std::os::unix::fs::symlink(&target, &link);
+    }
+}
+
 /// Runs SteamCMD with `args`, streaming its output to `line`. Repeats when it
 /// updated itself (exit code 42, as Valve's steamcmd.sh does).
 pub fn run(home: &Home, args: &[String], line: &mut dyn FnMut(&str)) -> Result<i32, String> {
@@ -156,6 +172,7 @@ pub fn run(home: &Home, args: &[String], line: &mut dyn FnMut(&str)) -> Result<i
         }
         let code = status.code().unwrap_or(-1);
         if code != 42 {
+            ensure_sdk_links(home);
             return Ok(code);
         }
     }
