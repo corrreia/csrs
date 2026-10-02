@@ -46,7 +46,8 @@ permissions! {
 /// States of the match plugin in which practice mode can't start: a match is
 /// running, or match mode is on and players are readying up ("warmup"; "idle"
 /// is match mode off). Practice and matches are separate modes.
-const MATCH_BUSY: &[&str] = &["warmup", "knife", "side_choice", "live", "paused"];
+/// Match states practice never replaces: a match is being played.
+pub(crate) const MATCH_IN_PROGRESS: &[&str] = &["knife", "side_choice", "live", "paused"];
 
 const K_HINT_TIMER: &str = "hint_timer";
 const K_HINT_N: &str = "hint_n";
@@ -65,8 +66,10 @@ fn loaded(ctx: &mut Ctx) {
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    // Really unloaded (not a hot reload): don't leave cheats on behind us.
-    if !ctx.is_reload() && util::active(ctx) {
+    // Really unloaded (not a hot reload): don't leave cheats on behind us. Not
+    // at shutdown: the game is being torn down (touching it crashes) and the
+    // settings go with the process anyway.
+    if !ctx.is_reload() && !ctx.is_shutdown() && util::active(ctx) {
         leave(ctx);
         util::announce(ctx, "practice_off_unload", &[]);
     }
@@ -147,11 +150,14 @@ fn prac(ctx: &mut Ctx) -> Result<String> {
     }
     // The match plugin may not be installed: any error means "no match".
     let state: Result<String> = ctx.call("match", "state", &());
-    if let Ok(state) = state
-        && MATCH_BUSY.contains(&state.as_str())
-    {
-        let key = if state == "warmup" { "match_mode_on" } else { "match_in_progress" };
-        return Err(util::tr(ctx, key, &[("state", &state)]).into());
+    if let Ok(state) = state {
+        if MATCH_IN_PROGRESS.contains(&state.as_str()) {
+            return Err(util::tr(ctx, "match_in_progress", &[("state", &state)]).into());
+        }
+        // Match mode before the match: practice replaces it (unless a veto is running).
+        if state == "warmup" && !ctx.call::<String, bool>("match", "close_mode", &"practice starting".to_string()).unwrap_or(false) {
+            return Err(util::tr(ctx, "match_mode_on", &[("state", &state)]).into());
+        }
     }
     enter(ctx)?;
     let by = ctx.caller().name();

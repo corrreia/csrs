@@ -839,6 +839,12 @@ impl<'a> Ctx<'a> {
     pub fn is_reload(&self) -> bool {
         self.call.reload
     }
+    /// True in `#[on_unload]` when the server is shutting down (csrs itself is
+    /// unloading). The game world may already be gone: save your own state, but
+    /// don't restore game settings or touch entities, convars or commands.
+    pub fn is_shutdown(&self) -> bool {
+        unsafe { (host().shutting_down)() }
+    }
     pub fn from_chat(&self) -> bool {
         self.call.from_chat
     }

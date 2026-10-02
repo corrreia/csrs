@@ -810,6 +810,10 @@ unsafe extern "C" fn h_plugins_info(sink: Sink, ud: *mut c_void) {
 }
 
 /// The supervisor, for plugins (`csrs::server`): JSON in and out, see csrs-abi `SERVER_*`.
+unsafe extern "C" fn h_shutting_down() -> bool {
+    crate::plugins::shutting_down()
+}
+
 unsafe extern "C" fn h_server(plugin: u32, op: u32, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
     use csrs_abi::{SERVER_BAD, SERVER_DENIED, SERVER_OK, SERVER_QUEUED, SERVER_UNAVAILABLE};
     let key = state::plugin_key(plugin).unwrap_or_default();
@@ -1079,6 +1083,7 @@ pub static HOST_API: HostApi = HostApi {
     perms_set_group: h_perms_set_group,
     plugins_info: h_plugins_info,
     server: h_server,
+    shutting_down: h_shutting_down,
 };
 
 #[cfg(test)]
