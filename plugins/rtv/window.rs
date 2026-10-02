@@ -9,9 +9,10 @@
 use csrs::prelude::*;
 use csrs::ui::{self, Accent, Row, Tile, Width, Window, act};
 
+use csrs::maps::Map;
+
 use crate::flow;
-use crate::maps::Installed;
-use crate::{cfg, logic, maps, vote};
+use crate::{cfg, logic, vote};
 
 /// The menu tile's window.
 #[handler]
@@ -64,7 +65,7 @@ fn open_window(ctx: &mut Ctx) {
     }
     w = w.row(nom_row);
     for n in &st.noms {
-        w = w.tile(Tile::new(n.title.clone()).image(maps::image(&n.id)).subtitle(t("ui_nominated_by", &[("name", &n.name)])).active(n.slot == p.slot));
+        w = w.tile(Tile::new(n.title.clone()).image(Map::new(&n.id).image()).subtitle(t("ui_nominated_by", &[("name", &n.name)])).active(n.slot == p.slot));
     }
     if st.noms.is_empty() {
         w = w.footer(t("ui_window_footer", &[]));
@@ -80,7 +81,7 @@ pub fn next_text(ctx: &Ctx, reader: Option<Player>) -> String {
         return n.title.clone();
     }
     if let Some(id) = &st.pending {
-        return maps::title(ctx, &cfg, reader, id);
+        return flow::map_title(ctx, &cfg, reader, id);
     }
     if vote::active(ctx).is_some() {
         return ctx.t(reader, "next_voting", &[]);
@@ -140,7 +141,7 @@ enum Mark {
     Recent,
 }
 
-fn mark(ctx: &Ctx, cfg: &crate::Settings, st: &flow::MapState, p: Player, m: &Installed) -> Mark {
+fn mark(ctx: &Ctx, cfg: &crate::Settings, st: &flow::MapState, p: Player, m: &Map) -> Mark {
     if let Some(n) = st.noms.iter().find(|n| n.id.eq_ignore_ascii_case(&m.id)) {
         return if n.slot == p.slot { Mark::Mine } else { Mark::Taken(n.name.clone()) };
     }
@@ -169,13 +170,13 @@ pub fn show_nominate(ctx: &Ctx, p: Player, page: usize) {
     let tiles: Vec<Tile> = maps
         .iter()
         .map(|m| {
-            let tile = match maps::picture(&m.id) {
+            let tile = match m.picture {
                 Some(pic) => Tile::new(m.title.clone()).map(pic),
                 None => Tile::new(m.title.clone()).glyph(m.title.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase()),
             };
             match mark(ctx, &cfg, &st, p, m) {
                 Mark::Free => {
-                    let tile = if maps::is_workshop(&m.id) { tile.subtitle(ctx.t(Some(p), "ui_grid_workshop", &[])) } else { tile };
+                    let tile = if m.workshop { tile.subtitle(ctx.t(Some(p), "ui_grid_workshop", &[])) } else { tile };
                     tile.on_click(ui::run_action("nominate", &[&m.id]))
                 }
                 Mark::Mine => tile.active(true).subtitle(ctx.t(Some(p), "ui_grid_mine", &[])),

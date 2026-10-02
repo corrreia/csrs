@@ -109,7 +109,7 @@ pub fn comm_lengths(ctx: &Ctx) -> Vec<Choice> {
 pub fn map_pool(ctx: &Ctx) -> Vec<Choice> {
     maps::pool(ctx)
         .into_iter()
-        .map(|m| Choice { label: maps::title(ctx, reader(ctx), &m.id), image: csrs::ui::Image::map(maps::picture(&m.id).unwrap_or("random")), value: m.id })
+        .map(|m| Choice { label: maps::label(ctx, reader(ctx), &m), image: m.image(), value: m.id })
         .collect()
 }
 
@@ -122,7 +122,7 @@ pub fn vote_options(ctx: &Ctx) -> Vec<Choice> {
         .map(|(i, o)| Choice {
             value: (i + 1).to_string(),
             label: maps::option_label(ctx, reader(ctx), &v, i),
-            image: csrs::ui::Image::map(if o.is_empty() { "random" } else { maps::picture(o).unwrap_or("random") }),
+            image: csrs::maps::Map::new(o).image(),
         })
         .collect()
 }

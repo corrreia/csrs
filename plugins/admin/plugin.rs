@@ -6,7 +6,8 @@
 //! Everything is a csrs action (`commands.rs`) or view (`views.rs`), so each
 //! exists as a console command (`cr_kick`), a chat command (`!kick`), a page flow
 //! in the Admin tab of `!menu` and an HTTP endpoint (`POST /api/admin/kick`).
-//! The only custom screen is the server-wide map-vote card (`maps.rs`).
+//! The only custom screen is the server-wide map-vote card (`maps.rs`), used
+//! when the rtv plugin isn't loaded (with rtv, `!mapvote` is rtv's vote).
 //!
 //! Every action needs its own permission node (below; `admin.*` grants all) and
 //! respects immunity (permission meta `immunity`): an admin can't act on someone
@@ -84,7 +85,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     // The map is a thing to do, not only an admin area: one tile in Play, with
     // the current map, for whoever may change it.
     let map = ctx.map_name();
-    let pic = maps::picture(&map);
+    let pic = csrs::maps::picture(&map);
     let tile = MenuEntry::new(t("hub_map"), csrs::ui::act("admin_map_grid", &0usize))
         .id("map")
         .subtitle(maps::title(ctx, Some(p), &map))

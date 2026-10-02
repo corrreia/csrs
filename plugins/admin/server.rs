@@ -79,7 +79,7 @@ impl ServerOp {
         Some(
             match self {
                 ServerOp::Restart => "mp_restartgame 1",
-                ServerOp::RestartMap => return util::map_command(map),
+                ServerOp::RestartMap => return csrs::maps::change_command(map),
                 ServerOp::WarmupStart => "mp_warmup_start",
                 ServerOp::WarmupEnd => "mp_warmup_end",
                 ServerOp::Pause => "mp_pause_match",

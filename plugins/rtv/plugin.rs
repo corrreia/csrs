@@ -28,11 +28,10 @@ use csrs::ui::{MenuEntry, act};
 
 mod flow;
 mod logic;
-mod maps;
 mod vote;
 mod window;
 
-use maps::MapEntry;
+use csrs::maps::{self, Map, PoolEntry};
 
 plugin! {
     name: "Rock the vote",
@@ -102,7 +101,7 @@ pub struct Settings {
     /// The menu tile lights up for players who haven't rocked the vote when this few more are needed.
     pub tile_lit_missing: u32,
     /// The map pool: random maps for votes, and what can be nominated with nominate_from = "pool". A map name or a Workshop id, and a title ("" = from the name).
-    pub maps: Vec<MapEntry>,
+    pub maps: Vec<PoolEntry>,
     /// Installed maps left out of the nominate list (`*` at the start or end matches anything).
     pub map_list_hide: Vec<String>,
 }
@@ -135,8 +134,8 @@ impl Default for Settings {
             extend_rounds: 6,
             change_delay_secs: 3,
             tile_lit_missing: 2,
-            maps: ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train", "de_overpass", "de_vertigo", "cs_office", "cs_italy"].map(MapEntry::new).to_vec(),
-            map_list_hide: ["*_vanity", "workshop_preview_*", "graphics_settings", "lobby_mapveto"].map(String::from).to_vec(),
+            maps: ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train", "de_overpass", "de_vertigo", "cs_office", "cs_italy"].map(PoolEntry::new).to_vec(),
+            map_list_hide: maps::DEFAULT_HIDE.map(String::from).to_vec(),
         }
     }
 }
@@ -262,7 +261,7 @@ fn nextmap(ctx: &mut Ctx) -> View {
     let st = flow::state(ctx);
     let mut v = View::new(ctx.t(reader, "view_nextmap", &[])).text(ctx.t(reader, "view_nextmap_text", &[("map", &window::next_text(ctx, reader))]));
     for n in &st.noms {
-        v = v.row(csrs::action::Row::new(n.title.clone()).subtitle(ctx.t(reader, "view_nominated_by", &[("name", &n.name)])).image(maps::image(&n.id)));
+        v = v.row(csrs::action::Row::new(n.title.clone()).subtitle(ctx.t(reader, "view_nominated_by", &[("name", &n.name)])).image(Map::new(&n.id).image()));
     }
     v
 }

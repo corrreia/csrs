@@ -1,5 +1,5 @@
 //! Pure helpers (unit tested): durations, SteamIDs, immunity and group-weight
-//! rules, dates, map names, vote tallies.
+//! rules, dates, plugin keys, vote tallies.
 
 /// SteamID64 of account 0 (`[U:1:0]`).
 pub const STEAMID64_BASE: u64 = 76_561_197_960_265_728;
@@ -154,77 +154,8 @@ pub fn utc(secs: u64) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Maps and plugins
+// Plugins
 // ---------------------------------------------------------------------------
-
-/// True for a map name or Workshop id that is safe to put in a console command.
-pub fn valid_map(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// `*` matches any run of characters (case-insensitive): `*_vanity`, `workshop_preview_*`.
-pub fn glob(pattern: &str, name: &str) -> bool {
-    let (p, n) = (pattern.to_ascii_lowercase(), name.to_ascii_lowercase());
-    let parts: Vec<&str> = p.split('*').collect();
-    if parts.len() == 1 {
-        return p == n;
-    }
-    let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if !n.starts_with(first) || !n[first.len()..].ends_with(last) || n.len() < first.len() + last.len() {
-        return false;
-    }
-    let mut rest = &n[first.len()..n.len() - last.len()];
-    for mid in &parts[1..parts.len() - 1] {
-        match rest.find(mid) {
-            Some(i) => rest = &rest[i + mid.len()..],
-            None => return false,
-        }
-    }
-    true
-}
-
-/// A Workshop map (numeric id): changed with `host_workshop_map`.
-pub fn is_workshop(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// The console command that changes to `id`.
-pub fn map_command(id: &str) -> Option<String> {
-    if !valid_map(id) {
-        return None;
-    }
-    Some(if is_workshop(id) { format!("host_workshop_map {id}") } else { format!("changelevel {id}") })
-}
-
-/// "de_dust2" -> "Dust2", "cs_office" -> "Office".
-pub fn map_title(id: &str) -> String {
-    let base = ["de_", "cs_", "ar_", "dz_", "gd_", "aim_", "awp_"].iter().find_map(|p| id.strip_prefix(p)).unwrap_or(id);
-    base.split('_')
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut c = w.chars();
-            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Finds a typed map ("mirage", "de_mirage", "MIR") in `pool`: exact, then with a
-/// prefix, then a unique partial match.
-pub fn resolve_map<'a>(pool: &'a [String], typed: &str) -> Option<&'a str> {
-    let t = typed.trim().to_ascii_lowercase();
-    if t.is_empty() {
-        return None;
-    }
-    if let Some(m) = pool.iter().find(|m| m.to_ascii_lowercase() == t) {
-        return Some(m);
-    }
-    if let Some(m) = pool.iter().find(|m| ["de_", "cs_", "ar_"].iter().any(|p| m.to_ascii_lowercase() == format!("{p}{t}"))) {
-        return Some(m);
-    }
-    let partial: Vec<&String> = pool.iter().filter(|m| m.to_ascii_lowercase().contains(&t)).collect();
-    (partial.len() == 1).then(|| partial[0].as_str())
-}
 
 /// A plugin key is safe to pass to `plugins reload <key>`.
 pub fn valid_plugin_key(k: &str) -> bool {
@@ -297,13 +228,6 @@ pub fn clean(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn globs() {
-        assert!(glob("*_vanity", "de_dust2_vanity") && !glob("*_vanity", "de_dust2"));
-        assert!(glob("workshop_preview_*", "workshop_preview_ancient") && glob("graphics_settings", "Graphics_Settings"));
-        assert!(glob("de_*_night", "de_ancient_night") && !glob("de_*_night", "de_night") && !glob("a*b*c", "acb"));
-    }
 
     #[test]
     fn durations() {
@@ -385,28 +309,6 @@ mod tests {
         assert_eq!(utc(0), "1970-01-01 00:00");
         assert_eq!(utc(951_782_400), "2000-02-29 00:00");
         assert_eq!(utc(1_790_722_555), "2026-09-29 22:55");
-    }
-
-    #[test]
-    fn maps() {
-        assert!(valid_map("de_dust2"));
-        assert!(valid_map("3070284539"));
-        assert!(!valid_map("de_dust2; quit"));
-        assert!(!valid_map(""));
-        assert_eq!(map_command("de_mirage").unwrap(), "changelevel de_mirage");
-        assert_eq!(map_command("3070284539").unwrap(), "host_workshop_map 3070284539");
-        assert_eq!(map_command("a b"), None);
-        assert_eq!(map_title("de_dust2"), "Dust2");
-        assert_eq!(map_title("cs_office"), "Office");
-        assert_eq!(map_title("de_ancient_night"), "Ancient Night");
-        assert_eq!(map_title("mymap"), "Mymap");
-        let pool: Vec<String> = ["de_mirage", "de_inferno", "de_nuke", "cs_office"].map(String::from).to_vec();
-        assert_eq!(resolve_map(&pool, "mirage"), Some("de_mirage"));
-        assert_eq!(resolve_map(&pool, "DE_NUKE"), Some("de_nuke"));
-        assert_eq!(resolve_map(&pool, "office"), Some("cs_office"));
-        assert_eq!(resolve_map(&pool, "inf"), Some("de_inferno"));
-        assert_eq!(resolve_map(&pool, "de_"), None);
-        assert_eq!(resolve_map(&pool, "vertigo"), None);
     }
 
     #[test]
