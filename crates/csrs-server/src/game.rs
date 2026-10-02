@@ -162,7 +162,8 @@ pub fn command(home: &Home, o: &LaunchOptions) -> Launch {
     if s.no_hibernation {
         rest.extend(["+sv_hibernate_when_empty".into(), "0".into()]);
     }
-    rest.extend(["+exec".into(), format!("csrs-{}/server.cfg", home.name())]);
+    // CS2 runs it at every map start (instances/<name>/cfg/server.cfg).
+    rest.extend(["+servercfgfile".into(), format!("csrs-{}/server.cfg", home.name())]);
     rest.extend(s.args.iter().cloned());
     if !o.map.is_empty() {
         rest.extend(["+map".into(), o.map.clone()]);

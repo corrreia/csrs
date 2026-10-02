@@ -34,10 +34,13 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOST = os.environ.get("DEPLOY_HOST", "root@10.10.0.186")
-LOG = "/home/cs2server/log/console/cs2server-console.log"
-CSRS_LOG_DIR = "/home/cs2server/serverfiles/game/csgo/addons/csrs/logs"
+# The server runs under the csrs supervisor (csrs server run) in this home.
+CSRS_HOME = os.environ.get("CSRS_HOME", "/home/cs2server/csrs")
+INSTANCE = CSRS_HOME + "/instances/main"
+CSRS_LOG_DIR = INSTANCE + "/logs"
 API = "http://127.0.0.1:27080/api"
-PLUGINS_DIR = "/home/cs2server/serverfiles/game/csgo/addons/csrs/plugins"
+PLUGINS_DIR = INSTANCE + "/plugins"
+CSRS = "runuser -u cs2server -- csrs server --home %s" % CSRS_HOME
 
 TABS, CHIPS, TILES, ROWS, ROW_ACTIONS, GRID_ROWS, GRID_COLS, TOASTS, VOTE_OPTS = 6, 8, 8, 10, 2, 8, 4, 4, 5
 
@@ -56,20 +59,13 @@ def ssh(command: str, timeout: int = 60) -> str:
     return out.stdout
 
 
-# LinuxGSM runs the server in tmux: typing into it directly is much faster than `./cs2server send`.
-TMUX = "tmux -S \"$(ls /tmp/tmux-*/cs2server-* | head -1)\""
-
-
 def console(*commands: str, until: str | None = None, wait: float = 0.4) -> str:
-    """Types console commands and returns what the console printed after them;
-    with `until`, waits (up to a few seconds) for that text to appear."""
-    sends = "".join("%s send-keys -t cs2server %s ENTER; " % (TMUX, shlex.quote(c)) for c in commands)
+    """Runs console commands (through the supervisor) and returns what the
+    console printed after them; with `until`, waits longer for that text."""
+    args = " ".join(shlex.quote(c) for c in commands)
     if until:
-        waiting = "for i in $(seq 40); do sleep 0.1; tail -n +$((n+1)) %s | grep -qF %s && break; done; " % (LOG, shlex.quote(until))
-    else:
-        waiting = "sleep %s; " % wait
-    script = "n=$(wc -l < %s); %s%stail -n +$((n+1)) %s | sed " % (LOG, sends, waiting, LOG) + r"'s/\x1b\[[0-9;]*[a-zA-Z]//g'"
-    return ssh(script)
+        return ssh("%s exec %s --wait 4 --until %s" % (CSRS, args, shlex.quote(until)))
+    return ssh("%s exec %s --wait %s" % (CSRS, args, wait))
 
 
 def api(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:

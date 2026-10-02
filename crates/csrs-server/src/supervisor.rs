@@ -67,6 +67,8 @@ pub enum Job {
     Prepared { pgen: u64, result: Result<String, String> },
     Gdb,
     Builds(crate::builds::Done),
+    /// The plugins built before a start are ready.
+    BuiltForStart(String),
     Backup(Result<String, String>),
 }
 
@@ -171,6 +173,8 @@ struct Proc {
 
 enum Run {
     Stopped(String),
+    /// Building plugins before a start (at most `[plugins] timeout`).
+    Building { reason: StartReason, deadline: Instant },
     Waiting { until: Instant, reason: StartReason },
     Running(Box<Proc>),
     Busy(String),
@@ -414,6 +418,13 @@ impl Sup {
             let reason = reason.clone();
             self.start_game(reason);
         }
+        if let Run::Building { reason, deadline } = &self.run
+            && now() >= *deadline
+        {
+            let reason = reason.clone();
+            warn!("plugins are still building after [plugins] timeout: starting anyway (they load when ready)");
+            self.start_now(reason);
+        }
         self.watch_process();
         self.planned_tick();
         self.schedule_tick();
@@ -468,7 +479,24 @@ impl Sup {
         Ok(())
     }
 
+    /// Starts the game; with `build_before_start`, after the plugins are built.
     fn start_game(&mut self, reason: StartReason) {
+        if matches!(self.run, Run::Running(_) | Run::Building { .. }) {
+            return;
+        }
+        if !self.saved.vanilla && !self.saved.safe_mode && self.home().cfg.plugins.build_before_start {
+            let limit = dur(&self.home().cfg.plugins.timeout, Duration::from_secs(900)).unwrap_or(Duration::from_secs(900));
+            let tx = self.sh.tx.lock().unwrap().clone();
+            self.builds.build_all(move |summary| {
+                let _ = tx.send(Ev::Job(Job::BuiltForStart(summary)));
+            });
+            self.run = Run::Building { reason, deadline: now() + limit };
+            return;
+        }
+        self.start_now(reason);
+    }
+
+    fn start_now(&mut self, reason: StartReason) {
         if matches!(self.run, Run::Running(_)) {
             return;
         }
@@ -478,12 +506,6 @@ impl Sup {
             self.event("server.not_started", json!({"reason": e}));
             self.run = Run::Stopped(format!("can't start: {e}"));
             return;
-        }
-        if !vanilla && self.home().cfg.plugins.build_before_start {
-            let waited = self.builds.build_all_now(&self.sh);
-            if !waited.is_empty() {
-                info!("plugins built before start: {waited}");
-            }
         }
         let map = if self.home().cfg.server.restore_map && !self.saved.last_map.is_empty() { self.saved.last_map.clone() } else { self.home().cfg.server.map.clone() };
         let launch = game::command(self.home(), &LaunchOptions { map: map.clone(), safe_mode, vanilla });
@@ -676,6 +698,27 @@ impl Sup {
         let reason = not_loaded_reason(&lines);
         error!("csrs didn't load: {reason}");
         self.event("csrs.not_loaded", json!({"reason": reason}));
+        // Right after an upgrade: the new version is the likely cause.
+        let window = dur(&self.home().cfg.crashes.rollback_after_upgrade, Duration::from_secs(3600)).map(|d| d.as_secs());
+        if let (Some(at), Some(w)) = (self.saved.upgraded_at, window)
+            && unix_now() <= at + w
+        {
+            match crate::packages::rollback_csrs(self.home()) {
+                Ok((now_v, from)) => {
+                    warn!("csrs {from} didn't load after the upgrade: rolled back to {now_v}");
+                    self.event("upgrade.rolled_back", json!({"package": "csrs", "from": from, "to": now_v, "why": format!("it didn't load: {reason}")}));
+                    self.saved.upgraded_at = None;
+                    self.dirty = true;
+                    if let Some(c) = &mut self.checks {
+                        c.lines.push(format!("csrs {from} didn't load ({reason}): rolled back to {now_v}"));
+                        c.problems += 1;
+                    }
+                    self.begin_stop("rolling back a csrs upgrade that didn't load", After::Restart(StartReason::Upgrade { package: "csrs".into(), from, to: now_v }));
+                    return;
+                }
+                Err(e) => warn!("csrs didn't load after an upgrade, and there is nothing to roll back to: {e}"),
+            }
+        }
         let broken = self.home().cfg.updates.cs2.if_csrs_broken.clone();
         if broken == "stop" {
             self.begin_stop("csrs didn't load (if_csrs_broken = stop)", After::Nothing);
@@ -1207,6 +1250,15 @@ impl Sup {
                 }
             }
             Job::Gdb => {}
+            Job::BuiltForStart(summary) => {
+                if let Run::Building { reason, .. } = &self.run {
+                    let reason = reason.clone();
+                    if !summary.is_empty() {
+                        info!("plugins built before the start: {summary}");
+                    }
+                    self.start_now(reason);
+                }
+            }
             Job::Builds(done) => {
                 for msg in done.messages {
                     self.send(&msg);
@@ -1457,6 +1509,7 @@ impl Sup {
     fn state_name(&self) -> &'static str {
         match &self.run {
             Run::Stopped(_) => "stopped",
+            Run::Building { .. } => "building",
             Run::Waiting { .. } => "restarting",
             Run::Busy(_) => "busy",
             Run::Running(p) if p.stopping.is_some() => "stopping",
@@ -1470,6 +1523,7 @@ impl Sup {
     fn state_text(&self) -> String {
         match &self.run {
             Run::Stopped(why) => format!("stopped: {why}"),
+            Run::Building { deadline, .. } => format!("building plugins before the start (at most {} more)", format_duration(deadline.saturating_duration_since(now()))),
             Run::Waiting { until, .. } => format!("restarting in {}", format_duration(until.saturating_duration_since(now()))),
             Run::Busy(w) => w.clone(),
             Run::Running(p) => match &p.stopping {

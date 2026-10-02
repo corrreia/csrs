@@ -5,7 +5,7 @@
 #     compiles) and its own tests against the fake server (`csrs test`)
 #   - the Python tools' tests (Panorama compiler, gamedata checker)
 # Not covered: the C++ shim (`make`, needs the SDK submodules) and anything
-# needing CS2 itself (tools/uitest.py, tools/cs2_update_watch.sh on the dev server).
+# needing CS2 itself (tools/uitest.py on the dev server; the supervisor checks every CS2 update).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CARGO=${CARGO:-cargo}

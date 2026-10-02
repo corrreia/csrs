@@ -30,8 +30,9 @@ running
   restart [--when now|empty|free] [--in 5m] [reason]
   cancel                  call off a planned restart or update
   console                 the game's console (type commands; Ctrl-D leaves)
-  exec <line>... [--wait <s>]
-                          run console lines and print what they printed
+  exec <line>... [--wait <s>] [--until <text>]
+                          run console lines and print what they printed (for --wait
+                          seconds, or until a line with <text> appears)
   logs [-f] [-n N] [--supervisor]
   events [-f] [-n N] [--types a.*,b]
 
@@ -224,12 +225,12 @@ pub fn main(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "exec" => {
-            let a = Args::parse(rest, &["wait"]);
+            let a = Args::parse(rest, &["wait", "until"]);
             if a.positional.is_empty() {
                 return Err("exec <console line>...".into());
             }
             let wait: f64 = a.value("wait").and_then(|w| w.parse().ok()).unwrap_or(1.5);
-            let v = call(&load(&root)?, "POST", "/api/supervisor/exec", Some(json!({"lines": a.positional, "wait": wait})))?;
+            let v = call(&load(&root)?, "POST", "/api/supervisor/exec", Some(json!({"lines": a.positional, "wait": wait, "until": a.value("until")})))?;
             for l in v["output"].as_array().into_iter().flatten() {
                 println!("{}", l.as_str().unwrap_or(""));
             }
@@ -455,7 +456,7 @@ fn check(root: &Path) -> Result<(), String> {
         problems.push(e);
     }
     if home.secret(&home.cfg.server.gslt).is_none() {
-        ok.push("no GSLT (secrets/gslt): the server is LAN/insecure-listed only".into());
+        ok.push("no GSLT (secrets/gslt): Steam logs the server in anonymously (fine for a private server; a GSLT gives it a lasting identity)".into());
     }
     for (name, e) in home.cfg.extensions.iter().filter(|(_, e)| e.enabled) {
         let prog = e.run.split_whitespace().next().unwrap_or("");

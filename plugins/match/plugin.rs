@@ -12,7 +12,11 @@
 //! (or the series) is over, or with `!endmatch`.
 //!
 //! All state lives in the host's memory store (`ctx.kv()`), match history in
-//! the persistent store, so hot reloads never lose a running match.
+//! the persistent store, so hot reloads never lose a running match. A running
+//! match is also kept in the persistent store and holds the supervisor's
+//! planned restarts (`ctx.server().hold`); if the server crashes or hangs
+//! anyway, the match comes back on the same map at the last round backup,
+//! paused until the players are back.
 //!
 //! Exports for other plugins (e.g. `practice`):
 //! - `state(()) -> String`: "idle" | "warmup" (ready-up) | "knife" | "side_choice" | "live" | "paused" | "ended"
@@ -67,6 +71,11 @@ const REMINDER_KEY: &str = "reminder_timer";
 const INFO_TICK_KEY: &str = "info_tick_timer";
 const RECORDING_KEY: &str = "recording";
 const HISTORY_KEY: &str = "history";
+/// The running match, in the persistent store (for recovery after a crash).
+const SAVED_KEY: &str = "running_match";
+/// A match to recover once the map is up.
+const RECOVER_KEY: &str = "recover";
+const HELD_KEY: &str = "held";
 const TEAM_NAME_MAX: usize = 32;
 
 // ---------------------------------------------------------------------------
@@ -214,6 +223,29 @@ fn load_state(ctx: &Ctx) -> MatchState {
 fn save_state(ctx: &Ctx, s: &MatchState) {
     if let Err(e) = ctx.kv().set(STATE_KEY, s) {
         error!("could not save match state: {e:?}");
+    }
+    keep_running_match(ctx, s);
+}
+
+/// While a match runs: kept on disk (crash recovery) and planned restarts wait.
+fn keep_running_match(ctx: &Ctx, s: &MatchState) {
+    let held = ctx.kv().get::<bool>(HELD_KEY).unwrap_or(false);
+    if s.in_progress() {
+        if let Err(e) = ctx.store().set(SAVED_KEY, s) {
+            error!("could not keep the match for crash recovery: {e:?}");
+        }
+        if !held {
+            let _ = ctx.server().hold("live", format!("a match is running: {} vs {}", s.team1, s.team2));
+            let _ = ctx.kv().set(HELD_KEY, &true);
+        }
+    } else {
+        if ctx.store().get::<MatchState>(SAVED_KEY).is_some() {
+            ctx.store().remove(SAVED_KEY);
+        }
+        if held {
+            let _ = ctx.server().release("live");
+            let _ = ctx.kv().set(HELD_KEY, &false);
+        }
     }
 }
 
@@ -639,9 +671,24 @@ fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
     let c = config(ctx);
     colors::set_prefix(&c.chat_prefix);
     if ctx.kv().get::<MatchState>(STATE_KEY).is_none() {
-        save_state(ctx, &MatchState::default());
+        // A match that was running when the server crashed or hung comes back.
+        let start = ctx.server().start();
+        let crashed = matches!(start.reason, StartReason::Crash { .. } | StartReason::Hang { .. });
+        let saved = ctx.store().get::<MatchState>(SAVED_KEY).filter(|s| s.in_progress());
+        if let Some(saved) = saved {
+            if crashed {
+                info!("the server restarted after a {}: recovering the match {} vs {}", if matches!(start.reason, StartReason::Hang { .. }) { "hang" } else { "crash" }, saved.team1, saved.team2);
+                ctx.kv().set(RECOVER_KEY, &saved)?;
+            } else {
+                ctx.store().remove(SAVED_KEY);
+            }
+        }
+        ctx.kv().set(STATE_KEY, &MatchState::default())?;
         if !ctx.is_reload() && !ctx.map_name().is_empty() {
             ctx.schedule_in_map(Duration::from_secs(1), "enter_warmup", &())?;
+            if ctx.kv().get::<MatchState>(RECOVER_KEY).is_some() {
+                ctx.schedule_in_map(Duration::from_secs(8), "recover_match", &())?;
+            }
         }
     }
     sync_series(ctx);
@@ -673,10 +720,62 @@ fn map_started(ctx: &mut Ctx) {
     }
     s.ready.clear();
     s.forced.clear();
-    save_state(ctx, &s);
+    if ctx.kv().get::<MatchState>(RECOVER_KEY).is_some() {
+        // The crash recovery decides what happens to the saved match.
+        let _ = ctx.kv().set(STATE_KEY, &s);
+        let _ = ctx.schedule_in_map(Duration::from_secs(8), "recover_match", &());
+    } else {
+        save_state(ctx, &s);
+    }
     sync_series(ctx);
     // Let server.cfg / gamemode cfgs run first.
     let _ = ctx.schedule_in_map(Duration::from_secs(2), "enter_warmup", &());
+}
+
+/// After a crash: the saved match back on its map, at its last round backup, paused.
+#[handler]
+fn recover_match(ctx: &mut Ctx) {
+    let Some(mut s) = ctx.kv().get::<MatchState>(RECOVER_KEY) else { return };
+    ctx.kv().remove(RECOVER_KEY);
+    if s.map != ctx.map_name() {
+        announce(ctx, "recover_other_map", &[("map", &s.map)]);
+        ctx.store().remove(SAVED_KEY);
+        return;
+    }
+    let c = config(ctx);
+    if s.phase != Phase::Live {
+        // Knife round or side choice: ready up again, same teams.
+        s.reset(true);
+        s.open = true;
+        save_state(ctx, &s);
+        announce(ctx, "recover_knife", &[]);
+        return;
+    }
+    s.pause = None;
+    go_live(ctx, &mut s, &c, false);
+    let _ = ctx.schedule_in_map(Duration::from_secs(4), "recover_restore", &s.id);
+}
+
+#[handler]
+fn recover_restore(ctx: &mut Ctx, id: String) {
+    let mut s = load_state(ctx);
+    if s.id != id || s.phase != Phase::Live {
+        return;
+    }
+    let c = config(ctx);
+    let last = game::list_backups(ctx, &s.backup_prefix).and_then(|r| r.into_iter().max());
+    match last {
+        Some(round) if c.backups_enabled => {
+            let file = logic::backup_file(&s.backup_prefix, round);
+            ctx.server_command("mp_backup_restore_load_autopause 1");
+            ctx.server_command(format!("mp_backup_restore_load_file \"{file}\""));
+            s.pause = Some(Pause::new(PauseKind::Restore, None));
+            ctx.server_command("mp_pause_match");
+            save_state(ctx, &s);
+            announce(ctx, "recovered", &[("round", &round.to_string())]);
+        }
+        _ => announce(ctx, "recovered_no_backup", &[]),
+    }
 }
 
 #[handler]

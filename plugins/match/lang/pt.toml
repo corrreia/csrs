@@ -396,3 +396,9 @@ ui_veto_title_short = "Veto de mapas"
 "group.series" = "Série"
 "group.admin" = "Admin"
 "group.info" = "Informação"
+
+# Depois de um crash ou bloqueio (o supervisor reinicia o servidor).
+recovered = "O servidor reiniciou depois de um crash. A partida voltou à ronda {green}{round}{default}, em pausa: as duas equipas escrevem {green}!unpause{default} quando estiverem todos de volta."
+recovered_no_backup = "O servidor reiniciou depois de um crash. Não havia backup da ronda: a partida recomeça na primeira ronda."
+recover_knife = "O servidor reiniciou durante a ronda de faca: preparem-se outra vez ({green}!ready{default})."
+recover_other_map = "O servidor reiniciou noutro mapa que não o da partida ({map}): a partida terminou."
