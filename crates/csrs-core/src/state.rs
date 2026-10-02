@@ -287,19 +287,84 @@ impl Stores {
         }
     }
 
+    /// A plugin's persistent store, loaded on first use: `store.json`, then the
+    /// changes in `store.journal` made after it was last written. A store that
+    /// can't be read is set aside (never overwritten) and the newest backup used.
     pub fn persistent_mut(&mut self, key: &str) -> &mut (HashMap<String, Vec<u8>>, bool) {
         if !self.persistent.contains_key(key) {
             let path = self.persistent_path(key);
-            let map = std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|t| serde_json::from_str::<HashMap<String, String>>(&t).ok())
-                .map(|m| m.into_iter().filter_map(|(k, v)| hex_decode(&v).map(|b| (k, b))).collect())
-                .unwrap_or_default();
-            self.persistent.insert(key.to_string(), (map, false));
+            let mut map = match std::fs::read_to_string(&path) {
+                Err(_) => HashMap::new(),
+                Ok(text) => match parse_store(&text) {
+                    Some(m) => m,
+                    None => {
+                        let aside = path.with_extension(format!("json.corrupt-{}", unix_now()));
+                        let _ = std::fs::rename(&path, &aside);
+                        let backup = crate::backup::newest_store(key);
+                        crate::log::error(&format!(
+                            "plugin '{key}': {} could not be read; kept as {}, {}",
+                            path.display(),
+                            aside.display(),
+                            match &backup {
+                                Some((day, _)) => format!("using the backup of {day}"),
+                                None => "no backup to use: starting empty".into(),
+                            }
+                        ));
+                        backup.map(|(_, m)| m).unwrap_or_default()
+                    }
+                },
+            };
+            // Changes after the last full write (a crash or a kill since then).
+            let journal = path.with_extension("journal");
+            let mut replayed = 0;
+            if let Ok(text) = std::fs::read_to_string(&journal) {
+                for line in text.lines() {
+                    // A torn last line (the process died while writing it) is skipped.
+                    let Ok(op) = serde_json::from_str::<JournalOp>(line) else { continue };
+                    match op.v.as_deref().map(hex_decode) {
+                        Some(Some(v)) => {
+                            map.insert(op.k, v);
+                        }
+                        Some(None) => continue,
+                        None => {
+                            map.remove(&op.k);
+                        }
+                    }
+                    replayed += 1;
+                }
+            }
+            if replayed > 0 {
+                crate::log::info(&format!("plugin '{key}': {replayed} store change(s) recovered from store.journal"));
+            }
+            self.persistent.insert(key.to_string(), (map, replayed > 0));
         }
         self.persistent.get_mut(key).unwrap()
     }
 
+    /// Sets (`Some`) or removes (`None`) a persistent value, journaled at once.
+    pub fn persistent_put(&mut self, key: &str, k: &str, v: Option<Vec<u8>>) -> bool {
+        let journal = self.persistent_path(key).with_extension("journal");
+        let entry = self.persistent_mut(key);
+        let changed = match &v {
+            Some(v) => entry.0.insert(k.to_string(), v.clone()).is_none_or(|old| &old != v),
+            None => entry.0.remove(k).is_some(),
+        };
+        if changed {
+            entry.1 = true;
+            let op = JournalOp { k: k.to_string(), v: v.as_deref().map(hex_encode) };
+            if let Some(dir) = journal.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let (Ok(mut f), Ok(line)) = (std::fs::OpenOptions::new().create(true).append(true).open(&journal), serde_json::to_string(&op)) {
+                use std::io::Write;
+                let _ = f.write_all(format!("{line}\n").as_bytes());
+            }
+        }
+        changed
+    }
+
+    /// Writes changed stores: a temporary file, synced to disk, renamed over
+    /// store.json; then the journal is emptied.
     pub fn flush(&mut self) {
         let paths: HashMap<String, PathBuf> = self.persistent.keys().map(|k| (k.clone(), self.persistent_path(k))).collect();
         for (key, (map, dirty)) in self.persistent.iter_mut() {
@@ -310,11 +375,41 @@ impl Stores {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
             let encoded: std::collections::BTreeMap<&String, String> = map.iter().map(|(k, v)| (k, hex_encode(v))).collect();
             let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, serde_json::to_string_pretty(&encoded).unwrap_or_default()).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            let written = std::fs::File::create(&tmp).and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(serde_json::to_string_pretty(&encoded).unwrap_or_default().as_bytes())?;
+                f.sync_all()
+            });
+            if written.is_ok() && std::fs::rename(&tmp, &path).is_ok() {
                 *dirty = false;
+                // Everything in the journal is in store.json now.
+                if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path.with_extension("journal")) {
+                    let _ = f.set_len(0);
+                }
             }
         }
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct JournalOp {
+    k: String,
+    /// Hex value; absent = removed.
+    #[serde(default)]
+    v: Option<String>,
+}
+
+/// A store.json: key -> hex value.
+pub fn parse_store(text: &str) -> Option<HashMap<String, Vec<u8>>> {
+    if text.trim().is_empty() {
+        return Some(HashMap::new());
+    }
+    let m = serde_json::from_str::<HashMap<String, String>>(text).ok()?;
+    m.into_iter().map(|(k, v)| hex_decode(&v).map(|b| (k, b))).collect()
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 pub fn with_stores<R>(f: impl FnOnce(&mut Stores) -> R) -> Option<R> {
@@ -355,5 +450,45 @@ pub fn handler_kind_name(k: HandlerKind) -> &'static str {
         HandlerKind::EntityOutput => "entity_output",
         HandlerKind::CheckTransmit => "check_transmit",
         HandlerKind::ClientUserMessage => "client_usermessage",
+    }
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    fn stores(dir: &std::path::Path) -> Stores {
+        Stores { data_dir: dir.to_path_buf(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_crash_loses_nothing_and_a_bad_file_is_kept() {
+        let dir = std::env::temp_dir().join(format!("csrs-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("p/store.json");
+        {
+            let mut s = stores(&dir);
+            s.persistent_put("p", "ban:1", Some(vec![1]));
+            s.persistent_put("p", "ban:2", Some(vec![2]));
+            s.persistent_put("p", "ban:1", None);
+            // No flush: the process "crashes" here.
+        }
+        let mut s = stores(&dir);
+        let m = &s.persistent_mut("p").0;
+        assert_eq!((m.get("ban:1"), m.get("ban:2")), (None, Some(&vec![2])), "replayed from the journal");
+        s.flush();
+        assert!(file.exists());
+        assert_eq!(std::fs::metadata(dir.join("p/store.journal")).unwrap().len(), 0, "journal emptied after a full write");
+        // A torn journal line (died mid-write) is skipped.
+        std::fs::write(dir.join("p/store.journal"), "{\"k\":\"x\",\"v\":\"07\"}\n{\"k\":\"y\",\"v\"").unwrap();
+        let mut s = stores(&dir);
+        assert_eq!(s.persistent_mut("p").0.get("x"), Some(&vec![7]));
+        // A store.json that can't be read is set aside, never overwritten.
+        std::fs::write(&file, "{ not json").unwrap();
+        let mut s = stores(&dir);
+        assert!(s.persistent_mut("p").0.get("ban:2").is_none());
+        let kept = std::fs::read_dir(dir.join("p")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("store.json.corrupt-"));
+        assert!(kept, "the unreadable file is kept");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

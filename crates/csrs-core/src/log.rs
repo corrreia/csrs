@@ -13,7 +13,7 @@ pub fn init(dir: std::path::PathBuf) {
     *DIR.lock().unwrap() = Some(dir);
 }
 
-fn today() -> String {
+pub(crate) fn today() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&secs, &mut tm) };
@@ -46,6 +46,13 @@ fn write_file(line: &str) {
 /// output for the next frame.
 pub fn line(level: &str, source: &str, msg: &str) {
     let text = if level.is_empty() { format!("[{source}] {msg}") } else { format!("[{source}] {level}: {msg}") };
+    // Unit tests have no game console.
+    #[cfg(test)]
+    {
+        eprintln!("{text}");
+        return;
+    }
+    #[allow(unreachable_code)]
     write_file(&text);
     crate::crash::remember(&format!("{} {text}", timestamp()));
     if crate::is_game_thread() {

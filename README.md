@@ -716,6 +716,17 @@ built with until its author rebuilds it). `strip_plugins = true` in core.toml
 builds plugins without debug info: about 10x smaller files, but crash
 backtraces lose file and line numbers.
 
+## Data safety
+
+Plugin stores (`ctx.store()`: bans, lineups, match history...) are kept safe:
+every change is appended to `store.journal` the moment it's made, so a crash
+loses nothing (the journal is replayed at the next load); the full
+`store.json` is written every few seconds to a temporary file, synced to disk
+and renamed over the old one; a `store.json` that can't be read is kept aside
+as `store.json.corrupt-<time>` and the newest backup is used instead of
+starting empty. Every day `backups/<YYYYMMDD>/` gets every plugin's
+`store.json` and `config.toml` and `permissions.toml`; 7 days are kept.
+
 ## Crash reports
 
 If the server dies on a crash (in a plugin, the core or the game), csrs writes
