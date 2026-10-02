@@ -30,6 +30,7 @@ pub mod entity;
 pub mod hud;
 pub mod events;
 pub mod i18n;
+pub mod maps;
 pub mod menu;
 pub mod rng;
 pub mod modes;
