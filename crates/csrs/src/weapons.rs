@@ -1466,6 +1466,7 @@ pub mod alloc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Team;
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
