@@ -11,6 +11,7 @@ members = [
     "crates/csrs-build",
     "crates/csrs-cli",
     "crates/csrs-ipc",
+    "crates/csrs-gamedata",
 
 ]
 

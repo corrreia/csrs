@@ -1,0 +1,19 @@
+[package]
+name = "csrs-gamedata"
+description = "csrs gamedata: files, signature patterns, on-disk checks of the game's binaries, CounterStrikeSharp's feed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", optional = true }
+
+[features]
+# Fetch CounterStrikeSharp's published gamedata over HTTPS (the supervisor).
+feed = ["dep:ureq"]
+
+[[example]]
+name = "check"
+required-features = ["feed"]

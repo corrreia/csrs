@@ -145,38 +145,7 @@ fn init(late: bool) -> Result<(), String> {
         csrs_perms::Data::default()
     });
 
-    let mut gamedata = gamedata::GameData::load(&paths.root.join("gamedata").join("gamedata.json")).unwrap_or_else(|e| {
-        log::error(&format!("gamedata: {e}"));
-        gamedata::GameData::default()
-    });
-    // Signatures a CS2 update broke: fixes found for this build before, else the feed.
-    let build = gamedata::cs2_build(&paths.root);
-    let feed_cache = paths.root.join("gamedata").join("gamedata.feed.json");
-    let cached = gamedata.apply_cache(&feed_cache, &build);
-    if cached > 0 {
-        log::info(&format!("gamedata: {cached} signature(s) fixed for CS2 build {build} from {}", feed_cache.display()));
-    }
-    let missing = gamedata.missing();
-    if !missing.is_empty() && !config.gamedata_feed.is_empty() {
-        let names: Vec<&str> = missing.iter().map(|(n, _)| n.as_str()).collect();
-        log::warn(&format!("gamedata: {} signature(s) not found ({}); asking {}", missing.len(), names.join(", "), config.gamedata_feed));
-        match gamedata::fetch_feed(&config.gamedata_feed, &missing, &gamedata.offsets_map()) {
-            Ok(result) => {
-                for (n, why) in &result.rejected {
-                    log::warn(&format!("gamedata: {n} not fixed: {why}"));
-                }
-                if !result.signatures.is_empty() {
-                    log::info(&format!("gamedata: {} signature(s) fixed from the feed (each matches exactly once in this game)", result.signatures.len()));
-                }
-                gamedata.feed_status = format!("{} fixed, {} not, {} offset difference(s) at startup", result.signatures.len(), result.rejected.len(), result.offset_differences.len());
-                gamedata.take_feed(&result, &config.gamedata_feed, &feed_cache, &build);
-            }
-            Err(e) => {
-                log::warn(&format!("gamedata: the feed couldn't be read: {e}"));
-                gamedata.feed_status = format!("couldn't be read at startup: {e}");
-            }
-        }
-    }
+    let mut gamedata = gamedata::load_for_startup(&paths, &config);
     match gamedata.offset("GameEntitySystem") {
         Some(o) => unsafe { ffi::shim_set_entity_system_offset(o) },
         None => log::warn("gamedata offset GameEntitySystem missing: entity access disabled"),
