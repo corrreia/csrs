@@ -1,6 +1,6 @@
 [package]
 name = "csrs-cli"
-description = "csrs plugin tool: new, check, test, build"
+description = "csrs: build and test plugins, and run CS2 servers with csrs (csrs server ...)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,3 +12,4 @@ path = "src/main.rs"
 [dependencies]
 csrs-build = { path = "../csrs-build" }
 csrs-abi = { path = "../csrs-abi" }
+csrs-server = { path = "../csrs-server" }

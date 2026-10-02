@@ -1,0 +1,24 @@
+[package]
+name = "csrs-server"
+description = "csrs supervisor: installs, starts, watches, restarts and updates a CS2 server running csrs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+csrs-ipc = { path = "../csrs-ipc" }
+csrs-build = { path = "../csrs-build" }
+csrs-abi = { path = "../csrs-abi" }
+csrs-gamedata = { path = "../csrs-gamedata", features = ["feed"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+libc = "0.2"
+ureq = "3"
+
+# A fake `cs2` for the integration tests (tests/supervisor.rs).
+[[bin]]
+name = "csrs-fakegame"
+path = "fakegame/main.rs"
+test = false
+doc = false

@@ -1,0 +1,310 @@
+//! The server home: where everything lives.
+//!
+//! ```text
+//! ~/csrs/                       the home ($CSRS_HOME or --home)
+//!   csrs.toml
+//!   cs2/                        CS2 (SteamCMD's install folder: game/bin, game/csgo)
+//!   steamcmd/
+//!   packages/csrs/<version>/    addons/csrs, addons/metamod/csrs.vdf; current -> <version>
+//!   packages/metamod/<version>/, packages/multiaddonmanager/<version>/
+//!   instances/<name>/           plugins/ configs/ data/ cache/ logs/ backups/ cfg/ events/ reports/ extensions/
+//!   secrets/                    one file per secret (0600)
+//!   run/                        sockets and heartbeat pages
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use crate::config::{self, Config};
+
+#[derive(Debug, Clone)]
+pub struct Home {
+    pub root: PathBuf,
+    pub config_file: PathBuf,
+    pub cfg: Config,
+    /// SteamCMD's install folder for CS2.
+    pub install: PathBuf,
+    pub packages: PathBuf,
+    pub instances: PathBuf,
+    pub steamcmd: PathBuf,
+    pub secrets: PathBuf,
+    pub run: PathBuf,
+    /// `instances/<name>`
+    pub instance: PathBuf,
+}
+
+/// `--home`, then `$CSRS_HOME`, then `~/csrs`.
+pub fn locate(explicit: Option<&str>) -> PathBuf {
+    if let Some(h) = explicit {
+        return absolute(Path::new(h));
+    }
+    if let Ok(h) = std::env::var("CSRS_HOME")
+        && !h.is_empty()
+    {
+        return absolute(Path::new(&h));
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join("csrs")
+}
+
+fn absolute(p: &Path) -> PathBuf {
+    if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) }
+}
+
+impl Home {
+    pub fn load(root: &Path) -> Result<Home, String> {
+        let config_file = root.join("csrs.toml");
+        let cfg = Config::load(&config_file)?;
+        Ok(Home::with(root, config_file, cfg))
+    }
+
+    pub fn with(root: &Path, config_file: PathBuf, cfg: Config) -> Home {
+        let r = |p: &str| config::resolve(root, p);
+        let instances = r(&cfg.paths.instances);
+        Home {
+            root: root.to_path_buf(),
+            install: r(&cfg.paths.game),
+            packages: r(&cfg.paths.packages),
+            instance: instances.join(&cfg.server.name),
+            instances,
+            steamcmd: r(&cfg.paths.steamcmd),
+            secrets: r(&cfg.paths.secrets),
+            run: r(&cfg.paths.run),
+            config_file,
+            cfg,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.cfg.server.name
+    }
+    /// `<install>/game`
+    pub fn game(&self) -> PathBuf {
+        self.install.join("game")
+    }
+    /// `<install>/game/csgo`
+    pub fn csgo(&self) -> PathBuf {
+        self.game().join("csgo")
+    }
+    pub fn cs2_binary(&self) -> PathBuf {
+        self.game().join("bin/linuxsteamrt64/cs2")
+    }
+    pub fn plugins(&self) -> PathBuf {
+        self.instance.join("plugins")
+    }
+    pub fn configs(&self) -> PathBuf {
+        self.instance.join("configs")
+    }
+    pub fn data(&self) -> PathBuf {
+        self.instance.join("data")
+    }
+    pub fn cache(&self) -> PathBuf {
+        self.instance.join("cache")
+    }
+    pub fn logs(&self) -> PathBuf {
+        self.instance.join("logs")
+    }
+    pub fn backups(&self) -> PathBuf {
+        self.instance.join("backups")
+    }
+    /// The instance's cfg folder, linked as `game/csgo/cfg/csrs-<name>`.
+    pub fn cfg_dir(&self) -> PathBuf {
+        self.instance.join("cfg")
+    }
+    pub fn events_dir(&self) -> PathBuf {
+        self.instance.join("events")
+    }
+    pub fn reports(&self) -> PathBuf {
+        self.instance.join("reports")
+    }
+    pub fn ext_state(&self, name: &str) -> PathBuf {
+        self.instance.join("extensions").join(name)
+    }
+    /// Supervisor state that survives restarts (crash history, pending things).
+    pub fn state_file(&self) -> PathBuf {
+        self.instance.join("supervisor-state.json")
+    }
+    pub fn control_socket(&self) -> PathBuf {
+        self.run.join("supervisor.sock")
+    }
+    pub fn link_socket(&self) -> PathBuf {
+        self.run.join(format!("{}.sock", self.name()))
+    }
+    pub fn beat_file(&self) -> PathBuf {
+        self.run.join(format!("{}.beat", self.name()))
+    }
+    pub fn pid_file(&self) -> PathBuf {
+        self.run.join("supervisor.pid")
+    }
+    /// The csrs package in use.
+    pub fn csrs_current(&self) -> PathBuf {
+        self.packages.join("csrs").join("current")
+    }
+
+    /// A secret's contents (trimmed), if its file exists.
+    pub fn secret(&self, name: &str) -> Option<String> {
+        if name.is_empty() {
+            return None;
+        }
+        let p = config::resolve(&self.secrets, name);
+        std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+
+    /// Every folder the supervisor needs.
+    pub fn make_dirs(&self) -> std::io::Result<()> {
+        for d in [
+            self.root.clone(),
+            self.packages.clone(),
+            self.steamcmd.clone(),
+            self.run.clone(),
+            self.plugins(),
+            self.configs(),
+            self.data(),
+            self.cache(),
+            self.logs(),
+            self.backups(),
+            self.cfg_dir(),
+            self.events_dir(),
+            self.reports(),
+        ] {
+            std::fs::create_dir_all(&d)?;
+        }
+        std::fs::create_dir_all(&self.secrets)?;
+        set_mode(&self.secrets, 0o700);
+        set_mode(&self.run, 0o700);
+        Ok(())
+    }
+}
+
+pub fn set_mode(p: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
+}
+
+/// `csrs server init`: the layout and a csrs.toml of comments.
+pub fn init(root: &Path, game: Option<&Path>, import: Option<&Path>) -> Result<String, String> {
+    let mut out = String::new();
+    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let cfg_file = root.join("csrs.toml");
+    if !cfg_file.exists() {
+        let mut text = config::TEMPLATE.to_string();
+        if let Some(g) = game {
+            let g = absolute(g);
+            if !g.join("game/csgo").is_dir() {
+                return Err(format!("{} is not a CS2 install (no game/csgo inside)", g.display()));
+            }
+            text = format!("[paths]\ngame = \"{}\"\n\n{text}", g.display());
+        }
+        std::fs::write(&cfg_file, text).map_err(|e| e.to_string())?;
+        out += &format!("wrote {}\n", cfg_file.display());
+    } else {
+        out += &format!("{} exists, kept\n", cfg_file.display());
+    }
+    let home = Home::load(root)?;
+    home.make_dirs().map_err(|e| e.to_string())?;
+    let server_cfg = home.cfg_dir().join("server.cfg");
+    if !server_cfg.exists() {
+        std::fs::write(&server_cfg, DEFAULT_SERVER_CFG).map_err(|e| e.to_string())?;
+    }
+    out += &format!("home: {}\ninstance: {}\n", home.root.display(), home.instance.display());
+    if let Some(old) = import {
+        out += &import_old(&home, old)?;
+    }
+    Ok(out)
+}
+
+const DEFAULT_SERVER_CFG: &str = "// Runs at every map start (CS2's server.cfg for this instance).\nhostname \"csrs server\"\n";
+
+/// Moves plugins, configs, data and backups from an old `addons/csrs` install.
+pub fn import_old(home: &Home, old: &Path) -> Result<String, String> {
+    if !old.join("plugins").is_dir() && !old.join("configs").is_dir() {
+        return Err(format!("{} doesn't look like an addons/csrs folder (no plugins/ or configs/)", old.display()));
+    }
+    let mut out = String::new();
+    for (from, to) in [("plugins", home.plugins()), ("configs", home.configs()), ("data", home.data()), ("backups", home.backups())] {
+        let src = old.join(from);
+        if src.is_dir() {
+            let n = copy_dir(&src, &to).map_err(|e| format!("{}: {e}", src.display()))?;
+            out += &format!("imported {n} file(s) from {}\n", src.display());
+        }
+    }
+    // Old crash reports are still useful.
+    if let Ok(rd) = std::fs::read_dir(old.join("logs")) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("crash-") {
+                let _ = std::fs::copy(e.path(), home.logs().join(&name));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Copies a tree (files and folders; symlinks as links). Returns the number of files.
+pub fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<usize> {
+    std::fs::create_dir_all(dst)?;
+    let mut n = 0;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let (s, d) = (e.path(), dst.join(e.file_name()));
+        let ft = e.file_type()?;
+        if ft.is_dir() {
+            if e.file_name() == "target" {
+                continue; // build output
+            }
+            n += copy_dir(&s, &d)?;
+        } else if ft.is_symlink() {
+            let t = std::fs::read_link(&s)?;
+            let _ = std::fs::remove_file(&d);
+            std::os::unix::fs::symlink(t, &d)?;
+        } else {
+            std::fs::copy(&s, &d)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+#[cfg(test)]
+pub fn temp_home(tag: &str) -> Home {
+    let root = std::env::temp_dir().join(format!("csrs-home-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    init(&root, None, None).unwrap();
+    Home::load(&root).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_and_paths() {
+        let h = temp_home("init");
+        assert!(h.config_file.exists() && h.plugins().is_dir() && h.cfg_dir().join("server.cfg").exists());
+        assert_eq!(h.instance, h.root.join("instances/main"));
+        assert_eq!(h.csgo(), h.root.join("cs2/game/csgo"));
+        assert!(h.secret("gslt").is_none());
+        std::fs::write(h.secrets.join("gslt"), " ABC \n").unwrap();
+        assert_eq!(h.secret("gslt").as_deref(), Some("ABC"));
+        // init twice keeps the file
+        assert!(init(&h.root, None, None).unwrap().contains("kept"));
+        std::fs::remove_dir_all(&h.root).ok();
+    }
+
+    #[test]
+    fn import() {
+        let h = temp_home("import");
+        let old = h.root.join("old");
+        std::fs::create_dir_all(old.join("plugins/match/data")).unwrap();
+        std::fs::write(old.join("plugins/match/plugin.rs"), "x").unwrap();
+        std::fs::create_dir_all(old.join("plugins/match/target/release")).unwrap();
+        std::fs::write(old.join("plugins/match/target/release/big"), "x").unwrap();
+        std::fs::create_dir_all(old.join("configs")).unwrap();
+        std::fs::write(old.join("configs/permissions.toml"), "x").unwrap();
+        let out = import_old(&h, &old).unwrap();
+        assert!(out.contains("imported"), "{out}");
+        assert!(h.plugins().join("match/plugin.rs").exists());
+        assert!(!h.plugins().join("match/target").exists());
+        assert!(h.configs().join("permissions.toml").exists());
+        std::fs::remove_dir_all(&h.root).ok();
+    }
+}

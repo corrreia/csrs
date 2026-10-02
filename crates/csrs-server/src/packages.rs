@@ -1,0 +1,210 @@
+//! Packages: csrs (versions side by side, `current` and `previous`),
+//! Metamod and MultiAddonManager (pinned in `[versions]`).
+//!
+//! A running server keeps the csrs.so it loaded mapped in memory, so switching
+//! `current` never affects it; the next start loads the new version.
+
+use std::path::{Path, PathBuf};
+
+use crate::home::{Home, copy_dir};
+
+fn csrs_dir(home: &Home) -> PathBuf {
+    home.packages.join("csrs")
+}
+
+/// The version a link points at.
+fn link_target(p: &Path) -> Option<String> {
+    std::fs::read_link(p).ok().and_then(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()))
+}
+
+pub fn csrs_current(home: &Home) -> Option<String> {
+    link_target(&csrs_dir(home).join("current"))
+}
+
+pub fn csrs_previous(home: &Home) -> Option<String> {
+    link_target(&csrs_dir(home).join("previous"))
+}
+
+fn set_link(dir: &Path, name: &str, version: &str) -> std::io::Result<()> {
+    let tmp = dir.join(format!(".{name}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(version, &tmp)?;
+    std::fs::rename(&tmp, dir.join(name))
+}
+
+/// Unpacks a csrs package (a folder like `build/package`, or a .tar.gz of one)
+/// as a new version and makes it current. Returns (version, previous version).
+pub fn install_csrs(home: &Home, from: &Path) -> Result<(String, Option<String>), String> {
+    let dir = csrs_dir(home);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let staging = dir.join(format!(".incoming-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    if from.is_dir() {
+        copy_dir(from, &staging).map_err(|e| format!("{}: {e}", from.display()))?;
+    } else {
+        crate::steam::untar(from, &staging)?;
+    }
+    // A tarball may wrap everything in one folder.
+    let root = if staging.join("addons").is_dir() {
+        staging.clone()
+    } else {
+        std::fs::read_dir(&staging).ok().and_then(|mut rd| rd.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.join("addons").is_dir()))).unwrap_or(staging.clone())
+    };
+    let so = root.join("addons/csrs/bin/linuxsteamrt64/csrs.so");
+    if !so.exists() || !root.join("addons/metamod/csrs.vdf").exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("{} is not a csrs package (no addons/csrs/bin/linuxsteamrt64/csrs.so and addons/metamod/csrs.vdf)", from.display()));
+    }
+    let version = crate::game::package_version(&root).unwrap_or_else(|| format!("dev-{}", crate::util::unix_now()));
+    let target = dir.join(&version);
+    let current = csrs_current(home);
+    if current.as_deref() == Some(version.as_str()) {
+        // Same version again (a dev build without a new VERSION): replace it under a new name.
+        let v2 = format!("{version}-{}", crate::util::unix_now());
+        return finish(home, &dir, &root, &staging, &v2, current);
+    }
+    if target.exists() {
+        let _ = std::fs::remove_dir_all(&target);
+    }
+    finish(home, &dir, &root, &staging, &version, current)
+}
+
+fn finish(home: &Home, dir: &Path, root: &Path, staging: &Path, version: &str, current: Option<String>) -> Result<(String, Option<String>), String> {
+    std::fs::rename(root, dir.join(version)).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(staging);
+    if let Some(c) = &current {
+        set_link(dir, "previous", c).map_err(|e| e.to_string())?;
+    }
+    set_link(dir, "current", version).map_err(|e| e.to_string())?;
+    prune(home);
+    Ok((version.to_string(), current))
+}
+
+/// Makes the previous version current again. Returns (now current, the one rolled back from).
+pub fn rollback_csrs(home: &Home) -> Result<(String, String), String> {
+    let dir = csrs_dir(home);
+    let prev = csrs_previous(home).ok_or("there is no previous csrs version")?;
+    let cur = csrs_current(home).unwrap_or_default();
+    if !dir.join(&prev).is_dir() {
+        return Err(format!("the previous version {prev} is gone"));
+    }
+    set_link(&dir, "current", &prev).map_err(|e| e.to_string())?;
+    if !cur.is_empty() {
+        set_link(&dir, "previous", &cur).map_err(|e| e.to_string())?;
+    }
+    Ok((prev, cur))
+}
+
+/// Every unpacked csrs version, newest first.
+pub fn csrs_versions(home: &Home) -> Vec<String> {
+    let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(csrs_dir(home))
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.'))
+                .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.file_name().to_string_lossy().into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v.reverse();
+    v.into_iter().map(|(_, n)| n).collect()
+}
+
+/// Keeps `[versions] keep` csrs versions (never current or previous).
+fn prune(home: &Home) {
+    let keep = home.cfg.versions.keep.max(2);
+    let (cur, prev) = (csrs_current(home), csrs_previous(home));
+    for (i, v) in csrs_versions(home).into_iter().enumerate() {
+        if i >= keep && Some(&v) != cur.as_ref() && Some(&v) != prev.as_ref() {
+            let _ = std::fs::remove_dir_all(csrs_dir(home).join(v));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Metamod and MultiAddonManager
+// ---------------------------------------------------------------------------
+
+fn installed_marker(home: &Home, name: &str) -> PathBuf {
+    home.packages.join(name).join("installed")
+}
+
+pub fn installed(home: &Home, name: &str) -> Option<String> {
+    std::fs::read_to_string(installed_marker(home, name)).ok().map(|s| s.trim().to_string())
+}
+
+pub fn metamod_url(version: &str) -> String {
+    format!("https://mms.alliedmods.net/mmsdrop/2.0/mmsource-{version}-linux.tar.gz")
+}
+
+pub fn mam_url(version: &str, runtime: &str) -> String {
+    format!("https://github.com/Source2ZE/MultiAddonManager/releases/download/v{version}/MultiAddonManager-v{version}-{runtime}.tar.gz")
+}
+
+/// Downloads (once) and copies a package's `addons/` into the game.
+fn install_into_game(home: &Home, name: &str, version: &str, url: &str, log: &mut dyn FnMut(&str)) -> Result<bool, String> {
+    if installed(home, name).as_deref() == Some(version) && home.csgo().join("addons").join(if name == "metamod" { "metamod" } else { "multiaddonmanager" }).is_dir() {
+        return Ok(false);
+    }
+    let dir = home.packages.join(name).join(version);
+    if !dir.join("addons").is_dir() {
+        log(&format!("downloading {name} {version}: {url}"));
+        let tgz = home.packages.join(name).join(format!("{version}.tar.gz"));
+        crate::steam::download(url, &tgz)?;
+        crate::steam::untar(&tgz, &dir)?;
+        let _ = std::fs::remove_file(&tgz);
+    }
+    if !dir.join("addons").is_dir() {
+        return Err(format!("{name} {version}: the archive has no addons/ folder"));
+    }
+    copy_dir(&dir.join("addons"), &home.csgo().join("addons")).map_err(|e| e.to_string())?;
+    std::fs::write(installed_marker(home, name), version).map_err(|e| e.to_string())?;
+    log(&format!("{name} {version} installed"));
+    Ok(true)
+}
+
+/// Metamod and MultiAddonManager at the versions in `[versions]`. Returns what changed.
+pub fn ensure_game_packages(home: &Home, log: &mut dyn FnMut(&str)) -> Result<Vec<String>, String> {
+    let v = &home.cfg.versions;
+    let mut changed = Vec::new();
+    if install_into_game(home, "metamod", &v.metamod, &metamod_url(&v.metamod), log)? {
+        changed.push(format!("metamod {}", v.metamod));
+    }
+    if !v.multiaddonmanager.is_empty() && install_into_game(home, "multiaddonmanager", &v.multiaddonmanager, &mam_url(&v.multiaddonmanager, &v.multiaddonmanager_runtime), log)? {
+        changed.push(format!("multiaddonmanager {}", v.multiaddonmanager));
+    }
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_package(dir: &Path, version: &str) {
+        std::fs::create_dir_all(dir.join("addons/csrs/bin/linuxsteamrt64")).unwrap();
+        std::fs::create_dir_all(dir.join("addons/metamod")).unwrap();
+        std::fs::write(dir.join("addons/csrs/bin/linuxsteamrt64/csrs.so"), version).unwrap();
+        std::fs::write(dir.join("addons/metamod/csrs.vdf"), "x").unwrap();
+        std::fs::write(dir.join("VERSION"), version).unwrap();
+    }
+
+    #[test]
+    fn versions_and_rollback() {
+        let h = crate::home::temp_home("pkg");
+        let src = h.root.join("src");
+        fake_package(&src, "0.1.0+a");
+        assert_eq!(install_csrs(&h, &src).unwrap(), ("0.1.0+a".into(), None));
+        fake_package(&src, "0.1.0+b");
+        assert_eq!(install_csrs(&h, &src).unwrap(), ("0.1.0+b".into(), Some("0.1.0+a".into())));
+        assert_eq!(std::fs::read_to_string(h.csrs_current().join("addons/csrs/bin/linuxsteamrt64/csrs.so")).unwrap(), "0.1.0+b");
+        assert_eq!(rollback_csrs(&h).unwrap(), ("0.1.0+a".into(), "0.1.0+b".into()));
+        assert_eq!(csrs_current(&h).as_deref(), Some("0.1.0+a"));
+        // The same version again gets its own folder.
+        fake_package(&src, "0.1.0+a");
+        let (v, _) = install_csrs(&h, &src).unwrap();
+        assert!(v.starts_with("0.1.0+a-"), "{v}");
+        // Not a package.
+        assert!(install_csrs(&h, &h.root.join("instances")).is_err());
+        std::fs::remove_dir_all(&h.root).ok();
+    }
+}
