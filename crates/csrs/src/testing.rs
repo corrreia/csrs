@@ -462,6 +462,9 @@ impl TestServer {
 
     /// Answers `ctx.call(plugin, func, req)` as if `plugin` were installed:
     /// `t.mock_export("econ", "balance", |steamid: u64| 500i64)`.
+    /// A plugin with a mocked export is listed as loaded by `ctx.plugins()`,
+    /// so mocking `mode_active` / `mode_busy` / `mode_stop` makes it a game
+    /// mode `csrs::modes` sees.
     pub fn mock_export<Req, Resp, F>(&self, plugin: &str, func: &str, f: F)
     where
         Req: DeserializeOwned,
@@ -1297,7 +1300,18 @@ unsafe extern "C" fn t_no_data(_: u64, _: Sink, _: *mut c_void) {}
 unsafe extern "C" fn t_perms_set_group(_: u64, _: Str, _: bool) -> bool {
     false
 }
-unsafe extern "C" fn t_plugins_info(_: Sink, _: *mut c_void) {}
+/// Every plugin that has a mocked export counts as loaded (so `csrs::modes`
+/// finds mocked game modes).
+unsafe extern "C" fn t_plugins_info(sink: Sink, ud: *mut c_void) {
+    let mut keys: Vec<String> = with(|s| s.exports.keys().map(|(plugin, _)| plugin.clone()).collect());
+    keys.sort();
+    keys.dedup();
+    let list: Vec<crate::manifest::PluginStatus> =
+        keys.into_iter().map(|key| crate::manifest::PluginStatus { name: key.clone(), key, state: crate::manifest::STATE_LOADED.into(), ..Default::default() }).collect();
+    if let Ok(bytes) = rmp_serde::to_vec_named(&list) {
+        unsafe { give(sink, ud, &bytes) }
+    }
+}
 
 static TEST_API: HostApi = HostApi {
     size: std::mem::size_of::<HostApi>(),
@@ -1434,6 +1448,19 @@ mod tests {
 
     fn changes() -> Vec<String> {
         std::mem::take(&mut *CHANGES.lock().unwrap())
+    }
+
+    #[test]
+    fn mocked_plugins_are_game_modes_to_csrs_modes() {
+        let t = TestServer::start();
+        assert_eq!(t.run(|ctx| crate::modes::busy(ctx, "me")), None, "no plugins yet");
+        t.mock_export("match", "mode_busy", |_: ()| true);
+        t.mock_export("match", "mode_active", |_: ()| true);
+        t.mock_export("practice", "mode_busy", |_: ()| false);
+        assert_eq!(t.run(|ctx| crate::modes::busy(ctx, "me")).as_deref(), Some("match"));
+        assert_eq!(t.run(|ctx| crate::modes::active(ctx, "me")).as_deref(), Some("match"));
+        assert_eq!(t.run(|ctx| crate::modes::take_over(ctx, "me", "x")), Err("match".into()));
+        assert_eq!(t.run(|ctx| crate::modes::busy(ctx, "match")), None, "a plugin isn't busy for itself");
     }
 
     #[test]
