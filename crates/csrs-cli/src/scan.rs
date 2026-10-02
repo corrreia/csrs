@@ -10,6 +10,13 @@ use csrs_build::package::SourceKind;
 /// (code pattern, capability, what to call it in messages)
 const PATTERNS: &[(&str, &str, &str)] = &[
     (".server_command(", "server_commands", "ctx.server_command"),
+    ("cfgfile::exec(", "server_commands", "csrs::cfgfile::exec"),
+    // SDK helpers that need a capability of the plugin calling them.
+    ("weapons::give(", "client_commands", "csrs::weapons::give (selects a weapon slot)"),
+    ("weapons::select(", "client_commands", "csrs::weapons::select"),
+    ("show_markers(", "entities", "csrs::spawns::show_markers"),
+    ("Markers::new(", "entities", "csrs::spawns::Markers"),
+    ("grenades::spawn(", "entities", "csrs::grenades::spawn (the flashbang fallback)"),
     (".run_command(", "server_commands", "Player::run_command"),
     (".client_command(", "client_commands", "Player::client_command"),
     (".play_sound(", "client_commands", "Player::play_sound"),

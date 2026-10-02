@@ -248,10 +248,14 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
     let Some((primary, alternates)) = with_core(|c| c.commands.get(name).map(|p| (p.clone(), c.command_alternates.get(name).cloned().unwrap_or_default()))).flatten() else {
         return;
     };
+    // Without a running mode, a plugin that isn't a mode (ranks' `!top`) goes
+    // before an idle mode's ("GunGame is off").
     let chosen = if alternates.is_empty() {
         primary
     } else {
-        std::iter::once(primary.clone()).chain(alternates).find(|c| crate::modes::is_active(&c.plugin_key)).unwrap_or(primary)
+        let all: Vec<Command> = std::iter::once(primary.clone()).chain(alternates).collect();
+        let is_mode = |c: &Command| with_core(|core| core.plugins.handler(&c.plugin_key, HandlerKind::Export, crate::modes::ACTIVE).is_some()).unwrap_or(false);
+        all.iter().find(|c| crate::modes::is_active(&c.plugin_key)).or_else(|| all.iter().find(|c| !is_mode(c))).cloned().unwrap_or(primary)
     };
     let Some((cmd, allowed)) = with_core(|c| {
         let mut cmd = chosen;
