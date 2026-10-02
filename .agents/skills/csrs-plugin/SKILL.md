@@ -43,7 +43,8 @@ the primitives you use. This file is the map and the rules.
 | settings | `#[derive(Serialize, Deserialize, Config)] #[serde(default)]` struct, doc comment on every field; `ctx.config::<T>()` (cached, cheap); every plain field is also `crs_<plugin>_<field>` for server.cfg; `#[config(secret)]` for tokens; `#[on_config_change]` | "Settings" |
 | timers | `ctx.schedule_in` / `schedule_every` with a handler **name** and a payload; they survive reloads | "State" |
 | plugin-to-plugin | `#[export] fn x(ctx, req) -> Result<R>` and `ctx.call::<Req, R>("other", "x", &req)`, which fails quietly when the other plugin is missing. Declare it as an optional dependency | "ConVars and plugin-to-plugin calls" |
-| game modes | `csrs::modes::take_over` / `busy` / `stop_others`, with `mode_busy` and `mode_stop` exports; `MenuEntry::mode()` | "The `!menu` hub" |
+| game modes | `#[action(mode)]`, the `mode_active` / `mode_busy` / `mode_stop` exports, `csrs::modes::take_over` / `active`; `MenuEntry::mode()` | "The `!menu` hub" |
+| shared building blocks | `csrs::{cfgfile, weapons, spawns, teams, timer, grenades, maps, rng}`: use them instead of writing your own; layer plugins `ranks` (stats, ratings) and `rtv` (votes) for shared state | "Shared building blocks" |
 | translations | `lang/en.toml` + `lang/pt.toml`, `ctx.t(Some(p), "key", &[("name", v)])`, colour tags `{green}` | "Menus, translations, colours" |
 | the supervisor | `ctx.server().start()` (why this process started, including after a crash), `hold` / `release` (no planned restart mid-match), `restart(When::Empty, ..)`, `#[on_restart_notice]`, `ctx.events().publish(kind, json)` (extensions see `<plugin>.<kind>`) | "The server: restarts, holds, notices, events" |
 | game access | `ctx.players()`, `ctx.targets("@ct")`, `Player`, `Pawn`, `Controller`, entities, `csrs::schema` typed classes (offsets by name at runtime), `entity.script_function("Name")` | "Game access", "Generated classes" |
