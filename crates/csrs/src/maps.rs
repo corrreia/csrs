@@ -356,7 +356,13 @@ pub fn workshop_in(game_dir: &Path) -> Vec<Map> {
         .filter_map(|e| {
             let id = e.file_name().to_str().filter(|id| is_workshop(id))?.to_string();
             let text = std::fs::read_to_string(e.path().join("publish_data.txt")).unwrap_or_default();
-            Some(workshop_map(&id, &text))
+            let mut m = workshop_map(&id, &text);
+            // What the game reports comes from the map inside the download
+            // (Cobblestone: folder de_cobble_old, map de_cbble_d).
+            if let Some(name) = vpk_map_name(&e.path(), &id) {
+                m.name = name;
+            }
+            Some(m)
         })
         .collect();
     out.sort_by_key(|m| m.title.to_lowercase());
@@ -375,6 +381,83 @@ pub fn workshop_map(id: &str, publish_data: &str) -> Map {
     let mut m = Map::new(id).with_title(&kv_value(publish_data, "title").unwrap_or_default());
     m.name = kv_value(publish_data, "source_folder").unwrap_or_default();
     m
+}
+
+/// The map inside a downloaded Workshop item: `maps/<name>.vmap_c` in the
+/// directory tree of `<id>_dir.vpk` (split downloads) or `<id>.vpk`. Only the
+/// header and the tree are read, once per file version (cached).
+fn vpk_map_name(folder: &Path, id: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashMap<PathBuf, (std::time::SystemTime, Option<String>)>>> = Mutex::new(None);
+    let path = [format!("{id}_dir.vpk"), format!("{id}.vpk")].into_iter().map(|f| folder.join(f)).find(|p| p.exists())?;
+    let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+    let mut g = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    if let Some((t, name)) = map.get(&path)
+        && *t == stamp
+    {
+        return name.clone();
+    }
+    let name = read_vpk_tree(&path).and_then(|tree| vpk_find_map(&tree));
+    map.insert(path, (stamp, name.clone()));
+    name
+}
+
+/// The directory tree of a VPK (versions 1 and 2), without the file data.
+fn read_vpk_tree(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 12];
+    f.read_exact(&mut head).ok()?;
+    let word = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+    if word(0) != 0x55AA_1234 {
+        return None;
+    }
+    let header = if word(4) == 1 { 12 } else { 28 };
+    let tree_len = (word(8) as usize).min(64 << 20);
+    let mut rest = vec![0u8; header - 12 + tree_len];
+    f.read_exact(&mut rest).ok()?;
+    Some(rest.split_off(header - 12))
+}
+
+/// The map in a VPK directory tree: `maps/<name>.vpk` (how CS2 Workshop
+/// items carry it, next to `<name>_skybox.vpk`) or `maps/<name>.vmap_c`; the
+/// sky and vanity sub-maps are skipped. The tree is extensions, then paths,
+/// then file names, each list ending with an empty string; every file entry
+/// has 18 bytes of data (preload size at +4) and its preload bytes.
+fn vpk_find_map(tree: &[u8]) -> Option<String> {
+    let mut pos = 0;
+    let cstr = |pos: &mut usize| -> Option<String> {
+        let end = tree.get(*pos..)?.iter().position(|b| *b == 0)?;
+        let s = String::from_utf8_lossy(&tree[*pos..*pos + end]).into_owned();
+        *pos += end + 1;
+        Some(s)
+    };
+    loop {
+        let ext = cstr(&mut pos)?;
+        if ext.is_empty() {
+            return None;
+        }
+        loop {
+            let dir = cstr(&mut pos)?;
+            if dir.is_empty() {
+                break;
+            }
+            loop {
+                let name = cstr(&mut pos)?;
+                if name.is_empty() {
+                    break;
+                }
+                let sub = ["_skybox", "_vanity", "_3dsky"].iter().any(|s| name.ends_with(s));
+                if (ext == "vpk" || ext == "vmap_c") && dir == "maps" && !sub && valid_name(&name) {
+                    return Some(name);
+                }
+                let preload = u16::from_le_bytes([*tree.get(pos + 4)?, *tree.get(pos + 5)?]) as usize;
+                pos += 18 + preload;
+            }
+        }
+    }
 }
 
 /// The value of `"key" "value"` in a KeyValues text.
@@ -525,6 +608,42 @@ pub fn safe_key(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_name_from_a_vpk_tree() {
+        // ext / path / file, each list ending with an empty string; 18 bytes of
+        // entry data (preload size at +4) and the preload bytes after each file.
+        let entry = |tree: &mut Vec<u8>, preload: u16| {
+            tree.extend_from_slice(&[0, 0, 0, 0]);
+            tree.extend_from_slice(&preload.to_le_bytes());
+            tree.extend_from_slice(&[0; 10]);
+            tree.extend_from_slice(&[0xff, 0xff]);
+            tree.extend(std::iter::repeat_n(7u8, preload as usize));
+        };
+        let mut tree = Vec::new();
+        tree.extend_from_slice(b"vtex_c\0materials\0wall\0");
+        entry(&mut tree, 3);
+        tree.extend_from_slice(b"\0\0");
+        // As CS2 Workshop items have it: maps/<name>_skybox.vpk first, then the map.
+        tree.extend_from_slice(b"vpk\0maps\0de_cbble_d_skybox\0");
+        entry(&mut tree, 0);
+        tree.extend_from_slice(b"de_cbble_d\0");
+        entry(&mut tree, 0);
+        tree.extend_from_slice(b"\0\0\0");
+        assert_eq!(vpk_find_map(&tree).as_deref(), Some("de_cbble_d"));
+        assert_eq!(vpk_find_map(b"vtex_c\0materials\0\0\0"), None);
+        // A whole file: header (v2) + tree, found through the folder.
+        let dir = std::env::temp_dir().join(format!("csrs-vpk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut file = Vec::new();
+        for w in [0x55AA_1234u32, 2, tree.len() as u32, 0, 0, 0, 0] {
+            file.extend_from_slice(&w.to_le_bytes());
+        }
+        file.extend_from_slice(&tree);
+        std::fs::write(dir.join("123_dir.vpk"), &file).unwrap();
+        assert_eq!(vpk_map_name(&dir, "123").as_deref(), Some("de_cbble_d"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
