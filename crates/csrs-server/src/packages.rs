@@ -116,6 +116,33 @@ pub fn discard_failed(home: &Home, failed: &str) {
     }
 }
 
+/// Checks a release manifest (`{"version", "url", "sha256"}`; `url` may be
+/// relative to the manifest's) and downloads a version we don't run and that
+/// didn't fail before, verifying its checksum. `Ok(None)`: nothing new.
+pub fn from_channel(manifest: &str, current: &str, failed: &[String], dir: &Path) -> Result<Option<(String, PathBuf)>, String> {
+    let text = crate::steam::get_text(manifest, 30)?;
+    let m: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{manifest}: not a release manifest: {e}"))?;
+    let (Some(version), Some(url), Some(sum)) = (m["version"].as_str(), m["url"].as_str(), m["sha256"].as_str()) else {
+        return Err(format!("{manifest}: needs version, url and sha256"));
+    };
+    // A dev build of the same commit is the same version.
+    let same = |a: &str, b: &str| a == b || a.trim_end_matches(".dirty") == b.trim_end_matches(".dirty");
+    if same(version, current) || current.starts_with(&format!("{version}-")) || failed.iter().any(|f| f == version) {
+        return Ok(None);
+    }
+    let url = if url.contains("://") { url.to_string() } else { format!("{}/{url}", manifest.rsplit_once('/').map(|(b, _)| b).unwrap_or(manifest)) };
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!(".channel-{}.tar.gz", version.replace('/', "_")));
+    crate::steam::download(&url, &file)?;
+    let o = std::process::Command::new("sha256sum").arg(&file).output().map_err(|e| format!("sha256sum: {e}"))?;
+    let got = String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string();
+    if !got.eq_ignore_ascii_case(sum.trim()) {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("{url}: checksum {got} doesn't match the manifest's {sum}: not installed"));
+    }
+    Ok(Some((version.to_string(), file)))
+}
+
 /// Every unpacked csrs version, newest first.
 pub fn csrs_versions(home: &Home) -> Vec<String> {
     let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(csrs_dir(home))
