@@ -5,53 +5,69 @@ Linux servers only.
 
 ## 1. Install csrs on the server
 
-You need a CS2 dedicated server on Linux (LinuxGSM works well) with
-**Metamod:Source 2.0** (dev build 1467 or newer).
+csrs is one bundle: `csrs server`, the supervisor, installs CS2, Metamod,
+MultiAddonManager and csrs itself, starts the game, watches it and updates it;
+the framework runs inside the game. You need a Linux machine and an ordinary
+user to run the server as (not root).
 
 1. **Build csrs** (on any Linux machine with Rust, g++ and make):
 
    ```sh
    git clone --recurse-submodules <the csrs repository>
    cd csrs
-   make            # -> build/package/addons/
+   make            # -> build/package/ (the csrs package)
+   make cli        # -> target/release/csrs (the tool and the supervisor)
    ```
 
-2. **Copy it to the server**: `build/package/addons` goes into `game/csgo/`
-   (next to Metamod). `make deploy DEPLOY_HOST=root@<server>` does that over SSH.
+   Copy `target/release/csrs` to the server (for example `/usr/local/bin/csrs`)
+   and `build/package` next to it.
 
-3. **Metamod's line in `game/csgo/gameinfo.gi`**: under `SearchPaths`, before
-   the first `Game csgo` line:
-
-   ```
-   Game    csgo/addons/metamod
-   ```
-
-   CS2 updates rewrite `gameinfo.gi` and drop this line: put it back after
-   each update (`tools/cs2_update_watch.sh` can do it for you; see
-   [running a server](server-admin.md#surviving-cs2-updates)).
-
-4. **Rust for the server's user**, so the server can compile plugins from
-   source (prebuilt `.so` plugins don't need it):
+2. **Make a server home** (as the server's user):
 
    ```sh
-   curl https://sh.rustup.rs | sh -s -- -y --profile minimal
+   csrs server init                 # ~/csrs, or --home <dir> / $CSRS_HOME
    ```
 
-5. **`sv_hibernate_when_empty 0`** in `server.cfg`: a hibernating server runs
-   no frames, so plugins (and their file watching) pause until someone joins.
+   `~/csrs/csrs.toml` holds the server's settings. It starts as comments only:
+   every setting has a default (`csrs server config` shows them all).
+   Already have CS2 installed? `csrs server init --game <dir>` uses it instead
+   of downloading it again.
 
-Restart the server and check in its console:
+3. **Install everything**:
 
+   ```sh
+   csrs server install --package build/package --rust
+   ```
+
+   This downloads SteamCMD (no root needed, even without 32-bit libraries),
+   CS2 (about 60 GB the first time), Metamod and MultiAddonManager at the
+   versions in `[versions]`, installs the csrs package, adds Metamod to
+   `gameinfo.gi`, and with `--rust` installs Rust so the server can build
+   plugins from source. `csrs server check` tells you if anything is missing.
+
+4. **Run it as a service** (the one step that needs root):
+
+   ```sh
+   csrs server systemd --user <server user> > csrs-main.service
+   sudo cp csrs-main.service /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now csrs-main
+   ```
+
+   Or in the foreground: `csrs server run`.
+
+Check it:
+
+```sh
+csrs server status      # state, map, players, versions, plugins
+csrs server console     # the game's console (Ctrl-D leaves)
 ```
-meta list          // csrs is listed
-cr_plugins list    // "0 plugin(s) loaded" for now
-cr_selftest        // "... passed, 0 failed"
-```
+
+In the console, `cr_selftest` should end with "... passed, 0 failed".
 
 ## 2. Make yourself admin
 
-`addons/csrs/configs/permissions.toml` has a `default` group (everyone) and an
-`admin` group (everything). From the server console:
+`~/csrs/instances/main/configs/permissions.toml` has a `default` group
+(everyone) and an `admin` group (everything). From the server console:
 
 ```
 cr_perms user <your SteamID64> parent add admin
@@ -59,21 +75,19 @@ cr_perms user <your SteamID64> parent add admin
 
 ## 3. Install some plugins
 
-Copy folders from csrs's `plugins/` into the server's `addons/csrs/plugins/`:
-`admin`, `match`, `practice`, `inventory`. The server compiles each one (the
-first time takes a minute or two; the server keeps running) and loads it:
-
-```
-cr_plugins list
-```
+Copy folders from csrs's `plugins/` into `~/csrs/instances/main/plugins/`:
+`admin`, `match`, `practice`, `inventory`. The supervisor builds each one (the
+first time takes a minute or two; the server keeps running) and the game loads
+it. `csrs server plugins` shows the builds, `cr_plugins list` in the console
+what is loaded.
 
 In game, type **`!menu`**: the hub with everything the plugins offer. Without
-the UI addon (next step) plugins fall back to chat menus.
+the UI addon plugins fall back to chat menus.
 
-**The on-screen UI (optional)**: players get it with
-[MultiAddonManager](https://github.com/Source2ZE/MultiAddonManager) and the
-`csrs_ui` Workshop item (`mm_client_extra_addons "<workshop id>"`; see
-`addon/README.md`). They download it automatically when they connect.
+**The on-screen UI**: players get it from the `csrs_ui` Workshop item through
+MultiAddonManager, which the supervisor installs and configures from
+`[addons] client` in csrs.toml (the csrs UI addon by default). Players
+download it automatically when they connect.
 
 ## 4. Your first plugin
 
@@ -110,8 +124,9 @@ something it didn't declare).
 
 ## 5. Run it on the server
 
-Copy the `greeter` folder into the server's `addons/csrs/plugins/`. It compiles
-and loads; save a change to it and it hot-reloads in a few seconds. Then:
+Copy the `greeter` folder into the server's `~/csrs/instances/main/plugins/`.
+The supervisor builds it and the game loads it; save a change to it and it
+hot-reloads in a few seconds. Then:
 
 - in game: `!hello`, or `!menu` → Commands → Greeter;
 - in the server console: `cr_hello Bob`;
@@ -128,7 +143,7 @@ csrs build --strip
 ```
 
 makes `dist/greeter/` (the compiled `greeter.so` plus `lang/`): copy that folder
-into any server's `plugins/`, no Rust needed there. `csrs build` also writes
+into any server's `instances/<name>/plugins/`, no Rust needed there. `csrs build` also writes
 `Cargo.lock` into your plugin folder: ship it with the source, and servers
 build it with exactly the versions you tested.
 
@@ -136,6 +151,8 @@ build it with exactly the versions you tested.
 
 - [Writing plugins](writing-plugins.md): events, timers, stores, settings, the
   UI kit, permissions, calling other plugins, the manifest.
-- [Running a server](server-admin.md): permissions, plugin management,
-  settings, crash reports, backups, CS2 updates.
+- [Running a server](server-admin.md): the supervisor's commands and
+  csrs.toml, restarts, CS2 updates, crashes, the HTTP API, extensions,
+  permissions, plugin settings, backups.
+- [How csrs works](architecture.md): the supervisor, the link, the core.
 - The examples in `examples/plugins/` (`econ` is small and has tests).

@@ -67,6 +67,13 @@ test the logic around it. `examples/plugins/econ` and the template have tests.
 
 ### Plugin layout
 
+Plugins live in the server instance's `plugins/` folder
+(`~/csrs/instances/main/plugins/` by default). The supervisor watches it,
+builds what changed (the same packaging as `csrs build`) and tells the game to
+load the result; save a file and the plugin hot-reloads. Before the server
+starts, every plugin is built first (`[plugins] build_before_start` in
+csrs.toml).
+
 The recommended form is a folder; everything the plugin owns lives in it:
 
 ```
@@ -78,8 +85,8 @@ plugins/slay/
   data/            # the plugin's persistent store and files
 ```
 
-Also supported: a single `plugins/slay.rs` (config in `configs/plugins/`, data in
-`data/slay/`), a prebuilt `plugins/slay.so`, or a folder with a prebuilt
+Also supported: a single `plugins/slay.rs` (config in the instance's
+`configs/plugins/`, data in its `data/slay/`), a prebuilt `plugins/slay.so`, or a folder with a prebuilt
 `slay.so`. If several exist with the same name: folder > `.so` > `.rs`.
 
 A complete plugin in one file:
@@ -354,13 +361,15 @@ Translations: `action.<name>`, `action.<name>.summary`, `action.<name>.confirm`,
 Custom screens stay possible (`csrs::ui` windows), and windows opened from the
 hub take the hub's frame (size and position) unless they call `.floating()`,
 so everything looks like one app. The HTTP API runs calls as the server
-console and listens on `api_bind` from core.toml (`127.0.0.1:27080` by
-default). Out of the box it has **no authentication**, so it protects itself:
-it only answers on this machine, and refuses requests from web browsers and for
-other host names (so a web page opened on the server can't use it). Set
-`api_token` (16+ characters) in core.toml and every request needs
-`Authorization: Bearer <token>`; only then can `api_bind` be a public address
-(the API refuses to start otherwise) and browsers call it.
+console. The supervisor serves it (`[api] bind` in csrs.toml,
+`127.0.0.1:27080` by default) and forwards the plugin routes to the game. Out
+of the box it has **no authentication**, so it protects itself: it only
+answers on this machine, and refuses requests from web browsers and for other
+host names (so a web page opened on the server can't use it). Put a token
+(16+ characters) in a file in `secrets/` and name it in `[api] token`: then
+every request needs `Authorization: Bearer <token>`, and only then can the API
+listen on a public address and browsers call it. See
+[running a server](server-admin.md#the-http-api).
 
 ### The `!menu` hub
 
@@ -620,6 +629,6 @@ table and copy data between each other (`ctx.call`). `plugin!` records the SDK
 version, its API level (how many host functions it knows) and the compiler;
 `cr_plugins info` shows them, and whether the plugin was installed as source
 (rebuilt with this server's SDK) or as a compiled `.so` (keeps the SDK it was
-built with until its author rebuilds it). `strip_plugins = true` in core.toml
+built with until its author rebuilds it). `[plugins] strip = true` in csrs.toml
 builds plugins without debug info: about 10x smaller files, but crash
 backtraces lose file and line numbers.

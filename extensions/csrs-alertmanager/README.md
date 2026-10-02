@@ -6,6 +6,7 @@ Opsgenie, Slack...).
 
 ```toml
 [extensions.alerts]
+enabled = true
 run = "extensions/csrs-alertmanager"
 allow = ["events"]
 config = { url = "http://alertmanager:9093", labels = { team = "cs2" } }
