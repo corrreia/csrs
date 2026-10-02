@@ -57,70 +57,8 @@ use crate::{Ctx, Entity, Player, Team};
 // Sides and categories
 // ---------------------------------------------------------------------------
 
-/// A playing side. Serialized as `"t"` / `"ct"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    T,
-    Ct,
-}
-
-impl Side {
-    /// Both sides, T first.
-    pub const BOTH: [Side; 2] = [Side::T, Side::Ct];
-
-    /// The side of a team (`None` for spectators and unassigned players).
-    pub fn of(team: Team) -> Option<Side> {
-        match team {
-            Team::Terrorist => Some(Side::T),
-            Team::CounterTerrorist => Some(Side::Ct),
-            _ => None,
-        }
-    }
-
-    /// The game's team.
-    pub fn team(self) -> Team {
-        match self {
-            Side::T => Team::Terrorist,
-            Side::Ct => Team::CounterTerrorist,
-        }
-    }
-
-    /// The game's team number (2 = T, 3 = CT).
-    pub fn team_num(self) -> u8 {
-        self.team() as u8
-    }
-
-    /// The side of a team number (2 or 3).
-    pub fn from_team_num(n: u8) -> Option<Side> {
-        Side::of(Team::from_num(n))
-    }
-
-    /// `"t"` / `"ct"` (also `"terrorist"`, `"counter-terrorist"`, `"2"`, `"3"`...).
-    pub fn parse(raw: &str) -> Option<Side> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "t" | "tr" | "terrorist" | "terrorists" | "2" => Some(Side::T),
-            "ct" | "counterterrorist" | "counter-terrorist" | "counterterrorists" | "counter-terrorists" | "3" => Some(Side::Ct),
-            _ => None,
-        }
-    }
-
-    /// `"t"` / `"ct"`.
-    pub fn short(self) -> &'static str {
-        match self {
-            Side::T => "t",
-            Side::Ct => "ct",
-        }
-    }
-
-    /// The other side.
-    pub fn other(self) -> Side {
-        match self {
-            Side::T => Side::Ct,
-            Side::Ct => Side::T,
-        }
-    }
-}
+/// A playing side (`"t"` / `"ct"`): the same type as [`crate::teams::Side`].
+pub use crate::teams::Side;
 
 /// What kind of weapon or item it is. Serialized lowercase (`"rifle"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
