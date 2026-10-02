@@ -1,0 +1,545 @@
+# Executes scenarios for de_ancient, bundled with the csrs executes plugin.
+# Converted from cs2-retake-executes by James Ide (MIT): plugins/Maps/de_ancient/de_ancient.json
+# (map config v0.0.1, last updated 06/21/2026)
+# at https://github.com/JamesIde/cs2-retake-executes/tree/9c4cb571df (fetched 2026-10-02). See SOURCES.md.
+# The site is taken from the round name; spin = velocity, as the source plugin throws them.
+# Edits made in game are saved to data/scenarios/de_ancient.toml, which is then used instead of this file.
+
+[[scenario]]
+name = "A Rush"
+site = "A"
+# Source round 1: "A Rush"
+
+[[scenario.t_spawns]]
+# a-main-1 (source spawn 1)
+x = -1740.0
+y = -581.83
+z = 72.66
+pitch = 0.0
+yaw = 101.35
+
+[[scenario.t_spawns]]
+# a-main-2 (source spawn 2)
+x = -1872.1
+y = -724.42
+z = 72.03
+pitch = 0.0
+yaw = 86.7
+
+[[scenario.t_spawns]]
+# a-main-3 (source spawn 3)
+x = -1724.03
+y = -344.45
+z = 72.34
+pitch = 0.0
+yaw = 111.97
+
+[[scenario.t_spawns]]
+# a-main-4 (source spawn 4)
+x = -1892.03
+y = -833.57
+z = 21.24
+pitch = 0.0
+yaw = 84.7
+
+[[scenario.t_spawns]]
+# a-main-5 (source spawn 5)
+x = -1664.23
+y = -917.46
+z = -1.0
+pitch = 0.0
+yaw = 101.05
+
+[[scenario.ct_spawns]]
+# mozzy (source spawn 6)
+x = -1057.4
+y = 1442.44
+z = 76.22
+pitch = 0.0
+yaw = -150.2
+
+[[scenario.ct_spawns]]
+# ct-looking-a (source spawn 7)
+x = -626.37
+y = 1198.79
+z = 70.03
+pitch = 0.0
+yaw = -154.93
+
+[[scenario.ct_spawns]]
+# doughnut-looking-a-1 (source spawn 8)
+x = -1255.86
+y = -53.18
+z = 106.03
+pitch = 0.0
+yaw = 108.19
+
+[[scenario.ct_spawns]]
+# a-site-hiding (source spawn 9)
+x = -1999.35
+y = 1112.67
+z = 76.56
+pitch = 0.0
+yaw = -58.89
+
+[[scenario.ct_spawns]]
+# a-site-box (source spawn 10)
+x = -1037.61
+y = 913.94
+z = 72.48
+pitch = 0.0
+yaw = -156.05
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1535.46, 707.7, 535.53]
+ang = [-58.14, -101.09, 175.99]
+velocity = [92.34, 667.22, -156.2]
+spin = [92.34, 667.22, -156.2]
+delay = 0.0
+name = "doughnut"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1485.56, 207.39, 1044.06]
+ang = [-42.65, -113.83, 173.26]
+velocity = [173.76, 413.51, -41.99]
+spin = [173.76, 413.51, -41.99]
+delay = 0.0
+name = "ct"
+
+[[scenario]]
+name = "A Rush Via CT"
+site = "A"
+# Source round 2: "A Rush Via CT"
+
+[[scenario.t_spawns]]
+# bot-mid-1 (source spawn 1)
+x = -1304.85
+y = -1120.06
+z = -10.18
+pitch = 0.0
+yaw = 51.33
+
+[[scenario.t_spawns]]
+# bot-mid-2 (source spawn 2)
+x = -1121.79
+y = -1234.56
+z = -17.31
+pitch = 0.0
+yaw = 87.12
+
+[[scenario.t_spawns]]
+# bot-mid-3 (source spawn 3)
+x = -1128.49
+y = -1384.1
+z = -20.4
+pitch = 0.0
+yaw = 86.82
+
+[[scenario.t_spawns]]
+# close-cave-looking-mid-1 (source spawn 4)
+x = 378.24
+y = -832.75
+z = 138.12
+pitch = 0.0
+yaw = 170.27
+
+[[scenario.t_spawns]]
+# close-cave-looking-mid-2 (source spawn 5)
+x = 53.96
+y = -676.12
+z = 157.03
+pitch = 0.0
+yaw = 175.97
+
+[[scenario.ct_spawns]]
+# doughnut-looking-mid-1 (source spawn 6)
+x = -1617.93
+y = -62.53
+z = 104.91
+pitch = 0.0
+yaw = -1.75
+
+[[scenario.ct_spawns]]
+# doughnut-looking-mid-2 (source spawn 7)
+x = -1551.01
+y = -307.23
+z = 103.64
+pitch = 0.0
+yaw = 8.5
+
+[[scenario.ct_spawns]]
+# doughnut-looking-a-1 (source spawn 8)
+x = -1255.86
+y = -53.18
+z = 106.03
+pitch = 0.0
+yaw = 108.19
+
+[[scenario.ct_spawns]]
+# doughtnut-looking-a-2 (source spawn 9)
+x = -1456.01
+y = 207.15
+z = 129.19
+pitch = 0.0
+yaw = 81.16
+
+[[scenario.ct_spawns]]
+# red-room (source spawn 10)
+x = -518.64
+y = 913.97
+z = 104.53
+pitch = 0.0
+yaw = -90.46
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1535.46, 707.7, 535.53]
+ang = [-58.14, -101.09, 175.99]
+velocity = [92.34, 667.22, -156.2]
+spin = [92.34, 667.22, -156.2]
+delay = 0.0
+name = "doughnut"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-430.96, -496.1, 503.05]
+ang = [77.03, 60.01, -4.78]
+velocity = [278.37, 505.61, 388.56]
+spin = [278.37, 505.61, 388.56]
+delay = 0.0
+name = "block-b-site-from-mid-to-wrap-a"
+
+[[scenario]]
+name = "A Split"
+site = "A"
+# Source round 3: "A Split"
+
+[[scenario.t_spawns]]
+# bot-mid-1 (source spawn 1)
+x = -1304.85
+y = -1120.06
+z = -10.18
+pitch = 0.0
+yaw = 51.33
+
+[[scenario.t_spawns]]
+# bot-mid-2 (source spawn 2)
+x = -1121.79
+y = -1234.56
+z = -17.31
+pitch = 0.0
+yaw = 87.12
+
+[[scenario.t_spawns]]
+# close-cave-looking-mid-1 (source spawn 3)
+x = 378.24
+y = -832.75
+z = 138.12
+pitch = 0.0
+yaw = 170.27
+
+[[scenario.t_spawns]]
+# a-main-1 (source spawn 4)
+x = -1740.0
+y = -581.83
+z = 72.66
+pitch = 0.0
+yaw = 101.35
+
+[[scenario.t_spawns]]
+# a-main-2 (source spawn 5)
+x = -1872.1
+y = -724.42
+z = 72.03
+pitch = 0.0
+yaw = 86.7
+
+[[scenario.ct_spawns]]
+# ct-looking-a (source spawn 6)
+x = -626.37
+y = 1198.79
+z = 70.03
+pitch = 0.0
+yaw = -154.93
+
+[[scenario.ct_spawns]]
+# doughnut-looking-mid-1 (source spawn 7)
+x = -1617.93
+y = -62.53
+z = 104.91
+pitch = 0.0
+yaw = -1.75
+
+[[scenario.ct_spawns]]
+# doughnut-looking-a-1 (source spawn 8)
+x = -1255.86
+y = -53.18
+z = 106.03
+pitch = 0.0
+yaw = 108.19
+
+[[scenario.ct_spawns]]
+# red-room (source spawn 9)
+x = -518.64
+y = 913.97
+z = 104.53
+pitch = 0.0
+yaw = -90.46
+
+[[scenario.ct_spawns]]
+# mid-cubby (source spawn 10)
+x = -140.03
+y = -293.97
+z = 69.27
+pitch = 0.0
+yaw = -175.93
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1485.56, 207.39, 1044.06]
+ang = [-42.65, -113.83, 173.26]
+velocity = [173.76, 413.51, -41.99]
+spin = [173.76, 413.51, -41.99]
+delay = 0.0
+name = "ct"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-449.91, -1105.42, 744.28]
+ang = [2.93, 91.6, -5.02]
+velocity = [-30.28, 501.0, 119.93]
+spin = [-30.28, 501.0, 119.93]
+delay = 0.0
+name = "red"
+
+[[scenario]]
+name = "B Rush"
+site = "B"
+# Source round 4: "B Rush"
+
+[[scenario.t_spawns]]
+# outside-b-main-1 (source spawn 1)
+x = 1184.37
+y = -1240.4
+z = 2.56
+pitch = 0.0
+yaw = 102.35
+
+[[scenario.t_spawns]]
+# outside-b-main-2 (source spawn 2)
+x = 1033.03
+y = -1246.93
+z = 1.47
+pitch = 0.0
+yaw = 76.76
+
+[[scenario.t_spawns]]
+# outside-b-main-3 (source spawn 3)
+x = 949.31
+y = -1134.92
+z = 11.84
+pitch = 0.0
+yaw = 52.29
+
+[[scenario.t_spawns]]
+# lower-b-1 (source spawn 4)
+x = 791.17
+y = -859.92
+z = 73.38
+pitch = 0.0
+yaw = 23.84
+
+[[scenario.t_spawns]]
+# lower-b-2 (source spawn 5)
+x = 695.95
+y = -627.63
+z = 89.21
+pitch = 0.0
+yaw = -8.79
+
+[[scenario.ct_spawns]]
+# cave-1 (source spawn 6)
+x = 570.07
+y = 217.33
+z = 156.03
+pitch = 0.0
+yaw = -103.36
+
+[[scenario.ct_spawns]]
+# cave-2 (source spawn 7)
+x = 320.03
+y = 292.95
+z = 161.65
+pitch = 0.0
+yaw = -80.68
+
+[[scenario.ct_spawns]]
+# b-site-cubby (source spawn 8)
+x = 743.97
+y = -318.97
+z = 140.95
+pitch = 0.0
+yaw = 40.06
+
+[[scenario.ct_spawns]]
+# b-site-long (source spawn 9)
+x = 1395.93
+y = 751.82
+z = 129.99
+pitch = 0.0
+yaw = -112.94
+
+[[scenario.ct_spawns]]
+# b-site-short (source spawn 10)
+x = 567.43
+y = 808.36
+z = 114.88
+pitch = 0.0
+yaw = -62.8
+
+[[scenario.ct_spawns]]
+# b-site-short-close (source spawn 11)
+x = 610.07
+y = 400.06
+z = 122.35
+pitch = 0.0
+yaw = -43.64
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [1276.19, -1078.19, 317.59]
+ang = [-87.56, -114.77, -165.73]
+velocity = [32.78, 657.18, 234.15]
+spin = [32.78, 657.18, 234.15]
+delay = 0.0
+name = "b-long"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [1125.44, -1140.6, 331.52]
+ang = [-39.04, 110.26, -7.5]
+velocity = [-228.76, 601.79, 294.11]
+spin = [-228.76, 601.79, 294.11]
+delay = 0.0
+name = "b-short"
+
+[[scenario]]
+name = "B Split"
+site = "B"
+# Source round 5: "B Split"
+
+[[scenario.t_spawns]]
+# outside-b-main-1 (source spawn 1)
+x = 1184.37
+y = -1240.4
+z = 2.56
+pitch = 0.0
+yaw = 102.35
+
+[[scenario.t_spawns]]
+# outside-b-main-2 (source spawn 2)
+x = 1033.03
+y = -1246.93
+z = 1.47
+pitch = 0.0
+yaw = 76.76
+
+[[scenario.t_spawns]]
+# outside-b-main-3 (source spawn 3)
+x = 949.31
+y = -1134.92
+z = 11.84
+pitch = 0.0
+yaw = 52.29
+
+[[scenario.t_spawns]]
+# close-cave-1 (source spawn 4)
+x = 503.97
+y = -903.97
+z = 131.14
+pitch = 0.0
+yaw = 155.25
+
+[[scenario.t_spawns]]
+# shelf-looking-cave (source spawn 5)
+x = -236.65
+y = -850.19
+z = 164.03
+pitch = 0.0
+yaw = 10.2
+
+[[scenario.t_spawns]]
+# shelf-looking-cave-2 (source spawn 6)
+x = -313.17
+y = -725.72
+z = 115.03
+pitch = 0.0
+yaw = -8.57
+
+[[scenario.ct_spawns]]
+# cave-1 (source spawn 7)
+x = 570.07
+y = 217.33
+z = 156.03
+pitch = 0.0
+yaw = -103.36
+
+[[scenario.ct_spawns]]
+# cave-2 (source spawn 8)
+x = 320.03
+y = 292.95
+z = 161.65
+pitch = 0.0
+yaw = -80.68
+
+[[scenario.ct_spawns]]
+# b-site-cubby (source spawn 9)
+x = 743.97
+y = -318.97
+z = 140.95
+pitch = 0.0
+yaw = 40.06
+
+[[scenario.ct_spawns]]
+# b-site-long (source spawn 10)
+x = 1395.93
+y = 751.82
+z = 129.99
+pitch = 0.0
+yaw = -112.94
+
+[[scenario.ct_spawns]]
+# b-site-short (source spawn 11)
+x = 567.43
+y = 808.36
+z = 114.88
+pitch = 0.0
+yaw = -62.8
+
+[[scenario.ct_spawns]]
+# b-site-short-close (source spawn 12)
+x = 610.07
+y = 400.06
+z = 122.35
+pitch = 0.0
+yaw = -43.64
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [1276.19, -1078.19, 317.59]
+ang = [-87.56, -114.77, -165.73]
+velocity = [32.78, 657.18, 234.15]
+spin = [32.78, 657.18, 234.15]
+delay = 0.0
+name = "b-long"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [1125.44, -1140.6, 331.52]
+ang = [-39.04, 110.26, -7.5]
+velocity = [-228.76, 601.79, 294.11]
+spin = [-228.76, 601.79, 294.11]
+delay = 0.0
+name = "b-short"

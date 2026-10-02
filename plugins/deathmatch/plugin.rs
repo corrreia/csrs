@@ -1,6 +1,7 @@
 //! Deathmatch for CS2: free-for-all or team deathmatch with instant respawns,
 //! spawn protection, random spawn points away from enemies (the map's own
-//! spawns, or custom ones per map with an in-game editor), a remembered
+//! spawns, or custom ones per map with an in-game editor; the plugin ships
+//! spawn points for some maps in `spawns/`), a remembered
 //! primary + secondary choice per player, rewards for kills and a session
 //! scoreboard with kill streaks. Presets (normal, headshot only, pistols,
 //! rifles, random weapons) can rotate on a timer.
@@ -8,7 +9,8 @@
 //! Developed with inspiration from "Deathmatch" for CS:GO by Maxximou5
 //! (<https://github.com/Maxximou5/csgo-deathmatch>, GPL-3.0) and
 //! "CS2-Deathmatch" by NockyCZ (<https://github.com/NockyCZ/CS2-Deathmatch>,
-//! MIT). No code was copied from either; see README.md.
+//! MIT). No code was copied from either; the bundled spawn points in
+//! `spawns/` are converted from CS2-Deathmatch's (see spawns/SOURCES.md).
 //!
 //! A game mode (`csrs::modes`): `!dm` is its `#[action(mode)]` start and it
 //! exports `mode_active`, `mode_busy` and `mode_stop`, so the core asks before
@@ -167,6 +169,8 @@ pub fn require_active(ctx: &Ctx) -> std::result::Result<(), String> {
 fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{red}[DM]{default}");
     let _ = settings(ctx);
+    // The custom spawn cache survives hot reloads: read the files again.
+    editor::forget(ctx);
     if active(ctx) {
         start_tick(ctx);
     }
@@ -486,7 +490,15 @@ fn map_spawns(ctx: &Ctx) -> MapSpawns {
 
 /// Where someone of `team` may spawn, by `spawn_source`.
 fn candidates(ctx: &Ctx, s: &Settings, team: Team) -> Vec<Spot> {
-    let custom = editor::custom(ctx);
+    let mut custom = editor::custom(ctx);
+    // Custom spots can have a team (the bundled ones do): in team mode with
+    // own spawns, a player gets their team's (and the "any" ones), if there are some.
+    if mode(ctx) == Mode::Team && s.team_mode_own_spawns {
+        let own: Vec<Spot> = custom.iter().filter(|c| c.fits(team)).cloned().collect();
+        if !own.is_empty() {
+            custom = own;
+        }
+    }
     let teams = |m: &MapSpawns| -> Vec<Spot> {
         if mode(ctx) == Mode::Team && s.team_mode_own_spawns {
             if team == Team::CounterTerrorist { m.ct.clone() } else { m.t.clone() }

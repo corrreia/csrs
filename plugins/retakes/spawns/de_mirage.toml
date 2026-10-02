@@ -1,0 +1,343 @@
+# Retake spawns for de_mirage, bundled with the csrs retakes plugin.
+# Converted from cs2-retakes by B3none (GPL-3.0): RetakesPlugin/map_config/de_mirage.json
+# at https://github.com/B3none/cs2-retakes/tree/2fde4a9cc2 (fetched 2026-10-02). See SOURCES.md.
+# team: t / ct; group: the bomb site (A / B); tags: "planter" = the bomb is planted here.
+# Edits made in game are saved to data/spawns/de_mirage.toml, which is then used instead of this file.
+
+map = "de_mirage"
+
+[[spawn]]
+id = 1
+team = "ct"
+group = "A"
+x = 1229.99
+y = -631.64
+z = -204.7
+pitch = 0.0
+yaw = -108.09
+
+[[spawn]]
+id = 2
+team = "t"
+group = "A"
+tags = ["planter"]
+x = -321.03
+y = -2036.16
+z = -174.56
+pitch = 0.0
+yaw = 132.62
+
+[[spawn]]
+id = 3
+team = "t"
+group = "A"
+tags = ["planter"]
+x = -554.97
+y = -2103.69
+z = -179.97
+pitch = 0.0
+yaw = -71.46
+
+[[spawn]]
+id = 4
+team = "t"
+group = "A"
+tags = ["planter"]
+x = -253.97
+y = -2134.08
+z = -172.95
+pitch = 0.0
+yaw = 131.13
+
+[[spawn]]
+id = 5
+team = "t"
+group = "A"
+x = -583.17
+y = -2393.24
+z = -167.97
+pitch = 0.0
+yaw = 169.48
+
+[[spawn]]
+id = 6
+team = "t"
+group = "A"
+x = 87.97
+y = -2091.41
+z = -167.97
+pitch = 0.0
+yaw = 147.81
+
+[[spawn]]
+id = 7
+team = "t"
+group = "A"
+x = 111.53
+y = -1717.97
+z = -167.97
+pitch = 0.0
+yaw = 70.31
+
+[[spawn]]
+id = 8
+team = "t"
+group = "A"
+x = -142.97
+y = -1418.03
+z = -72.18
+pitch = 0.0
+yaw = -76.73
+
+[[spawn]]
+id = 9
+team = "t"
+group = "A"
+x = 95.97
+y = -2226.65
+z = -39.97
+pitch = 0.0
+yaw = 140.88
+
+[[spawn]]
+id = 10
+team = "ct"
+group = "A"
+x = -1711.97
+y = -761.03
+z = -167.97
+pitch = 0.0
+yaw = -70.84
+
+[[spawn]]
+id = 11
+team = "ct"
+group = "A"
+x = -1506.86
+y = -876.06
+z = -170.56
+pitch = 0.0
+yaw = -30.52
+
+[[spawn]]
+id = 12
+team = "ct"
+group = "A"
+x = -1166.2
+y = -519.36
+z = -167.97
+pitch = 0.0
+yaw = -33.34
+
+[[spawn]]
+id = 13
+team = "ct"
+group = "A"
+x = -1040.86
+y = 238.6
+z = -171.73
+pitch = 0.0
+yaw = -35.02
+
+[[spawn]]
+id = 14
+team = "ct"
+group = "A"
+x = 215.21
+y = -323.35
+z = -167.4
+pitch = 0.0
+yaw = -139.94
+
+[[spawn]]
+id = 15
+team = "ct"
+group = "B"
+x = -174.44
+y = -479.53
+z = -166.4
+pitch = 0.0
+yaw = 165.44
+
+[[spawn]]
+id = 16
+team = "ct"
+group = "B"
+x = -84.52
+y = -770.57
+z = -209.42
+pitch = 0.0
+yaw = 142.59
+
+[[spawn]]
+id = 17
+team = "ct"
+group = "B"
+x = -1221.5
+y = -1399.1
+z = -163.29
+pitch = 0.0
+yaw = 87.2
+
+[[spawn]]
+id = 18
+team = "ct"
+group = "B"
+x = -1513.05
+y = -1327.52
+z = -259.97
+pitch = 0.0
+yaw = 101.53
+
+[[spawn]]
+id = 19
+team = "ct"
+group = "B"
+x = -1710.34
+y = -1675.1
+z = -263.8
+pitch = 0.0
+yaw = 85.1
+
+[[spawn]]
+id = 20
+team = "t"
+group = "B"
+tags = ["planter"]
+x = -1969.03
+y = 450.03
+z = -159.97
+pitch = 0.0
+yaw = -89.07
+
+[[spawn]]
+id = 21
+team = "t"
+group = "B"
+tags = ["planter"]
+x = -1892.41
+y = 242.03
+z = -159.97
+pitch = 0.0
+yaw = -7.66
+
+[[spawn]]
+id = 22
+team = "t"
+group = "B"
+tags = ["planter"]
+x = -2198.97
+y = 89.03
+z = -159.97
+pitch = 0.0
+yaw = 67.56
+
+[[spawn]]
+id = 23
+team = "t"
+group = "B"
+x = -2494.53
+y = 312.34
+z = -167.97
+pitch = 0.0
+yaw = -6.4
+
+[[spawn]]
+id = 24
+team = "t"
+group = "B"
+x = -2384.63
+y = 652.63
+z = -78.97
+pitch = 0.0
+yaw = 7.03
+
+[[spawn]]
+id = 25
+team = "t"
+group = "B"
+x = -1944.35
+y = 629.97
+z = -167.97
+pitch = 0.0
+yaw = -25.35
+
+[[spawn]]
+id = 26
+team = "t"
+group = "B"
+x = -1553.3
+y = -231.97
+z = -157.8
+pitch = 0.0
+yaw = 128.49
+
+[[spawn]]
+id = 27
+team = "ct"
+group = "B"
+x = -122.0
+y = 863.96
+z = -135.93
+pitch = 0.0
+yaw = -133.14
+
+[[spawn]]
+id = 28
+team = "ct"
+group = "B"
+x = -476.44
+y = 358.03
+z = -146.92
+pitch = 0.0
+yaw = 167.67
+
+[[spawn]]
+id = 29
+team = "ct"
+group = "B"
+x = -1187.47
+y = -1273.15
+z = -167.97
+pitch = 0.0
+yaw = 98.6
+
+[[spawn]]
+id = 30
+team = "ct"
+group = "A"
+x = 1223.29
+y = -1406.86
+z = -167.97
+pitch = 0.0
+yaw = -163.94
+
+[[spawn]]
+id = 31
+team = "ct"
+group = "A"
+x = 938.0
+y = -1435.66
+z = -167.97
+pitch = 0.0
+yaw = -88.56
+
+[[spawn]]
+id = 32
+team = "ct"
+group = "A"
+x = 1319.59
+y = -441.11
+z = -167.97
+pitch = 0.0
+yaw = -109.8
+
+[[spawn]]
+id = 33
+team = "ct"
+group = "A"
+x = -1045.11
+y = -377.16
+z = -347.39
+pitch = 0.0
+yaw = -66.76

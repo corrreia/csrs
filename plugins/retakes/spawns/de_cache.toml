@@ -1,0 +1,345 @@
+# Retake spawns for de_cache, bundled with the csrs retakes plugin.
+# Converted from cs2-retakes by B3none (GPL-3.0): RetakesPlugin/map_config/de_cache.json
+# at https://github.com/B3none/cs2-retakes/tree/2fde4a9cc2 (fetched 2026-10-02). See SOURCES.md.
+# team: t / ct; group: the bomb site (A / B); tags: "planter" = the bomb is planted here.
+# Edits made in game are saved to data/spawns/de_cache.toml, which is then used instead of this file.
+
+map = "de_cache"
+
+[[spawn]]
+id = 1
+team = "ct"
+group = "A"
+x = 530.5122
+y = -135.95178
+z = 1748.0312
+pitch = 0.0
+yaw = 138.06793
+
+[[spawn]]
+id = 2
+team = "ct"
+group = "A"
+x = -564.94867
+y = -435.6573
+z = 1659.0205
+pitch = 0.0
+yaw = 131.95471
+
+[[spawn]]
+id = 3
+team = "ct"
+group = "A"
+x = 370.14374
+y = 460.2083
+z = 1616.3209
+pitch = 0.0
+yaw = 169.67767
+
+[[spawn]]
+id = 4
+team = "ct"
+group = "A"
+x = 1055.1146
+y = 150.50739
+z = 1612.0312
+pitch = 0.0
+yaw = -171.81519
+
+[[spawn]]
+id = 5
+team = "ct"
+group = "A"
+x = -965.4935
+y = -486.7514
+z = 1612.0938
+pitch = 0.0
+yaw = 89.897
+
+[[spawn]]
+id = 6
+team = "t"
+group = "A"
+tags = ["planter"]
+x = -52.70166
+y = 2028.946
+z = 1687.0312
+pitch = 0.0
+yaw = -129.94046
+
+[[spawn]]
+id = 7
+team = "t"
+group = "A"
+tags = ["planter"]
+x = -167.70996
+y = 2009.9249
+z = 1687.0312
+pitch = 0.0
+yaw = -92.82898
+
+[[spawn]]
+id = 8
+team = "ct"
+group = "A"
+x = 1675.7158
+y = 433.6111
+z = 1612.0312
+pitch = 0.0
+yaw = 160.41205
+
+[[spawn]]
+id = 9
+team = "t"
+group = "A"
+x = 220.42476
+y = 1943.33
+z = 1687.2749
+pitch = 0.0
+yaw = -119.349976
+
+[[spawn]]
+id = 10
+team = "ct"
+group = "A"
+x = -537.23694
+y = -93.11426
+z = 1666.0049
+pitch = 0.0
+yaw = 30.952606
+
+[[spawn]]
+id = 11
+team = "t"
+group = "A"
+tags = ["planter"]
+x = -85.16113
+y = 1829.0667
+z = 1687.0326
+pitch = 0.0
+yaw = 138.84143
+
+[[spawn]]
+id = 12
+team = "ct"
+group = "A"
+x = -454.53986
+y = 253.37761
+z = 1664.0875
+pitch = 0.0
+yaw = -93.64712
+
+[[spawn]]
+id = 13
+team = "t"
+group = "B"
+x = -260.18933
+y = -263.54498
+z = 1612.0315
+pitch = 0.0
+yaw = -42.288437
+
+[[spawn]]
+id = 14
+team = "t"
+group = "B"
+tags = ["planter"]
+x = -39.28589
+y = -1089.934
+z = 1659.0312
+pitch = 0.0
+yaw = 159.6159
+
+[[spawn]]
+id = 15
+team = "t"
+group = "B"
+tags = ["planter"]
+x = 204.96872
+y = -1454.9694
+z = 1659.7084
+pitch = 0.0
+yaw = 121.152405
+
+[[spawn]]
+id = 16
+team = "t"
+group = "B"
+tags = ["planter"]
+x = 181.90877
+y = -1275.5289
+z = 1660.0312
+pitch = 0.0
+yaw = 146.85425
+
+[[spawn]]
+id = 17
+team = "t"
+group = "B"
+tags = ["planter"]
+x = 73.0746
+y = -1449.4857
+z = 1659.0312
+pitch = 0.0
+yaw = 148.2114
+
+[[spawn]]
+id = 18
+team = "ct"
+group = "B"
+x = -547.1575
+y = 163.76521
+z = 1662.0312
+pitch = 0.0
+yaw = -178.13199
+
+[[spawn]]
+id = 19
+team = "ct"
+group = "B"
+x = -1210.2491
+y = 319.78955
+z = 1612.2812
+pitch = 0.0
+yaw = -55.701714
+
+[[spawn]]
+id = 20
+team = "ct"
+group = "B"
+x = 1786.6544
+y = -703.06866
+z = 1612.0759
+pitch = 0.0
+yaw = 178.40802
+
+[[spawn]]
+id = 21
+team = "ct"
+group = "B"
+x = -825.3157
+y = 606.30457
+z = 1633.837
+pitch = 0.0
+yaw = -92.024574
+
+[[spawn]]
+id = 22
+team = "ct"
+group = "B"
+x = -266.07788
+y = 399.4657
+z = 1613.0312
+pitch = 0.0
+yaw = -24.039795
+
+[[spawn]]
+id = 23
+team = "ct"
+group = "B"
+x = 555.2382
+y = 653.47833
+z = 1613.0312
+pitch = 0.0
+yaw = -90.55927
+
+[[spawn]]
+id = 24
+team = "ct"
+group = "B"
+x = 1050.5557
+y = -231.46716
+z = 1612.0312
+pitch = 0.0
+yaw = -104.38248
+
+[[spawn]]
+id = 25
+team = "ct"
+group = "B"
+x = -980.65094
+y = 1009.6074
+z = 1681.4651
+pitch = 0.0
+yaw = -86.84452
+
+[[spawn]]
+id = 26
+team = "ct"
+group = "B"
+x = 246.33647
+y = 439.47473
+z = 1615.7766
+pitch = 0.0
+yaw = -58.32573
+
+[[spawn]]
+id = 27
+team = "ct"
+group = "B"
+x = -300.5824
+y = 618.87946
+z = 1639.1337
+pitch = 0.0
+yaw = -58.32573
+
+[[spawn]]
+id = 28
+team = "t"
+group = "A"
+x = -391.09406
+y = 2216.4553
+z = 1688.0312
+pitch = 0.0
+yaw = -79.01861
+
+[[spawn]]
+id = 29
+team = "t"
+group = "A"
+x = -5.749738
+y = 2193.6453
+z = 1688.0312
+pitch = 0.0
+yaw = -106.6493
+
+[[spawn]]
+id = 30
+team = "t"
+group = "A"
+x = 710.691
+y = 1945.2
+z = 1700.0312
+pitch = 0.0
+yaw = -129.48158
+
+[[spawn]]
+id = 31
+team = "t"
+group = "B"
+x = 143.66579
+y = -303.22278
+z = 1612.0312
+pitch = 0.0
+yaw = -42.360085
+
+[[spawn]]
+id = 32
+team = "t"
+group = "B"
+x = 177.99171
+y = -1009.9588
+z = 1588.9506
+pitch = 0.0
+yaw = 150.58562
+
+[[spawn]]
+id = 33
+team = "t"
+group = "B"
+tags = ["planter"]
+x = -133.93964
+y = -1526.4548
+z = 1660.0312
+pitch = 0.0
+yaw = 71.26262

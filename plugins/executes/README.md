@@ -58,7 +58,8 @@ a UI form and `POST /api/executes/<name>`.
 | `exshow` (view) | `executes.edit` | The selected scenario's spawns and grenades, each with a "Go" button. |
 | `exgoto <t\|ct\|nade> <n>` | `executes.edit` | Teleport to a spawn, or to where a grenade is thrown from. |
 | `extest` | `executes.edit` | Throw the selected scenario's utility now, with its delays. |
-| `exreload` | `executes.edit` | Read the map's scenario file again after editing it by hand. |
+| `exreload` | `executes.edit` | Read the map's scenario file again after editing it by hand (a changed file is also noticed by itself). |
+| `exreset` | `executes.edit` | Delete this map's edited scenarios and use the bundled ones again (asks first). |
 
 `site`, `info` and `join` are names other modes have too. While executes
 runs, `!info` and the others go to it. The old names (`exsite`, `exinfo`,
@@ -110,9 +111,10 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
 ## Scenario files
 
 `data/scenarios/<map>.toml` is written by the editor and can also be edited
-by hand (then run `!exreload`). The map name is lower case, and a Workshop
-map uses its last part (`workshop/123/de_x` is `de_x.toml`). The plugin ships
-without scenarios: they have to be made on each map.
+by hand (it is read again when it changes, or run `!exreload`). The map name
+is lower case, and a Workshop map uses its last part (`workshop/123/de_x` is
+`de_x.toml`). The plugin comes with scenarios for some maps (see
+[Bundled scenarios](#bundled-scenarios)); on the others they have to be made.
 
 ```toml
 [[scenario]]
@@ -150,6 +152,31 @@ item_def = 0              # 0 = the kind's default (molotov 46, incendiary 48)
 min_terrorists = 0        # only thrown with at least this many Ts
 name = "window"           # a note
 ```
+
+## Bundled scenarios
+
+The plugin's `scenarios/` folder has scenarios for `de_ancient`,
+`de_anubis`, `de_cache`, `de_dust2`, `de_inferno`, `de_mirage`, `de_nuke`,
+`de_overpass` and `de_train` (4 to 6 each, both sites, with smokes and on
+some maps flashes). They were converted from **cs2-retake-executes** by
+**James Ide** (<https://github.com/JamesIde/cs2-retake-executes>, MIT,
+`plugins/Maps/<map>/<map>.json`). `scenarios/SOURCES.md` lists the commit,
+every scenario, the conversion (the site comes from the scenario's name, and
+spin = velocity as the source throws them) and the source's licence.
+
+- Executes reads `data/scenarios/<map>.toml` first. Only if there is no such
+  file does it use the bundled `scenarios/<map>.toml`.
+- The first edit on a bundled map saves all of the map's scenarios, with the
+  change, to the data folder. From then on that file is used, even if every
+  scenario in it is deleted: the map then has none until you make some or
+  reset it.
+- `!exreset` (or *Reset to bundled scenarios* in `!exlist`) deletes the data
+  folder's file, and the map uses the bundled scenarios again. On a map
+  without bundled scenarios it refuses.
+- `!exlist` and `!exreload` say whether the map uses the bundled scenarios or
+  ones edited on this server.
+- The bundled grenades are someone else's lineups: check them in game with
+  `!exedit <name>` then `!extest` before relying on them.
 
 ## For other plugins
 
@@ -195,6 +222,12 @@ Developed with inspiration from:
 - **csgo-retakes** by **splewis**: <https://github.com/splewis/csgo-retakes>,
   GPL-3.0. The queue and rotation rules that executes mirrors.
 
+- **cs2-retake-executes** by **James Ide**:
+  <https://github.com/JamesIde/cs2-retake-executes>, MIT. The bundled
+  scenarios in `scenarios/` are its map configs, converted (see
+  `scenarios/SOURCES.md`, which carries its licence).
+
 No code was copied from these projects. Only their design inspired this
-plugin. The grenade factory code (now `csrs::grenades`) comes from this
-project's own practice plugin.
+plugin, and the bundled scenarios are cs2-retake-executes' data. The grenade
+factory code (now `csrs::grenades`) comes from this project's own practice
+plugin.

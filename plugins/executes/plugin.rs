@@ -18,7 +18,11 @@
 //! win streak.
 //!
 //! Scenarios live in `data/scenarios/<map>.toml`, made with the editor
-//! actions (`!exnew`, `!exspawn`, `!exnade`, ...; group "admin").
+//! actions (`!exnew`, `!exspawn`, `!exnade`, ...; group "admin"). Maps
+//! without that file use the plugin's bundled `scenarios/<map>.toml`
+//! (converted from JamesIde's cs2-retake-executes, MIT; see
+//! scenarios/SOURCES.md); `!exreset` deletes the data folder's file to go
+//! back to them.
 //!
 //! Game-mode convention (`csrs::modes`): `executes` is `#[action(mode)]`
 //! (the core asks before replacing another mode and refuses while one is
@@ -56,7 +60,8 @@ permissions! {
 
 /// This plugin's key (folder name), for `csrs::modes`.
 pub const KEY: &str = "executes";
-/// Folder of the per-map scenario files in the data folder.
+/// Folder of the per-map scenario files, in the data folder (the admins') and
+/// in the plugin's own folder (the bundled ones, `<plugin>/scenarios/<map>.toml`).
 pub const FOLDER: &str = "scenarios";
 
 const K_ACTIVE: &str = "active";
@@ -101,6 +106,19 @@ pub fn active(ctx: &Ctx) -> bool {
     ctx.kv().get::<bool>(K_ACTIVE).unwrap_or(false)
 }
 
+/// Where the map's scenarios come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Source {
+    /// Neither the data folder nor the plugin has a file for this map.
+    #[default]
+    None,
+    /// The plugin's own file, shipped with it.
+    Bundled,
+    /// The data folder's file (`data/scenarios/<map>.toml`): made or changed
+    /// on this server. It wins over the bundled one, even when it is empty.
+    Edited,
+}
+
 /// The current map's scenarios, in memory (read from disk on map start and
 /// by `!exreload`, written by the editor).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -110,40 +128,112 @@ pub struct Loaded {
     pub data: MapScenarios,
     /// Why the file couldn't be read (it is then never overwritten).
     pub error: Option<String>,
+    pub source: Source,
+    /// The plugin ships scenarios for this map (`!exreset` goes back to them).
+    pub has_bundled: bool,
+    /// The files they were read from, as they were then: a change on disk (a
+    /// hand edit, bundled files added by an update) is read again.
+    pub stamp: Stamp,
 }
 
-/// The loaded scenarios (read now if they belong to another map).
+/// Modified time (ns) and size of a file, None if it isn't there.
+fn file_stamp(path: &std::path::Path) -> Option<(u64, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    Some((modified, m.len()))
+}
+
+/// What the data folder's and the bundled file of a map look like on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    data: Option<(u64, u64)>,
+    bundled: Option<(u64, u64)>,
+}
+
+/// The current [`Stamp`] of `map`'s scenario files (two stats, no reads).
+pub fn stamp(ctx: &Ctx, map: &str) -> Stamp {
+    let name = spawns::file_name(FOLDER, map);
+    Stamp { data: ctx.files().path(&name).ok().and_then(|p| file_stamp(&p)), bundled: file_stamp(&ctx.plugin_dir().join(&name)) }
+}
+
+/// The loaded scenarios (read now if they belong to another map, or if the
+/// files changed on disk since: the cache lives in kv and survives reloads).
 pub fn scenarios(ctx: &Ctx) -> Loaded {
+    let map = ctx.map_name();
     match ctx.kv().get::<Loaded>(K_SCENARIOS) {
-        Some(l) if l.map == ctx.map_name() => l,
+        Some(l) if l.map == map && l.stamp == stamp(ctx, &map) => l,
         _ => reload(ctx),
     }
 }
 
-/// Reads the map's scenario file.
+/// The scenarios shipped in `plugin_dir` for `map` (`scenarios/<map>.toml`),
+/// None if there are none.
+pub fn bundled_in(plugin_dir: &std::path::Path, map: &str) -> std::result::Result<Option<MapScenarios>, String> {
+    let name = spawns::file_name(FOLDER, map);
+    match std::fs::read_to_string(plugin_dir.join(&name)) {
+        Ok(text) => toml::from_str(&text).map(Some).map_err(|e| format!("{name} (bundled): {}", e.message())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{name} (bundled): {e}")),
+    }
+}
+
+/// Whether the data folder has a file for `map` (an admin's, even an empty one).
+pub fn edited(ctx: &Ctx, map: &str) -> bool {
+    ctx.files().exists(&spawns::file_name(FOLDER, map))
+}
+
+/// Reads the map's scenarios: the data folder's file, or if there is none
+/// the bundled one.
 pub fn reload(ctx: &Ctx) -> Loaded {
     let map = ctx.map_name();
-    let l = match spawns::load_as::<MapScenarios>(&ctx.files(), FOLDER, &map) {
-        Ok(data) => Loaded { map, data, error: None },
+    let stamp = stamp(ctx, &map);
+    let bundled = bundled_in(&ctx.plugin_dir(), &map);
+    let has_bundled = matches!(bundled, Ok(Some(_)));
+    let read = if edited(ctx, &map) {
+        spawns::load_as::<MapScenarios>(&ctx.files(), FOLDER, &map).map(|d| (d, Source::Edited))
+    } else {
+        bundled.map(|b| b.map_or_else(|| (MapScenarios::default(), Source::None), |d| (d, Source::Bundled)))
+    };
+    let l = match read {
+        Ok((data, source)) => Loaded { map, data, error: None, source, has_bundled, stamp },
         Err(e) => {
             warn!("can't read the scenarios: {e}");
-            Loaded { map, data: MapScenarios::default(), error: Some(e) }
+            Loaded { map, data: MapScenarios::default(), error: Some(e), source: Source::None, has_bundled, stamp }
         }
     };
     let _ = ctx.kv().set(K_SCENARIOS, &l);
     l
 }
 
-/// Keeps `data` as the map's scenarios and writes the file.
+/// Keeps `data` as the map's scenarios and writes the file in the data
+/// folder (also when it is empty: a map whose bundled scenarios were all
+/// deleted stays without them).
 pub fn store(ctx: &Ctx, data: MapScenarios) -> std::result::Result<(), String> {
     let l = scenarios(ctx);
     if let Some(e) = l.error {
         return Err(e);
     }
-    spawns::save_in_background(ctx, FOLDER, &l.map, &data, "", "save_failed")?;
-    let _ = ctx.kv().set(K_SCENARIOS, &Loaded { map: l.map, data, error: None });
+    let header = if l.has_bundled { BUNDLED_NOTE } else { "" };
+    spawns::save_in_background(ctx, FOLDER, &l.map, &data, header, "save_failed")?;
+    // The stamp of the files before the background write: once it lands, the
+    // next lookup reads the new file (the same scenarios) once.
+    let _ = ctx.kv().set(K_SCENARIOS, &Loaded { map: l.map, data, error: None, source: Source::Edited, has_bundled: l.has_bundled, stamp: l.stamp });
     Ok(())
 }
+
+/// Goes back to the bundled scenarios of this map: deletes the data folder's
+/// file and reads the bundled one. None (and nothing deleted) if the plugin
+/// ships none for this map.
+pub fn reset(ctx: &Ctx) -> std::result::Result<Option<Loaded>, String> {
+    let map = ctx.map_name();
+    if bundled_in(&ctx.plugin_dir(), &map)?.is_none() {
+        return Ok(None);
+    }
+    spawns::delete(&ctx.files(), FOLDER, &map)?;
+    Ok(Some(reload(ctx)))
+}
+
+const BUNDLED_NOTE: &str = "Executes scenarios, made with the in-game editor (csrs executes plugin).\nThe plugin ships scenarios for this map (from JamesIde/cs2-retake-executes, see its scenarios/SOURCES.md); this file replaces them.\nDelete it (or !exreset) to use the bundled ones again.";
 
 #[handler]
 fn save_failed(ctx: &mut Ctx, why: String) {
@@ -424,6 +514,8 @@ mod tests {
     use csrs::testing::TestServer;
     use csrs::weapons::alloc::RoundType;
 
+    use super::{MapScenarios, Site};
+
     const EN: &str = include_str!("lang/en.toml");
     const PT: &str = include_str!("lang/pt.toml");
     const SOURCES: [&str; 3] = [include_str!("plugin.rs"), include_str!("game.rs"), include_str!("editor.rs")];
@@ -552,13 +644,15 @@ mod tests {
     #[test]
     fn start_and_stop() {
         let t = TestServer::start();
+        // A map the plugin ships no scenarios for.
+        t.change_map("cs_office");
         let alice = t.player("Alice");
         assert!(!t.action(alice, "executes", &[]).ok, "needs executes.toggle");
         t.op(alice);
         let out = t.action(alice, "executes", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "mp_give_player_c4 0"), "the enter cfg ran");
-        assert!(t.printed_to(alice).iter().any(|l| l.contains("de_dust2")), "no scenarios on this map: {:?}", t.printed_to(alice));
+        assert!(t.printed_to(alice).iter().any(|l| l.contains("cs_office")), "no scenarios on this map: {:?}", t.printed_to(alice));
         assert!(!t.action(alice, "executes", &[]).ok, "already on");
         assert!(t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
         assert!(t.run(|ctx| super::game::round(ctx).scenario.is_none()), "waiting for players");
@@ -603,6 +697,139 @@ mod tests {
         let out = t.action(bob, "join", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.run(|ctx| super::game::roster(ctx).is_playing(&bob.slot)), "seated while there aren't enough players");
+    }
+
+    // --- the bundled scenarios ----------------------------------------------
+
+    /// The plugin folder's `scenarios/*.toml` (the folder `csrs test` gives the server).
+    fn bundled_files(t: &TestServer) -> Vec<String> {
+        let dir = t.run(|ctx| ctx.plugin_dir()).join(super::FOLDER);
+        let mut out: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".toml").map(str::to_string))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Every bundled file reads, and every scenario can be played by a full
+    /// server (9 players: 5 T, 4 CT) with grenades that fly.
+    #[test]
+    fn bundled_scenarios_are_sound() {
+        let t = TestServer::start();
+        let maps = bundled_files(&t);
+        for m in ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_overpass", "de_train"] {
+            assert!(maps.contains(&m.to_string()), "no bundled scenarios for {m}: {maps:?}");
+        }
+        let credits = include_str!("scenarios/SOURCES.md");
+        let dir = t.run(|ctx| ctx.plugin_dir());
+        for map in &maps {
+            let data = super::bundled_in(&dir, map).unwrap_or_else(|e| panic!("{e}")).expect("found");
+            assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in scenarios/SOURCES.md");
+            assert!(data.scenarios.len() >= 2, "{map}");
+            for site in [Site::A, Site::B] {
+                assert!(data.scenarios.iter().any(|s| s.site == site), "{map}: no {site:?} scenario");
+            }
+            let mut names = BTreeSet::new();
+            for s in &data.scenarios {
+                let what = format!("{map} '{}'", s.name);
+                assert!(names.insert(s.name.to_ascii_lowercase()), "{what}: the name twice");
+                assert_eq!(data.find(&s.name).map(|i| &data.scenarios[i].name), Some(&s.name), "{what}: the editor finds it by name");
+                assert!(s.playable(9) && s.playable(2), "{what}");
+                assert!(s.t_spawns.len() >= 5 && s.ct_spawns.len() >= 4, "{what}: {} T and {} CT spawns", s.t_spawns.len(), s.ct_spawns.len());
+                assert!(!s.grenades.is_empty(), "{what}: no utility");
+                for p in s.t_spawns.iter().chain(&s.ct_spawns) {
+                    assert!([p.pos.x, p.pos.y, p.pos.z].iter().all(|v| v.is_finite() && v.abs() < 16384.0), "{what}: {:?}", p.pos);
+                }
+                for g in &s.grenades {
+                    assert!(matches!(g.kind, GrenadeKind::Smoke | GrenadeKind::Flash), "{what}: {:?}", g.kind);
+                    assert!(g.pos.iter().all(|v| v.is_finite() && v.abs() < 16384.0), "{what}: {:?}", g.pos);
+                    let speed = g.velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    // Zero: a grenade put down where it pops (dust2's "mid-door-smoke-(instant)").
+                    assert!(speed < 2000.0 && (speed > 50.0 || speed == 0.0), "{what}: velocity {:?}", g.velocity);
+                    assert!(g.delay >= 0.0 && g.delay < 60.0, "{what}: delay {}", g.delay);
+                }
+            }
+        }
+    }
+
+    /// Waits for a background save of `map`'s file to land.
+    fn wait_for_file(t: &TestServer, map: &str) -> String {
+        let name = csrs::spawns::file_name(super::FOLDER, map);
+        std::iter::repeat_with(|| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            t.run(|ctx| ctx.files().read_string(&name).ok().flatten())
+        })
+        .take(100)
+        .flatten()
+        .next()
+        .unwrap_or_else(|| panic!("{name} was not written"))
+    }
+
+    #[test]
+    fn bundled_scenarios_until_an_admin_edits_them() {
+        use super::Source;
+        let t = TestServer::start();
+        let admin = t.player("Admin");
+        t.op(admin);
+        // de_dust2 comes with scenarios.
+        let bundled = t.run(|ctx| super::scenarios(ctx));
+        assert_eq!((bundled.source, bundled.has_bundled), (Source::Bundled, true));
+        assert!(bundled.data.scenarios.len() >= 4);
+        assert!(!t.run(|ctx| super::edited(ctx, "de_dust2")), "reading them writes nothing");
+        assert!(!t.action(admin, "exreset", &[]).ok, "nothing edited yet");
+        let v = t.action(admin, "exlist", &[]).view.expect("a view");
+        assert!(v.text.contains("James Ide"), "the list says where they come from: {}", v.text);
+        // An edit saves this map's own copy, which wins from then on.
+        let first = bundled.data.scenarios[0].name.clone();
+        assert!(t.action(admin, "exdelete", &[&first]).ok);
+        let file = wait_for_file(&t, "de_dust2");
+        assert!(!file.contains(&format!("name = \"{first}\"")), "{file}");
+        let l = t.run(|ctx| super::scenarios(ctx));
+        assert_eq!((l.source, l.data.scenarios.len()), (Source::Edited, bundled.data.scenarios.len() - 1));
+        let v = t.action(admin, "exlist", &[]).view.expect("a view");
+        assert!(v.rows.iter().any(|r| format!("{r:?}").contains("exreset")), "the way back: {:?}", v.rows);
+        // Every scenario deleted: the map stays without them.
+        t.run(|ctx| super::store(ctx, MapScenarios::default()).unwrap());
+        let name = csrs::spawns::file_name(super::FOLDER, "de_dust2");
+        for _ in 0..100 {
+            if t.run(|ctx| ctx.files().read_string(&name).unwrap()).is_some_and(|f| !f.contains("[[scenario]]")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        t.change_map("de_dust2");
+        assert!(t.run(|ctx| super::scenarios(ctx)).data.scenarios.is_empty(), "the bundled ones don't come back by themselves");
+        // The reset brings them back.
+        let out = t.action(admin, "exreset", &[]);
+        assert!(out.ok, "{}", out.message);
+        assert!(!t.run(|ctx| super::edited(ctx, "de_dust2")));
+        let l = t.run(|ctx| super::scenarios(ctx));
+        assert_eq!((l.source, l.data), (Source::Bundled, bundled.data));
+        // A map without bundled scenarios has nothing to go back to.
+        t.change_map("cs_office");
+        assert!(!t.action(admin, "exreset", &[]).ok);
+    }
+
+    /// The cache (kept across hot reloads) follows the files on disk.
+    #[test]
+    fn scenario_files_changed_on_disk_are_read_again() {
+        let t = TestServer::start();
+        t.change_map("cs_office");
+        assert!(t.run(|ctx| super::scenarios(ctx)).data.scenarios.is_empty());
+        let mut s = crate::scenario::Scenario::new("by hand", Site::A);
+        s.t_spawns.push(csrs::spawns::Spot::default());
+        s.ct_spawns.push(csrs::spawns::Spot::default());
+        let mut data = MapScenarios { scenarios: vec![s.clone()] };
+        t.run(|ctx| ctx.files().write("scenarios/cs_office.toml", csrs::spawns::to_toml(&data, "").unwrap()).unwrap());
+        assert_eq!(t.run(|ctx| super::scenarios(ctx)).data, data, "a file that appears is read");
+        s.name = "second".into();
+        data.scenarios.push(s);
+        t.run(|ctx| ctx.files().write("scenarios/cs_office.toml", csrs::spawns::to_toml(&data, "changed").unwrap()).unwrap());
+        assert_eq!(t.run(|ctx| super::scenarios(ctx)).data.scenarios.len(), 2, "a changed file is read again");
+        t.run(|ctx| ctx.files().remove("scenarios/cs_office.toml").unwrap());
+        assert!(t.run(|ctx| super::scenarios(ctx)).data.scenarios.is_empty());
     }
 
     #[test]

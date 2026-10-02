@@ -42,7 +42,7 @@ pub struct Settings {
     pub random_spawns: bool,
     /// Spawn points: "auto" (custom ones if the map has any, else the map's deathmatch spawns, else both teams' spawns), "custom", "deathmatch" or "team".
     pub spawn_source: String,
-    /// In team mode, spawn only on your own team's spawn points (spawn_source "team").
+    /// In team mode, spawn only on your own team's spawn points (the map's team spawns, and custom spawn points that have a team).
     pub team_mode_own_spawns: bool,
     /// Avoid spawn points closer than this (units) to an enemy.
     pub spawn_min_enemy_distance: f32,

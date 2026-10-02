@@ -1,0 +1,675 @@
+# Executes scenarios for de_overpass, bundled with the csrs executes plugin.
+# Converted from cs2-retake-executes by James Ide (MIT): plugins/Maps/de_overpass/de_overpass.json
+# (map config v0.0.1, last updated 31/05/2026)
+# at https://github.com/JamesIde/cs2-retake-executes/tree/9c4cb571df (fetched 2026-10-02). See SOURCES.md.
+# The site is taken from the round name; spin = velocity, as the source plugin throws them.
+# Edits made in game are saved to data/scenarios/de_overpass.toml, which is then used instead of this file.
+
+[[scenario]]
+name = "A Rush"
+site = "A"
+# Source round 1: "A Rush"
+
+[[scenario.t_spawns]]
+# party-1 (source spawn 6)
+x = -2837.13
+y = -1547.5
+z = 440.58
+pitch = 0.0
+yaw = 68.42
+
+[[scenario.t_spawns]]
+# party-2 (source spawn 7)
+x = -2598.35
+y = -1479.83
+z = 438.25
+pitch = 0.0
+yaw = 67.51
+
+[[scenario.t_spawns]]
+# long-1 (source spawn 8)
+x = -3847.25
+y = -1062.28
+z = 516.25
+pitch = 0.0
+yaw = 72.1
+
+[[scenario.t_spawns]]
+# party-4 (source spawn 9)
+x = -2979.32
+y = -1293.78
+z = 525.47
+pitch = 0.0
+yaw = 41.12
+
+[[scenario.t_spawns]]
+# party-5 (source spawn 10)
+x = -2706.33
+y = -1614.4
+z = 455.97
+pitch = 0.0
+yaw = 64.16
+
+[[scenario.ct_spawns]]
+# ct-close-bank-1 (source spawn 1)
+x = -2603.82
+y = 1102.13
+z = 484.03
+pitch = 0.0
+yaw = -47.04
+
+[[scenario.ct_spawns]]
+# ct-bank-1 (source spawn 2)
+x = -2693.48
+y = 1526.8
+z = 409.52
+pitch = 0.0
+yaw = -56.69
+
+[[scenario.ct_spawns]]
+# ct-truck-1 (source spawn 3)
+x = -1924.23
+y = 1034.57
+z = 484.03
+pitch = 0.0
+yaw = -129.13
+
+[[scenario.ct_spawns]]
+# ct-truck-2 (source spawn 4)
+x = -1780.49
+y = 719.63
+z = 484.03
+pitch = 0.0
+yaw = -151.83
+
+[[scenario.ct_spawns]]
+# ct-deep-bank-1 (source spawn 5)
+x = -2584.02
+y = 1637.61
+z = 366.03
+pitch = 0.0
+yaw = -99.03
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-2309.69, -847.08, 826.97]
+ang = [-52.89, 76.77, -6.15]
+velocity = [130.29, 628.78, 206.64]
+spin = [130.29, 628.78, 206.64]
+delay = 0.0
+name = "a-truck"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-2428.5, -1013.08, 858.43]
+ang = [-11.21, -91.39, 174.25]
+velocity = [-5.64, 585.99, 403.56]
+spin = [-5.64, 585.99, 403.56]
+delay = 0.0
+name = "a-bank"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-2484.61, -1007.88, 797.47]
+ang = [12.96, 88.98, -5.11]
+velocity = [-7.14, 522.34, 177.48]
+spin = [-7.14, 522.34, 177.48]
+delay = 0.0
+name = "a-site-prog"
+
+[[scenario]]
+name = "A Rush 2"
+site = "A"
+# Source round 2: "A Rush"
+
+[[scenario.t_spawns]]
+# party-1 (source spawn 16)
+x = -2837.13
+y = -1547.5
+z = 440.58
+pitch = 0.0
+yaw = 68.42
+
+[[scenario.t_spawns]]
+# party-2 (source spawn 17)
+x = -2598.35
+y = -1479.83
+z = 438.25
+pitch = 0.0
+yaw = 67.51
+
+[[scenario.t_spawns]]
+# long-1 (source spawn 18)
+x = -3847.25
+y = -1062.28
+z = 516.25
+pitch = 0.0
+yaw = 72.1
+
+[[scenario.t_spawns]]
+# party-4 (source spawn 19)
+x = -2979.32
+y = -1293.78
+z = 525.47
+pitch = 0.0
+yaw = 41.12
+
+[[scenario.t_spawns]]
+# party-5 (source spawn 20)
+x = -2706.33
+y = -1614.4
+z = 455.97
+pitch = 0.0
+yaw = 64.16
+
+[[scenario.ct_spawns]]
+# ct-bank-1 (source spawn 11)
+x = -2693.48
+y = 1526.8
+z = 409.52
+pitch = 0.0
+yaw = -56.69
+
+[[scenario.ct_spawns]]
+# ct-truck-2 (source spawn 12)
+x = -1780.49
+y = 719.63
+z = 484.03
+pitch = 0.0
+yaw = -151.83
+
+[[scenario.ct_spawns]]
+# ct-deep-bank-1 (source spawn 13)
+x = -2584.02
+y = 1637.61
+z = 366.03
+pitch = 0.0
+yaw = -99.03
+
+[[scenario.ct_spawns]]
+# ct-close-bank-1 (source spawn 14)
+x = -2603.82
+y = 1102.13
+z = 484.03
+pitch = 0.0
+yaw = -47.04
+
+[[scenario.ct_spawns]]
+# ct-truck-side-bathroom (source spawn 15)
+x = -2177.85
+y = 438.07
+z = 484.03
+pitch = 0.0
+yaw = 164.77
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-2294.34, -497.52, 855.35]
+ang = [-33.5, 81.61, -4.0]
+velocity = [30.63, 289.17, 354.15]
+spin = [30.63, 289.17, 354.15]
+delay = 0.0
+name = "a-truck-wall-1"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-2365.71, -494.14, 756.78]
+ang = [-1.0, -80.85, 173.3]
+velocity = [-71.36, 372.6, 358.3]
+spin = [-71.36, 372.6, 358.3]
+delay = 0.0
+name = "a-truck-wall-2"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-2319.02, -510.82, 804.99]
+ang = [81.54, -100.2, 165.73]
+velocity = [0.63, 317.84, 375.48]
+spin = [0.63, 317.84, 375.48]
+delay = 0.0
+name = "a-truck-wall-3"
+
+[[scenario]]
+name = "A Split"
+site = "A"
+# Source round 3: "A Split"
+
+[[scenario.t_spawns]]
+# long-1 (source spawn 26)
+x = -3847.25
+y = -1062.28
+z = 516.25
+pitch = 0.0
+yaw = 72.1
+
+[[scenario.t_spawns]]
+# long-2 (source spawn 27)
+x = -3576.75
+y = -1055.44
+z = 490.29
+pitch = 0.0
+yaw = 84.88
+
+[[scenario.t_spawns]]
+# long-3 (source spawn 28)
+x = -3396.51
+y = -917.45
+z = 492.03
+pitch = 0.0
+yaw = 119.1
+
+[[scenario.t_spawns]]
+# party-2 (source spawn 29)
+x = -2598.35
+y = -1479.83
+z = 438.25
+pitch = 0.0
+yaw = 67.51
+
+[[scenario.t_spawns]]
+# party-3 (source spawn 30)
+x = -2961.11
+y = -1451.91
+z = 525.97
+pitch = 0.0
+yaw = 56.95
+
+[[scenario.t_spawns]]
+# party-4 (source spawn 31)
+x = -2979.32
+y = -1293.78
+z = 525.47
+pitch = 0.0
+yaw = 41.12
+
+[[scenario.ct_spawns]]
+# ct-truck-side-bathroom (source spawn 21)
+x = -2177.85
+y = 438.07
+z = 484.03
+pitch = 0.0
+yaw = 164.77
+
+[[scenario.ct_spawns]]
+# ct-bank-1 (source spawn 22)
+x = -2693.48
+y = 1526.8
+z = 409.52
+pitch = 0.0
+yaw = -56.69
+
+[[scenario.ct_spawns]]
+# ct-deep-truck-1 (source spawn 23)
+x = -1890.65
+y = 1296.21
+z = 356.03
+pitch = 0.0
+yaw = -111.57
+
+[[scenario.ct_spawns]]
+# ct-close-bank-1 (source spawn 24)
+x = -2603.82
+y = 1102.13
+z = 484.03
+pitch = 0.0
+yaw = -47.04
+
+[[scenario.ct_spawns]]
+# ct-truck-1 (source spawn 25)
+x = -1924.23
+y = 1034.57
+z = 484.03
+pitch = 0.0
+yaw = -129.13
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-2365.71, -494.14, 756.78]
+ang = [-1.0, -80.85, 173.3]
+velocity = [-71.36, 372.6, 358.3]
+spin = [-71.36, 372.6, 358.3]
+delay = 0.0
+name = "a-truck-wall-2"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-2309.69, -847.08, 826.97]
+ang = [-52.89, 76.77, -6.15]
+velocity = [130.29, 628.78, 206.64]
+spin = [130.29, 628.78, 206.64]
+delay = 0.0
+name = "a-truck"
+
+[[scenario]]
+name = "B Rush"
+site = "B"
+# Source round 4: "B Rush"
+
+[[scenario.t_spawns]]
+# deep-short-1 (source spawn 38)
+x = -706.84
+y = -977.94
+z = 23.01
+pitch = 0.0
+yaw = 170.52
+
+[[scenario.t_spawns]]
+# deep-short-2 (source spawn 39)
+x = -785.55
+y = -977.86
+z = 23.56
+pitch = 0.0
+yaw = 168.28
+
+[[scenario.t_spawns]]
+# outside-monster-1 (source spawn 40)
+x = -289.13
+y = -1180.08
+z = 67.49
+pitch = 0.0
+yaw = 108.6
+
+[[scenario.t_spawns]]
+# outside-monster-2 (source spawn 41)
+x = -668.1
+y = -1446.73
+z = 149.03
+pitch = 0.0
+yaw = 80.02
+
+[[scenario.t_spawns]]
+# outside-monster-3 (source spawn 42)
+x = -146.12
+y = -1185.44
+z = 48.06
+pitch = 0.0
+yaw = 121.74
+
+[[scenario.ct_spawns]]
+# heaven-1 (source spawn 32)
+x = -1975.76
+y = 626.57
+z = 260.03
+pitch = 0.0
+yaw = -28.51
+
+[[scenario.ct_spawns]]
+# abc-1 (source spawn 33)
+x = -1962.03
+y = -318.42
+z = 132.03
+pitch = 0.0
+yaw = 4.07
+
+[[scenario.ct_spawns]]
+# b-water-1 (source spawn 34)
+x = -1475.08
+y = 427.56
+z = 18.18
+pitch = 0.0
+yaw = -25.96
+
+[[scenario.ct_spawns]]
+# b-water-2 (source spawn 35)
+x = -1568.21
+y = 139.49
+z = 88.99
+pitch = 0.0
+yaw = -20.67
+
+[[scenario.ct_spawns]]
+# close-barrels-1 (source spawn 36)
+x = -1181.96
+y = 486.39
+z = 53.47
+pitch = 0.0
+yaw = -79.66
+
+[[scenario.ct_spawns]]
+# mid-site-1 (source spawn 37)
+x = -1239.94
+y = 107.22
+z = 103.53
+pitch = 0.0
+yaw = -41.16
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1731.24, -455.12, 293.43]
+ang = [-3.88, 89.13, -7.6]
+velocity = [1.23, 438.44, 120.01]
+spin = [1.23, 438.44, 120.01]
+delay = 0.0
+name = "b-abc"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1732.18, -140.05, 329.23]
+ang = [16.62, 87.99, -6.5]
+velocity = [-0.28, 674.46, 40.67]
+spin = [-0.28, 674.46, 40.67]
+delay = 0.0
+name = "b-heaven"
+
+[[scenario]]
+name = "B Rush 2"
+site = "B"
+# Source round 5: "B Rush"
+
+[[scenario.t_spawns]]
+# con-1 (source spawn 48)
+x = -1788.68
+y = -1467.84
+z = 100.03
+pitch = 0.0
+yaw = 83.18
+
+[[scenario.t_spawns]]
+# deep-short-1 (source spawn 49)
+x = -706.84
+y = -977.94
+z = 23.01
+pitch = 0.0
+yaw = 170.52
+
+[[scenario.t_spawns]]
+# outside-monster-1 (source spawn 50)
+x = -289.13
+y = -1180.08
+z = 67.49
+pitch = 0.0
+yaw = 108.6
+
+[[scenario.t_spawns]]
+# outside-monster-2 (source spawn 51)
+x = -668.1
+y = -1446.73
+z = 149.03
+pitch = 0.0
+yaw = 80.02
+
+[[scenario.t_spawns]]
+# outside-monster-3 (source spawn 52)
+x = -146.12
+y = -1185.44
+z = 48.06
+pitch = 0.0
+yaw = 121.74
+
+[[scenario.ct_spawns]]
+# heaven-1 (source spawn 43)
+x = -1975.76
+y = 626.57
+z = 260.03
+pitch = 0.0
+yaw = -28.51
+
+[[scenario.ct_spawns]]
+# abc-1 (source spawn 44)
+x = -1962.03
+y = -318.42
+z = 132.03
+pitch = 0.0
+yaw = 4.07
+
+[[scenario.ct_spawns]]
+# b-water-1 (source spawn 45)
+x = -1475.08
+y = 427.56
+z = 18.18
+pitch = 0.0
+yaw = -25.96
+
+[[scenario.ct_spawns]]
+# close-barrels-1 (source spawn 46)
+x = -1181.96
+y = 486.39
+z = 53.47
+pitch = 0.0
+yaw = -79.66
+
+[[scenario.ct_spawns]]
+# mid-site-1 (source spawn 47)
+x = -1239.94
+y = 107.22
+z = 103.53
+pitch = 0.0
+yaw = -41.16
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-713.71, -1296.77, 499.11]
+ang = [-40.04, -67.3, 173.14]
+velocity = [-155.66, 351.51, 364.83]
+spin = [-155.66, 351.51, 364.83]
+delay = 0.0
+name = "b-short-bridge"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-746.14, -1169.52, 564.94]
+ang = [21.09, 109.23, -4.73]
+velocity = [-158.85, 420.11, 258.89]
+spin = [-158.85, 420.11, 258.89]
+delay = 0.0
+name = "b-mid-site"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1732.18, -140.05, 329.23]
+ang = [16.62, 87.99, -6.5]
+velocity = [-0.28, 674.46, 40.67]
+spin = [-0.28, 674.46, 40.67]
+delay = 0.0
+name = "b-heaven"
+
+[[scenario]]
+name = "B Split"
+site = "B"
+# Source round 6: "B Split"
+
+[[scenario.t_spawns]]
+# con-1 (source spawn 59)
+x = -1788.68
+y = -1467.84
+z = 100.03
+pitch = 0.0
+yaw = 83.18
+
+[[scenario.t_spawns]]
+# con-2 (source spawn 60)
+x = -1800.49
+y = -1634.99
+z = 100.03
+pitch = 0.0
+yaw = 83.68
+
+[[scenario.t_spawns]]
+# deep-short-1 (source spawn 61)
+x = -706.84
+y = -977.94
+z = 23.01
+pitch = 0.0
+yaw = 170.52
+
+[[scenario.t_spawns]]
+# outside-monster-1 (source spawn 62)
+x = -289.13
+y = -1180.08
+z = 67.49
+pitch = 0.0
+yaw = 108.6
+
+[[scenario.t_spawns]]
+# outside-monster-2 (source spawn 63)
+x = -668.1
+y = -1446.73
+z = 149.03
+pitch = 0.0
+yaw = 80.02
+
+[[scenario.ct_spawns]]
+# heaven-1 (source spawn 53)
+x = -1975.76
+y = 626.57
+z = 260.03
+pitch = 0.0
+yaw = -28.51
+
+[[scenario.ct_spawns]]
+# abc-1 (source spawn 54)
+x = -1962.03
+y = -318.42
+z = 132.03
+pitch = 0.0
+yaw = 4.07
+
+[[scenario.ct_spawns]]
+# b-water-1 (source spawn 55)
+x = -1475.08
+y = 427.56
+z = 18.18
+pitch = 0.0
+yaw = -25.96
+
+[[scenario.ct_spawns]]
+# b-water-2 (source spawn 56)
+x = -1568.21
+y = 139.49
+z = 88.99
+pitch = 0.0
+yaw = -20.67
+
+[[scenario.ct_spawns]]
+# close-barrels-1 (source spawn 57)
+x = -1181.96
+y = 486.39
+z = 53.47
+pitch = 0.0
+yaw = -79.66
+
+[[scenario.ct_spawns]]
+# mid-site-1 (source spawn 58)
+x = -1239.94
+y = 107.22
+z = 103.53
+pitch = 0.0
+yaw = -41.16
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-713.71, -1296.77, 499.11]
+ang = [-40.04, -67.3, 173.14]
+velocity = [-155.66, 351.51, 364.83]
+spin = [-155.66, 351.51, 364.83]
+delay = 0.0
+name = "b-short-bridge"
+
+[[scenario.grenades]]
+kind = "smoke"
+pos = [-1732.18, -140.05, 329.23]
+ang = [16.62, 87.99, -6.5]
+velocity = [-0.28, 674.46, 40.67]
+spin = [-0.28, 674.46, 40.67]
+delay = 0.0
+name = "b-heaven"

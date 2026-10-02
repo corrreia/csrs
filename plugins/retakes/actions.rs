@@ -40,7 +40,11 @@ pub fn start(ctx: &Ctx) -> Result<String, String> {
     }
     let set = state::spawn_set(ctx);
     if state::playable_sites(&set).is_empty() {
-        return Err(tr(ctx, "no_spawns", &[("map", &map), ("count", &set.len().to_string())]));
+        let mut msg = tr(ctx, "no_spawns", &[("map", &map), ("count", &set.len().to_string())]);
+        if let (state::Source::Edited, true) = state::spawn_source(ctx) {
+            msg = format!("{msg} {}", tr(ctx, "no_spawns_reset_hint", &[]));
+        }
+        return Err(msg);
     }
     enter(ctx);
     let by = ctx.caller().name();
@@ -283,7 +287,11 @@ fn retakeedit(ctx: &mut Ctx, #[param(title = "Markers on (skip: switch)")] on: O
     MARKERS.show(ctx, &set.spawns, marker_style);
     let count = |site: &str, team| set.of(site, Some(team)).len();
     let sites: Vec<String> = SITES.iter().map(|site| format!("{site}: {}T/{}CT", count(site, Team::Terrorist), count(site, Team::CounterTerrorist))).collect();
-    Ok(tr(ctx, "editor_on", &[("count", &set.len().to_string()), ("sites", &sites.join(", "))]))
+    let msg = tr(ctx, "editor_on", &[("count", &set.len().to_string()), ("sites", &sites.join(", "))]);
+    Ok(match source_text(ctx, &ctx.map_name()) {
+        Some(src) => format!("{msg} {src}"),
+        None => msg,
+    })
 }
 
 /// Save a spawn where you stand, looking where you look.
@@ -347,6 +355,31 @@ fn retakegoto(ctx: &mut Ctx, #[param(title = "Spawn id", min = 1)] id: u32) -> R
     Ok(tr(ctx, "spawn_teleported", &[("id", &id.to_string()), ("what", &spawn_desc(ctx, s))]))
 }
 
+/// Go back to the spawns that come with the plugin for this map: this map's
+/// edited spawns are deleted.
+#[action(group = "admin", permission = "retakes.admin", image = "i-undo", order = 45, danger, title = "Reset to bundled spawns", confirm = "Delete this map's edited spawns and use the ones bundled with the plugin?")]
+fn retakeresetspawns(ctx: &mut Ctx) -> Result<String, String> {
+    let map = ctx.map_name();
+    if !state::edited(ctx, &map) {
+        let key = if state::spawn_source(ctx).1 { "reset_already_bundled" } else { "reset_no_bundled" };
+        return Err(tr(ctx, key, &[("map", &map)]));
+    }
+    let set = state::reset_spawns(ctx).map_err(|e| tr(ctx, "spawn_save_failed", &[("error", &e)]))?.ok_or_else(|| tr(ctx, "reset_no_bundled", &[("map", &map)]))?;
+    refresh_markers(ctx);
+    let sites = state::playable_sites(&set).join(", ");
+    Ok(tr(ctx, "spawns_reset", &[("map", &map), ("count", &set.len().to_string()), ("sites", &sites)]))
+}
+
+/// Where the map's spawns come from, for the list and the editor.
+fn source_text(ctx: &Ctx, map: &str) -> Option<String> {
+    match state::spawn_source(ctx) {
+        (state::Source::Bundled, _) => Some(tr(ctx, "spawns_from_bundled", &[("map", map)])),
+        (state::Source::Edited, true) => Some(tr(ctx, "spawns_from_edited_bundled", &[("map", map)])),
+        (state::Source::Edited, false) => Some(tr(ctx, "spawns_from_edited", &[("map", map)])),
+        (state::Source::None, _) => None,
+    }
+}
+
 /// This map's spawns, by site.
 #[view(group = "admin", permission = "retakes.admin", image = "i-map_bombzone_b", order = 44, title = "Spawns")]
 fn retakespawns(ctx: &mut Ctx) -> View {
@@ -355,8 +388,15 @@ fn retakespawns(ctx: &mut Ctx) -> View {
     let mut v = View::new(tr(ctx, "view_spawns", &[("map", &map)]));
     let playable = state::playable_sites(&set);
     v = v.text(if playable.is_empty() { tr(ctx, "view_spawns_unplayable", &[]) } else { tr(ctx, "view_spawns_playable", &[("sites", &playable.join(", "))]) });
+    if let Some(src) = source_text(ctx, &map) {
+        v = v.text(src);
+    }
     if let Some(e) = state::spawn_error(ctx) {
         v = v.text(tr(ctx, "spawn_file_error", &[("map", &map), ("error", &e)]));
+    }
+    // Edited spawns of a map the plugin ships spawns for: the way back.
+    if let (state::Source::Edited, true) = state::spawn_source(ctx) {
+        v = v.row(Row::new(tr(ctx, "view_reset", &[])).subtitle(tr(ctx, "view_reset_sub", &[])).image(Image::icon("undo")).link(Link::new(tr(ctx, "view_reset", &[]), "retakeresetspawns", &[]).danger()));
     }
     if set.is_empty() {
         return v.empty(tr(ctx, "view_spawns_empty", &[]));

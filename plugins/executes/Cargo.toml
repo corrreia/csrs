@@ -9,3 +9,5 @@ description = "Executes: Terrorists execute onto a site with scripted utility wh
 capabilities = ["server_commands", "client_commands", "convars", "entities", "hooks"]
 
 [dependencies]
+# Reading the bundled scenarios/<map>.toml (the same version as the SDK).
+toml = "0.9"
