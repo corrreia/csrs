@@ -144,12 +144,19 @@ fn guns(ctx: &mut Ctx) -> View {
 fn top(ctx: &mut Ctx, #[param(default = "1", min = 1)] page: u32) -> View {
     let per = config::get(ctx).top_page_size.clamp(1, 50);
     let page = page.max(1);
-    // One more than a page, to know whether there is a next one.
+    // One more than a page, to know whether there is a next one (also when ranks can't count).
     let mut board = ratings::top(ctx, (page - 1) * per, per + 1);
     let more = board.len() > per as usize;
     board.truncate(per as usize);
     let me = ctx.caller().player().map(pid);
-    let mut v = View::new(tr(ctx, "view_top_title", &[("page", &page.to_string())])).empty(tr(ctx, "view_top_empty", &[]));
+    let title = match ratings::count(ctx) {
+        Some(total) => {
+            let pages = total.div_ceil(per as usize).max(1);
+            tr(ctx, "view_top_title_total", &[("page", &page.to_string()), ("pages", &pages.to_string()), ("total", &total.to_string())])
+        }
+        None => tr(ctx, "view_top_title", &[("page", &page.to_string())]),
+    };
+    let mut v = View::new(title).empty(tr(ctx, "view_top_empty", &[]));
     for r in &board {
         let mut row = Row::new(format!("#{} {}", r.position, r.name))
             .subtitle(tr(ctx, "view_top_row", &[("rating", &r.points.to_string()), ("wins", &r.kills.to_string()), ("losses", &r.deaths.to_string())]));
@@ -158,9 +165,15 @@ fn top(ctx: &mut Ctx, #[param(default = "1", min = 1)] page: u32) -> View {
         }
         v = v.row(row);
     }
-    if more {
-        let next = (page + 1).to_string();
-        v = v.row(Row::new(tr(ctx, "view_more", &[])).link(Link::new(tr(ctx, "view_next", &[]), "top", &[&next])));
+    if more || page > 1 {
+        let mut nav = Row::new(tr(ctx, if more { "view_more" } else { "view_last" }, &[]));
+        if page > 1 {
+            nav = nav.link(Link::new(tr(ctx, "view_prev", &[]), "top", &[&(page - 1).to_string()]));
+        }
+        if more {
+            nav = nav.link(Link::new(tr(ctx, "view_next", &[]), "top", &[&(page + 1).to_string()]).primary());
+        }
+        v = v.row(nav);
     }
     v
 }
@@ -230,4 +243,16 @@ fn arenaclear(ctx: &mut Ctx) -> Result<String> {
     let cfg = config::get(ctx);
     let found = arenas::refresh(ctx, &cfg);
     Ok(tr(ctx, "cleared", &[("sets", &n.to_string()), ("count", &found.arenas.len().to_string())]))
+}
+
+/// Reset every player's arena rating, record and best arena (ranks writes a backup of its "arena" scope first).
+#[action(group = "manage", permission = "arena.admin", image = "i-voterestartmatch", order = 14, danger, title = "Reset ratings", confirm = "Reset every player's arena rating? Ranks writes a backup first.")]
+fn arenareset(ctx: &mut Ctx) -> Result<String> {
+    match ratings::reset(ctx) {
+        Ok(n) => {
+            warn!("arena: {} reset the arena ratings ({n} players)", ctx.caller().name());
+            Ok(tr(ctx, "ratings_reset", &[("count", &n.to_string())]))
+        }
+        Err(e) => Err(tr(ctx, "ratings_reset_failed", &[("error", e.message())]).into()),
+    }
 }

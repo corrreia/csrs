@@ -43,7 +43,7 @@ plugin! {
 permissions! {
     "arena.toggle" => { default: op, description: "Start and stop the arena mode (!arena, !arenastop)" },
     "arena.use" => { default: true, description: "Arena preferences and the leaderboard (!guns, !top)" },
-    "arena.admin" => { default: op, description: "Define arenas per map (!arenaspawn, !arenaclear)" },
+    "arena.admin" => { default: op, description: "Define arenas per map and reset ratings (!arenaspawn, !arenaclear, !arenareset)" },
 }
 
 /// This plugin's key (its folder name), for the mode convention.
@@ -375,7 +375,7 @@ mod tests {
                 names.push(name.to_string());
             }
         }
-        assert_eq!(names.len(), 11, "{names:?}");
+        assert_eq!(names.len(), 12, "{names:?}");
         // No stale action keys either.
         for k in en.iter().filter(|k| k.starts_with("action.")) {
             let name = k.split('.').nth(1).unwrap();
@@ -471,6 +471,52 @@ mod tests {
             let out = t.command(p, alias);
             assert!(!out.is_empty() && !out.iter().any(|l| l.contains("unknown command")), "{alias}: {out:?}");
         }
+    }
+
+    #[test]
+    fn top_and_reset() {
+        let t = TestServer::start();
+        crate::ratings::mock_ranks(&t);
+        let (admin, a) = (t.player("Admin"), t.player("Alice"));
+        let key = std::env::var("CSRS_PLUGIN_KEY").unwrap_or_else(|_| "plugin".into());
+        t.set_convar(&csrs::manifest::setting_convar(&key, "top_page_size"), "2"); // csrs-check: ignore
+        let ids: Vec<u64> = (1..=5).map(|i| 76561198000000000 + i).collect();
+        t.run(|ctx| {
+            for w in &ids[1..] {
+                crate::ratings::duel(ctx, *w, ids[0], 24.0);
+                crate::ratings::reached(ctx, *w, 2);
+            }
+            crate::ratings::reached(ctx, crate::round::pid(a), 1);
+        });
+        // The total and the pages, from ranks' count.
+        let page = t.console("top 1").join("\n");
+        assert!(page.contains("page 1 of 3") && page.contains("5 players"), "{page}");
+        let last = t.console("top 3").join("\n");
+        assert!(last.contains("page 3 of 3") && last.contains("Last page"), "{last}");
+        // The reset: ranks' scope and the best arenas.
+        assert!(!t.action(a, "arenareset", &[]).ok, "needs arena.admin");
+        t.op(admin);
+        let out = t.action(admin, "arenareset", &[]);
+        assert!(out.ok && out.message.contains("5 players"), "{}", out.message);
+        let page = t.console("top 1").join("\n");
+        assert!(page.contains("0 players") && page.contains("Nobody"), "{page}");
+        t.advance(0.1);
+        t.run(|ctx| {
+            assert_eq!(crate::ratings::best(ctx, crate::round::pid(a)), 0, "online: now");
+            assert!(ids.iter().all(|id| crate::ratings::best(ctx, *id) == 0), "offline: in a batch");
+            // A best arena after the reset is kept, and found by the next reset.
+            crate::ratings::reached(ctx, ids[0], 3);
+            assert_eq!(crate::ratings::best(ctx, ids[0]), 3);
+        });
+        assert!(t.action(admin, "arenareset", &[]).ok);
+        t.advance(0.1);
+        assert_eq!(t.run(|ctx| crate::ratings::best(ctx, ids[0])), 0);
+        // Without ranks' exports, the reset says why.
+        drop(t);
+        let t2 = TestServer::start();
+        let admin = t2.player("Admin");
+        t2.op(admin);
+        assert!(!t2.action(admin, "arenareset", &[]).ok);
     }
 
     #[test]

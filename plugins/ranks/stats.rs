@@ -140,6 +140,12 @@ struct Scope {
     index: Option<Vec<Entry>>,
     /// Records changed since the index was last brought up to date.
     stale: HashSet<u64>,
+    /// Records of a reset still in the store, waiting for [`remove_records`]:
+    /// they read as missing (a player who plays before their batch is removed
+    /// starts again, instead of the old record coming back).
+    doomed: HashSet<u64>,
+    /// Resets whose records are still being removed (the scope stays in memory until then).
+    resets: u32,
 }
 
 #[derive(Default)]
@@ -180,6 +186,10 @@ fn sort(index: &mut [Entry]) {
 impl Scope {
     fn load<'a>(&'a mut self, ctx: &Ctx, scope: &str, sid: u64) -> Option<&'a mut Stats> {
         if !self.stats.contains_key(&sid) {
+            if self.doomed.remove(&sid) {
+                ctx.store().remove(&key(scope, sid));
+                return None;
+            }
             let s: Stats = ctx.store().get(&key(scope, sid))?;
             self.stats.insert(sid, s);
         }
@@ -284,7 +294,8 @@ pub fn get(ctx: &Ctx, scope: &str, sid: u64) -> Option<Stats> {
     with(|c| c.scopes.entry(scope.into()).or_default().load(ctx, scope, sid).cloned())
 }
 
-/// Changes a player's stats in memory (created with `start_points` when new):
+/// Changes a player's stats in memory (created with the scope's start points
+/// when new, `Settings::start_points_of`):
 /// `f` edits them, then points are kept at or above `min_points`, the name is
 /// updated (when given) and the record is saved at the next [`flush`].
 /// SteamID 0 (bots) has no stats: nothing happens.
@@ -296,7 +307,7 @@ pub fn update(ctx: &Ctx, scope: &str, sid: u64, name: &str, f: impl FnOnce(&mut 
     with(|cache| {
         let sc = cache.scopes.entry(scope.into()).or_default();
         if sc.load(ctx, scope, sid).is_none() {
-            sc.stats.insert(sid, Stats::new(c.start_points, name));
+            sc.stats.insert(sid, Stats::new(c.start_points_of(scope), name));
         }
         let s = sc.stats.get_mut(&sid).unwrap();
         let (before, kills_before) = (s.points, s.kills);
@@ -334,9 +345,9 @@ pub fn touch(ctx: &Ctx, scope: &str, sid: u64, name: &str) {
     }
 }
 
-/// The points of a player (`start_points` when they have none yet).
+/// The points of a player (the scope's start points when they have none yet).
 pub fn points(ctx: &Ctx, scope: &str, sid: u64) -> i64 {
-    get(ctx, scope, sid).map(|s| s.points).unwrap_or_else(|| config::cfg().start_points)
+    get(ctx, scope, sid).map(|s| s.points).unwrap_or_else(|| config::cfg().start_points_of(scope))
 }
 
 /// Writes every changed record and the leaderboards they are in, then drops
@@ -365,7 +376,7 @@ pub fn flush(ctx: &Ctx, online: &HashSet<u64>) -> usize {
             sc.stats.retain(|sid, _| online.contains(sid) || sc.dirty.contains(sid));
         }
         // Leaderboards of scopes nobody plays now don't need to stay in memory.
-        cache.scopes.retain(|_, sc| !sc.stats.is_empty() || !sc.dirty.is_empty());
+        cache.scopes.retain(|_, sc| !sc.stats.is_empty() || !sc.dirty.is_empty() || sc.resets > 0);
         if !new_scopes.is_empty() {
             let known = known_scopes(ctx, cache);
             let before = known.len();
@@ -434,6 +445,11 @@ pub fn position(ctx: &Ctx, scope: &str, sid: u64, min_kills: u32) -> (Option<u32
     })
 }
 
+/// How many players of a scope have at least `min_kills` (the size of its top list).
+pub fn ranked(ctx: &Ctx, scope: &str, min_kills: u32) -> u32 {
+    with(|cache| cache.scopes.entry(scope.into()).or_default().index(ctx, scope).iter().filter(|e| e.2 >= min_kills).count() as u32)
+}
+
 /// Deletes a player's stats in every scope. True if there were any.
 pub fn remove_player(ctx: &Ctx, sid: u64) -> bool {
     let all = scopes(ctx);
@@ -456,41 +472,82 @@ pub fn remove_player(ctx: &Ctx, sid: u64) -> bool {
     })
 }
 
-/// Forgets everything at once (memory, leaderboards, the list of scopes) and
-/// returns the player records still in the store, by scope, for the caller to
-/// remove a batch at a time ([`remove_records`]): until then they are only
-/// garbage nothing reads, except a returning player's record, which `wipe`
-/// removes right away for everyone in `online`.
-pub fn wipe(ctx: &Ctx, online: &HashSet<u64>) -> Vec<(String, Vec<u64>)> {
-    let all = scopes(ctx);
+/// Forgets everything at once (memory, leaderboards, the list of scopes).
+/// Returns how many records there were, and the player records still in the
+/// store, by scope, for the caller to remove a batch at a time
+/// ([`remove_records`]): until then they read as missing, and those of
+/// everyone in `online` are removed right away.
+pub fn wipe(ctx: &Ctx, online: &HashSet<u64>) -> (usize, Vec<(String, Vec<u64>)>) {
+    let mut n = 0;
     let mut left = Vec::new();
+    for scope in scopes(ctx) {
+        let (had, rest) = wipe_scope(ctx, &scope, online);
+        n += had;
+        left.push((scope, rest));
+    }
     with(|cache| {
-        for scope in &all {
-            let sc = cache.scopes.entry(scope.clone()).or_default();
-            let mut sids: Vec<u64> = sc.index(ctx, scope).iter().map(|e| e.0).collect();
-            sids.retain(|sid| {
-                if online.contains(sid) {
-                    ctx.store().remove(&key(scope, *sid));
-                    false
-                } else {
-                    true
-                }
-            });
-            ctx.store().remove(&index_key(scope));
-            left.push((scope.clone(), sids));
-        }
-        cache.scopes.clear();
         cache.known = Some(HashSet::new());
         ctx.store().remove(K_SCOPES);
     });
-    left
+    (n, left)
 }
 
-/// Removes these players' records of a scope from the store.
-pub fn remove_records(ctx: &Ctx, scope: &str, sids: &[u64]) {
-    for sid in sids {
-        ctx.store().remove(&key(scope, *sid));
-    }
+/// [`wipe`] for one scope: its memory and leaderboard go, and it leaves the
+/// list of scopes. Returns how many players it had, and the records still in
+/// the store (every player of the scope but those in `online`) for
+/// [`remove_records`], which must be called with `last` once they are all
+/// removed (unless none are left).
+pub fn wipe_scope(ctx: &Ctx, scope: &str, online: &HashSet<u64>) -> (usize, Vec<u64>) {
+    with(|cache| {
+        let mut sc = cache.scopes.remove(scope).unwrap_or_default();
+        // The leaderboard has every saved record (brought up to date with the unsaved ones).
+        let mut sids: Vec<u64> = sc.index(ctx, scope).iter().map(|e| e.0).collect();
+        let had = sids.len();
+        sids.retain(|sid| {
+            if online.contains(sid) {
+                ctx.store().remove(&key(scope, *sid));
+                false
+            } else {
+                true
+            }
+        });
+        ctx.store().remove(&index_key(scope));
+        // An empty leaderboard, so nothing reads the old one; the old records
+        // read as missing (with those of a reset still being removed).
+        let mut fresh = Scope { index: Some(Vec::new()), doomed: std::mem::take(&mut sc.doomed), resets: sc.resets, ..Default::default() };
+        if !sids.is_empty() {
+            fresh.doomed.extend(sids.iter().copied());
+            fresh.resets += 1;
+        }
+        if fresh.resets > 0 {
+            cache.scopes.insert(scope.to_string(), fresh);
+        }
+        let known = known_scopes(ctx, cache);
+        if known.remove(scope) {
+            let mut list: Vec<&String> = known.iter().collect();
+            list.sort();
+            let _ = ctx.store().set(K_SCOPES, &list);
+        }
+        (had, sids)
+    })
+}
+
+/// Removes these players' records of a scope from the store (a batch of what
+/// [`wipe_scope`] returned; `last` with the last batch): those still waiting
+/// since the reset, as a player who played since has a new record. If the
+/// plugin reloaded since, memory doesn't know which wait: all of them.
+pub fn remove_records(ctx: &Ctx, scope: &str, sids: &[u64], last: bool) {
+    with(|cache| {
+        let mut sc = cache.scopes.get_mut(scope).filter(|sc| sc.resets > 0);
+        for sid in sids {
+            if sc.as_mut().is_none_or(|sc| sc.doomed.remove(sid)) {
+                ctx.store().remove(&key(scope, *sid));
+            }
+        }
+        if last && let Some(sc) = sc {
+            sc.resets -= 1;
+        }
+    });
 }
 
 /// Every record of a scope (from the store, with unsaved changes), best first.
@@ -521,6 +578,8 @@ pub fn put_records(ctx: &Ctx, scope: &str, records: Vec<(u64, Stats)>) {
             }
             sc.dirty.remove(&sid);
             sc.stale.insert(sid);
+            // Imported after a reset of the scope: no longer one to remove.
+            sc.doomed.remove(&sid);
         }
         let index = sc.index(ctx, scope);
         let _ = ctx.store().set(&index_key(scope), index);

@@ -35,6 +35,7 @@ plugins use.
 | `!top [page]` | everyone | the leaderboard, `top_per_page` players a page |
 | `!stats [player]` | everyone | a player's stats: online players by name, anyone by SteamID; yours without a name |
 | `!ranks_reset <player>` | `ranks.admin` | delete one player's stats in every scope (confirms) |
+| `!ranks_resetscope <scope>` | `ranks.admin` | delete every player's stats in one scope (a mode's table, a map); writes a backup export of it first (confirms) |
 | `!ranks_resetall` | `ranks.admin` | delete everyone's stats; writes a backup export of every scope first (confirms) |
 | `!ranks_export [scope]` | `ranks.admin` | write a scope's stats to `data/exports/<scope>-export-<time>.json` |
 | `!ranks_import <file> [scope]` | `ranks.admin` | load an export back (replaces the stats of every player in it; confirms) |
@@ -53,6 +54,7 @@ section, with your rank and points; it opens the Ranks page.
 | `scope` | "global" | "global", "per_map", or "mode" (a table per running game mode: retakes, deathmatch...; "global" while none runs) |
 | `scope_name` | "" | keep stats in this table instead (a mode's cfg: `crs_ranks_scope_name retakes`) |
 | `start_points` / `min_points` | 1000 / 0 | where new players start, the floor |
+| `scope_start_points` | {} | where new players start in some scopes instead: a table, `[scope_start_points]` with `arena = 1500` (see below) |
 | `points_kill` / `points_death` | 5 / -3 | fixed mode |
 | `points_headshot` | 2 | bonus, both modes |
 | `points_assist` / `points_assist_flash` | 2 / 1 | |
@@ -72,14 +74,23 @@ section, with your rank and points; it opens the Ranks page.
 | `save_every_secs` | 60 | saves between round ends (modes without rounds) |
 | `ranks` | 18 ranks | `{ id, points, name, tag, color }`; `name = ""` uses the `rank_<id>` translation |
 
+`scope_start_points`, `pause_while` and `ranks` are lists and tables, so they
+are only in `config.toml` (no `crs_ranks_` variable). They are read when the
+plugin loads and when any other setting changes. Scope names in
+`scope_start_points` match like scopes do (`Arena` is `arena`). A start value
+only applies to records made after it is set. To start a scope again, reset it
+with `!ranks_resetscope`.
+
 ## Storage
 
 Stats live in the plugin store (`data/store.json`), one record per player and
 scope (`p:<scope>:<steamid>`), plus a leaderboard per scope (`i:<scope>`) and
 the list of scopes. Game events only change memory; records are written in
 batches at round end, map end, every `save_every_secs` and on unload, so a
-kill costs a hash-map update. All of it is in `stats.rs`, so a database can
-replace the store by changing that file only.
+kill costs a hash-map update. A reset (`!ranks_resetscope`, `!ranks_resetall`,
+`reset_scope`) removes the leaderboard at once and the player records 500 a
+frame. Until a record is removed it reads as missing. All of it is in
+`stats.rs`, so a database can replace the store by changing that file only.
 
 ## For other plugins
 
@@ -91,16 +102,19 @@ is the plugin's current scope; a mode with its own table names one.
 | Export | Request | Reply |
 |---|---|---|
 | `current_scope` | `()` | `String` |
-| `points` | `steamid: u64` | `i64` (current scope; `start_points` if none) |
+| `points` | `steamid: u64` | `i64` (current scope; its start points if none) |
 | `stats` | `{ steamid, scope? }` | `Option<RankInfo>`: rank id/level/name, position, ranked count, next rank, all stats |
 | `add_points` | `{ steamid, points, reason, scope? }` | new points (`reason` shown in chat; "" = silent) |
 | `rating` | `{ steamid, scope? }` | `i64` |
 | `set_rating` | `{ steamid, rating, scope? }` | `i64` |
 | `duel` | `{ winner, loser, scope?, k?, count_kill }` | `{ winner_rating, loser_rating, delta }` (ELO exchange) |
 | `top` | `{ scope?, offset, count }` | `[{ position, steamid, name, points, kills, deaths }]` |
+| `count` | `{ scope? }` | `usize`: the players on the scope's top list (with `min_kills`, like `top`). A `top` request works too |
+| `reset_scope` | `scope: String` | `usize`: deletes every player's stats in that scope (it must be named), after writing a backup export to `data/exports/<scope>-backup-<time>.json`; returns how many players it had |
 
 Changes in the current scope count like game events (round summary, rank ups,
-clan tag).
+clan tag). A player with no record in a scope has its start points
+(`scope_start_points`, else `start_points`).
 
 ## Inspired by / credits
 

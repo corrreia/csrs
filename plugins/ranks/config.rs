@@ -2,6 +2,7 @@
 //! a copy of them for the hot paths (`player_death` fires a lot: no file checks
 //! there). The copy is refreshed on load and on every settings change.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use csrs::prelude::*;
@@ -51,6 +52,9 @@ pub struct Settings {
     pub scope_name: String,
     /// Points a new player starts with.
     pub start_points: i64,
+    /// Start points of some scopes instead of `start_points`: scope name ->
+    /// points (`arena = 1500`, `retakes = 0`). Scopes not listed use `start_points`.
+    pub scope_start_points: BTreeMap<String, i64>,
     /// Points never go below this.
     pub min_points: i64,
     /// Points for a kill (fixed mode).
@@ -122,6 +126,7 @@ impl Default for Settings {
             scope: "global".into(),
             scope_name: String::new(),
             start_points: 1000,
+            scope_start_points: BTreeMap::new(),
             min_points: 0,
             points_kill: 5,
             points_death: -3,
@@ -178,6 +183,10 @@ impl Settings {
         self.mode.eq_ignore_ascii_case("elo")
     }
 
+    /// Where a new player of `scope` starts: its `scope_start_points`, else `start_points`.
+    pub fn start_points_of(&self, scope: &str) -> i64 {
+        self.scope_start_points.get(scope).copied().unwrap_or(self.start_points)
+    }
 }
 
 static CACHED: Mutex<Option<Arc<Settings>>> = Mutex::new(None);
@@ -196,5 +205,7 @@ pub fn reload(ctx: &Ctx) {
     });
     // The file may list ranks in any order; the code wants them lowest first.
     s.ranks.sort_by_key(|r| r.points);
+    // Scope names are store keys ("Arena" is "arena"): match them that way.
+    s.scope_start_points = std::mem::take(&mut s.scope_start_points).into_iter().map(|(k, v)| (crate::stats::clean_scope(&k), v)).collect();
     *CACHED.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(s));
 }

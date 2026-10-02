@@ -7,7 +7,12 @@
 //! The request and reply types copy the ones `plugins/ranks/exports.rs`
 //! documents (MessagePack with named fields; only the fields arena uses).
 //! The best arena a player reached is arena's own (ranks has no field for
-//! it): `best.<steamid>` in the plugin store.
+//! it): `best.<steamid>` in the plugin store, with the list of who has one
+//! (`best_ids`) so a reset can find them. `!arenareset` resets both: ranks'
+//! `reset_scope("arena")` and the best arenas.
+//!
+//! Where a new player starts is ranks' setting: `scope_start_points.arena`,
+//! else its `start_points` (arena has no start rating of its own).
 
 use csrs::prelude::*;
 
@@ -19,6 +24,8 @@ const RANKS: &str = "ranks";
 pub const SCOPE: &str = "arena";
 /// A rating to show when ranks can't be asked (its default start).
 const FALLBACK: i64 = 1000;
+/// Best-arena records removed per frame by a reset.
+const BATCH: usize = 500;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,6 +75,12 @@ pub struct TopReq {
     pub scope: Option<String>,
     pub offset: u32,
     pub count: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CountReq {
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -124,9 +137,17 @@ pub fn top(ctx: &Ctx, offset: u32, count: u32) -> Vec<TopEntry> {
     ctx.call(RANKS, "top", &TopReq { scope: Some(SCOPE.into()), offset, count }).unwrap_or_default()
 }
 
+/// How many players the leaderboard has (None: ranks can't say).
+pub fn count(ctx: &Ctx) -> Option<usize> {
+    ctx.call(RANKS, "count", &CountReq { scope: Some(SCOPE.into()) }).ok()
+}
+
 fn best_key(id: Pid) -> String {
     format!("best.{id}")
 }
+
+/// Plugin store: every player with a `best.<id>` record.
+const K_BEST_IDS: &str = "best_ids";
 
 /// The best (lowest) arena a player won or lost a rated fight in (0 = none yet).
 pub fn best(ctx: &Ctx, id: Pid) -> u32 {
@@ -138,10 +159,48 @@ pub fn reached(ctx: &Ctx, id: Pid, arena: u32) {
     let was = best(ctx, id);
     if arena > 0 && (was == 0 || arena < was) && !is_bot_pid(id) {
         let _ = ctx.store().set(&best_key(id), &arena);
+        if was == 0 {
+            let _ = ctx.store().update(K_BEST_IDS, |ids: &mut Vec<Pid>| ids.push(id));
+        }
     }
 }
 
-/// A stand-in for ranks in tests: ratings move 16 per duel, every duel is kept.
+/// Resets every rating and record (ranks' scope "arena", after ranks wrote a
+/// backup of it) and the best arenas. Returns how many players had a rating.
+pub fn reset(ctx: &Ctx) -> Result<usize> {
+    let n: usize = ctx.call(RANKS, "reset_scope", &SCOPE.to_string())?;
+    let mut ids: Vec<Pid> = ctx.store().get(K_BEST_IDS).unwrap_or_default();
+    ctx.store().remove(K_BEST_IDS);
+    // Who is here may fight before a batch reaches them: theirs go now.
+    let online: Vec<Pid> = ctx.players().map(crate::round::pid).collect();
+    ids.retain(|id| {
+        if online.contains(id) {
+            ctx.store().remove(&best_key(*id));
+            false
+        } else {
+            true
+        }
+    });
+    if !ids.is_empty() {
+        let _ = ctx.post("arena_clear_best", &ids);
+    }
+    Ok(n)
+}
+
+/// Removes best-arena records a batch per frame, so a big reset never stalls the server.
+#[handler]
+fn arena_clear_best(ctx: &mut Ctx, mut ids: Vec<Pid>) {
+    let rest = ids.split_off(ids.len().min(BATCH));
+    for id in ids {
+        ctx.store().remove(&best_key(id));
+    }
+    if !rest.is_empty() {
+        let _ = ctx.post("arena_clear_best", &rest);
+    }
+}
+
+/// A stand-in for ranks in tests: ratings move 16 per duel, every duel is kept;
+/// `count`, and `reset_scope` (which empties it), too.
 #[cfg(test)]
 pub fn mock_ranks(t: &csrs::testing::TestServer) -> std::sync::Arc<std::sync::Mutex<Vec<Duel>>> {
     use std::collections::BTreeMap;
@@ -164,6 +223,13 @@ pub fn mock_ranks(t: &csrs::testing::TestServer) -> std::sync::Arc<std::sync::Mu
     t.mock_export(RANKS, "rating", move |req: StatsReq| get(&tb, req.steamid).map(|s| s.points).unwrap_or(FALLBACK));
     let tb = table.clone();
     t.mock_export(RANKS, "stats", move |req: StatsReq| get(&tb, req.steamid).map(|stats| RankInfo { position: 1, stats }));
+    let tb = table.clone();
+    t.mock_export(RANKS, "count", move |_: CountReq| tb.lock().unwrap().len());
+    let tb = table.clone();
+    t.mock_export(RANKS, "reset_scope", move |scope: String| {
+        assert_eq!(scope, SCOPE);
+        std::mem::take(&mut *tb.lock().unwrap()).len()
+    });
     let tb = table;
     t.mock_export(RANKS, "top", move |req: TopReq| {
         let mut all: Vec<(u64, Stats)> = tb.lock().unwrap().iter().map(|(k, v)| (*k, v.clone())).collect();

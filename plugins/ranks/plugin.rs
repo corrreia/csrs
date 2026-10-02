@@ -3,7 +3,8 @@
 //! an ELO rating for kills), penalties for teamkills and suicides; rank names
 //! from point thresholds, rank-up announcements, an optional scoreboard clan
 //! tag; `!rank`, `!top`, `!stats <player>`, a Ranks tile in the Me section of
-//! `!menu`, and admin actions to reset, export and import.
+//! `!menu`, and admin actions to reset (a player, a scope, everyone), export
+//! and import.
 //!
 //! It is also the shared player-stats layer: other plugins (modes with their
 //! own ratings or scores) call its exports (`exports.rs`) instead of keeping
@@ -33,7 +34,7 @@ plugin! {
 
 permissions! {
     "ranks.use" => { default: true, description: "See your rank, the top list and players' stats (!rank, !top, !stats)" },
-    "ranks.admin" => { default: op, description: "Reset, export and import stats (!ranks_reset, !ranks_resetall, !ranks_export, !ranks_import)" },
+    "ranks.admin" => { default: op, description: "Reset, export and import stats (!ranks_reset, !ranks_resetscope, !ranks_resetall, !ranks_export, !ranks_import)" },
 }
 
 /// kv key: the save timer (timers survive reloads, so the old one is replaced).
