@@ -320,6 +320,117 @@ fn admin_reset_export_import() {
     assert!(!t.action(admin, "ranks_import", &["missing.json"]).ok);
 }
 
+#[test]
+fn scope_start_points() {
+    use crate::exports::{self, Duel, StatsReq};
+    let t = TestServer::start();
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    // config.toml: [scope_start_points] Arena = 1500 (names match like scopes).
+    // A table, not a console variable: read on load and on any settings change.
+    let path = t.config_path();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\n[scope_start_points]\n"), "{text}");
+    std::fs::write(&path, text.replace("\n[scope_start_points]\n", "\n[scope_start_points]\nArena = 1500\n")).unwrap();
+    t.run(|ctx| crate::config::reload(ctx));
+    let rating = |sid: u64, scope: &str| t.run(|ctx| exports::rating(ctx, StatsReq { steamid: sid, scope: Some(scope.into()) })).unwrap();
+    assert_eq!(rating(a.steamid(), "arena"), 1500, "before the first record too");
+    assert_eq!(rating(a.steamid(), "retakes"), 1000, "scopes not listed use start_points");
+    let r = t.run(|ctx| exports::duel(ctx, Duel { winner: a.steamid(), loser: b.steamid(), scope: Some("arena".into()), ..Default::default() })).unwrap();
+    assert_eq!((r.winner_rating, r.loser_rating), (1512, 1488), "new records start there");
+    // The plugin's own counting in a listed scope.
+    set(&t, "scope_name", "arena");
+    let c = t.player("Carol");
+    assert_eq!(t.run(|ctx| crate::stats::get(ctx, "arena", c.steamid())).unwrap().points, 1500);
+}
+
+#[test]
+fn count_and_reset_scope() {
+    use crate::exports::{self, CountReq, Duel, TopReq};
+    let t = TestServer::start();
+    let ps: Vec<Player> = ["P0", "P1", "P2"].iter().map(|n| t.player(n)).collect();
+    let duel = |w: Player, l: Player| {
+        t.run(|ctx| exports::duel(ctx, Duel { winner: w.steamid(), loser: l.steamid(), scope: Some("arena".into()), count_kill: true, ..Default::default() })).unwrap();
+    };
+    duel(ps[0], ps[1]);
+    duel(ps[0], ps[2]);
+    kill(&t, ps[1], ps[2], false);
+    let count = |scope: Option<&str>| t.run(|ctx| exports::count(ctx, CountReq { scope: scope.map(Into::into) })).unwrap();
+    assert_eq!((count(Some("arena")), count(None)), (3, 3));
+    // The same filter as top: only players with min_kills.
+    set(&t, "min_kills", "1");
+    assert_eq!(count(Some("arena")), 1);
+    let top = t.run(|ctx| exports::top(ctx, TopReq { scope: Some("arena".into()), ..Default::default() })).unwrap();
+    assert_eq!(top.len(), 1);
+    // A TopReq reads as a CountReq (what a caller paging the top list sends).
+    let bytes = rmp_serde::to_vec_named(&TopReq { scope: Some("arena".into()), offset: 10, count: 5 }).unwrap();
+    assert_eq!(rmp_serde::from_slice::<CountReq>(&bytes).unwrap().scope.as_deref(), Some("arena"));
+    set(&t, "min_kills", "0");
+    // An offline player's record, saved: removed in a batch after the reset.
+    let gone = ps[2].steamid();
+    t.event("round_end", &[("winner", 1.into())]);
+    t.disconnect(ps[2]);
+    t.event("round_end", &[("winner", 1.into())]);
+    assert!(t.run(|ctx| ctx.store().get::<Stats>(&format!("p:arena:{gone}"))).is_some());
+    // Resetting one scope leaves the others alone.
+    assert!(t.run(|ctx| exports::reset_scope(ctx, " ".into())).is_err(), "the scope must be named");
+    let n = t.run(|ctx| exports::reset_scope(ctx, "Arena".into())).unwrap();
+    assert_eq!(n, 3);
+    assert_eq!(count(Some("arena")), 0);
+    assert_eq!(t.run(|ctx| crate::stats::get(ctx, "global", ps[1].steamid())).unwrap().kills, 1);
+    assert_eq!(t.run(|ctx| crate::stats::scopes(ctx)), ["global"]);
+    assert!(t.run(|ctx| ctx.store().get::<Stats>(&format!("p:arena:{gone}"))).is_none(), "removed by the batch");
+    assert!(t.run(|ctx| ctx.store().get::<Vec<(u64, i64, u32)>>("i:arena")).is_none());
+    // Playing again after a reset starts from the start points, and stays.
+    duel(ps[1], ps[0]);
+    t.event("round_end", &[("winner", 1.into())]);
+    assert_eq!(t.run(|ctx| crate::stats::get(ctx, "arena", ps[1].steamid())).unwrap().points, 1012);
+    assert_eq!(count(Some("arena")), 2);
+    // The backup export.
+    let file = wait_for_file(&t, &t.temp_dir());
+    let export: crate::stats::Export = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!((export.scope.as_str(), export.players.len()), ("arena", 3));
+    assert!(file.to_string_lossy().contains("arena-backup-"), "{}", file.display());
+}
+
+/// Between a reset and the batch that removes a record, the record reads as
+/// missing, and a new one made meanwhile isn't removed by the batch.
+#[test]
+fn records_waiting_for_removal() {
+    use std::collections::HashSet;
+    let t = TestServer::start();
+    let (gone, back) = (76561198000000001, 76561198000000002);
+    t.run(|ctx| {
+        for sid in [gone, back] {
+            crate::stats::add_points(ctx, "arena", sid, "x", 50);
+        }
+        crate::stats::flush(ctx, &HashSet::new());
+        let (n, left) = crate::stats::wipe_scope(ctx, "arena", &HashSet::new());
+        assert_eq!((n, left.len()), (2, 2));
+        assert!(crate::stats::get(ctx, "arena", gone).is_none());
+        assert_eq!(crate::stats::points(ctx, "arena", gone), 1000);
+        // One plays again (saved, then gone from memory) before the batch runs.
+        crate::stats::add_points(ctx, "arena", back, "x", 7);
+        crate::stats::flush(ctx, &HashSet::new());
+        crate::stats::remove_records(ctx, "arena", &left, true);
+        assert!(ctx.store().get::<Stats>(&format!("p:arena:{gone}")).is_none());
+        assert_eq!(crate::stats::get(ctx, "arena", back).unwrap().points, 1007);
+        assert_eq!(crate::stats::ranked(ctx, "arena", 0), 1);
+    });
+}
+
+#[test]
+fn admin_reset_scope() {
+    let t = TestServer::start();
+    let (admin, a, b) = (t.player("Admin"), t.player("Alice"), t.player("Bob"));
+    kill(&t, a, b, false);
+    assert!(!t.action(a, "ranks_resetscope", &["global"]).ok, "needs ranks.admin");
+    t.grant(admin, "ranks.admin");
+    let out = t.action(admin, "ranks_resetscope", &["global"]);
+    assert!(out.ok && out.message.contains("3 players") && out.message.contains("global-backup-"), "{}", out.message);
+    // The current scope: online players start again.
+    assert_eq!((mem(&t, a).kills, mem(&t, a).points), (0, 1000));
+}
+
 /// The first export file, once the background thread wrote it.
 fn wait_for_file(t: &TestServer, dir: &std::path::Path) -> std::path::PathBuf {
     for _ in 0..300 {
@@ -427,7 +538,7 @@ fn keys_used_exist() {
         }
     }
     // Every action and view has a title and summary.
-    for name in ["rank", "ranks", "top", "stats", "ranks_reset", "ranks_resetall", "ranks_export", "ranks_import"] {
+    for name in ["rank", "ranks", "top", "stats", "ranks_reset", "ranks_resetscope", "ranks_resetall", "ranks_export", "ranks_import"] {
         for k in [format!("action.{name}"), format!("action.{name}.summary")] {
             assert!(en.contains(&k), "{k} missing");
         }

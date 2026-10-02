@@ -53,7 +53,7 @@ pub fn current_scope(ctx: &mut Ctx, _req: ()) -> Result<String> {
     Ok(stats::current_scope(ctx))
 }
 
-/// A player's points in the current scope (`start_points` if they have none).
+/// A player's points in the current scope (its start points if they have none).
 #[export]
 pub fn points(ctx: &mut Ctx, steamid: u64) -> Result<i64> {
     Ok(stats::points(ctx, &stats::current_scope(ctx), steamid))
@@ -188,4 +188,32 @@ pub fn top(ctx: &mut Ctx, req: TopReq) -> Result<Vec<TopEntry>> {
         .into_iter()
         .map(|p| TopEntry { position: p.position, steamid: p.steamid, name: p.stats.name, points: p.stats.points, kills: p.stats.kills, deaths: p.stats.deaths })
         .collect())
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CountReq {
+    pub scope: Option<String>,
+}
+
+/// How many players a scope's top list has (those with `min_kills`, like
+/// `top`). A `TopReq` reads as a `CountReq` too, so a caller can send the
+/// request of its `top` page.
+#[export]
+pub fn count(ctx: &mut Ctx, req: CountReq) -> Result<usize> {
+    let scope = scope_or_current(ctx, &req.scope);
+    Ok(stats::ranked(ctx, &scope, cfg().min_kills) as usize)
+}
+
+/// Deletes every player's stats in one scope (a mode resetting its ratings),
+/// after writing a backup export of it to `data/exports/`; returns how many
+/// players it had. The scope must be named ("" is refused, never the current
+/// one by accident).
+#[export]
+pub fn reset_scope(ctx: &mut Ctx, scope: String) -> Result<usize> {
+    if scope.trim().is_empty() {
+        return Err(Error::msg("name the scope to reset"));
+    }
+    let (n, _) = crate::actions::reset_scope(ctx, &stats::clean_scope(&scope));
+    Ok(n)
 }

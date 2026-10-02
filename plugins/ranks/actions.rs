@@ -1,5 +1,5 @@
 //! What people can do: `!rank`, the Ranks page, `!top`, `!stats <player>`,
-//! the admin actions (reset a player, reset everyone, export, import) and the
+//! the admin actions (reset a player, a scope or everyone, export, import) and the
 //! `!menu` tile. Each action or view is also a console command and an HTTP
 //! endpoint (`/api/ranks/<name>`).
 
@@ -248,7 +248,7 @@ fn ranks_menu(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     // Memory only (the record is loaded when the player joins).
     let scope = stats::current_scope(ctx);
     let s = stats::get(ctx, &scope, p.steamid());
-    let points = s.as_ref().map(|s| s.points).unwrap_or(c.start_points);
+    let points = s.as_ref().map(|s| s.points).unwrap_or(c.start_points_of(&scope));
     let level = s.as_ref().and_then(|s| stats::level(&c.ranks, s.points, s.kills, c.min_kills));
     let rank = text::rank_name(ctx, Some(p), level.map(|i| &c.ranks[i]));
     vec![
@@ -285,7 +285,7 @@ fn ranks_reset(ctx: &mut Ctx, #[param(title = "Player")] player: SteamId) -> Out
 }
 
 /// Delete everyone's stats, in every scope. A backup export is written first.
-#[action(group = "admin", title = "Reset everyone", image = "i-trash", permission = "ranks.admin", confirm = "Reset the stats of every player? A backup is exported first.", danger, order = 11)]
+#[action(group = "admin", title = "Reset everyone", image = "i-trash", permission = "ranks.admin", confirm = "Reset the stats of every player? A backup is exported first.", danger, order = 12)]
 fn ranks_resetall(ctx: &mut Ctx) -> Outcome {
     let ctx: &Ctx = ctx;
     game::save(ctx);
@@ -295,21 +295,30 @@ fn ranks_resetall(ctx: &mut Ctx) -> Outcome {
         files.push(write_export(ctx, stats::export(ctx, scope), "backup"));
     }
     let online: HashSet<u64> = game::online(ctx);
-    let left = stats::wipe(ctx, &online);
-    let n: usize = left.iter().map(|(_, v)| v.len()).sum::<usize>() + online.len();
+    let (n, left) = stats::wipe(ctx, &online);
     for (scope, sids) in left {
-        if !sids.is_empty() {
-            let _ = ctx.post("ranks_remove_batch", &(scope, sids));
-        }
+        remove_later(ctx, scope, sids);
     }
+    restart_online(ctx);
+    warn!("ranks: {} reset everyone's stats ({} scopes; backups: {})", ctx.caller().name(), scopes.len(), files.join(", "));
+    Outcome::ok(t(ctx, "ok_reset_all", &[("n", &n.to_string()), ("files", &files.join(", "))]))
+}
+
+/// Online players start again in the current scope (after a reset).
+fn restart_online(ctx: &Ctx) {
     let scope = stats::current_scope(ctx);
     for p in ctx.players().filter(|p| !p.is_bot()) {
         game::forget_round(p.steamid());
         stats::touch(ctx, &scope, p.steamid(), &p.name());
         game::apply_tag(ctx, p);
     }
-    warn!("ranks: {} reset everyone's stats ({} scopes; backups: {})", ctx.caller().name(), scopes.len(), files.join(", "));
-    Outcome::ok(t(ctx, "ok_reset_all", &[("n", &n.to_string()), ("files", &files.join(", "))]))
+}
+
+/// Removes the records a reset left in the store, a batch per frame from the next one.
+fn remove_later(ctx: &Ctx, scope: String, sids: Vec<u64>) {
+    if !sids.is_empty() {
+        let _ = ctx.post("ranks_remove_batch", &(scope, sids));
+    }
 }
 
 /// Removes old records a batch per frame, so a big reset never stalls the server.
@@ -317,10 +326,38 @@ fn ranks_resetall(ctx: &mut Ctx) -> Outcome {
 fn ranks_remove_batch(ctx: &mut Ctx, job: (String, Vec<u64>)) {
     let (scope, mut sids) = job;
     let rest = sids.split_off(sids.len().min(BATCH));
-    stats::remove_records(ctx, &scope, &sids);
+    stats::remove_records(ctx, &scope, &sids, rest.is_empty());
     if !rest.is_empty() {
         let _ = ctx.post("ranks_remove_batch", &(scope, rest));
     }
+}
+
+/// Deletes every player's stats in one scope, after writing a backup export of
+/// it: the records the store still has go a batch per frame. Returns how many
+/// players it had and the backup's file name. Used by `!ranks_resetscope` and
+/// the `reset_scope` export.
+pub fn reset_scope(ctx: &Ctx, scope: &str) -> (usize, String) {
+    game::save(ctx);
+    let file = write_export(ctx, stats::export(ctx, scope), "backup");
+    let (n, left) = stats::wipe_scope(ctx, scope, &game::online(ctx));
+    remove_later(ctx, scope.to_string(), left);
+    if scope == stats::current_scope(ctx) {
+        restart_online(ctx);
+    }
+    warn!("ranks: {} reset the stats of scope {scope} ({n} players; backup: {file})", ctx.caller().name());
+    (n, file)
+}
+
+/// Delete every player's stats in one scope (a mode's table, a map...). A backup export is written first.
+#[action(group = "admin", title = "Reset a scope", image = "i-voterestartmatch", permission = "ranks.admin", confirm = "Reset every player's stats in {scope}? A backup is exported first.", danger, order = 11)]
+fn ranks_resetscope(ctx: &mut Ctx, #[param(title = "Scope", presets_from = "crate::actions::scope_choices")] scope: String) -> Outcome {
+    let ctx: &Ctx = ctx;
+    if scope.trim().is_empty() {
+        return Outcome::err(t(ctx, "bad_scope", &[]));
+    }
+    let scope = stats::clean_scope(&scope);
+    let (n, file) = reset_scope(ctx, &scope);
+    Outcome::ok(t(ctx, "ok_reset_scope", &[("n", &n.to_string()), ("scope", &scope), ("file", &file)])).data(&serde_json::json!({ "scope": scope, "players": n, "backup": format!("exports/{file}") }))
 }
 
 /// Scopes with data, for the export form.
@@ -358,7 +395,7 @@ fn write_export(ctx: &Ctx, export: Export, kind: &str) -> String {
 }
 
 /// Save a scope's stats as JSON in the plugin's data/exports folder.
-#[action(group = "admin", title = "Export stats", image = "i-downloaded", permission = "ranks.admin", order = 12)]
+#[action(group = "admin", title = "Export stats", image = "i-downloaded", permission = "ranks.admin", order = 13)]
 fn ranks_export(ctx: &mut Ctx, #[param(title = "Scope", presets_from = "crate::actions::scope_choices")] scope: Option<String>) -> Outcome {
     let ctx: &Ctx = ctx;
     game::save(ctx);
@@ -370,7 +407,7 @@ fn ranks_export(ctx: &mut Ctx, #[param(title = "Scope", presets_from = "crate::a
 }
 
 /// Load stats from a JSON export in data/exports (replaces those players' stats).
-#[action(group = "admin", title = "Import stats", image = "i-voteloadbackup", permission = "ranks.admin", confirm = "Import {file}? It replaces the stats of every player in it.", danger, order = 13)]
+#[action(group = "admin", title = "Import stats", image = "i-voteloadbackup", permission = "ranks.admin", confirm = "Import {file}? It replaces the stats of every player in it.", danger, order = 14)]
 fn ranks_import(
     ctx: &mut Ctx,
     #[param(title = "File", presets_from = "crate::actions::export_files")] file: String,

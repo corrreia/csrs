@@ -71,16 +71,20 @@ in the UI, and as `POST /api/arena/<name>`.
 | `arenatype <rifle\|pistol\|awp\|knife> [on\|off]` | `arena.use` | Accept or refuse a round type (toggles without on/off) |
 | `arenarifle <weapon>` | `arena.use` | Your rifle (ak47, m4a1, m4a1_silencer, galilar, famas, aug, sg556) |
 | `arenapistol <weapon>` | `arena.use` | Your pistol (usp_silencer, hkp2000, glock, p250, fiveseven, tec9, cz75a, deagle, revolver, elite) |
-| `top [page]` (view; also `arenatop`) | `arena.use` | The arena leaderboard (from ranks' scope `arena`; ranks' `min_kills` applies to arena wins) |
+| `top [page]` (view; also `arenatop`) | `arena.use` | The arena leaderboard, with the number of players and pages (from ranks' scope `arena`; ranks' `min_kills` applies to arena wins) |
 | `arenalist` (view) | `arena.admin` (op) | This map's arenas and where they come from |
 | `arenadetect` | `arena.admin` | Find the arenas again |
 | `arenaspawn <arena> <t\|ct>` | `arena.admin` | Add your position as a spawn of a custom arena |
 | `arenaclear` | `arena.admin` | Delete this map's custom arenas |
+| `arenareset` | `arena.admin` | Reset every player's rating, record and best arena (confirms). Ranks writes a backup of its `arena` scope to its `data/exports/` first |
 
 `guns`, `prefs` and `top` are names other plugins have too (ranks has `!top`
 for its own leaderboard): they go to arena while the arena mode runs. The
-`arena…` names always reach arena. Ratings are reset with ranks' admin tools
-(`!ranks_reset <player>`, `!ranks_resetall`).
+`arena…` names always reach arena. `!arenareset` calls ranks'
+`reset_scope("arena")` and also deletes the best arenas, which arena keeps
+itself. Ranks' admin tools work too: `!ranks_resetscope arena` resets the
+ratings but not the best arenas, and `!ranks_reset <player>` resets one
+player in every scope.
 
 ### `!menu` tiles
 
@@ -113,12 +117,28 @@ for its own leaderboard): they go to arena while the arena mode runs. The
 | `round_end_delay_secs` | `1.5` | Pause after the last arena is decided, before the round ends |
 | `force_end_fallback_secs` | `3` | Then slay whoever is left if the round still hasn't ended |
 | `team_switch_delay_secs` | `0.5` | Wait after a round ends before moving players to their next teams |
-| `rating_k` | `24` | Elo K factor of an arena (the start rating is ranks' `start_points`) |
+| `rating_k` | `24` | Elo K factor of an arena |
 | `rate_bot_rounds` | `false` | Whether rounds against bots count |
 | `top_page_size` | `10` | Players per leaderboard page |
 | `ui_info` | `true` | Info panel: arena, opponent, round type, rating |
 | `publish_champion` | `true` | Publish `arena.champion` to the extensions |
 | `busy_while_playing` | `false` | Refuse to be replaced by another mode while arenas are being played |
+
+### The start rating
+
+Arena has no start rating setting (the old `start_rating`). A new
+player's rating is where ranks starts them in the `arena` scope. Set it in
+ranks' `config.toml`:
+
+```toml
+[scope_start_points]
+arena = 1500
+```
+
+Without that entry it is ranks' `start_points` (1000). A second setting in
+arena would only be a copy of ranks' one that could disagree with it, because
+ranks makes the record. A new value applies to players who don't have a rating
+yet. Run `!arenareset` to start everyone again.
 
 ## Code layout
 
@@ -126,7 +146,7 @@ for its own leaderboard): they go to arena while the arena mode runs. The
 - `round.rs`: the rounds in the game (teams, placing players, deciding arenas, ending rounds, results, the info panel)
 - `ladder.rs`: the ladder as pure functions (pairing, moving up and down, round type choice, time-outs)
 - `arenas.rs`: the current map's arenas (detected or custom)
-- `ratings.rs`: the calls to ranks (ratings, records, leaderboard) and the best arena
+- `ratings.rs`: the calls to ranks (ratings, records, leaderboard and its size, the reset) and the best arena
 - `actions.rs`: preferences, leaderboard, admin tools
 - From the SDK: `csrs::spawns` (map spawns, clustering, the per-map spawn
   file, teleport), `csrs::weapons` (weapon catalog, loadouts), `csrs::cfgfile`
