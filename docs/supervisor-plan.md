@@ -31,29 +31,62 @@ Different from the plan:
   `[plugins] timeout` passes.
 - **A csrs upgrade that doesn't load** (no `hello` within `startup`) is rolled
   back too, not only one that crashes.
-- `[updates.csrs]` is parsed but not used yet: `upgrade --when` decides.
+- `[updates.csrs]` decides when an upgrade restarts the server (unless
+  `upgrade --when` says otherwise), with its `max_wait`.
+- **Upgrading the supervisor without stopping the game** (a "later" item) is
+  built: `csrs server reload` re-executes the binary in the same process; the
+  pty and the game's pid are handed over, the core reconnects and sends its
+  holds and state again, and plugins whose build didn't change aren't loaded
+  again. `make deploy-supervisor` uses it.
+- **A Docker image** (`docker/Dockerfile`, a "later" item): the supervisor is the
+  entry point, CS2 and the instance live in a volume. Not built or run yet
+  (no Docker access on the dev machine).
 - Extensions shipped: csrs-webhook, csrs-discord, csrs-ntfy,
-  csrs-alertmanager, csrs-prometheus.
+  csrs-alertmanager, csrs-prometheus. An extension receives the event types
+  its `events` in csrs.toml lists (config `types` overrides them).
+- Unix socket paths are limited to about 100 characters: a long home needs a
+  shorter `[paths] run` (the supervisor says so).
 
-The unknowns of §13, as far as they are answered:
+The unknowns of §13, and what the live tests on the dev VM (CS2 1.41.8.8) showed:
 
 | Question | Answer |
 |---|---|
-| CS2 under a plain pty | works: console input and `quit` (verified on the dev VM; `tools/uitest.py` passes 27/27 through `csrs server exec`) |
-| Steam's UpToDateCheck | takes `PatchVersion` from `steam.inf` as is (`1.41.8.8`; verified) |
-| `servercfgfile` | exists in CS2 (verified) |
-| Frames while hibernating, `ServerHibernationUpdate` | the hook is in the shim; not tried live (the VM runs with `sv_hibernate_when_empty 0`) |
-| `tgkill(game thread, SIGABRT)` for hang dumps | tested against the fake game in CI; not yet live |
-| gdb dumps | not tried live; under Yama `ptrace_scope = 1` gdb (a child of the supervisor, not of the game) may be refused |
-| What the parent sees on a crash | the wait status and csrs's report; tested with the fake game, not yet with a real crash |
+| CS2 under a plain pty | works: console input, `quit` (graceful stop in 2 s); `tools/uitest.py` passes 27/27 through `csrs server exec` |
+| Steam's UpToDateCheck | takes `PatchVersion` from `steam.inf` as is (`1.41.8.8`) |
+| `servercfgfile` | exists in CS2 |
+| Frames while hibernating, `ServerHibernationUpdate` | no frames while hibernating; the hook fires both ways; the supervisor shows `hibernating` and doesn't restart (a false hang on waking was found and fixed: a phase change restarts the hang clock) |
+| Hang dumps | `cr_chaos hang 60`: caught 15 s after the last frame; gdb wrote every thread's stack (`hang-*.txt`; the VM has `ptrace_scope = 0`, and the game now allows its supervisor's children to attach under Yama 1); then SIGABRT to the game thread: csrs's report named the plugin and `chaos.rs:42` |
+| What the parent sees on a crash | the signal; csrs's report names the plugin; the supervisor symbolizes it right after (`chaos.rs:33`) |
 | SteamCMD while the server runs | not needed: the server is always stopped first |
-| `mp_backup_round_file` paths | not tried; match's recovery uses the prefix it already set |
+| `mp_backup_round_file` | match's prefix works: `match_<id>_roundNN.txt` in `game/csgo/` |
 
-Not yet verified on a live server: a real CS2 update through the supervisor,
-crash/hang recovery of the real game (quarantine, safe mode, vanilla), a csrs
-upgrade that rolls back, match recovery after a real crash, the private i386
-loader for SteamCMD (unit-tested; the VM has system 32-bit libraries), and the
-extensions against the real supervisor.
+Verified live on the dev VM:
+
+- crash → restart on the same map; the same plugin twice → **quarantined**
+  (everything else loaded); `quarantine release` loads it again;
+- hang → dump → restart with reason `hang`;
+- **holds**: `restart --when free` waited for a plugin's hold and restarted
+  right after its release;
+- a **CS2 update**, end to end (an older `PatchVersion` faked in steam.inf):
+  planned for an empty server, graceful stop, SteamCMD (validate), offline
+  gamedata check, start, live checks (selftest, gamedata, plugins), report
+  `RESULT: ok`, `update.finished`; the API answered 503 + state meanwhile;
+- a **csrs upgrade** (`make deploy`): report ok; a **broken package** (csrs.so not
+  an ELF): Metamod's failure seen in 7 s, rolled back, restarted, report with
+  the problems, `upgrade.rolled_back`;
+- **match recovery**: a live match (bots) crashed with `cr_chaos segv` came back
+  at its last round backup (1-0, round 2), paused, still holding restarts;
+- **supervisor reload**: same game pid, linked again, no plugin reloaded;
+  a config change (extensions) applied by a reload without touching the game;
+- **extensions**: csrs-webhook (to a local receiver), csrs-alertmanager (firing
+  on the crash, resolved on `server.started`, quarantine alert), csrs-prometheus
+  (`/metrics`, crash and restart counters).
+
+Not verified yet: safe mode and the vanilla fallback on the real game (only
+against the fake game), restart notices as players see them (needs a person in
+game), csrs-discord and csrs-ntfy against the real services, the private i386
+loader for SteamCMD on a system without 32-bit libraries (unit-tested), the
+Docker image.
 
 ---
 

@@ -28,6 +28,9 @@ fn main() {
 }
 ```
 
+The types passed to `run` are the extension's default: what the admin lists
+in `events` for it in csrs.toml (and the config key `types`) wins.
+
 `run` reconnects by itself and continues after the last event it handled
 (stored in the extension's state folder), so every event is delivered at
 least once. `csrs_ext::summary::describe(&event)` gives a title, text,
