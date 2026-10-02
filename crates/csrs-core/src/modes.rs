@@ -51,6 +51,47 @@ pub fn running_except(me: &str) -> Option<String> {
     keys.into_iter().find(|k| is_active(k))
 }
 
+/// What a mode plugin said this tick.
+#[derive(Clone, Copy)]
+pub struct Answer {
+    pub active: bool,
+    pub busy: bool,
+}
+
+/// Per-tick answers: (tick, key -> answer).
+static CACHE: Mutex<Option<(i32, HashMap<String, Answer>)>> = Mutex::new(None);
+
+/// The first mode plugin other than `except` for which `pick` holds, asking
+/// each plugin at most once per tick (menus ask from every tile). A plugin is
+/// never asked about itself, so nothing calls back into a plugin mid-call.
+pub fn cached_find(except: &str, pick: impl Fn(&Answer) -> bool) -> Option<String> {
+    let tick = unsafe { crate::ffi::shim_tickcount() };
+    let keys: Vec<String> = with_core(|c| c.plugins.loaded.iter().filter(|p| p.key != except && c.plugins.handler(&p.key, csrs_abi::HandlerKind::Export, ACTIVE).is_some()).map(|p| p.key.clone()).collect()).unwrap_or_default();
+    for key in keys {
+        let known = {
+            let mut g = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+            let (t, map) = g.get_or_insert_with(|| (tick, HashMap::new()));
+            if *t != tick {
+                *t = tick;
+                map.clear();
+            }
+            map.get(&key).copied()
+        };
+        // Asked outside the lock: the plugin may ask the host things itself.
+        let answer = known.unwrap_or_else(|| {
+            let a = Answer { active: is_active(&key), busy: is_busy(&key) };
+            if let Some((_, map)) = CACHE.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+                map.insert(key.clone(), a);
+            }
+            a
+        });
+        if pick(&answer) {
+            return Some(key);
+        }
+    }
+    None
+}
+
 /// A plugin's display name.
 pub fn title(key: &str) -> String {
     with_core(|c| c.plugins.get(key).map(|p| p.name.clone())).flatten().filter(|n| !n.is_empty()).unwrap_or_else(|| key.to_string())

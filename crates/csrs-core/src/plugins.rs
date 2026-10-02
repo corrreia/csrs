@@ -740,6 +740,11 @@ fn register(core: &mut Core, plugin: &Plugin) -> Vec<String> {
             HandlerKind::Command => {
                 let name = h.name.to_ascii_lowercase();
                 if let Some(existing) = core.commands.get(&name) {
+                    // csrs's own commands (`cr_restart`, `cr_plugins`...) are never shared.
+                    if existing.plugin.is_none() {
+                        warnings.push(format!("plugin '{}' command '{name}' is a csrs command; skipped", plugin.key));
+                        continue;
+                    }
                     // Shared names (`!r` in kz and surf): the plugin whose game mode is running gets it.
                     let note = format!("plugin '{}' shares the command '{name}' with plugin '{}': the one whose game mode is running gets it", plugin.key, existing.plugin_key);
                     crate::log::info(&note);

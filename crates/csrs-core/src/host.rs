@@ -810,6 +810,18 @@ unsafe extern "C" fn h_plugins_info(sink: Sink, ud: *mut c_void) {
 }
 
 /// The supervisor, for plugins (`csrs::server`): JSON in and out, see csrs-abi `SERVER_*`.
+unsafe extern "C" fn h_modes(query: u32, except: Str, sink: Sink, ud: *mut c_void) {
+    let except = unsafe { s(except) };
+    let found = match query {
+        csrs_abi::MODES_BUSY => crate::modes::cached_find(except, |m| m.busy),
+        csrs_abi::MODES_ACTIVE => crate::modes::cached_find(except, |m| m.active),
+        _ => None,
+    };
+    if let Some(key) = found {
+        unsafe { give(sink, ud, key.as_bytes()) }
+    }
+}
+
 unsafe extern "C" fn h_shutting_down() -> bool {
     crate::plugins::shutting_down()
 }
@@ -1084,6 +1096,7 @@ pub static HOST_API: HostApi = HostApi {
     plugins_info: h_plugins_info,
     server: h_server,
     shutting_down: h_shutting_down,
+    modes: h_modes,
 };
 
 #[cfg(test)]

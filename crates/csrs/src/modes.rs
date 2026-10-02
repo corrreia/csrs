@@ -48,13 +48,21 @@ fn others(ctx: &Ctx, me: &str) -> Vec<String> {
 }
 
 /// The plugin (key) whose game mode is running, if any; `me` is skipped.
-pub fn active(ctx: &Ctx, me: &str) -> Option<String> {
-    others(ctx, me).into_iter().find(|k| ctx.call::<(), bool>(k, ACTIVE, &()).unwrap_or(false))
+/// Cheap: the host asks each plugin at most once per tick.
+pub fn active(_ctx: &Ctx, me: &str) -> Option<String> {
+    ask(csrs_abi::MODES_ACTIVE, me)
 }
 
 /// The first other mode plugin that is busy (`mode_busy` true), by key.
-pub fn busy(ctx: &Ctx, me: &str) -> Option<String> {
-    others(ctx, me).into_iter().find(|k| ctx.call::<(), bool>(k, BUSY, &()).unwrap_or(false))
+/// Cheap: the host asks each plugin at most once per tick, so a menu tile
+/// can call it every time the menu opens.
+pub fn busy(_ctx: &Ctx, me: &str) -> Option<String> {
+    ask(csrs_abi::MODES_BUSY, me)
+}
+
+fn ask(query: u32, me: &str) -> Option<String> {
+    let key = crate::private::read_string(|sink, ud| unsafe { (crate::private::host().modes)(query, csrs_abi::Str::new(me), sink, ud) });
+    (!key.is_empty()).then_some(key)
 }
 
 /// Ends every other mode that isn't busy (`mode_stop`). Plugins without the
