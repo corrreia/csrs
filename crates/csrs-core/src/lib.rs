@@ -588,6 +588,27 @@ pub extern "C" fn rs_on_entity_output(output: *const c_char, caller: *mut c_void
 /// `CS_UM_CustomHudClicked`.
 const CUSTOM_HUD_CLICKED: i32 = 390;
 
+/// Console testing: the client's `CustomHudClicked` for `button` on the kit's
+/// entity, through the same entry point as a real click.
+pub fn simulate_hud_click(slot: i32, button: &str) -> bool {
+    fn varint(out: &mut Vec<u8>, mut v: u64) {
+        while v >= 0x80 {
+            out.push((v as u8 & 0x7f) | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+    let mut msg = Vec::new();
+    if let Some(h) = ui::entity_packed() {
+        msg.push(1 << 3);
+        varint(&mut msg, h.into());
+    }
+    msg.push(2 << 3 | 2);
+    varint(&mut msg, button.len() as u64);
+    msg.extend_from_slice(button.as_bytes());
+    rs_on_client_usermessage(slot, CUSTOM_HUD_CLICKED, msg.as_ptr().cast(), msg.len() as u32)
+}
+
 /// `CCSUsrMsg_CustomHudClicked { optional uint32 custom_hud_layout = 1; optional string button_id = 2; }`
 fn decode_hud_click(mut b: &[u8]) -> Option<(Option<u32>, String)> {
     fn varint(b: &mut &[u8]) -> Option<u64> {
@@ -630,6 +651,14 @@ fn decode_hud_click(mut b: &[u8]) -> Option<(Option<u32>, String)> {
 #[unsafe(no_mangle)]
 pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_void, size: u32) -> bool {
     guard("client usermessage", false, || {
+        let bytes: &[u8] = if data.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(data as *const u8, size as usize) } };
+        // The UI kit's clicks first: they don't depend on any plugin listening.
+        if kind == CUSTOM_HUD_CLICKED
+            && let Some((layout, button)) = decode_hud_click(bytes)
+            && ui::on_click(slot, layout, &button)
+        {
+            return true;
+        }
         let Some(targets) = with_core(|c| c.kind_targets.get(&(HandlerKind::ClientUserMessage as u32)).cloned()).flatten() else {
             return false;
         };
@@ -643,13 +672,6 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
                 .collect()
         })
         .unwrap_or_default();
-        let bytes: &[u8] = if data.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(data as *const u8, size as usize) } };
-        if kind == CUSTOM_HUD_CLICKED
-            && let Some((layout, button)) = decode_hud_click(bytes)
-            && ui::on_click(slot, layout, &button)
-        {
-            return true;
-        }
         dispatch::run_interceptors(
             &matching,
             || {

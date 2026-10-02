@@ -812,10 +812,9 @@ pub fn show_host_window(slot: i32, w: Window) {
     draw(slot, Parts { window: true, ..NONE });
 }
 
-/// Console testing: a click on `button` from `slot` on the kit's entity.
-pub fn simulate_click(slot: i32, button: &str) -> bool {
-    let h = with(|u| u.entity);
-    on_click(slot, h.map(to_packed), button)
+/// The kit's entity as clients name it in their clicks.
+pub fn entity_packed() -> Option<u32> {
+    with(|u| u.entity).map(to_packed)
 }
 
 /// Entity handles travel in net messages "packed" (CEntityHandle::ToPackedInt):
