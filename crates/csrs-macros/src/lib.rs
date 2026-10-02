@@ -295,6 +295,28 @@ pub fn on_map_start(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(attr, item, "MapStart", &[], ParamMode::FromCall, false)
 }
 
+/// Runs when the supervisor announces a planned restart or stop:
+/// `fn(ctx: &mut Ctx, n: &RestartNotice)` (`csrs::server::RestartNotice`).
+/// Sent once when it's planned and again at each countdown step.
+#[proc_macro_attribute]
+pub fn on_restart_notice(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand(attr, item, "RestartNotice", &[], ParamMode::FromCall, false)
+}
+
+/// Runs when a pending restart was called off:
+/// `fn(ctx: &mut Ctx, c: &NoticeCancelled)` (`csrs::server::NoticeCancelled`).
+#[proc_macro_attribute]
+pub fn on_notice_cancelled(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand(attr, item, "NoticeCancelled", &[], ParamMode::FromCall, false)
+}
+
+/// Runs right before a graceful stop of the server (restart, update, shutdown):
+/// `fn(ctx: &mut Ctx)`. Last chance to save and tell players. Not run on a crash.
+#[proc_macro_attribute]
+pub fn on_server_stopping(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand(attr, item, "ServerStopping", &[], ParamMode::FromCall, false)
+}
+
 /// Runs before a game event fires; return `HookResult::Handled` to block it,
 /// or modify it with the typed setters. `#[event_pre("player_death")]`, or
 /// infer the name from a typed event parameter.

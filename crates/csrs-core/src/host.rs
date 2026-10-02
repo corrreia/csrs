@@ -809,6 +809,11 @@ unsafe extern "C" fn h_plugins_info(sink: Sink, ud: *mut c_void) {
     }
 }
 
+// TODO(supervisor): real implementation in link.rs
+unsafe extern "C" fn h_server(_plugin: u32, _op: u32, _payload: Bytes, _sink: Sink, _ud: *mut c_void) -> i32 {
+    csrs_abi::SERVER_UNAVAILABLE
+}
+
 // --- capabilities ------------------------------------------------------------
 //
 // Each plugin gets its own copy of the table in which the functions of the
@@ -1012,6 +1017,7 @@ pub static HOST_API: HostApi = HostApi {
     perms_groups: h_perms_groups,
     perms_set_group: h_perms_set_group,
     plugins_info: h_plugins_info,
+    server: h_server,
 };
 
 #[cfg(test)]
