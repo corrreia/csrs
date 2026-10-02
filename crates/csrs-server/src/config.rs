@@ -28,6 +28,10 @@ pub struct Config {
     pub backups: Backups,
     pub logs: Logs,
     pub extensions: BTreeMap<String, Extension>,
+    /// More servers from the same install: `[instances.<name>]` holds what
+    /// differs from the settings above (`[instances.b.server] port = 27016`).
+    #[serde(skip_serializing)]
+    pub instances: BTreeMap<String, toml::Table>,
 }
 
 /// Where things live; relative paths are relative to the server home.
@@ -404,13 +408,53 @@ pub fn dur(s: &str, default: Duration) -> Option<Duration> {
 
 pub const SCOPES: &[&str] = &["events", "status", "actions", "hold", "restart", "console", "admin"];
 
+/// `over` on top of `base`, table by table.
+fn merge(base: &mut toml::Table, over: &toml::Table) {
+    for (k, v) in over {
+        match (base.get_mut(k), v) {
+            (Some(toml::Value::Table(b)), toml::Value::Table(o)) => merge(b, o),
+            _ => {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Config, String> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-            Err(e) => Err(format!("{}: {e}", path.display())),
+        Self::load_instance(path, None)
+    }
+
+    /// The settings of instance `name` (None: the default one, `[server] name`):
+    /// the file's settings with `[instances.<name>]` on top.
+    pub fn load_instance(path: &Path, name: Option<&str>) -> Result<Config, String> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let mut table: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let base: Config = toml::Table::try_into(table.clone()).map_err(|e: toml::de::Error| format!("{}: {e}", path.display()))?;
+        let Some(name) = name.filter(|n| *n != base.server.name) else { return Ok(base) };
+        let over = base.instances.get(name).ok_or_else(|| {
+            let known: Vec<String> = std::iter::once(base.server.name.clone()).chain(base.instances.keys().cloned()).collect();
+            format!("no instance '{name}' in {} (there is: {})", path.display(), known.join(", "))
+        })?;
+        let instances = table.remove("instances");
+        merge(&mut table, over);
+        let server = table.entry("server").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        if let Some(s) = server.as_table_mut() {
+            s.insert("name".into(), toml::Value::String(name.to_string()));
         }
+        if let Some(i) = instances {
+            table.insert("instances".into(), i);
+        }
+        toml::Table::try_into(table).map_err(|e: toml::de::Error| format!("{} [instances.{name}]: {e}", path.display()))
+    }
+
+    /// Every instance: the default one, then `[instances.*]`.
+    pub fn instance_names(&self) -> Vec<String> {
+        std::iter::once(self.server.name.clone()).chain(self.instances.keys().filter(|k| **k != self.server.name).cloned()).collect()
     }
 
     /// Everything wrong with the values (empty = fine).
@@ -602,6 +646,22 @@ mod tests {
         assert_eq!(c.extensions["discord"].config["webhook"].as_str(), Some("discord"));
         let bad: Config = toml::from_str("[extensions.x]\nenabled = true\nrun = \"x\"\nallow = [\"root\"]").unwrap();
         assert!(bad.problems()[0].contains("unknown scope"));
+    }
+
+    #[test]
+    fn instances_inherit_and_override() {
+        let dir = std::env::temp_dir().join(format!("csrs-inst-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("csrs.toml");
+        std::fs::write(&f, "[server]\nmaxplayers = 10\n[watchdog]\nhang = \"20s\"\n[instances.retake.server]\nport = 27016\nmap = \"de_inferno\"\n[instances.retake.api]\nbind = \"127.0.0.1:27081\"\n").unwrap();
+        let main = Config::load_instance(&f, None).unwrap();
+        assert_eq!((main.server.name.as_str(), main.server.port), ("main", 27015));
+        let r = Config::load_instance(&f, Some("retake")).unwrap();
+        assert_eq!((r.server.name.as_str(), r.server.port, r.server.maxplayers, r.server.map.as_str()), ("retake", 27016, 10, "de_inferno"));
+        assert_eq!((r.watchdog.hang.as_str(), r.api.bind.as_str()), ("20s", "127.0.0.1:27081"));
+        assert_eq!(main.instance_names(), vec!["main", "retake"]);
+        assert!(Config::load_instance(&f, Some("nope")).unwrap_err().contains("there is: main, retake"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

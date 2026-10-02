@@ -62,6 +62,10 @@ pub enum Req {
     Backup,
     /// Replace the supervisor with (a new version of) its binary; the game keeps running.
     Reexec { by: String },
+    /// Another instance on the same install updates CS2: stop for it (by our policy).
+    PeerUpdate { by: String, from: String },
+    /// Another instance installed a new csrs package (shared): restart with it (by our policy).
+    PeerUpgraded { by: String, from: String, to: String },
 }
 
 /// Background work finishing.
@@ -73,6 +77,8 @@ pub enum Job {
     Builds(crate::builds::Done),
     /// The plugins built before a start are ready.
     BuiltForStart(String),
+    /// Another instance's CS2 update finished: start now.
+    UpdateLockFree(StartReason),
     Backup(Result<String, String>),
 }
 
@@ -431,7 +437,7 @@ impl Sup {
     fn reexec(&mut self) -> Result<(), String> {
         use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
-        let handoff_path = self.home().run.join("handoff.json");
+        let handoff_path = self.home().run.join(format!("{}.handoff.json", self.home().name()));
         let holds: Vec<(String, String, String, u64)> = self.holds.iter().filter(|h| !h.from_core).map(|h| (h.id.clone(), h.by.clone(), h.reason.clone(), h.since)).collect();
         let fd = match &self.run {
             Run::Running(p) if p.stopping.is_none() => {
@@ -650,6 +656,20 @@ impl Sup {
 
     fn start_now(&mut self, reason: StartReason) {
         if matches!(self.run, Run::Running(_)) {
+            return;
+        }
+        // Another instance on this install is updating CS2: not while its files change.
+        if !update_lock_free(self.home()) {
+            info!("another instance is updating CS2 on this install: starting when it's done");
+            self.run = Run::Busy("waiting for another instance's CS2 update".into());
+            let (lock, tx) = (self.home().update_lock(), self.sh.tx.lock().unwrap().clone());
+            std::thread::spawn(move || {
+                if let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&lock) {
+                    use std::os::fd::AsRawFd;
+                    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH) };
+                }
+                let _ = tx.send(Ev::Job(Job::UpdateLockFree(reason)));
+            });
             return;
         }
         let (vanilla, safe_mode) = (self.saved.vanilla, self.saved.safe_mode);
@@ -1377,10 +1397,9 @@ impl Sup {
         let validate = home.cfg.updates.cs2.validate;
         let tx = self.sh.tx.lock().unwrap().clone();
         let sh = self.sh.clone();
+        let from2 = from.clone();
         std::thread::spawn(move || {
-            let result = crate::steam::install(&home, &mut |l| crate::util::log("info", l)).and_then(|_| crate::steam::app_update(&home, validate, &mut |l| {
-                sh.console.push(&format!("[steamcmd] {l}"));
-            }));
+            let result = update_install(&home, validate, &sh, &from2);
             let _ = tx.send(Ev::Job(Job::UpdateDone { result, from }));
         });
     }
@@ -1420,6 +1439,12 @@ impl Sup {
                 }
             }
             Job::Gdb => {}
+            Job::UpdateLockFree(reason) => {
+                if matches!(self.run, Run::Busy(_)) {
+                    self.run = Run::Stopped(String::new());
+                    self.start_now(reason);
+                }
+            }
             Job::BuiltForStart(summary) => {
                 if let Run::Building { reason, .. } = &self.run {
                     let reason = reason.clone();
@@ -1610,6 +1635,14 @@ impl Sup {
                     let reason = format!("csrs {} -> {v}", prev.clone().unwrap_or_else(|| "-".into()));
                     self.checks = Some(Checks { kind: "upgrade".into(), from: prev.clone().unwrap_or_default(), to: v.clone(), lines: vec![format!("csrs upgrade {reason} ({})", crate::util::timestamp(unix_now()))], pending: Vec::new(), problems: 0, deadline: now() + Duration::from_secs(900) });
                     self.offline_gamedata_check();
+                    // The other instances on this install share the package.
+                    let peers = self.home().peers();
+                    let (name, from_v, to_v) = (self.home().name().to_string(), prev.clone().unwrap_or_default(), v.clone());
+                    std::thread::spawn(move || {
+                        for p in peers {
+                            let _ = crate::http::unix_request(&p.control_socket(), "POST", "/api/supervisor/peer-upgraded", Some(&json!({"by": name, "from": from_v, "to": to_v})));
+                        }
+                    });
                     let deadline = if when == When::Now { None } else { dur(&self.home().cfg.updates.csrs.max_wait, Duration::from_secs(7200)).map(|d| unix_now() + d.as_secs()) };
                     self.plan("upgrade", when, deadline, &reason, &by, After::Restart(StartReason::Upgrade { package: "csrs".into(), from: prev.unwrap_or_default(), to: v.clone() }));
                     ok(format!("csrs {v} installed; the server restarts with it ({})", when.as_str()))
@@ -1692,6 +1725,29 @@ impl Sup {
             Req::Backup => {
                 self.backup();
                 ok("backing up".into())
+            }
+            Req::PeerUpdate { by, from } => {
+                if self.planned.as_ref().is_some_and(|p| p.kind == "update") || matches!(self.run, Run::Busy(_)) {
+                    return ok("already updating".into());
+                }
+                if !matches!(self.run, Run::Running(_)) {
+                    return ok("not running".into());
+                }
+                let u = self.home().cfg.updates.cs2.clone();
+                let deadline = dur(&u.max_wait, Duration::from_secs(7200)).map(|d| unix_now() + d.as_secs());
+                let when = crate::config::policy_when(&u.policy);
+                self.plan("update", when, deadline, &format!("CS2 update (instance {by} updates the install)"), &by, After::Update { from });
+                ok("stopping for the update".into())
+            }
+            Req::PeerUpgraded { by, from, to } => {
+                if !matches!(self.run, Run::Running(_)) {
+                    return ok("not running: the next start uses it".into());
+                }
+                let u = self.home().cfg.updates.csrs.clone();
+                let deadline = dur(&u.max_wait, Duration::from_secs(7200)).map(|d| unix_now() + d.as_secs());
+                let when = crate::config::policy_when(&u.policy);
+                self.plan("upgrade", when, deadline, &format!("csrs {from} -> {to} (installed by instance {by})"), &by, After::Restart(StartReason::Upgrade { package: "csrs".into(), from, to }));
+                ok("restarting with it".into())
             }
             Req::Reexec { by } => {
                 info!("{by} asked for a supervisor reload");
@@ -1785,6 +1841,56 @@ impl Sup {
         }
         v
     }
+}
+
+/// Nobody updates the CS2 install right now.
+fn update_lock_free(home: &Home) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(home.update_lock()) else { return true };
+    // Closing the file drops the lock again.
+    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) == 0 }
+}
+
+/// Updates the CS2 install. The instance that gets the install's lock does it,
+/// after the other instances on it stopped (each by its own policy); the
+/// others wait for it and start on the new files.
+fn update_install(home: &Home, validate: bool, sh: &Shared, from: &str) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(home.update_lock()).map_err(|e| format!("{}: {e}", home.update_lock().display()))?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        sh.console.push("[csrs] another instance is updating CS2 on this install: waiting for it");
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH) };
+        return Ok(());
+    }
+    let peers = home.peers();
+    for p in &peers {
+        let _ = crate::http::unix_request(&p.control_socket(), "POST", "/api/supervisor/peer-update", Some(&json!({"by": home.name(), "from": from})));
+    }
+    // Every other instance on the install must be stopped before files change.
+    let limit = dur(&home.cfg.updates.cs2.max_wait, Duration::from_secs(7200)).unwrap_or(Duration::from_secs(7200)) + Duration::from_secs(900);
+    let start = Instant::now();
+    loop {
+        let running: Vec<String> = peers
+            .iter()
+            .filter(|p| match crate::http::unix_request(&p.control_socket(), "GET", "/api/supervisor", None) {
+                Ok((_, v)) => !matches!(v["state"].as_str(), Some("busy" | "stopped")),
+                Err(_) => false,
+            })
+            .map(|p| p.name().to_string())
+            .collect();
+        if running.is_empty() {
+            break;
+        }
+        if start.elapsed() > limit {
+            return Err(format!("instance(s) {} didn't stop for the update", running.join(", ")));
+        }
+        sh.console.push(&format!("[csrs] waiting for {} to stop before updating CS2", running.join(", ")));
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    crate::steam::install(home, &mut |l| crate::util::log("info", l))?;
+    crate::steam::app_update(home, validate, &mut |l| {
+        sh.console.push(&format!("[steamcmd] {l}"));
+    })
 }
 
 fn reason_name(r: &StartReason) -> &'static str {

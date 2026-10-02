@@ -12,7 +12,10 @@ use crate::http::{unix_request, unix_stream};
 
 pub const USAGE: &str = "csrs server: run a CS2 server with csrs (the supervisor)
 
-usage: csrs server [--home <dir>] <command>
+usage: csrs server [--home <dir>] [--instance <name>] <command>
+
+  --home: the server home (default ~/csrs, or $CSRS_HOME)
+  --instance (-i): which server of the home (default: [server] name; or $CSRS_INSTANCE)
 
 setting up
   init [--game <CS2 install>] [--import <old addons/csrs>]
@@ -21,6 +24,9 @@ setting up
                           SteamCMD, CS2, Metamod, MultiAddonManager and csrs
   systemd [--user <name>] print a systemd unit that runs the supervisor
   config                  every setting in effect, and where it comes from
+  instances               the servers of this home and their state
+  instance add <name> [--port <n>] [--api <addr:port>]
+                          another server from the same CS2 install ([instances.<name>])
   check                   validate csrs.toml, the files, versions and gamedata
 
 running
@@ -84,11 +90,11 @@ impl Args {
     }
 }
 
-fn load(root: &Path) -> Result<Home, String> {
+fn load(root: &Path, instance: Option<&str>) -> Result<Home, String> {
     if !root.join("csrs.toml").exists() && !root.join("instances").exists() {
         return Err(format!("no server home at {} (csrs server init, or --home <dir>)", root.display()));
     }
-    Home::load(root)
+    Home::load_instance(root, instance)
 }
 
 fn call(home: &Home, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
@@ -115,6 +121,14 @@ pub fn main(args: &[String]) -> Result<(), String> {
             home_dir = Some(args.remove(i));
         }
     }
+    let mut instance: Option<String> = std::env::var("CSRS_INSTANCE").ok().filter(|s| !s.is_empty());
+    if let Some(i) = args.iter().position(|a| a == "--instance" || a == "-i") {
+        args.remove(i);
+        if i < args.len() {
+            instance = Some(args.remove(i));
+        }
+    }
+    let inst = instance.as_deref();
     let root = home::locate(home_dir.as_deref());
     let Some(cmd) = args.first().cloned() else {
         println!("{USAGE}");
@@ -133,25 +147,45 @@ pub fn main(args: &[String]) -> Result<(), String> {
             println!("next: csrs server --home {} install [--package <csrs package>]", root.display());
             Ok(())
         }
-        "install" => install(&root, rest),
-        "run" => crate::run(load(&root)?),
+        "install" => install(&root, inst, rest),
+        "run" => crate::run(load(&root, inst)?),
         "systemd" => {
             let a = Args::parse(rest, &["user"]);
-            let home = load(&root)?;
+            let home = load(&root, inst)?;
             let user = a.value("user").map(str::to_string).unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "cs2".into()));
             print!("{}", systemd_unit(&home, &user));
             eprintln!("\n# as root: save it as /etc/systemd/system/csrs-{}.service, then\n#   systemctl daemon-reload && systemctl enable --now csrs-{}", home.name(), home.name());
             Ok(())
         }
         "config" => {
-            let home = load(&root)?;
+            let home = load(&root, inst)?;
             print!("{}", crate::config::explain(&home.cfg, &home.config_file));
             Ok(())
         }
-        "check" => check(&root),
+        "check" => check(&root, inst),
+        "instances" => {
+            let home = load(&root, inst)?;
+            for name in home.cfg.instance_names() {
+                let h = Home::load_instance(&root, Some(&name))?;
+                let state = match unix_request(&h.control_socket(), "GET", "/api/supervisor", None) {
+                    Ok((_, v)) => format!("{} ({})", v["detail"].as_str().unwrap_or(""), v["map"].as_str().unwrap_or("-")),
+                    Err(_) => "supervisor not running".into(),
+                };
+                println!("{name:<12} port {:<6} {}  {state}", h.cfg.server.port, h.instance.display());
+            }
+            Ok(())
+        }
+        "instance" => match rest.first().map(String::as_str) {
+            Some("add") => {
+                let a = Args::parse(&rest[1..], &["port", "api"]);
+                let name = a.positional.first().ok_or("instance add <name> [--port <n>] [--api <addr:port>]")?;
+                instance_add(&root, name, a.value("port"), a.value("api"))
+            }
+            _ => Err("instance add <name> [--port <n>] [--api <addr:port>]".into()),
+        },
         "status" => {
             let a = Args::parse(rest, &[]);
-            let home = load(&root)?;
+            let home = load(&root, inst)?;
             let v = call(&home, "GET", "/api/supervisor", None)?;
             if a.flag("json") {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
@@ -160,42 +194,42 @@ pub fn main(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        "start" => say_call(&root, "POST", "/api/supervisor/start", json!({})),
-        "stop" => say_call(&root, "POST", "/api/supervisor/stop", json!({"reason": rest.join(" ")})),
-        "cancel" => say_call(&root, "POST", "/api/supervisor/cancel", json!({})),
+        "start" => say_call(&root, inst, "POST", "/api/supervisor/start", json!({})),
+        "stop" => say_call(&root, inst, "POST", "/api/supervisor/stop", json!({"reason": rest.join(" ")})),
+        "cancel" => say_call(&root, inst, "POST", "/api/supervisor/cancel", json!({})),
         "restart" => {
             let a = Args::parse(rest, &["when", "in"]);
-            say_call(&root, "POST", "/api/supervisor/restart", json!({"when": a.value("when").unwrap_or("now"), "in": a.value("in").unwrap_or(""), "reason": a.positional.join(" ")}))
+            say_call(&root, inst, "POST", "/api/supervisor/restart", json!({"when": a.value("when").unwrap_or("now"), "in": a.value("in").unwrap_or(""), "reason": a.positional.join(" ")}))
         }
         "update" => {
             let a = Args::parse(rest, &[]);
-            say_call(&root, "POST", "/api/supervisor/update", json!({"check": a.flag("check")}))
+            say_call(&root, inst, "POST", "/api/supervisor/update", json!({"check": a.flag("check")}))
         }
         "upgrade" => {
             let a = Args::parse(rest, &["from", "when"]);
             let from = a.value("from").ok_or("upgrade needs --from <package folder or .tar.gz>")?;
             let from = std::fs::canonicalize(from).map_err(|e| format!("{from}: {e}"))?;
-            say_call(&root, "POST", "/api/supervisor/upgrade", json!({"from": from.display().to_string(), "when": a.value("when").unwrap_or("")}))
+            say_call(&root, inst, "POST", "/api/supervisor/upgrade", json!({"from": from.display().to_string(), "when": a.value("when").unwrap_or("")}))
         }
-        "rollback" => say_call(&root, "POST", "/api/supervisor/rollback", json!({})),
-        "backup" => say_call(&root, "POST", "/api/supervisor/backup", json!({})),
-        "reload" => say_call(&root, "POST", "/api/supervisor/reload", json!({})),
+        "rollback" => say_call(&root, inst, "POST", "/api/supervisor/rollback", json!({})),
+        "backup" => say_call(&root, inst, "POST", "/api/supervisor/backup", json!({})),
+        "reload" => say_call(&root, inst, "POST", "/api/supervisor/reload", json!({})),
         "hold" => {
             let id = rest.first().ok_or("hold <id> <reason>")?;
-            say_call(&root, "POST", "/api/supervisor/hold", json!({"id": id, "reason": rest[1..].join(" ")}))
+            say_call(&root, inst, "POST", "/api/supervisor/hold", json!({"id": id, "reason": rest[1..].join(" ")}))
         }
-        "release" => say_call(&root, "POST", "/api/supervisor/release", json!({"id": rest.first().ok_or("release <id>")?})),
+        "release" => say_call(&root, inst, "POST", "/api/supervisor/release", json!({"id": rest.first().ok_or("release <id>")?})),
         "quarantine" => match rest.first().map(String::as_str) {
-            Some("release") => say_call(&root, "POST", "/api/supervisor/quarantine/release", json!({"plugin": rest.get(1).ok_or("quarantine release <plugin>")?})),
+            Some("release") => say_call(&root, inst, "POST", "/api/supervisor/quarantine/release", json!({"plugin": rest.get(1).ok_or("quarantine release <plugin>")?})),
             _ => {
-                let v = call(&load(&root)?, "GET", "/api/supervisor/crashes", None)?;
+                let v = call(&load(&root, inst)?, "GET", "/api/supervisor/crashes", None)?;
                 print_list(&v["quarantined"], |q| format!("{}  since {}  ({}; report {})", q["plugin"].as_str().unwrap_or(""), crate::util::timestamp(q["since"].as_u64().unwrap_or(0)), q["reason"].as_str().unwrap_or(""), q["report"].as_str().unwrap_or("")), "no quarantined plugins");
                 Ok(())
             }
         },
-        "crashes" if rest.first().map(String::as_str) == Some("clear") => say_call(&root, "POST", "/api/supervisor/crashes/clear", json!({})),
+        "crashes" if rest.first().map(String::as_str) == Some("clear") => say_call(&root, inst, "POST", "/api/supervisor/crashes/clear", json!({})),
         "crashes" => {
-            let v = call(&load(&root)?, "GET", "/api/supervisor/crashes", None)?;
+            let v = call(&load(&root, inst)?, "GET", "/api/supervisor/crashes", None)?;
             print_list(&v["crashes"], |c| {
                 let plugin = c["plugin"].as_str().filter(|p| !p.is_empty()).map(|p| format!(", plugin '{p}'")).unwrap_or_default();
                 format!("{}  {} {}{plugin}, after {}  {}", crate::util::timestamp(c["time"].as_u64().unwrap_or(0)), c["kind"].as_str().unwrap_or(""), c["signal"].as_str().unwrap_or(""), crate::util::format_duration(std::time::Duration::from_secs(c["uptime"].as_u64().unwrap_or(0))), c["report"].as_str().unwrap_or(""))
@@ -210,7 +244,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "extensions" => {
-            let v = call(&load(&root)?, "GET", "/api/supervisor/extensions", None)?;
+            let v = call(&load(&root, inst)?, "GET", "/api/supervisor/extensions", None)?;
             print_list(&v["extensions"], |e| {
                 let state = if e["running"] == true { format!("running (pid {}, up {})", e["pid"], crate::util::format_duration(std::time::Duration::from_secs(e["uptime"].as_u64().unwrap_or(0)))) } else { format!("NOT running: {}", e["error"].as_str().filter(|s| !s.is_empty()).or(e["last_exit"].as_str()).unwrap_or("")) };
                 format!("{}  {state}  restarts {}", e["name"].as_str().unwrap_or(""), e["restarts"])
@@ -218,9 +252,9 @@ pub fn main(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "plugins" => {
-            let home = load(&root)?;
+            let home = load(&root, inst)?;
             if rest.first().map(String::as_str) == Some("build") {
-                return say_call(&root, "POST", "/api/supervisor/plugins/build", json!({"key": rest.get(1).ok_or("plugins build <name>")?}));
+                return say_call(&root, inst, "POST", "/api/supervisor/plugins/build", json!({"key": rest.get(1).ok_or("plugins build <name>")?}));
             }
             let v = call(&home, "GET", "/api/supervisor/plugins", None)?;
             print_list(&v["plugins"], |p| {
@@ -235,7 +269,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
                 return Err("exec <console line>...".into());
             }
             let wait: f64 = a.value("wait").and_then(|w| w.parse().ok()).unwrap_or(1.5);
-            let v = call(&load(&root)?, "POST", "/api/supervisor/exec", Some(json!({"lines": a.positional, "wait": wait, "until": a.value("until")})))?;
+            let v = call(&load(&root, inst)?, "POST", "/api/supervisor/exec", Some(json!({"lines": a.positional, "wait": wait, "until": a.value("until")})))?;
             for l in v["output"].as_array().into_iter().flatten() {
                 println!("{}", l.as_str().unwrap_or(""));
             }
@@ -243,7 +277,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         }
         "logs" => {
             let a = Args::parse(rest, &["n"]);
-            let home = load(&root)?;
+            let home = load(&root, inst)?;
             let n: usize = a.value("n").and_then(|n| n.parse().ok()).unwrap_or(100);
             if a.flag("supervisor") {
                 let f = home.logs().join(format!("supervisor-{}.log", crate::util::today()));
@@ -268,7 +302,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         }
         "events" => {
             let a = Args::parse(rest, &["n", "types"]);
-            let home = load(&root)?;
+            let home = load(&root, inst)?;
             let types = a.value("types").unwrap_or("");
             let n: usize = a.value("n").and_then(|n| n.parse().ok()).unwrap_or(30);
             let v = call(&home, "GET", &format!("/api/events/recent?n={n}&types={}", crate::http::encode(types)), None)?;
@@ -285,13 +319,13 @@ pub fn main(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        "console" => console(&load(&root)?),
+        "console" => console(&load(&root, inst)?),
         other => Err(format!("unknown command '{other}'\n\n{USAGE}")),
     }
 }
 
-fn say_call(root: &Path, method: &str, path: &str, body: Value) -> Result<(), String> {
-    let v = call(&load(root)?, method, path, Some(body))?;
+fn say_call(root: &Path, inst: Option<&str>, method: &str, path: &str, body: Value) -> Result<(), String> {
+    let v = call(&load(root, inst)?, method, path, Some(body))?;
     say(&v);
     Ok(())
 }
@@ -404,7 +438,7 @@ Wants=network-online.target
 
 [Service]
 User={user}
-ExecStart={exe} server --home {home} run
+ExecStart={exe} server --home {home} --instance {name} run
 # SIGTERM goes to the supervisor only; it stops the game gracefully first.
 KillMode=mixed
 TimeoutStopSec=120
@@ -420,8 +454,8 @@ WantedBy=multi-user.target
     )
 }
 
-fn check(root: &Path) -> Result<(), String> {
-    let home = load(root)?;
+fn check(root: &Path, inst: Option<&str>) -> Result<(), String> {
+    let home = load(root, inst)?;
     let mut problems = home.cfg.problems();
     let mut ok = Vec::new();
     let pv = crate::game::patch_version(&home.csgo());
@@ -460,6 +494,17 @@ fn check(root: &Path) -> Result<(), String> {
     {
         problems.push(e);
     }
+    for p in home.peers() {
+        if p.cfg.server.port == home.cfg.server.port {
+            problems.push(format!("instances '{}' and '{}' both use port {}", home.name(), p.name(), p.cfg.server.port));
+        }
+        if !p.cfg.api.bind.is_empty() && p.cfg.api.bind == home.cfg.api.bind {
+            problems.push(format!("instances '{}' and '{}' both serve the API on {}", home.name(), p.name(), p.cfg.api.bind));
+        }
+        if p.cfg.addons.client != home.cfg.addons.client || p.cfg.addons.server != home.cfg.addons.server {
+            problems.push(format!("instances '{}' and '{}' share a CS2 install but not [addons] (MultiAddonManager has one config per install)", home.name(), p.name()));
+        }
+    }
     if home.cfg.api.bind.is_empty() && home.cfg.extensions.values().any(|e| e.enabled) {
         problems.push("extensions need the HTTP API, but [api] bind is empty: none will start".into());
     }
@@ -492,12 +537,12 @@ fn which_cargo(home: &Home) -> Option<PathBuf> {
     Some(Path::new(&h).join(".cargo/bin/cargo")).filter(|p| p.exists()).or_else(|| crate::supervisor::which("cargo").then(|| PathBuf::from("cargo")))
 }
 
-fn install(root: &Path, rest: &[String]) -> Result<(), String> {
+fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), String> {
     let a = Args::parse(rest, &["package"]);
     if !root.join("csrs.toml").exists() {
         print!("{}", home::init(root, None, None)?);
     }
-    let home = load(root)?;
+    let home = load(root, inst)?;
     home.make_dirs().map_err(|e| e.to_string())?;
     if unix_request(&home.control_socket(), "GET", "/api/supervisor", None).is_ok() && !a.flag("force") {
         return Err("the supervisor is running: stop it first (or use `csrs server update` / `upgrade`), or pass --force".into());
@@ -550,6 +595,38 @@ fn install(root: &Path, rest: &[String]) -> Result<(), String> {
         }
     }
     println!("\ndone. Start it with `csrs server --home {} run`, or for a service: `csrs server systemd`", home.root.display());
+    Ok(())
+}
+
+/// `instance add`: another server of this home (from the same CS2 install).
+fn instance_add(root: &Path, name: &str, port: Option<&str>, api: Option<&str>) -> Result<(), String> {
+    let home = load(root, None)?;
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || name.is_empty() {
+        return Err(format!("'{name}': letters, digits, - and _ only"));
+    }
+    if home.cfg.instance_names().iter().any(|n| n == name) {
+        return Err(format!("there is already an instance '{name}'"));
+    }
+    let n = home.cfg.instance_names().len() as u16;
+    let port: u16 = match port {
+        Some(p) => p.parse().map_err(|_| format!("--port {p}: not a port"))?,
+        None => home.cfg.server.port + n,
+    };
+    let api = api.map(str::to_string).unwrap_or_else(|| {
+        let base: std::net::SocketAddr = home.cfg.api.bind.parse().unwrap_or_else(|_| "127.0.0.1:27080".parse().unwrap());
+        format!("{}:{}", base.ip(), base.port() + n)
+    });
+    let mut text = std::fs::read_to_string(&home.config_file).unwrap_or_default();
+    text += &format!("\n# Another server from the same CS2 install (only what differs from above).\n[instances.{name}.server]\nport = {port}\n\n[instances.{name}.api]\nbind = \"{api}\"\n");
+    crate::util::write_atomic(&home.config_file, text.as_bytes()).map_err(|e| e.to_string())?;
+    let h = Home::load_instance(root, Some(name))?;
+    h.make_dirs().map_err(|e| e.to_string())?;
+    let cfg = h.cfg_dir().join("server.cfg");
+    if !cfg.exists() {
+        let _ = std::fs::write(&cfg, format!("// Runs at every map start (CS2's server.cfg for instance {name}).\nhostname \"csrs {name}\"\n"));
+    }
+    println!("instance '{name}': port {port}, API {api}, folder {}", h.instance.display());
+    println!("start it: csrs server -i {name} run (or: csrs server -i {name} systemd)");
     Ok(())
 }
 

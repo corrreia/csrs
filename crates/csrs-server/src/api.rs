@@ -88,6 +88,8 @@ pub fn route(sh: &Arc<Shared>, req: Request, who: Caller) -> Reply {
         ("POST", ["api", "supervisor", "rollback"]) => ask(sh, Req::Rollback { by }),
         ("POST", ["api", "supervisor", "backup"]) => ask(sh, Req::Backup),
         ("POST", ["api", "supervisor", "reload"]) => ask(sh, Req::Reexec { by }),
+        ("POST", ["api", "supervisor", "peer-update"]) => ask(sh, Req::PeerUpdate { by: s("by"), from: s("from") }),
+        ("POST", ["api", "supervisor", "peer-upgraded"]) => ask(sh, Req::PeerUpgraded { by: s("by"), from: s("from"), to: s("to") }),
         ("POST", ["api", "supervisor", "hold"]) => ask(sh, Req::Hold { id: or(s("id"), "hold"), by, reason: or(s("reason"), "no reason given") }),
         ("POST", ["api", "supervisor", "release"]) => ask(sh, Req::Release { id: or(s("id"), "hold"), by }),
         ("POST", ["api", "supervisor", "exec"]) => {
