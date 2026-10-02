@@ -24,7 +24,7 @@ rotate on a timer, and a session scoreboard with kill streaks.
   `info_deathmatch_spawn` points, else both teams' spawns.
 - **Spawn protection**: `protection_secs`, no damage taken, the player is
   tinted; it ends early when they shoot or hurt someone.
-- **Weapons**: a window (`!dmguns`, or the Weapons tile) with a primary tab
+- **Weapons**: a window (`!guns` or `!weapons`, or the Weapons tile) with a primary tab
   (chips per category), a pistol tab and options; random is a choice too. The
   choice is saved per SteamID and given every spawn ("Same every spawn"; off
   = the window opens each spawn). A choice made while still spawn-protected
@@ -39,10 +39,14 @@ rotate on a timer, and a session scoreboard with kill streaks.
   `streak_repeat_every`) are announced, and so is the end of a long one.
 - **Spawn editor** for admins: add where you stand, delete by number or the
   one you stand on, delete all, go to one, show beams on them, list them.
-  Saved per map in `data/spawns/<map>.json`.
-- **Game modes**: the start tile is in the shared "Game mode" folder. Starting
-  ends other idle modes (`csrs::modes::take_over`) and refuses while a match
-  is being played. Exports `mode_busy`, `mode_stop` and `is_active`.
+  Saved per map in `data/spawns/<map>.toml` (the `csrs::spawns` format; a
+  spot's number is its `id` there). A file that can't be read is not used and
+  not saved over: the editor refuses until it is fixed or deleted.
+- **Game mode**: `dm` is an `#[action(mode)]` and the plugin exports
+  `mode_active`, `mode_busy` and `mode_stop`, so the core asks before stopping
+  another running mode and refuses while one is busy (a match being played).
+  The start tile is in the shared "Game mode" folder, hidden while another
+  mode is busy.
 
 ## Actions
 
@@ -55,7 +59,7 @@ rotate on a timer, and a session scoreboard with kill streaks.
 | `dmnext` | `deathmatch.toggle` | Next preset of the rotation now |
 | `dmrotation <minutes>` | `deathmatch.toggle` | Rotate presets every N minutes (0 = off) |
 | `dmreset` | `deathmatch.toggle` | Reset the scoreboard |
-| `dmguns` (alias `dmweapons`) | `deathmatch.use` (everyone) | The weapon window |
+| `guns` (aliases `weapons`, `dmguns`, `dmweapons`) | `deathmatch.use` (everyone) | The weapon window |
 | `dmstats` (view) | `deathmatch.use` | The session scoreboard |
 | `dmspawnadd` | `deathmatch.spawns` (op) | Add a spawn point where you stand |
 | `dmspawndel [n]` | `deathmatch.spawns` | Delete spawn N, or the one you stand on |
@@ -65,7 +69,8 @@ rotate on a timer, and a session scoreboard with kill streaks.
 | `dmspawns` (view) | `deathmatch.spawns` | List them, with Go and Delete links |
 
 Each is `cr_<name>` in the console, `!<name>` in chat, a form in the UI and
-`POST /api/deathmatch/<name>`.
+`POST /api/deathmatch/<name>`. `!guns` and `!weapons` are names other modes
+(retakes...) have too: they go to the mode that is running.
 
 ## Menu tiles
 
@@ -100,15 +105,17 @@ setting is also `crs_deathmatch_<name>`. Groups:
 
 ## Code layout
 
-- `plugin.rs`: lifecycle, mode actions, exports, spawn/death/damage events.
+- `plugin.rs`: lifecycle, mode actions, exports, spawn/death/damage events,
+  the built-in copies of the cfg files.
 - `rules.rs`: presets, rotation, loadout per preset, kill rewards (pure).
 - `ui.rs`: weapon window, chat fallback, info panel, menu tiles.
 - `editor.rs`: the spawn editor actions.
-- `cfgfile.rs`: runs the cfg files (built-in copies if one is deleted).
-- Self-contained, meant to move into a shared library plugin:
-  `loadout.rs` (weapon table, prefs, give, refill), `spawns.rs` (spawn
-  entities, per-map spawn files, safe spot picking, markers) and `stats.rs`
-  (session stats, streaks, leaderboard).
+- `stats.rs`: session stats, streaks, leaderboard.
+- From the SDK: `csrs::weapons` (weapon catalog, pools, `Prefs`, `Loadout` +
+  `give`, `refill`, `set_health`), `csrs::spawns` (map spawn entities, the
+  per-map `SpawnFile`, `pick` away from enemies with `line_of_sight`,
+  `Markers`, `capture` / `teleport`), `csrs::cfgfile` (runs the cfg files,
+  built-in copy if one is deleted), `csrs::rng` and `csrs::modes`.
 
 ## Inspired by / credits
 

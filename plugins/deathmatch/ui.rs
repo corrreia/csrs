@@ -5,7 +5,8 @@
 use csrs::prelude::*;
 use csrs::ui::{self, Accent, Cell, Info, MenuEntry, Tile, Tone, Toast, Window, act};
 
-use crate::loadout::{self, Category, Prefs, RANDOM};
+use csrs::weapons::{self, Category, Prefs, RANDOM};
+
 use crate::rules::{self, Preset};
 use crate::{K_STATS, NS, preset, preset_name, settings, stats};
 
@@ -68,12 +69,12 @@ pub fn weapon_title(ctx: &Ctx, p: Player, name: &str) -> String {
     if name == RANDOM {
         return t(ctx, p, "ui_random", &[]);
     }
-    loadout::info(name).map(|w| w.title.to_string()).unwrap_or_else(|| t(ctx, p, "ui_none", &[]))
+    weapons::find(name).map(|w| w.title.to_string()).unwrap_or_else(|| t(ctx, p, "ui_none", &[]))
 }
 
 /// Categories with weapons in `pool`, in menu order.
 pub fn categories(pool: &[String]) -> Vec<Category> {
-    Category::PRIMARY.into_iter().filter(|c| !loadout::in_category(pool, *c).is_empty()).collect()
+    Category::PRIMARY.into_iter().filter(|c| !weapons::in_category(pool, *c).is_empty()).collect()
 }
 
 /// The tab to show: the asked one if the preset has it.
@@ -114,7 +115,7 @@ fn draw_window(ctx: &Ctx, p: Player, opening: bool) {
     }
     let s = settings(ctx);
     let pr = preset(ctx);
-    let prefs = loadout::load_prefs(ctx, NS, p);
+    let prefs = Prefs::load(ctx, NS, p);
     let prim = pr.primaries(&s);
     let sec = pr.secondaries(&s);
     v.tab = tab_for(pr, !prim.is_empty(), v.tab);
@@ -137,7 +138,7 @@ fn draw_window(ctx: &Ctx, p: Player, opening: bool) {
     w = match v.tab {
         WTab::Primary => {
             let cats = categories(&prim);
-            let cat = v.cat.filter(|c| cats.contains(c)).or_else(|| loadout::info(&prefs.primary).map(|i| i.category).filter(|c| cats.contains(c))).or(cats.first().copied());
+            let cat = v.cat.filter(|c| cats.contains(c)).or_else(|| weapons::category(&prefs.primary).filter(|c| cats.contains(c))).or(cats.first().copied());
             if cat != v.cat {
                 v.cat = cat;
                 v.page = 0;
@@ -145,7 +146,7 @@ fn draw_window(ctx: &Ctx, p: Player, opening: bool) {
             for c in &cats {
                 w = w.chip(t(ctx, p, &format!("cat_{}", c.key()), &[]), Some(*c) == cat, click(UiAct::Cat(*c)));
             }
-            let list = cat.map(|c| loadout::in_category(&prim, c)).unwrap_or_default();
+            let list = cat.map(|c| weapons::in_category(&prim, c)).unwrap_or_default();
             weapon_tiles(ctx, p, w, &mut v, &list, &prefs.primary, true)
         }
         WTab::Secondary => weapon_tiles(ctx, p, w, &mut v, &sec, &prefs.secondary, false),
@@ -166,7 +167,7 @@ fn weapon_tiles(ctx: &Ctx, p: Player, mut w: Window, v: &mut WView, list: &[Stri
     v.page = page;
     for name in rows {
         let title = weapon_title(ctx, p, name);
-        w = w.tile(Tile::new(title).weapon(name).active(chosen == name).on_click(click(UiAct::Pick(primary, name.clone()))));
+        w = w.tile(Tile::new(title).weapon(&weapons::image(name)).active(weapons::same(chosen, name)).on_click(click(UiAct::Pick(primary, name.clone()))));
     }
     w = w.grid("", [Cell::new(t(ctx, p, "ui_random", &[])).active(chosen == RANDOM).on_click(click(UiAct::Pick(primary, RANDOM.to_string())))]);
     if pages > 1 {
@@ -179,13 +180,9 @@ fn weapon_tiles(ctx: &Ctx, p: Player, mut w: Window, v: &mut WView, list: &[Stri
 
 /// Saves a choice; applies it now while the player is still spawn-protected.
 pub(crate) fn choose(ctx: &Ctx, p: Player, primary: bool, name: &str) -> Prefs {
-    let mut prefs = loadout::load_prefs(ctx, NS, p);
-    if primary {
-        prefs.primary = name.to_string();
-    } else {
-        prefs.secondary = name.to_string();
-    }
-    loadout::save_prefs(ctx, NS, p, &prefs);
+    let mut prefs = Prefs::load(ctx, NS, p);
+    prefs.set(None, primary, name);
+    prefs.save(ctx, NS, p);
     if p.is_alive() && crate::protected(p) {
         crate::equip(ctx, p, &settings(ctx));
     }
@@ -214,9 +211,9 @@ fn dm_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
         }
         UiAct::Page(n) => v.page = n,
         UiAct::Auto => {
-            let mut prefs = loadout::load_prefs(ctx, NS, p);
+            let mut prefs = Prefs::load(ctx, NS, p);
             prefs.auto = !prefs.auto;
-            loadout::save_prefs(ctx, NS, p, &prefs);
+            prefs.save(ctx, NS, p);
         }
         UiAct::Pick(primary, name) => {
             choose(ctx, p, primary, &name);
@@ -371,16 +368,19 @@ pub fn stop(ctx: &Ctx) {
 #[menu_entries]
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     if !crate::active(ctx) {
-        // A game mode, not while a match is being played.
-        let state: Result<String> = ctx.call("match", "state", &());
-        if state.as_deref().is_ok_and(|s| crate::MATCH_IN_PROGRESS.contains(&s)) {
+        // A game mode, not while another can't be interrupted (a match being played).
+        if csrs::modes::busy(ctx, &crate::own_key(ctx)).is_some() {
             return Vec::new();
         }
         return vec![MenuEntry::action(t(ctx, p, "hub_dm", &[]), "dm").id("deathmatch").subtitle(t(ctx, p, "hub_dm_off", &[])).icon("deathmatch").mode().order(20)];
     }
     let pr = preset(ctx);
-    let prefs = loadout::load_prefs(ctx, NS, p);
-    let pic = if loadout::info(&prefs.primary).is_some() && pr != Preset::Pistols { prefs.primary.clone() } else if pr == Preset::Pistols { "deagle".to_string() } else { "ak47".to_string() };
+    let prefs = Prefs::load(ctx, NS, p);
+    let pic = match pr {
+        Preset::Pistols => "deagle".to_string(),
+        _ if weapons::is_primary(&prefs.primary) => weapons::image(&prefs.primary),
+        _ => "ak47".to_string(),
+    };
     let mode = crate::mode_name(ctx, Some(p), crate::mode(ctx));
     vec![
         MenuEntry::new(t(ctx, p, "hub_weapons", &[]), act("dm_weapons_tile", &()))
@@ -415,7 +415,7 @@ mod tests {
         assert!(categories(&[]).is_empty());
         // Every category fits on one page of tiles with the default lists.
         for c in Category::PRIMARY {
-            assert!(loadout::in_category(&Preset::Normal.primaries(&s), c).len() <= TILES, "{c:?}");
+            assert!(weapons::in_category(&Preset::Normal.primaries(&s), c).len() <= TILES, "{c:?}");
         }
     }
 

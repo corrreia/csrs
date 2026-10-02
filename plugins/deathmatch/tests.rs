@@ -1,13 +1,15 @@
 //! Tests against the fake server (no entities or pawns there: the game-side
-//! parts are covered by the pure functions in rules/spawns/stats/loadout).
+//! parts are covered by the pure functions in rules/stats and the SDK's).
 
 use std::collections::BTreeSet;
 
+use csrs::spawns;
 use csrs::testing::TestServer;
+use csrs::weapons::Prefs;
 
 const EN: &str = include_str!("lang/en.toml");
 const PT: &str = include_str!("lang/pt.toml");
-const SOURCES: [&str; 6] = [include_str!("plugin.rs"), include_str!("ui.rs"), include_str!("editor.rs"), include_str!("rules.rs"), include_str!("loadout.rs"), include_str!("spawns.rs")];
+const SOURCES: [&str; 4] = [include_str!("plugin.rs"), include_str!("ui.rs"), include_str!("editor.rs"), include_str!("rules.rs")];
 
 /// `key = "value"` lines (keys may be quoted: `"action.dm" = ...`).
 fn entries(text: &str) -> Vec<(String, String)> {
@@ -57,11 +59,11 @@ fn keys_used_exist() {
         "spawns", "rotation_minutes", "rotation_at", "rotation_warned", "map_spawns", "custom_spawns", "stats", "spawn_dir", "spawn_source",
     ];
     let mut missing = BTreeSet::new();
-    // loadout.rs and spawns.rs use no text (item and class names look like keys).
-    for src in &SOURCES[..4] {
+    for src in &SOURCES {
         for lit in src.split('"').skip(1).step_by(2) {
             let looks_like_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
-            if looks_like_key && !lit.ends_with('_') && !en.contains(lit) && !not_keys.contains(&lit) {
+            // Weapon class names (`weapon_ak47`) look like the `weapon_` keys.
+            if looks_like_key && !lit.ends_with('_') && !en.contains(lit) && !not_keys.contains(&lit) && !csrs::weapons::is_known(lit) {
                 missing.insert(lit.to_string());
             }
         }
@@ -74,7 +76,7 @@ fn keys_used_exist() {
     for m in [crate::rules::Mode::Ffa, crate::rules::Mode::Team] {
         assert!(en.contains(&m.key()));
     }
-    for c in crate::loadout::Category::PRIMARY {
+    for c in csrs::weapons::Category::PRIMARY {
         assert!(en.contains(&format!("cat_{}", c.key())));
     }
 }
@@ -151,16 +153,23 @@ fn start_and_stop() {
     assert!(!t.action(admin, "dmpreset", &["normal"]).ok, "off");
 }
 
+/// The shipped cfg files (and their built-in copies) set what deathmatch needs.
 #[test]
-fn refuses_during_a_match() {
-    let t = TestServer::start();
-    let admin = t.player("Admin");
-    t.op(admin);
-    t.mock_export("match", "state", |_: ()| "live".to_string());
-    let out = t.action(admin, "dm", &[]);
-    assert!(!out.ok && out.message.contains("match"), "{}", out.message);
-    t.mock_export("match", "state", |_: ()| "warmup".to_string());
-    assert!(t.action(admin, "dm", &[]).ok);
+fn builtin_cfgs() {
+    use csrs::cfgfile::parse;
+    let has = |text: &str, want: &str| parse(text).iter().any(|l| l == want);
+    for want in ["mp_respawn_on_death_ct 1", "mp_respawn_on_death_t 1", "mp_ignore_round_win_conditions 1", "sv_disable_radar 1", "mp_buytime 0"] {
+        assert!(has(super::builtin::ENTER, want), "dm.cfg lacks {want}");
+    }
+    for want in ["mp_respawn_on_death_ct 0", "mp_ignore_round_win_conditions 0", "mp_damage_headshot_only 0", "mp_teammates_are_enemies 0", "sv_disable_radar 0"] {
+        assert!(has(super::builtin::EXIT, want), "dm_exit.cfg lacks {want}");
+    }
+    assert!(has(super::builtin::FFA, "mp_teammates_are_enemies 1"));
+    assert!(has(super::builtin::TEAM, "mp_teammates_are_enemies 0"));
+    assert!(has(super::builtin::HEADSHOT, "mp_damage_headshot_only 1"));
+    for p in [super::builtin::NORMAL, super::builtin::PISTOLS, super::builtin::RIFLES, super::builtin::RANDOM] {
+        assert!(has(p, "mp_damage_headshot_only 0"));
+    }
 }
 
 #[test]
@@ -168,6 +177,9 @@ fn mode_exports() {
     let t = TestServer::start();
     let admin = t.player("Admin");
     t.op(admin);
+    // `dm` is the mode's start: the core handles other running modes.
+    let start_is_mode = t.run(|ctx| csrs::__private::ACTIONS.iter().find(|a| a.name == "dm").is_some_and(|a| (a.spec)(ctx, false).mode));
+    assert!(start_is_mode);
     t.run(|ctx| {
         assert!(!super::active(ctx));
     });
@@ -243,40 +255,67 @@ fn spawn_editor_needs_a_body_and_permission() {
     assert!(!t.action(admin, "dmspawndel", &["1"]).ok, "nothing to delete");
     // Spawns written to the data folder are read back for the map.
     t.run(|ctx| {
-        let mut f = crate::spawns::SpawnFile { map: ctx.map_name(), ..Default::default() };
-        f.set_mut(crate::editor::SET).push(crate::spawns::Spot::default());
-        f.set_mut(crate::editor::SET).push(crate::spawns::Spot { pos: csrs::Vector::new(5.0, 0.0, 0.0), ang: csrs::Vector::default() });
-        crate::spawns::save(ctx, &super::settings(ctx).spawn_dir, &f).unwrap();
+        let mut f = spawns::SpawnFile::new(&ctx.map_name());
+        f.add(spawns::Spot::default());
+        f.add(spawns::Spot::facing(csrs::Vector::new(5.0, 0.0, 0.0), 90.0));
+        spawns::save(&ctx.files(), &super::settings(ctx).spawn_dir, &f.map, &f, "").unwrap();
         crate::editor::cache_custom(ctx);
         assert_eq!(crate::editor::custom(ctx).len(), 2);
     });
     let out = t.action(admin, "dmspawndel", &["1"]);
     assert!(out.ok, "{}", out.message);
+    // Numbers are the file's ids: #1 is gone, #2 keeps its number.
+    assert!(!t.action(admin, "dmspawndel", &["1"]).ok);
     t.run(|ctx| {
-        let f = crate::spawns::load(ctx, &super::settings(ctx).spawn_dir, &ctx.map_name());
-        assert_eq!(f.set(crate::editor::SET).len(), 1);
+        let f = spawns::load(&ctx.files(), &super::settings(ctx).spawn_dir, &ctx.map_name()).unwrap();
+        assert_eq!(f.spawns.iter().map(|s| s.id).collect::<Vec<_>>(), vec![2]);
     });
     assert!(t.action(admin, "dmspawnclear", &[]).ok);
-    t.run(|ctx| assert!(crate::editor::custom(ctx).is_empty()));
+    t.run(|ctx| {
+        assert!(crate::editor::custom(ctx).is_empty());
+        let dir = super::settings(ctx).spawn_dir;
+        assert!(ctx.files().read_string(&spawns::file_name(&dir, &ctx.map_name())).unwrap().is_none(), "an empty file is removed");
+    });
+}
+
+#[test]
+fn a_broken_spawn_file_is_left_alone() {
+    let t = TestServer::start();
+    let admin = t.player("Admin");
+    t.op(admin);
+    let name = t.run(|ctx| {
+        let name = spawns::file_name(&super::settings(ctx).spawn_dir, &ctx.map_name());
+        ctx.files().write(&name, "[[spawn]\nx = ").unwrap();
+        crate::editor::cache_custom(ctx);
+        assert!(crate::editor::custom(ctx).is_empty());
+        name
+    });
+    let out = t.action(admin, "dmspawnclear", &[]);
+    assert!(!out.ok && out.message.contains("can't be read"), "{}", out.message);
+    t.run(|ctx| assert_eq!(ctx.files().read_string(&name).unwrap().as_deref(), Some("[[spawn]\nx = ")));
 }
 
 #[test]
 fn weapons_need_deathmatch() {
     let t = TestServer::start();
     let bob = t.player("Bob");
-    assert!(!t.action(bob, "dmguns", &[]).ok);
+    assert!(!t.action(bob, "guns", &[]).ok);
     let admin = t.player("Admin");
     t.op(admin);
     assert!(t.action(admin, "dm", &[]).ok);
     // No UI kit on the fake server: the chat menu opens (not observable here).
-    assert!(t.action(bob, "dmguns", &[]).ok);
+    assert!(t.action(bob, "guns", &[]).ok);
+    // `!weapons` and the old names work too.
+    for name in ["weapons", "dmguns", "dmweapons"] {
+        assert!(t.command(bob, name).iter().all(|l| !l.starts_with("unknown command")), "{name}");
+    }
     // A choice is remembered in the store, by SteamID.
     t.run(|ctx| {
-        let prefs = crate::ui::choose(ctx, bob, true, "awp");
-        assert_eq!(prefs.primary, "awp");
-        crate::ui::choose(ctx, bob, false, "deagle");
-        let saved = ctx.store().get::<crate::loadout::Prefs>(&crate::loadout::prefs_key(crate::NS, bob.steamid())).unwrap();
-        assert_eq!((saved.primary.as_str(), saved.secondary.as_str(), saved.auto), ("awp", "deagle", true));
-        assert_eq!(crate::loadout::load_prefs(ctx, crate::NS, bob), saved);
+        let prefs = crate::ui::choose(ctx, bob, true, "weapon_awp");
+        assert_eq!(prefs.primary, "weapon_awp");
+        crate::ui::choose(ctx, bob, false, "weapon_deagle");
+        let saved = ctx.store().get::<Prefs>(&Prefs::key(crate::NS, bob.steamid())).unwrap();
+        assert_eq!((saved.primary.as_str(), saved.secondary.as_str(), saved.auto), ("weapon_awp", "weapon_deagle", true));
+        assert_eq!(Prefs::load(ctx, crate::NS, bob), saved);
     });
 }
