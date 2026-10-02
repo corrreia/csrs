@@ -3,7 +3,7 @@
 ## Status (2026-09-28)
 
 Implemented and verified on the dev server (CS2 build 25537370, Metamod
-2.0.0-dev+1472). See README.md for usage.
+2.0.0-dev+1472). Usage: README.md and docs/.
 
 | Area | State |
 |---|---|

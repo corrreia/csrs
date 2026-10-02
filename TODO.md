@@ -30,7 +30,8 @@ In order. Linux only: Windows servers are not a goal.
 - [x] **Plugin `Cargo.lock` + `--locked` builds**: `csrs build` writes it; servers
       build `--locked` with it, and fall back (with a warning) when it no longer fits.
 - [ ] **Practice's grenade functions by name** (no own signatures).
-- [ ] **Getting-started docs** (install, first plugin, first test) and split the README.
+- [x] **Getting-started docs** and the README split: `docs/getting-started.md`,
+      `docs/writing-plugins.md`, `docs/server-admin.md`, `docs/development.md`.
 - [ ] **Watcher notifications** (phone / GitHub issue when a CS2 build breaks something).
 
 ### 🟡 Medium
@@ -88,7 +89,7 @@ both, but publishing to crates.io is only for the second.
       on 2026-10-01 all 24 of our core entries were identical to theirs. When a
       signature fails, the watcher fetches the feed, takes the same-named entries
       and keeps the ones that match exactly once in *our* binary.
-      Credit them in the README.
+      Credit them in `THIRD_PARTY.md` (done) and docs/server-admin.md.
 - [ ] **Inventory plugin from Ian Lucas's files.** 12 of its 14 signatures are
       tracked by [ianlucas/cs2-signatures](https://github.com/ianlucas/cs2-signatures),
       from `resources/gamedata/signatures.jsonc` in his `cs2-ss2-inventory-simulator`
