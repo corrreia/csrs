@@ -176,6 +176,34 @@ pub fn run(home: Home) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
 
+    // In a container panel (Pterodactyl): the game's console on stdout, commands from stdin.
+    if std::env::var_os("CSRS_CONSOLE_STDIO").is_some() {
+        let shc = sh.clone();
+        std::thread::Builder::new()
+            .name("stdio-out".into())
+            .spawn(move || {
+                let mut next = shc.console.next();
+                loop {
+                    for (n, l) in shc.console.since(next, std::time::Duration::from_secs(1)) {
+                        println!("{l}");
+                        next = n + 1;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let shc = sh.clone();
+        std::thread::Builder::new()
+            .name("stdio-in".into())
+            .spawn(move || {
+                use std::io::BufRead;
+                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        shc.ask(supervisor::Req::Console { lines: vec![line], by: "stdin".into() }, std::time::Duration::from_secs(5));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
     let mut sup = Sup::new(sh.clone(), rx);
     // `csrs server reload`: a previous supervisor process handed the game over.
     if let Some(path) = std::env::var_os("CSRS_HANDOFF") {

@@ -3,6 +3,10 @@
 set -e
 H=${CSRS_HOME:-/home/csrs}
 [ -f "$H/csrs.toml" ] || csrs server --home "$H" init
+# Pterodactyl gives the port to use in SERVER_PORT.
+if [ -n "$SERVER_PORT" ] && ! grep -q "^port = $SERVER_PORT\$" "$H/csrs.toml"; then
+  sed -i "s/^# port = 27015$/port = $SERVER_PORT/; s/^port = [0-9]*$/port = $SERVER_PORT/" "$H/csrs.toml"
+fi
 if [ -n "$CSRS_API_TOKEN" ]; then
   printf '%s' "$CSRS_API_TOKEN" > "$H/secrets/api" && chmod 600 "$H/secrets/api"
   grep -q '^\[api\]' "$H/csrs.toml" || printf '\n[api]\nbind = "0.0.0.0:27080"\ntoken = "api"\n' >> "$H/csrs.toml"
@@ -17,4 +21,6 @@ args=""
 current=$(readlink "$H/packages/csrs/current" 2>/dev/null || true)
 [ "$current" = "$(cat /opt/csrs/package/VERSION)" ] || args="$args --package /opt/csrs/package"
 csrs server --home "$H" install $args
+# The game's console on stdout and commands from stdin (docker attach, panels).
+export CSRS_CONSOLE_STDIO=1
 exec csrs server --home "$H" run
