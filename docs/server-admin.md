@@ -274,7 +274,17 @@ The supervisor serves it on `[api] bind` (`127.0.0.1:27080`). Plugin routes go
 to the game over the link; the supervisor's own routes answer even while the
 game is down (`/api/server` then says why, and plugin routes answer 503).
 
-- **Plugin actions** (from the game): `GET /api`, `/api/openapi.json`,
+**`GET /api/openapi.json` describes all of it** (OpenAPI 3.1): the
+supervisor's routes (tags Supervisor and Events) and every plugin action (a
+tag per plugin). The supervisor merges its routes into the plugin part the
+game generates, and keeps that part, so the description stays complete while
+the game is down.
+
+Requests for plugin actions wait for the game's next frame (up to 15.6 ms at
+64 ticks, plugin code only runs on the game thread); the supervisor's own
+routes answer in a few milliseconds.
+
+- **Plugin actions** (from the game): `GET /api`,
   `/api/server`, `/api/plugins`, `GET /api/<plugin>`, `POST /api/<plugin>/<action>`,
   `GET /api/<plugin>/<view>`. Calls run as the server console.
 - **The supervisor**: `GET /api/supervisor` (status), `POST /api/supervisor/`

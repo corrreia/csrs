@@ -40,7 +40,7 @@ isn't lost in a game crash and runs while the game is down.
 |---|---|
 | plugins, hot reload, permissions, stores, UI kit, actions, settings, menus, events, hooks | core |
 | HTTP API listener and its auth | supervisor |
-| HTTP API routes for plugin actions (`/api/<plugin>/...`, `/api/openapi.json`) | core, reached over the link |
+| HTTP API routes for plugin actions (`/api/<plugin>/...`, the plugin part of `/api/openapi.json`) | core, reached over the link (the supervisor adds its own routes to the OpenAPI description) |
 | watching `plugins/` and building plugins (cargo) | supervisor |
 | gamedata: signatures checked against the files, fixes from the feed | supervisor, before launch (the core reads the result and checks it again in memory) |
 | crash reports | written by the core's signal handler; symbolized by the supervisor |
