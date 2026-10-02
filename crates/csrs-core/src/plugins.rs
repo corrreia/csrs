@@ -851,6 +851,8 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
         call.reload = is_reload;
         dispatch::invoke(&t, &mut call, "on_load");
     }
+    // Its settings' console variables (types and secrets from the plugin itself).
+    crate::settings::adopt(key);
     retry_blocked();
     Ok(())
 }
@@ -1009,6 +1011,7 @@ pub fn unload(key: &str, reload: bool) -> bool {
         log::warn(&format!("plugin '{key}' library stayed mapped after unload (pinned); memory is leaked until restart"));
     }
     if !reload {
+        crate::settings::forget(key);
         log::info(&format!("unloaded plugin '{}'", plugin.name));
     }
     true

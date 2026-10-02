@@ -115,6 +115,40 @@ mod status {
         pub satisfied: bool,
     }
 
+    /// Export every plugin with settings has (the SDK adds it): reply =
+    /// `Vec<SettingSpec>`, its settings that are console variables.
+    pub const SETTINGS_EXPORT: &str = "__csrs_settings";
+    /// `#[on_config_change]` handlers are named handlers with this prefix; payload =
+    /// `Vec<String>`, the settings that changed.
+    pub const CONFIG_CHANGE_PREFIX: &str = "__csrs_on_config_change";
+    /// Marks a secret setting's comment in config.toml (never a console variable).
+    pub const SECRET_MARK: &str = "Secret: only in this file, never a console variable.";
+
+    /// A plain setting of a plugin (true/false, number, text).
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct SettingSpec {
+        /// Key in config.toml.
+        pub key: String,
+        /// `CONVAR_BOOL` / `_INT` / `_FLOAT` / `_STRING` (64-bit numbers are text).
+        pub kind: u32,
+        /// Kept out of the console (tokens, passwords).
+        pub secret: bool,
+        /// First line of its doc comment.
+        pub help: String,
+    }
+
+    /// Console variable of a plugin setting: `crs_<plugin>_<setting>`.
+    pub fn setting_convar(plugin: &str, key: &str) -> String {
+        format!("crs_{}_{}", plugin.to_ascii_lowercase().replace('-', "_"), key.to_ascii_lowercase().replace('-', "_"))
+    }
+
+    /// Setting names that are secret even when not marked so.
+    pub fn looks_secret(key: &str) -> bool {
+        let k = key.to_ascii_lowercase();
+        ["token", "password", "passwd", "secret", "api_key", "apikey", "private_key", "webhook"].iter().any(|w| k.contains(w))
+    }
+
     pub const STATE_LOADED: &str = "loaded";
     pub const STATE_COMPILING: &str = "compiling";
     /// Waiting for a dependency that is still compiling or loading.
