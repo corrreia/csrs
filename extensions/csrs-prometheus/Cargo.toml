@@ -1,0 +1,11 @@
+[package]
+name = "csrs-prometheus"
+description = "csrs extension: a Prometheus /metrics exporter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+csrs-ext = { path = "../../crates/csrs-ext" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

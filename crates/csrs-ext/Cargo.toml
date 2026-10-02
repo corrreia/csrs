@@ -1,0 +1,11 @@
+[package]
+name = "csrs-ext"
+description = "csrs extensions: the client for the supervisor's event stream and API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "3"
