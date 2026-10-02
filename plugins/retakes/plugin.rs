@@ -15,23 +15,24 @@
 //! - Server settings are applied and undone with `cfg/retakes.cfg` and
 //!   `cfg/retakes_exit.cfg`.
 //!
-//! Game modes: the start tile is in the shared "Game mode" folder; starting
-//! retakes ends an idle mode (`csrs::modes::take_over`) and never a match in
-//! progress. Exports `mode_busy(()) -> bool` and `mode_stop(reason) -> bool`.
+//! Game modes: the start tile is in the shared "Game mode" folder and
+//! `!retakes` is a mode action, so the core asks before ending another
+//! running mode and refuses while one is busy (a match in progress). Exports
+//! `mode_active`, `mode_busy` and `mode_stop(reason)`.
 //!
 //! Developed with inspiration from retakes by splewis (CS:GO, SourceMod,
 //! GPL-3.0) and cs2-retakes by B3none (CS2, CounterStrikeSharp, GPL-3.0): the
 //! rules and the auto-plant technique follow them, the code is our own (see
-//! README.md). The parts other modes need too (queue and balance, spawn sets,
-//! loadouts, points) are in `shared/`, free of anything retakes-specific.
+//! README.md). Teams, spawns, loadouts, the random generator and the cfg
+//! files come from the SDK (`csrs::{teams, spawns, weapons, rng, cfgfile}`).
 
 use csrs::prelude::*;
 
 mod actions;
 mod round;
 mod settings;
-mod shared;
 mod state;
+mod stats;
 
 plugin! {
     name: "Retakes",
@@ -41,7 +42,7 @@ plugin! {
 
 permissions! {
     "retakes.admin" => { default: op, description: "Start and stop retakes, force a site, scramble, edit spawns (!retakes, !retakesoff, !retakesite, !retakeaddspawn...)" },
-    "retakes.use" => { default: true, description: "Choose guns, the AWP, join the queue or sit out (!retakeguns, !retakeawp, !retakejoin, !retakeleave)" },
+    "retakes.use" => { default: true, description: "Choose guns, the AWP, join the queue or sit out (!guns, !awp, !retakejoin, !retakeleave)" },
 }
 
 #[on_load]
@@ -71,7 +72,8 @@ fn unloading(ctx: &mut Ctx) {
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) -> Result<()> {
     state::forget_spawns(ctx);
-    state::set_markers(ctx, None);
+    // The old map's beams are gone with it.
+    ctx.kv().remove(state::MARKERS.key);
     let mut s = state::load(ctx);
     if !s.active {
         return Ok(());
@@ -84,7 +86,7 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
     }
     // Same players and points; the new map starts with pistol rounds again.
     s.rounds = 0;
-    s.t_streak = 0;
+    s.streak.reset();
     s.last_winner = None;
     s.forced_site = None;
     state::save(ctx, &s);
@@ -121,6 +123,11 @@ fn stop_for(ctx: &Ctx, reason: &str) -> bool {
 }
 
 #[export]
+fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(state::active(ctx))
+}
+
+#[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
     Ok(busy(ctx))
 }
@@ -142,7 +149,9 @@ mod tests {
 
     use csrs::testing::TestServer;
 
-    use crate::shared::spawns::{Spawn, SpawnSet};
+    use csrs::spawns::{SpawnFile, Spot, SpotTeam};
+    use csrs::weapons::Prefs;
+
     use crate::state;
 
     const EN: &str = include_str!("lang/en.toml");
@@ -244,7 +253,7 @@ mod tests {
 
     #[test]
     fn shipped_cfgs_parse() {
-        use crate::shared::cfgfile::parse;
+        use csrs::cfgfile::parse;
         let enter = parse(include_str!("cfg/retakes.cfg"));
         assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 1"), "the restart sorts the teams out");
         assert!(enter.iter().any(|l| l == "mp_give_player_c4 0"));
@@ -252,19 +261,18 @@ mod tests {
         assert!(exit.iter().any(|l| l == "mp_give_player_c4 1"));
     }
 
-    fn write_spawns(t: &TestServer, set: &SpawnSet) {
+    fn write_spawns(t: &TestServer, set: &SpawnFile) {
         t.run(|ctx| {
             state::save_spawns(ctx, set).unwrap();
             state::forget_spawns(ctx);
         });
     }
 
-    fn site_a() -> SpawnSet {
-        let mut set = SpawnSet::default();
-        let mut planter = Spawn::new("t", "A", csrs::Vector::new(1.0, 2.0, 3.0), csrs::Vector::default());
-        planter.tags.push(state::PLANTER.into());
-        set.add(planter);
-        set.add(Spawn::new("ct", "A", csrs::Vector::new(100.0, 2.0, 3.0), csrs::Vector::default()));
+    fn site_a() -> SpawnFile {
+        let mut set = SpawnFile::default();
+        let spot = |x: f32, team: SpotTeam| Spot::facing(csrs::Vector::new(x, 2.0, 3.0), 0.0).with_team(team).with_group("A");
+        set.add(spot(1.0, SpotTeam::T).with_tag(state::PLANTER));
+        set.add(spot(100.0, SpotTeam::Ct));
         set
     }
 
@@ -296,7 +304,7 @@ mod tests {
         assert!(t.run(|ctx| state::active(ctx)));
         assert!(!t.action(admin, "retakes", &[]).ok, "already on");
         // Everyone present is queued for the first round.
-        assert_eq!(t.run(|ctx| state::load(ctx).queue.len()), 1);
+        assert_eq!(t.run(|ctx| state::load(ctx).roster.waiting.len()), 1);
         let out = t.action(admin, "retakesoff", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "mp_give_player_c4 1"), "exit cfg ran");
@@ -304,16 +312,17 @@ mod tests {
         assert!(!t.action(admin, "retakesoff", &[]).ok);
     }
 
+    /// Other modes are the core's business: `!retakes` is a mode action.
     #[test]
-    fn never_during_a_match() {
+    fn start_is_a_mode_action() {
         let t = TestServer::start();
-        let admin = t.player("Admin");
-        t.op(admin);
-        write_spawns(&t, &site_a());
-        t.mock_export("match", "state", |_: ()| "live".to_string());
-        let out = t.action(admin, "retakes", &[]);
-        assert!(!out.ok);
-        assert!(out.message.contains("live"), "{}", out.message);
+        let spec = |name: &str| {
+            let r = csrs::__private::ACTIONS.iter().find(|r| r.name == name).unwrap();
+            t.run(|ctx| (r.spec)(ctx, false))
+        };
+        assert!(spec("retakes").mode);
+        assert!(!spec("retakesoff").mode);
+        assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
     }
 
     #[test]
@@ -334,17 +343,19 @@ mod tests {
     fn preferences_and_queue() {
         let t = TestServer::start();
         let p = t.player("Player");
-        let out = t.action(p, "retakeguns", &["ct", "primary", "m4a1_silencer"]);
+        let out = t.action(p, "guns", &["ct", "primary", "m4a1_silencer"]);
         assert!(out.ok, "{}", out.message);
         assert!(out.message.contains("M4A1-S"), "{}", out.message);
-        assert!(!t.action(p, "retakeguns", &["t", "primary", "weapon_m4a1_silencer"]).ok, "not a T weapon");
-        assert!(t.action(p, "retakeguns", &["t", "pistol", "random"]).ok);
-        assert!(t.action(p, "retakeawp", &[]).ok);
-        let prefs = t.run(|ctx| state::prefs(ctx, state::key(p)));
+        assert!(!t.action(p, "guns", &["t", "primary", "weapon_m4a1_silencer"]).ok, "not a T weapon");
+        assert!(t.action(p, "guns", &["t", "pistol", "random"]).ok);
+        assert!(t.action(p, "awp", &[]).ok);
+        let prefs = t.run(|ctx| Prefs::load(ctx, state::PREFS, p));
         assert_eq!(prefs.ct_primary, "weapon_m4a1_silencer");
         assert!(prefs.awp);
-        assert!(t.action(p, "retakeawp", &["no"]).ok);
-        assert!(!t.run(|ctx| state::prefs(ctx, state::key(p))).awp);
+        let key = csrs::teams::stable_key(p);
+        assert!(t.run(|ctx| Prefs::load_id(ctx, state::PREFS, key)).awp, "saved under prefs.<steamid>");
+        t.chat(p, "!retakeawp no");
+        assert!(!t.run(|ctx| Prefs::load(ctx, state::PREFS, p)).awp, "the old name still works");
         // The queue needs retakes on.
         assert!(!t.action(p, "retakejoin", &[]).ok);
         let admin = t.player("Admin");
@@ -352,10 +363,10 @@ mod tests {
         write_spawns(&t, &site_a());
         assert!(t.action(admin, "retakes", &[]).ok);
         assert!(t.action(p, "retakeleave", &[]).ok);
-        assert!(t.run(|ctx| state::load(ctx).sitting_out.contains(&state::key(p))));
+        assert!(t.run(|ctx| state::load(ctx).roster.is_watching(&key)));
         let out = t.action(p, "retakejoin", &[]);
         assert!(out.ok, "{}", out.message);
-        assert!(t.run(|ctx| state::load(ctx).queue.position(state::key(p)).is_some()));
+        assert!(t.run(|ctx| state::load(ctx).roster.position(&key).is_some()));
     }
 
     #[test]

@@ -33,11 +33,12 @@ hands out weapons for the round type.
   `!retakestats` lists everyone.
 - **Server settings.** `cfg/retakes.cfg` runs when retakes starts and
   `cfg/retakes_exit.cfg` when it ends, so admins can edit both.
-- **Game modes.** The start tile is in the shared **Game mode** folder.
-  Starting retakes ends any other mode that isn't busy (`csrs::modes`). It
-  never starts during a match (`match` state knife, side choice, live or
-  paused). Another mode starting ends retakes, unless `busy_while_playing` is
-  on and a round is being played.
+- **Game modes.** The start tile is in the shared **Game mode** folder, and
+  it is hidden while another mode is busy (a match being played).
+  `!retakes` is a mode action (`csrs::modes`): if another mode is running,
+  csrs asks before stopping it, and refuses while that mode is busy. Another
+  mode starting ends retakes, unless `busy_while_playing` is on and a round
+  is being played.
 
 ## Actions
 
@@ -45,8 +46,8 @@ hands out weapons for the round type.
 |---|---|---|
 | `!retakes` | `retakes.admin` | Start retakes |
 | `!retakesoff` | `retakes.admin` | Stop retakes and run the exit cfg |
-| `!retakeguns <t\|ct> <primary\|pistol> <weapon\|random>` | everyone | Your preferred weapon (`ak47`, `weapon_m4a1_silencer`...) |
-| `!retakeawp [yes\|no]` | everyone | Ask for the AWP on full buys (no argument switches it) |
+| `!guns <t\|ct> <primary\|pistol> <weapon\|random>` | everyone | Your preferred weapon (`ak47`, `m4a1s`, `weapon_m4a1_silencer`...) |
+| `!awp [yes\|no]` | everyone | Ask for the AWP on full buys (no argument switches it) |
 | `!retakejoin` / `!retakeleave` | everyone | Join the queue / sit out and watch |
 | `!retakestats` | everyone | The session's points (a view) |
 | `!retakesite <a\|b\|random>` | `retakes.admin` | Force the site of the next rounds |
@@ -58,7 +59,10 @@ hands out weapons for the round type.
 | `!retakespawns` | `retakes.admin` | This map's spawns with Go / Delete links (a view) |
 
 Each action is also a console command (`cr_retakes`), a form in the UI and
-`POST /api/retakes/<name>`. Views are `GET`.
+`POST /api/retakes/<name>`. Views are `GET`. `!guns` and `!awp` are names
+other modes have too: while retakes runs, they are retakes'. The old names
+`!retakeguns` and `!retakeawp` still work. Weapon choices are kept per
+player in the store under `prefs.<steamid>` (`csrs::weapons::Prefs`).
 
 **`!menu` tiles.** While retakes is off, there is a **Retakes** tile in
 *Game mode*. It is lit when the map has spawns and two or more people are on.
@@ -126,17 +130,21 @@ map once (or reload the plugin) so the cache is read again.
 
 ## Code layout
 
-- `plugin.rs`: lifecycle, game-mode exports (`mode_busy`, `mode_stop`,
-  `is_active`) and tests.
+- `plugin.rs`: lifecycle, game-mode exports (`mode_active`, `mode_busy`,
+  `mode_stop`, `is_active`) and tests.
 - `actions.rs`: actions, views, menu tiles and the `jointeam` listener.
 - `round.rs`: the round flow, planting, points and the info panel.
-- `state.rs`: the session, the spawn cache, preferences and messages.
+- `state.rs`: the session, the spawn cache and messages.
 - `settings.rs`: `config.toml`.
-- `shared/`: parts other modes need too, with nothing retakes-specific:
-  `teams` (queue, ratio, balance, scramble, rotation), `spawns` (per-map spawn
-  sets in TOML, distribution, editor markers), `loadout` (round types,
-  allocation, preferences, giving items), `stats` (session points and
-  ranking), `rng` and `cfgfile`.
+- `stats.rs`: session points and ranking.
+
+What other modes need too comes from the SDK: `csrs::teams` (the roster:
+playing, queue, watching; T:CT ratio, the rotation and scramble, team moves,
+the `jointeam` decision), `csrs::spawns` (per-map spawn files, distribution,
+teleport, editor markers), `csrs::weapons` (round types and the allocation
+table in `weapons::alloc`, preferences, giving loadouts, weapon names),
+`csrs::rng` and `csrs::cfgfile`. Spawn files written by earlier versions load
+unchanged.
 
 ## Inspired by / credits
 

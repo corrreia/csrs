@@ -1,22 +1,26 @@
-//! The running session (host memory: survives hot reloads), the spawn cache,
-//! players' preferences (persistent store) and message helpers.
+//! The running session (host memory: survives hot reloads), the spawn cache
+//! and message helpers.
 
 use csrs::prelude::*;
+use csrs::spawns::{self, Markers, SpawnFile};
+use csrs::teams::{Roster, Side, Streak, stable_key};
+use csrs::weapons::alloc::RoundType;
 
-use crate::shared::loadout::{Prefs, RoundType};
-use crate::shared::spawns::{self, SpawnSet};
-use crate::shared::stats::Board;
-use crate::shared::teams::{Queue, Side};
+use crate::stats::Board;
 
 const K_SESSION: &str = "session";
 const K_SPAWNS: &str = "spawns";
-const K_MARKERS: &str = "markers";
+/// The spawn editor's beams (kv), while the editor is on.
+pub const MARKERS: Markers = Markers::new("markers");
 /// Spawn files live in `data/spawns/<map>.toml`.
 pub const SPAWN_FOLDER: &str = "spawns";
 /// Tag of T spawns where the bomb is planted.
 pub const PLANTER: &str = "planter";
 /// The two bomb sites.
 pub const SITES: [&str; 2] = ["A", "B"];
+/// Namespace of players' weapon choices (`weapons::Prefs`): none, so the
+/// store key stays `prefs.<steamid>`.
+pub const PREFS: &str = "";
 
 /// A retakes session.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -25,8 +29,8 @@ pub struct Session {
     pub active: bool,
     /// Rounds set up on this map (round types count from here).
     pub rounds: u32,
-    /// Ts' wins in a row.
-    pub t_streak: u32,
+    /// Wins in a row (the T streak scrambles the teams).
+    pub streak: Streak,
     /// Last round's winner (decides the rotation at the next round).
     pub last_winner: Option<Side>,
     /// The site of the current round.
@@ -36,11 +40,8 @@ pub struct Session {
     pub forced_site: Option<String>,
     /// An admin asked for a scramble at the next round.
     pub scramble_next: bool,
-    /// Who plays (T and CT), in the order they joined.
-    pub playing: Vec<u64>,
-    pub queue: Queue,
-    /// Players who chose to watch (not queued automatically).
-    pub sitting_out: Vec<u64>,
+    /// Who plays (T and CT), who waits and who chose to watch.
+    pub roster: Roster<u64>,
     /// The planter of the current round.
     pub planter: Option<u64>,
     /// Bumped at every round start: timers of an old round do nothing.
@@ -68,21 +69,9 @@ pub fn active(ctx: &Ctx) -> bool {
     load(ctx).active
 }
 
-/// Stable id of a player: SteamID64, or a per-slot key without one (bots, LAN).
-pub fn key(p: Player) -> u64 {
-    match p.steamid() {
-        0 => u64::MAX - p.slot as u64,
-        s => s,
-    }
-}
-
-/// The connected player with this id.
+/// The connected player with this id ([`stable_key`]).
 pub fn player(ctx: &Ctx, id: u64) -> Option<Player> {
-    ctx.players().find(|p| key(*p) == id)
-}
-
-pub fn side(p: Player) -> Option<Side> {
-    Side::from_team_num(p.team() as u8)
+    ctx.players().find(|p| stable_key(*p) == id)
 }
 
 // ---------------------------------------------------------------------------
@@ -92,13 +81,13 @@ pub fn side(p: Player) -> Option<Side> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Cached {
     map: String,
-    set: SpawnSet,
+    set: SpawnFile,
     /// The file couldn't be read: shown to admins.
     error: Option<String>,
 }
 
 /// This map's spawns (read from disk once per map).
-pub fn spawn_set(ctx: &Ctx) -> SpawnSet {
+pub fn spawn_set(ctx: &Ctx) -> SpawnFile {
     cached(ctx).set
 }
 
@@ -112,11 +101,11 @@ fn cached(ctx: &Ctx) -> Cached {
     if let Some(c) = ctx.kv().get::<Cached>(K_SPAWNS).filter(|c| c.map == map) {
         return c;
     }
-    let c = match spawns::load(ctx, SPAWN_FOLDER, &map) {
+    let c = match spawns::load(&ctx.files(), SPAWN_FOLDER, &map) {
         Ok(set) => Cached { map, set, error: None },
         Err(e) => {
             warn!("retakes: {e}");
-            Cached { map, set: SpawnSet::default(), error: Some(e) }
+            Cached { set: SpawnFile::new(&map), map, error: Some(e) }
         }
     };
     let _ = ctx.kv().set(K_SPAWNS, &c);
@@ -124,10 +113,10 @@ fn cached(ctx: &Ctx) -> Cached {
 }
 
 /// Writes this map's spawns and updates the cache.
-pub fn save_spawns(ctx: &Ctx, set: &SpawnSet) -> std::result::Result<(), String> {
+pub fn save_spawns(ctx: &Ctx, set: &SpawnFile) -> std::result::Result<(), String> {
     let map = ctx.map_name();
     let header = format!("Retake spawns for {map}, made with !retakeaddspawn (csrs retakes plugin).\nteam: t / ct; group: the bomb site (A / B); tags: \"planter\" = the bomb is planted here.");
-    spawns::save(ctx, SPAWN_FOLDER, &map, set, &header)?;
+    spawns::save(&ctx.files(), SPAWN_FOLDER, &map, set, &header)?;
     let _ = ctx.kv().set(K_SPAWNS, &Cached { map, set: set.clone(), error: None });
     Ok(())
 }
@@ -138,46 +127,18 @@ pub fn forget_spawns(ctx: &Ctx) {
 }
 
 /// Sites that can be played: at least one planter spawn and one CT spawn.
-pub fn playable_sites(set: &SpawnSet) -> Vec<String> {
+pub fn playable_sites(set: &SpawnFile) -> Vec<String> {
     SITES
         .iter()
-        .filter(|site| set.of(site, "t").iter().any(|s| s.has_tag(PLANTER)) && !set.of(site, "ct").is_empty())
+        .filter(|site| set.of(site, Some(Team::Terrorist)).iter().any(|s| s.has_tag(PLANTER)) && !set.of(site, Some(Team::CounterTerrorist)).is_empty())
         .map(|s| s.to_string())
         .collect()
 }
 
-/// Spawn editor beams (handles), while the editor is on.
-pub fn markers(ctx: &Ctx) -> Option<Vec<u32>> {
-    ctx.kv().get(K_MARKERS)
-}
-
-pub fn set_markers(ctx: &Ctx, handles: Option<Vec<u32>>) {
-    match handles {
-        Some(h) => {
-            let _ = ctx.kv().set(K_MARKERS, &h);
-        }
-        None => {
-            ctx.kv().remove(K_MARKERS);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Preferences (persistent, per SteamID)
-// ---------------------------------------------------------------------------
-
-fn prefs_key(id: u64) -> String {
-    format!("prefs.{id}")
-}
-
-pub fn prefs(ctx: &Ctx, id: u64) -> Prefs {
-    ctx.store().get(&prefs_key(id)).unwrap_or_default()
-}
-
-pub fn set_prefs(ctx: &Ctx, id: u64, p: &Prefs) {
-    if let Err(e) = ctx.store().set(&prefs_key(id), p) {
-        error!("retakes: could not save preferences: {e:?}");
-    }
+/// The spawn editor is on. Not `MARKERS.is_shown`: an editor turned on for
+/// a map without spawns has no markers yet but must show the first one added.
+pub fn editor_on(ctx: &Ctx) -> bool {
+    ctx.kv().get::<Vec<u32>>(MARKERS.key).is_some()
 }
 
 // ---------------------------------------------------------------------------
