@@ -2,7 +2,7 @@
 
 use csrs::prelude::*;
 
-use crate::timer::zones::{self, NamePatterns};
+use csrs::timer::zones::{self, NamePatterns};
 
 /// Surf mode: physics cfgs, the run timer, records and the speedometer.
 #[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
@@ -20,7 +20,7 @@ pub struct Settings {
     /// Keep surf mode on when the map changes to a map without a surf prefix
     /// (only when `auto_start` is off; with it on, other maps end the mode).
     pub keep_on_map_change: bool,
-    /// Use the map's own zone triggers (`map_start`, `s2_start`, `b1_end`...).
+    /// Use the map's own zone triggers and buttons (`map_start`, `s2_start`, `b1_end`...).
     /// A map whose zone file draws its own start ignores them unless the file says otherwise.
     pub use_map_triggers: bool,
     /// Trigger names of the main start, comma-separated (`#` = a number).
@@ -66,9 +66,6 @@ pub struct Settings {
     pub checkpoints: bool,
     /// Loading a checkpoint stops your timer.
     pub checkpoints_stop_timer: bool,
-    /// While surf mode is on, `!r`, `!b`, `!top`, `!pb`, `!wr`, `!cp`, `!tele`, `!s`
-    /// in chat are surf's, even if another plugin has a command of that name.
-    pub chat_shortcuts: bool,
     /// Seconds after a map starts before surf mode is (re)applied (its own cfgs run first).
     pub map_start_delay_secs: f32,
 }
@@ -103,7 +100,6 @@ impl Default for Settings {
             keep_times: 1000,
             checkpoints: false,
             checkpoints_stop_timer: true,
-            chat_shortcuts: true,
             map_start_delay_secs: 3.0,
         }
     }

@@ -17,28 +17,27 @@
 //! fork Letaryat/poor-sharptimer, GPL-3.0) and the CS2Surf Timer
 //! (github.com/CS2Surf/Timer, AGPL-3.0). No code was copied. See README.md.
 //!
-//! Modes: follows `csrs::modes` (exports `mode_busy` / `mode_stop`, takes
-//! over idle modes, never a match in progress).
+//! Modes: follows `csrs::modes` (exports `mode_active` / `mode_busy` /
+//! `mode_stop`; `!surf` is the mode's start action, the auto-start on surf
+//! maps takes over idle modes and never a busy one, such as a match).
 //!
-//! The `timer` module is the shared part (zones, runs, records, formatting,
-//! game glue) and doesn't depend on the rest of the plugin.
+//! Zones, runs, records, time formatting and the game glue are the SDK's
+//! `csrs::timer` (shared with kz and bhop); the cfg files are `csrs::cfgfile`.
 
 use csrs::prelude::*;
 
 mod actions;
-mod cfgfile;
 mod config;
 mod hud;
 mod menu;
 mod runs;
-#[allow(dead_code)] // a shared layer: some of its API is for the other movement modes
-mod timer;
 mod util;
 mod world;
 mod zonedit;
 
-use crate::timer::records::{self, Time};
-use crate::timer::zones::Track;
+use csrs::cfgfile;
+use csrs::timer::{Time, Track, records};
+
 use crate::util::tr;
 
 plugin! {
@@ -56,9 +55,6 @@ permissions! {
 
 /// This plugin's key (its folder name), for `csrs::modes`.
 pub const KEY: &str = "surf";
-
-/// Match states surf never replaces: a match is being played.
-pub const MATCH_IN_PROGRESS: &[&str] = &["knife", "side_choice", "live", "paused"];
 
 const BUILTIN_ENTER: &str = include_str!("cfg/surf.cfg");
 const BUILTIN_EXIT: &str = include_str!("cfg/surf_exit.cfg");
@@ -147,9 +143,13 @@ fn map_ready(ctx: &mut Ctx) -> Result<()> {
     let map = ctx.map_name();
     let started_here = world::active() && ctx.kv().get::<String>(K_STARTED_ON).is_some_and(|m| m == map);
     match on_map(world::active(), started_here, cfg.auto_start, cfg.keep_on_map_change, cfg.is_surf_map(&map)) {
-        OnMap::Start => match try_start(ctx, "surf map") {
-            Ok(()) => util::announce(ctx, "surf_on_auto", &[("map", &map)]),
-            Err(why) => info!("surf: not starting on {map}: {}", why.text(ctx)),
+        // Not an action: ends idle modes itself, and waits while one is busy (a match).
+        OnMap::Start => match csrs::modes::take_over(ctx, KEY, "surf map") {
+            Ok(()) => {
+                enter(ctx);
+                util::announce(ctx, "surf_on_auto", &[("map", &map)]);
+            }
+            Err(busy) => info!("surf: not starting on {map}: {busy} is busy"),
         },
         OnMap::Reapply => {
             enter(ctx);
@@ -210,7 +210,7 @@ fn enter(ctx: &Ctx) {
     runs::reset_all(ctx);
     world::with(ctx, |w| {
         // Again each time: a map's zones are looked for once its entities exist.
-        w.zones.scan(ctx, &w.patterns);
+        w.zones.scan(ctx);
         // Loaded now, so the HUD can show the best times without reading the store.
         w.times(ctx, Track::Main);
     });
@@ -231,45 +231,14 @@ fn leave(ctx: &Ctx) -> bool {
     true
 }
 
-/// Why surf can't start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Blocked {
-    Already,
-    Match(String),
-    Busy(String),
-}
-
-impl Blocked {
-    fn text(&self, ctx: &Ctx) -> String {
-        match self {
-            Blocked::Already => tr(ctx, "err_already", &[]),
-            Blocked::Match(state) => tr(ctx, "err_match", &[("state", state)]),
-            Blocked::Busy(plugin) => tr(ctx, "err_busy", &[("plugin", plugin)]),
-        }
-    }
-}
-
-/// Starts surf mode unless a match or another busy mode is in progress
-/// (idle modes are ended first).
-fn try_start(ctx: &Ctx, reason: &str) -> std::result::Result<(), Blocked> {
-    if world::active() {
-        return Err(Blocked::Already);
-    }
-    // No match plugin: no match.
-    if let Ok(state) = ctx.call::<(), String>("match", "state", &())
-        && MATCH_IN_PROGRESS.contains(&state.as_str())
-    {
-        return Err(Blocked::Match(state));
-    }
-    csrs::modes::take_over(ctx, KEY, reason).map_err(Blocked::Busy)?;
-    enter(ctx);
-    Ok(())
-}
-
-/// Start surf mode for everyone (surf physics, timer, records).
-#[action(image = "i-exojump", group = "mode", permission = "surf.toggle", order = 1, confirm = "Start surf mode for everyone?", title = "Start surf")]
+/// Start surf mode for everyone (surf physics, timer, records). The core asks
+/// before ending another running mode, and refuses while one is busy.
+#[action(mode, image = "i-exojump", group = "mode", permission = "surf.toggle", order = 1, confirm = "Start surf mode for everyone?", title = "Start surf")]
 fn surf(ctx: &mut Ctx) -> std::result::Result<String, String> {
-    try_start(ctx, "surf starting").map_err(|b| b.text(ctx))?;
+    if world::active() {
+        return Err(tr(ctx, "err_already", &[]));
+    }
+    enter(ctx);
     let by = ctx.caller().name();
     util::announce_with(ctx, ctx.caller().player(), |q| ctx.t(Some(q), "surf_on", &[("name", &by)]));
     Ok(tr(ctx, "surf_on", &[("name", &by)]))
@@ -290,6 +259,12 @@ fn exitsurf(ctx: &mut Ctx) -> std::result::Result<String, String> {
 // Exports
 // ---------------------------------------------------------------------------
 
+/// `surf::mode_active(()) -> bool`: surf mode is on.
+#[export]
+fn mode_active(_ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(world::active())
+}
+
 /// `surf::mode_busy(()) -> bool`: never; surf is a casual mode any other may replace.
 #[export]
 fn mode_busy(_ctx: &mut Ctx, _req: ()) -> Result<bool> {
@@ -305,12 +280,6 @@ fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
         util::announce(ctx, "surf_off_reason", &[("reason", &reason)]);
     }
     Ok(true)
-}
-
-/// `surf::is_active(()) -> bool`
-#[export]
-fn is_active(_ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(world::active())
 }
 
 /// `surf::times(TimesRequest) -> Vec<Time>`: the fastest times of a map's
@@ -331,7 +300,7 @@ fn times(ctx: &mut Ctx, req: TimesRequest) -> Result<Vec<Time>> {
     let map = if req.map.is_empty() { ctx.map_name() } else { req.map };
     let track = Track::parse(&req.track).ok_or_else(|| Error::msg(format!("bad track '{}'", req.track)))?;
     let limit = if req.limit == 0 { 10 } else { req.limit as usize };
-    Ok(records::load(&ctx.store(), &map, track).top(limit).to_vec())
+    Ok(records::load(&ctx.store(), &map, track, world::STYLE).top(limit).to_vec())
 }
 
 #[cfg(test)]
@@ -421,7 +390,7 @@ mod tests {
         missing.retain(|m| !not_keys.contains(&m.as_str()));
         assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
         // Keys built at run time.
-        for k in crate::timer::zones::KINDS {
+        for k in csrs::timer::zones::KINDS {
             assert!(en.contains(&format!("zone_kind_{k}")), "missing zone_kind_{k}");
         }
     }
@@ -501,15 +470,15 @@ mod tests {
         assert!(!t.action(alice, "exitsurf", &[]).ok);
     }
 
+    /// Other modes (a match being played) are the core's business: `!surf` is
+    /// the mode's start action.
     #[test]
-    fn refuses_during_a_match() {
+    fn surf_is_the_mode_action() {
         let t = TestServer::start();
-        t.mock_export("match", "state", |_: ()| "live".to_string());
-        let out = t.console_action("surf", &[]);
-        assert!(!out.ok);
-        assert!(out.message.contains("live"), "{}", out.message);
-        t.mock_export("match", "state", |_: ()| "warmup".to_string());
+        let mode: Vec<&str> = csrs::__private::ACTIONS.iter().filter(|r| t.run(|ctx| (r.spec)(ctx, false)).mode).map(|r| r.name).collect();
+        assert_eq!(mode, ["surf"]);
         assert!(t.console_action("surf", &[]).ok);
+        assert!(t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
     }
 
     #[test]
@@ -551,14 +520,14 @@ mod tests {
     fn players_actions_need_the_mode() {
         let t = TestServer::start();
         let p = t.player("Carol");
-        let out = t.action(p, "surfrestart", &[]);
+        let out = t.action(p, "restart", &[]);
         assert!(!out.ok);
         assert!(out.message.contains("!surf"), "{}", out.message);
         // Views work any time.
-        assert!(t.action(p, "surftop", &[]).ok);
-        assert!(t.action(p, "surfwr", &[]).ok);
-        assert!(!t.action(p, "surftop", &["nonsense"]).ok);
-        let out = t.action(p, "surfhud", &[]);
+        assert!(t.action(p, "top", &[]).ok);
+        assert!(t.action(p, "wr", &[]).ok);
+        assert!(!t.action(p, "top", &["nonsense"]).ok);
+        let out = t.action(p, "speedometer", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.run(|_| p.data().get::<bool>(hud::K_HIDDEN)) == Some(true));
     }
@@ -570,9 +539,9 @@ mod tests {
         let t = TestServer::start();
         let (ann, bea) = (t.player("Ann"), t.player("Bea"));
         t.console_action("surf", &[]);
-        let feed = |p: Player, ev: timer::run::ZoneEvent| t.run(|ctx| runs::zone_event(ctx, p, ev));
-        use timer::run::ZoneEvent::{Enter, Leave};
-        use timer::zones::ZoneKind;
+        use csrs::timer::ZoneEvent::{self, Enter, Leave};
+        use csrs::timer::ZoneKind;
+        let feed = |p: Player, ev: ZoneEvent| t.run(|ctx| runs::zone_event(ctx, p, ev));
         let (start, end) = (ZoneKind::Start(Track::Main), ZoneKind::End(Track::Main));
         feed(ann, Enter(start));
         feed(ann, Leave(start));
@@ -592,11 +561,11 @@ mod tests {
         assert_eq!(t.published().len(), 2, "{:?}", t.printed_to(bea));
         assert_eq!(t.published()[1].1["previous_name"], "Ann");
         // Saved: a fresh read of the store has both, Bea first.
-        let top = t.run(|ctx| records::load(&ctx.store(), &ctx.map_name(), Track::Main));
+        let top = t.run(|ctx| records::load(&ctx.store(), &ctx.map_name(), Track::Main, world::STYLE));
         assert_eq!(top.times.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Bea", "Ann"]);
-        let view = t.action(ann, "surftop", &[]);
+        let view = t.action(ann, "top", &[]);
         assert!(view.ok);
-        let wr = t.action(ann, "surfwr", &[]);
+        let wr = t.action(ann, "wr", &[]);
         assert!(wr.message.contains("Bea"), "{}", wr.message);
         // The export other plugins use.
         let via_export = t.run(|ctx| super::times(ctx, TimesRequest::default()).unwrap());
@@ -615,8 +584,8 @@ mod tests {
         let t = TestServer::start();
         let ann = t.player("Ann");
         t.console_action("surf", &[]);
-        use timer::run::ZoneEvent::{Enter, Leave};
-        use timer::zones::ZoneKind;
+        use csrs::timer::ZoneEvent::{Enter, Leave};
+        use csrs::timer::ZoneKind;
         let feed = |ev| t.run(|ctx| runs::zone_event(ctx, ann, ev));
         feed(Enter(ZoneKind::Start(Track::Main)));
         feed(Leave(ZoneKind::Start(Track::Main)));
@@ -626,7 +595,7 @@ mod tests {
         assert!(!t.action(ann, "deltime", &[&sid]).ok, "needs surf.records");
         assert!(t.console_action("deltime", &[&sid]).ok);
         assert!(!t.console_action("deltime", &[&sid]).ok, "already gone");
-        assert!(t.run(|ctx| records::load(&ctx.store(), &ctx.map_name(), Track::Main)).times.is_empty());
+        assert!(t.run(|ctx| records::load(&ctx.store(), &ctx.map_name(), Track::Main, world::STYLE)).times.is_empty());
     }
 
     #[test]

@@ -7,9 +7,9 @@
 use csrs::action::{Link, Row, SteamId, View};
 use csrs::prelude::*;
 
+use csrs::timer::{Aabb, Track, ZoneKind, game, zones};
+
 use crate::config;
-use crate::timer::game;
-use crate::timer::zones::{self, Aabb, BoxZone, Track, ZoneKind};
 use crate::util::{self, track_name, tr};
 use crate::world;
 
@@ -17,20 +17,19 @@ const K_CORNERS: &str = "zone_corners";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Corners {
-    a: Option<[f32; 3]>,
-    b: Option<[f32; 3]>,
+    a: Option<Vector>,
+    b: Option<Vector>,
 }
 
-fn fmt_pos(p: [f32; 3]) -> String {
-    format!("{:.0} {:.0} {:.0}", p[0], p[1], p[2])
+fn fmt_pos(p: Vector) -> String {
+    format!("{:.0} {:.0} {:.0}", p.x, p.y, p.z)
 }
 
 /// Saves the map's zone file and re-reads what depends on it.
 fn save(ctx: &Ctx) -> std::result::Result<(), String> {
-    let cfg = config::get(ctx);
     let header = tr(ctx, "zone_file_header", &[("map", &ctx.map_name())]);
     world::with(ctx, |w| {
-        w.zones.refresh(cfg.use_map_triggers);
+        w.zones.refresh();
         w.tracker.clear();
         w.zones.save(&ctx.files(), &header).map_err(|e| e.message().to_string())
     })
@@ -68,12 +67,7 @@ fn zoneadd(
     let (Some(a), Some(b)) = (c.a, c.b) else { return Err(tr(ctx, "zone_need_corners", &[])) };
     let height = config::get(ctx).zone_height;
     let bx = Aabb::from_corners(a, b, height);
-    let replaced = world::with(ctx, |w| {
-        let n = w.zones.file.zones.len();
-        w.zones.file.zones.retain(|z| z.kind() != Some(k));
-        w.zones.file.zones.push(BoxZone::new(k, bx));
-        n >= w.zones.file.zones.len()
-    });
+    let replaced = world::with(ctx, |w| w.zones.file.set_box(k, bx));
     save(ctx)?;
     let _ = p.data().set(K_CORNERS, &Corners::default());
     let size = bx.size();
@@ -97,9 +91,9 @@ fn zones(ctx: &mut Ctx) -> View {
     let (drawn, triggers, on, starts, err) = world::with(ctx, |w| {
         w.ensure_scanned(ctx);
         let drawn: Vec<(usize, String, u32, Aabb)> = w.zones.file.zones.iter().enumerate().map(|(i, z)| (i, z.kind.clone(), z.number, z.aabb())).collect();
-        let triggers: Vec<(String, ZoneKind)> = w.zones.triggers.iter().map(|t| (t.name.clone(), t.kind)).collect();
-        let starts: Vec<(String, [f32; 3])> = w.zones.file.starts.iter().map(|s| (s.track.clone(), s.pos)).collect();
-        (drawn, triggers, w.zones.triggers_on, starts, w.zones.error.clone())
+        let triggers: Vec<(String, ZoneKind)> = w.zones.entities.iter().map(|t| (t.name.clone(), t.kind)).collect();
+        let starts: Vec<(String, Vector)> = w.zones.file.starts.iter().map(|s| (s.track.clone(), s.pos)).collect();
+        (drawn, triggers, w.zones.entities_on, starts, w.zones.error.clone())
     });
     let who = ctx.caller().player();
     let mut v = View::new(ctx.t(who, "zone_list_title", &[("map", &ctx.map_name())]))
@@ -156,10 +150,7 @@ fn zoneclear(ctx: &mut Ctx) -> std::result::Result<String, String> {
 #[action(image = "i-map_onmap", group = "zones", permission = "surf.zones", player_only, order = 6, title = "Set start")]
 fn setstart(ctx: &mut Ctx, #[param(presets = "main,b1,b2")] track: Option<String>) -> std::result::Result<String, String> {
     let p = util::player(ctx)?;
-    let t = match track.as_deref() {
-        None => Track::Main,
-        Some(s) => Track::parse(s).ok_or_else(|| tr(ctx, "err_bad_track", &[("track", s)]))?,
-    };
+    let t = util::parse_track(ctx, track.as_deref())?;
     let pos = game::position(p).ok_or_else(|| tr(ctx, "err_dead", &[]))?;
     let ang = game::angles(p).unwrap_or_default();
     world::with(ctx, |w| w.zones.file.set_start(t, pos, ang));
@@ -178,17 +169,14 @@ fn zonetriggers(ctx: &mut Ctx, #[param(choices = "on,off,auto")] mode: String) -
     };
     world::with(ctx, |w| w.zones.file.use_map_triggers = v);
     save(ctx)?;
-    let on = world::with(ctx, |w| w.zones.triggers_on);
+    let on = world::with(ctx, |w| w.zones.entities_on);
     Ok(tr(ctx, if on { "zone_triggers_now_on" } else { "zone_triggers_now_off" }, &[]))
 }
 
 /// Delete a player's time on this map.
 #[action(image = "i-trophy", group = "zones", permission = "surf.records", order = 8, danger, confirm = "Delete the time of {player}?", title = "Delete time")]
 fn deltime(ctx: &mut Ctx, player: SteamId, #[param(presets = "main,b1,b2")] track: Option<String>) -> std::result::Result<String, String> {
-    let t = match track.as_deref() {
-        None => Track::Main,
-        Some(s) => Track::parse(s).ok_or_else(|| tr(ctx, "err_bad_track", &[("track", s)]))?,
-    };
+    let t = util::parse_track(ctx, track.as_deref())?;
     let removed = world::with(ctx, |w| {
         let r = w.times(ctx, t).remove(player.0);
         if r {
@@ -203,10 +191,7 @@ fn deltime(ctx: &mut Ctx, player: SteamId, #[param(presets = "main,b1,b2")] trac
 /// Delete every time of a track on this map.
 #[action(image = "i-trophy", group = "zones", permission = "surf.records", order = 9, danger, confirm = "Delete every time of this track on this map?", title = "Wipe times")]
 fn wipetimes(ctx: &mut Ctx, #[param(presets = "main,b1,b2")] track: Option<String>) -> std::result::Result<String, String> {
-    let t = match track.as_deref() {
-        None => Track::Main,
-        Some(s) => Track::parse(s).ok_or_else(|| tr(ctx, "err_bad_track", &[("track", s)]))?,
-    };
+    let t = util::parse_track(ctx, track.as_deref())?;
     let n = world::with(ctx, |w| {
         let tt = w.times(ctx, t);
         let n = tt.times.len();
