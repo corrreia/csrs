@@ -3,17 +3,15 @@
 //! time), ending the round when every arena is decided, and the results
 //! (ladder, ratings, the arena 1 champion).
 
-use std::collections::BTreeMap;
-
 use csrs::prelude::*;
 use csrs::schema::{CCSGameRules, CCSGameRulesProxy};
+use csrs::spawns;
+use csrs::weapons::{self, Category, Loadout};
 
 use crate::arenas;
 use crate::config::{self, Settings};
 use crate::ladder::{self, Pid, RoundType};
-use crate::loadout::{self, Loadout};
-use crate::rating::{self, Book, Record};
-use crate::spawnsets;
+use crate::ratings;
 
 /// kv: the mode's state (memory: survives hot reloads, not restarts).
 const K_STATE: &str = "state";
@@ -21,11 +19,6 @@ const K_STATE: &str = "state";
 const D_MOVING: &str = "moving_to";
 /// player.data: sitting out as a spectator, still in the ladder.
 pub const D_QUEUED: &str = "queued";
-
-/// Ratings and records, in the store.
-pub fn book(cfg: &Settings) -> Book {
-    Book { key: "ratings", start: cfg.start_rating as f64 }
-}
 
 /// One arena this round.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,27 +173,28 @@ pub fn types_of(cfg: &Settings, p: &Prefs) -> Vec<RoundType> {
     p.types.clone().unwrap_or_else(|| cfg.default_types())
 }
 
+/// The class name of a gun of the wanted kind (not a knife or a grenade).
+fn gun(name: &str, primary: bool) -> Option<&'static str> {
+    weapons::find(name).filter(|w| if primary { w.category.is_primary() } else { w.category == Category::Pistol }).map(|w| w.class)
+}
+
 pub fn rifle_of(cfg: &Settings, p: &Prefs) -> &'static str {
-    p.rifle.as_deref().and_then(loadout::normalize).or_else(|| loadout::normalize(&cfg.default_rifle)).unwrap_or("weapon_ak47")
+    p.rifle.as_deref().and_then(|w| gun(w, true)).or_else(|| gun(&cfg.default_rifle, true)).unwrap_or("weapon_ak47")
 }
 
 pub fn pistol_of(cfg: &Settings, p: &Prefs) -> &'static str {
-    p.pistol.as_deref().and_then(loadout::normalize).or_else(|| loadout::normalize(&cfg.default_pistol)).unwrap_or("weapon_usp_silencer")
+    p.pistol.as_deref().and_then(|w| gun(w, false)).or_else(|| gun(&cfg.default_pistol, false)).unwrap_or("weapon_usp_silencer")
 }
 
-/// What a player gets in a round of this type.
+/// What a player gets in a round of this type (stripped first, with a knife).
 pub fn loadout_for(cfg: &Settings, p: &Prefs, kind: RoundType) -> Loadout {
-    let pistol = pistol_of(cfg, p).to_string();
-    let mut weapons = match kind {
-        RoundType::Rifle => vec![rifle_of(cfg, p).to_string()],
-        RoundType::Awp => vec!["weapon_awp".to_string()],
-        RoundType::Pistol => vec![pistol.clone()],
-        RoundType::Knife => Vec::new(),
+    let primary = match kind {
+        RoundType::Rifle => Some(rifle_of(cfg, p)),
+        RoundType::Awp => Some("weapon_awp"),
+        RoundType::Pistol | RoundType::Knife => None,
     };
-    if cfg.pistol_with_primary && matches!(kind, RoundType::Rifle | RoundType::Awp) {
-        weapons.insert(0, pistol);
-    }
-    Loadout { knife: true, weapons, armor: cfg.armor_for(kind), health: None }
+    let pistol = kind == RoundType::Pistol || (primary.is_some() && cfg.pistol_with_primary);
+    Loadout { primary: primary.map(Into::into), secondary: pistol.then(|| pistol_of(cfg, p).into()), armor: cfg.armor_for(kind), ..Loadout::default() }
 }
 
 pub fn type_name(ctx: &Ctx, p: Player, kind: RoundType) -> String {
@@ -215,15 +209,10 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-fn now_secs() -> u64 {
-    now_ms() / 1000
-}
-
 /// Players sorted by rating, best first (the ladder when the mode starts).
-pub fn by_rating(ctx: &Ctx, cfg: &Settings, ids: &[Pid]) -> Vec<Pid> {
-    let all = book(cfg).load(ctx);
-    let mut v: Vec<(f64, usize, Pid)> = ids.iter().enumerate().map(|(i, id)| (all.get(id).map(|r| r.rating).unwrap_or(cfg.start_rating as f64), i, *id)).collect();
-    v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+pub fn by_rating(ctx: &Ctx, ids: &[Pid]) -> Vec<Pid> {
+    let mut v: Vec<(i64, usize, Pid)> = ids.iter().enumerate().map(|(i, id)| (ratings::rating(ctx, *id), i, *id)).collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     v.into_iter().map(|e| e.2).collect()
 }
 
@@ -419,40 +408,15 @@ pub fn finalize(ctx: &Ctx, st: &mut State, cfg: &Settings) {
     }
     let pairs: Vec<(Pid, Pid)> = st.fights.iter().map(|f| (f.a, f.b)).collect();
     let winners: Vec<Option<Pid>> = st.fights.iter().map(|f| f.winner).collect();
-    let bk = book(cfg);
-    let mut all = bk.load(ctx);
-    let mut changed = false;
     for (i, f) in st.fights.iter().enumerate() {
-        let humans = !is_bot_pid(f.a) && !is_bot_pid(f.b);
-        if !f.rated || !(humans || cfg.rate_bot_rounds) {
+        let (bot_a, bot_b) = (is_bot_pid(f.a), is_bot_pid(f.b));
+        if !f.rated || (bot_a && bot_b) || ((bot_a || bot_b) && !cfg.rate_bot_rounds) {
             continue;
         }
         let Some(w) = f.winner else { continue };
-        let ra = all.get(&f.a).map(|r| r.rating).unwrap_or(bk.start);
-        let rb = all.get(&f.b).map(|r| r.rating).unwrap_or(bk.start);
-        let (na, nb) = rating::elo(ra, rb, if w == f.a { 1.0 } else { 0.0 }, cfg.rating_k as f64);
-        for (id, new) in [(f.a, na), (f.b, nb)] {
-            if is_bot_pid(id) {
-                continue;
-            }
-            let name = name_of(ctx, id);
-            let r = all.entry(id).or_insert_with(|| Record::fresh(&name, bk.start));
-            if name != "?" {
-                r.name = name;
-            }
-            r.rating = new;
-            if id == w {
-                r.wins += 1;
-            } else {
-                r.losses += 1;
-            }
-            r.reached(i as u32 + 1);
-            r.last_seen = now_secs();
-            changed = true;
-        }
-    }
-    if changed && let Err(e) = bk.save(ctx, &all) {
-        warn!("arena: can't save ratings: {}", e.message());
+        ratings::duel(ctx, w, if w == f.a { f.b } else { f.a }, cfg.rating_k as f64);
+        ratings::reached(ctx, f.a, i as u32 + 1);
+        ratings::reached(ctx, f.b, i as u32 + 1);
     }
     // Arena 1's winner is the champion.
     if let Some(w) = st.fights[0].winner
@@ -467,9 +431,9 @@ pub fn finalize(ctx: &Ctx, st: &mut State, cfg: &Settings) {
                 steamid: String,
                 name: &'a str,
                 map: String,
-                rating: f64,
+                rating: i64,
             }
-            let rating = all.get(&w).map(|r| r.rating).unwrap_or(cfg.start_rating as f64);
+            let rating = ratings::rating(ctx, w);
             let _ = ctx.events().publish("champion", &Champion { steamid: w.to_string(), name: &name, map: ctx.map_name(), rating });
         }
     }
@@ -509,12 +473,12 @@ fn arena_place(ctx: &mut Ctx, slot: i32) {
     let ct = f.b == id;
     let side = if ct { &arena.ct } else { &arena.t };
     if let Some(spot) = side.get((st.round as usize) % side.len().max(1)) {
-        spawnsets::teleport(p, spot);
+        spawns::teleport(p, spot);
     }
     let pr = prefs(ctx, id);
     // A bot gets its opponent's guns.
     let pr = if p.is_bot() { prefs(ctx, if ct { f.a } else { f.b }) } else { pr };
-    loadout::give(p, &loadout_for(&cfg, &pr, f.kind));
+    weapons::give(p, &loadout_for(&cfg, &pr, f.kind));
     let other = name_of(ctx, if ct { f.a } else { f.b });
     let kind = type_name(ctx, p, f.kind);
     tell(ctx, p, "your_arena", &[("arena", &(i + 1).to_string()), ("total", &st.fights.len().to_string()), ("name", &other), ("type", &kind)]);
@@ -525,24 +489,20 @@ fn arena_place(ctx: &mut Ctx, slot: i32) {
 // The info panel
 // ---------------------------------------------------------------------------
 
-/// The info panel for some players (the ratings are read once for all of them).
+/// The info panel for some players.
 pub fn show_info_to(ctx: &Ctx, players: &[Player], st: &State, cfg: &Settings) {
-    if !cfg.ui_info || players.iter().all(|p| p.is_bot()) {
-        return;
-    }
-    let all = book(cfg).load(ctx);
     for p in players {
-        show_info(ctx, *p, st, cfg, &all);
+        show_info(ctx, *p, st, cfg);
     }
 }
 
-fn show_info(ctx: &Ctx, p: Player, st: &State, cfg: &Settings, all: &BTreeMap<u64, Record>) {
+fn show_info(ctx: &Ctx, p: Player, st: &State, cfg: &Settings) {
     use csrs::ui::{self, Accent, Info, Tone};
     if !cfg.ui_info || p.is_bot() || !ui::enabled(p) {
         return;
     }
     let id = pid(p);
-    let rec = all.get(&id).cloned().unwrap_or_else(|| Record::fresh(&p.name(), cfg.start_rating as f64));
+    let rec = ratings::standing(ctx, id);
     let mut info = Info::new(t(ctx, p, "ui_info_title", &[])).accent(Accent::Gold);
     match st.fights.iter().position(|f| f.a == id || f.b == id) {
         Some(i) => {
@@ -564,7 +524,7 @@ fn show_info(ctx: &Ctx, p: Player, st: &State, cfg: &Settings, all: &BTreeMap<u6
         None => info = info.line(t(ctx, p, "ui_info_arena", &[]), t(ctx, p, "ui_info_waiting", &[])),
     }
     info = info
-        .line(t(ctx, p, "ui_info_rating", &[]), format!("{:.0}", rec.rating))
+        .line(t(ctx, p, "ui_info_rating", &[]), rec.rating.to_string())
         .line(t(ctx, p, "ui_info_record", &[]), format!("{}-{}", rec.wins, rec.losses));
     info.show(p);
 }
@@ -755,11 +715,6 @@ fn arena_plan(ctx: &mut Ctx) {
     save(ctx, &st);
 }
 
-/// Everyone's rating records, best first (for !arenatop).
-pub fn board(ctx: &Ctx, cfg: &Settings) -> BTreeMap<u64, Record> {
-    book(cfg).load(ctx)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,17 +723,22 @@ mod tests {
     fn loadouts_follow_the_round_type() {
         let cfg = Settings::default();
         let mine = Prefs { types: None, rifle: Some("m4a1_silencer".into()), pistol: Some("deagle".into()) };
+        let guns = |l: &Loadout| (l.primary.clone(), l.secondary.clone());
+        let some = |w: &str| Some(w.to_string());
         let l = loadout_for(&cfg, &mine, RoundType::Rifle);
-        assert_eq!(l.weapons, vec!["weapon_deagle", "weapon_m4a1_silencer"]);
-        assert_eq!(l.armor, loadout::Armor::Helmet);
-        assert_eq!(loadout_for(&cfg, &mine, RoundType::Awp).weapons, vec!["weapon_deagle", "weapon_awp"]);
+        assert_eq!(guns(&l), (some("weapon_m4a1_silencer"), some("weapon_deagle")));
+        assert!(l.strip && l.knife);
+        assert_eq!(l.armor, weapons::Armor::Helmet);
+        assert_eq!(guns(&loadout_for(&cfg, &mine, RoundType::Awp)), (some("weapon_awp"), some("weapon_deagle")));
         let pistol = loadout_for(&cfg, &mine, RoundType::Pistol);
-        assert_eq!(pistol.weapons, vec!["weapon_deagle"]);
-        assert_eq!(pistol.armor, loadout::Armor::Kevlar);
+        assert_eq!(guns(&pistol), (None, some("weapon_deagle")));
+        assert_eq!(pistol.armor, weapons::Armor::Kevlar);
         let knife = loadout_for(&cfg, &mine, RoundType::Knife);
-        assert!(knife.weapons.is_empty() && knife.knife);
+        assert!(guns(&knife) == (None, None) && knife.knife);
+        let no_pistol = Settings { pistol_with_primary: false, ..Settings::default() };
+        assert_eq!(guns(&loadout_for(&no_pistol, &mine, RoundType::Rifle)), (some("weapon_m4a1_silencer"), None));
         // Unknown picks fall back to the server's defaults.
-        let bad = Prefs { rifle: Some("banana".into()), ..Prefs::default() };
+        let bad = Prefs { rifle: Some("banana".into()), pistol: Some("knife".into()), ..Prefs::default() };
         assert_eq!(rifle_of(&cfg, &bad), "weapon_ak47");
         assert_eq!(pistol_of(&cfg, &bad), "weapon_usp_silencer");
         assert_eq!(types_of(&cfg, &bad), cfg.default_types());
@@ -794,6 +754,7 @@ mod tests {
     #[test]
     fn finalize_rates_and_moves() {
         let t = csrs::testing::TestServer::start();
+        let duels = ratings::mock_ranks(&t);
         let ps: Vec<Player> = ["A", "B", "C", "D"].iter().map(|n| t.player(n)).collect();
         let ids: Vec<Pid> = ps.iter().map(|p| pid(*p)).collect();
         t.run(|ctx| {
@@ -806,15 +767,18 @@ mod tests {
             finalize(ctx, &mut st, &cfg);
             assert_eq!(st.ladder, vec![ids[1], ids[2], ids[0], ids[3]]);
             assert_eq!(st.champion, Some(ids[1]));
-            let all = book(&cfg).load(ctx);
-            assert!(all[&ids[1]].rating > 1000.0 && all[&ids[0]].rating < 1000.0);
-            assert_eq!((all[&ids[1]].wins, all[&ids[0]].losses, all[&ids[1]].best), (1, 1, 1));
-            // The walkover in arena 2 changed nobody's rating.
-            assert!(!all.contains_key(&ids[2]) && !all.contains_key(&ids[3]));
+            // One duel for arena 1, in the arena scope, counting a win and a loss.
+            let d = duels.lock().unwrap().clone();
+            assert_eq!(d.len(), 1, "the walkover in arena 2 changed nobody's rating");
+            assert_eq!((d[0].winner, d[0].loser, d[0].scope.as_deref(), d[0].count_kill), (ids[1], ids[0], Some("arena"), true));
+            assert_eq!(d[0].k, Some(cfg.rating_k as f64));
+            assert_eq!(ratings::standing(ctx, ids[1]), ratings::Standing { rating: 1016, wins: 1, losses: 0, place: 1 });
+            assert_eq!((ratings::best(ctx, ids[0]), ratings::best(ctx, ids[1]), ratings::best(ctx, ids[2])), (1, 1, 0));
             // Only once per round.
             let before = st.ladder.clone();
             finalize(ctx, &mut st, &cfg);
             assert_eq!(st.ladder, before);
+            assert_eq!(duels.lock().unwrap().len(), 1);
         });
         assert!(t.published().iter().any(|(k, _)| k.contains("champion")));
     }

@@ -6,9 +6,9 @@ description = "Multi-1v1 arenas: a ladder of 1v1 fights, round types, ratings"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]
-capabilities = ["server_commands", "events"]
+capabilities = ["server_commands", "client_commands", "events"]  # client_commands: weapons::give selects the gun in hand
 
 [package.metadata.csrs.dependencies]
-match = { version = "*", optional = true }  # never replaces a match in progress
+ranks = "*"  # the ladder ratings and win/loss records (scope "arena")
 
 [dependencies]

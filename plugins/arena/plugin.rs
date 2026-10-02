@@ -14,26 +14,25 @@
 //!   admin-defined spawns per map (`!arenaspawn`).
 //! - The plugin ends each round itself once every arena is decided: the
 //!   game's own win conditions are off while arenas fight (`cfg/arena.cfg`).
-//! - Game-mode contract: `mode_busy(()) -> bool`, `mode_stop(reason) -> bool`;
-//!   starting takes over from idle modes (`csrs::modes::take_over`) and never
-//!   from a match in progress (`match::state`).
-//!
-//! Modules meant to become shared layers: `spawnsets` (spawn points, clusters,
-//! per-map spawn sets), `loadout` (weapon catalog, giving loadouts), `rating`
-//! (Elo, records, leaderboard), `cfgfile` (running cfg files).
+//! - Game-mode contract (`csrs::modes`): `mode_active`, `mode_busy`,
+//!   `mode_stop(reason)`; `!arena` is `#[action(mode)]`, so the core asks
+//!   before stopping another mode and refuses while one is busy (a match);
+//!   the autostart on arena maps uses `take_over`.
+//! - From the SDK: `csrs::spawns` (map spawns, clusters, the per-map file of
+//!   custom arenas, teleport), `csrs::weapons` (catalog, loadouts),
+//!   `csrs::cfgfile`. Ratings and records live in the `ranks` plugin (scope
+//!   "arena", `ratings.rs`).
 
+use csrs::cfgfile;
 use csrs::prelude::*;
 use csrs::ui::MenuEntry;
 
 mod actions;
 mod arenas;
-mod cfgfile;
 mod config;
 mod ladder;
-mod loadout;
-mod rating;
+mod ratings;
 mod round;
-mod spawnsets;
 
 plugin! {
     name: "Arena",
@@ -43,15 +42,12 @@ plugin! {
 
 permissions! {
     "arena.toggle" => { default: op, description: "Start and stop the arena mode (!arena, !arenastop)" },
-    "arena.use" => { default: true, description: "Arena preferences and the leaderboard (!arenaprefs, !arenatop)" },
-    "arena.admin" => { default: op, description: "Define arenas per map and reset ratings (!arenaspawn, !arenaclear, !arenareset)" },
+    "arena.use" => { default: true, description: "Arena preferences and the leaderboard (!guns, !top)" },
+    "arena.admin" => { default: op, description: "Define arenas per map (!arenaspawn, !arenaclear)" },
 }
 
 /// This plugin's key (its folder name), for the mode convention.
 const KEY: &str = "arena";
-
-/// Match states in which the arena mode can't start: a match is being played.
-const MATCH_IN_PROGRESS: &[&str] = &["knife", "side_choice", "live", "paused"];
 
 const DEFAULT_ENTER: &str = include_str!("cfg/arena.cfg");
 const DEFAULT_EXIT: &str = include_str!("cfg/arena_exit.cfg");
@@ -77,30 +73,20 @@ fn unloading(ctx: &mut Ctx) {
 // Starting and stopping
 // ---------------------------------------------------------------------------
 
-fn match_in_progress(ctx: &Ctx) -> Option<String> {
-    let state: Result<String> = ctx.call("match", "state", &());
-    state.ok().filter(|s| MATCH_IN_PROGRESS.contains(&s.as_str()))
-}
-
-/// Starts the mode. The error is the reason, in the caller's language.
+/// Starts the mode (another mode is already out of the way). The error is the
+/// reason, in the caller's language.
 fn enter(ctx: &Ctx) -> std::result::Result<usize, String> {
     let tr = |key: &str, args: &[(&str, &str)]| ctx.t(ctx.caller().player(), key, args);
     if round::active(ctx) {
         return Err(tr("already_active", &[]));
-    }
-    if let Some(state) = match_in_progress(ctx) {
-        return Err(tr("match_in_progress", &[("state", &state)]));
     }
     let cfg = config::get(ctx);
     let found = arenas::refresh(ctx, &cfg);
     if found.arenas.len() < cfg.min_arenas.max(1) as usize {
         return Err(tr("no_arenas", &[("map", &found.map), ("count", &found.arenas.len().to_string())]));
     }
-    if let Err(busy) = csrs::modes::take_over(ctx, KEY, "arena mode starting") {
-        return Err(tr("mode_busy", &[("plugin", &busy)]));
-    }
     let present: Vec<u64> = round::participants(ctx, true).into_iter().map(round::pid).collect();
-    let mut st = round::State { active: true, ladder: round::by_rating(ctx, &cfg, &present), ..Default::default() };
+    let mut st = round::State { active: true, ladder: round::by_rating(ctx, &present), ..Default::default() };
     cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     round::plan_next(ctx, &mut st, &cfg);
     round::save(ctx, &st);
@@ -130,7 +116,7 @@ fn leave(ctx: &Ctx) -> bool {
 }
 
 /// Start the arena mode: a 1v1 ladder in the map's arenas.
-#[action(group = "mode", permission = "arena.toggle", image = "w-awp", order = 1, title = "Start arenas", confirm = "Start the arena mode for everyone?")]
+#[action(mode, group = "mode", permission = "arena.toggle", image = "w-awp", order = 1, title = "Start arenas", confirm = "Start the arena mode for everyone?")]
 fn arena(ctx: &mut Ctx) -> Result<String> {
     let n = enter(ctx)?;
     let by = ctx.caller().name();
@@ -157,6 +143,12 @@ fn arenastop(ctx: &mut Ctx) -> Result<String> {
 // The game-mode convention
 // ---------------------------------------------------------------------------
 
+/// `arena::mode_active(()) -> bool`
+#[export]
+fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(round::active(ctx))
+}
+
 /// `arena::mode_busy(()) -> bool`: only if `busy_while_playing` is on and a round is being fought.
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
@@ -177,12 +169,6 @@ fn stop_for(ctx: &Ctx, reason: &str) -> bool {
         round::announce(ctx, "arena_off_reason", &[("reason", reason.trim())]);
     }
     was
-}
-
-/// `arena::is_active(()) -> bool`
-#[export]
-fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(round::active(ctx))
 }
 
 // ---------------------------------------------------------------------------
@@ -226,6 +212,10 @@ fn arena_map_ready(ctx: &mut Ctx, map: String) {
         round::save(ctx, &st);
         round::announce(ctx, "arena_still_on", &[("count", &found.arenas.len().to_string())]);
     } else if cfg.autostart && cfg.is_arena_map(&map) {
+        if let Err(busy) = csrs::modes::take_over(ctx, KEY, "arena map") {
+            info!("arena: not starting on {map}: {busy} is busy");
+            return;
+        }
         match enter(ctx) {
             Ok(n) => round::announce(ctx, "arena_auto", &[("map", &map), ("count", &n.to_string())]),
             Err(why) => info!("arena: not starting on {map}: {}", colors::strip(&why)),
@@ -243,7 +233,8 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let st = round::load(ctx);
     let admin = MenuEntry::group(t("hub_admin", &[]), "manage").subtitle(t("hub_admin_sub", &[])).section("admin").icon("settings_sliders").order(60);
     if !st.active {
-        if match_in_progress(ctx).is_some() {
+        // Another mode that can't be interrupted (a match being played).
+        if csrs::modes::busy(ctx, KEY).is_some() {
             return vec![admin];
         }
         let arena_map = config::get(ctx).is_arena_map(&ctx.map_name());
@@ -258,7 +249,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         None => t("hub_prefs_sub", &[]),
     };
     vec![
-        MenuEntry::action(t("hub_prefs", &[]), "arenaprefs").id("arena").subtitle(sub).weapon("awp").permission("arena.use").highlight(true).order(10),
+        MenuEntry::action(t("hub_prefs", &[]), "guns").id("arena").subtitle(sub).weapon("awp").permission("arena.use").highlight(true).order(10),
         MenuEntry::action(t("hub_stop", &[]), "arenastop").id("arenastop").section("admin").icon("remove").order(61),
         admin,
     ]
@@ -268,6 +259,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use csrs::prelude::*;
     use csrs::testing::TestServer;
 
     const EN: &str = include_str!("lang/en.toml");
@@ -383,7 +375,7 @@ mod tests {
                 names.push(name.to_string());
             }
         }
-        assert_eq!(names.len(), 12, "{names:?}");
+        assert_eq!(names.len(), 11, "{names:?}");
         // No stale action keys either.
         for k in en.iter().filter(|k| k.starts_with("action.")) {
             let name = k.split('.').nth(1).unwrap();
@@ -396,9 +388,9 @@ mod tests {
         t.run(|ctx| {
             let map = ctx.map_name();
             for i in 1..=n {
-                for ct in [false, true] {
-                    let pt = crate::spawnsets::SpawnPoint::new(i as f32 * 1000.0, if ct { 800.0 } else { 0.0 }, 0.0, 0.0);
-                    crate::arenas::SETS.add(ctx, &map, &crate::arenas::set_name(i, ct), pt).unwrap();
+                for (team, y) in [(Team::Terrorist, 0.0), (Team::CounterTerrorist, 800.0)] {
+                    let spot = csrs::spawns::Spot::facing(Vector::new(i as f32 * 1000.0, y, 0.0), 0.0);
+                    crate::arenas::add_spawn(ctx, &map, i, team, spot).unwrap();
                 }
             }
         });
@@ -426,21 +418,13 @@ mod tests {
     }
 
     #[test]
-    fn never_replaces_a_match_in_progress() {
-        let t = TestServer::start();
-        define_arenas(&t, 2);
-        t.mock_export("match", "state", |_: ()| "live".to_string());
-        let out = t.console_action("arena", &[]);
-        assert!(!out.ok && out.message.contains("live"), "{}", out.message);
-        assert!(!t.run(|ctx| crate::round::active(ctx)));
-    }
-
-    #[test]
     fn mode_exports() {
         let t = TestServer::start();
         define_arenas(&t, 1);
         assert!(!t.run(|ctx| super::stop_for(ctx, "retakes starting")), "wasn't on");
         assert!(t.console_action("arena", &[]).ok);
+        assert!(t.run(|ctx| super::mode_active(ctx, ())).unwrap());
+        assert!(!t.run(|ctx| super::mode_busy(ctx, ())).unwrap(), "busy_while_playing is off");
         assert!(t.run(|ctx| super::stop_for(ctx, "retakes starting")));
         assert!(!t.run(|ctx| crate::round::active(ctx)));
     }
@@ -479,18 +463,22 @@ mod tests {
         t.set_language(p, "portuguese");
         let out = t.action(p, "arenatype", &["knife", "off"]);
         assert!(out.message.contains("desligad"), "{}", out.message);
-        // The views render.
-        assert!(t.action(p, "arenaprefs", &[]).ok);
-        assert!(t.action(p, "arenatop", &[]).ok);
+        // The views render, under the shared names and the arena ones.
+        crate::ratings::mock_ranks(&t);
+        assert!(t.action(p, "guns", &[]).ok);
+        assert!(t.action(p, "top", &[]).ok);
+        for alias in ["prefs", "arenaprefs", "arenatop"] {
+            let out = t.command(p, alias);
+            assert!(!out.is_empty() && !out.iter().any(|l| l.contains("unknown command")), "{alias}: {out:?}");
+        }
     }
 
     #[test]
     fn admin_tools() {
         let t = TestServer::start();
         let p = t.player("Admin");
-        assert!(!t.action(p, "arenareset", &[]).ok);
+        assert!(!t.action(p, "arenadetect", &[]).ok);
         t.op(p);
-        assert!(t.action(p, "arenareset", &[]).ok);
         define_arenas(&t, 2);
         let out = t.action(p, "arenadetect", &[]);
         assert!(out.ok && out.message.contains('2'), "{}", out.message);

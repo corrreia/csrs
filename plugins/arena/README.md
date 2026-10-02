@@ -23,10 +23,13 @@ their own. The players form a ladder:
   they accept, plus their rifle and pistol. Each arena plays a type that both
   of its players accept (picked at random among those), and plays a rifle
   round if they share none.
-- Every player has an Elo rating, a win/loss record and their best arena, kept
-  in the plugin store. Rounds against bots and walkovers don't count. When a
-  new player takes arena 1, the plugin announces it and publishes
-  `arena.champion` to the supervisor's extensions (Discord, webhooks).
+- Every player has an Elo rating and a win/loss record, kept by the
+  [`ranks`](../ranks/README.md) plugin in its scope `arena` (each decided
+  arena is a ranks `duel`: the winner gets a win, the loser a loss), and their
+  best arena, kept in arena's own store. Rounds against bots (unless
+  `rate_bot_rounds`) and walkovers don't count. When a new player takes arena
+  1, the plugin announces it and publishes `arena.champion` to the
+  supervisor's extensions (Discord, webhooks).
 
 ### Where the arenas come from
 
@@ -36,17 +39,21 @@ distance (`cluster_distance`) and pairs each T cluster with the nearest free CT
 cluster. Each pair is one arena, and arenas are numbered by position.
 
 Admins can also define a map's arenas themselves with `!arenaspawn <arena>
-<t|ct>`, which adds where they stand. A map's custom arenas replace the
-detected ones. `!arenaclear` removes them.
+<t|ct>`, which adds where they stand. They are kept in
+`data/arena/arenas/<map>.toml` (a `csrs::spawns` file: each spawn's `group`
+is its arena number, its `team` the side; `team = "any"` counts for both
+sides), which can also be edited by hand. A map's custom arenas replace the
+detected ones. `!arenaclear` deletes the file.
 
 ## Game mode
 
 Arena is one of the csrs game modes. Its start tile is in the shared **Game
-mode** folder of `!menu`. Starting it ends an idle mode (practice, match mode
-before a match), but never a match in progress. It exports `mode_busy` and
-`mode_stop` (and `is_active`). It starts by itself on maps whose name starts
-with `am_` (`autostart`, `autostart_prefixes`). On a map without arenas, it
-turns itself off.
+mode** folder of `!menu`. It exports `mode_active`, `mode_busy` and
+`mode_stop`, and `!arena` is a mode action: when another mode is running, the
+core asks before stopping it, and refuses while that mode is busy (a match
+being played). It starts by itself on maps whose name starts with `am_`
+(`autostart`, `autostart_prefixes`), ending idle modes, never a busy one. On a
+map without arenas, it turns itself off.
 
 Entering runs `cfg/arena.cfg` and leaving runs `cfg/arena_exit.cfg`. Edit them
 to match your server.
@@ -60,21 +67,25 @@ in the UI, and as `POST /api/arena/<name>`.
 |---|---|---|
 | `arena` | `arena.toggle` (op) | Start the arena mode |
 | `arenastop` | `arena.toggle` | Stop it and restore the server settings |
-| `arenaprefs` (view) | `arena.use` (everyone) | Your arena, rating, round types and guns, with buttons to change them |
+| `guns` (view; also `prefs`, `arenaprefs`) | `arena.use` (everyone) | Your arena, rating, place, record, best arena, round types and guns, with buttons to change them |
 | `arenatype <rifle\|pistol\|awp\|knife> [on\|off]` | `arena.use` | Accept or refuse a round type (toggles without on/off) |
 | `arenarifle <weapon>` | `arena.use` | Your rifle (ak47, m4a1, m4a1_silencer, galilar, famas, aug, sg556) |
 | `arenapistol <weapon>` | `arena.use` | Your pistol (usp_silencer, hkp2000, glock, p250, fiveseven, tec9, cz75a, deagle, revolver, elite) |
-| `arenatop [page]` (view) | `arena.use` | The leaderboard |
+| `top [page]` (view; also `arenatop`) | `arena.use` | The arena leaderboard (from ranks' scope `arena`; ranks' `min_kills` applies to arena wins) |
 | `arenalist` (view) | `arena.admin` (op) | This map's arenas and where they come from |
 | `arenadetect` | `arena.admin` | Find the arenas again |
 | `arenaspawn <arena> <t\|ct>` | `arena.admin` | Add your position as a spawn of a custom arena |
 | `arenaclear` | `arena.admin` | Delete this map's custom arenas |
-| `arenareset` | `arena.admin` | Reset every rating |
+
+`guns`, `prefs` and `top` are names other plugins have too (ranks has `!top`
+for its own leaderboard): they go to arena while the arena mode runs. The
+`arena…` names always reach arena. Ratings are reset with ranks' admin tools
+(`!ranks_reset <player>`, `!ranks_resetall`).
 
 ### `!menu` tiles
 
 - While the mode is off, **Arenas** in the Game mode folder (lit on arena
-  maps), shown only when no match is in progress.
+  maps), hidden while another mode is busy (a match being played).
 - While the mode is on, **Arena** (your arena and round type), which opens your
   preferences, plus **Stop arenas** in Admin.
 - **Arenas** in Admin: the group page of the admin actions.
@@ -102,7 +113,7 @@ in the UI, and as `POST /api/arena/<name>`.
 | `round_end_delay_secs` | `1.5` | Pause after the last arena is decided, before the round ends |
 | `force_end_fallback_secs` | `3` | Then slay whoever is left if the round still hasn't ended |
 | `team_switch_delay_secs` | `0.5` | Wait after a round ends before moving players to their next teams |
-| `start_rating` / `rating_k` | `1000` / `24` | Elo start rating and K factor |
+| `rating_k` | `24` | Elo K factor of an arena (the start rating is ranks' `start_points`) |
 | `rate_bot_rounds` | `false` | Whether rounds against bots count |
 | `top_page_size` | `10` | Players per leaderboard page |
 | `ui_info` | `true` | Info panel: arena, opponent, round type, rating |
@@ -115,11 +126,13 @@ in the UI, and as `POST /api/arena/<name>`.
 - `round.rs`: the rounds in the game (teams, placing players, deciding arenas, ending rounds, results, the info panel)
 - `ladder.rs`: the ladder as pure functions (pairing, moving up and down, round type choice, time-outs)
 - `arenas.rs`: the current map's arenas (detected or custom)
+- `ratings.rs`: the calls to ranks (ratings, records, leaderboard) and the best arena
 - `actions.rs`: preferences, leaderboard, admin tools
-- Meant to move into shared libraries (they depend only on the SDK):
-  `spawnsets.rs` (spawn points, clustering, per-map spawn sets, teleport),
-  `loadout.rs` (weapon catalog, giving loadouts), `rating.rs` (Elo, records,
-  leaderboard), `cfgfile.rs` (running cfg files)
+- From the SDK: `csrs::spawns` (map spawns, clustering, the per-map spawn
+  file, teleport), `csrs::weapons` (weapon catalog, loadouts), `csrs::cfgfile`
+  (the enter / exit cfg files), `csrs::modes`
+
+Requires the `ranks` plugin (`[package.metadata.csrs.dependencies] ranks = "*"`).
 
 ## Inspired by / credits
 
