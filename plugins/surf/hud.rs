@@ -5,11 +5,10 @@
 use csrs::prelude::*;
 use csrs::ui::{self, Accent, Status, Tone};
 
+use csrs::timer::{Phase, Track, format, game, speed};
+
 use crate::config::{self, Settings};
 use crate::runs;
-use crate::timer::run::Phase;
-use crate::timer::zones::Track;
-use crate::timer::{format, game};
 use crate::util::{time3, track_name};
 use crate::world;
 
@@ -76,9 +75,9 @@ pub fn lines(i: &Input, w: &Words) -> Lines {
 
 /// One player's HUD now.
 fn compute(ctx: &Ctx, cfg: &Settings, p: Player) -> Option<Lines> {
-    let speed = format::speed2d(game::velocity(p)?);
+    let speed = speed::horizontal(game::velocity(p)?);
     let run = runs::run_of(p);
-    let now = ctx.curtime() as f64;
+    let now = runs::now(ctx);
     let (stages, pb, wr) = world::with(ctx, |w| {
         let stages = w.zones.stage_count();
         // Times the run's track has loaded (the first finish or stage loads them; the HUD never reads the store).

@@ -5,15 +5,10 @@ version = "0.1.0"
 description = "Surf mode: surf physics, a run timer with map and admin zones, stages, bonuses, personal bests and map records"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
-# server_commands: the mode's cfg files; hooks: trigger outputs and the chat shortcuts;
+# server_commands: the mode's cfg files; hooks: trigger outputs;
 # events: `surf.record` for extensions.
 [package.metadata.csrs]
 capabilities = ["server_commands", "hooks", "events"]
 
-[package.metadata.csrs.dependencies]
-match = { version = "*", optional = true }  # never replaces a match in progress
-
 [dependencies]
-toml = "0.9"
-rmp-serde = "1"
 serde_json = "1"

@@ -4,13 +4,11 @@
 
 use csrs::prelude::*;
 
+use csrs::timer::{self, Effect, Finish, Run, StageBest, Submitted, Time, Track, ZoneEvent, ZoneKind, game};
+
 use crate::config::{self, Settings};
-use crate::timer::records::{self, Submitted, Time};
-use crate::timer::run::{Effect, Run, ZoneEvent};
-use crate::timer::zones::{Track, ZoneKind};
-use crate::timer::{format, game};
 use crate::util::{self, colored_diff, time3, track_name};
-use crate::world;
+use crate::world::{self, STYLE};
 
 const K_RUN: &str = "run";
 
@@ -39,9 +37,9 @@ pub fn reset_all(ctx: &Ctx) {
     world::with(ctx, |w| w.tracker.clear());
 }
 
-/// Game time in seconds, as the runs count it.
-fn now(ctx: &Ctx) -> f64 {
-    ctx.curtime() as f64
+/// The server tick, as the runs count it.
+pub fn now(ctx: &Ctx) -> i64 {
+    ctx.tick() as i64
 }
 
 /// One zone event for one player.
@@ -73,11 +71,7 @@ fn on_effect(ctx: &Ctx, p: Player, r: &Run, effect: Effect) {
             });
         }
         Effect::Started { .. } => {
-            if cfg.start_speed_cap > 0.0
-                && let Some(v) = game::velocity(p).and_then(|v| format::capped(v, cfg.start_speed_cap))
-            {
-                game::set_velocity(p, v);
-            }
+            game::enforce_cap(p, cfg.start_speed_cap);
         }
         Effect::Stage { stage, at, prev_stage, segment } => {
             if stage == prev_stage + 1 {
@@ -93,17 +87,17 @@ fn on_effect(ctx: &Ctx, p: Player, r: &Run, effect: Effect) {
         Effect::Checkpoint { number, at } => {
             let (pb, wr) = world::with(ctx, |w| {
                 let t = w.times(ctx, r.track);
-                (t.pb(p.steamid()).and_then(|(_, x)| x.checkpoint(number)), t.record().and_then(|x| x.checkpoint(number)))
+                (t.pb(p.steamid()).and_then(|(_, x)| x.split(number)), t.record().and_then(|x| x.split(number)))
             });
             let vs = versus(ctx, p, at, pb, wr);
             util::tell(ctx, p, "run_checkpoint", &[("n", &number.to_string()), ("time", &time3(at)), ("vs", &vs)]);
         }
-        Effect::Finished { track, time, stages, checkpoints } => {
+        Effect::Finished(f) => {
             // The last stage of a staged course is a stage time too.
-            if track == Track::Main && r.stage > 1 && stages.len() as u32 == r.stage {
-                stage_time(ctx, &cfg, p, r.stage, *stages.last().unwrap_or(&0));
+            if f.track == Track::Main && r.stage > 1 && f.stages.len() as u32 == r.stage {
+                stage_time(ctx, &cfg, p, r.stage, *f.stages.last().unwrap_or(&0));
             }
-            finish(ctx, &cfg, p, track, time, stages, checkpoints);
+            finish(ctx, &cfg, p, &f);
         }
     }
 }
@@ -123,14 +117,13 @@ fn versus(ctx: &Ctx, p: Player, at: u64, pb: Option<u64>, wr: Option<u64>) -> St
 /// A finished stage: maybe a stage record.
 fn stage_time(ctx: &Ctx, cfg: &Settings, p: Player, stage: u32, ms: u64) {
     let name = p.name();
-    let beaten = world::with(ctx, |w| {
-        let out = w.times(ctx, Track::Main).submit_stage(stage, p.steamid(), &name, ms);
-        if out.is_some() {
-            w.save_times(ctx, Track::Main);
-        }
-        out
-    });
-    let Some(previous) = beaten else { return };
+    let best = StageBest { steamid: p.steamid(), name: name.clone(), ms };
+    let beaten = world::with(ctx, |w| w.records.submit_stage(&ctx.store(), Track::Main, STYLE, stage, best));
+    let previous = match beaten {
+        Ok(Some(previous)) => previous,
+        Ok(None) => return,
+        Err(e) => return warn!("surf: saving a stage record: {}", e.message()),
+    };
     let stage_s = stage.to_string();
     let line = |q: Player| {
         let beat = match &previous {
@@ -147,13 +140,14 @@ fn stage_time(ctx: &Ctx, cfg: &Settings, p: Player, stage: u32, ms: u64) {
 }
 
 /// A finished run: the player's time goes in the table; chat, records, event.
-fn finish(ctx: &Ctx, cfg: &Settings, p: Player, track: Track, time: u64, stages: Vec<u64>, checkpoints: Vec<(u32, u64)>) {
+fn finish(ctx: &Ctx, cfg: &Settings, p: Player, f: &Finish) {
+    let (track, time) = (f.track, f.ms);
     if time < cfg.min_run_ms {
         util::tell(ctx, p, "run_too_fast", &[("time", &time3(time))]);
         return;
     }
     let name = p.name();
-    let entry = Time { steamid: p.steamid(), name: name.clone(), ms: time, at: records::unix_now(), stages, checkpoints };
+    let entry = Time::from_finish(f, p.steamid(), &name, timer::unix_now());
     let keep = cfg.keep_times as usize;
     let sub = world::with(ctx, |w| {
         let s = w.times(ctx, track).submit(entry, keep);
@@ -239,11 +233,7 @@ fn trigger(ctx: &Ctx, out: &Output, enter: bool) -> HookResult {
     if !world::active() {
         return HookResult::Continue;
     }
-    let (Some(trigger), Some(activator)) = (out.caller, out.activator) else { return HookResult::Continue };
-    let Some(p) = game::player_of(activator).filter(|p| !p.is_bot()) else { return HookResult::Continue };
-    let name = trigger.name();
-    let kind = world::with(ctx, |w| if w.zones.triggers_on { w.patterns.classify(&name) } else { None });
-    if let Some(kind) = kind {
+    if let Some((p, kind)) = world::with(ctx, |w| game::output_zone(out, |n| w.zones.entity_kind(n))) {
         zone_event(ctx, p, if enter { ZoneEvent::Enter(kind) } else { ZoneEvent::Leave(kind) });
     }
     HookResult::Continue
@@ -270,8 +260,7 @@ fn tick_zones(ctx: &mut Ctx) {
         if w.zones.boxes.is_empty() {
             return Vec::new();
         }
-        let boxes = w.zones.boxes.clone();
-        players.iter().map(|p| (*p, w.tracker.update(p.slot, game::position(*p), &boxes))).filter(|(_, e)| !e.is_empty()).collect()
+        players.iter().map(|p| (*p, w.tracker.update(p.slot, game::position(*p), &w.zones.boxes))).filter(|(_, e)| !e.is_empty()).collect()
     });
     for (p, evs) in events {
         for ev in evs {

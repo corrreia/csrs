@@ -24,27 +24,27 @@ bests, map and stage records, and a speedometer.
   `previous_ms`, `previous_steamid`, `previous_name`).
 - The UI kit's status strip shows your speed, the timer, your stage and the
   best times. Players without the kit get centre text.
-- Game modes: it follows `csrs::modes`. Starting surf ends an idle mode (practice,
-  match mode before a match) and never a match in progress.
+- Game modes: it follows `csrs::modes`. `!surf` is the mode's start action:
+  the core asks before ending another running mode (practice, match mode
+  before a match) and refuses while one is busy (a match being played). The
+  auto-start on surf maps ends idle modes by itself and waits out busy ones.
 
 ## Commands
 
-The short names are aliases. While surf mode is on, the chat shortcuts
-(`chat_shortcuts`) make `!r`, `!b`, `!s`, `!top`, `!pb`, `!wr`, `!cp` and `!tele`
-run surf's commands, even when another plugin (kz, bhop) registered those
-names first.
+The names are the ones players know. kz and bhop have some of them too
+(`!r`, `!top`, `!pb`...): while surf mode is on, they are surf's.
 
 | Command | Who | What |
 |---|---|---|
 | `!surf` / `!exitsurf` | `surf.toggle` (op) | start / end surf mode |
-| `!surfrestart` (`!r`, `!restart`) | `surf.use` | back to the start, timer reset |
-| `!surfbonus [n]` (`!b`) | `surf.use` | to the start of bonus n |
-| `!surfstage <n>` (`!s`) | `surf.use` | to a stage to practise it (timer stops) |
-| `!surftop [track]` (`!top`) | `surf.use` | the map's fastest times |
-| `!surfpb [player]` (`!pb`) | `surf.use` | your best times and stage times |
-| `!surfwr [track]` (`!wr`, `!sr`) | `surf.use` | the map record |
-| `!surfhud` (`!speedometer`) | `surf.use` | your speedometer on/off |
-| `!surfcp` / `!surftele` (`!cp`, `!tele`) | `surf.use` | checkpoints, when `checkpoints` is on |
+| `!restart` (`!r`) | `surf.use` | back to the start, timer reset |
+| `!bonus [n]` (`!b`) | `surf.use` | to the start of bonus n |
+| `!stage <n>` (`!s`) | `surf.use` | to a stage to practise it (timer stops) |
+| `!top [track]` (`!maptop`) | `surf.use` | the map's fastest times |
+| `!pb [player]` | `surf.use` | your best times and stage times |
+| `!wr [track]` (`!sr`) | `surf.use` | the map record |
+| `!speedometer` | `surf.use` | your speedometer on/off |
+| `!cp` (`!saveloc`) / `!tele` (`!tp`) | `surf.use` | checkpoints, when `checkpoints` is on |
 | `!zonecorner`, `!zoneadd <kind> [n]`, `!zones`, `!zonedel <n>`, `!zoneclear` | `surf.zones` (op) | draw and manage zones |
 | `!setstart [track]` | `surf.zones` | where `!r` / `!b` put players |
 | `!zonetriggers on\|off\|auto` | `surf.zones` | use the map's own triggers on this map |
@@ -54,7 +54,7 @@ Every command is also a UI form and `POST /api/surf/<name>`. On `!menu`: a
 "Surf" tile in the Game mode folder while the mode is off; while it is on, a
 lit "Surf" tile (restart, top times, your best...) and a "Surf zones" admin tile.
 
-Exports: `mode_busy`, `mode_stop`, `is_active`, and
+Exports: `mode_active`, `mode_busy`, `mode_stop`, and
 `times({map, track, limit}) -> [Time]` (the fastest times of a track).
 
 ## Settings
@@ -69,7 +69,7 @@ Exports: `mode_busy`, `mode_stop`, `is_active`, and
 | `auto_map_prefixes` | `surf_` | comma-separated |
 | `keep_on_map_change` | `true` | with `auto_start` off: keep the mode on other maps |
 | `use_map_triggers` | `true` | the map's zone triggers count |
-| `start_triggers`, `end_triggers`, `stage_triggers`, `checkpoint_triggers`, `bonus_start_triggers`, `bonus_end_triggers` | SurfTimer / SharpTimer names | trigger names, `#` = a number |
+| `start_triggers`, `end_triggers`, `stage_triggers`, `checkpoint_triggers`, `bonus_start_triggers`, `bonus_end_triggers` | the SDK's (SurfTimer, SharpTimer and kz names) | trigger names, `#` = a number, `*` = any text |
 | `zone_check_ms` | `50` | position checks for drawn zones |
 | `zone_height` | `128` | height of a drawn zone |
 | `hud` / `hud_interval_ms` / `hud_decimals` | `true` / `200` / `2` | the status strip |
@@ -79,7 +79,6 @@ Exports: `mode_busy`, `mode_stop`, `is_active`, and
 | `announce_finishes` / `announce_records` / `publish_records` | `true` | chat and `surf.record` |
 | `top_size` / `keep_times` | `10` / `1000` | `!top` rows, times kept per track |
 | `checkpoints` / `checkpoints_stop_timer` | `false` / `true` | `!cp` / `!tele` |
-| `chat_shortcuts` | `true` | see Commands |
 | `map_start_delay_secs` | `3` | wait after a map starts before (re)applying the mode |
 
 ## Costs
@@ -91,13 +90,15 @@ updates a second per player with the default. Raise `hud_interval_ms`, or turn
 
 ## Layout
 
-`timer/` is the part kz, bhop and other timed modes share, with no dependence
-on the rest of the plugin: `zones` (tracks, zone kinds, trigger-name patterns,
-boxes, the zone file), `run` (a run as a state machine), `records` (bests,
-records, stage records, the store), `format` (times, diffs, speeds), `game`
-(trigger activators and bounds, positions, teleports) and `MapZones` /
-`BoxTracker` in `timer/mod.rs`. `cfgfile.rs` (running a mode's cfg files) is
-shared by every mode too.
+What kz, bhop and other timed modes share is in the SDK, `csrs::timer`
+(it started as this plugin's `timer/`): zones (tracks, zone kinds,
+trigger-name patterns, boxes, the zone file `zones/<map>.toml`), `MapZones`
+and `BoxTracker`, runs counted in server ticks, records (boards kept as
+`times/<map>/<track>`, surf has no styles), time formatting, speeds and the
+game glue. Running the mode's cfg files is `csrs::cfgfile`. The plugin keeps
+what is surf's: the mode (`plugin.rs`), the current map's cache (`world.rs`),
+runs into chat lines and records (`runs.rs`), the actions, the HUD, the zone
+editor and the menu tiles.
 
 ## Inspired by / credits
 
