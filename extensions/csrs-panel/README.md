@@ -1,0 +1,37 @@
+# csrs-panel
+
+A web panel for the server: state, map, players, versions, planned restarts
+and holds, plugins (rebuild one), crashes and quarantined plugins (release,
+clear), the live console (type commands), the live event log, and every
+plugin action as a form (the same ones as chat, console, `!menu` and the API).
+Start, stop, restart (now / when empty / when free), cancel, check for a CS2
+update, back up.
+
+```toml
+[extensions.panel]
+run = "extensions/csrs-panel"
+allow = ["admin"]                         # what the panel may do (it uses its own token)
+config = { bind = "127.0.0.1:8090" }      # this machine only: open it through an SSH tunnel
+```
+
+To open it from elsewhere, give it a password (any user name works):
+
+```toml
+config = { bind = "0.0.0.0:8090", password = "panel" }   # a file in secrets/ holding the password
+```
+
+## Config
+
+| Key | Default | |
+|---|---|---|
+| `bind` | `127.0.0.1:8090` | where it listens; anything but loopback needs `password` |
+| `password` | | name of the secret file with the password (HTTP Basic auth) |
+| `title` | the instance name | the page's title |
+
+The page talks only to the panel, which passes `/api/...` requests on to the
+supervisor with the panel's token. A smaller `allow` gives a smaller panel:
+`["status", "events"]` is a read-only one, `["status", "events", "restart",
+"actions:match.*"]` lets people restart and run match actions only.
+
+Plain HTTP: put it behind a TLS reverse proxy (or an SSH tunnel) when it is
+reachable from the internet.

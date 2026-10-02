@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}} · csrs</title>
+<style>
+:root {
+  --bg: #f4f5f7; --card: #ffffff; --ink: #1c1f24; --muted: #69707d; --line: #e2e5ea;
+  --accent: #2b6cb0; --ok: #2f855a; --warn: #b7791f; --bad: #c53030; --code: #f0f2f5;
+  --radius: 10px; --gap: 14px;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111317; --card: #1a1d23; --ink: #e6e8eb; --muted: #9aa1ad; --line: #2a2f37;
+          --accent: #63a4ff; --ok: #48bb78; --warn: #ecc94b; --bad: #fc8181; --code: #14171c; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 14px 18px; background: var(--card); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+header .detail { color: var(--muted); }
+header .spacer { flex: 1; }
+.pill { padding: 2px 10px; border-radius: 999px; font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; background: var(--line); }
+.pill.running { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
+.pill.stopped, .pill.busy, .pill.building, .pill.restarting, .pill.loading, .pill.starting, .pill.stopping { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }
+.pill.down { background: color-mix(in srgb, var(--bad) 20%, transparent); color: var(--bad); }
+button, select, input { font: inherit; color: inherit; }
+button { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.danger { color: var(--bad); }
+button:disabled { opacity: .5; cursor: default; }
+select, input[type=text], input[type=number] { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; min-width: 0; }
+main { display: grid; gap: var(--gap); padding: var(--gap); grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); align-items: start; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; min-width: 0; }
+section.wide { grid-column: 1 / -1; }
+section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; }
+table { width: 100%; border-collapse: collapse; }
+td, th { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: 12px; }
+tr:last-child td { border-bottom: 0; }
+.muted { color: var(--muted); }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+.log { background: var(--code); border-radius: 8px; padding: 8px 10px; height: 340px; overflow: auto; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row > input[type=text] { flex: 1; }
+.ev { padding: 3px 0; border-bottom: 1px dashed var(--line); }
+.ev .t { color: var(--muted); margin-right: 6px; }
+.ev .k { font-weight: 600; margin-right: 6px; }
+form.action { display: grid; gap: 8px; margin-top: 10px; }
+form.action label { display: grid; gap: 3px; }
+form.action label span { color: var(--muted); font-size: 12px; }
+.outcome { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--code); white-space: pre-wrap; }
+.empty { color: var(--muted); font-style: italic; }
+#toast { position: fixed; bottom: 16px; right: 16px; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 60ch; }
+#toast.show { opacity: .95; }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{TITLE}}</h1>
+  <span id="state" class="pill">…</span>
+  <span id="detail" class="detail"></span>
+  <span class="spacer"></span>
+  <button id="b-start">Start</button>
+  <button id="b-stop" class="danger">Stop</button>
+  <select id="r-when" title="When to restart">
+    <option value="now">now</option><option value="empty">when empty</option><option value="free">when nothing holds it</option>
+  </select>
+  <button id="b-restart" class="primary">Restart</button>
+  <button id="b-cancel">Cancel planned</button>
+  <button id="b-update">Check for CS2 update</button>
+  <button id="b-backup">Back up</button>
+</header>
+<main>
+  <section>
+    <h2>Server</h2>
+    <dl id="server"></dl>
+  </section>
+  <section>
+    <h2>Players <span id="pcount" class="muted"></span></h2>
+    <div id="players"></div>
+  </section>
+  <section>
+    <h2>Plugins</h2>
+    <div id="plugins"></div>
+  </section>
+  <section>
+    <h2>Crashes <button id="b-clear" title="Forget the crash history (the next start is a normal one)">Clear</button></h2>
+    <div id="crashes"></div>
+  </section>
+  <section class="wide">
+    <h2>Console</h2>
+    <div id="console" class="log"></div>
+    <form id="c-form" class="row" style="margin-top:8px">
+      <input id="c-line" type="text" placeholder="a console command, e.g. status" autocomplete="off">
+      <button class="primary">Run</button>
+    </form>
+  </section>
+  <section>
+    <h2>Events</h2>
+    <div id="events" class="log"></div>
+  </section>
+  <section>
+    <h2>Actions</h2>
+    <div class="row">
+      <select id="a-plugin"><option value="">plugin…</option></select>
+      <select id="a-action" disabled><option value="">action…</option></select>
+    </div>
+    <div id="a-summary" class="muted" style="margin-top:6px"></div>
+    <form id="a-form" class="action"></form>
+    <div id="a-out"></div>
+  </section>
+</main>
+<div id="toast"></div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const dur = (s) => { s = Math.floor(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h}h ${m}m` : m ? `${m}m ${s % 60}s` : `${s}s`; };
+const when = (unix) => unix ? new Date(unix * 1000).toLocaleString() : "";
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  let v; try { v = await r.json(); } catch { v = { ok: false, message: `HTTP ${r.status}` }; }
+  v.__status = r.status;
+  return v;
+}
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 3500); }
+async function act(path, body) { const v = await api("POST", path, body || {}); toast(v.message || (v.ok ? "done" : "failed")); refresh(); return v; }
+
+// Server-sent events through fetch (any event name), reconnecting.
+async function stream(path, onEvent) {
+  for (;;) {
+    try {
+      const r = await fetch(path);
+      const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n\n")) >= 0) {
+          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+          let ev = "", data = [];
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) ev = line.slice(6).trim();
+            else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+          }
+          if (data.length) onEvent(ev, data.join("\n"));
+        }
+      }
+    } catch (e) { /* reconnect */ }
+    await new Promise((res) => setTimeout(res, 3000));
+  }
+}
+
+function render(st) {
+  const state = st.__status >= 500 && !st.state ? "down" : (st.state || "down");
+  const pill = $("state"); pill.textContent = state; pill.className = "pill " + state;
+  $("detail").textContent = st.detail || st.message || "";
+  const v = st.versions || {};
+  const rows = [
+    ["Map", st.map || "—"],
+    ["Players", st.map !== undefined ? `${st.humans ?? 0} human(s), ${st.bots ?? 0} bot(s)` : "—"],
+    ["Frame time", st.frame_ms ? `${st.frame_ms.toFixed(1)} ms (${st.phase})` : (st.phase || "—")],
+    ["Up", st.uptime !== undefined ? dur(st.uptime) : "—"],
+    ["csrs", (v.csrs || "—") + (v.csrs_previous ? ` (previous ${v.csrs_previous})` : "")],
+    ["CS2", `${v.cs2 || "—"} (build ${v.cs2_build || "—"})`],
+    ["Metamod / MAM", `${v.metamod || "—"} / ${v.multiaddonmanager || "—"}`],
+  ];
+  if (st.update_available) rows.push(["Update", `<span class="warn">CS2 ${esc(st.update_available)} is out</span>`]);
+  if (st.planned) rows.push(["Planned", `${esc(st.planned.kind)} (${esc(st.planned.when)}): ${esc(st.planned.reason)} — by ${esc(st.planned.by)}${st.planned.deadline ? ", at the latest " + when(st.planned.deadline) : ""}`]);
+  for (const h of st.holds || []) rows.push(["Hold", `${esc(h.id)} by ${esc(h.by)}: ${esc(h.reason)}`]);
+  if (st.safe_mode) rows.push(["Mode", `<span class="warn">safe mode: no plugins (after repeated crashes)</span>`]);
+  if (st.vanilla) rows.push(["Mode", `<span class="bad">vanilla CS2: no csrs (after repeated crashes)</span>`]);
+  $("server").innerHTML = rows.map(([k, val]) => `<dt>${k}</dt><dd>${typeof val === "string" && val.startsWith("<") ? val : esc(val)}</dd>`).join("");
+  const pl = st.plugins || [];
+  $("plugins").innerHTML = pl.length ? `<table><tr><th>Plugin</th><th>Version</th><th>State</th><th></th></tr>${pl.map((p) => `<tr><td>${esc(p.key)}</td><td class="muted">${esc(p.version)}</td><td class="${p.state === "loaded" ? "ok" : "warn"}">${esc(p.state)}${p.reason ? `<div class="muted">${esc(p.reason)}</div>` : ""}</td><td><button data-build="${esc(p.key)}" title="Build it again and reload">Rebuild</button></td></tr>`).join("")}</table>` : `<div class="empty">no plugins loaded</div>`;
+}
+
+async function refresh() {
+  const [st, sv, cr] = await Promise.all([api("GET", "/api/supervisor"), api("GET", "/api/server"), api("GET", "/api/supervisor/crashes")]);
+  render(st);
+  const players = (sv.players || []);
+  $("pcount").textContent = players.length ? `(${players.length})` : "";
+  $("players").innerHTML = players.length ? `<table><tr><th>#</th><th>Name</th><th>SteamID</th></tr>${players.map((p) => `<tr><td class="muted">${p.slot}</td><td>${esc(p.name)}${p.bot ? ' <span class="muted">(bot)</span>' : ""}</td><td class="muted">${esc(p.bot ? "" : p.steamid)}</td></tr>`).join("")}</table>` : `<div class="empty">${sv.__status === 200 ? "nobody on" : esc(sv.message || "the game isn't running")}</div>`;
+  const list = (cr.crashes || []).slice(-8).reverse();
+  let html = list.length ? `<table>${list.map((c) => `<tr><td class="muted">${when(c.time)}</td><td class="bad">${esc(c.kind)}</td><td>${esc(c.signal)}${c.plugin ? ` — plugin <b>${esc(c.plugin)}</b>` : ""}<div class="muted">${esc(c.report)}</div></td></tr>`).join("")}</table>` : `<div class="empty">no crashes</div>`;
+  for (const q of cr.quarantined || []) html += `<div class="row" style="margin-top:8px"><span class="warn">quarantined: <b>${esc(q.plugin)}</b> (${esc(q.reason)})</span><button data-release="${esc(q.plugin)}">Release</button></div>`;
+  $("crashes").innerHTML = html;
+}
+
+// Buttons.
+$("b-start").onclick = () => act("/api/supervisor/start");
+$("b-stop").onclick = () => { if (confirm("Stop the server?")) act("/api/supervisor/stop", { reason: "stopped from the panel" }); };
+$("b-restart").onclick = () => { const reason = prompt("Reason (players see it):", "restart"); if (reason !== null) act("/api/supervisor/restart", { when: $("r-when").value, reason }); };
+$("b-cancel").onclick = () => act("/api/supervisor/cancel");
+$("b-update").onclick = () => act("/api/supervisor/update", { check: true });
+$("b-backup").onclick = () => act("/api/supervisor/backup");
+$("b-clear").onclick = () => { if (confirm("Forget the crash history?")) act("/api/supervisor/crashes/clear"); };
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.build) act("/api/supervisor/plugins/build", { key: b.dataset.build });
+  if (b.dataset.release) act("/api/supervisor/quarantine/release", { plugin: b.dataset.release });
+});
+
+// Console.
+const con = $("console");
+function append(box, html, max) {
+  const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+  box.insertAdjacentHTML("beforeend", html);
+  while (box.childNodes.length > max) box.removeChild(box.firstChild);
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+(async () => {
+  const v = await api("GET", "/api/supervisor/logs?n=200");
+  for (const l of v.lines || []) append(con, `<div>${esc(l)}</div>`, 2000);
+  con.scrollTop = con.scrollHeight;
+  stream("/api/supervisor/console", (_ev, data) => append(con, `<div>${esc(data)}</div>`, 2000));
+})();
+$("c-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const line = $("c-line").value.trim(); if (!line) return;
+  $("c-line").value = "";
+  const v = await api("POST", "/api/supervisor/exec", { lines: [line], wait: 0 });
+  if (!v.ok) toast(v.message || "failed");
+};
+
+// Events.
+const evbox = $("events");
+const tone = (k) => /crashed|hung|not_loaded|rolled_back|failed/.test(k) ? "bad" : /quarantined|restart\.|update\.available|upgrade\.available/.test(k) ? "warn" : /started|finished/.test(k) ? "ok" : "";
+function showEvent(e) {
+  const t = new Date(e.time).toLocaleTimeString();
+  const body = JSON.stringify(e.body);
+  append(evbox, `<div class="ev"><span class="t">${t}</span><span class="k ${tone(e.type)}">${esc(e.type)}</span><span class="muted">${esc(body.length > 160 ? body.slice(0, 160) + "…" : body)}</span></div>`, 400);
+}
+(async () => {
+  const v = await api("GET", "/api/events/recent?n=60");
+  for (const e of v.events || []) showEvent(e);
+  evbox.scrollTop = evbox.scrollHeight;
+  stream("/api/events", (_ev, data) => { try { const e = JSON.parse(data); showEvent(e); if (/^(server|restart|update|upgrade|plugin)\./.test(e.type)) refresh(); } catch {} });
+})();
+
+// Actions: every plugin action as a form (the same specs as chat, console and menu).
+let specs = [];
+(async () => {
+  const v = await api("GET", "/api");
+  for (const p of v.plugins || []) $("a-plugin").insertAdjacentHTML("beforeend", `<option value="${esc(p.key)}">${esc(p.name || p.key)}</option>`);
+})();
+$("a-plugin").onchange = async () => {
+  const key = $("a-plugin").value; const sel = $("a-action");
+  sel.innerHTML = `<option value="">action…</option>`; $("a-form").innerHTML = ""; $("a-out").innerHTML = ""; $("a-summary").textContent = "";
+  if (!key) { sel.disabled = true; return; }
+  const v = await api("GET", `/api/${encodeURIComponent(key)}`);
+  specs = v.actions || [];
+  for (const s of specs) sel.insertAdjacentHTML("beforeend", `<option value="${esc(s.name)}">${esc(s.title || s.name)}${s.kind === "view" ? " (view)" : ""}</option>`);
+  sel.disabled = false;
+};
+$("a-action").onchange = async () => {
+  const key = $("a-plugin").value, name = $("a-action").value;
+  $("a-out").innerHTML = "";
+  if (!name) { $("a-form").innerHTML = ""; return; }
+  const s = await api("GET", `/api/${encodeURIComponent(key)}/${encodeURIComponent(name)}/spec`);
+  $("a-summary").textContent = s.summary || "";
+  const field = (p) => {
+    const label = `<span>${esc(p.title || p.name)}${p.optional ? " (optional)" : ""}${p.description ? " — " + esc(p.description) : ""}</span>`;
+    if (p.choices && p.choices.length) return `<label>${label}<select name="${esc(p.name)}">${p.optional ? '<option value="">—</option>' : ""}${p.choices.map((c) => `<option ${c === p.default ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label>`;
+    if (p.kind === "bool") return `<label>${label}<select name="${esc(p.name)}">${p.optional ? '<option value="">—</option>' : ""}<option value="true">yes</option><option value="false">no</option></select></label>`;
+    const type = p.kind === "int" || p.kind === "float" ? "number" : "text";
+    return `<label>${label}<input type="${type}" name="${esc(p.name)}" value="${esc(p.default || "")}" ${p.min !== null && p.min !== undefined ? `min="${p.min}"` : ""} ${p.max !== null && p.max !== undefined ? `max="${p.max}"` : ""} ${p.kind === "float" ? 'step="any"' : ""} list="dl-${esc(p.name)}">${(p.presets || []).length ? `<datalist id="dl-${esc(p.name)}">${p.presets.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>` : ""}</label>`;
+  };
+  $("a-form").innerHTML = (s.params || []).map(field).join("") + `<div><button class="${s.danger ? "danger" : "primary"}">${esc(s.kind === "view" ? "Show" : "Run")}</button></div>`;
+  $("a-form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (s.confirm && !confirm(s.confirm)) return;
+    const values = {};
+    for (const el of $("a-form").elements) if (el.name && el.value !== "") values[el.name] = el.value;
+    const path = `/api/${encodeURIComponent(key)}/${encodeURIComponent(name)}`;
+    const out = s.kind === "view" ? await api("GET", path + "?" + new URLSearchParams(values)) : await api("POST", path, values);
+    let html = `<div class="outcome ${out.ok ? "" : "bad"}">${esc(out.message || (out.ok ? "done" : "failed"))}</div>`;
+    const view = out.view;
+    if (view) {
+      html += `<h3 style="margin:10px 0 4px">${esc(view.title || "")}</h3>${view.text ? `<p>${esc(view.text)}</p>` : ""}`;
+      html += (view.rows || []).length ? `<table>${view.rows.map((r) => `<tr><td><b>${esc(r.title)}</b>${r.subtitle ? `<div class="muted">${esc(r.subtitle)}</div>` : ""}</td><td class="muted">${esc(r.meta || "")}</td><td>${Object.entries(r.fields || {}).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join("<br>")}</td></tr>`).join("")}</table>` : `<div class="empty">${esc(view.empty || "nothing")}</div>`;
+    }
+    if (out.data !== null && out.data !== undefined) html += `<pre class="outcome">${esc(JSON.stringify(out.data, null, 2))}</pre>`;
+    $("a-out").innerHTML = html;
+  };
+};
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

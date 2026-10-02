@@ -1,0 +1,12 @@
+[package]
+name = "csrs-panel"
+description = "csrs extension: a web panel for the server (status, console, events, plugins, actions)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+csrs-ext = { path = "../../crates/csrs-ext" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "3"

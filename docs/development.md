@@ -101,6 +101,10 @@ server): copy it into `instances/main/plugins/`, then from the console
 `stress` example N times through `csrs server exec` and reports memory and
 mapped copies (1,500 reloads kept RSS flat with a single mapped copy).
 
+`make release` writes `build/release/csrs-<version>.tar.gz` and `latest.json`
+for `[updates.csrs] channel` (`RELEASE_URL=` if the tarball is served somewhere
+else than next to the manifest).
+
 ## Containers
 
 `docker/Dockerfile` builds an image with the `csrs` binary and the package
