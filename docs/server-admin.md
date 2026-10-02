@@ -336,7 +336,7 @@ config = { webhook = "discord-webhook" }    # passed to it as JSON; names a file
 ```
 
 Build the program (`cargo build --release -p csrs-discord`) and copy it to
-`~/csrs/extensions/csrs-discord`; `enabled` is false unless set. The
+`~/csrs/extensions/csrs-discord`; `enabled = false` keeps an entry without running it. The
 supervisor starts it with its token and config, restarts it with a backoff
 when it exits, and shows it in `csrs server extensions`. Scopes for `allow`:
 `events`, `status`, `actions` (or `actions:<plugin>.*`), `hold`, `restart`,

@@ -490,8 +490,16 @@ fn pracmenu(ctx: &mut Ctx) -> Result<String> {
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let title = t(ctx, p, "ui_hub_practice", &[]);
     if !util::active(ctx) {
-        // Shown to whoever may start it (the `prac` action's permission).
-        return vec![MenuEntry::action(title, "prac").id("practice").subtitle(t(ctx, p, "ui_hub_practice_off", &[])).weapon("smokegrenade").order(10)];
+        // A game mode, for whoever may start it (the `prac` action's permission);
+        // not while a match is being played. Lit for someone alone on the server.
+        let state: Result<String> = ctx.call("match", "state", &());
+        if state.as_deref().is_ok_and(|s| crate::MATCH_IN_PROGRESS.contains(&s)) {
+            return Vec::new();
+        }
+        let alone = ctx.players().filter(|q| !q.is_bot()).count() == 1;
+        return vec![
+            MenuEntry::action(title, "prac").id("practice").subtitle(t(ctx, p, "ui_hub_practice_off", &[])).weapon("smokegrenade").mode().highlight(alone).order(10),
+        ];
     }
     if util::dryrun(ctx) || !util::config(ctx).ui_enabled {
         return Vec::new();

@@ -336,6 +336,67 @@ pub fn entries(slot: i32) -> Vec<Entry> {
     out
 }
 
+/// Folders plugins put tiles in (`MenuEntry::folder`): two or more tiles of a
+/// folder become one tile where the first was (lit if one of them is) that
+/// opens them; a lone one stays as it is. `title` names a folder.
+fn fold(mut all: Vec<Entry>, title: impl Fn(&str) -> String) -> Vec<Entry> {
+    let mut names: Vec<String> = Vec::new();
+    for e in &all {
+        if !e.entry.folder.is_empty() && !names.contains(&e.entry.folder) {
+            names.push(e.entry.folder.clone());
+        }
+    }
+    for name in names {
+        let inside: Vec<&Entry> = all.iter().filter(|e| e.entry.folder == name).collect();
+        if inside.len() < 2 {
+            continue;
+        }
+        let first = inside.iter().min_by_key(|e| e.entry.order).copied().cloned().unwrap();
+        let folded = Entry {
+            plugin: HOST.into(),
+            id: format!("{HOST}.{}", slug(&name)),
+            entry: MenuEntry {
+                title: title(&name),
+                subtitle: inside.iter().map(|e| e.entry.title.as_str()).collect::<Vec<_>>().join(" · "),
+                image: if name == "modes" { "i-competitive".into() } else { first.entry.image.clone() },
+                category: first.entry.category.clone(),
+                order: first.entry.order,
+                highlight: inside.iter().any(|e| e.entry.highlight),
+                action: Some(host_action("folder", &name)),
+                ..Default::default()
+            },
+        };
+        all.retain(|e| e.entry.folder != name);
+        all.push(folded);
+    }
+    all
+}
+
+fn folder_title(l: &crate::lang::Lang, name: &str) -> String {
+    let key = format!("folder_{name}");
+    let t = l.t(&key);
+    if t == key { default_label(name) } else { t }
+}
+
+fn folded(slot: i32, all: Vec<Entry>) -> Vec<Entry> {
+    let l = crate::lang::of(slot);
+    fold(all, |name| folder_title(&l, name))
+}
+
+/// A folder's page: its tiles, in the hub's frame.
+fn draw_folder(slot: i32, name: &str) {
+    let l = crate::lang::of(slot);
+    let mut list: Vec<Entry> = entries(slot).into_iter().filter(|e| e.entry.folder == name).collect();
+    list.sort_by(|a, b| b.entry.highlight.cmp(&a.entry.highlight).then(a.entry.order.cmp(&b.entry.order)));
+    let mut w = Window { title: folder_title(&l, name), accent: "teal".into(), width: "l".into(), back: Some(host_action("hub", &())), ..Default::default() };
+    w.tiles = list.iter().take(PER_PAGE).map(tile).collect();
+    if list.is_empty() {
+        w.text = l.t("nothing");
+    }
+    crate::flow::at_hub(slot);
+    ui::show_host_window(slot, w);
+}
+
 /// An action the host runs itself (`@csrs:<name>`).
 pub fn host_action<P: serde::Serialize + ?Sized>(name: &str, payload: &P) -> Action {
     Action { handler: format!("{CORE_ACTION_PREFIX}{name}"), payload: rmp_serde::to_vec(payload).unwrap_or_default() }
@@ -363,7 +424,7 @@ pub fn in_tab<'a>(entries: &'a [Entry], tab: &str) -> Vec<&'a Entry> {
 /// Console testing: the tiles a slot would see, per section, with their ids; draws the hub there.
 pub fn describe(slot: i32) -> String {
     let cfg = config();
-    let all = entries(slot);
+    let all = folded(slot, entries(slot));
     let l = crate::lang::of(slot);
     let mut out = String::new();
     for t in tabs(&cfg, &all) {
@@ -381,7 +442,7 @@ pub fn open(slot: i32, tab: Option<String>, page: Option<usize>) {
     if !ui::enabled(slot) && !ui::host_window_open(slot) {
         return open_chat(slot, &all);
     }
-    draw(slot, &config(), all, tab, page);
+    draw(slot, &config(), folded(slot, all), tab, page);
 }
 
 /// `!menu`: opens the menu at its start, or closes it if it is already there
@@ -414,18 +475,7 @@ fn draw(slot: i32, cfg: &MenuConfig, all: Vec<Entry>, tab: Option<String>, page:
             w.tabs.push(Tab { label: cfg.title(t, &l), active: *t == tab, action: Some(host_action("tab", t)) });
         }
     }
-    for e in list.iter().skip(page * PER_PAGE).take(PER_PAGE) {
-        let m = &e.entry;
-        w.tiles.push(Tile {
-            title: m.title.clone(),
-            sub: m.subtitle.clone(),
-            image: m.image.clone(),
-            glyph: if m.image.is_empty() && m.glyph.is_empty() { initials(&m.title) } else { m.glyph.clone() },
-            active: m.highlight,
-            action: m.action.clone().map(|a| tag(&e.plugin, a)),
-            ..Default::default()
-        });
-    }
+    w.tiles = list.iter().skip(page * PER_PAGE).take(PER_PAGE).map(|e| tile(e)).collect();
     if list.is_empty() {
         w.text = l.t("empty_tab");
     }
@@ -438,6 +488,19 @@ fn draw(slot: i32, cfg: &MenuConfig, all: Vec<Entry>, tab: Option<String>, page:
     }
     w.footer = l.t("bind_hint");
     ui::show_host_window(slot, w);
+}
+
+fn tile(e: &Entry) -> Tile {
+    let m = &e.entry;
+    Tile {
+        title: m.title.clone(),
+        sub: m.subtitle.clone(),
+        image: m.image.clone(),
+        glyph: if m.image.is_empty() && m.glyph.is_empty() { initials(&m.title) } else { m.glyph.clone() },
+        active: m.highlight,
+        action: m.action.clone().map(|a| tag(&e.plugin, a)),
+        ..Default::default()
+    }
 }
 
 /// Buttons drawn by a plugin that name its own action or group
@@ -535,6 +598,11 @@ pub fn host_click(slot: i32, a: &Action) {
     }
     match name {
         "hub" => open(slot, None, None),
+        "folder" => {
+            if let Ok(name) = rmp_serde::from_slice::<String>(&a.payload) {
+                draw_folder(slot, &name);
+            }
+        }
         "tab" => open(slot, rmp_serde::from_slice::<String>(&a.payload).ok(), Some(0)),
         "page" => open(slot, None, rmp_serde::from_slice::<usize>(&a.payload).ok()),
         "hud" => {
@@ -569,6 +637,30 @@ mod tests {
         // Plugins don't get tabs of their own: unknown sections land in the first one.
         assert_eq!(cfg.section_of("zzz"), "play");
         assert_eq!(cfg.section_of(" Admin "), "admin");
+    }
+
+    #[test]
+    fn folders_fold_two_or_more() {
+        let inf = |plugin: &str, folder: &str, title: &str, order: i32, highlight: bool| {
+            let mut x = e(plugin, "play", title, order, highlight);
+            x.entry.folder = folder.into();
+            x
+        };
+        let ids = |v: &[Entry]| v.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        let title = |n: &str| format!("<{n}>");
+        // A lone tile of a folder stays a tile of its own.
+        let one = fold(vec![inf("practice", "modes", "Practice", 10, false), e("inventory", "me", "Skins", 0, false)], title);
+        assert_eq!(ids(&one), vec!["practice.practice", "inventory.skins"]);
+        // Two or more: one folder tile where the first was, lit if any of them is;
+        // tiles without a folder and other folders are left alone.
+        let all = fold(
+            vec![inf("practice", "modes", "Practice", 10, false), inf("match", "modes", "5v5 match", 11, true), inf("stats", "stats", "Ranks", 30, false), e("inventory", "me", "Skins", 0, false)],
+            title,
+        );
+        assert_eq!(ids(&all), vec!["stats.ranks", "inventory.skins", "csrs.modes"]);
+        let f = &all[2].entry;
+        assert!(f.highlight && f.order == 10 && f.category == "play" && f.title == "<modes>");
+        assert_eq!(f.subtitle, "Practice · 5v5 match");
     }
 
     #[test]

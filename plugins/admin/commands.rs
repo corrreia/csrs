@@ -195,6 +195,15 @@ fn map(ctx: &mut Ctx, #[param(title = "Map", presets_from = "crate::params::map_
     out(maps::change(ctx, &map))
 }
 
+/// Load a map from the Steam Workshop: paste its link (or id). The server downloads it, then changes to it.
+#[action(group = "maps", permission = "admin.map", image = "i-steam_logo_white", title = "Workshop map", order = 34)]
+fn workshop(ctx: &mut Ctx, #[param(title = "Workshop link or id")] link: Rest) -> Outcome {
+    match maps::workshop_id(&link) {
+        Some(id) => out(maps::change(ctx, &id)),
+        None => Outcome::err(tr(ctx, "bad_workshop", &[("text", s(link.0.clone()))])),
+    }
+}
+
 /// Start a map vote: one map is a yes/no vote, several maps a choice, none the pool.
 #[action(group = "maps", permission = "admin.mapvote", image = "i-votenextmap", title = "Start a map vote", order = 31)]
 fn mapvote(ctx: &mut Ctx, #[param(title = "Maps", presets_from = "crate::params::map_pool")] maps: Option<Rest>) -> Outcome {

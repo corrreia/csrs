@@ -162,6 +162,27 @@ pub fn valid_map(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// `*` matches any run of characters (case-insensitive): `*_vanity`, `workshop_preview_*`.
+pub fn glob(pattern: &str, name: &str) -> bool {
+    let (p, n) = (pattern.to_ascii_lowercase(), name.to_ascii_lowercase());
+    let parts: Vec<&str> = p.split('*').collect();
+    if parts.len() == 1 {
+        return p == n;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !n.starts_with(first) || !n[first.len()..].ends_with(last) || n.len() < first.len() + last.len() {
+        return false;
+    }
+    let mut rest = &n[first.len()..n.len() - last.len()];
+    for mid in &parts[1..parts.len() - 1] {
+        match rest.find(mid) {
+            Some(i) => rest = &rest[i + mid.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
 /// A Workshop map (numeric id): changed with `host_workshop_map`.
 pub fn is_workshop(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
@@ -276,6 +297,13 @@ pub fn clean(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn globs() {
+        assert!(glob("*_vanity", "de_dust2_vanity") && !glob("*_vanity", "de_dust2"));
+        assert!(glob("workshop_preview_*", "workshop_preview_ancient") && glob("graphics_settings", "Graphics_Settings"));
+        assert!(glob("de_*_night", "de_ancient_night") && !glob("de_*_night", "de_night") && !glob("a*b*c", "acb"));
+    }
 
     #[test]
     fn durations() {

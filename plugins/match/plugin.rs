@@ -1302,8 +1302,9 @@ fn do_open(ctx: &Ctx) -> Outcome {
     if s.open {
         return fail(ctx, "match_already_on", &[]);
     }
-    if let Some(no) = practice_blocks(ctx) {
-        return no;
+    // Match mode replaces practice mode (a match in progress is never replaced).
+    if practice_active(ctx) {
+        stop_practice(ctx);
     }
     set_match_open(ctx, true);
     let out = announced(ctx, "match_on", &[]);
@@ -1525,6 +1526,25 @@ fn state(ctx: &mut Ctx, _req: ()) -> Result<String> {
 }
 
 /// True while a match is running: knife, side choice, live or paused.
+/// Another game mode is starting: turn match mode off if no match has started
+/// (no veto running either). True if match mode is off now.
+#[export]
+fn close_mode(ctx: &mut Ctx, _reason: String) -> Result<bool> {
+    let s = load_state(ctx);
+    if s.phase != Phase::Warmup || matches!(veto::load(ctx).stage, series::Stage::Veto) {
+        return Ok(false);
+    }
+    if s.open {
+        if veto::load(ctx).stage == series::Stage::Setup {
+            veto::cancel(ctx);
+        }
+        set_match_open(ctx, false);
+        announced(ctx, "match_closed", &[]);
+        show_info(ctx);
+    }
+    Ok(true)
+}
+
 #[export]
 fn is_live(ctx: &mut Ctx, _req: ()) -> Result<bool> {
     Ok(load_state(ctx).in_progress())

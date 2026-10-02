@@ -145,7 +145,7 @@ automatically.
 | `#[on_take_damage]` | before damage is applied; can change or block it | `Damage` |
 | `#[entity_output("func_button", "OnPressed")]` (either may be `"*"`) | before an entity output fires; can block | `Output` |
 | `#[on_entity_created]` / `#[on_entity_spawned]` / `#[on_entity_deleted]` | entity lifecycle | `Entity` |
-| `#[on_load]` / `#[on_unload]` | plugin (re)loads / unloads (`ctx.is_reload()`) | |
+| `#[on_load]` / `#[on_unload]` | plugin (re)loads / unloads (`ctx.is_reload()`; `ctx.is_shutdown()` when the server is shutting down: save your own state, but the game world may be gone, so don't restore game settings or touch entities) | |
 | `#[on_player_connect]` / `#[on_player_disconnect]` / `#[on_player_authorized]` | player joins / leaves / Steam-validated | `Player` |
 | `#[on_map_start]` / `#[on_map_end]` / `#[on_tick]` | map change / every frame | |
 
@@ -388,6 +388,16 @@ tile there. That keeps it small however many plugins are loaded.
   it, and its features live there, not also as menu pages.
 - **Permissions decide.** A tile for an action or a group only shows to players
   who may run it; `.permission(..)` hides any tile.
+- **Plugins that belong together share a folder.** `.folder("name")` puts a
+  tile in a folder shared with other plugins' tiles of the same name: two or
+  more on offer become one folder tile (where the first was, lit if one of
+  them is) that opens them; a lone one stays a tile of its own. The plugin
+  decides, not the server owner. `.mode()` is the `"modes"` folder (**Game
+  mode**), for tiles that start a game mode: practice and match both use it.
+  The running mode's own tile (its window, its controls) has no folder.
+  Starting a mode should replace one that is idle (practice ends match mode
+  before a match has started, and the other way round), never a match in
+  progress. A new folder's name is the host's `folder_<name>` translation.
 
 ```rust
 use csrs::ui::{act, MenuEntry};
@@ -401,11 +411,13 @@ fn entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         MenuEntry::action("Spray", "spray").section("me").icon("sticker"),
         // A page listing one group of your actions.
         MenuEntry::group("Maps", "maps").section("admin").icon("votechangelevel"),
+        // Starts a game mode: in the "Game mode" folder with the other plugins' modes.
+        MenuEntry::action("Retakes", "retakes").icon("bomb").mode(),
     ]
 }
 ```
 
-The host adds three tiles of its own: **Players** (Admin: pick a player, then
+The host adds three tiles of its own (plus a folder tile per shared folder): **Players** (Admin: pick a player, then
 see everything you may do to them, from every plugin, i.e. every action whose
 first parameter is a required player), **Commands** (everything you may run,
 by plugin: the UI's `!help`) and **On-screen UI** (turn the kit off).

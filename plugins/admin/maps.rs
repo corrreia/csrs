@@ -64,6 +64,85 @@ pub fn title(ctx: &Ctx, reader: Option<Player>, id: &str) -> String {
     if util::is_workshop(id) { ctx.t(reader, "workshop_map", &[("id", id)]) } else { util::map_title(id) }
 }
 
+/// A map the server can load: its id (a name, or a Workshop id) and its name.
+pub struct Installed {
+    pub id: String,
+    pub title: String,
+    /// The map's own name (what the game reports while it runs).
+    pub map: String,
+}
+
+/// Every map on the server: the pool first (in its order), then the other
+/// installed maps, then the downloaded Workshop maps. Reads two folders.
+pub fn installed(ctx: &Ctx) -> Vec<Installed> {
+    let c = config::get(ctx);
+    let hidden = |name: &str| c.map_list_hide.iter().any(|h| util::glob(h, name));
+    let mut out: Vec<Installed> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for m in pool(ctx) {
+        if seen.insert(m.id.to_ascii_lowercase()) {
+            out.push(Installed { title: title(ctx, None, &m.id), map: m.id.clone(), id: m.id });
+        }
+    }
+    let mut local: Vec<String> = std::fs::read_dir(ctx.game_dir().join("maps"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".vpk").map(str::to_string))
+        .filter(|n| util::valid_map(n) && !hidden(n) && !seen.contains(&n.to_ascii_lowercase()))
+        .collect();
+    local.sort();
+    out.extend(local.into_iter().map(|id| Installed { title: util::map_title(&id), map: id.clone(), id }));
+    let mut workshop: Vec<Installed> = std::fs::read_dir(workshop_dir(ctx))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let id = e.file_name().to_str()?.to_string();
+            if !util::is_workshop(&id) || seen.contains(&id) {
+                return None;
+            }
+            let (title, map) = publish_data(&e.path().join("publish_data.txt")).unwrap_or_default();
+            let title = if title.is_empty() { ctx.t(None, "workshop_map", &[("id", &id)]) } else { title };
+            Some(Installed { title, map, id })
+        })
+        .collect();
+    workshop.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    out.extend(workshop);
+    out
+}
+
+/// Where the game keeps the Workshop maps `host_workshop_map` downloaded.
+fn workshop_dir(ctx: &Ctx) -> std::path::PathBuf {
+    ctx.game_dir().join("../bin/linuxsteamrt64/steamapps/workshop/content/730")
+}
+
+/// A downloaded Workshop map's title and map name, from the `publish_data.txt`
+/// the game writes next to it (`"title" "Pool Day (Classic)"`, `"source_folder" "fy_pool_day"`).
+fn publish_data(path: &std::path::Path) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some((kv_value(&text, "title").unwrap_or_default(), kv_value(&text, "source_folder").unwrap_or_default()))
+}
+
+/// The value of `"key" "value"` in a KeyValues text.
+fn kv_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let mut q = l.trim().split('"').filter(|s| !s.trim().is_empty());
+        (q.next()? == key).then(|| q.next().map(str::to_string)).flatten()
+    })
+}
+
+/// A Workshop id from what someone pasted: the id, or a link with `?id=`.
+pub fn workshop_id(text: &str) -> Option<String> {
+    let t = text.trim().trim_matches(|c| c == '"' || c == '<' || c == '>');
+    if util::is_workshop(t) {
+        return Some(t.to_string());
+    }
+    let after = t.split(['?', '&']).find_map(|kv| kv.strip_prefix("id="))?;
+    let id: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    (!id.is_empty()).then_some(id)
+}
+
 /// The kit picture for a map, if it has one.
 pub fn picture(id: &str) -> Option<&'static str> {
     PICTURES.iter().find(|m| m.eq_ignore_ascii_case(id)).copied()
@@ -76,8 +155,11 @@ pub fn resolve(ctx: &Ctx, typed: &str) -> Result<String, String> {
     if let Some(m) = util::resolve_map(&ids, typed) {
         return Ok(m.to_string());
     }
+    if let Some(id) = workshop_id(typed) {
+        return Ok(id);
+    }
     let t = typed.trim();
-    if util::valid_map(t) && (util::is_workshop(t) || ctx.game_dir().join("maps").join(format!("{t}.vpk")).exists()) {
+    if util::valid_map(t) && ctx.game_dir().join("maps").join(format!("{t}.vpk")).exists() {
         return Ok(t.to_string());
     }
     Err(tr(ctx, "unknown_map", &[("map", s(t))]))
@@ -98,6 +180,48 @@ fn schedule_change(ctx: &Ctx, id: &str) -> Result<(), String> {
     }
     ctx.schedule_in(Duration::from_secs(delay as u64), "admin_changelevel", &id.to_string()).map_err(|e| e.message().to_string())?;
     Ok(())
+}
+
+/// The menu's "Map" tile: every map on the server as pictures (the current one
+/// lit), after a first tile for loading one from the Workshop. A click runs the
+/// `map` / `workshop` actions (their permission and confirmation).
+#[handler]
+fn admin_map_grid(ctx: &mut Ctx, page: usize) {
+    use csrs::ui::{self, Tile, Width, Window};
+    let Some(p) = ctx.caller().player() else { return };
+    let current = ctx.map_name();
+    let maps = installed(ctx);
+    let mut tiles = vec![Tile::new(ctx.t(Some(p), "ui_map_workshop", &[])).subtitle(ctx.t(Some(p), "ui_map_workshop_sub", &[])).icon("steam_logo_white").on_click(ui::run_action("workshop", &[]))];
+    for m in &maps {
+        let mut tile = match picture(&m.id) {
+            Some(pic) => Tile::new(m.title.clone()).map(pic),
+            None => Tile::new(m.title.clone()).glyph(m.title.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase()),
+        };
+        if m.map.eq_ignore_ascii_case(&current) {
+            tile = tile.active(true).subtitle(ctx.t(Some(p), "ui_map_grid_now", &[]));
+        } else {
+            if util::is_workshop(&m.id) {
+                tile = tile.subtitle(ctx.t(Some(p), "ui_map_grid_workshop", &[]));
+            }
+            tile = tile.on_click(ui::run_action("map", &[&m.id]));
+        }
+        tiles.push(tile);
+    }
+    let per = ui::TILES;
+    let pages = tiles.len().div_ceil(per).max(1);
+    let page = page.min(pages - 1);
+    let mut w = Window::new(ctx.t(Some(p), "ui_map_grid", &[]))
+        .subtitle(ctx.t(Some(p), "ui_map_grid_sub", &[("map", &maps.iter().find(|m| m.map.eq_ignore_ascii_case(&current)).map(|m| m.title.clone()).unwrap_or_else(|| title(ctx, Some(p), &current))), ("n", &maps.len().to_string())]))
+        .width(Width::Large);
+    for t in tiles.into_iter().skip(page * per).take(per) {
+        w = w.tile(t);
+    }
+    if pages > 1 {
+        let to = |n: usize| ui::act("admin_map_grid", &n);
+        w = w.pager(format!("{} / {pages}", page + 1), (page > 0).then(|| to(page - 1)), (page + 1 < pages).then(|| to(page + 1)));
+    }
+    w = w.footer(ctx.t(Some(p), "ui_map_grid_footer", &[]));
+    w.show(p);
 }
 
 #[handler]
@@ -382,6 +506,20 @@ fn admin_maps_map_start(ctx: &mut Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workshop_links_and_names() {
+        assert_eq!(workshop_id("3070923343").as_deref(), Some("3070923343"));
+        assert_eq!(workshop_id("https://steamcommunity.com/sharedfiles/filedetails/?id=3070923343").as_deref(), Some("3070923343"));
+        assert_eq!(workshop_id("steamcommunity.com/sharedfiles/filedetails/?l=en&id=123&searchtext=").as_deref(), Some("123"));
+        assert_eq!(workshop_id("de_dust2"), None);
+        assert_eq!(workshop_id("https://example.com/?id="), None);
+        // What the game writes next to a downloaded map.
+        let data = "\"publish_data\"\n{\n\t\"title\"\t\t\"Pool Day (Classic)\"\n\t\"source_folder\"\t\t\"fy_pool_day\"\n}\n";
+        assert_eq!(kv_value(data, "title").as_deref(), Some("Pool Day (Classic)"));
+        assert_eq!(kv_value(data, "source_folder").as_deref(), Some("fy_pool_day"));
+        assert_eq!(kv_value(data, "missing"), None);
+    }
 
     fn v(maps: &[&str]) -> Vec<String> {
         maps.iter().map(|m| m.to_string()).collect()
