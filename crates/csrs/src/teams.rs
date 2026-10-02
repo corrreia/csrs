@@ -77,6 +77,9 @@ pub enum Side {
 }
 
 impl Side {
+    /// Both sides, T first.
+    pub const BOTH: [Side; 2] = [Side::T, Side::Ct];
+
     /// The game's team number (2 = T, 3 = CT).
     pub fn team_num(self) -> u8 {
         match self {
@@ -103,7 +106,7 @@ impl Side {
     }
 
     /// The side of a [`Team`] (spectators and none: no side).
-    pub fn of_team(team: Team) -> Option<Side> {
+    pub fn of(team: Team) -> Option<Side> {
         match team {
             Team::Terrorist => Some(Side::T),
             Team::CounterTerrorist => Some(Side::Ct),
@@ -115,7 +118,7 @@ impl Side {
     pub fn parse(raw: &str) -> Option<Side> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "t" | "tr" | "terrorist" | "terrorists" | "2" => Some(Side::T),
-            "ct" | "counterterrorist" | "counter-terrorist" | "counterterrorists" | "3" => Some(Side::Ct),
+            "ct" | "counterterrorist" | "counter-terrorist" | "counterterrorists" | "counter-terrorists" | "3" => Some(Side::Ct),
             _ => None,
         }
     }
@@ -584,7 +587,7 @@ pub fn stable_key(p: Player) -> u64 {
 
 /// The player's side (spectators: none).
 pub fn side_of(p: Player) -> Option<Side> {
-    Side::of_team(p.team())
+    Side::of(p.team())
 }
 
 /// Moves a player to `side`: a switch (no death) from the other side, a join
@@ -951,8 +954,8 @@ mod tests {
         assert_eq!(Side::parse("2"), Some(Side::T));
         assert_eq!(Side::parse("spec"), None);
         assert_eq!(Side::from_team_num(Side::Ct.team_num()), Some(Side::Ct));
-        assert_eq!(Side::of_team(Side::T.team()), Some(Side::T));
-        assert_eq!(Side::of_team(Team::Spectator), None);
+        assert_eq!(Side::of(Side::T.team()), Some(Side::T));
+        assert_eq!(Side::of(Team::Spectator), None);
         assert_eq!(Side::T.other(), Side::Ct);
     }
 
