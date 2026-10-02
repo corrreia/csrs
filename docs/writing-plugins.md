@@ -397,12 +397,21 @@ tile there. That keeps it small however many plugins are loaded.
   The running mode's own tile (its window, its controls) has no folder.
   A new folder's name is the host's `folder_<name>` translation.
 - **One game mode at a time** (`csrs::modes`). A mode plugin exports
-  `mode_busy` (true while something people care about must not be cut short:
-  a match being played) and `mode_stop(reason)` (end your mode if it isn't
-  busy; true if it's off afterwards), and calls
-  `csrs::modes::take_over(ctx, "<your plugin>", reason)` when it starts: that
-  refuses if another mode is busy and ends the others. No plugin needs to
-  know which other modes are installed.
+  `mode_active` (is it running), `mode_busy` (true while something people
+  care about must not be cut short: a match being played) and
+  `mode_stop(reason)` (end it if it isn't busy; true if it's off afterwards),
+  and marks the action that starts it `#[action(mode)]`. When that action
+  runs while another mode is running, csrs asks first: "Practice is running.
+  Stop it and switch to Match?" as a page in the UI, the same command again
+  within 15 s in chat or the console, `"replace": true` in the API (409
+  otherwise); a busy mode refuses. No plugin needs to know which other modes
+  are installed. `csrs::modes::take_over` is for starts that aren't an action
+  (a mode starting by itself on its maps), `csrs::modes::active` tells which
+  mode runs.
+- **Commands a mode shares with others.** Several plugins may have the same
+  command name (`!r` in kz and surf, `!guns` in deathmatch and retakes): it
+  goes to the plugin whose mode is running, otherwise to the first one loaded.
+  So mode plugins use the short names players know.
 
 ```rust
 use csrs::ui::{act, MenuEntry};
