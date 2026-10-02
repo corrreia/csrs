@@ -1,0 +1,175 @@
+# executes
+
+Executes for CS2 servers running csrs. Each round the Terrorists execute onto
+one bomb site with scripted utility (smokes, molotovs and flashes) while the
+Counter-Terrorists hold it. It is the inverse of retakes.
+
+## What happens in a round
+
+1. **Freeze time.** A scenario of the map is picked: only playable ones
+   (switched on, a weight above 0, T and CT spawns, a player count that
+   fits), weighted, and never the same one twice in a row while there is
+   another. A round type is picked too: pistol, force buy or full buy (by
+   weight).
+2. Players are put on the scenario's spawns: Terrorists outside the site,
+   Counter-Terrorists in their defensive positions. Every player gets the
+   round type's loadout for their team, and on full-buy rounds up to
+   `awps_per_team` players per team get an AWP. One Terrorist gets the bomb.
+   The other bomb site is turned off, so the plant has to be on the
+   scenario's site.
+3. **The round goes live** (or at round start, see `utility_at`). The
+   scenario's grenades are thrown from where they were recorded, each after
+   its own delay.
+4. **Round end.** The queue fills any free seats. After a Terrorist win, the
+   best Terrorists (by kills) move to CT and the beaten CTs attack. After a CT
+   win the teams stay. After `scramble_after_ct_wins` CT wins in a row, the
+   teams are scrambled.
+
+Teams are managed like on a retakes server. Up to `max_players` play, and
+the others wait in a queue as spectators. Players with `executes.priority`
+go to the front of the queue. The split is `t_ratio` attackers (5 T against
+4 CT with 9 players). Choosing spectator leaves the game. Choosing any other
+team joins the game, or the queue if it is full. Below `min_players` the
+rounds are played normally, and the scenarios start as soon as there are
+enough players.
+
+## Actions
+
+Each action is a console command (`cr_<name>`), a chat command (`!<name>`),
+a UI form and `POST /api/executes/<name>`.
+
+| Action | Who | What |
+|---|---|---|
+| `executes` | `executes.toggle` | Start the mode. Runs `cfg/executes.cfg` and ends any other idle mode. It refuses while a match is played or another mode is busy. |
+| `exitexecutes` | `executes.toggle` | Stop the mode and run `cfg/executes_exit.cfg`. |
+| `exsite <A\|B\|any>` | `executes.toggle` | Play only one site's scenarios from the next round on. |
+| `exnext <scenario>` | `executes.toggle` | Play this scenario next round. |
+| `exinfo` (view) | everyone | This round's scenario and site (CTs only see the site with `tell_ct_site`), the round type, and your place in the game or the queue. |
+| `exjoin` | everyone | Join the game, or the queue. |
+| `exnew <A\|B> <name>` | `executes.edit` | Make a scenario and select it for editing. |
+| `exedit <scenario>` | `executes.edit` | Select a scenario for editing. |
+| `exspawn <t\|ct>` | `executes.edit` | Add a spawn where you stand, facing where you look. |
+| `exnade [delay] [note]` | `executes.edit` | Record your **next throw** exactly as it leaves your hand: the projectile's position, angles, velocity and spin, read one frame after it spawns. |
+| `exnadehere <kind> [delay] [strength]` | `executes.edit` | Add a grenade worked out from your eye position and angles (the game's throw formula, 675 u/s at full strength). It is less exact than a recorded throw. |
+| `exundo <t\|ct\|nade>` | `executes.edit` | Remove the last T spawn, CT spawn or grenade. |
+| `exset <setting> <value>` | `executes.edit` | Change `weight`, `enabled`, `min_players`, `max_players`, `round_time`, `site`, `other_site` (on/off/default) or `name`. |
+| `exdelete <scenario>` | `executes.edit` | Delete a scenario. |
+| `exlist` (view) | `executes.edit` | The map's scenarios, with Edit and Delete buttons. |
+| `exshow` (view) | `executes.edit` | The selected scenario's spawns and grenades, each with a "Go" button. |
+| `exgoto <t\|ct\|nade> <n>` | `executes.edit` | Teleport to a spawn, or to where a grenade is thrown from. |
+| `extest` | `executes.edit` | Throw the selected scenario's utility now, with its delays. |
+| `exreload` | `executes.edit` | Read the map's scenario file again after editing it by hand. |
+
+The editor works whether executes is on or off. Building scenarios in
+practice mode (infinite grenades, noclip) works well: `!exnew A "A split"`,
+then walk the spawns with `!exspawn t` and `!exspawn ct`, then
+`!exnade 0 window` followed by a throw for each grenade, then `!extest`.
+
+## Menu (`!menu`)
+
+- While executes is off, there is an **Executes** tile in the shared "Game
+  mode" folder (`.mode()`). Only people who may start the mode see it, and it
+  is hidden while a match is played.
+- While executes is on, there is a lit **Executes** tile showing the
+  scenario and site, which opens `exinfo`. Counter-Terrorists see "Hold the
+  site" unless `tell_ct_site` is on.
+- In the Admin section, an **Executes** tile opens the admin group: mode
+  controls and the editor.
+
+## Settings (`config.toml`, or `crs_executes_<name>` in server.cfg)
+
+| Setting | Default | |
+|---|---|---|
+| `chat_prefix` | `{gold}[Executes]{default}` | |
+| `enter_cfg` / `exit_cfg` | `cfg/executes.cfg` / `cfg/executes_exit.cfg` | Server settings on start and stop. |
+| `keep_on_map_change` | true | Re-run the enter cfg after a map change. |
+| `max_players` | 9 | The others wait in the queue (0 = no limit). |
+| `min_players` | 2 | Below this, rounds are played normally. |
+| `t_ratio` | 0.55 | Share of attackers. |
+| `count_bots` | true | Bots take seats (handy for testing scenarios). |
+| `scramble_after_ct_wins` | 5 | 0 = never. |
+| `rotate_on_t_win` | true | The best Terrorists move to CT after a T win. |
+| `queue_priority_permission` | `executes.priority` | |
+| `busy_while_playing` | true | While two or more people play, executes reports `mode_busy`, so another mode can't replace it. |
+| `disable_other_site` | true | Each scenario can override it (`other_site`). |
+| `tell_ct_site` | false | Tell CTs which site is coming. |
+| `round_time_secs` | 0 | For scenarios without their own `round_time` (0 = the cfg's value). |
+| `utility_at` | `freeze_end` | Or `round_start` (during freeze time). |
+| `utility_delay_secs` | 0 | Added to every grenade's delay. |
+| `utility_per_terrorist` | 0 | Cap on grenades per Terrorist (0 = all of them). |
+| `pistol_round_weight` / `force_round_weight` / `full_round_weight` | 15 / 25 / 60 | |
+| `strip_weapons` | true | Take everything away before giving the loadout (the knife is given back). |
+| `give_bomb` | true | Give the bomb to a random Terrorist. |
+| `awps_per_team` / `awp_chance` | 1 / 0.5 | AWPs on full-buy rounds. |
+| `loadout_<pistol\|force\|full>_<t\|ct>` | see `config.toml` | Item lists. The first entry is the primary, which an AWP replaces. `"a\|b"` means one of them at random. |
+
+## Scenario files
+
+`data/scenarios/<map>.toml` is written by the editor and can also be edited
+by hand (then run `!exreload`). The plugin ships without scenarios: they have
+to be made on each map.
+
+```toml
+[[scenario]]
+name = "A split"
+site = "A"                # "A" or "B"
+weight = 1                # how often, compared with the others (0 = never)
+enabled = true
+min_players = 0           # 0 = any
+max_players = 0           # 0 = any
+round_time = 0            # seconds; 0 = the server's
+# disable_other_site = true   # leave it out to use the plugin setting
+
+[[scenario.t_spawns]]
+pos = [x, y, z]
+ang = [pitch, yaw, roll]
+
+[[scenario.ct_spawns]]
+pos = [x, y, z]
+ang = [pitch, yaw, roll]
+
+[[scenario.grenades]]
+kind = "smoke"            # smoke, flash, he, molotov, decoy
+pos = [x, y, z]           # where the projectile starts
+ang = [pitch, yaw, roll]
+velocity = [x, y, z]
+spin = [x, y, z]
+delay = 0.0               # seconds after the round goes live
+item_def = 0              # 0 = the kind's default (molotov 46, incendiary 48)
+min_terrorists = 0        # only thrown with at least this many Ts
+name = "window"           # a note
+```
+
+## For other plugins
+
+- `executes::mode_busy(()) -> bool` and `executes::mode_stop(reason) -> bool`
+  follow the game-mode convention (`csrs::modes`).
+- `executes::state(()) -> String` returns `"off"`, `"waiting"` or
+  `"playing"`.
+
+## Grenades from code
+
+The utility is thrown with the game's own projectile factories
+(`CSmokeGrenadeProjectile::Create` and the others). Their signatures are in
+`gamedata.json`, the practice plugin's file. Before any call, the plugin
+checks that each function loads its projectile's classname. If a factory is
+missing, flashbangs fall back to a plain entity, and other grenades are
+skipped and logged.
+
+## Credits
+
+Developed with inspiration from:
+
+- **csgo-executes** by **splewis**: <https://github.com/splewis/csgo-executes>,
+  GPL-3.0. The game mode itself: scenarios per site, a waiting queue, the T:CT
+  ratio, winning Terrorists moving to CT, and scrambles.
+- **cs2-executes** by **zwolof**: <https://github.com/zwolof/cs2-executes>,
+  GPL-3.0. The CS2 port, which throws scenario utility from code (projectile
+  factories with position, angle, velocity and delay) and turns the other
+  bomb site off.
+- **csgo-retakes** by **splewis**: <https://github.com/splewis/csgo-retakes>,
+  GPL-3.0. The queue and rotation rules that executes mirrors.
+
+No code was copied from these projects. Only their design inspired this
+plugin. The grenade factory code and `gamedata.json` come from this
+project's own practice plugin (`plugins/practice/natives.rs`).

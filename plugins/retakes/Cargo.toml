@@ -1,0 +1,19 @@
+# Only [package] (including [package.metadata.csrs]) and [dependencies] are used; csrs and serde are provided.
+[package]
+authors = ["csrs"]
+version = "0.1.0"
+description = "Retakes: the bomb is planted, Ts hold the site, CTs retake it (inspired by splewis/B3none retakes)"
+
+# What the plugin may do and which plugins it works with (see csrs_abi::manifest).
+[package.metadata.csrs]
+# server_commands: the enter/exit cfg files;
+# entities: planting the bomb (planted_c4), spawn markers;
+# hooks: the jointeam listener (teams are managed by the queue).
+capabilities = ["server_commands", "entities", "hooks"]
+
+[package.metadata.csrs.dependencies]
+match = { version = "*", optional = true }     # no retakes during a match
+practice = { version = "*", optional = true }  # replaced when retakes starts
+
+[dependencies]
+toml = "0.9"

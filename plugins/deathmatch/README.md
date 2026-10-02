@@ -1,0 +1,127 @@
+# Deathmatch
+
+A community deathmatch mode for csrs: free for all or team deathmatch, instant
+respawns with spawn protection, random spawn points away from enemies, a
+remembered weapon choice per player, rewards for kills, presets that can
+rotate on a timer, and a session scoreboard with kill streaks.
+
+## What it does
+
+- **Modes**: free for all (`mp_teammates_are_enemies 1`, `cfg/ffa.cfg`) or
+  team deathmatch (`cfg/team.cfg`).
+- **Presets**: all weapons, headshots only (`mp_damage_headshot_only 1`),
+  pistols only, rifles only, random weapons every spawn. Each preset runs its
+  own `cfg/presets/<name>.cfg`. With `rotation_minutes` (or `!dmrotation`)
+  they rotate through `rotation`, with a warning before each change.
+- **Respawns**: back in the game `respawn_delay_secs` after dying (the plugin
+  respawns the player, and `cfg/dm.cfg` turns on the game's own respawns as
+  well). No round end, no money, no buying, no radar (all in `cfg/dm.cfg`;
+  `cfg/dm_exit.cfg` undoes it).
+- **Spawn points**: a random one that is not taken, at least
+  `spawn_min_enemy_distance` from every enemy and not in an enemy's line of
+  sight; if none qualifies, the free one farthest from the enemies. Source
+  (`spawn_source`): custom spawns of the map if any, else the map's
+  `info_deathmatch_spawn` points, else both teams' spawns.
+- **Spawn protection**: `protection_secs`, no damage taken, the player is
+  tinted; it ends early when they shoot or hurt someone.
+- **Weapons**: a window (`!dmguns`, or the Weapons tile) with a primary tab
+  (chips per category), a pistol tab and options; random is a choice too. The
+  choice is saved per SteamID and given every spawn ("Same every spawn"; off
+  = the window opens each spawn). A choice made while still spawn-protected
+  applies at once. Without the UI kit: a chat menu. Armour, grenades, defuse
+  kit and Zeus per setting. Bots get random weapons.
+- **Kill rewards**: health (`hp_per_kill`, `hp_headshot_bonus`, up to
+  `max_hp`), armour, and a clip/reserve refill (active gun or all of them),
+  optionally only for headshots.
+- **Scoreboard**: kills, deaths, headshots, streaks for the session, in the
+  info panel (your line, the top players, time to the next preset) and the
+  `!dmstats` page. Streaks in `streak_announce` (then every
+  `streak_repeat_every`) are announced, and so is the end of a long one.
+- **Spawn editor** for admins: add where you stand, delete by number or the
+  one you stand on, delete all, go to one, show beams on them, list them.
+  Saved per map in `data/spawns/<map>.json`.
+- **Game modes**: the start tile is in the shared "Game mode" folder. Starting
+  ends other idle modes (`csrs::modes::take_over`) and refuses while a match
+  is being played. Exports `mode_busy`, `mode_stop` and `is_active`.
+
+## Actions
+
+| Action | Who | What |
+|---|---|---|
+| `dm` | `deathmatch.toggle` (op) | Start deathmatch |
+| `dmstop` | `deathmatch.toggle` | Stop it, restore the server settings |
+| `dmmode <ffa\|team>` | `deathmatch.toggle` | Free for all or teams |
+| `dmpreset <normal\|headshot\|pistols\|rifles\|random>` | `deathmatch.toggle` | Switch the preset now |
+| `dmnext` | `deathmatch.toggle` | Next preset of the rotation now |
+| `dmrotation <minutes>` | `deathmatch.toggle` | Rotate presets every N minutes (0 = off) |
+| `dmreset` | `deathmatch.toggle` | Reset the scoreboard |
+| `dmguns` (alias `dmweapons`) | `deathmatch.use` (everyone) | The weapon window |
+| `dmstats` (view) | `deathmatch.use` | The session scoreboard |
+| `dmspawnadd` | `deathmatch.spawns` (op) | Add a spawn point where you stand |
+| `dmspawndel [n]` | `deathmatch.spawns` | Delete spawn N, or the one you stand on |
+| `dmspawnclear` | `deathmatch.spawns` | Delete all custom spawns of the map |
+| `dmspawngo <n>` | `deathmatch.spawns` | Teleport to spawn N |
+| `dmspawnshow` | `deathmatch.spawns` | Show / hide beams on the spawn points |
+| `dmspawns` (view) | `deathmatch.spawns` | List them, with Go and Delete links |
+
+Each is `cr_<name>` in the console, `!<name>` in chat, a form in the UI and
+`POST /api/deathmatch/<name>`.
+
+## Menu tiles
+
+- Off: **Deathmatch** in the "Game mode" folder (hidden during a match).
+- On: **Weapons** (Play, lit), **Deathmatch** (Admin: mode, preset, rotation,
+  stop, reset) and **DM spawns** (Admin: the editor).
+
+## Settings
+
+`config.toml` (made on first load, every setting commented); each plain
+setting is also `crs_deathmatch_<name>`. Groups:
+
+- configs: `enter_cfg`, `exit_cfg`, `ffa_cfg`, `team_cfg`, `preset_cfg_dir`
+- mode: `default_mode`, `default_preset`, `rotation`, `rotation_minutes`,
+  `rotation_warning_secs`, `rearm_on_preset_change`, `keep_on_map_change`,
+  `reset_stats_on_start`, `busy_while_running`
+- spawning: `respawn_delay_secs`, `spawn_setup_delay_ms`, `random_spawns`,
+  `spawn_source`, `team_mode_own_spawns`, `spawn_min_enemy_distance`,
+  `spawn_min_player_distance`, `spawn_line_of_sight`, `spawn_max_attempts`,
+  `spawn_dir`
+- protection: `protection_secs`, `protection_cancel_on_attack`,
+  `protection_color`
+- rewards: `start_hp`, `max_hp`, `hp_per_kill`, `hp_headshot_bonus`,
+  `armor_per_kill`, `refill_clip_on_kill`, `refill_reserve_on_kill`,
+  `refill_all_weapons`, `rewards_only_headshot`
+- equipment: `armor`, `grenades`, `defuse_kit`, `zeus`, `primaries`,
+  `secondaries`, `rifles`, `weapon_window_on_first_spawn`,
+  `bots_random_weapons`
+- streaks and UI: `streak_announce`, `streak_repeat_every`,
+  `streak_end_announce_min`, `ui_enabled`, `info_panel`, `info_top`,
+  `info_refresh_secs`
+
+## Code layout
+
+- `plugin.rs`: lifecycle, mode actions, exports, spawn/death/damage events.
+- `rules.rs`: presets, rotation, loadout per preset, kill rewards (pure).
+- `ui.rs`: weapon window, chat fallback, info panel, menu tiles.
+- `editor.rs`: the spawn editor actions.
+- `cfgfile.rs`: runs the cfg files (built-in copies if one is deleted).
+- Self-contained, meant to move into a shared library plugin:
+  `loadout.rs` (weapon table, prefs, give, refill), `spawns.rs` (spawn
+  entities, per-map spawn files, safe spot picking, markers) and `stats.rs`
+  (session stats, streaks, leaderboard).
+
+## Inspired by / credits
+
+Developed with inspiration from:
+
+- **Deathmatch** for CS:GO by **Maxximou5**,
+  <https://github.com/Maxximou5/csgo-deathmatch> (GPL-3.0): the feature set
+  (gun menu with "same as last" and random, HP/ammo per kill and headshot,
+  spawn protection, line-of-sight spawn checks, headshot-only and weapon
+  modes, spawn editor).
+- **CS2-Deathmatch** by **NockyCZ**,
+  <https://github.com/NockyCZ/CS2-Deathmatch> (MIT): custom spawn points per
+  map, per-mode configs and gun selection on CS2.
+
+No code was copied from either project; this plugin is written from scratch
+on the csrs SDK.

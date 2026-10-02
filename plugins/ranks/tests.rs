@@ -1,0 +1,432 @@
+//! The plugin against the fake server: scoring, ELO, ranks, the top list,
+//! batched saves, the exports, admin actions, and the translations.
+
+use std::collections::BTreeSet;
+
+use csrs::prelude::*;
+use csrs::testing::TestServer;
+
+use crate::stats::Stats;
+
+fn setting(name: &str) -> String {
+    csrs::manifest::setting_convar(&std::env::var("CSRS_PLUGIN_KEY").unwrap_or_else(|_| "plugin".into()), name)
+}
+
+/// What a cfg file or the console does to a setting.
+fn set(t: &TestServer, name: &str, value: &str) {
+    t.set_convar(&setting(name), value); // csrs-check: ignore
+}
+
+fn kill(t: &TestServer, attacker: Player, victim: Player, headshot: bool) {
+    t.event("player_death", &[("userid", victim.into()), ("attacker", attacker.into()), ("headshot", headshot.into())]);
+}
+
+fn mem(t: &TestServer, p: Player) -> Stats {
+    t.run(|ctx| crate::stats::get(ctx, "global", p.steamid())).expect("has stats")
+}
+
+fn saved(t: &TestServer, p: Player) -> Option<Stats> {
+    t.run(|ctx| ctx.store().get::<Stats>(&format!("p:global:{}", p.steamid())))
+}
+
+#[test]
+fn fixed_points() {
+    let t = TestServer::start();
+    let (a, b, c) = (t.player("Alice"), t.player("Bob"), t.player("Carol"));
+    kill(&t, a, b, false);
+    kill(&t, a, b, true);
+    t.event("player_death", &[("userid", b.into()), ("attacker", c.into()), ("assister", a.into())]);
+    t.event("player_death", &[("userid", c.into()), ("attacker", b.into()), ("assister", a.into()), ("assistedflash", true.into())]);
+    let s = mem(&t, a);
+    // 1000 + 5 + (5 + 2 headshot) + 2 assist + 1 flash assist
+    assert_eq!((s.points, s.kills, s.headshots, s.assists), (1015, 2, 1, 2));
+    let s = mem(&t, b);
+    assert_eq!((s.points, s.deaths, s.kills), (1000 - 3 * 3 + 5, 3, 1));
+    // Suicide / world death.
+    t.event("player_death", &[("userid", c.into())]);
+    t.event("player_death", &[("userid", c.into()), ("attacker", c.into())]);
+    let s = mem(&t, c);
+    assert_eq!((s.suicides, s.deaths, s.points), (2, 3, 1000 + 5 - 3 - 10));
+    // Objectives.
+    t.event("round_mvp", &[("userid", a.into())]);
+    t.event("bomb_planted", &[("userid", a.into())]);
+    t.event("bomb_defused", &[("userid", b.into())]);
+    t.event("hostage_rescued", &[("userid", b.into())]);
+    let (sa, sb) = (mem(&t, a), mem(&t, b));
+    assert_eq!((sa.mvps, sa.bomb_plants, sa.points), (1, 1, 1015 + 5 + 3));
+    assert_eq!((sb.bomb_defuses, sb.hostages_rescued, sb.points), (1, 1, 996 + 4 + 3));
+    // Points never go below min_points.
+    set(&t, "points_death", "-5000");
+    kill(&t, a, c, false);
+    assert_eq!(mem(&t, c).points, 0);
+}
+
+#[test]
+fn settings_change_points() {
+    let t = TestServer::start();
+    set(&t, "points_kill", "10");
+    set(&t, "start_points", "0");
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    kill(&t, a, b, false);
+    assert_eq!(mem(&t, a).points, 10, "new record starts at start_points");
+}
+
+#[test]
+fn elo_mode() {
+    let t = TestServer::start();
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    set(&t, "mode", "elo");
+    set(&t, "points_headshot", "0");
+    kill(&t, a, b, false);
+    // Equal ratings: half of k (24) each way.
+    assert_eq!((mem(&t, a).points, mem(&t, b).points), (1012, 988));
+    // The weaker player beating the stronger one gains more than 12.
+    kill(&t, b, a, false);
+    let gained = mem(&t, b).points - 988;
+    assert!(gained > 12, "gained {gained}");
+    assert_eq!(mem(&t, a).points, 1012 - gained, "zero sum");
+}
+
+#[test]
+fn bots_minimum_players_and_pauses() {
+    let t = TestServer::start();
+    let a = t.player("Alice");
+    let bot = t.bot("Bot");
+    // Alone with a bot: too few humans, and bots don't count anyway.
+    kill(&t, a, bot, false);
+    assert_eq!(mem(&t, a).kills, 0);
+    let b = t.player("Bob");
+    kill(&t, a, bot, false);
+    kill(&t, bot, a, false);
+    assert_eq!((mem(&t, a).kills, mem(&t, a).deaths), (0, 0), "bots ignored by default");
+    set(&t, "count_bots", "1");
+    kill(&t, a, bot, false);
+    assert_eq!(mem(&t, a).kills, 1);
+    // Practice mode on: nothing counts.
+    t.mock_export("practice", "is_active", |_: ()| true);
+    t.event("round_start", &[]);
+    kill(&t, a, b, false);
+    assert_eq!(mem(&t, a).kills, 1);
+    // Switched off entirely.
+    t.mock_export("practice", "is_active", |_: ()| false);
+    set(&t, "enabled", "0");
+    kill(&t, a, b, false);
+    assert_eq!(mem(&t, a).kills, 1);
+    set(&t, "enabled", "1");
+    kill(&t, a, b, false);
+    assert_eq!(mem(&t, a).kills, 2);
+}
+
+#[test]
+fn saved_in_batches() {
+    let t = TestServer::start();
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    // Joining makes a record, written with the next batch.
+    assert!(saved(&t, a).is_none());
+    for _ in 0..5 {
+        kill(&t, a, b, true);
+    }
+    assert!(saved(&t, a).is_none(), "kills stay in memory");
+    t.event("round_end", &[("winner", 1.into())]);
+    let s = saved(&t, a).expect("saved at round end");
+    assert_eq!((s.kills, s.headshots, s.points), (5, 5, 1035));
+    assert_eq!(saved(&t, b).unwrap().deaths, 5);
+    // The round summary.
+    assert!(t.printed_to(a).iter().any(|l| l.contains("+35")), "{:?}", t.printed_to(a));
+    // The leaderboard is saved too.
+    let index: Vec<(u64, i64, u32)> = t.run(|ctx| ctx.store().get("i:global")).unwrap();
+    assert_eq!(index[0], (a.steamid(), 1035, 5));
+    // The timer saves too (modes without rounds).
+    kill(&t, b, a, false);
+    assert_eq!(saved(&t, b).unwrap().kills, 0);
+    t.advance(61.0);
+    assert_eq!(saved(&t, b).unwrap().kills, 1);
+    // A player who left is dropped from memory after a save, and loads again.
+    kill(&t, b, a, false);
+    let bob = b.steamid();
+    t.disconnect(b);
+    t.event("round_end", &[("winner", 1.into())]);
+    let stored = t.run(|ctx| ctx.store().get::<Stats>(&format!("p:global:{bob}")));
+    assert_eq!(stored.unwrap().kills, 2);
+    assert_eq!(t.run(|ctx| crate::stats::get(ctx, "global", bob)).unwrap().kills, 2);
+}
+
+#[test]
+fn ranks_and_rank_ups() {
+    let t = TestServer::start();
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    set(&t, "points_kill", "30");
+    kill(&t, a, b, false);
+    kill(&t, a, b, false);
+    // 1060 >= 1050: Silver II.
+    assert!(t.printed_to(b).iter().any(|l| l.contains("Alice is now Silver II")), "{:?}", t.printed_to(b));
+    let ev = t.published();
+    let up = ev.iter().find(|(k, _)| k.ends_with("rank_up")).expect("rank_up published");
+    assert_eq!(up.1["rank"], "s2");
+    assert_eq!(up.1["steamid"], a.steamid().to_string());
+    let out = t.action(a, "rank", &[]);
+    assert!(out.ok, "{}", out.message);
+    assert!(out.message.contains("Silver II") && out.message.contains("#1 of 2") && out.message.contains("1060"), "{}", out.message);
+    // Dropping a rank tells the player.
+    set(&t, "points_death", "-100");
+    kill(&t, b, a, false);
+    assert!(t.printed_to(a).iter().any(|l| l.contains("dropped to Silver I")));
+    // Portuguese.
+    t.set_language(b, "portuguese");
+    let out = t.action(b, "rank", &[]);
+    assert!(out.message.contains("Prata I") && out.message.contains("pontos"), "{}", out.message);
+}
+
+#[test]
+fn min_kills_to_be_ranked() {
+    let t = TestServer::start();
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    set(&t, "min_kills", "2");
+    kill(&t, a, b, false);
+    assert!(t.action(a, "rank", &[]).message.contains("Unranked"));
+    kill(&t, a, b, false);
+    let out = t.action(a, "rank", &[]);
+    assert!(out.message.contains("Silver I") && out.message.contains("#1 of 1"), "{}", out.message);
+    assert!(t.action(b, "rank", &[]).message.contains("not ranked yet"));
+}
+
+#[test]
+fn top_list() {
+    let t = TestServer::start();
+    set(&t, "top_per_page", "2");
+    let ps: Vec<Player> = ["P0", "P1", "P2", "P3", "P4"].iter().map(|n| t.player(n)).collect();
+    // P(i) kills P0 i times: P4 best.
+    for (i, p) in ps.iter().enumerate().skip(1) {
+        for _ in 0..i {
+            kill(&t, *p, ps[0], false);
+        }
+    }
+    let out = t.action(ps[0], "top", &["1"]);
+    assert!(out.ok);
+    let view = t.console("top 1").join("\n");
+    let order: Vec<usize> = ["#1 P4", "#2 P3"].iter().map(|s| view.find(s).unwrap_or_else(|| panic!("{s} in {view}"))).collect();
+    assert!(order[0] < order[1]);
+    assert!(view.contains("1 of 3") || view.contains("1/3"), "{view}");
+    let page3 = t.console("top 3").join("\n");
+    assert!(page3.contains("#5 P0"), "{page3}");
+    // The export other plugins use agrees.
+    let top = t.run(|ctx| crate::exports::top(ctx, crate::exports::TopReq::default())).unwrap();
+    assert_eq!(top.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["P4", "P3", "P2", "P1", "P0"]);
+    assert_eq!((top[0].position, top[0].points), (1, 1020));
+}
+
+#[test]
+fn stats_view_and_menu() {
+    let t = TestServer::start();
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    kill(&t, a, b, true);
+    let lines = t.chat(b, &format!("!stats {}", a.steamid())).join("\n");
+    assert!(lines.contains("Stats of Alice") && lines.contains("1 kills") && lines.contains("HS 100%"), "{lines}");
+    let mine = t.chat(b, "!stats").join("\n");
+    assert!(mine.contains("Stats of Bob"), "{mine}");
+    let none = t.chat(b, "!stats 76561198999999999").join("\n");
+    assert!(none.contains("No stats"), "{none}");
+    let page = t.chat(a, "!ranks").join("\n");
+    assert!(page.contains("Top players (2 ranked)") && page.contains("#1 Alice"), "{page}");
+}
+
+#[test]
+fn exports_for_other_plugins() {
+    use crate::exports::{self, AddPoints, Duel, SetRating, StatsReq};
+    let t = TestServer::start();
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    // What another plugin's ctx.call("ranks", ...) runs.
+    let pts = t.run(|ctx| exports::add_points(ctx, AddPoints { steamid: a.steamid(), points: 60, reason: "bonus".into(), scope: None })).unwrap();
+    assert_eq!(pts, 1060);
+    assert!(t.printed_to(a).iter().any(|l| l.contains("+60 (bonus)")), "{:?}", t.printed_to(a));
+    assert!(t.printed_to(b).iter().any(|l| l.contains("Alice is now Silver II")), "rank ups from the API count too");
+    let info = t.run(|ctx| exports::stats(ctx, StatsReq { steamid: a.steamid(), scope: None })).unwrap().unwrap();
+    assert_eq!((info.rank_id.as_str(), info.position, info.ranked, info.stats.points), ("s2", 1, 2, 1060));
+    // A mode with a rating of its own: its scope, untouched by the main one.
+    let r = t.run(|ctx| exports::duel(ctx, Duel { winner: a.steamid(), loser: b.steamid(), scope: Some("arena".into()), count_kill: true, ..Default::default() })).unwrap();
+    assert_eq!((r.winner_rating, r.loser_rating, r.delta), (1012, 988, 12));
+    let set = t.run(|ctx| exports::set_rating(ctx, SetRating { steamid: b.steamid(), rating: 1500, scope: Some("arena".into()) })).unwrap();
+    assert_eq!(set, 1500);
+    assert_eq!(t.run(|ctx| exports::rating(ctx, StatsReq { steamid: b.steamid(), scope: Some("arena".into()) })).unwrap(), 1500);
+    assert_eq!(t.run(|ctx| exports::rating(ctx, StatsReq { steamid: b.steamid(), scope: None })).unwrap(), 1000);
+    assert_eq!(t.run(|ctx| crate::stats::get(ctx, "arena", a.steamid())).unwrap().kills, 1);
+    assert!(t.run(|ctx| exports::duel(ctx, Duel { winner: a.steamid(), loser: a.steamid(), ..Default::default() })).is_err());
+    t.event("round_end", &[("winner", 1.into())]);
+    assert_eq!(t.run(|ctx| crate::stats::scopes(ctx)), ["arena", "global"]);
+}
+
+#[test]
+fn per_map_scope() {
+    let t = TestServer::start();
+    set(&t, "scope", "per_map");
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    kill(&t, a, b, false);
+    assert_eq!(t.run(|ctx| crate::stats::current_scope(ctx)), "de_dust2");
+    t.change_map("de_mirage");
+    kill(&t, a, b, false);
+    t.event("round_end", &[("winner", 1.into())]);
+    assert_eq!(t.run(|ctx| crate::stats::get(ctx, "de_dust2", a.steamid())).unwrap().kills, 1);
+    assert_eq!(t.run(|ctx| crate::stats::get(ctx, "de_mirage", a.steamid())).unwrap().kills, 1);
+    // A mode's cfg names its own table.
+    set(&t, "scope_name", "Retakes");
+    assert_eq!(t.run(|ctx| crate::stats::current_scope(ctx)), "retakes");
+}
+
+#[test]
+fn admin_reset_export_import() {
+    let t = TestServer::start();
+    let (admin, a, b) = (t.player("Admin"), t.player("Alice"), t.player("Bob"));
+    kill(&t, a, b, false);
+    kill(&t, a, b, false);
+    assert!(!t.action(a, "ranks_reset", &[&b.steamid().to_string()]).ok, "needs ranks.admin");
+    t.grant(admin, "ranks.admin");
+    // Export, then wait for the background write.
+    let out = t.action(admin, "ranks_export", &[]);
+    assert!(out.ok, "{}", out.message);
+    let dir = t.temp_dir();
+    let file = wait_for_file(&t, &dir);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let export: crate::stats::Export = serde_json::from_str(&text).unwrap();
+    assert_eq!(export.players.iter().find(|p| p.steamid == a.steamid().to_string()).unwrap().stats.kills, 2);
+    // Reset one player.
+    let out = t.action(admin, "ranks_reset", &[&a.steamid().to_string()]);
+    assert!(out.ok, "{}", out.message);
+    assert_eq!(mem(&t, a).kills, 0, "online players start again");
+    assert!(t.printed_to(a).iter().any(|l| l.contains("reset your stats")));
+    // Import it back.
+    let name = file.file_name().unwrap().to_string_lossy().to_string();
+    let out = t.action(admin, "ranks_import", &[&name]);
+    assert!(out.ok, "{}", out.message);
+    for _ in 0..200 {
+        if mem(&t, a).kills == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        t.tick();
+    }
+    assert_eq!(mem(&t, a).kills, 2, "imported");
+    assert!(t.printed_to(admin).iter().any(|l| l.contains("Imported")));
+    // Reset everyone.
+    let out = t.action(admin, "ranks_resetall", &[]);
+    assert!(out.ok, "{}", out.message);
+    assert_eq!(mem(&t, a).kills, 0);
+    t.advance(0.1);
+    assert!(saved(&t, a).is_none_or(|s| s.kills == 0));
+    let (page, _) = t.run(|ctx| crate::stats::top(ctx, "global", 0, 10, 0));
+    assert!(page.iter().all(|p| p.stats.kills == 0));
+    assert!(!t.action(admin, "ranks_import", &["missing.json"]).ok);
+}
+
+/// The first export file, once the background thread wrote it.
+fn wait_for_file(t: &TestServer, dir: &std::path::Path) -> std::path::PathBuf {
+    for _ in 0..300 {
+        let found = walk(dir).into_iter().find(|p| p.extension().is_some_and(|e| e == "json") && p.to_string_lossy().contains("exports"));
+        if let Some(f) = found {
+            // Written atomically: once it's there, it's whole.
+            return f;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        t.tick();
+    }
+    panic!("no export file under {}", dir.display());
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else if !p.file_name().unwrap().to_string_lossy().starts_with(".csrs-tmp") {
+            out.push(p);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Translations
+// ---------------------------------------------------------------------------
+
+/// `key = "value"` pairs of a flat translation file (keys may be quoted).
+fn entries(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
+            assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
+            (k.trim().trim_matches('"').to_string(), v.to_string())
+        })
+        .collect()
+}
+
+const COLOURS: [&str; 18] = ["default", "white", "darkred", "team", "green", "olive", "lime", "red", "grey", "gray", "yellow", "silver", "blue", "darkblue", "bluegrey", "magenta", "lightred", "gold"];
+
+fn placeholders(v: &str) -> BTreeSet<String> {
+    v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
+}
+
+#[test]
+fn translations_match() {
+    let en = entries(include_str!("lang/en.toml"));
+    let pt = entries(include_str!("lang/pt.toml"));
+    let keys = |v: &[(String, String)]| v.iter().map(|e| e.0.clone()).collect::<BTreeSet<_>>();
+    assert_eq!(keys(&en), keys(&pt));
+    assert_eq!(keys(&en).len(), en.len(), "duplicate keys");
+    for (k, v) in &en {
+        let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
+        assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
+    }
+    // Values are plain TOML strings: only the escapes TOML knows, no stray quotes.
+    for (k, v) in en.iter().chain(pt.iter()) {
+        let inner = &v[1..v.len() - 1];
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                assert!(matches!(chars.next(), Some('n' | '"' | '\\' | 't')), "bad escape in {k}");
+            } else {
+                assert!(c != '"', "unescaped quote in {k}");
+            }
+        }
+    }
+}
+
+/// Every key the code looks up exists in English, and every default rank and
+/// colour has one.
+#[test]
+fn keys_used_exist() {
+    let en: BTreeSet<String> = entries(include_str!("lang/en.toml")).into_iter().map(|e| e.0).collect();
+    let sources = [include_str!("actions.rs"), include_str!("game.rs"), include_str!("text.rs"), include_str!("exports.rs"), include_str!("plugin.rs")];
+    let prefixes = ["ui_", "ok_", "hub_", "view_", "rank_", "reason_", "points_", "place", "next_rank", "round_summary", "you_", "bad_", "import_"];
+    let mut missing = Vec::new();
+    for src in sources {
+        for (i, _) in src.match_indices('"') {
+            let rest = &src[i + 1..];
+            let Some(end) = rest.find('"') else { continue };
+            let lit = &rest[..end];
+            let is_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
+            if is_key && !en.contains(lit) && !lit.ends_with('_') {
+                missing.push(lit.to_string());
+            }
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    // Literals that look like keys but aren't: event kinds, handlers.
+    missing.retain(|m| !["rank_up", "rank_down", "rank_id", "rank_name", "ranks_flush", "points_kill"].contains(&m.as_str()));
+    assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
+    let d = crate::config::Settings::default();
+    for r in &d.ranks {
+        assert!(en.contains(&format!("rank_{}", r.id)), "rank_{} missing", r.id);
+        if !r.color.is_empty() {
+            assert!(COLOURS.contains(&r.color.trim_matches(['{', '}'])), "colour {}", r.color);
+        }
+    }
+    // Every action and view has a title and summary.
+    for name in ["rank", "ranks", "top", "stats", "ranks_reset", "ranks_resetall", "ranks_export", "ranks_import"] {
+        for k in [format!("action.{name}"), format!("action.{name}.summary")] {
+            assert!(en.contains(&k), "{k} missing");
+        }
+    }
+}
