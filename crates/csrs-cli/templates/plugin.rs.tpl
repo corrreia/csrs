@@ -15,9 +15,10 @@ permissions! {
 }
 
 /// {{title}} settings.
-// `config.toml` in the plugin folder is made from `Default` with these doc
-// comments; `announce` is also the console variable `crs_{{ident}}_announce`
-// (for server.cfg), and a value set there is saved to the file.
+// `config.toml` in the plugin folder holds the starting values (made from
+// `Default` with these doc comments). `announce` is also the console variable
+// `crs_{{ident}}_announce`, for server.cfg and the console: a value set there
+// lasts until restart (`cr_settings {{name}} save` writes it to config.toml).
 #[derive(Serialize, Deserialize, Config)]
 #[serde(default)]
 struct Settings {
@@ -84,11 +85,13 @@ mod tests {
         let (alice, bob) = (t.player("Alice"), t.player("Bob"));
         t.chat(alice, "!hello");
         assert!(!t.printed_to(bob).contains(&"Alice says hello".to_string()), "off by default");
-        // What `crs_{{ident}}_announce 1` in the server console does:
+        // What `crs_{{ident}}_announce 1` in server.cfg or the console does:
         t.set_convar("crs_{{ident}}_announce", "1");
         t.chat(alice, "!hello");
         assert!(t.printed_to(bob).contains(&"Alice says hello".to_string()));
-        let saved = std::fs::read_to_string(t.config_path()).unwrap();
-        assert!(saved.contains("announce = true"), "saved to config.toml: {saved}");
+        let file = std::fs::read_to_string(t.config_path()).unwrap();
+        assert!(file.contains("announce = false"), "lasts until restart, config.toml unchanged");
+        t.save_settings(); // cr_settings {{name}} save
+        assert!(std::fs::read_to_string(t.config_path()).unwrap().contains("announce = true"));
     }
 }

@@ -16,6 +16,7 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("menu", "", "open or close the menu (bind a key: bind n cr_menu)"),
     ("uiversion", "", "show which copy of the UI addon your game has, and which one the server expects"),
     ("uiclick", "csrs.debug", "<slot> <button id>: simulate a UI kit click (testing)"),
+    ("settings", "csrs.settings", "[plugin] [save|reset]: plugin settings (crs_<plugin>_<setting>); save writes the current values to config.toml"),
 ];
 
 /// Menu keys: `!1`..`!9`, `!0` in chat and `cr_1`..`cr_0` in the console (bindable).
@@ -301,6 +302,7 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
         "perms" => cmd_perms(args),
         "help" => cmd_help(slot),
         "selftest" => cmd_selftest(),
+        "settings" => crate::settings::command(args),
         "uiclick" if slot < 0 => match (args.first().and_then(|s| s.parse::<i32>().ok()), args.get(1)) {
             (Some(s), Some(b)) => format!("[csrs] click {b} on slot {s}: {}", if crate::ui::simulate_click(s, b) { "routed" } else { "not ours" }),
             _ => "[csrs] usage: uiclick <slot> <button id>".into(),

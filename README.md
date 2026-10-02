@@ -295,29 +295,42 @@ what goes in `server.cfg` or a map cfg to configure a plugin
 struct Settings {
     /// Seconds before the bomb is planted.   // -> the comment above the setting
     plant_after: u32,
-    /// Give the planter a defuse kit too.
-    kit: bool,
+    /// The stats service's token.
+    #[config(secret)]                         // never a console variable
+    stats_token: String,
     /// Sites in rotation.
-    sites: Vec<String>,
+    sites: Vec<String>,                       // lists stay in the file
 }
-let s = ctx.config::<Settings>()?;            // cheap: the file is re-read only when it changed
+let s = ctx.config::<Settings>()?;            // the current values; cheap
+
+#[on_config_change]                           // a setting changed (cfg, console, file edit)
+fn changed(ctx: &mut Ctx, settings: Vec<String>) { /* re-read what you keep */ }
 ```
 
-- **The file** is `plugins/<name>/config.toml` (single-file plugins:
-  `configs/plugins/<name>.toml`), made from `Default` the first time with every
-  setting's comment. Settings a newer version adds are appended; values, order
-  and the admin's own comments are never touched (settings without any comment
-  get theirs).
-- **The console variables**: every plain setting (true/false, number, text) is
-  also `crs_<plugin>_<setting>` (`crs_retakes_plant_after`). Lists and tables
-  stay in the file. csrs creates them from each plugin's `config.toml` when the
-  server starts, before `autoexec.cfg` / `server.cfg` run, so those files can
-  set them even though plugins finish compiling later. (A plugin's very first
-  start has no `config.toml` yet: its variables exist from the moment it loads.)
-- **One rule: the latest change wins, and `config.toml` always has it.** A value
-  set by a cfg file, the console or RCON is saved to `config.toml`; an edit of
-  the file updates the console variable. A cfg that sets a setting on every
-  map start (`server.cfg`) therefore always has the last word.
+- **`config.toml` holds the starting values.** `plugins/<name>/config.toml`
+  (single-file plugins: `configs/plugins/<name>.toml`), made from `Default` the
+  first time with every setting's comment. Settings a newer version adds are
+  appended; values, order and the admin's own comments are never touched
+  (settings without a comment get theirs). Plugins never write values to it.
+- **`crs_<plugin>_<setting>` holds the current value.** Every plain setting
+  (true/false, number, text) is a console variable, made by the core from
+  `config.toml` when the server starts, before `autoexec.cfg` / `server.cfg`
+  run, so those (and map cfgs, the console, RCON) can set it. Its type comes
+  from the Rust type (64-bit numbers are kept whole as text).
+- **Changes from cfg files and the console are temporary**: they last until the
+  server restarts and don't touch `config.toml`, so a mode's cfg (practice, a
+  scrim) can't leak into the saved settings. `cr_settings <plugin>` shows the
+  current values and which ones differ from the file; `cr_settings <plugin>
+  save` writes them to `config.toml`, `reset` goes back to it. Editing
+  `config.toml` applies the edited settings within a second.
+- **The plugin hears about every change** through `#[on_config_change]`;
+  `ctx.config()` always returns the current values.
+- **Secrets** (`#[config(secret)]`, and names like `*token*`, `*password*`,
+  `*secret*`, `*api_key*`, `*webhook*`) stay in `config.toml` only; they are
+  marked there so the core skips them even before the plugin loads.
+- A plugin's very first start has no `config.toml` yet, so `server.cfg` can set
+  its settings from the next start on. One settings struct per plugin (a
+  second one shares the same file and gets a warning).
 
 ### Files
 

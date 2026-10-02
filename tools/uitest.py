@@ -728,6 +728,35 @@ def _(s: Server):
         plugin_states(lambda by: not any(k.startswith("uitest_") for k in by), "cleaning up the throwaway plugins")
 
 
+@check("settings: cfg/console changes reach the plugin, last until restart, save writes them")
+def _(s: Server):
+    path = "%s/uitest/config.toml" % PLUGINS_DIR
+    console("cr_uitest_settings", until="uitest-settings")  # forget earlier changes
+    file = lambda: ssh("cat %s" % path)
+    expect(re.search(r"^level = \d+$", file(), re.M), "config.toml made: %s" % file()[:200])
+    start = re.search(r"^level = (\d+)", file(), re.M).group(1)
+    try:
+        out = console("cr_settings uitest", until="crs_uitest_level")
+        expect("crs_uitest_level" in out and "passphrase" in out and "do-not-show" not in out, "listed, secret hidden: %s" % out[-400:])
+        expect("crs_uitest_passphrase" not in console("find crs_uitest_pass", wait=1.0), "a secret is not a console variable")
+        console("crs_uitest_level 7")
+        time.sleep(2.5)  # the core looks once a second
+        out = console("cr_uitest_settings", until="uitest-settings")
+        expect("uitest-settings level=7 changes=[level=7" in out, "the plugin sees 7 and was told: %s" % out[-200:])
+        expect(re.search(r"^level = %s$" % start, file(), re.M), "not written to config.toml: %s" % file()[-200:])
+        out = console("cr_settings uitest save", until="uitest:")
+        expect("saved" in out and re.search(r"^level = 7$", file(), re.M), "save writes it: %s / %s" % (out[-200:], file()[-120:]))
+        # An edit of the file applies.
+        ssh("sed -i 's/^level = 7$/level = 3/' %s" % path)
+        time.sleep(2.5)
+        out = console("cr_uitest_settings", until="uitest-settings")
+        expect("level=3" in out, "an edit of config.toml applies: %s" % out[-200:])
+    finally:
+        ssh("sed -i -E 's/^level = [0-9]+$/level = %s/' %s" % (start, path))
+        time.sleep(2.5)
+        console("cr_uitest_settings", until="uitest-settings")
+
+
 @check("disarm: nothing of the fixtures is left on the menu")
 def _(s: Server):
     console("cr_uitest_clear %d" % s.slot, "cr_uitest off")

@@ -1,4 +1,5 @@
-//! Plugin settings: one file per plugin, also reachable from the console.
+//! Plugin settings: `config.toml` for the starting values, console variables
+//! `crs_<plugin>_<setting>` for changes while the server runs.
 //!
 //! ```ignore
 //! /// Retakes settings.
@@ -9,46 +10,69 @@
 //!     plant_after: u32,
 //!     /// Give the planter a defuse kit too.
 //!     kit: bool,
+//!     /// The stats service's token.
+//!     #[config(secret)]
+//!     stats_token: String,
 //! }
 //! impl Default for Settings { ... }
 //!
-//! let s = ctx.config::<Settings>()?;
+//! let s = ctx.config::<Settings>()?;            // current values, cheap
+//!
+//! #[on_config_change]                            // a setting changed (file, cfg, console)
+//! fn changed(ctx: &mut Ctx, settings: Vec<String>) { ... }
 //! ```
 //!
 //! - **The file**: `plugins/<name>/config.toml` (a single-file plugin:
-//!   `configs/plugins/<name>.toml`). Made from `Default` when missing, with each
+//!   `configs/plugins/<name>.toml`), made from `Default` when missing, with each
 //!   field's `///` comment above it. Settings added by a newer version of the
-//!   plugin are added to the file; everything else in it (values, the admin's
-//!   own comments, order) is left alone.
+//!   plugin are appended (and settings without a comment get theirs);
+//!   everything else in it is left alone. The plugin never writes values to it.
 //! - **The console**: every plain setting (true/false, number, text) is also a
-//!   console variable `crs_<plugin>_<setting>` (`crs_retakes_plant_after`),
-//!   for `server.cfg`, map cfgs, the console and RCON.
-//!   The core creates them from `config.toml` when the server starts, before
-//!   `autoexec.cfg` / `server.cfg` run, so those files can set them.
-//! - **One rule**: the latest change wins and `config.toml` always has it. A
-//!   value set by a cfg file, the console or RCON is saved to the file; an edit
-//!   of the file updates the console variable.
-//! - Reading is cheap: the file is only read again when it changed on disk.
+//!   console variable `crs_<plugin>_<setting>`, made by the core from the file
+//!   when the server starts, so `server.cfg` and map cfgs can set it. A value
+//!   set there (or from the console, RCON) is the current value until the
+//!   server restarts; it is **not** saved. `cr_settings <plugin> save` writes the
+//!   current values to the file, `cr_settings <plugin> reset` goes back to it.
+//!   Editing the file applies the edited settings right away.
+//! - **Secrets** (`#[config(secret)]`, or names like `*token*`, `*password*`)
+//!   stay in the file only.
+//! - Lists and tables stay in the file only.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+use csrs_abi::manifest::{SECRET_MARK, SettingSpec, looks_secret, setting_convar};
+use csrs_abi::{CONVAR_BOOL, CONVAR_FLOAT, CONVAR_INT, CONVAR_STRING};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::{Ctx, Error, Result};
 
-/// A plugin's settings type. `#[derive(Config)]` implements it and takes the
-/// file's comments from the doc comments.
+/// One field of a settings type (filled in by `#[derive(Config)]`).
+#[derive(Debug, Clone, Copy)]
+pub struct FieldInfo {
+    /// Its key in config.toml (after `#[serde(rename)]`).
+    pub key: &'static str,
+    /// Its doc comment.
+    pub doc: &'static str,
+    /// Console variable kind from the Rust type (`None`: from the default value).
+    pub kind: Option<u32>,
+    /// `#[config(secret)]`.
+    pub secret: bool,
+}
+
+/// A plugin's settings type. `#[derive(Config)]` implements it from the struct:
+/// doc comments become the file's comments, the field types the console
+/// variables' types.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a csrs settings type",
     label = "add `csrs::Config` to its derives: #[derive(Serialize, Deserialize, csrs::Config)]"
 )]
 pub trait Config: Serialize + DeserializeOwned + Default + 'static {
-    /// (field, doc comment) of each field, for the file's comments.
-    fn docs() -> &'static [(&'static str, &'static str)] {
+    /// Its fields.
+    fn fields() -> &'static [FieldInfo] {
         &[]
     }
     /// The type's doc comment: the file's first lines.
@@ -64,32 +88,28 @@ struct Cached {
 
 /// Files read, by path: re-read only when their modification time or size changes.
 static FILES: Mutex<Option<HashMap<PathBuf, Cached>>> = Mutex::new(None);
-/// Console variable -> the value both it and the file had at the last sync.
-static SYNCED: Mutex<Option<HashMap<String, toml::Value>>> = Mutex::new(None);
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let m = std::fs::metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
 
-fn read(path: &Path) -> Option<String> {
+/// The file's text, and its previous text if it changed since the last read.
+fn read(path: &Path) -> Option<(String, Option<String>)> {
     let now = stamp(path)?;
     let mut files = FILES.lock().unwrap_or_else(|p| p.into_inner());
     let files = files.get_or_insert_with(HashMap::new);
     if let Some(c) = files.get(path)
         && c.stamp == now
     {
-        return Some(c.text.clone());
+        return Some((c.text.clone(), None));
     }
     let text = std::fs::read_to_string(path).ok()?;
-    files.insert(path.to_path_buf(), Cached { stamp: now, text: text.clone() });
-    Some(text)
+    let old = files.insert(path.to_path_buf(), Cached { stamp: now, text: text.clone() }).map(|c| c.text);
+    Some((text, old))
 }
 
 fn write(path: &Path, text: &str) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     crate::files::write_atomic(path, text.as_bytes()).map_err(|e| Error(format!("{}: {e}", path.display())))?;
     if let Some(now) = stamp(path) {
         FILES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(path.to_path_buf(), Cached { stamp: now, text: text.to_string() });
@@ -97,9 +117,26 @@ fn write(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Forgets what was read (a fresh load; used by `csrs::testing`).
+#[allow(dead_code)]
+pub(crate) fn reset() {
+    *FILES.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 /// `# ` comment lines for a doc comment.
 fn comment(doc: &str) -> String {
     doc.lines().map(|l| if l.trim().is_empty() { "#\n".to_string() } else { format!("# {}\n", l.trim()) }).collect()
+}
+
+/// The doc comment written above a field, with the secret mark when it is one.
+fn field_comment<T: Config>(key: &str) -> String {
+    let f = T::fields().iter().find(|f| f.key == key);
+    let doc = f.map(|f| f.doc).unwrap_or("");
+    if f.is_some_and(|f| f.secret) || looks_secret(key) {
+        if doc.is_empty() { SECRET_MARK.to_string() } else { format!("{doc}\n{SECRET_MARK}") }
+    } else {
+        doc.to_string()
+    }
 }
 
 /// The TOML item for a value, as toml_edit wants it.
@@ -123,44 +160,63 @@ fn set_doc_comment(doc: &mut toml_edit::DocumentMut, key: &str, text: &str) {
     }
 }
 
-/// Changes a setting's value in the file, keeping its comments.
-fn set_value(doc: &mut toml_edit::DocumentMut, key: &str, value: &toml::Value) -> bool {
-    let Some(it) = item(value) else { return false };
-    let decor = doc.get(key).and_then(|i| i.as_value()).map(|v| v.decor().clone());
-    doc[key] = it;
-    if let (Some(decor), Some(v)) = (decor, doc.get_mut(key).and_then(|i| i.as_value_mut())) {
-        *v.decor_mut() = decor;
-    }
-    true
-}
-
-/// Does a setting already have a comment above it (the admin's or ours)?
-fn has_comment(doc: &toml_edit::DocumentMut, key: &str) -> bool {
-    let prefix = |d: &toml_edit::Decor| d.prefix().and_then(|p| p.as_str()).is_some_and(|p| p.contains('#'));
-    doc.key(key).is_some_and(|k| prefix(k.leaf_decor())) || doc.get(key).and_then(|i| i.as_table()).is_some_and(|t| prefix(t.decor()))
+fn comment_of(doc: &toml_edit::DocumentMut, key: &str) -> Option<String> {
+    let text = |d: &toml_edit::Decor| d.prefix().and_then(|p| p.as_str()).filter(|p| p.contains('#')).map(str::to_string);
+    doc.key(key).and_then(|k| text(k.leaf_decor())).or_else(|| doc.get(key).and_then(|i| i.as_table()).and_then(|t| text(t.decor())))
 }
 
 /// A fresh file for `T::default()`, with comments.
 pub(crate) fn generate<T: Config>() -> Result<String> {
     let text = toml::to_string_pretty(&T::default())?;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| Error(format!("{e}")))?;
-    for (key, docs) in T::docs() {
-        set_doc_comment(&mut doc, key, docs);
+    let keys: Vec<String> = doc.iter().map(|(k, _)| k.to_string()).collect();
+    for key in keys {
+        set_doc_comment(&mut doc, &key, &field_comment::<T>(&key));
     }
     let mut out = String::new();
     if !T::header().is_empty() {
         out.push_str(&comment(T::header()));
     }
-    out.push_str("# Plain settings are also console variables, crs_<plugin>_<setting>, for\n# server.cfg, map cfgs and the console; a value set there is saved here.\n");
+    out.push_str(
+        "# Starting values. Plain settings are also console variables, crs_<plugin>_<setting>,\n\
+         # for server.cfg, map cfgs and the console; a value set there lasts until the\n\
+         # server restarts (`cr_settings <plugin> save` writes it here).\n",
+    );
     out.push_str(&doc.to_string());
     Ok(out)
 }
 
-fn is_plain(v: &toml::Value) -> bool {
-    matches!(v, toml::Value::Boolean(_) | toml::Value::Integer(_) | toml::Value::Float(_) | toml::Value::String(_))
+/// The kind of console variable for a value, when the field's type didn't say.
+fn kind_of(v: &toml::Value) -> Option<u32> {
+    Some(match v {
+        toml::Value::Boolean(_) => CONVAR_BOOL,
+        toml::Value::Integer(_) => CONVAR_INT,
+        toml::Value::Float(_) => CONVAR_FLOAT,
+        toml::Value::String(_) => CONVAR_STRING,
+        _ => return None,
+    })
 }
 
-/// A console variable's text as a value of the setting's type.
+/// The settings of `T` that are console variables (secrets included, marked).
+pub fn specs<T: Config>() -> Vec<SettingSpec> {
+    let table: toml::Table = toml::to_string(&T::default()).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+    table
+        .iter()
+        .filter_map(|(key, v)| {
+            let field = T::fields().iter().find(|f| f.key == key);
+            let kind = kind_of(v)?;
+            Some(SettingSpec {
+                key: key.clone(),
+                // The field's Rust type wins (64-bit numbers are text, `20` in a float field stays a float).
+                kind: field.and_then(|f| f.kind).unwrap_or(kind),
+                secret: field.is_some_and(|f| f.secret) || looks_secret(key),
+                help: field.map(|f| f.doc.lines().next().unwrap_or("").to_string()).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// A console variable's text as the value a setting has in the file.
 fn parse_like(like: &toml::Value, text: &str) -> Option<toml::Value> {
     let t = text.trim();
     Some(match like {
@@ -169,10 +225,25 @@ fn parse_like(like: &toml::Value, text: &str) -> Option<toml::Value> {
             "0" | "false" | "False" | "FALSE" | "" => false,
             _ => return None,
         }),
-        toml::Value::Integer(_) => toml::Value::Integer(t.parse::<f64>().ok().filter(|f| f.fract() == 0.0).map(|f| f as i64)?),
+        toml::Value::Integer(_) => toml::Value::Integer(t.parse::<i64>().ok().or_else(|| t.parse::<f64>().ok().filter(|f| f.fract() == 0.0).map(|f| f as i64))?),
         toml::Value::Float(_) => toml::Value::Float(t.parse().ok()?),
         _ => toml::Value::String(text.to_string()),
     })
+}
+
+/// A value as console text.
+fn as_text(v: &toml::Value) -> String {
+    match v {
+        toml::Value::Boolean(b) => (if *b { "1" } else { "0" }).into(),
+        toml::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Plugin id from its config path: `plugins/<id>/config.toml` or `configs/plugins/<id>.toml`.
+fn plugin_key(path: &Path) -> String {
+    let id = if path.file_name().is_some_and(|n| n == "config.toml") { path.parent().and_then(|p| p.file_name()) } else { path.file_stem() };
+    id.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn same(a: &toml::Value, b: &toml::Value) -> bool {
@@ -183,140 +254,102 @@ fn same(a: &toml::Value, b: &toml::Value) -> bool {
     }
 }
 
-fn as_text(v: &toml::Value) -> String {
-    match v {
-        toml::Value::Boolean(b) => (if *b { "1" } else { "0" }).into(),
-        toml::Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
-fn kind(v: &toml::Value) -> crate::ConVarKind {
-    match v {
-        toml::Value::Boolean(_) => crate::ConVarKind::Bool,
-        toml::Value::Integer(_) => crate::ConVarKind::Int,
-        toml::Value::Float(_) => crate::ConVarKind::Float,
-        _ => crate::ConVarKind::String,
-    }
-}
-
-/// Plugin id from its config path: `plugins/<id>/config.toml` or `configs/plugins/<id>.toml`.
-fn plugin_key(path: &Path) -> String {
-    let id = if path.file_name().is_some_and(|n| n == "config.toml") { path.parent().and_then(|p| p.file_name()) } else { path.file_stem() };
-    id.map(|s| s.to_string_lossy().to_ascii_lowercase().replace('-', "_")).unwrap_or_default()
-}
-
-/// Console variable name of a setting.
-pub fn convar_name(plugin: &str, setting: &str) -> String {
-    format!("crs_{}_{}", plugin.to_ascii_lowercase().replace('-', "_"), setting.to_ascii_lowercase().replace('-', "_"))
-}
-
 pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
-    let text = match read(path) {
+    let (text, before) = match read(path) {
         Some(t) => t,
         None => {
             let t = generate::<T>()?;
             write(path, &t)?;
-            t
+            (t, None)
         }
     };
-    let value: T = toml::from_str(&text).map_err(|e| Error(format!("{}: {e}", path.display())))?;
-    // Every setting with its current value (defaults filled in).
-    let full: toml::Table = toml::from_str(&toml::to_string(&value)?).map_err(|e| Error(e.to_string()))?;
+    let table: toml::Table = toml::from_str(&text).map_err(|e| Error(format!("{}: {e}", path.display())))?;
+    let value: T = table.clone().try_into().map_err(|e| Error(format!("{}: {e}", path.display())))?;
+    // Every setting with its value from the file (defaults filled in).
+    let mut full: toml::Table = toml::from_str(&toml::to_string(&value)?).map_err(|e| Error(e.to_string()))?;
+
+    // Settings added by a newer version, comments for settings without one.
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| Error(format!("{}: {e}", path.display())))?;
     let mut dirty = false;
-
-    // Settings added by a newer version of the plugin.
-    let docs: HashMap<&str, &str> = T::docs().iter().copied().collect();
     for (key, v) in &full {
-        let help = docs.get(key.as_str()).copied().unwrap_or("");
-        if !doc.contains_key(key)
-            && let Some(it) = item(v)
-        {
-            doc.insert(key, it);
-            set_doc_comment(&mut doc, key, help);
-            dirty = true;
-        } else if !help.is_empty() && !has_comment(&doc, key) {
-            // Files made before the plugin documented its settings get the comments too.
-            set_doc_comment(&mut doc, key, help);
-            dirty = true;
-        }
-    }
-
-    // Console variables: the latest change wins; console changes are saved here.
-    let plugin = plugin_key(path);
-    let mut from_console = false;
-    {
-        let mut synced = SYNCED.lock().unwrap_or_else(|p| p.into_inner());
-        let synced = synced.get_or_insert_with(HashMap::new);
-        for (key, file_value) in full.iter().filter(|(_, v)| is_plain(v)) {
-            let name = convar_name(&plugin, key);
-            match synced.get(&name).cloned() {
-                None => {
-                    let help = docs.get(key.as_str()).and_then(|d| d.lines().next()).unwrap_or("");
-                    // The core may have made it already (from config.toml, at server start), and
-                    // a cfg file may have set it since: then that value is the latest change.
-                    let _ = ctx.create_convar(&name, kind(file_value), as_text(file_value), help);
-                    match ctx.convar(&name).and_then(|t| parse_like(file_value, &t)) {
-                        Some(c) if !same(&c, file_value) => {
-                            if set_value(&mut doc, key, &c) {
-                                dirty = true;
-                                from_console = true;
-                            }
-                            synced.insert(name, c);
-                        }
-                        Some(_) => {
-                            synced.insert(name, file_value.clone());
-                        }
-                        None => {
-                            ctx.set_convar(&name, as_text(file_value));
-                            synced.insert(name, file_value.clone());
-                        }
-                    }
+        let help = field_comment::<T>(key);
+        if !doc.contains_key(key) {
+            if let Some(it) = item(v) {
+                doc.insert(key, it);
+                set_doc_comment(&mut doc, key, &help);
+                dirty = true;
+            }
+        } else {
+            match comment_of(&doc, key) {
+                None if !help.is_empty() => {
+                    set_doc_comment(&mut doc, key, &help);
+                    dirty = true;
                 }
-                Some(last) => {
-                    let console = ctx.convar(&name).and_then(|t| parse_like(file_value, &t));
-                    match console {
-                        Some(c) if !same(&c, &last) => {
-                            if set_value(&mut doc, key, &c) {
-                                dirty = true;
-                                from_console = true;
-                            }
-                            synced.insert(name, c);
-                        }
-                        _ if !same(file_value, &last) => {
-                            ctx.set_convar(&name, as_text(file_value));
-                            synced.insert(name, file_value.clone());
-                        }
-                        _ => {}
-                    }
+                // A secret keeps its mark: the core reads it before the plugin loads.
+                Some(c) if help.contains(SECRET_MARK) && !c.contains(SECRET_MARK) => {
+                    let existing: Vec<&str> = c.lines().map(|l| l.trim().trim_start_matches('#').trim()).filter(|l| !l.is_empty()).collect();
+                    set_doc_comment(&mut doc, key, &format!("{}\n{SECRET_MARK}", existing.join("\n")));
+                    dirty = true;
                 }
+                _ => {}
             }
         }
     }
     if dirty {
-        let text = doc.to_string();
-        write(path, &text)?;
-        if from_console {
-            return toml::from_str(&text).map_err(|e| Error(format!("{}: {e}", path.display())));
+        write(path, &doc.to_string())?;
+    }
+
+    let plugin = plugin_key(path);
+    // The file was edited since the last read: the edited settings apply now (the
+    // core does the same within a second; this way a read in between sees them).
+    if let Some(old) = before.and_then(|t| toml::from_str::<toml::Table>(&t).ok()) {
+        for spec in specs::<T>().into_iter().filter(|s| !s.secret) {
+            if let Some(v) = table.get(&spec.key)
+                && old.get(&spec.key).is_none_or(|o| !same(o, v))
+            {
+                ctx.set_convar(&setting_convar(&plugin, &spec.key), as_text(v));
+            }
         }
     }
-    Ok(value)
-}
 
-/// Forgets what was read and synced (a fresh load; used by `csrs::testing`).
-#[allow(dead_code)]
-pub(crate) fn reset() {
-    *FILES.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    *SYNCED.lock().unwrap_or_else(|p| p.into_inner()) = None;
-}
-
-/// Every `#[derive(Config)]` type of the plugin, loaded once when it loads so
-/// the console variables exist right away.
-pub(crate) fn load_all(ctx: &Ctx) {
-    for init in crate::private::CONFIGS.iter() {
-        init(ctx);
+    // The console variables hold the current values (set by a cfg, the console...).
+    let mut changed = false;
+    for spec in specs::<T>().into_iter().filter(|s| !s.secret) {
+        let Some(file_value) = full.get(&spec.key).cloned() else { continue };
+        if let Some(current) = ctx.convar(&setting_convar(&plugin, &spec.key)).and_then(|t| parse_like(&file_value, &t))
+            && !same(&current, &file_value)
+        {
+            full.insert(spec.key.clone(), current);
+            changed = true;
+        }
     }
+    if changed { full.try_into().map_err(|e| Error(format!("{}: {e}", path.display()))) } else { Ok(value) }
+}
+
+/// A settings type registered by `#[derive(Config)]`.
+pub struct ConfigReg {
+    pub name: &'static str,
+    /// Loads it once (makes the file) when the plugin loads.
+    pub init: fn(&Ctx),
+    /// Its console-variable settings.
+    pub specs: fn() -> Vec<SettingSpec>,
+}
+
+/// Every settings type of the plugin, loaded when it loads.
+pub(crate) fn load_all(ctx: &Ctx) {
+    let regs: Vec<&ConfigReg> = crate::private::CONFIGS.iter().collect();
+    if regs.len() > 1 {
+        let names: Vec<&str> = regs.iter().map(|r| r.name).collect();
+        crate::warn!("config: {} settings types ({}) share one config.toml; use one struct (nest the others in it)", regs.len(), names.join(", "));
+    }
+    for r in regs {
+        (r.init)(ctx);
+    }
+}
+
+/// Every console-variable setting of the plugin (the `__csrs_settings` export).
+pub(crate) fn all_specs() -> Vec<SettingSpec> {
+    crate::private::CONFIGS.iter().flat_map(|r| (r.specs)()).collect()
 }
 
 #[cfg(test)]
@@ -329,16 +362,22 @@ mod tests {
         speed: f32,
         name: String,
         on: bool,
+        big: u64,
+        api_token: String,
         list: Vec<String>,
     }
     impl Default for S {
         fn default() -> Self {
-            S { speed: 1.5, name: "x".into(), on: true, list: vec!["a".into()] }
+            S { speed: 1.5, name: "x".into(), on: true, big: 1, api_token: String::new(), list: vec!["a".into()] }
         }
     }
     impl Config for S {
-        fn docs() -> &'static [(&'static str, &'static str)] {
-            &[("speed", "How fast.\nIn units."), ("list", "Things.")]
+        fn fields() -> &'static [FieldInfo] {
+            &[
+                FieldInfo { key: "speed", doc: "How fast.\nIn units.", kind: Some(CONVAR_FLOAT), secret: false },
+                FieldInfo { key: "big", doc: "", kind: Some(CONVAR_STRING), secret: false },
+                FieldInfo { key: "list", doc: "Things.", kind: None, secret: false },
+            ]
         }
         fn header() -> &'static str {
             "Test settings."
@@ -348,11 +387,24 @@ mod tests {
     #[test]
     fn generated_file_has_comments() {
         let text = generate::<S>().unwrap();
-        assert!(text.starts_with("# Test settings.\n"), "{text}");
+        assert!(text.starts_with("# Test settings.\n# Starting values."), "{text}");
         assert!(text.contains("# How fast.\n# In units.\nspeed = 1.5"), "{text}");
         assert!(text.contains("# Things.\nlist = "), "{text}");
+        assert!(text.contains(&format!("# {SECRET_MARK}\napi_token = ")), "a secret by its name: {text}");
         let back: S = toml::from_str(&text).unwrap();
         assert_eq!((back.speed, back.on), (1.5, true));
+    }
+
+    #[test]
+    fn specs_follow_the_rust_types() {
+        let s = specs::<S>();
+        let get = |k: &str| s.iter().find(|x| x.key == k).cloned();
+        assert_eq!(get("speed").unwrap().kind, CONVAR_FLOAT);
+        assert_eq!(get("big").unwrap().kind, CONVAR_STRING, "64-bit numbers are text");
+        assert_eq!(get("on").unwrap().kind, CONVAR_BOOL);
+        assert!(get("api_token").unwrap().secret);
+        assert!(get("list").is_none(), "lists stay in the file");
+        assert_eq!(get("speed").unwrap().help, "How fast.");
     }
 
     #[test]
@@ -361,11 +413,12 @@ mod tests {
         assert_eq!(parse_like(&b, "true"), Some(toml::Value::Boolean(true)));
         assert_eq!(parse_like(&b, "0"), Some(toml::Value::Boolean(false)));
         assert_eq!(parse_like(&toml::Value::Integer(0), "30"), Some(toml::Value::Integer(30)));
+        assert_eq!(parse_like(&toml::Value::Integer(0), "76561198205470048"), Some(toml::Value::Integer(76561198205470048)));
         assert_eq!(parse_like(&toml::Value::Integer(0), "x"), None);
         assert!(same(&toml::Value::Float(0.1), &parse_like(&toml::Value::Float(0.0), "0.100000").unwrap()));
-        assert_eq!(as_text(&toml::Value::Boolean(true)), "1");
-        assert_eq!(plugin_key(Path::new("/a/plugins/my-plug/config.toml")), "my_plug");
+        assert_eq!(plugin_key(Path::new("/a/plugins/my-plug/config.toml")), "my-plug");
         assert_eq!(plugin_key(Path::new("/a/configs/plugins/hello.toml")), "hello");
-        assert_eq!(convar_name("match", "Knife_Round"), "crs_match_knife_round");
+        assert_eq!(setting_convar("match", "Knife_Round"), "crs_match_knife_round");
+        let _ = CONVAR_INT;
     }
 }

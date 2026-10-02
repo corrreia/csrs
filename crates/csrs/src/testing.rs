@@ -138,6 +138,11 @@ struct State {
     key: String,
     temp: PathBuf,
     exports: HashMap<(String, String), Export>,
+    /// Settings console variables (like the core): name -> (key, last value seen).
+    settings: HashMap<String, (String, String)>,
+    /// config.toml as last seen: (modified, size) and its plain values.
+    config_seen: Option<(std::time::SystemTime, u64)>,
+    config_values: HashMap<String, String>,
 }
 
 struct FakeEvent {
@@ -196,6 +201,9 @@ impl TestServer {
             key,
             temp,
             exports: HashMap::new(),
+            settings: HashMap::new(),
+            config_seen: None,
+            config_values: HashMap::new(),
         });
         // A real load starts with fresh plugin memory; so does each test server.
         crate::config::reset();
@@ -204,6 +212,8 @@ impl TestServer {
         assert!(!desc.is_null(), "csrs::testing: the SDK refused the test host");
         let t = TestServer { _running: running };
         t.run_kind(HandlerKind::Load, |_| {});
+        // Like the core after a plugin loads: its settings become console variables.
+        t.adopt_settings();
         t.run_kind(HandlerKind::MapStart, |_| {});
         t
     }
@@ -399,6 +409,7 @@ impl TestServer {
 
     /// One server frame.
     pub fn tick(&self) {
+        self.watch_settings();
         let due: Vec<(String, Vec<u8>)> = with(|s| {
             s.tick += 1;
             s.now += TICK;
@@ -499,8 +510,108 @@ impl TestServer {
     }
 
     /// Defines or changes a server convar (`mp_friendlyfire`...).
+    ///
+    /// For a setting (`crs_<plugin>_<setting>`) this is what a cfg file or the
+    /// console does: the new value is current until restart (config.toml is not
+    /// changed) and `#[on_config_change]` runs.
     pub fn set_convar(&self, name: &str, value: &str) {
         with(|s| s.convars.insert(name.into(), value.into()));
+        self.watch_settings();
+    }
+
+    /// What `cr_settings <plugin> save` does: writes the current values of the
+    /// settings into config.toml.
+    pub fn save_settings(&self) {
+        let path = self.config_path();
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else { return };
+        let current: Vec<(String, String)> = with(|s| s.settings.values().cloned().collect());
+        for (key, value) in current {
+            let Some(old) = doc.get(&key).and_then(|i| i.as_value()).cloned() else { continue };
+            let new: toml_edit::Value = match old {
+                toml_edit::Value::Boolean(_) => matches!(value.as_str(), "1" | "true").into(),
+                toml_edit::Value::Integer(_) => match value.parse::<i64>() {
+                    Ok(v) => v.into(),
+                    Err(_) => continue,
+                },
+                toml_edit::Value::Float(_) => match value.parse::<f64>() {
+                    Ok(v) => v.into(),
+                    Err(_) => continue,
+                },
+                _ => value.as_str().into(),
+            };
+            let decor = old.decor().clone();
+            doc[key.as_str()] = toml_edit::Item::Value(new);
+            if let Some(v) = doc.get_mut(&key).and_then(|i| i.as_value_mut()) {
+                *v.decor_mut() = decor;
+            }
+        }
+        let _ = std::fs::write(&path, doc.to_string());
+        self.watch_settings();
+    }
+
+    /// Settings as console variables, from the plugin's settings types and its config.toml.
+    fn adopt_settings(&self) {
+        let key = with(|s| s.key.clone());
+        let values = config_values(&self.config_path());
+        let specs = crate::config::all_specs();
+        with(|s| {
+            for spec in specs.into_iter().filter(|x| !x.secret) {
+                let name = csrs_abi::manifest::setting_convar(&key, &spec.key);
+                let value = values.get(&spec.key).cloned().unwrap_or_default();
+                s.convars.insert(name.clone(), value.clone());
+                s.settings.insert(name, (spec.key, value));
+            }
+            s.config_values = values;
+            s.config_seen = file_stamp(&s.temp.join(&s.key).join("config.toml"));
+        });
+    }
+
+    /// Like the core every second: an edited config.toml sets the edited settings;
+    /// any setting that changed runs `#[on_config_change]`.
+    fn watch_settings(&self) {
+        let path = self.config_path();
+        let stamp = file_stamp(&path);
+        let changed: Vec<String> = with(|s| {
+            let mut changed = Vec::new();
+            if stamp != s.config_seen {
+                s.config_seen = stamp;
+                let new = config_values(&path);
+                for (name, (key, last)) in s.settings.iter_mut() {
+                    if let Some(v) = new.get(key)
+                        && s.config_values.get(key) != Some(v)
+                        && s.convars.get(name) != Some(v)
+                    {
+                        // Edited in the file: that's the new current value.
+                        s.convars.insert(name.clone(), v.clone());
+                        *last = v.clone();
+                        changed.push(key.clone());
+                    }
+                }
+                s.config_values = new;
+            }
+            for (name, (key, last)) in s.settings.iter_mut() {
+                let now = s.convars.get(name).cloned().unwrap_or_default();
+                if &now != last {
+                    *last = now;
+                    changed.push(key.clone());
+                }
+            }
+            changed
+        });
+        if changed.is_empty() {
+            return;
+        }
+        let payload = rmp_serde::to_vec_named(&changed).unwrap_or_default();
+        for h in HANDLERS.iter().filter(|h| h.kind == HandlerKind::Named && h.name.starts_with(csrs_abi::manifest::CONFIG_CHANGE_PREFIX)) {
+            let mut call = raw_call(HandlerKind::Named);
+            call.payload = Bytes::new(&payload);
+            call.event_name = Str::new(h.name);
+            if let Err(e) = invoke(h.func, &mut call) {
+                log_line(&format!("error: {}: {e}", h.name));
+            }
+        }
+        self.drain_posts();
     }
 
     /// Game time in seconds since the start.
@@ -569,6 +680,29 @@ impl Drop for TestServer {
             let _ = std::fs::remove_dir_all(&s.temp);
         }
     }
+}
+
+fn file_stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// The plain settings of a config.toml as console text.
+fn config_values(path: &std::path::Path) -> HashMap<String, String> {
+    let Some(table) = std::fs::read_to_string(path).ok().and_then(|t| toml::from_str::<toml::Table>(&t).ok()) else { return HashMap::new() };
+    table
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let text = match v {
+                toml::Value::Boolean(b) => (if b { "1" } else { "0" }).to_string(),
+                toml::Value::Integer(i) => i.to_string(),
+                toml::Value::Float(f) => f.to_string(),
+                toml::Value::String(s) => s,
+                _ => return None,
+            };
+            Some((k, text))
+        })
+        .collect()
 }
 
 fn raw_call(kind: HandlerKind) -> RawCall {
@@ -1154,60 +1288,82 @@ mod tests {
         enabled: bool,
         /// Who is greeted.
         names: Vec<String>,
+        /// The service's key.
+        #[config(secret)]
+        service: String,
+        /// A SteamID.
+        #[serde(rename = "owner")]
+        owner_id: u64,
     }
     impl Default for Settings {
         fn default() -> Self {
-            Settings { delay: 5, enabled: true, names: vec!["a".into()] }
+            Settings { delay: 5, enabled: true, names: vec!["a".into()], service: "s3cr3t".into(), owner_id: 76561197960265729 }
         }
     }
 
+    static CHANGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    #[crate::on_config_change]
+    fn changed(_ctx: &mut crate::Ctx, settings: Vec<String>) {
+        CHANGES.lock().unwrap().extend(settings);
+    }
+
+    fn changes() -> Vec<String> {
+        std::mem::take(&mut *CHANGES.lock().unwrap())
+    }
+
     #[test]
-    fn config_file_and_console_variables() {
+    fn settings_file_console_and_changes() {
         let t = TestServer::start();
+        changes();
         let path = t.config_path();
-        // Made at load, with comments; plain settings are console variables.
+        // Made at load, with comments; plain settings are console variables, secrets aren't.
         let text = std::fs::read_to_string(&path).expect("config.toml made at load");
-        assert!(text.starts_with("# Test settings.\n"), "{text}");
+        assert!(text.starts_with("# Test settings.\n# Starting values."), "{text}");
         assert!(text.contains("# Seconds before it starts.\ndelay = 5"), "{text}");
+        assert!(text.contains("# The service's key.\n# Secret: only in this file"), "{text}");
+        assert!(text.contains("# A SteamID.\nowner = 76561197960265729"), "renamed field keeps its comment: {text}");
         assert_eq!(t.convar("crs_plugin_delay").as_deref(), Some("5"));
         assert_eq!(t.convar("crs_plugin_enabled").as_deref(), Some("1"));
+        assert_eq!(t.convar("crs_plugin_owner").as_deref(), Some("76561197960265729"), "64-bit numbers kept whole");
+        assert_eq!(t.convar("crs_plugin_service"), None, "secrets stay in the file");
         assert_eq!(t.convar("crs_plugin_names"), None, "lists stay in the file");
 
-        // A console change wins and is saved, keeping the admin's comments.
-        std::fs::write(&path, text.replace("delay = 5", "delay = 5 # mine")).unwrap();
+        // A cfg / console change is the current value, runs the hook, and is not saved.
         t.set_convar("crs_plugin_delay", "30");
+        assert_eq!(changes(), ["delay"]);
         let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
-        assert_eq!(s.delay, 30);
+        assert_eq!((s.delay, s.service.as_str()), (30, "s3cr3t"));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("delay = 5"), "not written to the file");
+
+        // `cr_settings save` writes it, keeping comments.
+        t.save_settings();
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("delay = 30 # mine"), "{saved}");
+        assert!(saved.contains("# Seconds before it starts.\ndelay = 30"), "{saved}");
+        assert!(changes().is_empty(), "saving changes no value");
 
-        // An edit of the file wins next and updates the console variable.
+        // An edit of the file applies the edited setting (and only it).
         std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&path, saved.replace("enabled = true", "enabled = false\n# my note")).unwrap();
+        t.set_convar("crs_plugin_enabled", "0");
+        changes();
+        std::fs::write(&path, saved.replace("delay = 30", "delay = 12")).unwrap();
+        t.tick();
+        assert_eq!(changes(), ["delay"]);
+        assert_eq!(t.convar("crs_plugin_delay").as_deref(), Some("12"));
         let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
-        assert!(!s.enabled && s.delay == 30);
-        assert_eq!(t.convar("crs_plugin_enabled").as_deref(), Some("0"));
+        assert_eq!((s.delay, s.enabled), (12, false), "the console's enabled=0 stays");
+    }
 
-        // A value a cfg file set before the plugin loaded (server.cfg) wins on load.
-        t.set_convar("crs_plugin_delay", "42");
-        crate::config::reset(); // a fresh load
-        let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
-        assert_eq!(s.delay, 42);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("delay = 42"));
-
-        // A setting added by a newer version is appended; the rest is untouched.
-        std::fs::write(&path, "# hand written\ndelay = 7\n").unwrap();
+    #[test]
+    fn missing_settings_and_comments_are_added() {
+        let t = TestServer::start();
+        let path = t.config_path();
+        std::fs::write(&path, "# hand written\ndelay = 7\n# keep me\nenabled = true\n").unwrap();
         let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
         assert_eq!((s.delay, s.enabled), (7, true));
         let merged = std::fs::read_to_string(&path).unwrap();
-        assert!(merged.starts_with("# hand written\ndelay = 7\n") && merged.contains("# Turn it on.\nenabled = true"), "{merged}");
-
-        // Settings without any comment get theirs; existing comments stay as they are.
-        std::fs::write(&path, "delay = 9\n# keep me\nenabled = true\n").unwrap();
-        t.run(|ctx| ctx.config::<Settings>().unwrap());
-        let documented = std::fs::read_to_string(&path).unwrap();
-        assert!(documented.contains("# Seconds before it starts.\ndelay = 9"), "{documented}");
-        assert!(documented.contains("# keep me\nenabled = true") && !documented.contains("# Turn it on."), "{documented}");
+        assert!(merged.starts_with("# hand written\ndelay = 7\n# keep me\nenabled = true\n"), "{merged}");
+        assert!(merged.contains("# Who is greeted.\nnames = "), "{merged}");
     }
 
     #[test]

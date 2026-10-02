@@ -798,9 +798,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// `#[derive(Config)]`: makes a struct a plugin settings type (`ctx.config::<T>()`).
 /// Its doc comment and its fields' doc comments become the comments of the
-/// generated `config.toml`; the settings are loaded (and their console
-/// variables created) as soon as the plugin loads.
-#[proc_macro_derive(Config)]
+/// generated `config.toml`; plain fields become `crs_<plugin>_<field>` console
+/// variables of their type (64-bit integers as text). `#[config(secret)]` on a
+/// field keeps it out of the console. The settings are loaded as soon as the
+/// plugin loads.
+#[proc_macro_derive(Config, attributes(config))]
 pub fn derive_config(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
     let name = &input.ident;
@@ -818,24 +820,70 @@ pub fn derive_config(input: TokenStream) -> TokenStream {
             .collect::<Vec<_>>()
             .join("\n")
     }
-    let fields = match &input.data {
-        syn::Data::Struct(syn::DataStruct { fields: syn::Fields::Named(named), .. }) => named
-            .named
-            .iter()
-            .map(|f| (f.ident.as_ref().map(|i| i.to_string().trim_start_matches("r#").to_string()).unwrap_or_default(), doc_of(&f.attrs)))
-            .collect::<Vec<_>>(),
+    /// `#[serde(rename = "x")]`, or `#[config(secret)]`.
+    fn attr_flag(attrs: &[syn::Attribute], outer: &str, inner: &str) -> syn::Result<Option<Option<String>>> {
+        let mut found = None;
+        for a in attrs.iter().filter(|a| a.path().is_ident(outer)) {
+            a.parse_nested_meta(|m| {
+                if m.path.is_ident(inner) {
+                    found = Some(if m.input.peek(Token![=]) { Some(m.value()?.parse::<LitStr>()?.value()) } else { None });
+                } else if outer == "config" {
+                    return Err(m.error("unknown option; expected #[config(secret)]"));
+                } else if m.input.peek(Token![=]) {
+                    let _: syn::Expr = m.value()?.parse()?;
+                } else if m.input.peek(syn::token::Paren) {
+                    let content;
+                    syn::parenthesized!(content in m.input);
+                    let _: TokenStream2 = content.parse()?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(found)
+    }
+    /// Console variable kind from the field's type (None: decided from its default value).
+    fn kind_of(ty: &Type) -> TokenStream2 {
+        let Type::Path(p) = ty else { return quote!(None) };
+        let Some(last) = p.path.segments.last() else { return quote!(None) };
+        match last.ident.to_string().as_str() {
+            "bool" => quote!(Some(::csrs::__private::abi::CONVAR_BOOL)),
+            "f32" | "f64" => quote!(Some(::csrs::__private::abi::CONVAR_FLOAT)),
+            "i8" | "i16" | "i32" | "u8" | "u16" | "u32" => quote!(Some(::csrs::__private::abi::CONVAR_INT)),
+            // Console integers are 32-bit: bigger ones are kept whole as text.
+            "i64" | "u64" | "isize" | "usize" | "i128" | "u128" | "String" => quote!(Some(::csrs::__private::abi::CONVAR_STRING)),
+            _ => quote!(None),
+        }
+    }
+    let named = match &input.data {
+        syn::Data::Struct(syn::DataStruct { fields: syn::Fields::Named(named), .. }) => named,
         _ => return syn::Error::new_spanned(&input.ident, "#[derive(Config)] needs a struct with named fields").to_compile_error().into(),
     };
     if !input.generics.params.is_empty() {
         return syn::Error::new_spanned(&input.generics, "#[derive(Config)] doesn't support generic types").to_compile_error().into();
     }
+    let mut infos = Vec::new();
+    for f in &named.named {
+        let ident = f.ident.as_ref().map(|i| i.to_string().trim_start_matches("r#").to_string()).unwrap_or_default();
+        let rename = match attr_flag(&f.attrs, "serde", "rename") {
+            Ok(r) => r.flatten(),
+            Err(e) => return e.to_compile_error().into(),
+        };
+        let secret = match attr_flag(&f.attrs, "config", "secret") {
+            Ok(s) => s.is_some(),
+            Err(e) => return e.to_compile_error().into(),
+        };
+        let key = rename.unwrap_or(ident);
+        let doc = doc_of(&f.attrs);
+        let kind = kind_of(&f.ty);
+        infos.push(quote! { ::csrs::config::FieldInfo { key: #key, doc: #doc, kind: #kind, secret: #secret } });
+    }
     let header = doc_of(&input.attrs);
-    let (keys, docs): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
     let reg = format_ident!("__CSRS_CONFIG_{}", name.to_string().to_uppercase());
+    let type_name = name.to_string();
     quote! {
         impl ::csrs::config::Config for #name {
-            fn docs() -> &'static [(&'static str, &'static str)] {
-                &[#((#keys, #docs)),*]
+            fn fields() -> &'static [::csrs::config::FieldInfo] {
+                &[#(#infos),*]
             }
             fn header() -> &'static str {
                 #header
@@ -844,11 +892,35 @@ pub fn derive_config(input: TokenStream) -> TokenStream {
         #[doc(hidden)]
         #[::csrs::__private::linkme::distributed_slice(::csrs::__private::CONFIGS)]
         #[linkme(crate = ::csrs::__private::linkme)]
-        static #reg: fn(&::csrs::Ctx) = |ctx| {
-            if let Err(e) = ctx.config::<#name>() {
-                ::csrs::warn!("config: {}", e.message());
-            }
+        static #reg: ::csrs::config::ConfigReg = ::csrs::config::ConfigReg {
+            name: #type_name,
+            init: |ctx| {
+                if let Err(e) = ctx.config::<#name>() {
+                    ::csrs::warn!("config: {}", e.message());
+                }
+            },
+            specs: ::csrs::config::specs::<#name>,
         };
     }
     .into()
+}
+
+/// Runs when one of the plugin's settings changed: an edit of `config.toml`,
+/// or `crs_<plugin>_<setting>` set by a cfg file, the console or RCON. Optional
+/// parameter: the settings that changed (`Vec<String>`). Read the new values
+/// with `ctx.config::<T>()`.
+#[proc_macro_attribute]
+pub fn on_config_change(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if !attr.is_empty() {
+        return syn::Error::new(Span::call_site(), "#[on_config_change] takes no options").to_compile_error().into();
+    }
+    let func: ItemFn = match syn::parse(item) {
+        Ok(f) => f,
+        Err(e) => return e.to_compile_error().into(),
+    };
+    let opts = Opts { name: Some(format!("{}_{}", "__csrs_on_config_change", func.sig.ident)), ..Default::default() };
+    match expand_fn(&func, &opts, "Named", ParamMode::Payload, true) {
+        Ok(t) => t.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
 }

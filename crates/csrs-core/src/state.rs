@@ -226,6 +226,8 @@ pub struct Core {
     /// command name → permission node overriding the plugin's (configs/command_overrides.toml).
     pub command_overrides: HashMap<String, String>,
     pub overrides_mtime: Option<std::time::SystemTime>,
+    /// Plugin settings that are console variables (crate::settings), by plugin.
+    pub settings: HashMap<String, crate::settings::PluginSettings>,
 }
 
 // Raw engine pointers are only used on the game thread.

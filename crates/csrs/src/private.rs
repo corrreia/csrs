@@ -72,7 +72,24 @@ pub static PERMISSION_LISTS: [&'static [PermReg]];
 
 /// Every `#[derive(Config)]` type of the plugin: loaded when the plugin loads.
 #[linkme::distributed_slice]
-pub static CONFIGS: [fn(&Ctx)];
+pub static CONFIGS: [crate::config::ConfigReg];
+
+/// The settings that are console variables, for the host (`manifest::SETTINGS_EXPORT`).
+unsafe extern "C" fn settings_export(call: *mut RawCall) -> i32 {
+    unsafe { run_handler(call, |_ctx, raw| export_reply(raw, Ok::<_, Error>(crate::config::all_specs()))) }
+}
+
+#[linkme::distributed_slice(HANDLERS)]
+static SETTINGS_EXPORT_REG: HandlerReg = HandlerReg {
+    kind: HandlerKind::Export,
+    name: abi::manifest::SETTINGS_EXPORT,
+    permission: "",
+    usage: "",
+    description: "",
+    func: settings_export,
+    min_args: 0,
+    who: 0,
+};
 
 unsafe extern "C" fn config_init(call: *mut RawCall) -> i32 {
     unsafe {

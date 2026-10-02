@@ -339,6 +339,43 @@ fn uitest_caps(ctx: &mut Ctx) -> CmdResult {
     Ok(())
 }
 
+/// Settings, for the runner's settings checks.
+#[derive(Serialize, Deserialize, csrs::Config)]
+#[serde(default)]
+struct Settings {
+    /// A number the runner changes from the console (crs_uitest_level).
+    level: u32,
+    /// A secret: never a console variable.
+    #[config(secret)]
+    passphrase: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { level: 1, passphrase: "do-not-show".into() }
+    }
+}
+
+const K_SETTING_CHANGES: &str = "setting_changes";
+
+#[on_config_change]
+fn settings_changed(ctx: &mut Ctx, settings: Vec<String>) {
+    let level = ctx.config::<Settings>().map(|s| s.level).unwrap_or(0);
+    let mut seen: Vec<String> = ctx.kv().get(K_SETTING_CHANGES).unwrap_or_default();
+    seen.push(format!("{}={level}", settings.join(",")));
+    let _ = ctx.kv().set(K_SETTING_CHANGES, &seen);
+}
+
+/// `cr_uitest_settings`: the current `level` and the changes the plugin was told about.
+#[command("uitest_settings", who = "console")]
+fn uitest_settings(ctx: &mut Ctx) -> CmdResult {
+    let level = ctx.config::<Settings>()?.level;
+    let seen: Vec<String> = ctx.kv().get(K_SETTING_CHANGES).unwrap_or_default();
+    ctx.reply(format!("uitest-settings level={level} changes=[{}]", seen.join(" ")));
+    ctx.kv().remove(K_SETTING_CHANGES);
+    Ok(())
+}
+
 /// `cr_uitest_read <slot>`: what the kit's HUD entity holds for a slot, read
 /// back from the entity itself (the networked state a client would get): the
 /// classes that are on (`#panel.class`) and the texts (`name = "value"`).

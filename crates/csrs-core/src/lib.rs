@@ -214,6 +214,7 @@ fn init(late: bool) -> Result<(), String> {
         output_hooked: false,
         command_overrides: Default::default(),
         overrides_mtime: None,
+        settings: Default::default(),
     };
     commands::register_builtins(&mut core);
     commands::load_overrides(&mut core);
@@ -371,6 +372,10 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
             });
         }
         plugins::poll_compiler();
+        // About once a second: settings set from cfg files / the console, edited config.toml.
+        if with_core(|c| c.frame % 64 == 0).unwrap_or(false) {
+            settings::watch();
+        }
         dispatch::run_scheduled();
         menus::tick();
         ui::tick();
