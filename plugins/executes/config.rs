@@ -20,6 +20,8 @@ pub struct Settings {
     pub max_players: u32,
     /// Players needed before scenarios are played.
     pub min_players: u32,
+    /// Countdown when enough players arrive and scenario rounds begin.
+    pub start_countdown_secs: u32,
     /// Share of the players who attack (Terrorists), e.g. 0.55: 5 of 9.
     pub t_ratio: f32,
     /// Count bots as players (handy for testing scenarios).
@@ -85,6 +87,7 @@ impl Default for Settings {
             keep_on_map_change: true,
             max_players: 9,
             min_players: 2,
+            start_countdown_secs: 5,
             t_ratio: 0.55,
             count_bots: true,
             scramble_after_ct_wins: 5,

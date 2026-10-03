@@ -459,14 +459,25 @@ fn act(ctx: &Ctx, action: Action) -> Outcome {
     match result {
         Ok(out) => {
             save(ctx, &ser);
-            after_step(ctx, ser);
-            board_after_flow(ctx);
+            let delay = config(ctx).veto_step_delay_secs.clamp(0.5, 5.0);
+            let target = (ser.id.clone(), ser.step);
+            if ctx.schedule_in(Duration::from_secs_f32(delay), "veto_after_step", &target).is_err() {
+                after_step(ctx, ser);
+            }
             out
         }
         Err(e) => {
             save(ctx, &ser); // keeps a newly set captain
             veto_error(ctx, &ser, e)
         }
+    }
+}
+
+#[handler]
+fn veto_after_step(ctx: &mut Ctx, target: (String, usize)) {
+    let ser = load(ctx);
+    if matches!(ser.stage, Stage::Veto | Stage::Playing) && ser.id == target.0 && ser.step == target.1 {
+        after_step(ctx, ser);
     }
 }
 
@@ -495,7 +506,7 @@ fn finish_veto(ctx: &Ctx, ser: &Series) {
         csrs::ui::Banner::new(ctx.t(Some(p), "ui_banner_veto", &[]))
             .subtitle(ser.maps.iter().map(|m| m.map.strip_prefix("de_").unwrap_or(&m.map).to_string()).collect::<Vec<_>>().join(" · "))
             .accent(csrs::ui::Accent::Gold)
-            .secs(6.0)
+            .secs(config(ctx).veto_result_hold_secs.clamp(3, 30) as f32)
             .show(p);
     }
     go_to_current_map(ctx, ser, config(ctx).series_map_change_delay_secs);
@@ -505,11 +516,20 @@ fn finish_veto(ctx: &Ctx, ser: &Series) {
 fn go_to_current_map(ctx: &Ctx, ser: &Series, delay: u32) {
     let Some(m) = ser.current_map() else { return };
     if m.map.eq_ignore_ascii_case(&ctx.map_name()) {
-        crate::check_start(ctx);
+        let hold = config(ctx).veto_result_hold_secs.clamp(3, 30);
+        let _ = ctx.schedule_in(Duration::from_secs(u64::from(hold)), "series_current_map_ready", &(ser.id.clone(), ser.current));
         return;
     }
     announce(ctx, "series_changing_map", &[("map", &m.map), ("seconds", &delay.to_string())]);
     let _ = ctx.schedule_in(Duration::from_secs(u64::from(delay)), "series_change_map", &(ser.id.clone(), ser.current));
+}
+
+#[handler]
+fn series_current_map_ready(ctx: &mut Ctx, target: (String, usize)) {
+    let ser = load(ctx);
+    if ser.stage == Stage::Playing && ser.id == target.0 && ser.current == target.1 {
+        crate::check_start(ctx);
+    }
 }
 
 #[handler]

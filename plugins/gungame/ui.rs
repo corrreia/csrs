@@ -87,7 +87,8 @@ pub fn banner_all(ctx: &Ctx, title: &str, sub: &str, args: &[(&str, &str)], weap
         let w = weapon.map(|w| game::weapon_title(ctx, Some(p), w)).unwrap_or_default();
         let mut all = args.to_vec();
         all.push(("weapon", &w));
-        Banner::new(ctx.t(Some(p), title, &all)).subtitle(ctx.t(Some(p), sub, &all)).accent(accent).secs(5.0).show(p);
+        let secs = config::get(ctx).banner_secs.clamp(3.0, 30.0);
+        Banner::new(ctx.t(Some(p), title, &all)).subtitle(ctx.t(Some(p), sub, &all)).accent(accent).secs(secs).show(p);
     }
 }
 

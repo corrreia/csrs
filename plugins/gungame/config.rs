@@ -61,12 +61,16 @@ pub struct Settings {
     pub end_action: String,
     /// Seconds between the win and the map vote or restart.
     pub end_delay_secs: f32,
+    /// Countdown before a new GunGame begins on the current map.
+    pub restart_countdown_secs: u32,
     /// Seconds to wait for the map vote before a new game starts on the same map (when the map didn't change).
     pub map_vote_wait_secs: f32,
     /// Keep GunGame on across map changes (re-applies the enter cfg).
     pub keep_on_map_change: bool,
     /// Use the csrs UI kit (info panel, banners) for players who have it.
     pub ui_enabled: bool,
+    /// Seconds milestone and winner banners stay visible.
+    pub banner_secs: f32,
 }
 
 impl Default for Settings {
@@ -98,9 +102,11 @@ impl Default for Settings {
             announce_levels: true,
             end_action: "mapvote".into(),
             end_delay_secs: 8.0,
+            restart_countdown_secs: 5,
             map_vote_wait_secs: 40.0,
             keep_on_map_change: true,
             ui_enabled: true,
+            banner_secs: 5.0,
         }
     }
 }

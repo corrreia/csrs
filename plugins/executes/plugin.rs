@@ -636,7 +636,7 @@ mod tests {
     fn builtin_cfgs_parse() {
         let enter = csrs::cfgfile::parse(super::DEFAULT_ENTER);
         assert!(enter.iter().any(|l| l == "mp_give_player_c4 0"));
-        assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 1"));
+        assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 5"));
         let exit = csrs::cfgfile::parse(super::DEFAULT_EXIT);
         assert!(exit.iter().any(|l| l == "mp_give_player_c4 1"));
     }

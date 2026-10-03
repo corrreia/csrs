@@ -74,8 +74,14 @@ pub struct Settings {
     pub nominate_from: String,
     /// Maps in a vote (the nominations first, then random maps of the pool). A vote has at most 5 options, the extend / don't change option included.
     pub vote_maps: u32,
-    /// Vote length in seconds (it ends early when everyone voted).
+    /// Vote length in seconds.
     pub vote_secs: u32,
+    /// Even when everyone has voted, keep a vote open for at least this many seconds so people can read it and reconsider.
+    pub vote_min_secs: u32,
+    /// Seconds to show a tie before the runoff opens.
+    pub runoff_pause_secs: u32,
+    /// Seconds to show a final vote result before its consequence runs.
+    pub result_hold_secs: u32,
     /// A tie: "runoff" (a second vote between the tied maps; a second tie is broken at random), "random" or "first" (the earlier option).
     pub tie: String,
     /// The last N maps played can't be nominated or come up in votes (the current map never does).
@@ -122,6 +128,9 @@ impl Default for Settings {
             nominate_from: "all".into(),
             vote_maps: 4,
             vote_secs: 20,
+            vote_min_secs: 5,
+            runoff_pause_secs: 4,
+            result_hold_secs: 4,
             tie: "runoff".into(),
             recent_maps: 3,
             end_vote: true,
@@ -132,7 +141,7 @@ impl Default for Settings {
             max_extends: 1,
             extend_minutes: 10,
             extend_rounds: 6,
-            change_delay_secs: 3,
+            change_delay_secs: 7,
             tile_lit_missing: 2,
             maps: ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train", "de_overpass", "de_vertigo", "cs_office", "cs_italy"].map(PoolEntry::new).to_vec(),
             map_list_hide: maps::DEFAULT_HIDE.map(String::from).to_vec(),

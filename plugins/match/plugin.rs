@@ -99,6 +99,10 @@ pub struct Config {
     pub side_choice_timeout_secs: u32,
     /// Seconds between chat reminders (unready players, side choice, pause).
     pub reminder_interval_secs: u32,
+    /// Countdown before knife/live starts after everyone is ready or a side is chosen.
+    pub phase_countdown_secs: u32,
+    /// Seconds knife/live banners stay visible.
+    pub banner_secs: f32,
     /// Default name of team 1 (empty = "team_<first player>").
     pub team1_name: String,
     /// Default name of team 2 (empty = "team_<first player>").
@@ -144,6 +148,10 @@ pub struct Config {
     pub series_lock_teams: bool,
     /// Seconds before loading the first map after the veto.
     pub series_map_change_delay_secs: u32,
+    /// Brief pause after each veto choice before the next turn appears.
+    pub veto_step_delay_secs: f32,
+    /// Seconds the completed veto stays visible before starting on an already-loaded map.
+    pub veto_result_hold_secs: u32,
     /// While players ready up, show READY / NOT READY as their scoreboard clan
     /// tag (their own tag comes back afterwards).
     pub ready_tags: bool,
@@ -164,6 +172,8 @@ impl Default for Config {
             knife_round: true,
             side_choice_timeout_secs: 60,
             reminder_interval_secs: 15,
+            phase_countdown_secs: 5,
+            banner_secs: 5.0,
             team1_name: String::new(),
             team2_name: String::new(),
             pauses_enabled: true,
@@ -186,6 +196,8 @@ impl Default for Config {
             series_ready_each_map: true,
             series_lock_teams: true,
             series_map_change_delay_secs: 10,
+            veto_step_delay_secs: 1.5,
+            veto_result_hold_secs: 6,
             ready_tags: true,
             ready_tag: "READY".into(),
             not_ready_tag: "NOT READY".into(),
@@ -388,7 +400,8 @@ fn info_tick(ctx: &mut Ctx) {
 /// A big banner for everyone with the UI kit (chat already has the text).
 fn banner_all(ctx: &Ctx, title: &str, sub: &str, accent: csrs::ui::Accent) {
     for p in ctx.players().filter(|p| !p.is_bot() && csrs::ui::enabled(*p)) {
-        csrs::ui::Banner::new(ctx.t(Some(p), title, &[])).subtitle(ctx.t(Some(p), sub, &[])).accent(accent).secs(5.0).show(p);
+        let secs = config(ctx).banner_secs.clamp(3.0, 30.0);
+        csrs::ui::Banner::new(ctx.t(Some(p), title, &[])).subtitle(ctx.t(Some(p), sub, &[])).accent(accent).secs(secs).show(p);
     }
 }
 
@@ -597,7 +610,7 @@ fn start_match(ctx: &Ctx) -> bool {
     }
     if s.phase == Phase::Knife {
         game::exec_cfg(ctx, "knife");
-        ctx.server_command("mp_restartgame 1");
+        ctx.server_command(format!("mp_restartgame {}", c.phase_countdown_secs.clamp(3, 30)));
         ctx.server_command("mp_warmup_end");
         for _ in 0..3 {
             announce(ctx, "knife_banner", &[]);
@@ -624,7 +637,7 @@ fn go_live(ctx: &Ctx, s: &mut MatchState, c: &Config, swapped: bool) {
     if !swapped {
         game::set_team_names(ctx, &ct, &t);
     }
-    ctx.server_command("mp_restartgame 1");
+    ctx.server_command(format!("mp_restartgame {}", c.phase_countdown_secs.clamp(3, 30)));
     ctx.server_command("mp_warmup_end");
     // After mp_swapteams the game may carry the old names over; set them
     // again once the restart has happened.
@@ -1666,7 +1679,7 @@ mod tests {
             "unpause_", "phase_", "live_", "menu_", "side_", "restart_", "skipveto_", "no_",
         ];
         // Handler / timer / cfg names that look like keys.
-        let not_keys = ["coach_kill", "coach_setup", "live_wingman", "series_change_map", "side_choice", "side_choice_timeout", "side_menu", "veto_board", "veto_menu", "restore_presets", "veto_board_again"];
+        let not_keys = ["coach_kill", "coach_setup", "live_wingman", "series_change_map", "series_current_map_ready", "side_choice", "side_choice_timeout", "side_menu", "veto_after_step", "veto_board", "veto_menu", "restore_presets", "veto_board_again"];
         let mut missing = BTreeSet::new();
         for src in SOURCES {
             for lit in src.split('"').skip(1).step_by(2) {

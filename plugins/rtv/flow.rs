@@ -211,7 +211,7 @@ pub fn rtv_closed(ctx: &Ctx, cfg: &Settings, st: &MapState, leaving: Option<i32>
     if st.changing || st.pending.is_some() {
         return Some(("err_changing", vec![]));
     }
-    if vote::active(ctx).is_some() {
+    if vote::running(ctx) {
         return Some(("err_vote_running", vec![]));
     }
     if st.rtv_done {
@@ -351,7 +351,7 @@ pub fn start_end_vote(ctx: &Ctx) -> Result<(), String> {
 pub fn check_end_vote(ctx: &Ctx) {
     let cfg = cfg(ctx);
     let st = state(ctx);
-    if !cfg.end_vote || st.end_vote_done || st.next.is_some() || st.changing || st.pending.is_some() || vote::active(ctx).is_some() || blocked(ctx, &cfg).is_some() || humans(ctx).is_empty() {
+    if !cfg.end_vote || st.end_vote_done || st.next.is_some() || st.changing || st.pending.is_some() || vote::running(ctx) || blocked(ctx, &cfg).is_some() || humans(ctx).is_empty() {
         return;
     }
     let c = clock(ctx, &st);
@@ -371,8 +371,9 @@ fn set_next(ctx: &Ctx, id: &str, title: &str) {
     });
     tell_all(ctx, "next_set", &[("map", title)]);
     if over {
-        // The vote ended on the scoreboard: load it before the game loads its own.
-        schedule_change(ctx, &cfg(ctx), id, 1);
+        // The result has already had its hold; still give players a real map-change countdown.
+        let cfg = cfg(ctx);
+        schedule_change(ctx, &cfg, id, cfg.change_delay_secs.clamp(5, 30));
     }
 }
 
@@ -416,6 +417,7 @@ pub fn change_now(ctx: &Ctx, cfg: &Settings, id: &str) {
 }
 
 fn schedule_change(ctx: &Ctx, cfg: &Settings, id: &str, delay: u32) {
+    let delay = delay.clamp(5, 120);
     if maps::change_command(id).is_none() {
         warn!("not a map: {id}");
         return;
@@ -525,7 +527,7 @@ pub fn nominate_closed(ctx: &Ctx, cfg: &Settings, st: &MapState) -> Option<&'sta
     if !cfg.nominate {
         return Some("err_nominate_off");
     }
-    if vote::active(ctx).is_some() {
+    if vote::running(ctx) {
         return Some("err_vote_running");
     }
     if st.next.is_some() || st.changing || st.pending.is_some() {

@@ -184,7 +184,7 @@ pub fn new_game(ctx: &Ctx) {
     g.number += 1;
     save(ctx, &g);
     apply_teams(ctx, &config::get(ctx));
-    ctx.server_command("mp_restartgame 1");
+    ctx.server_command(format!("mp_restartgame {}", config::get(ctx).restart_countdown_secs.clamp(3, 30)));
     ui::draw_all(ctx);
 }
 

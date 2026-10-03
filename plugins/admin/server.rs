@@ -5,7 +5,8 @@ use csrs::manifest::{PluginStatus, STATE_LOADED};
 use csrs::prelude::*;
 use csrs::ui::{self, Accent, Banner};
 
-use crate::actions::{Done, need, s, tell_all, tr};
+use crate::actions::{A, Done, need, s, tell_all, tr};
+use crate::config;
 use crate::store::LogEntry;
 use crate::util;
 
@@ -104,13 +105,36 @@ pub fn counts(ctx: &Ctx) -> (usize, usize) {
 
 pub fn run(ctx: &Ctx, op: ServerOp) -> Done {
     need(ctx, op.node())?;
+    LogEntry::new(ctx, "server").extra(op.name()).write(ctx);
+    let scheduled = matches!(op, ServerOp::Restart | ServerOp::RestartMap | ServerOp::WarmupEnd);
+    if scheduled {
+        let delay = config::get(ctx).disruptive_action_delay_secs.clamp(3, 30);
+        tell_all(
+            ctx,
+            "server_pending",
+            &[("admin", s(ctx.caller().name())), ("what", A::Key(op.key())), ("secs", s(delay.to_string()))],
+        );
+        ctx.schedule_in_map(Duration::from_secs(u64::from(delay)), "admin_run_server_op", &op).map_err(|e| e.message().to_string())?;
+    } else {
+        execute(ctx, op)?;
+        if !matches!(op, ServerOp::BotCt | ServerOp::BotT) {
+            tell_all(ctx, "did_server", &[("admin", s(ctx.caller().name())), ("what", A::Key(op.key()))]);
+        }
+    }
+    Ok(tr(ctx, if scheduled { "ok_server_scheduled" } else { "ok_server" }, &[("what", A::Key(op.key()))]))
+}
+
+fn execute(ctx: &Ctx, op: ServerOp) -> Done {
     let Some(cmd) = op.command(&ctx.map_name()) else { return Err(tr(ctx, "failed", &[])) };
     ctx.server_command(&cmd);
-    LogEntry::new(ctx, "server").extra(op.name()).write(ctx);
-    if !matches!(op, ServerOp::BotCt | ServerOp::BotT) {
-        tell_all(ctx, "did_server", &[("admin", s(ctx.caller().name())), ("what", crate::actions::A::Key(op.key()))]);
+    Ok(String::new())
+}
+
+#[handler]
+fn admin_run_server_op(ctx: &mut Ctx, op: ServerOp) {
+    if let Err(e) = execute(ctx, op) {
+        warn!("delayed server control: {e}");
     }
-    Ok(tr(ctx, "ok_server", &[("what", crate::actions::A::Key(op.key()))]))
 }
 
 // ---------------------------------------------------------------------------
@@ -141,7 +165,8 @@ pub fn announce(ctx: &Ctx, raw: &str) -> Done {
         let msg = announcement_text(ctx, Some(p), &raw);
         p.print_chat(ctx.t(Some(p), "announce_chat", &[("admin", &admin), ("text", &msg)]));
         if ui::enabled(p) {
-            Banner::new(csrs::colors::strip(&msg)).subtitle(ctx.t(Some(p), "ui_announce_by", &[("admin", &admin)])).accent(Accent::Red).secs(6.0).show(p);
+            let secs = config::get(ctx).announcement_secs.clamp(3, 30);
+            Banner::new(csrs::colors::strip(&msg)).subtitle(ctx.t(Some(p), "ui_announce_by", &[("admin", &admin)])).accent(Accent::Red).secs(secs as f32).show(p);
         }
     }
     LogEntry::new(ctx, "announce").extra(&raw).write(ctx);

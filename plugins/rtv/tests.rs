@@ -16,6 +16,10 @@ fn server(n: usize) -> (TestServer, Vec<Player>) {
     let t = TestServer::start();
     assert!(t.convar("crs_rtv_delay_secs").is_some(), "settings are console variables");
     t.set_convar("crs_rtv_delay_secs", "0");
+    t.set_convar("crs_rtv_vote_min_secs", "3");
+    t.set_convar("crs_rtv_runoff_pause_secs", "3");
+    t.set_convar("crs_rtv_result_hold_secs", "3");
+    t.set_convar("crs_rtv_change_delay_secs", "5");
     let ps = (0..n).map(|i| t.player(&format!("P{i}"))).collect();
     (t, ps)
 }
@@ -88,8 +92,10 @@ fn the_winner_loads_after_the_round() {
     t.chat(p[0], "!rtv");
     let v = active(&t).unwrap();
     let first = option_ids(&v)[0].clone();
-    // Everyone voted: the vote ends at once.
+    // Everyone voted, but the card stays up for the minimum reading time.
     assert!(said(&t.chat(p[0], "!votemap 1"), "You voted for"));
+    assert!(active(&t).is_some());
+    t.advance(6.5); // minimum vote time, then the result hold
     assert!(active(&t).is_none());
     let s = st(&t);
     assert_eq!(s.pending.as_deref(), Some(first.as_str()));
@@ -97,7 +103,7 @@ fn the_winner_loads_after_the_round() {
     assert!(said(&t.chat(p[0], "!rtv"), "already changing"));
     assert!(t.server_commands().is_empty(), "waits for the round to end");
     t.event("round_end", &[]);
-    t.advance(3.5);
+    t.advance(7.5);
     assert_eq!(t.server_commands(), [format!("changelevel {first}")]);
 }
 
@@ -105,11 +111,11 @@ fn the_winner_loads_after_the_round() {
 fn change_now_setting() {
     let (t, p) = server(1);
     t.set_convar("crs_rtv_change_on", "now");
-    t.set_convar("crs_rtv_change_delay_secs", "1");
+    t.set_convar("crs_rtv_change_delay_secs", "5");
     t.chat(p[0], "!rtv");
     let first = option_ids(&active(&t).unwrap())[0].clone();
     t.chat(p[0], "!votemap 1");
-    t.advance(1.5);
+    t.advance(12.0); // minimum vote + result hold + map-change countdown
     assert_eq!(t.server_commands(), [format!("changelevel {first}")]);
 }
 
@@ -119,6 +125,7 @@ fn keep_wins_and_rtv_waits() {
     t.chat(p[0], "!rtv");
     let n = active(&t).unwrap().req.options.len();
     t.chat(p[0], &format!("!votemap {n}"));
+    t.advance(6.5);
     assert!(said(&t.printed_to(p[0]), "The map stays"));
     let s = st(&t);
     assert!(s.rtv.is_empty() && s.next.is_none() && s.rtv_failed_at.is_some());
@@ -132,7 +139,7 @@ fn keep_wins_and_rtv_waits() {
 fn nobody_votes() {
     let (t, p) = server(1);
     t.chat(p[0], "!rtv");
-    t.advance(21.0);
+    t.advance(24.0);
     assert!(active(&t).is_none());
     assert!(said(&t.printed_to(p[0]), "Nobody voted"));
     assert!(st(&t).rtv_failed_at.is_some(), "no votes keep the map");
@@ -146,12 +153,18 @@ fn ties_go_to_a_runoff_then_random() {
     let ids = option_ids(&active(&t).unwrap());
     t.chat(p[0], "!votemap 1");
     t.chat(p[1], "!votemap 2");
+    t.advance(3.5); // the first round ends, but the runoff does not replace it yet
+    assert!(active(&t).is_none());
+    assert!(t.run(|ctx| vote::running(ctx)), "the intermission still owns the shared vote");
+    assert!(said(&t.chat(p[0], "!nominate nuke"), "vote is running"));
+    t.advance(3.0);
     let v = active(&t).expect("a runoff");
     assert!(v.runoff);
     assert_eq!(option_ids(&v), ids[..2]);
     assert!(said(&t.printed_to(p[0]), "It's a tie"));
     t.chat(p[0], "!votemap 1");
     t.chat(p[1], "!votemap 2");
+    t.advance(6.5);
     assert!(active(&t).is_none(), "a second tie is drawn");
     let next = st(&t).next.unwrap().id;
     assert!(ids[..2].contains(&next));
@@ -166,6 +179,7 @@ fn tie_first_setting() {
     let ids = option_ids(&active(&t).unwrap());
     t.chat(p[0], "!votemap 2");
     t.chat(p[1], "!votemap 3");
+    t.advance(6.5);
     assert!(active(&t).is_none());
     assert_eq!(st(&t).next.unwrap().id, ids[1]);
 }
@@ -179,7 +193,7 @@ fn votes_of_players_who_left_dont_count() {
     t.chat(p[1], "!votemap 2");
     t.chat(p[2], "!votemap 3");
     t.disconnect(p[2]);
-    t.advance(21.0);
+    t.advance(24.0);
     assert_eq!(st(&t).next.unwrap().id, ids[1]);
 }
 
@@ -271,6 +285,7 @@ fn end_of_map_vote_by_time_and_extend() {
     let ids = option_ids(&v);
     assert_eq!(ids.last().map(String::as_str), Some(vote::EXTEND));
     t.chat(p[0], &format!("!votemap {}", ids.len()));
+    t.advance(6.5);
     assert_eq!(t.convar("mp_timelimit").as_deref(), Some("14"));
     assert!(said(&t.printed_to(p[0]), "extended by 10 minutes"));
     let s = st(&t);
@@ -286,7 +301,7 @@ fn end_of_map_vote_by_rounds_then_map_end() {
     let (t, p) = server(1);
     t.set_convar("mp_maxrounds", "4");
     t.set_convar("mp_match_can_clinch", "0");
-    t.set_convar("crs_rtv_end_change_secs", "2");
+    t.set_convar("crs_rtv_end_change_secs", "5");
     t.event("round_end", &[]);
     t.event("round_start", &[]);
     assert!(active(&t).is_none(), "3 rounds left");
@@ -295,6 +310,7 @@ fn end_of_map_vote_by_rounds_then_map_end() {
     let v = active(&t).expect("2 rounds left");
     let first = option_ids(&v)[0].clone();
     t.chat(p[0], "!votemap 1");
+    t.advance(6.5);
     assert_eq!(st(&t).next.map(|n| n.id), Some(first.clone()));
     assert!(said(&t.printed_to(p[0]), "The next map is"));
     assert!(said(&t.chat(p[0], "!nextmap"), "Next map:"));
@@ -304,7 +320,7 @@ fn end_of_map_vote_by_rounds_then_map_end() {
     t.advance(3.0);
     assert!(t.server_commands().is_empty());
     t.event("cs_win_panel_match", &[]);
-    t.advance(2.5);
+    t.advance(5.5);
     assert_eq!(t.server_commands(), [format!("changelevel {first}")]);
 }
 
@@ -316,7 +332,7 @@ fn a_vote_that_ends_on_the_scoreboard_still_loads() {
     let first = option_ids(&active(&t).unwrap())[0].clone();
     t.event("cs_win_panel_match", &[]);
     t.chat(p[0], "!votemap 1");
-    t.advance(1.5);
+    t.advance(12.0);
     assert_eq!(t.server_commands(), [format!("changelevel {first}")]);
 }
 
@@ -327,9 +343,10 @@ fn rtv_after_the_end_vote_goes_to_the_chosen_map() {
     t.event("round_start", &[]);
     let first = option_ids(&active(&t).unwrap())[0].clone();
     t.chat(p[0], "!votemap 1");
+    t.advance(6.5);
     t.set_convar("crs_rtv_change_on", "now");
     t.chat(p[0], "!rtv");
-    t.advance(3.5);
+    t.advance(7.5);
     assert_eq!(t.server_commands(), [format!("changelevel {first}")]);
 }
 
@@ -378,10 +395,11 @@ fn other_plugins_start_map_votes() {
     assert_eq!(t.run(|ctx| vote::state(ctx, None)).unwrap().options.len(), 2);
     t.chat(p[0], "!votemap 2");
     t.chat(p[1], "!votemap 2");
+    t.advance(6.5);
     let r = got.lock().unwrap().clone().expect("the caller hears the result");
     assert_eq!((r.tag.as_str(), r.outcome.as_str(), r.winner.as_deref(), r.votes, r.total), ("ext", "won", Some("de_inferno"), 2, 2));
     assert_eq!(r.counts, [("de_nuke".to_string(), 0), ("de_inferno".to_string(), 2)]);
-    t.advance(3.5);
+    t.advance(5.5);
     assert_eq!(t.server_commands(), ["changelevel de_inferno"]);
 }
 
