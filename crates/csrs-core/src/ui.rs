@@ -525,6 +525,11 @@ const ALL: Parts = Parts { window: true, status: true, info: true, toasts: true,
 const NONE: Parts = Parts { window: false, status: false, info: false, toasts: false, banner: false, prompt: false };
 
 fn draw(slot: i32, parts: Parts) {
+    // csrs is unloading at shutdown: the HUD entity may already be gone (a
+    // write to it crashed the server on every stop).
+    if crate::plugins::shutting_down() {
+        return;
+    }
     let Some(e) = entity() else { return };
     let _t = crate::log::Timed::new("ui: draw");
     let pen = Pen { e, slot };
