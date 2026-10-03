@@ -842,6 +842,11 @@ pub fn close_host_window(slot: i32) {
     }
 }
 
+/// True if the player's window is `plugin`'s own (not the hub's).
+pub fn plugin_window_open(slot: i32, plugin: &str) -> bool {
+    valid(slot) && plugin != crate::hub::HOST && with(|u| u.slots[slot as usize].window.as_ref().is_some_and(|w| w.plugin == plugin))
+}
+
 /// True if the player's window is the host's (the hub).
 pub fn host_window_open(slot: i32) -> bool {
     valid(slot) && with(|u| u.slots[slot as usize].window.as_ref().is_some_and(|w| w.plugin == crate::hub::HOST))

@@ -679,6 +679,9 @@ fn run(slot: i32) {
         let args: Vec<String> = f.args.iter().map(|a| if a == "-" { String::new() } else { a.clone() }).collect();
         return open_view(slot, &f.plugin, &f.spec.name, args);
     }
+    // A window the action opens (a plugin's own menu) is one opened from the
+    // hub: it gets the hub's frame and a back arrow to it.
+    ui::set_from_hub(slot, Some(f.plugin.clone()));
     let out = actions::run(&f.plugin, &f.spec.name, f.args.clone(), slot, "ui");
     show_outcome(slot, &f.plugin, &f.spec, &out);
 }
@@ -691,6 +694,16 @@ fn show_outcome(slot: i32, plugin: &str, spec: &ActionSpec, out: &Outcome) {
         ui::show_host_window(slot, w);
         return;
     }
+    // The action opened its own window (`!guns`): leave it up, and say
+    // nothing unless the action did.
+    if out.ok && ui::plugin_window_open(slot, plugin) {
+        if !out.message.is_empty() {
+            ui::host_toast(slot, &spec.title, &strip_colors(&out.message), "good");
+        }
+        reset(slot);
+        return;
+    }
+    ui::set_from_hub(slot, None);
     let msg = if out.message.is_empty() { l.t(if out.ok { "done" } else { "failed" }) } else { strip_colors(&out.message) };
     ui::host_toast(slot, &spec.title, &msg, if out.ok { "good" } else { "bad" });
     if out.ok && (out.close || spec.close) {
