@@ -23,6 +23,7 @@
 //! }
 //! ```
 
+pub mod bomb;
 pub mod cfgfile;
 pub mod colors;
 pub mod action;
@@ -30,6 +31,7 @@ pub mod entity;
 pub mod hud;
 pub mod events;
 pub mod grenades;
+pub mod guns;
 pub mod i18n;
 pub mod maps;
 pub mod menu;
