@@ -332,7 +332,7 @@ fn build(args: &[String]) -> Result<(), String> {
     let p = plugin_at(a.positional.first())?;
     let text = package::plugin_manifest_text(&p.path, p.kind)?;
     let m = Manifest::parse(&p.key, &text).map_err(|e| format!("manifest: {e}"))?;
-    let (manifest, lib_file) = prepare(&p, &a, &Options { strip: a.flag("strip"), testing: false })?;
+    let (manifest, lib_file) = prepare(&p, &a, &Options { strip: a.flag("strip"), testing: false, workspace: false })?;
     let pkg_dir = manifest.parent().unwrap_or(Path::new(".")).to_path_buf();
     // Build with the plugin's Cargo.lock if it has one (`--update` refreshes it).
     let locked = !a.flag("update") && package::use_lock(&p.path, p.kind, &pkg_dir);
