@@ -389,7 +389,7 @@ impl Cell {
 /// The window. Sections appear only when used, in this order: tabs, chips, text,
 /// tiles, list rows, grid, pager, footer. One window per player at a time.
 #[derive(Debug, Clone, Default)]
-pub struct Window(spec::Window);
+pub struct Window(pub(crate) spec::Window);
 
 impl Window {
     pub fn new(title: impl Into<String>) -> Window {
