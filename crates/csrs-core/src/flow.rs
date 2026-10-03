@@ -857,6 +857,11 @@ fn back(slot: i32) {
 }
 
 /// A chat message from `slot`. True if it was the value a form waited for.
+/// A form of `slot`'s is waiting for a value typed in chat.
+pub fn is_typing(slot: i32) -> bool {
+    with(|s| s.forms.get(&slot).is_some_and(|f| f.typing))
+}
+
 pub fn chat(slot: i32, text: &str) -> bool {
     let waiting = with(|s| s.forms.get(&slot).is_some_and(|f| f.typing));
     if !waiting {

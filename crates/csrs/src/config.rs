@@ -157,6 +157,12 @@ fn set_doc_comment(doc: &mut toml_edit::DocumentMut, key: &str, text: &str) {
         return;
     }
     let prefix = format!("\n{}", comment(text));
+    // A list of tables (`[[maps]]`): the comment belongs to its first table,
+    // where reading the file puts it.
+    if let Some(first) = doc.get_mut(key).and_then(|i| i.as_array_of_tables_mut()).and_then(|a| a.get_mut(0)) {
+        first.decor_mut().set_prefix(prefix);
+        return;
+    }
     if let Some(mut k) = doc.key_mut(key) {
         k.leaf_decor_mut().set_prefix(prefix.clone());
     }
@@ -167,7 +173,10 @@ fn set_doc_comment(doc: &mut toml_edit::DocumentMut, key: &str, text: &str) {
 
 fn comment_of(doc: &toml_edit::DocumentMut, key: &str) -> Option<String> {
     let text = |d: &toml_edit::Decor| d.prefix().and_then(|p| p.as_str()).filter(|p| p.contains('#')).map(str::to_string);
-    doc.key(key).and_then(|k| text(k.leaf_decor())).or_else(|| doc.get(key).and_then(|i| i.as_table()).and_then(|t| text(t.decor())))
+    doc.key(key)
+        .and_then(|k| text(k.leaf_decor()))
+        .or_else(|| doc.get(key).and_then(|i| i.as_table()).and_then(|t| text(t.decor())))
+        .or_else(|| doc.get(key).and_then(|i| i.as_array_of_tables()).and_then(|a| a.get(0)).and_then(|t| text(t.decor())))
 }
 
 /// A fresh file for `T::default()`, with comments.
@@ -296,6 +305,12 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
         } else {
             match comment_of(&doc, key) {
                 None if !help.is_empty() => {
+                    set_doc_comment(&mut doc, key, &help);
+                    dirty = true;
+                }
+                // Earlier versions added a list of tables' comment again on
+                // every load (a file grew to 180 KB): write it once.
+                Some(c) if !help.is_empty() && help.lines().next().is_some_and(|first| c.matches(first.trim()).count() > 1) => {
                     set_doc_comment(&mut doc, key, &help);
                     dirty = true;
                 }

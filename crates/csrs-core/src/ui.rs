@@ -754,6 +754,11 @@ pub fn enabled(slot: i32) -> bool {
 // Clicks, time, lifecycle
 // ---------------------------------------------------------------------------
 
+/// A click from `slot` on the kit's layout (what `on_click` handles)?
+pub fn is_ours(slot: i32, layout_handle: Option<u32>) -> bool {
+    valid(slot) && matches!((layout_handle, with(|u| u.entity)), (Some(packed), Some(h)) if packed_matches(packed, h))
+}
+
 /// A `CustomHudClicked` from `slot`. Returns true if it was for the kit's layout.
 pub fn on_click(slot: i32, layout_handle: Option<u32>, button: &str) -> bool {
     if !valid(slot) {
