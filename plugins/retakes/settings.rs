@@ -40,6 +40,31 @@ pub struct Settings {
     pub plant_on_freeze_end: bool,
     /// Milliseconds after round_start before players are placed and equipped.
     pub setup_delay_ms: u64,
+    /// Seconds everyone stands still at the start of a round, once placed
+    /// (sets mp_freezetime every round, the setup delay on top; 0 = leave it to the cfg).
+    pub freeze_secs: u32,
+    /// Show the site in the middle of the screen at the start of a round.
+    pub site_center: bool,
+    /// Seconds the site stays in the middle of the screen.
+    pub site_center_secs: u32,
+    /// Picture above "Retake A" in the middle of the screen; {site} is a or
+    /// b. A panorama image (file://{images}/...) or an http(s) URL; empty: none.
+    pub site_image: String,
+    /// Seconds the round's banner stays up (players without the site badge).
+    pub round_banner_secs: f32,
+    /// Instant defuse: with every T dead, a defuse with enough time on the
+    /// bomb (5 s with a kit, 10 s without) is done at once.
+    pub instant_defuse: bool,
+    /// Fire closer than this to the bomb (units) blocks the instant defuse (0 = fire never blocks).
+    pub instant_defuse_fire_radius: f32,
+    /// An HE or molotov in the air blocks the instant defuse.
+    pub instant_defuse_block_grenades: bool,
+    /// Not enough time left to defuse: the bomb goes off at once.
+    pub instant_defuse_explode_if_late: bool,
+    /// Not enough time without a kit but a teammate has one: let the round play on.
+    pub instant_defuse_wait_for_kit: bool,
+    /// Instant plant (plant_mode = "manual"): the plant completes as soon as it starts.
+    pub instant_plant: bool,
     /// While a round is being played, refuse to be replaced by another game mode.
     pub busy_while_playing: bool,
     /// Keep retakes on across map changes (if the new map has spawns).
@@ -94,12 +119,16 @@ pub struct Settings {
     pub full_grenades: u32,
     /// Full buy: percent of CTs with a defuse kit.
     pub full_kits_percent: u32,
-    /// Full buy: AWPs per team, for players who want one (!awp).
+    /// Full buy: sniper rifles per team, for players who want one (!guns, !awp).
     pub full_awps: u32,
-    /// Force buy: AWPs per team.
+    /// Force buy: sniper rifles per team.
     pub force_awps: u32,
     /// The sniper rifle handed out as "the AWP".
     pub awp_weapon: String,
+    /// The scout, for players who choose it in !guns (empty: no scout choice).
+    pub scout_weapon: String,
+    /// Chance (percent) that each sniper rifle of a round is handed out.
+    pub sniper_percent: u32,
     /// Grenades Ts can get.
     pub t_grenades: Vec<String>,
     /// Grenades CTs can get.
@@ -138,6 +167,17 @@ impl Default for Settings {
             plant_mode: "auto".into(),
             plant_on_freeze_end: true,
             setup_delay_ms: 100,
+            freeze_secs: 4,
+            site_center: true,
+            site_center_secs: 4,
+            site_image: "file://{images}/icons/ui/map_bombzone_{site}.svg".into(),
+            round_banner_secs: 4.0,
+            instant_defuse: true,
+            instant_defuse_fire_radius: 250.0,
+            instant_defuse_block_grenades: true,
+            instant_defuse_explode_if_late: true,
+            instant_defuse_wait_for_kit: true,
+            instant_plant: true,
             busy_while_playing: false,
             keep_on_map_change: true,
             ui_info: true,
@@ -168,6 +208,8 @@ impl Default for Settings {
             full_awps: 1,
             force_awps: 0,
             awp_weapon: "weapon_awp".into(),
+            scout_weapon: "weapon_ssg08".into(),
+            sniper_percent: 100,
             t_grenades: list(&["weapon_flashbang", "weapon_smokegrenade", "weapon_hegrenade", "weapon_molotov"]),
             ct_grenades: list(&["weapon_flashbang", "weapon_smokegrenade", "weapon_hegrenade", "weapon_incgrenade"]),
             points_kill: 50,
@@ -208,24 +250,24 @@ impl Settings {
     pub fn table(&self) -> Table {
         Table {
             pistol: Tier {
-                t: SideTier { primary: Vec::new(), secondary: self.pistol_t_secondary.clone() },
-                ct: SideTier { primary: Vec::new(), secondary: self.pistol_ct_secondary.clone() },
+                t: SideTier { primary: Vec::new(), secondary: self.pistol_t_secondary.clone(), extras: Vec::new() },
+                ct: SideTier { primary: Vec::new(), secondary: self.pistol_ct_secondary.clone(), extras: Vec::new() },
                 armor: armor(&self.pistol_armor),
                 grenades: self.pistol_grenades,
                 kit_percent: self.pistol_kits_percent,
                 awps: 0,
             },
             force: Tier {
-                t: SideTier { primary: self.force_t_primary.clone(), secondary: self.force_t_secondary.clone() },
-                ct: SideTier { primary: self.force_ct_primary.clone(), secondary: self.force_ct_secondary.clone() },
+                t: SideTier { primary: self.force_t_primary.clone(), secondary: self.force_t_secondary.clone(), extras: Vec::new() },
+                ct: SideTier { primary: self.force_ct_primary.clone(), secondary: self.force_ct_secondary.clone(), extras: Vec::new() },
                 armor: armor(&self.force_armor),
                 grenades: self.force_grenades,
                 kit_percent: self.force_kits_percent,
                 awps: self.force_awps,
             },
             full: Tier {
-                t: SideTier { primary: self.full_t_primary.clone(), secondary: self.full_t_secondary.clone() },
-                ct: SideTier { primary: self.full_ct_primary.clone(), secondary: self.full_ct_secondary.clone() },
+                t: SideTier { primary: self.full_t_primary.clone(), secondary: self.full_t_secondary.clone(), extras: Vec::new() },
+                ct: SideTier { primary: self.full_ct_primary.clone(), secondary: self.full_ct_secondary.clone(), extras: Vec::new() },
                 armor: armor(&self.full_armor),
                 grenades: self.full_grenades,
                 kit_percent: self.full_kits_percent,
@@ -234,6 +276,17 @@ impl Settings {
             t_grenades: self.t_grenades.clone(),
             ct_grenades: self.ct_grenades.clone(),
             awp: self.awp_weapon.clone(),
+            scout: self.scout_weapon.clone(),
+            sniper_percent: self.sniper_percent.min(100),
+        }
+    }
+
+    pub fn bomb_rules(&self) -> csrs::bomb::Rules {
+        csrs::bomb::Rules {
+            fire_radius: self.instant_defuse_fire_radius.max(0.0),
+            block_on_grenades: self.instant_defuse_block_grenades,
+            explode_if_too_late: self.instant_defuse_explode_if_late,
+            wait_for_kit: self.instant_defuse_wait_for_kit,
         }
     }
 }

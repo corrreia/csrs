@@ -11,7 +11,8 @@ use csrs::prelude::*;
 use csrs::spawns::{self, MarkerStyle, Spot, SpotTeam};
 use csrs::teams::{self, Joined, Side, TeamChoice, stable_key as key};
 use csrs::ui::{Image, MenuEntry};
-use csrs::weapons::{self, Prefs};
+use csrs::guns;
+use csrs::weapons::{self, Prefs, SniperPref};
 
 use crate::round;
 use crate::settings;
@@ -124,67 +125,81 @@ fn require_on(ctx: &Ctx) -> Result<Session, String> {
     if s.active { Ok(s) } else { Err(tr(ctx, "not_on", &[])) }
 }
 
-/// Every weapon a player can pick (both sides), for the guns form.
+/// The guns menu of retakes (`csrs::guns`): the choices per side and kind of
+/// round, from the settings' weapon lists.
+pub fn guns_menu(ctx: &Ctx) -> guns::Guns {
+    guns::Guns { namespace: PREFS.into(), table: settings::get(ctx).table(), handler: "guns_click".into() }
+}
+
+/// Every weapon and sniper choice, for the `!gun` form.
 pub fn gun_choices(ctx: &Ctx) -> Vec<Choice> {
     let table = settings::get(ctx).table();
     let mut names: Vec<String> = Vec::new();
     for side in [Side::T, Side::Ct] {
         for w in table.primaries(side).into_iter().chain(table.secondaries(side)) {
-            if !names.contains(&w) {
+            if !names.iter().any(|n| weapons::same(n, &w)) {
                 names.push(w);
             }
         }
     }
-    let mut out = vec![Choice { value: "random".into(), label: tr(ctx, "guns_random", &[]), image: "i-random".into() }];
-    out.extend(names.into_iter().map(|w| Choice { label: weapons::title(&w), image: format!("w-{}", weapons::image(&w)), value: w }));
-    out
+    let (awp, scout) = table.snipers();
+    if awp {
+        names.push(table.awp.clone());
+    }
+    if scout {
+        names.push(table.scout.clone());
+    }
+    names.into_iter().map(|w| Choice { label: weapons::title(&w), image: format!("w-{}", weapons::image(&w)), value: weapons::short(&w) }).collect()
 }
 
-/// Choose the weapon you get as T or CT (random: no preference).
-#[action(group = "play", permission = "retakes.use", image = "i-loadout", order = 10, player_only, title = "Guns", aliases = "retakeguns")]
-fn guns(
+/// Your weapons for each kind of round: rifle, force buy, pistols, sniper.
+#[action(group = "play", permission = "retakes.use", image = "i-loadout", order = 10, player_only, close, title = "Guns", aliases = "retakeguns,weapons")]
+fn guns(ctx: &mut Ctx) -> Result<String, String> {
+    let p = me(ctx)?;
+    guns::open(ctx, p, &guns_menu(ctx));
+    Ok(String::new())
+}
+
+/// Choose a weapon by name: it becomes your choice on every kind of round
+/// that hands it out (`!gun ak`, `!gun deagle ct`, `!gun awp`).
+#[action(group = "play", permission = "retakes.use", image = "w-ak47", order = 11, player_only, title = "Choose a weapon")]
+fn gun(
     ctx: &mut Ctx,
-    #[param(title = "Side", choices = "t,ct")] side: String,
-    #[param(title = "Slot", choices = "primary,pistol")] slot: String,
     #[param(title = "Weapon", presets_from = "gun_choices")] weapon: String,
+    #[param(title = "Side (skip: both)", choices = "t,ct")] side: Option<String>,
 ) -> Result<String, String> {
     let p = me(ctx)?;
-    let side = Side::parse(&side).ok_or_else(|| tr(ctx, "guns_bad_side", &[]))?;
-    let primary = !slot.trim().eq_ignore_ascii_case("pistol") && !slot.trim().eq_ignore_ascii_case("secondary");
-    let table = settings::get(ctx).table();
-    let list = if primary { table.primaries(side) } else { table.secondaries(side) };
-    let side_name = tr(ctx, if side == Side::T { "side_t" } else { "side_ct" }, &[]);
-    let slot_name = tr(ctx, if primary { "slot_primary" } else { "slot_pistol" }, &[]);
-    let random = weapon.trim().eq_ignore_ascii_case("random") || weapon.trim().is_empty();
-    let chosen = if random {
-        String::new()
-    } else {
-        let w = weapons::class(&weapon);
-        if !list.iter().any(|l| weapons::same(l, &w)) {
-            let options: Vec<String> = list.iter().map(|w| weapons::title(w)).collect();
-            return Err(tr(ctx, "guns_not_allowed", &[("weapon", &weapons::title(&w)), ("side", &side_name), ("slot", &slot_name), ("options", &options.join(", "))]));
-        }
-        w
-    };
-    let mut prefs = Prefs::load(ctx, PREFS, p);
-    prefs.set(side, primary, chosen.clone());
-    prefs.save(ctx, PREFS, p);
-    let shown = if random { tr(ctx, "guns_random", &[]) } else { weapons::title(&chosen) };
-    Ok(tr(ctx, "guns_set", &[("side", &side_name), ("slot", &slot_name), ("weapon", &shown)]))
+    let side = side.as_deref().and_then(Side::parse);
+    let set = guns::set_by_name(ctx, p, &guns_menu(ctx), &weapon, side);
+    guns::describe(ctx, p, &set)
 }
 
-/// Ask for the AWP on full-buy rounds (one per team, random among those who want it).
-#[action(group = "play", permission = "retakes.use", image = "w-awp", order = 11, player_only, title = "AWP", aliases = "retakeawp")]
-fn awp(ctx: &mut Ctx, #[param(title = "Want the AWP (skip: switch)")] on: Option<bool>) -> Result<String, String> {
+#[handler]
+fn guns_click(ctx: &mut Ctx, c: guns::Click) {
+    if let Some(p) = ctx.caller().player()
+        && p.has_permission("retakes.use")
+    {
+        guns::click(ctx, p, &guns_menu(ctx), c);
+    }
+}
+
+/// The sniper rifle you want when one is handed out (one per team on full buys).
+#[action(group = "play", permission = "retakes.use", image = "w-awp", order = 12, player_only, title = "Sniper", aliases = "retakeawp,sniper")]
+fn awp(ctx: &mut Ctx, #[param(title = "Sniper (skip: switch the AWP)", choices = "none,awp,ssg08,any")] choice: Option<String>) -> Result<String, String> {
     let p = me(ctx)?;
     let mut prefs = Prefs::load(ctx, PREFS, p);
-    prefs.awp = on.unwrap_or(!prefs.awp);
+    let want = match choice.as_deref() {
+        Some(c) => SniperPref::parse(c).ok_or_else(|| tr(ctx, "guns_unknown", &[]))?,
+        None if prefs.sniper_choice() == SniperPref::None => SniperPref::Awp,
+        None => SniperPref::None,
+    };
+    prefs.set_sniper(want);
     prefs.save(ctx, PREFS, p);
-    Ok(tr(ctx, if prefs.awp { "awp_on" } else { "awp_off" }, &[]))
+    Ok(tr(ctx, "guns_sniper_set", &[("sniper", &guns::sniper_title(ctx, p, want))]))
 }
 
 /// Join the queue: you play from the next round with a free seat.
-#[action(group = "play", permission = "retakes.use", image = "i-join_queue", order = 12, player_only, title = "Play")]
+#[action(group = "play", permission = "retakes.use", image = "i-join_queue", order = 13, player_only, title = "Play")]
 fn retakejoin(ctx: &mut Ctx) -> Result<String, String> {
     let p = me(ctx)?;
     let mut s = require_on(ctx)?;
@@ -196,7 +211,7 @@ fn retakejoin(ctx: &mut Ctx) -> Result<String, String> {
 }
 
 /// Sit out: watch from the spectators until you join again.
-#[action(group = "play", permission = "retakes.use", image = "i-group_queue", order = 13, player_only, title = "Sit out")]
+#[action(group = "play", permission = "retakes.use", image = "i-group_queue", order = 14, player_only, title = "Sit out")]
 fn retakeleave(ctx: &mut Ctx) -> Result<String, String> {
     let p = me(ctx)?;
     let mut s = require_on(ctx)?;
@@ -208,7 +223,7 @@ fn retakeleave(ctx: &mut Ctx) -> Result<String, String> {
 }
 
 /// Points of this session: kills, assists, defuses and round wins.
-#[view(group = "play", permission = "retakes.use", image = "i-leader", order = 14, title = "Points")]
+#[view(group = "play", permission = "retakes.use", image = "i-leader", order = 15, title = "Points")]
 fn retakestats(ctx: &mut Ctx) -> View {
     let s = state::load(ctx);
     let v = View::new(tr(ctx, "view_stats", &[]));
@@ -303,7 +318,7 @@ fn retakeaddspawn(
     #[param(title = "Planter (T only: the bomb is planted here)", default = "no")] planter: bool,
 ) -> Result<String, String> {
     let p = me(ctx)?;
-    let side = Side::parse(&team).ok_or_else(|| tr(ctx, "guns_bad_side", &[]))?;
+    let side = Side::parse(&team).ok_or_else(|| tr(ctx, "bad_side", &[]))?;
     let site = state::parse_site(&site).ok_or_else(|| tr(ctx, "bad_site", &[]))?;
     if planter && side != Side::T {
         return Err(tr(ctx, "planter_t_only", &[]));
@@ -437,7 +452,6 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     } else {
         // The players' page: guns, AWP, queue, points; the subtitle says where you are.
         let id = key(p);
-        let prefs = Prefs::load(ctx, PREFS, p);
         let mut parts = Vec::new();
         if let Some(site) = &s.site {
             parts.push(t("hub_site", &[("site", site)]));
@@ -447,14 +461,8 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         } else if s.roster.is_watching(&id) {
             parts.push(t("info_sitting_out", &[]));
         }
-        if prefs.awp {
-            parts.push("AWP".into());
-        }
-        let label = |side: Side| {
-            let w = prefs.primary(side);
-            if w.is_empty() { t("guns_random", &[]) } else { weapons::title(w) }
-        };
-        parts.push(format!("{} / {}", label(Side::T), label(Side::Ct)));
+        let side = teams::side_of(p).unwrap_or(Side::T);
+        parts.push(guns::summary(ctx, p, &guns_menu(ctx), side));
         v.push(MenuEntry::group(t("hub_play", &[]), "play").id("play").subtitle(parts.join(" · ")).icon("bomb_c4").highlight(true).order(-5));
     }
     // Running retakes and editing spawns: one admin page.
