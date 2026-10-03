@@ -14,6 +14,14 @@ README); this folder is only the client half.
 | Toasts | 4 stacked notifications (bottom right) |
 | Banner | big title + subtitle (upper centre), the side's emblem when themed |
 | Prompt | a question with up to 5 clickable options with bars and counts (votes, confirmations); two options are two big tiles coloured by meaning |
+| Blocks (in the window) | 10 rows of 6 cells laid out by the plugin (`Window::blocks`). Each cell has every part (picture, shade, glow, title, subtitle, badge, bar, check); its kind (`k-button`, `k-card`, `k-tile`, `k-text`, `k-heading`, `k-stat`, `k-bar`, `k-image`, `k-chip`, `k-spacer`, `k-divider`) places them, and about 3,000 utility classes with Tailwind's names restyle it (`make_blocks.py` generates them; `ui_classes.txt` lists them for the core) |
+
+With the blocks, a new screen needs no new copy of the addon: what it can
+show is fixed here once (the kinds and the classes), and the server picks.
+What still needs a republish: a new kind of part, a new colour or step on a
+scale, an animation, a font or a picture. The blocks cost every player about
+280 KB more stylesheet in the download (the VPK is about 580 KB), read once
+when the HUD loads.
 
 The sides' looks (`.th-t`, `.th-ct` on the window, banner and prompt): T is
 warm sand with heavy type and a dashed rule, CT steel blue with light wide
@@ -35,6 +43,7 @@ Pictures are the game's own renders: every weapon, knife, grenade and glove
 
 | | |
 |---|---|
+| `make_blocks.py` | the blocks' pool, the kinds' colours per accent and side, and the utility classes (used by `make_layout.py`, which also writes `ui_classes.txt`) |
 | `make_layout.py` | generates `panorama/layout/custom_game/csrs_ui.xml` and `csrs_ui_gen.css` (icons, accents, bar steps). Edit this, not the generated files |
 | `panorama/styles/custom_game/csrs_ui.css` | the look |
 | `build.ps1` | builds the addon on Windows with the Workshop Tools (Linux: `make addon`) |

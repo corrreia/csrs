@@ -1575,3 +1575,212 @@
 	transition-property: clip;
 	transition-duration: 0.3s;
 }
+
+/* ---- blocks (Window::blocks) ---------------------------------------------- */
+/* Rows of cells a plugin lays out itself. Each cell is one button with every
+   part in it (picture, shade, glow, title, subtitle, badge, bar, check); its
+   kind (.k-*) decides which parts show and where, the utility classes in
+   csrs_ui_gen.css (Tailwind's names) restyle it. A copy of the addon without
+   blocks gets them as list rows; this copy hides those (fb-blocks).
+
+   Hover and press answer without touching the colours (brightness, glow,
+   scale), so a cell keeps the background a plugin gave it. */
+
+.ui-win.fb-blocks .ui-list.on { visibility: collapse; }
+
+.ui-blocks { visibility: collapse; width: 100%; flow-children: down; margin-bottom: 10px; }
+.ui-blocks.on { visibility: visible; }
+
+.bkr { visibility: collapse; width: 100%; flow-children: right; margin-top: 8px; }
+.bkr:first-child { margin-top: 0px; }
+.bkr.on { visibility: visible; }
+
+.bk
+{
+	visibility: collapse;
+	width: fill-parent-flow( 1 );
+	margin-left: 8px;
+	border-width: 0px;
+	border-style: solid;
+	border-color: #ffffff17;
+	border-radius: 4px;
+	transition-property: background-color, brightness, pre-transform-scale2d, opacity, saturation;
+	transition-duration: 0.1s;
+	transition-timing-function: ease-out;
+}
+
+.bk:first-child { margin-left: 0px; }
+.bk.on { visibility: visible; }
+
+.bk:not(.inert):hover { brightness: 1.2; sound: "UIPanorama.generic_button_rollover"; }
+.bk:not(.inert):active { pre-transform-scale2d: 0.97; sound: "UIPanorama.generic_button_press"; }
+.bk.disabled { opacity: 0.45; saturation: 0.3; }
+
+.bk-img
+{
+	visibility: collapse;
+	width: 100%;
+	height: 100%;
+	background-size: contains;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+}
+
+.bk.has-img .bk-img { visibility: visible; }
+
+.bk-shade { visibility: collapse; width: 100%; height: 52px; vertical-align: bottom; background-color: #000000c4; }
+
+.bk-glow
+{
+	width: 100%;
+	height: 100%;
+	opacity: 0;
+	transition-property: opacity;
+	transition-duration: 0.16s;
+	transition-timing-function: ease-out;
+}
+
+.bk-body { width: 100%; flow-children: down; vertical-align: center; }
+
+.bk-title
+{
+	visibility: collapse;
+	width: 100%;
+	color: #e8ecf0;
+	font-family: Stratum2;
+	font-size: 16px;
+	text-overflow: shrink min( 11px ) ellipsis;
+}
+
+.bk.has-title .bk-title { visibility: visible; }
+
+.bk-sub
+{
+	visibility: collapse;
+	width: 100%;
+	margin-top: 2px;
+	color: #9aa4ae;
+	font-family: Stratum2;
+	font-size: 13px;
+	text-overflow: ellipsis;
+}
+
+.bk.has-sub .bk-sub { visibility: visible; }
+
+.bk-badge
+{
+	visibility: collapse;
+	horizontal-align: right;
+	vertical-align: top;
+	margin: 6px 6px 0px 0px;
+	padding: 2px 6px;
+	border-radius: 3px;
+	background-color: #000000b0;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 13px;
+	letter-spacing: 0.5px;
+	text-transform: uppercase;
+}
+
+.bk.has-badge .bk-badge { visibility: visible; }
+
+.bk-track
+{
+	visibility: collapse;
+	width: 100%;
+	height: 6px;
+	vertical-align: bottom;
+	border-radius: 3px;
+	background-color: #ffffff1a;
+}
+
+.bk-fill
+{
+	width: 100%;
+	height: 100%;
+	border-radius: 3px;
+	background-color: #5fb8a4;
+	clip: rect( 0%, 0%, 100%, 0% );
+	transition-property: clip;
+	transition-duration: 0.3s;
+}
+
+.bk-check
+{
+	visibility: collapse;
+	width: 22px;
+	height: 22px;
+	horizontal-align: right;
+	vertical-align: top;
+	margin: 6px 6px 0px 0px;
+	border-radius: 11px;
+	background-color: #5fb8a4;
+	background-image: url("s2r://panorama/images/icons/ui/check.vsvg");
+	background-size: 13px 13px;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+	box-shadow: #00000099 0px 2px 6px 0px;
+}
+
+/* button: a label (and an icon at its left) */
+.k-button { min-height: 44px; padding: 8px 14px; background-color: #1b222b; border-width: 1px; }
+.k-button .bk-title { text-align: center; font-family: Stratum2 Medium Condensed; font-size: 17px; letter-spacing: 0.6px; text-transform: uppercase; }
+.k-button .bk-sub { text-align: center; }
+.k-button.has-img .bk-img { width: 44px; height: 28px; horizontal-align: left; vertical-align: center; }
+.k-button.has-img .bk-body { margin-left: 54px; }
+.k-button.has-img .bk-title { text-align: left; }
+.k-button.has-img .bk-sub { text-align: left; }
+.k-button.active { border-color: #5fb8a4; }
+
+/* card: a picture shown whole above its name (weapons, icons) */
+.k-card { height: 148px; background-color: #161b22; border-width: 2px; border-color: #ffffff12; }
+.k-card .bk-img { width: 86%; height: 70px; margin-top: 18px; horizontal-align: center; vertical-align: top; }
+.k-card .bk-body { vertical-align: bottom; margin-bottom: 12px; }
+.k-card .bk-title { margin: 0px 10px; text-align: center; font-family: Stratum2 Medium Condensed; font-size: 18px; letter-spacing: 0.6px; text-transform: uppercase; }
+.k-card .bk-sub { margin: 2px 10px 0px 10px; text-align: center; }
+.k-card:not(.inert):hover .bk-glow { opacity: 1; }
+.k-card.active .bk-glow { opacity: 0.6; }
+.k-card.active .bk-check { visibility: visible; }
+
+/* tile: a picture filling it, its name over a shade at the bottom (maps) */
+.k-tile { height: 128px; background-color: #161b22; border-width: 2px; border-color: #ffffff12; }
+.k-tile .bk-img { background-size: auto 100%; }
+.k-tile .bk-shade { visibility: visible; }
+.k-tile .bk-body { vertical-align: bottom; margin-bottom: 7px; }
+.k-tile .bk-title { margin: 0px 9px; color: #ffffff; font-family: Stratum2 Medium Condensed; font-size: 18px; letter-spacing: 0.6px; text-transform: uppercase; }
+.k-tile .bk-sub { margin: 1px 9px 0px 9px; color: #b5bec7; }
+.k-tile:not(.inert):hover { border-color: #ffffff88; }
+.k-tile.active .bk-check { visibility: visible; }
+
+/* text: a paragraph */
+.k-text { padding: 2px 0px; }
+.k-text .bk-title { color: #c3cbd3; font-size: 15px; white-space: normal; text-overflow: clip; }
+.k-text .bk-sub { white-space: normal; text-overflow: clip; }
+
+/* heading: a section title with a rule under it */
+.k-heading { padding: 6px 0px 5px 0px; border-bottom-width: 1px; border-color: #ffffff1a; }
+.k-heading .bk-title { color: #8b96a1; font-family: Stratum2 Medium Condensed; font-size: 14px; letter-spacing: 1.5px; text-transform: uppercase; }
+
+/* stat: a big number over its label */
+.k-stat { padding: 12px 10px; background-color: #161b22; border-width: 1px; border-color: #ffffff12; }
+.k-stat .bk-title { text-align: center; color: #ffffff; font-family: Stratum2 Medium Condensed; font-size: 32px; }
+.k-stat .bk-sub { text-align: center; color: #8b96a1; letter-spacing: 1px; text-transform: uppercase; }
+
+/* bar: a label, its value (the badge) and a bar */
+.k-bar { height: 58px; padding: 10px 12px; background-color: #161b22; border-width: 1px; border-color: #ffffff12; }
+.k-bar .bk-body { vertical-align: top; }
+.k-bar .bk-title { width: 75%; font-size: 15px; }
+.k-bar .bk-badge { margin: 0px; padding: 0px; background-color: #00000000; color: #e8ecf0; font-size: 15px; }
+.k-bar .bk-track { visibility: visible; }
+
+/* image: only the picture */
+.k-image { height: 120px; }
+
+/* chip: a small rounded toggle */
+.k-chip { height: 30px; padding: 0px 14px; border-radius: 15px; background-color: #1b222b; border-width: 1px; }
+.k-chip .bk-title { text-align: center; font-size: 14px; }
+
+/* spacer and divider */
+.k-spacer { height: 1px; }
+.k-divider { height: 1px; margin-top: 6px; margin-bottom: 6px; background-color: #ffffff1f; }

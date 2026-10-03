@@ -445,8 +445,158 @@ impl Column {
     }
 }
 
+/// A cell of the window's blocks ([`Window::blocks`]): screens laid out by the
+/// plugin itself. Its kind decides its parts and their places; utility
+/// classes in Tailwind's spelling restyle it:
+///
+/// ```ignore
+/// Window::new("Pick a rifle").team(Side::Ct)
+///     .blocks("gap-3", [
+///         Block::card("M4A1-S").weapon("m4a1_silencer").subtitle("$2900").active(true).on_click(act("pick", &1)),
+///         Block::card("M4A4").weapon("m4a1").subtitle("$3100").on_click(act("pick", &2)),
+///     ])
+///     .blocks("mt-4", [
+///         Block::text("Snipers only for the players who asked").class("text-sm text-ct-300"),
+///         Block::button("Done").primary().class("w-1/4").on_click(act0("done")),
+///     ])
+///     .show(p);
+/// ```
+///
+/// Classes are Tailwind's names for what Panorama can do: spacing (`p-4`,
+/// `mx-2`), sizes (`w-1/2`, `w-24`, `h-32`, `aspect-square`), colours (the
+/// palette 50..950 plus `t-*` / `ct-*` for the sides: `bg-red-500`,
+/// `bg-black/50`, `text-ct-300`, `border-t-500`), borders and corners, shadows,
+/// opacity, text (`text-xl`, `font-bold`, `uppercase`, `tracking-wide`,
+/// `text-center`), the picture (`img-h-16`, `img-cover`, `img-tint-amber-400`)
+/// and `hover:` / `active:` (pressed) / `selected:` versions of colours,
+/// opacity and scale. `addon/ui_classes.txt` lists every one; anything else is
+/// left out with a warning in the server log. A row takes `gap-*`, `mt-*`,
+/// `mb-*`, `justify-*` and `items-*`.
+///
+/// A row is shared by weight: blocks without a width split it equally,
+/// fractions take their part (a lone `w-1/2` is half the row). 10 rows of 6.
+/// Players with an older copy of the addon see the blocks as list rows.
+#[derive(Debug, Clone, Default)]
+pub struct Block(spec::Block);
+
+impl Block {
+    fn of(kind: &str, title: impl Into<String>) -> Block {
+        Block(spec::Block { kind: kind.into(), title: title.into(), ..Default::default() })
+    }
+    /// A button: a label, an optional icon at its left.
+    pub fn button(label: impl Into<String>) -> Block {
+        Block::of("button", label)
+    }
+    /// A picture shown whole above its name (weapons, icons).
+    pub fn card(title: impl Into<String>) -> Block {
+        Block::of("card", title)
+    }
+    /// A picture filling the block, its name over a shade (maps).
+    pub fn tile(title: impl Into<String>) -> Block {
+        Block::of("tile", title)
+    }
+    /// A paragraph (wraps).
+    pub fn text(s: impl Into<String>) -> Block {
+        Block::of("text", s)
+    }
+    /// A section title with a rule under it.
+    pub fn heading(s: impl Into<String>) -> Block {
+        Block::of("heading", s)
+    }
+    /// A big value over its label ("24" / "Kills").
+    pub fn stat(value: impl Into<String>, label: impl Into<String>) -> Block {
+        Block::of("stat", value).subtitle(label)
+    }
+    /// A label, a value and a bar filled to `percent` (0..=100).
+    pub fn bar(label: impl Into<String>, value: impl Into<String>, percent: f32) -> Block {
+        let mut b = Block::of("bar", label).badge(value);
+        b.0.percent = percent;
+        b
+    }
+    /// Only a picture.
+    pub fn image(image: String) -> Block {
+        Block::of("image", "").picture(image)
+    }
+    /// A small rounded toggle.
+    pub fn chip(label: impl Into<String>) -> Block {
+        Block::of("chip", label)
+    }
+    /// Empty room (give it a width: `.class("w-1/4")`).
+    pub fn spacer() -> Block {
+        Block::of("spacer", "")
+    }
+    /// A thin line.
+    pub fn divider() -> Block {
+        Block::of("divider", "")
+    }
+    /// The line under the title.
+    pub fn subtitle(mut self, s: impl Into<String>) -> Block {
+        self.0.sub = s.into();
+        self
+    }
+    /// A small tag in the corner ("NEW", "$2700"); a bar's value.
+    pub fn badge(mut self, s: impl Into<String>) -> Block {
+        self.0.badge = s.into();
+        self
+    }
+    /// Any picture from [`Image`].
+    pub fn picture(mut self, image: String) -> Block {
+        self.0.image = image;
+        self
+    }
+    pub fn weapon(self, weapon: &str) -> Block {
+        self.picture(Image::weapon(weapon))
+    }
+    pub fn map(self, map: &str) -> Block {
+        self.picture(Image::map(map))
+    }
+    pub fn icon(self, name: &str) -> Block {
+        self.picture(Image::icon(name))
+    }
+    /// Utility classes, Tailwind's spelling, added to the ones given before.
+    pub fn class(mut self, classes: &str) -> Block {
+        if !self.0.class.is_empty() {
+            self.0.class.push(' ');
+        }
+        self.0.class.push_str(classes.trim());
+        self
+    }
+    /// The accent's colours: the button that does it.
+    pub fn primary(mut self) -> Block {
+        self.0.tone = "primary".into();
+        self
+    }
+    pub fn danger(mut self) -> Block {
+        self.0.tone = "danger".into();
+        self
+    }
+    /// Colours by meaning (good, bad, warn, info, muted).
+    pub fn tone(mut self, t: Tone) -> Block {
+        self.0.tone = t.name().into();
+        self
+    }
+    /// A side's colours.
+    pub fn side(mut self, side: Side) -> Block {
+        self.0.tone = theme(side).into();
+        self
+    }
+    /// Chosen: lit, with a check on cards and tiles (and `selected:` classes on).
+    pub fn active(mut self, on: bool) -> Block {
+        self.0.active = on;
+        self
+    }
+    pub fn disabled(mut self, on: bool) -> Block {
+        self.0.disabled = on;
+        self
+    }
+    pub fn on_click(mut self, a: Action) -> Block {
+        self.0.action = Some(a);
+        self
+    }
+}
+
 /// The window. Sections appear only when used, in this order: tabs, chips, text,
-/// tiles, columns, list rows, grid, pager, footer. One window per player at a time.
+/// blocks, tiles, columns, list rows, grid, pager, footer. One window per player at a time.
 #[derive(Debug, Clone, Default)]
 pub struct Window(pub(crate) spec::Window);
 
@@ -502,6 +652,12 @@ impl Window {
     /// A column of the board (up to 4, side by side, after the tiles).
     pub fn column(mut self, c: Column) -> Window {
         self.0.columns.push(c.0);
+        self
+    }
+    /// A row of blocks (up to 6; up to 10 rows), with the row's own utility
+    /// classes ("" = none): `gap-4`, `mt-6`, `justify-center`. See [`Block`].
+    pub fn blocks(mut self, class: &str, blocks: impl IntoIterator<Item = Block>) -> Window {
+        self.0.blocks.push(BlockRow { class: class.trim().into(), blocks: blocks.into_iter().map(|b| b.0).collect() });
         self
     }
     /// Two big buttons side by side (do it / cancel), after the grid's other rows.
@@ -921,6 +1077,26 @@ mod tests {
         let bytes = rmp_serde::to_vec_named(s).unwrap();
         let back: spec::Window = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!(&back, s);
+    }
+
+    #[test]
+    fn blocks_fill_the_spec() {
+        let w = Window::new("Pick")
+            .blocks("gap-3", [Block::card("M4A1-S").weapon("weapon_m4a1_silencer").subtitle("$2900").active(true).on_click(act("pick", &1u8)), Block::spacer().class("w-1/4")])
+            .blocks("", [Block::bar("Kills", "24", 48.0).class("bg-black/40").class(" rounded-lg "), Block::button("Go").danger(), Block::stat("3", "Wins").side(Side::Ct)]);
+        let b = &w.0.blocks;
+        assert_eq!(b.len(), 2);
+        assert_eq!(b[0].class, "gap-3");
+        let card = &b[0].blocks[0];
+        assert_eq!((card.kind.as_str(), card.image.as_str(), card.sub.as_str()), ("card", "w-m4a1_silencer", "$2900"));
+        assert!(card.active && card.action.is_some());
+        assert_eq!((b[0].blocks[1].kind.as_str(), b[0].blocks[1].class.as_str()), ("spacer", "w-1/4"));
+        let bar = &b[1].blocks[0];
+        assert_eq!((bar.badge.as_str(), bar.percent, bar.class.as_str()), ("24", 48.0, "bg-black/40 rounded-lg"));
+        assert_eq!(b[1].blocks[1].tone, "danger");
+        assert_eq!((b[1].blocks[2].title.as_str(), b[1].blocks[2].sub.as_str(), b[1].blocks[2].tone.as_str()), ("3", "Wins", "ct"));
+        let bytes = rmp_serde::to_vec_named(&w.0).unwrap();
+        assert_eq!(rmp_serde::from_slice::<spec::Window>(&bytes).unwrap(), w.0);
     }
 
     #[test]
