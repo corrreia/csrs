@@ -440,7 +440,7 @@ fn step(slot: i32) {
             w.text = actions::fill(&spec.confirm, &spec, &shown);
             let ok = Cell { label: spec.title.clone(), style: if spec.danger { "danger".into() } else { "primary".into() }, action: Some(host_action("confirm", &())), ..Default::default() };
             let no = Cell { label: l.t("cancel"), action: Some(host_action("cancel", &())), ..Default::default() };
-            w.grid.push(GridRow { title: String::new(), cells: vec![ok, no] });
+            w.grid.push(GridRow { title: String::new(), cells: vec![ok, no], style: GRID_DUO.into() });
             w.footer = chat_usage(&spec);
             ui::show_host_window(slot, w);
             return;
@@ -491,7 +491,7 @@ fn step(slot: i32) {
             }
             cells.extend(skip);
             if !cells.is_empty() {
-                w.grid.push(GridRow { title: String::new(), cells });
+                w.grid.push(GridRow { title: String::new(), cells, ..Default::default() });
             }
         }
         kind::BOOL => {
@@ -500,7 +500,9 @@ fn step(slot: i32) {
                 Cell { label: l.t("no"), action: Some(pick("no", &l.t("no"))), ..Default::default() },
             ];
             cells.extend(skip);
-            w.grid.push(GridRow { title: String::new(), cells });
+            // Just yes and no: two big buttons.
+            let style = if cells.len() == 2 { GRID_DUO.into() } else { String::new() };
+            w.grid.push(GridRow { title: String::new(), cells, style });
         }
         _ => {
             let list: &[csrs_abi::actions::Choice] = if !p.choices.is_empty() { &p.choices } else { &p.presets };
@@ -510,11 +512,15 @@ fn step(slot: i32) {
                 for c in tiles {
                     w.tiles.push(Tile { title: label(c), image: c.image.clone(), action: Some(pick(&c.value, &label(c))), ..Default::default() });
                 }
+                // Weapon pictures read best as cards.
+                if tiles.iter().all(|c| c.image.starts_with("w-")) {
+                    w.tile_style = TILE_CARDS.into();
+                }
                 w.pager = pager(page, pages);
             } else {
                 let (cells, page, pages) = paged(list, page, GRID_ROWS.saturating_sub(1) * GRID_COLS);
                 for chunk in cells.chunks(GRID_COLS) {
-                    w.grid.push(GridRow { title: String::new(), cells: chunk.iter().map(|c| Cell { label: label(c), action: Some(pick(&c.value, &label(c))), ..Default::default() }).collect() });
+                    w.grid.push(GridRow { style: String::new(), title: String::new(), cells: chunk.iter().map(|c| Cell { label: label(c), action: Some(pick(&c.value, &label(c))), ..Default::default() }).collect() });
                 }
                 w.pager = pager(page, pages);
             }
@@ -524,7 +530,7 @@ fn step(slot: i32) {
             }
             cells.extend(skip);
             if !cells.is_empty() {
-                w.grid.push(GridRow { title: String::new(), cells });
+                w.grid.push(GridRow { title: String::new(), cells, ..Default::default() });
             }
             if list.is_empty() {
                 w.text = l.f("type_prompt", &[("title", &p.title)]);
@@ -612,7 +618,7 @@ fn draw_inline(slot: i32, l: &Lang, spec: &ActionSpec, idx: usize, crumbs: Strin
                     }
                 })
                 .collect();
-            w.grid.push(GridRow { title, cells });
+            w.grid.push(GridRow { title, cells, ..Default::default() });
         }
     }
     let ready = rest.iter().zip(&picks).all(|(p, pick)| p.optional || pick.is_some());
@@ -625,7 +631,7 @@ fn draw_inline(slot: i32, l: &Lang, spec: &ActionSpec, idx: usize, crumbs: Strin
     };
     let no = Cell { label: l.t("cancel"), action: Some(host_action("cancel", &())), ..Default::default() };
     // A blank heading sets the buttons that act apart from the choices.
-    w.grid.push(GridRow { title: " ".into(), cells: vec![go, no] });
+    w.grid.push(GridRow { title: " ".into(), cells: vec![go, no], style: GRID_DUO.into() });
     w.footer = chat_usage(spec);
     ui::show_host_window(slot, w);
 }
@@ -660,7 +666,7 @@ fn replace_page(slot: i32, plugin: &str, spec: &ActionSpec) -> bool {
     w.text = l.f("mode_replace_text", &[("mode", &mode), ("this", &crate::modes::title(plugin))]);
     let ok = Cell { label: l.f("mode_replace_button", &[("mode", &mode)]), style: "primary".into(), action: Some(host_action("replace", &())), ..Default::default() };
     let no = Cell { label: l.t("cancel"), action: Some(host_action("cancel", &())), ..Default::default() };
-    w.grid.push(GridRow { title: String::new(), cells: vec![ok, no] });
+    w.grid.push(GridRow { title: String::new(), cells: vec![ok, no], style: GRID_DUO.into() });
     ui::show_host_window(slot, w);
     true
 }

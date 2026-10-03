@@ -29,8 +29,16 @@
 //! ```
 //!
 //! Pool sizes (extra items are dropped): 6 tabs, 8 chips, 8 tiles, 10 rows with 2
-//! buttons each, 6 grid rows of 4 cells, 4 status segments, 8 info lines, 4
-//! toasts, 5 prompt options.
+//! buttons each, 8 grid rows of 4 cells, 4 columns of 3 pictures, 3 header
+//! switch segments, 4 status segments, 8 info lines, 4 toasts, 5 prompt options.
+//!
+//! A window, banner or prompt can take a side's look with `.team(Side::T)`:
+//! warm sand and the T emblem, or steel blue and the CT one. Weapon pictures
+//! read best as cards (`Window::cards`), and a prompt with two options shows
+//! them as two big tiles (`Prompt::yes` / `no` / `side_option` colour them).
+//! Players whose copy of the addon predates these see the plain look: the
+//! theme falls back to the accent, cards to tiles, the header switch to tabs
+//! and columns to list rows (drawn for them when the window has no rows).
 
 use csrs_abi::Bytes;
 pub use csrs_abi::ui::Action;
@@ -41,6 +49,7 @@ pub const MODES: &str = "modes";
 use csrs_abi::ui::{self as spec, *};
 use serde::Serialize;
 
+use crate::teams::Side;
 use crate::{Player, host, private};
 
 /// An action for a click: runs `#[handler] fn <handler>(ctx, payload)`.
@@ -184,6 +193,14 @@ fn tone(t: Option<Tone>) -> String {
     t.map(|t| t.name().to_string()).unwrap_or_default()
 }
 
+/// The wire name of a side's theme ("t", "ct").
+fn theme(side: Side) -> &'static str {
+    match side {
+        Side::T => "t",
+        Side::Ct => "ct",
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Position {
     Left,
@@ -232,6 +249,10 @@ impl Image {
     /// The same, shown whole above the tile's caption (logos, things with transparency).
     pub fn custom_fit(name: &str) -> String {
         format!("c-{name}@fit")
+    }
+    /// A side's emblem, in colour (the game's T and CT marks).
+    pub fn team(side: Side) -> String {
+        format!("f-{}", theme(side))
     }
     /// One of the game's own looping videos as a moving picture: `"linemap"`,
     /// `"speed_lines"`, `"blue"`, `"red"`, `"purple"`, `"pink_ct"`, `"pink_t"`,
@@ -380,14 +401,52 @@ impl Cell {
         self.0.style = "danger".into();
         self
     }
+    /// The button that does it, in the window's colour.
+    pub fn primary(mut self) -> Cell {
+        self.0.style = "primary".into();
+        self
+    }
     pub fn on_click(mut self, a: Action) -> Cell {
         self.0.action = Some(a);
         self
     }
 }
 
+/// A column of the window's board: a heading, up to 3 picture buttons
+/// ([`Tile`]s, shown whole with their caption) and a line at the bottom. Up to
+/// 4 columns side by side: a loadout per round type, a team per column.
+#[derive(Debug, Clone, Default)]
+pub struct Column(spec::Column);
+
+impl Column {
+    pub fn new(title: impl Into<String>) -> Column {
+        Column(spec::Column { title: title.into(), ..Default::default() })
+    }
+    /// A line at the bottom of the column.
+    pub fn subtitle(mut self, s: impl Into<String>) -> Column {
+        self.0.sub = s.into();
+        self
+    }
+    /// A small tag beside the heading ("This round").
+    pub fn badge(mut self, s: impl Into<String>) -> Column {
+        self.0.badge = s.into();
+        self
+    }
+    /// Lit: the one that matters now.
+    pub fn active(mut self, on: bool) -> Column {
+        self.0.active = on;
+        self
+    }
+    /// A picture button (its title and subtitle are the caption; without a
+    /// click it is a plain picture).
+    pub fn item(mut self, t: Tile) -> Column {
+        self.0.items.push(t.0);
+        self
+    }
+}
+
 /// The window. Sections appear only when used, in this order: tabs, chips, text,
-/// tiles, list rows, grid, pager, footer. One window per player at a time.
+/// tiles, columns, list rows, grid, pager, footer. One window per player at a time.
 #[derive(Debug, Clone, Default)]
 pub struct Window(pub(crate) spec::Window);
 
@@ -419,6 +478,35 @@ impl Window {
             Width::Large => "l",
         }
         .into();
+        self
+    }
+    /// A side's look: T (warm sand, the T emblem) or CT (steel blue, the CT
+    /// emblem). Set the matching accent too (orange / blue): it is what players
+    /// with an older copy of the addon see.
+    pub fn team(mut self, side: Side) -> Window {
+        self.0.theme = theme(side).into();
+        self
+    }
+    /// Draw the tiles as picture cards (weapons): a bigger picture that lifts
+    /// on hover, the tile's subtitle shown only on hover (price, type), and a
+    /// check on the active one.
+    pub fn cards(mut self) -> Window {
+        self.0.tile_style = TILE_CARDS.into();
+        self
+    }
+    /// A segment of the small switch in the header (up to 3: "T" / "CT").
+    pub fn switch(mut self, label: impl Into<String>, active: bool, a: Action) -> Window {
+        self.0.switch.push(spec::Tab { label: label.into(), active, action: Some(a) });
+        self
+    }
+    /// A column of the board (up to 4, side by side, after the tiles).
+    pub fn column(mut self, c: Column) -> Window {
+        self.0.columns.push(c.0);
+        self
+    }
+    /// Two big buttons side by side (do it / cancel), after the grid's other rows.
+    pub fn duo(mut self, first: Cell, second: Cell) -> Window {
+        self.0.grid.push(GridRow { title: String::new(), cells: vec![first.0, second.0], style: GRID_DUO.into() });
         self
     }
     /// Keep this window's own position and width when it is opened from the hub
@@ -470,7 +558,7 @@ impl Window {
     }
     /// A line of up to 4 buttons, with an optional heading ("" = none).
     pub fn grid(mut self, heading: impl Into<String>, cells: impl IntoIterator<Item = Cell>) -> Window {
-        self.0.grid.push(GridRow { title: heading.into(), cells: cells.into_iter().map(|c| c.0).collect() });
+        self.0.grid.push(GridRow { title: heading.into(), cells: cells.into_iter().map(|c| c.0).collect(), ..Default::default() });
         self
     }
     /// "‹ label ›" navigation; `None` disables an arrow.
@@ -612,6 +700,11 @@ impl Banner {
         self.0.secs = s;
         self
     }
+    /// A side's look and emblem (keep the matching accent for older addons).
+    pub fn team(mut self, side: Side) -> Banner {
+        self.0.theme = theme(side).into();
+        self
+    }
     pub fn show(&self, p: Player) -> bool {
         send(p, UI_BANNER, &self.0)
     }
@@ -635,7 +728,38 @@ impl Prompt {
     /// An option with right-aligned text (e.g. a vote count), a bar (0..=100) and whether
     /// it is the player's current choice.
     pub fn option_with(mut self, label: impl Into<String>, count: impl Into<String>, percent: f32, chosen: bool, a: Action) -> Prompt {
-        self.0.options.push(PromptOption { label: label.into(), count: count.into(), percent, active: chosen, disabled: false, action: Some(a) });
+        self.0.options.push(PromptOption { label: label.into(), count: count.into(), percent, active: chosen, action: Some(a), ..Default::default() });
+        self
+    }
+    /// The picture and colour of the option just added. A prompt with two
+    /// options shows them as two big tiles: these say what each one means.
+    pub fn styled(mut self, image: String, t: Option<Tone>) -> Prompt {
+        if let Some(o) = self.0.options.last_mut() {
+            o.icon = image;
+            o.tone = tone(t);
+        }
+        self
+    }
+    /// An option that says yes (a green tile with a check).
+    pub fn yes(self, label: impl Into<String>, a: Action) -> Prompt {
+        self.option(label, a).styled(Image::icon("check"), Some(Tone::Good))
+    }
+    /// An option that says no (a red tile with a cross).
+    pub fn no(self, label: impl Into<String>, a: Action) -> Prompt {
+        self.option(label, a).styled(Image::icon("cancel"), Some(Tone::Bad))
+    }
+    /// An option that picks a side (its colour and emblem).
+    pub fn side_option(mut self, side: Side, label: impl Into<String>, a: Action) -> Prompt {
+        self = self.option(label, a);
+        if let Some(o) = self.0.options.last_mut() {
+            o.icon = Image::team(side);
+            o.tone = theme(side).into();
+        }
+        self
+    }
+    /// A side's look (keep the matching accent for older addons).
+    pub fn team(mut self, side: Side) -> Prompt {
+        self.0.theme = theme(side).into();
         self
     }
     pub fn footer(mut self, s: impl Into<String>) -> Prompt {
@@ -792,9 +916,42 @@ mod tests {
         assert_eq!(s.rows[0].actions[0].action.as_ref().unwrap().payload, rmp_serde::to_vec(&7u32).unwrap());
         assert!(s.grid[0].cells[0].active);
         assert!(s.pager.as_ref().unwrap().prev.is_none());
+        assert!(s.theme.is_empty() && s.tile_style.is_empty() && s.columns.is_empty(), "plain unless asked");
         // Round trip through the wire format.
         let bytes = rmp_serde::to_vec_named(s).unwrap();
         let back: spec::Window = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(&back, s);
+    }
+
+    #[test]
+    fn themes_cards_columns_and_two_option_prompts() {
+        let w = Window::new("Guns")
+            .team(Side::Ct)
+            .cards()
+            .switch("T", false, act0("t"))
+            .switch("CT", true, act0("ct"))
+            .column(Column::new("Full buy").badge("This round").active(true).item(Tile::new("M4A4").weapon("m4a1").on_click(act0("pick"))))
+            .duo(Cell::new("Do it").primary(), Cell::new("Cancel"));
+        let s = &w.0;
+        assert_eq!((s.theme.as_str(), s.tile_style.as_str()), ("ct", "card"));
+        assert_eq!(s.switch.iter().map(|t| (t.label.as_str(), t.active)).collect::<Vec<_>>(), vec![("T", false), ("CT", true)]);
+        assert_eq!(s.columns[0].items[0].image, "w-m4a1");
+        assert!(s.columns[0].active && s.columns[0].badge == "This round");
+        assert_eq!((s.grid[0].style.as_str(), s.grid[0].cells[0].style.as_str()), ("duo", "primary"));
+        let pr = Prompt::new("Stay or switch?").team(Side::T).yes("Stay", act0("stay")).side_option(Side::Ct, "Switch", act0("switch"));
+        assert_eq!(pr.0.theme, "t");
+        assert_eq!((pr.0.options[0].icon.as_str(), pr.0.options[0].tone.as_str()), ("i-check", "good"));
+        assert_eq!((pr.0.options[1].icon.as_str(), pr.0.options[1].tone.as_str()), ("f-ct", "ct"));
+        assert_eq!(Banner::new("Retake").team(Side::Ct).0.theme, "ct");
+        // An older host (or plugin) without these fields reads the rest.
+        #[derive(Serialize)]
+        struct Old {
+            title: &'static str,
+            accent: &'static str,
+        }
+        let w: spec::Window = rmp_serde::from_slice(&rmp_serde::to_vec_named(&Old { title: "x", accent: "blue" }).unwrap()).unwrap();
+        assert!(w.theme.is_empty() && w.switch.is_empty() && w.columns.is_empty());
+        let back: spec::Window = rmp_serde::from_slice(&rmp_serde::to_vec_named(s).unwrap()).unwrap();
         assert_eq!(&back, s);
     }
 

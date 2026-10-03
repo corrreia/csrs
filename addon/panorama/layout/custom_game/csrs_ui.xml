@@ -7,7 +7,7 @@
 	<Panel class="ui-screen" hittest="false">
 		<Panel id="ui" class="ui-root" hittest="false">
 			<Panel id="st" class="ui-st" hittest="false"><Label id="st_badge" class="ui-st-badge" text="{s:st_b}" /><Label id="st0" class="ui-st-seg" text="{s:st0}" /><Label id="st1" class="ui-st-seg" text="{s:st1}" /><Label id="st2" class="ui-st-seg" text="{s:st2}" /><Label id="st3" class="ui-st-seg" text="{s:st3}" /><Label id="st_hint" class="ui-st-hint" text="{s:st_h}" /></Panel>
-			<Panel id="banner" class="ui-banner" hittest="false"><Label class="ui-banner-title" text="{s:bn_t}" /><Label class="ui-banner-sub" text="{s:bn_s}" /></Panel>
+			<Panel id="banner" class="ui-banner" hittest="false"><Panel class="ui-bn-mark" /><Panel class="ui-bn-text"><Label class="ui-banner-title" text="{s:bn_t}" /><Label class="ui-banner-sub" text="{s:bn_s}" /></Panel></Panel>
 			<Panel id="info" class="ui-info" hittest="false">
 				<Label id="i_title" class="ui-info-title" text="{s:i_title}" />
 				<Panel id="il0" class="ui-info-line"><Label class="ui-info-key" text="{s:ik0}" /><Label class="ui-info-val" text="{s:iv0}" /></Panel>
@@ -27,18 +27,21 @@
 				<Panel id="toast3" class="ui-toast"><Panel class="ui-toast-edge" /><Panel class="ui-toast-text"><Label class="ui-toast-title" text="{s:tt3}" /><Label class="ui-toast-msg" text="{s:tx3}" /></Panel></Panel>
 			</Panel>
 			<Panel id="vote" class="ui-vote" hittest="true">
-				<Label class="ui-vote-q" text="{s:v_q}" />
+				<Panel class="ui-vote-head"><Panel class="ui-vote-mark" /><Label class="ui-vote-q" text="{s:v_q}" /></Panel>
 				<Button id="vopt0" class="ui-vopt"><Panel id="vopt0_bar" class="ui-vopt-bar" /><Label class="ui-vopt-lbl" text="{s:vo0}" /><Label class="ui-vopt-count" text="{s:vc0}" /></Button>
 				<Button id="vopt1" class="ui-vopt"><Panel id="vopt1_bar" class="ui-vopt-bar" /><Label class="ui-vopt-lbl" text="{s:vo1}" /><Label class="ui-vopt-count" text="{s:vc1}" /></Button>
 				<Button id="vopt2" class="ui-vopt"><Panel id="vopt2_bar" class="ui-vopt-bar" /><Label class="ui-vopt-lbl" text="{s:vo2}" /><Label class="ui-vopt-count" text="{s:vc2}" /></Button>
 				<Button id="vopt3" class="ui-vopt"><Panel id="vopt3_bar" class="ui-vopt-bar" /><Label class="ui-vopt-lbl" text="{s:vo3}" /><Label class="ui-vopt-count" text="{s:vc3}" /></Button>
 				<Button id="vopt4" class="ui-vopt"><Panel id="vopt4_bar" class="ui-vopt-bar" /><Label class="ui-vopt-lbl" text="{s:vo4}" /><Label class="ui-vopt-count" text="{s:vc4}" /></Button>
+				<Panel class="ui-duo"><Button id="vduo0" class="ui-duo-opt"><Panel class="ui-glow" /><Panel id="vduo0_ic" class="ui-duo-ic" /><Label class="ui-duo-lbl" text="{s:vo0}" /><Label class="ui-duo-count" text="{s:vc0}" /><Panel class="ui-duo-track"><Panel id="vduo0_bar" class="ui-duo-bar" /></Panel></Button><Button id="vduo1" class="ui-duo-opt"><Panel class="ui-glow" /><Panel id="vduo1_ic" class="ui-duo-ic" /><Label class="ui-duo-lbl" text="{s:vo1}" /><Label class="ui-duo-count" text="{s:vc1}" /><Panel class="ui-duo-track"><Panel id="vduo1_bar" class="ui-duo-bar" /></Panel></Button></Panel>
 				<Label class="ui-vote-foot" text="{s:v_foot}" />
 			</Panel>
 			<Panel id="win" class="ui-win" hittest="true">
 				<Panel class="ui-head">
 					<Button id="win_back" class="ui-back"><Label class="ui-glyph" text="&#x2039;" /></Button>
+					<Panel class="ui-mark" hittest="false" />
 					<Panel class="ui-head-text"><Label class="ui-title" text="{s:w_title}" /><Label class="ui-sub" text="{s:w_sub}" /></Panel>
+					<Panel id="w_switch" class="ui-switch"><Button id="sw0" class="ui-sw"><Label class="ui-sw-lbl" text="{s:sw0}" /></Button><Button id="sw1" class="ui-sw"><Label class="ui-sw-lbl" text="{s:sw1}" /></Button><Button id="sw2" class="ui-sw"><Label class="ui-sw-lbl" text="{s:sw2}" /></Button></Panel>
 					<Button id="win_close" class="ui-close"><Label class="ui-glyph" text="&#x2715;" /></Button>
 				</Panel>
 				<Panel id="w_tabs" class="ui-tabs">
@@ -62,17 +65,23 @@
 				<Label id="w_text" class="ui-text" text="{s:w_text}" />
 				<Panel id="w_tiles" class="ui-tiles">
 					<Panel class="ui-tile-row">
-						<Button id="tile0" class="ui-tile"><Panel id="tile0_img" class="ui-tile-img" /><Label id="tile0_gl" class="ui-tile-glyph" text="{s:tgl0}" /><Panel class="ui-tile-shade" /><Label class="ui-tile-title" text="{s:ti0}" /><Label class="ui-tile-sub" text="{s:ts0}" /><Panel class="ui-tile-x" /></Button>
-						<Button id="tile1" class="ui-tile"><Panel id="tile1_img" class="ui-tile-img" /><Label id="tile1_gl" class="ui-tile-glyph" text="{s:tgl1}" /><Panel class="ui-tile-shade" /><Label class="ui-tile-title" text="{s:ti1}" /><Label class="ui-tile-sub" text="{s:ts1}" /><Panel class="ui-tile-x" /></Button>
-						<Button id="tile2" class="ui-tile"><Panel id="tile2_img" class="ui-tile-img" /><Label id="tile2_gl" class="ui-tile-glyph" text="{s:tgl2}" /><Panel class="ui-tile-shade" /><Label class="ui-tile-title" text="{s:ti2}" /><Label class="ui-tile-sub" text="{s:ts2}" /><Panel class="ui-tile-x" /></Button>
-						<Button id="tile3" class="ui-tile"><Panel id="tile3_img" class="ui-tile-img" /><Label id="tile3_gl" class="ui-tile-glyph" text="{s:tgl3}" /><Panel class="ui-tile-shade" /><Label class="ui-tile-title" text="{s:ti3}" /><Label class="ui-tile-sub" text="{s:ts3}" /><Panel class="ui-tile-x" /></Button>
+						<Button id="tile0" class="ui-tile"><Panel id="tile0_img" class="ui-tile-img" /><Label id="tile0_gl" class="ui-tile-glyph" text="{s:tgl0}" /><Panel class="ui-tile-shade" /><Panel class="ui-glow" /><Label class="ui-tile-title" text="{s:ti0}" /><Label class="ui-tile-sub" text="{s:ts0}" /><Panel class="ui-tile-x" /><Panel class="ui-check" /></Button>
+						<Button id="tile1" class="ui-tile"><Panel id="tile1_img" class="ui-tile-img" /><Label id="tile1_gl" class="ui-tile-glyph" text="{s:tgl1}" /><Panel class="ui-tile-shade" /><Panel class="ui-glow" /><Label class="ui-tile-title" text="{s:ti1}" /><Label class="ui-tile-sub" text="{s:ts1}" /><Panel class="ui-tile-x" /><Panel class="ui-check" /></Button>
+						<Button id="tile2" class="ui-tile"><Panel id="tile2_img" class="ui-tile-img" /><Label id="tile2_gl" class="ui-tile-glyph" text="{s:tgl2}" /><Panel class="ui-tile-shade" /><Panel class="ui-glow" /><Label class="ui-tile-title" text="{s:ti2}" /><Label class="ui-tile-sub" text="{s:ts2}" /><Panel class="ui-tile-x" /><Panel class="ui-check" /></Button>
+						<Button id="tile3" class="ui-tile"><Panel id="tile3_img" class="ui-tile-img" /><Label id="tile3_gl" class="ui-tile-glyph" text="{s:tgl3}" /><Panel class="ui-tile-shade" /><Panel class="ui-glow" /><Label class="ui-tile-title" text="{s:ti3}" /><Label class="ui-tile-sub" text="{s:ts3}" /><Panel class="ui-tile-x" /><Panel class="ui-check" /></Button>
 					</Panel>
 					<Panel class="ui-tile-row">
-						<Button id="tile4" class="ui-tile"><Panel id="tile4_img" class="ui-tile-img" /><Label id="tile4_gl" class="ui-tile-glyph" text="{s:tgl4}" /><Panel class="ui-tile-shade" /><Label class="ui-tile-title" text="{s:ti4}" /><Label class="ui-tile-sub" text="{s:ts4}" /><Panel class="ui-tile-x" /></Button>
-						<Button id="tile5" class="ui-tile"><Panel id="tile5_img" class="ui-tile-img" /><Label id="tile5_gl" class="ui-tile-glyph" text="{s:tgl5}" /><Panel class="ui-tile-shade" /><Label class="ui-tile-title" text="{s:ti5}" /><Label class="ui-tile-sub" text="{s:ts5}" /><Panel class="ui-tile-x" /></Button>
-						<Button id="tile6" class="ui-tile"><Panel id="tile6_img" class="ui-tile-img" /><Label id="tile6_gl" class="ui-tile-glyph" text="{s:tgl6}" /><Panel class="ui-tile-shade" /><Label class="ui-tile-title" text="{s:ti6}" /><Label class="ui-tile-sub" text="{s:ts6}" /><Panel class="ui-tile-x" /></Button>
-						<Button id="tile7" class="ui-tile"><Panel id="tile7_img" class="ui-tile-img" /><Label id="tile7_gl" class="ui-tile-glyph" text="{s:tgl7}" /><Panel class="ui-tile-shade" /><Label class="ui-tile-title" text="{s:ti7}" /><Label class="ui-tile-sub" text="{s:ts7}" /><Panel class="ui-tile-x" /></Button>
+						<Button id="tile4" class="ui-tile"><Panel id="tile4_img" class="ui-tile-img" /><Label id="tile4_gl" class="ui-tile-glyph" text="{s:tgl4}" /><Panel class="ui-tile-shade" /><Panel class="ui-glow" /><Label class="ui-tile-title" text="{s:ti4}" /><Label class="ui-tile-sub" text="{s:ts4}" /><Panel class="ui-tile-x" /><Panel class="ui-check" /></Button>
+						<Button id="tile5" class="ui-tile"><Panel id="tile5_img" class="ui-tile-img" /><Label id="tile5_gl" class="ui-tile-glyph" text="{s:tgl5}" /><Panel class="ui-tile-shade" /><Panel class="ui-glow" /><Label class="ui-tile-title" text="{s:ti5}" /><Label class="ui-tile-sub" text="{s:ts5}" /><Panel class="ui-tile-x" /><Panel class="ui-check" /></Button>
+						<Button id="tile6" class="ui-tile"><Panel id="tile6_img" class="ui-tile-img" /><Label id="tile6_gl" class="ui-tile-glyph" text="{s:tgl6}" /><Panel class="ui-tile-shade" /><Panel class="ui-glow" /><Label class="ui-tile-title" text="{s:ti6}" /><Label class="ui-tile-sub" text="{s:ts6}" /><Panel class="ui-tile-x" /><Panel class="ui-check" /></Button>
+						<Button id="tile7" class="ui-tile"><Panel id="tile7_img" class="ui-tile-img" /><Label id="tile7_gl" class="ui-tile-glyph" text="{s:tgl7}" /><Panel class="ui-tile-shade" /><Panel class="ui-glow" /><Label class="ui-tile-title" text="{s:ti7}" /><Label class="ui-tile-sub" text="{s:ts7}" /><Panel class="ui-tile-x" /><Panel class="ui-check" /></Button>
 					</Panel>
+				</Panel>
+				<Panel id="w_cols" class="ui-cols">
+					<Panel id="col0" class="ui-col"><Panel class="ui-col-head"><Label class="ui-col-title" text="{s:ch0}" /><Label id="col0_b" class="ui-col-badge" text="{s:cb0}" /></Panel><Panel class="ui-col-items"><Button id="colit0_0" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit0_0_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit0_0}" /><Label class="ui-col-it-sub" text="{s:cis0_0}" /></Button><Button id="colit0_1" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit0_1_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit0_1}" /><Label class="ui-col-it-sub" text="{s:cis0_1}" /></Button><Button id="colit0_2" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit0_2_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit0_2}" /><Label class="ui-col-it-sub" text="{s:cis0_2}" /></Button></Panel><Label id="col0_s" class="ui-col-sub" text="{s:cs0}" /></Panel>
+					<Panel id="col1" class="ui-col"><Panel class="ui-col-head"><Label class="ui-col-title" text="{s:ch1}" /><Label id="col1_b" class="ui-col-badge" text="{s:cb1}" /></Panel><Panel class="ui-col-items"><Button id="colit1_0" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit1_0_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit1_0}" /><Label class="ui-col-it-sub" text="{s:cis1_0}" /></Button><Button id="colit1_1" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit1_1_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit1_1}" /><Label class="ui-col-it-sub" text="{s:cis1_1}" /></Button><Button id="colit1_2" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit1_2_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit1_2}" /><Label class="ui-col-it-sub" text="{s:cis1_2}" /></Button></Panel><Label id="col1_s" class="ui-col-sub" text="{s:cs1}" /></Panel>
+					<Panel id="col2" class="ui-col"><Panel class="ui-col-head"><Label class="ui-col-title" text="{s:ch2}" /><Label id="col2_b" class="ui-col-badge" text="{s:cb2}" /></Panel><Panel class="ui-col-items"><Button id="colit2_0" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit2_0_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit2_0}" /><Label class="ui-col-it-sub" text="{s:cis2_0}" /></Button><Button id="colit2_1" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit2_1_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit2_1}" /><Label class="ui-col-it-sub" text="{s:cis2_1}" /></Button><Button id="colit2_2" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit2_2_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit2_2}" /><Label class="ui-col-it-sub" text="{s:cis2_2}" /></Button></Panel><Label id="col2_s" class="ui-col-sub" text="{s:cs2}" /></Panel>
+					<Panel id="col3" class="ui-col"><Panel class="ui-col-head"><Label class="ui-col-title" text="{s:ch3}" /><Label id="col3_b" class="ui-col-badge" text="{s:cb3}" /></Panel><Panel class="ui-col-items"><Button id="colit3_0" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit3_0_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit3_0}" /><Label class="ui-col-it-sub" text="{s:cis3_0}" /></Button><Button id="colit3_1" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit3_1_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit3_1}" /><Label class="ui-col-it-sub" text="{s:cis3_1}" /></Button><Button id="colit3_2" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit3_2_img" class="ui-col-img" /><Label class="ui-col-it-title" text="{s:cit3_2}" /><Label class="ui-col-it-sub" text="{s:cis3_2}" /></Button></Panel><Label id="col3_s" class="ui-col-sub" text="{s:cs3}" /></Panel>
 				</Panel>
 				<Panel id="w_list" class="ui-list">
 					<Panel id="row0" class="ui-row"><Button id="row0_hit" class="ui-row-hit"><Panel id="row0_ic" class="ui-ic" /><Panel class="ui-row-text"><Label class="ui-row-title" text="{s:r0}" /><Label class="ui-row-sub" text="{s:rs0}" /></Panel><Label class="ui-row-meta" text="{s:rm0}" /></Button><Button id="row0_a0" class="ui-row-act"><Label class="ui-row-act-lbl" text="{s:ra0_0}" /></Button><Button id="row0_a1" class="ui-row-act"><Label class="ui-row-act-lbl" text="{s:ra0_1}" /></Button></Panel>
@@ -99,7 +108,7 @@
 				<Panel id="w_pager" class="ui-pager"><Button id="pg_prev" class="ui-pg-btn"><Label class="ui-glyph" text="&#x2039;" /></Button><Label class="ui-pg-info" text="{s:w_page}" /><Button id="pg_next" class="ui-pg-btn"><Label class="ui-glyph" text="&#x203a;" /></Button></Panel>
 				<Label id="w_foot" class="ui-foot" text="{s:w_foot}" />
 			</Panel>
-			<Label id="build" class="ui-build" text="csrs ui 6cca8f8a" hittest="false" />
+			<Label id="build" class="ui-build" text="csrs ui ce8d3f8b" hittest="false" />
 		</Panel>
 	</Panel>
 </root>
