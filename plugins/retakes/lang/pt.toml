@@ -19,7 +19,7 @@ must_be_alive = "Tens de estar vivo (e no mapa) para isso."
 
 # rondas
 round_pistol = "Ronda de pistolas"
-round_force = "Compra forçada"
+round_force = "Meia compra"
 round_full = "Compra completa"
 round_announce = "{gold}Local {site}{default} · {type} · {lightred}{t} T{default} contra {blue}{ct} CT{default}"
 banner_defend = "Defende o {site}"
@@ -146,31 +146,9 @@ view_reset_sub = "Apaga as alterações deste mapa e usa as posições que vêm 
 "action.retakeresetspawns.summary" = "Volta às posições que vêm com o plugin para este mapa (as posições editadas deste mapa são apagadas)."
 "action.retakeresetspawns.confirm" = "Apagar as posições editadas deste mapa e usar as que vêm com o plugin?"
 
-# guns (csrs::guns)
+# lados (o texto do menu de armas vem com o csrs::guns; uma chave guns_* aqui substitui-o)
 side_t = "T"
 side_ct = "CT"
-guns_title = "Armas"
-guns_subtitle = "O que recebes em cada tipo de ronda"
-guns_footer = "As escolhas contam a partir da próxima ronda."
-guns_side_t = "Terrorista"
-guns_side_ct = "Contra-Terrorista"
-guns_random = "Aleatória"
-guns_set = "{side} · {slot}: {green}{weapon}{default}."
-guns_set_many = "{green}{weapon}{default} para {where}."
-guns_sniper = "Sniper"
-guns_sniper_set = "Sniper: {green}{sniper}{default}."
-guns_not_handed = "{weapon} não é dada neste modo."
-guns_unknown = "Arma desconhecida. Usa {green}!guns{default} para o menu."
-guns_slot_full = "Espingarda (compra completa)"
-guns_slot_force = "Arma (compra forçada)"
-guns_slot_secondary = "Pistola"
-guns_slot_pistolround = "Pistola (ronda de pistolas)"
-guns_sniper_none = "Sem sniper"
-guns_sniper_awp = "AWP"
-guns_sniper_ssg08 = "Scout"
-guns_sniper_any = "AWP ou scout"
-guns_summary = "{full} · {force}"
-guns_summary_sniper = "{sniper}"
 
 # início da ronda, defuse instantâneo
 center_sub = "{type} · {t} T vs {ct} CT"
@@ -180,9 +158,9 @@ instant_threat = "Fogo ou granada perto da bomba: ainda sem defuse instantâneo.
 instant_wait_kit = "Sem kit não dá tempo: um colega com kit ainda consegue."
 
 "action.guns" = "Armas"
-"action.guns.summary" = "As tuas armas para cada tipo de ronda: espingarda, compra forçada, pistolas, sniper."
+"action.guns.summary" = "As tuas armas por lado e tipo de ronda: ronda de pistolas, meia compra, compra completa, sniper."
 "action.gun" = "Escolher arma"
-"action.gun.summary" = "Uma arma pelo nome passa a ser a tua escolha em todas as rondas que a dão (!gun ak, !gun deagle ct, !gun awp)."
+"action.gun.summary" = "Uma arma pelo nome passa a ser a tua escolha em todos os tipos de ronda que a dão (!gun ak, !gun deagle ct, !gun awp)."
 "action.gun.weapon" = "Arma"
 "action.gun.side" = "Lado (vazio: os dois)"
 "action.awp" = "Sniper"

@@ -5,7 +5,7 @@ use csrs::prelude::*;
 
 use csrs::teams::{Ratio, Rotation, Side};
 use csrs::weapons::Armor;
-use csrs::weapons::alloc::{SideTier, Table, Tier};
+use csrs::weapons::alloc::{self, RoundType, SideTier, Table, Tier};
 
 use crate::stats::Rules;
 
@@ -45,10 +45,14 @@ pub struct Settings {
     pub freeze_secs: u32,
     /// Show the site in the middle of the screen at the start of a round.
     pub site_center: bool,
+    /// How: "vanilla" (the game's own "Retake Site A!" / "Defend Site A!",
+    /// in each player's language) or "html" (the bombsite picture, our text
+    /// in the side's colour, the round type and the player counts).
+    pub site_style: String,
     /// Seconds the site stays in the middle of the screen.
     pub site_center_secs: u32,
-    /// Picture above "Retake A" in the middle of the screen; {site} is a or
-    /// b. A panorama image (file://{images}/...) or an http(s) URL; empty: none.
+    /// site_style = "html": the picture above "Retake A"; {site} is a or b. A
+    /// panorama image (file://{images}/...) or an http(s) URL; empty: none.
     pub site_image: String,
     /// Seconds the round's banner stays up (players without the site badge).
     pub round_banner_secs: f32,
@@ -73,11 +77,11 @@ pub struct Settings {
     pub ui_info: bool,
     /// The first rounds of a session are pistol rounds.
     pub pistol_rounds: u32,
-    /// After them: "mixed" (random with the weights below), "pistol", "force" or "full".
+    /// After them: "mixed" (random with the weights below), "pistol", "force" (half buys) or "full".
     pub round_types: String,
     /// Weight of pistol rounds in "mixed".
     pub weight_pistol: u32,
-    /// Weight of force-buy rounds in "mixed".
+    /// Weight of half-buy (force) rounds in "mixed".
     pub weight_force: u32,
     /// Weight of full-buy rounds in "mixed".
     pub weight_full: u32,
@@ -91,19 +95,19 @@ pub struct Settings {
     pub pistol_grenades: u32,
     /// Pistol round: percent of CTs with a defuse kit.
     pub pistol_kits_percent: u32,
-    /// Force buy: T primaries.
+    /// Half buy (force): T primaries.
     pub force_t_primary: Vec<String>,
-    /// Force buy: CT primaries.
+    /// Half buy: CT primaries.
     pub force_ct_primary: Vec<String>,
-    /// Force buy: T pistols.
+    /// Half buy: T pistols.
     pub force_t_secondary: Vec<String>,
-    /// Force buy: CT pistols.
+    /// Half buy: CT pistols.
     pub force_ct_secondary: Vec<String>,
-    /// Force buy armour: "none", "kevlar" or "helmet".
+    /// Half buy armour: "none", "kevlar" or "helmet".
     pub force_armor: String,
-    /// Force buy: grenades per player.
+    /// Half buy: grenades per player.
     pub force_grenades: u32,
-    /// Force buy: percent of CTs with a defuse kit.
+    /// Half buy: percent of CTs with a defuse kit.
     pub force_kits_percent: u32,
     /// Full buy: T primaries.
     pub full_t_primary: Vec<String>,
@@ -121,7 +125,7 @@ pub struct Settings {
     pub full_kits_percent: u32,
     /// Full buy: sniper rifles per team, for players who want one (!guns, !awp).
     pub full_awps: u32,
-    /// Force buy: sniper rifles per team.
+    /// Half buy: sniper rifles per team.
     pub force_awps: u32,
     /// The sniper rifle handed out as "the AWP".
     pub awp_weapon: String,
@@ -169,6 +173,7 @@ impl Default for Settings {
             setup_delay_ms: 100,
             freeze_secs: 4,
             site_center: true,
+            site_style: "vanilla".into(),
             site_center_secs: 4,
             site_image: "file://{images}/icons/ui/map_bombzone_{site}.svg".into(),
             round_banner_secs: 4.0,
@@ -279,6 +284,16 @@ impl Settings {
             scout: self.scout_weapon.clone(),
             sniper_percent: self.sniper_percent.min(100),
         }
+    }
+
+    /// The round types a session can have (the guns menu offers these).
+    pub fn played(&self) -> Vec<RoundType> {
+        alloc::played(self.pistol_rounds, &self.round_types, [self.weight_pistol, self.weight_force, self.weight_full])
+    }
+
+    /// The site badge's look (unknown names: vanilla).
+    pub fn badge_style(&self) -> csrs::bomb::BadgeStyle {
+        csrs::bomb::BadgeStyle::parse(&self.site_style).unwrap_or_default()
     }
 
     pub fn bomb_rules(&self) -> csrs::bomb::Rules {

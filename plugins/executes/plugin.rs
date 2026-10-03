@@ -31,13 +31,16 @@
 //!
 //! Built on the SDK: `csrs::teams` (queue, ratio, rotation, scrambles),
 //! `csrs::spawns` (spots, per-map files, teleports), `csrs::weapons::alloc`
-//! (round types, item lists, AWPs), `csrs::grenades` (scripted throws; the
+//! (round types, item lists, AWPs), `csrs::guns` (the `!guns` menu shared
+//! with retakes, modelled on yonilerner's cs2-retakes-allocator, GPL-3.0;
+//! no code taken), `csrs::bomb` (the site badge), `csrs::grenades` (scripted throws; the
 //! factory signatures are in the core's gamedata) and `csrs::cfgfile`.
 
 use csrs::action::{Choice, Link, Row, View};
 use csrs::prelude::*;
+use csrs::teams::Side;
 use csrs::ui::MenuEntry;
-use csrs::{cfgfile, spawns};
+use csrs::{cfgfile, guns, spawns};
 
 mod config;
 mod editor;
@@ -63,6 +66,10 @@ pub const KEY: &str = "executes";
 /// Folder of the per-map scenario files, in the data folder (the admins') and
 /// in the plugin's own folder (the bundled ones, `<plugin>/scenarios/<map>.toml`).
 pub const FOLDER: &str = "scenarios";
+
+/// Namespace of players' weapon choices (`weapons::Prefs`): none, so the
+/// store key is `prefs.<steamid>`.
+pub const PREFS: &str = "";
 
 const K_ACTIVE: &str = "active";
 const K_SCENARIOS: &str = "scenarios";
@@ -409,6 +416,58 @@ fn join(ctx: &mut Ctx) -> Result<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Guns (csrs::guns: the same menu as retakes)
+// ---------------------------------------------------------------------------
+
+/// The guns menu of executes: a profile per side and round type, from the
+/// loadout lists; it opens on this round's type.
+pub fn guns_menu(ctx: &Ctx) -> guns::Guns {
+    let cfg = config::get(ctx);
+    let r = game::round(ctx);
+    guns::Guns::new(PREFS, cfg.table(), "guns_click").rounds(cfg.played()).now(r.scenario.is_some().then_some(r.kind))
+}
+
+/// Every weapon and sniper choice, for the `!gun` form.
+pub fn gun_choices(ctx: &Ctx) -> Vec<Choice> {
+    guns::weapon_choices(&guns_menu(ctx))
+}
+
+/// Your weapons per side and round type: pistol round, half buy, full buy, sniper.
+#[action(group = "play", image = "i-loadout", order = 3, player_only, close, title = "Guns", aliases = "exguns,weapons")]
+fn guns(ctx: &mut Ctx) -> Result<String> {
+    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    guns::open(ctx, p, &guns_menu(ctx));
+    Ok(String::new())
+}
+
+/// Choose a weapon by name: it becomes your choice on every round type that
+/// hands it out (`!gun ak`, `!gun deagle ct`, `!gun awp`).
+#[action(group = "play", image = "w-ak47", order = 4, player_only, title = "Choose a weapon")]
+fn gun(
+    ctx: &mut Ctx,
+    #[param(title = "Weapon", presets_from = "gun_choices")] weapon: String,
+    #[param(title = "Side (skip: both)", choices = "t,ct")] side: Option<String>,
+) -> Result<String> {
+    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    let side = side.as_deref().and_then(Side::parse);
+    Ok(guns::describe(ctx, p, &guns::set_by_name(ctx, p, &guns_menu(ctx), &weapon, side))?)
+}
+
+/// The sniper rifle you want when one is handed out (on full buys).
+#[action(group = "play", image = "w-awp", order = 5, player_only, title = "Sniper", aliases = "exawp,sniper")]
+fn awp(ctx: &mut Ctx, #[param(title = "Sniper (skip: switch the AWP)", choices = "none,awp,ssg08,any")] choice: Option<String>) -> Result<String> {
+    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    Ok(guns::sniper(ctx, p, &guns_menu(ctx), choice.as_deref())?)
+}
+
+#[handler]
+fn guns_click(ctx: &mut Ctx, c: guns::Click) {
+    if let Some(p) = ctx.caller().player() {
+        guns::click(ctx, p, &guns_menu(ctx), c);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Exports (the game-mode convention)
 // ---------------------------------------------------------------------------
 
@@ -501,6 +560,9 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
             _ => t("ui_hub_waiting", &[]),
         };
         v.push(MenuEntry::action(t("ui_hub_executes", &[]), "info").id("executes").subtitle(sub).icon("bomb_c4").highlight(true).order(0));
+        // Your guns: what you get on this round type.
+        let side = csrs::teams::side_of(p).unwrap_or(Side::T);
+        v.push(MenuEntry::action(t("ui_hub_guns", &[]), "guns").id("guns").subtitle(guns::summary(ctx, p, &guns_menu(ctx), side)).icon("loadout").order(1));
     }
     v.push(MenuEntry::group(t("ui_hub_admin", &[]), "admin").id("executes_admin").subtitle(t("ui_hub_admin_sub", &[])).section("admin").icon("edit"));
     v
@@ -630,6 +692,39 @@ mod tests {
         }
         assert!(n >= 18, "found only {n} actions");
         assert_eq!(n, csrs::__private::ACTIONS.len(), "every action was checked");
+    }
+
+    /// !guns offers what the loadout lists hand out, and the round's loadout is what was chosen.
+    #[test]
+    fn guns_follow_the_loadout_lists() {
+        use csrs::rng::Rng;
+        use csrs::teams::Side;
+        use csrs::weapons::alloc::{self, GunSlot, Seat};
+        use csrs::weapons::{Prefs, SniperPref};
+        let t = TestServer::start();
+        let p = t.player("Player");
+        let out = t.action(p, "gun", &["ssg08", "t"]);
+        assert!(out.ok && out.message.contains("Half buy"), "the scout is a half-buy gun here: {}", out.message);
+        let out = t.action(p, "gun", &["deagle"]);
+        assert!(out.ok, "{}", out.message);
+        assert!(!t.action(p, "gun", &["negev"]).ok);
+        assert!(t.action(p, "awp", &[]).ok);
+        assert!(t.action(p, "guns", &[]).ok);
+        let prefs = t.run(|ctx| Prefs::load(ctx, super::PREFS, p));
+        assert_eq!(prefs.gun(Side::T, GunSlot::Force), "weapon_ssg08");
+        assert_eq!(prefs.gun(Side::Ct, GunSlot::ForcePistol), "weapon_deagle");
+        assert_eq!(prefs.sniper_choice(), SniperPref::Awp);
+        let cfg = super::config::Settings::default();
+        let table = csrs::weapons::alloc::Table { sniper_percent: 100, ..cfg.table() };
+        assert_eq!(cfg.played(), RoundType::ALL.to_vec());
+        let seat = [Seat { id: 1, side: Side::T, prefs }];
+        for seed in 0..10 {
+            let force = &alloc::allocate(&table, RoundType::Force, &seat, &mut Rng::new(seed))[0].1;
+            assert_eq!((force.primary.as_deref(), force.secondary.as_deref()), (Some("weapon_ssg08"), Some("weapon_deagle")));
+            assert!(force.extras.iter().any(|e| e == "weapon_flashbang"));
+            let full = &alloc::allocate(&table, RoundType::Full, &seat, &mut Rng::new(seed))[0].1;
+            assert_eq!(full.primary.as_deref(), Some("weapon_awp"));
+        }
     }
 
     #[test]

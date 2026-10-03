@@ -17,7 +17,7 @@
 //! - instant defuse and instant plant (`csrs::bomb`): with every T dead, a
 //!   defuse that would make it is done at once, one that can't blows the bomb.
 
-use csrs::bomb::{self, Verdict};
+use csrs::bomb::{self, SiteRole, Verdict};
 use csrs::prelude::*;
 use csrs::rng::Rng;
 use csrs::schema::*;
@@ -339,22 +339,23 @@ fn announce_round(ctx: &Ctx, s: &Session, cfg: &Settings, site: &str, rt: RoundT
     }
 }
 
-/// The site badge in the middle of everyone's screen: the bombsite picture,
-/// "Retake B" / "Defend B" in the side's colour, the round type and the
-/// player counts.
+/// The site badge in the middle of everyone's screen (`site_style`): the
+/// game's own "Defend Site B!" / "Retake Site B!" in each player's language,
+/// or the bombsite picture with our "Defend B" / "Retake B" in the side's
+/// colour, the round type and the player counts.
 fn show_site(ctx: &Ctx, s: &Session, cfg: &Settings, site: &str, rt: RoundType) {
     let count = |w: Side| s.roster.playing.iter().filter(|id| player(ctx, **id).filter(|p| p.is_alive()).and_then(side) == Some(w)).count().to_string();
     let (t, ct) = (count(Side::T), count(Side::Ct));
+    let style = cfg.badge_style();
     for p in ctx.players().filter(|p| !p.is_bot()) {
-        let mine = side(p);
-        let key = match mine {
-            Some(Side::T) => "banner_defend",
-            Some(Side::Ct) => "banner_retake",
-            None => "banner_watch",
+        let (key, role) = match side(p) {
+            Some(Side::T) => ("banner_defend", SiteRole::Defend),
+            Some(Side::Ct) => ("banner_retake", SiteRole::Retake),
+            None => ("banner_watch", SiteRole::Watch),
         };
         let title = ctx.t(Some(p), key, &[("site", site)]);
         let sub = ctx.t(Some(p), "center_sub", &[("type", &round_type_name(ctx, Some(p), rt)), ("t", &t), ("ct", &ct)]);
-        p.print_center_html(bomb::site_html(site, mine == Some(Side::T), &title, &sub, &cfg.site_image), 2);
+        bomb::show_site(p, style, site, role, &title, &sub, &cfg.site_image, 2);
     }
 }
 
