@@ -8,5 +8,6 @@ description = "Retakes: the bomb is planted, Ts hold the site, CTs retake it (in
 [package.metadata.csrs]
 # server_commands: the enter/exit cfg files;
 # entities: planting the bomb (planted_c4), spawn markers;
-# hooks: the jointeam listener (teams are managed by the queue).
-capabilities = ["server_commands", "client_commands", "entities", "hooks"]
+# hooks: the jointeam listener (teams are managed by the queue);
+# convars: mp_freezetime every round (freeze_secs).
+capabilities = ["server_commands", "client_commands", "entities", "hooks", "convars"]

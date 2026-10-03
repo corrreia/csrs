@@ -155,7 +155,9 @@ mod tests {
     use csrs::testing::TestServer;
 
     use csrs::spawns::{SpawnFile, Spot, SpotTeam};
-    use csrs::weapons::Prefs;
+    use csrs::teams::Side;
+    use csrs::weapons::alloc::GunSlot;
+    use csrs::weapons::{Prefs, SniperPref};
 
     use crate::state;
 
@@ -209,7 +211,8 @@ mod tests {
             "setup_round", "reapply_cfg", "spawns", "session", "markers", "bomb_spot", "planter", "random", "primary", "pistol", "secondary", "mixed", "auto", "manual",
             "mode", "play", "admin", "match", "state", "retakes", "player", "cs_gamerules", "planted_c4", "mp_c4timer", "weapon_c4", "jointeam", "retakesoff",
             "retakegoto", "retakedelspawn", "bomb_c4", "edit", "cancel", "map_ct_onmap", "map_t_onmap", "beam", "loadout", "leader",
-            "gun_choices", "side_choice", "de_dust2", "de_inferno", "m4a1_silencer",
+            "gun_choices", "side_choice", "de_dust2", "de_inferno", "m4a1_silencer", "bomb_check", "bomb_plant", "guns_click", "mp_freezetime",
+            "mp_warmup_end", "site_tick",
         ];
         let mut missing = BTreeSet::new();
         for src in SOURCES {
@@ -223,6 +226,10 @@ mod tests {
         // round_{pistol,force,full} are built with format!.
         for k in ["round_pistol", "round_force", "round_full"] {
             assert!(en.contains(k), "missing {k}");
+        }
+        // csrs::guns' text.
+        for k in csrs::guns::KEYS {
+            assert!(en.contains(k) && keys(PT).contains(k), "missing {k} (csrs::guns)");
         }
         assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
     }
@@ -260,7 +267,7 @@ mod tests {
     fn shipped_cfgs_parse() {
         use csrs::cfgfile::parse;
         let enter = parse(include_str!("cfg/retakes.cfg"));
-        assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 1"), "the restart sorts the teams out");
+        assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 5"), "the restart sorts the teams out");
         assert!(enter.iter().any(|l| l == "mp_give_player_c4 0"));
         let exit = parse(include_str!("cfg/retakes_exit.cfg"));
         assert!(exit.iter().any(|l| l == "mp_give_player_c4 1"));
@@ -350,19 +357,29 @@ mod tests {
     fn preferences_and_queue() {
         let t = TestServer::start();
         let p = t.player("Player");
-        let out = t.action(p, "guns", &["ct", "primary", "m4a1_silencer"]);
+        // !gun puts a weapon in every slot that hands it out.
+        let out = t.action(p, "gun", &["m4a1_silencer"]);
         assert!(out.ok, "{}", out.message);
         assert!(out.message.contains("M4A1-S"), "{}", out.message);
-        assert!(!t.action(p, "guns", &["t", "primary", "weapon_m4a1_silencer"]).ok, "not a T weapon");
-        assert!(t.action(p, "guns", &["t", "pistol", "random"]).ok);
-        assert!(t.action(p, "awp", &[]).ok);
+        let out = t.action(p, "gun", &["deagle", "t"]);
+        assert!(out.ok && out.message.contains("Pistol"), "{}", out.message);
+        assert!(!t.action(p, "gun", &["negev"]).ok, "not handed out");
+        assert!(!t.action(p, "gun", &["banana"]).ok, "not a weapon");
+        // Snipers: the AWP, the scout.
+        assert!(t.action(p, "gun", &["awp"]).ok);
         let prefs = t.run(|ctx| Prefs::load(ctx, state::PREFS, p));
-        assert_eq!(prefs.ct_primary, "weapon_m4a1_silencer");
-        assert!(prefs.awp);
+        assert_eq!(prefs.gun(Side::Ct, GunSlot::Full), "weapon_m4a1_silencer");
+        assert_eq!(prefs.gun(Side::T, GunSlot::Secondary), "weapon_deagle");
+        assert_eq!(prefs.gun(Side::T, GunSlot::Full), "", "the M4A1-S isn't a T rifle");
+        assert_eq!(prefs.sniper_choice(), SniperPref::Awp);
+        assert!(t.action(p, "awp", &["ssg08"]).ok);
+        assert_eq!(t.run(|ctx| Prefs::load(ctx, state::PREFS, p)).sniper_choice(), SniperPref::Scout);
         let key = csrs::teams::stable_key(p);
-        assert!(t.run(|ctx| Prefs::load_id(ctx, state::PREFS, key)).awp, "saved under prefs.<steamid>");
-        t.chat(p, "!retakeawp no");
-        assert!(!t.run(|ctx| Prefs::load(ctx, state::PREFS, p)).awp, "the old name still works");
+        assert_eq!(t.run(|ctx| Prefs::load_id(ctx, state::PREFS, key)).sniper_choice(), SniperPref::Scout, "saved under prefs.<steamid>");
+        t.chat(p, "!retakeawp none");
+        assert_eq!(t.run(|ctx| Prefs::load(ctx, state::PREFS, p)).sniper_choice(), SniperPref::None, "the old name still works");
+        // !guns opens the menu (no UI kit in the fake server: a chat menu).
+        assert!(t.action(p, "guns", &[]).ok);
         // The queue needs retakes on.
         assert!(!t.action(p, "retakejoin", &[]).ok);
         let admin = t.player("Admin");

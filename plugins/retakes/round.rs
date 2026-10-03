@@ -11,7 +11,13 @@
 //!   planter gets the C4, `plant_mode = "manual"`).
 //! - kills, assists, the defuse and round wins give points; the info panel
 //!   shows them.
+//! - the site is shown in the middle of the screen while players get their
+//!   bearings (`site_center`), and `freeze_secs` of freeze time start once
+//!   they are placed.
+//! - instant defuse and instant plant (`csrs::bomb`): with every T dead, a
+//!   defuse that would make it is done at once, one that can't blows the bomb.
 
+use csrs::bomb::{self, Verdict};
 use csrs::prelude::*;
 use csrs::rng::Rng;
 use csrs::schema::*;
@@ -188,6 +194,23 @@ pub fn prepare_round(ctx: &Ctx) {
     s.planted = false;
     s.live = false;
     state::save(ctx, &s);
+    apply_freeze(ctx, &cfg);
+}
+
+/// mp_freezetime for the coming round: `freeze_secs` once players are
+/// placed (the setup delay comes on top), and no warmup (it skips the
+/// freeze time and respawns everyone).
+pub fn apply_freeze(ctx: &Ctx, cfg: &Settings) {
+    if cfg.freeze_secs > 0 {
+        let secs = cfg.freeze_secs + cfg.setup_delay_ms.min(5000).div_ceil(1000) as u32;
+        if ctx.convar_as::<u32>("mp_freezetime") != Some(secs) {
+            ctx.set_convar("mp_freezetime", secs);
+        }
+    }
+    if rules(ctx).is_some_and(|r| r.warmup_period()) {
+        info!("retakes: the server is in warmup; ending it");
+        ctx.server_command("mp_warmup_end");
+    }
 }
 
 #[event]
@@ -300,11 +323,55 @@ fn announce_round(ctx: &Ctx, s: &Session, cfg: &Settings, site: &str, rt: RoundT
             None => ("banner_watch", Accent::Grey),
         };
         let title = ctx.t(Some(p), title, &[("site", site)]);
+        if cfg.site_center {
+            // The site badge in the middle of the screen says it.
+            continue;
+        }
         if cfg.ui_info && ui::enabled(p) {
-            Banner::new(title).subtitle(kind).accent(accent).secs(3.0).show(p);
+            Banner::new(title).subtitle(kind).accent(accent).secs(cfg.round_banner_secs.clamp(3.0, 30.0)).show(p);
         } else {
             p.print_center(title);
         }
+    }
+    if cfg.site_center && cfg.site_center_secs > 0 {
+        show_site(ctx, s, cfg, site, rt);
+        let _ = ctx.schedule_in_map(Duration::from_secs(1), "site_tick", &(s.round_id, cfg.site_center_secs.min(15) - 1));
+    }
+}
+
+/// The site badge in the middle of everyone's screen: the bombsite picture,
+/// "Retake B" / "Defend B" in the side's colour, the round type and the
+/// player counts.
+fn show_site(ctx: &Ctx, s: &Session, cfg: &Settings, site: &str, rt: RoundType) {
+    let count = |w: Side| s.roster.playing.iter().filter(|id| player(ctx, **id).filter(|p| p.is_alive()).and_then(side) == Some(w)).count().to_string();
+    let (t, ct) = (count(Side::T), count(Side::Ct));
+    for p in ctx.players().filter(|p| !p.is_bot()) {
+        let mine = side(p);
+        let key = match mine {
+            Some(Side::T) => "banner_defend",
+            Some(Side::Ct) => "banner_retake",
+            None => "banner_watch",
+        };
+        let title = ctx.t(Some(p), key, &[("site", site)]);
+        let sub = ctx.t(Some(p), "center_sub", &[("type", &round_type_name(ctx, Some(p), rt)), ("t", &t), ("ct", &ct)]);
+        p.print_center_html(bomb::site_html(site, mine == Some(Side::T), &title, &sub, &cfg.site_image), 2);
+    }
+}
+
+/// Keeps the site badge up for `site_center_secs` (other centre messages can replace it).
+#[handler]
+fn site_tick(ctx: &mut Ctx, tick: (u64, u32)) {
+    let (round_id, left) = tick;
+    let s = state::load(ctx);
+    let cfg = settings::get(ctx);
+    if !s.active || s.round_id != round_id || !cfg.site_center {
+        return;
+    }
+    if let (Some(site), Some(rt)) = (s.site.clone(), s.round_type) {
+        show_site(ctx, &s, &cfg, &site, rt);
+    }
+    if left > 0 {
+        let _ = ctx.schedule_in_map(Duration::from_secs(1), "site_tick", &(round_id, left - 1));
     }
 }
 
@@ -364,6 +431,76 @@ fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
     let rules = settings::get(ctx).rules();
     s.stats.kill(&rules, attacker.map(key), key(victim), ev.assister().map(key), ev.headshot(), same_team);
     state::save(ctx, &s);
+    // The last T may have died during a defuse.
+    recheck(ctx, &s);
+}
+
+// ---------------------------------------------------------------------------
+// Instant defuse and instant plant (csrs::bomb)
+// ---------------------------------------------------------------------------
+
+/// A defuse may have become instant: check on the next frame.
+fn recheck(ctx: &Ctx, s: &Session) {
+    if s.active && s.live && s.planted && settings::get(ctx).instant_defuse {
+        let _ = bomb::later(ctx, "bomb_check");
+    }
+}
+
+#[event]
+fn on_begin_defuse(ctx: &mut Ctx, _ev: events::EventBombBegindefuse) {
+    recheck(ctx, &state::load(ctx));
+}
+
+#[event]
+fn on_inferno_expire(ctx: &mut Ctx, _ev: events::EventInfernoExpire) {
+    recheck(ctx, &state::load(ctx));
+}
+
+#[event]
+fn on_inferno_extinguish(ctx: &mut Ctx, _ev: events::EventInfernoExtinguish) {
+    recheck(ctx, &state::load(ctx));
+}
+
+#[event]
+fn on_he_detonate(ctx: &mut Ctx, _ev: events::EventHegrenadeDetonate) {
+    recheck(ctx, &state::load(ctx));
+}
+
+#[handler]
+fn bomb_check(ctx: &mut Ctx) {
+    let s = state::load(ctx);
+    let cfg = settings::get(ctx);
+    if !s.active || !s.live || !cfg.instant_defuse {
+        return;
+    }
+    let Some(out) = bomb::check_defuse(ctx, &cfg.bomb_rules()) else { return };
+    let name = out.defuser.name();
+    match out.verdict {
+        Verdict::Defuse { left } => announce(ctx, "instant_defused", &[("name", &name), ("left", &format!("{left:.1}"))]),
+        Verdict::TooLate { short } => announce(ctx, "instant_too_late", &[("name", &name), ("short", &format!("{short:.1}"))]),
+        Verdict::Threat => tell(ctx, out.defuser, "instant_threat", &[]),
+        Verdict::WaitForKit => tell(ctx, out.defuser, "instant_wait_kit", &[]),
+        Verdict::Play => {}
+    }
+}
+
+#[event]
+fn on_begin_plant(ctx: &mut Ctx, ev: events::EventBombBeginplant) {
+    let s = state::load(ctx);
+    if s.active
+        && s.live
+        && settings::get(ctx).instant_plant
+        && let Some(p) = ev.userid()
+    {
+        let _ = bomb::plant_later(ctx, "bomb_plant", p);
+    }
+}
+
+#[handler]
+fn bomb_plant(ctx: &mut Ctx, slot: i32) {
+    if state::active(ctx) {
+        bomb::instant_plant(ctx, Player::from_slot(slot));
+    }
 }
 
 #[event]
