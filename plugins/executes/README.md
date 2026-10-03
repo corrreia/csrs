@@ -53,7 +53,7 @@ a UI form and `POST /api/executes/<name>`.
 | `exnext <scenario>` | `executes.toggle` | Play this scenario next round. |
 | `info` (view) | everyone | This round's scenario and site (CTs only see the site with `tell_ct_site`), the round type, and your place in the game or the queue. |
 | `join` | everyone | Join the game, or the queue. |
-| `guns` | everyone | The guns menu (`csrs::guns`, the same as retakes'): your primary and pistol per side and round type, from the loadout lists, and the sniper choice. A UI kit window (side tabs, round-type chips, weapon tiles), chat menus without the kit. |
+| `guns` | everyone | The guns menu (`csrs::guns`, the same as retakes'): your primary and pistol per side and round type, from the loadout lists, and the sniper choice. A UI kit window in your side's look: your loadout per round type as pictures, the sniper switch, a T / CT switch; a weapon opens its picker (weapon cards). Chat menus without the kit. |
 | `gun <weapon> [t\|ct]` | everyone | A weapon by name becomes your choice on every round type that offers it. |
 | `awp [none\|awp\|ssg08\|any]` | everyone | The sniper rifle you want on full buys (no argument: switch the AWP on or off). |
 | `exnew <A\|B> <name>` | `executes.edit` | Make a scenario and select it for editing. |

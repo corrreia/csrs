@@ -167,8 +167,11 @@ fn weapon_tiles(ctx: &Ctx, p: Player, mut w: Window, v: &mut WView, list: &[Stri
     v.page = page;
     for name in rows {
         let title = weapon_title(ctx, p, name);
-        w = w.tile(Tile::new(title).weapon(&weapons::image(name)).active(weapons::same(chosen, name)).on_click(click(UiAct::Pick(primary, name.clone()))));
+        let card = Tile::new(title).subtitle(csrs::guns::weapon_line(ctx, p, name)).weapon(&weapons::image(name)).active(weapons::same(chosen, name));
+        w = w.tile(card.on_click(click(UiAct::Pick(primary, name.clone()))));
     }
+    // Weapon pictures as cards: the price and type show on hover.
+    w = w.cards();
     w = w.grid("", [Cell::new(t(ctx, p, "ui_random", &[])).active(chosen == RANDOM).on_click(click(UiAct::Pick(primary, RANDOM.to_string())))]);
     if pages > 1 {
         let prev = (page > 0).then(|| click(UiAct::Page(page - 1)));

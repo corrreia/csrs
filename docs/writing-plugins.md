@@ -283,6 +283,21 @@ own a player's window while another shows the info panel.
 | `Banner` | big title ("KNIFE ROUND") |
 | `Prompt` | question with up to 5 clickable options (votes, confirmations) |
 
+Looks that go on top (players with an older copy of the addon get the plain
+look, so nothing breaks before it is republished):
+
+| | |
+|---|---|
+| `.team(Side::T)` on `Window`, `Banner`, `Prompt` | the side's look: T warm sand, heavy type, a dashed rule; CT steel blue, light wide type; the side's emblem beside the title. Set the matching accent too (orange / blue): older addons show that |
+| `Window::cards()` | the tiles as picture cards (weapons): the gun fills the card, lifts and swings forward on hover, the colour rises from the bottom, the tile's subtitle slides in (price and type: `guns::weapon_line`), the active one gets a check |
+| `Window::column(Column::new(..).item(Tile)..)` | a board of up to 4 columns of up to 3 picture buttons, with a badge and a line at the bottom (the guns loadout). Older addons get it as list rows when the window has none |
+| `Window::switch(label, active, action)` | a small segmented switch in the header (T / CT). Older addons get it as tabs when the window has none |
+| `Window::duo(a, b)` | two big buttons side by side (do it / cancel); the core's confirmations use it |
+| `Prompt::yes` / `no` / `side_option`, `.styled(image, tone)` | a prompt with two options shows them as two big tiles: these colour them by meaning (green check, red cross, the sides' emblems). Votes keep their counts and bars |
+
+Forms whose choices are all weapons show them as cards, and a yes / no
+parameter as two big buttons.
+
 ```rust
 use csrs::ui::{self, act, Accent, Row, Tile, Toast, Window};
 
@@ -531,7 +546,7 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 | `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active` |
 | `csrs::cfgfile` | a mode's enter / exit `.cfg` files, run through the console (`exec(ctx, "cfg/x.cfg", include_str!(..))`) |
 | `csrs::weapons` | every CS2 weapon and item (class, item definition, title, category, clip and reserve, side, price), the names people type, giving a whole `Loadout`, ammo refills, per-player weapon `Prefs`; `weapons::alloc` hands out pistol / half (force) / full-buy rounds from a `Table` (a primary and a pistol list per side and round type, sniper rifles per team, armour, grenades, kits) and the players' choices |
-| `csrs::guns` | the shared `!guns` menu for modes that hand out loadouts by round type (retakes, executes): a profile per side and round type plus a sniper choice, as one UI kit window (side tabs, round-type chips, weapon tiles, a row per choice) with chat menus as the fallback; `set_by_name` for `!gun <weapon> [t\|ct]`, `sniper` for `!awp`, `weapon_choices` for the `!gun` form. It offers exactly the `Table` the allocator uses. Its text is built in (en, pt); a plugin's `lang/` overrides any `guns_*` key. The plugin names one `#[handler]` that calls `guns::click` |
+| `csrs::guns` | the shared `!guns` menu for modes that hand out loadouts by round type (retakes, executes): a profile per side and round type plus a sniper choice, as a UI kit window in the side's look (the loadout: a column of pictures per round type, the sniper switch, a T / CT switch; a weapon opens its picker of weapon cards) with chat menus as the fallback; `weapon_line` is a card's "$2700 · Rifle"; `set_by_name` for `!gun <weapon> [t\|ct]`, `sniper` for `!awp`, `weapon_choices` for the `!gun` form. It offers exactly the `Table` the allocator uses. Its text is built in (en, pt); a plugin's `lang/` overrides any `guns_*` key. The plugin names one `#[handler]` that calls `guns::click` |
 | `csrs::bomb` | instant defuse and instant plant; the site badge at the start of a round: `show_site` with `BadgeStyle::Vanilla` sends the game's own localized "Retake Site A!" / "Defend Site A!" (`site_token`: a `#token` centre print the client translates), or `BadgeStyle::Html` draws the bombsite picture with the plugin's text |
 | `csrs::spawns` | spawn points (`Spot` with team, group and tags), the map's own spawns, a per-map spawn file admins edit, picking (nearest, spread out, away from enemies and out of sight, clusters), editor markers |
 | `csrs::teams` | who plays and who waits (`Roster` with priority places), T:CT ratios, rotating teams after a round (promote the winners, scramble after a streak), moving players, refusing manual team joins |

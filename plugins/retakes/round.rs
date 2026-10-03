@@ -328,7 +328,13 @@ fn announce_round(ctx: &Ctx, s: &Session, cfg: &Settings, site: &str, rt: RoundT
             continue;
         }
         if cfg.ui_info && ui::enabled(p) {
-            Banner::new(title).subtitle(kind).accent(accent).secs(cfg.round_banner_secs.clamp(3.0, 30.0)).show(p);
+            let banner = Banner::new(title).subtitle(kind).accent(accent).secs(cfg.round_banner_secs.clamp(3.0, 30.0));
+            // In the player's side's look (watchers keep the plain one).
+            match side(p) {
+                Some(s) => banner.team(s),
+                None => banner,
+            }
+            .show(p);
         } else {
             p.print_center(title);
         }

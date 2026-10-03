@@ -266,8 +266,8 @@ fn show_boards(ctx: &Ctx, ser: &Series) -> Vec<Player> {
         if let (Turn::Side { map, .. }, true) = (turn, acts) {
             Prompt::new(ctx.t(Some(p), "veto_menu_side", &[("map", &ser.maps[map].map)]))
                 .accent(Accent::Gold)
-                .option(ct_t(ctx, Some(p), TEAM_CT), ui::act("veto_menu", &choice("ct", "")))
-                .option(ct_t(ctx, Some(p), TEAM_T), ui::act("veto_menu", &choice("t", "")))
+                .side_option(csrs::teams::Side::Ct, ct_t(ctx, Some(p), TEAM_CT), ui::act("veto_menu", &choice("ct", "")))
+                .side_option(csrs::teams::Side::T, ct_t(ctx, Some(p), TEAM_T), ui::act("veto_menu", &choice("t", "")))
                 .show(p);
         } else {
             ui::close_prompt(p);
