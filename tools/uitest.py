@@ -167,7 +167,10 @@ class Server:
     def click(self, *buttons: str) -> State:
         if self.verbose:
             print("      click", " ".join(buttons))
-        return self.read(*["cr_uiclick %d %s" % (self.slot, b) for b in buttons])
+        # Clicks run on the next frame (like a player's own): press, then read
+        # back in a second round trip.
+        console(*["cr_uiclick %d %s" % (self.slot, b) for b in buttons])
+        return self.read()
 
     def hub(self) -> tuple[str, State]:
         """Draws the hub for the slot; returns the console's listing of tiles and the state."""
@@ -410,6 +413,15 @@ def _(s: Server):
     eq(last_call(s), "t_close", "recorded call")
 
 
+@check("form: an action that opens its own window keeps it up")
+def _(s: Server):
+    st = open_form(s, "Own window")
+    eq(st.title, "UI test window", "the plugin's window, not the hub page again")
+    expect(st.on("win_back"), "a back arrow to the hub")
+    expect(not [t for t in st.toasts() if t[1] == "Own window"], "no Done toast over it: %s" % st.toasts())
+    eq(last_call(s), "t_window", "recorded call")
+
+
 @check("form: many choices get pages of buttons")
 def _(s: Server):
     st = open_form(s, "Many choices")
@@ -506,7 +518,7 @@ def _(s: Server):
     st = s.click(row + "_hit")
     eq(st.title, "UI test", "plugin page title")
     eq(labels(st.rows()), ["Forms", "Visibility", "Views"], "its groups")
-    eq(st.text("rs0"), "13 commands", "how many actions the Forms group has")
+    eq(st.text("rs0"), "14 commands", "how many actions the Forms group has")
     st = s.click(st.find(st.rows(), "Visibility") + "_hit")
     eq(labels(st.rows()), ["Toggle the flag"], "Visibility for an ordinary player: no hidden, gated or switched-off action")
     st = s.click("win_back", "win_back", "win_back")
