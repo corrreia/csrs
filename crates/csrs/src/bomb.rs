@@ -21,8 +21,12 @@
 //! next frame (`CC4.m_fArmedTime` = now). The game finishes the plant itself:
 //! `bomb_planted`, the HUD and the bomb timer all work as usual.
 //!
-//! **Site badge.** [`site_html`]: the bombsite picture and "Retake B" in the
-//! middle of the screen, for the start of a round.
+//! **Site badge.** What a round is about, in the middle of the screen at its
+//! start ([`show_site`]). [`BadgeStyle::Vanilla`] sends the game's own
+//! localized text ([`site_token`]: "Retake Site A!", "Defend Site A!", which
+//! CS2 ships in every client language) as a centre print, so it looks and
+//! reads like Valve's retakes; [`BadgeStyle::Html`] draws the bombsite
+//! picture and the plugin's own text in the side's colour ([`site_html`]).
 //!
 //! Modelled on cs2-instadefuse and cs2-instaplant (B3none, GPL-3.0),
 //! CS2InstantDefuse (LordFetznschaedl, GPL-3.0), Instant-Defuse (eyal282,
@@ -240,6 +244,96 @@ pub fn instant_plant(ctx: &Ctx, p: Player) -> bool {
     c4.set_armed_time(ctx.curtime())
 }
 
+/// Who a site badge is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteRole {
+    /// Holds the site (retakes Terrorists, executes Counter-Terrorists).
+    Defend,
+    /// Takes the planted site back (retakes Counter-Terrorists).
+    Retake,
+    /// Goes onto the site (executes Terrorists).
+    Attack,
+    /// Watching.
+    Watch,
+}
+
+/// The game's localization token for a site badge: `#GameUI_Retake_DefendA`
+/// ("Defend Site A!"), `#GameUI_Retake_RetakeA` ("Retake Site A!"),
+/// `#SFUI_Radio_Go_A` ("Bombsite A!") for attackers, `#SFUI_BombZoneA`
+/// ("Bomb Site A") for spectators. The client shows it in its own language.
+/// `None` for a site other than A or B.
+pub fn site_token(site: &str, role: SiteRole) -> Option<&'static str> {
+    let b = match site.trim().to_ascii_uppercase().as_str() {
+        "A" => false,
+        "B" => true,
+        _ => return None,
+    };
+    Some(match (role, b) {
+        (SiteRole::Defend, false) => "#GameUI_Retake_DefendA",
+        (SiteRole::Defend, true) => "#GameUI_Retake_DefendB",
+        (SiteRole::Retake, false) => "#GameUI_Retake_RetakeA",
+        (SiteRole::Retake, true) => "#GameUI_Retake_RetakeB",
+        (SiteRole::Attack, false) => "#SFUI_Radio_Go_A",
+        (SiteRole::Attack, true) => "#SFUI_Radio_Go_B",
+        (SiteRole::Watch, false) => "#SFUI_BombZoneA",
+        (SiteRole::Watch, true) => "#SFUI_BombZoneB",
+    })
+}
+
+/// How the site badge looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BadgeStyle {
+    /// The game's own text ([`site_token`]) as a centre print, in each
+    /// player's language; the plugin's text where there is no token.
+    #[default]
+    Vanilla,
+    /// [`site_html`]: the site's picture, the plugin's title in the side's
+    /// colour and a line under it.
+    Html,
+}
+
+impl BadgeStyle {
+    /// `"vanilla"` (also `"valve"`, `"game"`) or `"html"` (also `"picture"`, `"custom"`).
+    pub fn parse(raw: &str) -> Option<BadgeStyle> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "vanilla" | "valve" | "game" => Some(BadgeStyle::Vanilla),
+            "html" | "picture" | "custom" => Some(BadgeStyle::Html),
+            _ => None,
+        }
+    }
+}
+
+/// What [`show_site`] sends: a centre print (a `#token` the client
+/// localizes, or plain text) or centre HTML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Badge {
+    Center(String),
+    Html(String),
+}
+
+/// The badge for one player: the token of `role` in the vanilla style
+/// (`title` where there is none), else [`site_html`] with `title`, `sub`
+/// and `image`.
+pub fn site_badge(style: BadgeStyle, site: &str, role: SiteRole, title: &str, sub: &str, image: &str) -> Badge {
+    match (style, site_token(site, role)) {
+        (BadgeStyle::Vanilla, Some(token)) => Badge::Center(token.to_string()),
+        (BadgeStyle::Vanilla, None) => Badge::Center(title.to_string()),
+        (BadgeStyle::Html, _) => Badge::Html(site_html(site, matches!(role, SiteRole::Defend | SiteRole::Attack), title, sub, image)),
+    }
+}
+
+/// Shows [`site_badge`] to a player (HTML for `secs` seconds; a centre
+/// print stays a few seconds, so send it again to keep it up).
+#[allow(clippy::too_many_arguments)]
+pub fn show_site(p: crate::Player, style: BadgeStyle, site: &str, role: SiteRole, title: &str, sub: &str, image: &str, secs: i32) {
+    match site_badge(style, site, role, title, sub, image) {
+        Badge::Center(text) => p.print_center(text),
+        Badge::Html(html) => {
+            p.print_center_html(html, secs);
+        }
+    }
+}
+
 /// Center-screen HTML for "this round is about site A": the site's picture
 /// (`image`, with `{site}` replaced by `a` / `b`; empty: none), `title` in
 /// the side's colour (orange defending, blue retaking) and `sub` under it.
@@ -312,10 +406,25 @@ mod tests {
     }
 
     #[test]
-    fn site_badge() {
+    fn site_html_badge() {
         let h = site_html("b", false, "RETAKE B", "3 vs 4 · <full>", "file://{images}/icons/ui/map_bombzone_{site}.svg");
         assert!(h.starts_with("<img src='file://{images}/icons/ui/map_bombzone_b.svg'"), "{h}");
         assert!(h.contains("#5fa8ff") && h.contains("RETAKE B") && h.contains("&lt;full&gt;"), "{h}");
         assert!(!site_html("a", true, "DEFEND A", "", "").contains("<img"));
+    }
+
+    #[test]
+    fn vanilla_badge_uses_the_game_text() {
+        assert_eq!(site_token("a", SiteRole::Retake), Some("#GameUI_Retake_RetakeA"));
+        assert_eq!(site_token(" B ", SiteRole::Defend), Some("#GameUI_Retake_DefendB"));
+        assert_eq!(site_token("b", SiteRole::Watch), Some("#SFUI_BombZoneB"));
+        assert_eq!(site_token("A", SiteRole::Attack), Some("#SFUI_Radio_Go_A"));
+        assert_eq!(site_token("C", SiteRole::Retake), None);
+        assert_eq!(site_badge(BadgeStyle::Vanilla, "B", SiteRole::Retake, "Retake B", "x", ""), Badge::Center("#GameUI_Retake_RetakeB".into()));
+        assert_eq!(site_badge(BadgeStyle::Vanilla, "C", SiteRole::Retake, "Retake C", "x", ""), Badge::Center("Retake C".into()), "no token: our text");
+        assert!(matches!(site_badge(BadgeStyle::Html, "A", SiteRole::Defend, "Defend A", "", ""), Badge::Html(h) if h.contains("#ff9b26")));
+        assert_eq!(BadgeStyle::parse(" Vanilla "), Some(BadgeStyle::Vanilla));
+        assert_eq!(BadgeStyle::parse("html"), Some(BadgeStyle::Html));
+        assert_eq!(BadgeStyle::parse("x"), None);
     }
 }

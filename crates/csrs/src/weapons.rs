@@ -964,9 +964,10 @@ pub struct Prefs {
     pub awp: bool,
     /// Give the same weapons every spawn without asking.
     pub auto: bool,
-    /// Round-type choices (modes with pistol / force / full rounds): the
-    /// pistol on pistol rounds, the primary on force buys and on full buys,
-    /// per side. Empty: the side's plain choice above.
+    /// Round-type choices (modes with pistol / half / full buys, see
+    /// [`alloc::GunSlot`]): the pistol on pistol rounds, the primary on half
+    /// (force) buys and on full buys, per side. Empty: the side's plain
+    /// choice above.
     #[serde(deserialize_with = "string_or_nil")]
     pub pistol_t: String,
     #[serde(deserialize_with = "string_or_nil")]
@@ -979,6 +980,17 @@ pub struct Prefs {
     pub full_t: String,
     #[serde(deserialize_with = "string_or_nil")]
     pub full_ct: String,
+    /// The pistol on half (force) buys and on full buys, per side. Empty:
+    /// the side's plain pistol (`t_secondary`..., which older versions used
+    /// for both).
+    #[serde(deserialize_with = "string_or_nil")]
+    pub force_pistol_t: String,
+    #[serde(deserialize_with = "string_or_nil")]
+    pub force_pistol_ct: String,
+    #[serde(deserialize_with = "string_or_nil")]
+    pub full_pistol_t: String,
+    #[serde(deserialize_with = "string_or_nil")]
+    pub full_pistol_ct: String,
     /// The sniper rifle wanted when one is handed out: `""` (none, or the
     /// AWP if `awp` is set by an older record), `"none"`, `"awp"`, `"ssg08"`, `"any"`.
     #[serde(deserialize_with = "string_or_nil")]
@@ -1040,6 +1052,10 @@ impl Default for Prefs {
             force_ct: String::new(),
             full_t: String::new(),
             full_ct: String::new(),
+            force_pistol_t: String::new(),
+            force_pistol_ct: String::new(),
+            full_pistol_t: String::new(),
+            full_pistol_ct: String::new(),
             sniper: String::new(),
         }
     }
@@ -1094,29 +1110,19 @@ impl Prefs {
     pub fn chosen(&self) -> bool {
         [&self.primary, &self.secondary, &self.t_primary, &self.t_secondary, &self.ct_primary, &self.ct_secondary].iter().any(|s| !s.is_empty())
             || [&self.pistol_t, &self.pistol_ct, &self.force_t, &self.force_ct, &self.full_t, &self.full_ct, &self.sniper].iter().any(|s| !s.is_empty())
+            || [&self.force_pistol_t, &self.force_pistol_ct, &self.full_pistol_t, &self.full_pistol_ct].iter().any(|s| !s.is_empty())
     }
 
-    /// The weapon wanted in a round-type slot on `side` (`""`: none). Force
-    /// and full buys fall back to the side's plain primary, pistol rounds to
-    /// the plain pistol, so older records keep their choices.
+    /// The weapon wanted in a round-type slot on `side` (`""`: none). The
+    /// primaries of half and full buys fall back to the side's plain
+    /// primary, the pistols to the plain pistol, so older records keep their
+    /// choices.
     pub fn gun(&self, side: Side, slot: alloc::GunSlot) -> &str {
-        use alloc::GunSlot::*;
-        let own = match (side, slot) {
-            (Side::T, PistolRound) => &self.pistol_t,
-            (Side::Ct, PistolRound) => &self.pistol_ct,
-            (Side::T, Force) => &self.force_t,
-            (Side::Ct, Force) => &self.force_ct,
-            (Side::T, Full) => &self.full_t,
-            (Side::Ct, Full) => &self.full_ct,
-            (_, Secondary) => "",
-        };
+        let own = self.slot_field(side, slot);
         if !own.is_empty() {
             return own;
         }
-        match slot {
-            PistolRound | Secondary => self.secondary(side),
-            Force | Full => self.primary(side),
-        }
+        if slot.is_primary() { self.primary(side) } else { self.secondary(side) }
     }
 
     /// Sets the weapon of a round-type slot on `side` ([`RANDOM`] or `""`: no preference).
@@ -1129,10 +1135,28 @@ impl Prefs {
             (Side::Ct, Force) => &mut self.force_ct,
             (Side::T, Full) => &mut self.full_t,
             (Side::Ct, Full) => &mut self.full_ct,
-            (Side::T, Secondary) => &mut self.t_secondary,
-            (Side::Ct, Secondary) => &mut self.ct_secondary,
+            (Side::T, ForcePistol) => &mut self.force_pistol_t,
+            (Side::Ct, ForcePistol) => &mut self.force_pistol_ct,
+            (Side::T, FullPistol) => &mut self.full_pistol_t,
+            (Side::Ct, FullPistol) => &mut self.full_pistol_ct,
         };
         *field = weapon.into();
+    }
+
+    fn slot_field(&self, side: Side, slot: alloc::GunSlot) -> &str {
+        use alloc::GunSlot::*;
+        match (side, slot) {
+            (Side::T, PistolRound) => &self.pistol_t,
+            (Side::Ct, PistolRound) => &self.pistol_ct,
+            (Side::T, Force) => &self.force_t,
+            (Side::Ct, Force) => &self.force_ct,
+            (Side::T, Full) => &self.full_t,
+            (Side::Ct, Full) => &self.full_ct,
+            (Side::T, ForcePistol) => &self.force_pistol_t,
+            (Side::Ct, ForcePistol) => &self.force_pistol_ct,
+            (Side::T, FullPistol) => &self.full_pistol_t,
+            (Side::Ct, FullPistol) => &self.full_pistol_ct,
+        }
     }
 
     /// The sniper rifle wanted (an older record's `awp: true` is the AWP).
@@ -1217,41 +1241,70 @@ pub mod alloc {
     use super::{Armor, Category, Loadout, Prefs, Side, SniperPref, choose, find, same};
     use crate::rng::Rng;
 
-    /// A weapon a player chooses for a kind of round (the guns menu's rows).
+    /// A weapon a player chooses for a kind of round: the primary and the
+    /// pistol of each [`RoundType`] (pistol rounds have no primary). The
+    /// guns menu shows them per side.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "lowercase")]
     pub enum GunSlot {
         /// The pistol on pistol rounds.
         PistolRound,
-        /// The primary on force buys (SMGs, shotguns, cheap rifles).
+        /// The primary on half (force) buys: SMGs, shotguns, cheap rifles.
         Force,
-        /// The primary on full buys (rifles).
+        /// The primary on full buys: rifles.
         Full,
-        /// The pistol on force and full buys.
-        Secondary,
+        /// The pistol on half (force) buys.
+        ForcePistol,
+        /// The pistol on full buys.
+        #[serde(alias = "secondary")]
+        FullPistol,
     }
 
     impl GunSlot {
-        /// Menu order.
-        pub const ALL: [GunSlot; 4] = [GunSlot::Full, GunSlot::Force, GunSlot::Secondary, GunSlot::PistolRound];
+        /// Every slot, in round-type order.
+        pub const ALL: [GunSlot; 5] = [GunSlot::PistolRound, GunSlot::Force, GunSlot::ForcePistol, GunSlot::Full, GunSlot::FullPistol];
 
-        /// `"pistolround"` / `"force"` / `"full"` / `"secondary"`, also for translation keys.
+        /// The primary (`true`) or the pistol of a round type; `None`: pistol
+        /// rounds have no primary.
+        pub fn of(rt: RoundType, primary: bool) -> Option<GunSlot> {
+            Some(match (rt, primary) {
+                (RoundType::Pistol, true) => return None,
+                (RoundType::Pistol, false) => GunSlot::PistolRound,
+                (RoundType::Force, true) => GunSlot::Force,
+                (RoundType::Force, false) => GunSlot::ForcePistol,
+                (RoundType::Full, true) => GunSlot::Full,
+                (RoundType::Full, false) => GunSlot::FullPistol,
+            })
+        }
+
+        /// The round type this slot is for.
+        pub fn round(self) -> RoundType {
+            match self {
+                GunSlot::PistolRound => RoundType::Pistol,
+                GunSlot::Force | GunSlot::ForcePistol => RoundType::Force,
+                GunSlot::Full | GunSlot::FullPistol => RoundType::Full,
+            }
+        }
+
+        /// `"pistolround"` / `"force"` / `"full"` / `"forcepistol"` / `"fullpistol"`.
         pub fn key(self) -> &'static str {
             match self {
                 GunSlot::PistolRound => "pistolround",
                 GunSlot::Force => "force",
                 GunSlot::Full => "full",
-                GunSlot::Secondary => "secondary",
+                GunSlot::ForcePistol => "forcepistol",
+                GunSlot::FullPistol => "fullpistol",
             }
         }
 
-        /// A key, or a few words people type (`"rifle"`, `"smg"`, `"pistol"`...).
+        /// A key, or a few words people type (`"rifle"`, `"smg"`, `"halfpistol"`...).
         pub fn parse(raw: &str) -> Option<GunSlot> {
             Some(match raw.trim().to_ascii_lowercase().as_str() {
                 "pistolround" | "pistol_round" | "pistols" | "pistolrounds" => GunSlot::PistolRound,
                 "force" | "half" | "halfbuy" | "forcebuy" | "smg" | "smgs" => GunSlot::Force,
                 "full" | "fullbuy" | "rifle" | "rifles" | "primary" => GunSlot::Full,
-                "secondary" | "pistol" | "sidearm" => GunSlot::Secondary,
+                "forcepistol" | "halfpistol" | "force_pistol" | "half_pistol" => GunSlot::ForcePistol,
+                "fullpistol" | "full_pistol" | "secondary" | "pistol" | "sidearm" => GunSlot::FullPistol,
                 _ => return None,
             })
         }
@@ -1290,7 +1343,7 @@ pub mod alloc {
             })
         }
 
-        /// `"pistol"` / `"force"` / `"full"`.
+        /// `"pistol"` / `"force"` / `"full"` (half buys are `"force"`).
         pub fn name(self) -> &'static str {
             match self {
                 RoundType::Pistol => "pistol",
@@ -1312,6 +1365,20 @@ pub mod alloc {
         pub fn pick(weights: [u32; 3], rng: &mut Rng) -> RoundType {
             rng.weighted(&weights).map(|i| RoundType::ALL[i]).unwrap_or(RoundType::Full)
         }
+    }
+
+    /// The round types a session can have (in [`RoundType::ALL`] order), for
+    /// the same arguments as [`round_type`]: pistol rounds if there are
+    /// `pistol_rounds`, then a fixed `mode`'s type, or every type with a
+    /// weight above zero (full buys if all weights are zero).
+    pub fn played(pistol_rounds: u32, mode: &str, weights: [u32; 3]) -> Vec<RoundType> {
+        let mut on = [pistol_rounds > 0, false, false];
+        match RoundType::parse(mode) {
+            Some(rt) => on[rt as usize] = true,
+            None if weights.iter().all(|w| *w == 0) => on[2] = true,
+            None => (0..3).for_each(|i| on[i] |= weights[i] > 0),
+        }
+        RoundType::ALL.into_iter().filter(|rt| on[*rt as usize]).collect()
     }
 
     /// The round type of round `index` (0-based) of a session: the first
@@ -1435,14 +1502,18 @@ pub mod alloc {
         }
 
         /// The weapons a player can choose for a slot on `side`: the round
-        /// type's list (the pistol of force and full buys: both lists).
+        /// type's list, exactly what [`allocate`] picks from.
         pub fn pool(&self, side: Side, slot: GunSlot) -> Vec<String> {
-            match slot {
-                GunSlot::PistolRound => self.pistol.side(side).secondary.clone(),
-                GunSlot::Force => self.force.side(side).primary.clone(),
-                GunSlot::Full => self.full.side(side).primary.clone(),
-                GunSlot::Secondary => dedup(self.force.side(side).secondary.iter().chain(&self.full.side(side).secondary).cloned()),
-            }
+            let st = self.tier(slot.round()).side(side);
+            if slot.is_primary() { st.primary.clone() } else { st.secondary.clone() }
+        }
+
+        /// Sniper rifles handed out on a round type: per team, and which ones
+        /// players can ask for (AWP, scout).
+        pub fn snipers_on(&self, rt: RoundType) -> (u32, bool, bool) {
+            let n = self.tier(rt).awps;
+            let (awp, scout) = self.snipers();
+            if n == 0 || !(awp || scout) { (0, false, false) } else { (n, awp, scout) }
         }
 
         /// The slots on `side` a weapon fits (`!gun deagle`: the pistol of
@@ -1540,13 +1611,14 @@ pub mod alloc {
         let snipers = choose_snipers(table, tier, seats, rng);
         let (primary_slot, pistol_slot) = match rt {
             RoundType::Pistol => (None, GunSlot::PistolRound),
-            RoundType::Force => (Some(GunSlot::Force), GunSlot::Secondary),
-            RoundType::Full => (Some(GunSlot::Full), GunSlot::Secondary),
+            RoundType::Force => (Some(GunSlot::Force), GunSlot::ForcePistol),
+            RoundType::Full => (Some(GunSlot::Full), GunSlot::FullPistol),
         };
         seats
             .iter()
             .map(|s| {
                 let st = tier.side(s.side);
+                // Pistol rounds have no primary choice: one from the list if it has any.
                 let wanted = primary_slot.map(|slot| s.prefs.gun(s.side, slot)).unwrap_or("");
                 let primary = match snipers.iter().find(|(id, _)| *id == s.id) {
                     Some((_, rifle)) => Some(rifle.clone()),
@@ -1642,6 +1714,56 @@ pub mod alloc {
             assert_eq!(RoundType::parse(" Half "), Some(RoundType::Force));
             assert_eq!(RoundType::parse("x"), None);
             assert_eq!(RoundType::Full.key(), "round_full");
+        }
+
+        #[test]
+        fn round_types_played() {
+            use RoundType::*;
+            assert_eq!(played(3, "mixed", [10, 25, 65]), vec![Pistol, Force, Full]);
+            assert_eq!(played(0, "mixed", [0, 25, 65]), vec![Force, Full]);
+            assert_eq!(played(3, "full", [10, 25, 65]), vec![Pistol, Full], "pistol rounds first, then fixed full buys");
+            assert_eq!(played(0, "force", [0, 0, 0]), vec![Force]);
+            assert_eq!(played(0, "mixed", [0, 0, 0]), vec![Full], "all weights zero: full buys");
+            // Agrees with round_type over many rounds.
+            let mut r = Rng::new(7);
+            for (pistols, mode, w) in [(3, "mixed", [10, 25, 65]), (0, "mixed", [0, 1, 0]), (2, "full", [1, 1, 1]), (0, "mixed", [0, 0, 0])] {
+                let seen: std::collections::BTreeSet<u8> = (0..300).map(|i| round_type(i, pistols, mode, w, &mut r) as u8).collect();
+                let want: std::collections::BTreeSet<u8> = played(pistols, mode, w).into_iter().map(|t| t as u8).collect();
+                assert_eq!(seen, want, "{pistols} {mode} {w:?}");
+            }
+        }
+
+        #[test]
+        fn each_buy_has_its_own_pistol() {
+            let mut t = table();
+            t.force.t.secondary = v(&["weapon_glock", "weapon_tec9"]);
+            t.full.t.secondary = v(&["weapon_glock", "weapon_deagle"]);
+            assert_eq!(t.pool(Side::T, GunSlot::ForcePistol), v(&["weapon_glock", "weapon_tec9"]));
+            assert_eq!(t.pool(Side::T, GunSlot::FullPistol), v(&["weapon_glock", "weapon_deagle"]));
+            let mut prefs = Prefs::default();
+            prefs.set_gun(Side::T, GunSlot::ForcePistol, "weapon_tec9");
+            prefs.set_gun(Side::T, GunSlot::FullPistol, "weapon_deagle");
+            let s = [Seat { id: 1, side: Side::T, prefs }];
+            for seed in 0..20 {
+                assert_eq!(allocate(&t, RoundType::Force, &s, &mut Rng::new(seed))[0].1.secondary.as_deref(), Some("weapon_tec9"));
+                assert_eq!(allocate(&t, RoundType::Full, &s, &mut Rng::new(seed))[0].1.secondary.as_deref(), Some("weapon_deagle"));
+            }
+            // A record of the version with one pistol for both buys still loads and counts on both.
+            #[derive(Serialize)]
+            struct Old {
+                t_secondary: String,
+                force_t: String,
+                sniper: String,
+            }
+            let bytes = rmp_serde::to_vec_named(&Old { t_secondary: "weapon_tec9".into(), force_t: "weapon_galilar".into(), sniper: "awp".into() }).unwrap();
+            let old: Prefs = rmp_serde::from_slice(&bytes).unwrap();
+            assert_eq!(old.gun(Side::T, GunSlot::ForcePistol), "weapon_tec9");
+            assert_eq!(old.gun(Side::T, GunSlot::FullPistol), "weapon_tec9");
+            assert_eq!(old.gun(Side::T, GunSlot::Force), "weapon_galilar");
+            assert_eq!(old.sniper_choice(), SniperPref::Awp);
+            assert_eq!(GunSlot::of(RoundType::Pistol, true), None);
+            assert!(GunSlot::ALL.iter().all(|s| GunSlot::of(s.round(), s.is_primary()) == Some(*s)));
+            assert_eq!(rmp_serde::from_slice::<GunSlot>(&rmp_serde::to_vec(&"secondary").unwrap()).unwrap(), GunSlot::FullPistol);
         }
 
         #[test]
@@ -1747,7 +1869,7 @@ pub mod alloc {
             prefs.set_gun(Side::Ct, GunSlot::Full, "weapon_m4a1");
             prefs.set_gun(Side::Ct, GunSlot::Force, "weapon_famas");
             prefs.set_gun(Side::Ct, GunSlot::PistolRound, "weapon_hkp2000");
-            prefs.set_gun(Side::Ct, GunSlot::Secondary, "weapon_usp_silencer");
+            prefs.set_gun(Side::Ct, GunSlot::FullPistol, "weapon_usp_silencer");
             let s = [Seat { id: 1, side: Side::Ct, prefs }];
             for seed in 0..20 {
                 let pistol = &allocate(&table(), RoundType::Pistol, &s, &mut Rng::new(seed))[0].1;
@@ -1790,7 +1912,7 @@ pub mod alloc {
             let t = table();
             assert_eq!(t.slots_for(Side::Ct, "famas"), vec![GunSlot::Force]);
             assert_eq!(t.slots_for(Side::Ct, "m4a1-s"), vec![GunSlot::Full]);
-            assert_eq!(t.slots_for(Side::Ct, "usp"), vec![GunSlot::Secondary, GunSlot::PistolRound]);
+            assert_eq!(t.slots_for(Side::Ct, "usp"), vec![GunSlot::PistolRound, GunSlot::ForcePistol, GunSlot::FullPistol]);
             assert!(t.slots_for(Side::T, "famas").is_empty());
             assert!(t.pool(Side::T, GunSlot::PistolRound).iter().all(|w| w == "weapon_glock"), "pistol rounds offer pistols only");
             assert_eq!(GunSlot::parse("smg"), Some(GunSlot::Force));

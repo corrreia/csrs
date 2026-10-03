@@ -604,6 +604,9 @@ impl Player {
         let msg = colors::chat_line(msg.as_ref());
         unsafe { (host().print)(self.slot, DEST_CHAT, Str::new(&msg)) }
     }
+    /// Center-screen text (a `TextMsg` to the centre). A text that starts
+    /// with `#` is a localization token the client translates into its own
+    /// language (`"#GameUI_Retake_RetakeA"`: "Retake Site A!").
     pub fn print_center(&self, msg: impl AsRef<str>) {
         unsafe { (host().print)(self.slot, DEST_CENTER, Str::new(msg.as_ref())) }
     }
