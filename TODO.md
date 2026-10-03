@@ -38,6 +38,10 @@ In order. Linux only: Windows servers are not a goal.
       upgrade that fails and rolls back, match recovery after a real crash.
 - [x] **License**: MIT (2026-10-02). `LICENSE`, `THIRD_PARTY.md` (the inventory port keeps Ian Lucas's MIT notice).
 - [ ] **The UI on real screens**: every window and tile in game, 16:9 and 5:4 stretched.
+- [ ] **Blocks in game** (`Window::blocks`, branch `ui-blocks`, needs the addon
+      republished): check fill-parent-flow shares with gaps, `rounded-full`
+      (50%: an ellipse on wide blocks), `min-height`, `aspect-*`, `blur`, hover
+      brightness; then rebuild the guns screen and the hub's tiles on blocks.
 - [x] **Plugin `Cargo.lock` + `--locked` builds**: `csrs build` writes it; servers
       build `--locked` with it, and fall back (with a warning) when it no longer fits.
 - [x] **Practice's grenade functions**: its own 5 `::Create` signatures

@@ -9,7 +9,7 @@
 //! what they applied so only the change is sent.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -69,13 +69,19 @@ struct Ui {
     slots: Vec<Slot>,
     entity: Option<u32>,
     redraw_at: Option<Instant>,
+    /// Class names sent to the entity: the game keeps at most 1024 and drops
+    /// more without a word, so plugins' utility classes stop short of that.
+    interned: HashSet<String>,
 }
+
+/// Room kept under the game's 1024 class names per entity.
+const CLASS_BUDGET: usize = 1000;
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
     let mut g = UI.lock().unwrap_or_else(|p| p.into_inner());
-    let ui = g.get_or_insert_with(|| Ui { slots: (0..state::MAX_PLAYERS).map(|_| Slot::default()).collect(), entity: None, redraw_at: None });
+    let ui = g.get_or_insert_with(|| Ui { slots: (0..state::MAX_PLAYERS).map(|_| Slot::default()).collect(), entity: None, redraw_at: None, interned: HashSet::new() });
     f(ui)
 }
 
@@ -145,6 +151,7 @@ fn entity() -> Option<*mut c_void> {
         for s in &mut u.slots {
             s.applied.clear();
         }
+        u.interned.clear();
     });
     Some(e)
 }
@@ -181,6 +188,13 @@ struct Pen {
 
 impl Pen {
     fn class(&self, panel: &str, class: &str, on: bool) {
+        if on {
+            with(|u| {
+                if !u.interned.contains(class) {
+                    u.interned.insert(class.to_string());
+                }
+            });
+        }
         let (p, c) = (ffi::cstring(panel), ffi::cstring(class));
         unsafe { ffi::shim_hud_set_class(self.e, self.slot, p.as_ptr(), c.as_ptr(), on as i32) };
     }
@@ -208,6 +222,36 @@ impl Pen {
             Some(c) => u.slots[self.slot as usize].applied.insert(key, c),
             None => u.slots[self.slot as usize].applied.remove(&key),
         });
+    }
+    /// A panel's classes chosen by a plugin (a block's kind, state and
+    /// utilities): only the difference from the last draw is sent, and a new
+    /// name past the entity's class budget is left out.
+    fn set(&self, panel: &str, classes: &[String]) {
+        let key = (panel.to_string(), "set");
+        let old = with(|u| u.slots[self.slot as usize].applied.get(&key).cloned()).unwrap_or_default();
+        let old: Vec<&str> = old.split(' ').filter(|c| !c.is_empty()).collect();
+        for o in &old {
+            if !classes.iter().any(|c| c == o) {
+                self.class(panel, o, false);
+            }
+        }
+        let mut now: Vec<&str> = Vec::with_capacity(classes.len());
+        for c in classes {
+            if !old.contains(&c.as_str()) {
+                let room = with(|u| u.interned.contains(c.as_str()) || u.interned.len() < CLASS_BUDGET);
+                if !room {
+                    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        crate::log::warn(&format!("ui: the HUD has used {CLASS_BUDGET} class names this map; new ones (\"{c}\") are left out"));
+                    }
+                    continue;
+                }
+                self.class(panel, c, true);
+            }
+            now.push(c);
+        }
+        let now = now.join(" ");
+        with(|u| u.slots[self.slot as usize].applied.insert(key, now));
     }
     fn capture(&self, on: bool) {
         unsafe { ffi::shim_hud_capture(self.e, self.slot, on as i32) };
@@ -251,6 +295,73 @@ fn column_rows(columns: &[Column]) -> Vec<Row> {
     }
     rows.truncate(ROWS);
     rows
+}
+
+/// What a copy of the addon without blocks shows instead: a list row per
+/// block that says something, clicking what the block clicks.
+fn block_rows(rows: &[BlockRow]) -> Vec<Row> {
+    let mut out = Vec::new();
+    for b in rows.iter().flat_map(|r| r.blocks.iter()) {
+        if b.title.is_empty() || matches!(b.kind.as_str(), "spacer" | "divider") {
+            continue;
+        }
+        let tone = match b.tone.as_str() {
+            "primary" | "t" | "ct" => "info",
+            "danger" => "bad",
+            t if TONES.contains(&t) => t,
+            _ if b.kind == "heading" => "muted",
+            _ => "",
+        };
+        out.push(Row { title: b.title.clone(), sub: b.sub.clone(), meta: b.badge.clone(), icon: b.image.clone(), tone: tone.into(), active: b.active, disabled: b.disabled, action: b.action.clone(), ..Default::default() });
+    }
+    out.truncate(ROWS);
+    out
+}
+
+/// Utility classes the addon doesn't have: said once per plugin and class.
+fn warn_unknown(plugin: &str, unknown: &[String]) {
+    static SAID: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    if unknown.is_empty() {
+        return;
+    }
+    let mut g = SAID.lock().unwrap_or_else(|p| p.into_inner());
+    let said = g.get_or_insert_with(HashSet::new);
+    let new: Vec<&str> = unknown.iter().filter(|u| said.insert(format!("{plugin} {u}"))).map(String::as_str).collect();
+    if !new.is_empty() {
+        crate::log::warn(&format!("ui: {plugin}: no such block class: {} (addon/ui_classes.txt lists them)", new.join(", ")));
+    }
+}
+
+fn draw_blocks(pen: &Pen, plugin: &str, rows: &[BlockRow], clicks: &mut Clicks) {
+    let plan = crate::blocks::plan(rows, icon);
+    warn_unknown(plugin, &plan.unknown);
+    pen.on("w_blocks", !plan.rows.is_empty());
+    if plan.rows.is_empty() {
+        return;
+    }
+    for r in 0..BLOCK_ROWS {
+        let rid = format!("br{r}");
+        let Some(row) = plan.rows.get(r) else {
+            pen.on(&rid, false);
+            continue;
+        };
+        pen.on(&rid, true);
+        pen.set(&rid, &row.classes);
+        for c in 0..BLOCK_COLS {
+            let id = format!("b{r}_{c}");
+            let Some(cell) = row.cells.get(c) else {
+                pen.on(&id, false);
+                continue;
+            };
+            pen.on(&id, true);
+            pen.set(&id, &cell.classes);
+            pen.exclusive(&format!("{id}_img"), "icon", cell.image.clone());
+            pen.text(&format!("bt{r}_{c}"), &cell.title);
+            pen.text(&format!("bs{r}_{c}"), &cell.sub);
+            pen.text(&format!("bb{r}_{c}"), &cell.badge);
+            bind(clicks, plugin, id, &cell.action, cell.enabled);
+        }
+    }
 }
 
 /// True if a tile picture is shown whole above the caption instead of filling
@@ -355,6 +466,7 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
     }
     pen.on("w_text", !w.text.is_empty());
     pen.text("w_text", &w.text);
+    draw_blocks(pen, plugin, &w.blocks, &mut clicks);
 
     let tiles = &w.tiles[..w.tiles.len().min(TILES)];
     pen.on("w_tiles", !tiles.is_empty());
@@ -423,7 +535,16 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
     }
     let fb_rows = w.rows.is_empty() && !columns.is_empty();
     pen.class("win", "fb-rows", fb_rows);
-    let rows: Cow<[Row]> = if fb_rows { Cow::Owned(column_rows(columns)) } else { Cow::Borrowed(&w.rows[..w.rows.len().min(ROWS)]) };
+    // The same for blocks: list rows only an older copy of the addon shows.
+    let fb_blocks = w.rows.is_empty() && columns.is_empty() && !w.blocks.is_empty();
+    pen.class("win", "fb-blocks", fb_blocks);
+    let rows: Cow<[Row]> = if fb_rows {
+        Cow::Owned(column_rows(columns))
+    } else if fb_blocks {
+        Cow::Owned(block_rows(&w.blocks))
+    } else {
+        Cow::Borrowed(&w.rows[..w.rows.len().min(ROWS)])
+    };
     let rows = &rows[..];
     pen.on("w_list", !rows.is_empty());
     for i in 0..ROWS {
@@ -1239,6 +1360,23 @@ mod tests {
     }
 
     #[test]
+    fn blocks_for_an_older_addon() {
+        let pick = Action { handler: "pick".into(), payload: vec![] };
+        let b = |kind: &str, title: &str, tone: &str| Block { kind: kind.into(), title: title.into(), tone: tone.into(), ..Default::default() };
+        let rows = vec![
+            BlockRow { class: String::new(), blocks: vec![b("heading", "Pistols", ""), b("divider", "", ""), b("spacer", "x", "")] },
+            BlockRow { class: String::new(), blocks: vec![Block { image: "w-glock".into(), badge: "$200".into(), action: Some(pick.clone()), ..b("card", "Glock", "") }, b("button", "Cancel", "danger")] },
+        ];
+        let r = block_rows(&rows);
+        assert_eq!(r.len(), 3, "spacers and dividers say nothing");
+        assert_eq!((r[0].title.as_str(), r[0].tone.as_str()), ("Pistols", "muted"));
+        assert_eq!((r[1].icon.as_str(), r[1].meta.as_str(), r[1].action.as_ref()), ("w-glock", "$200", Some(&pick)));
+        assert_eq!(r[2].tone, "bad");
+        let many = vec![BlockRow { class: String::new(), blocks: vec![b("", "x", ""); BLOCK_COLS] }; 3];
+        assert_eq!(block_rows(&many).len(), ROWS);
+    }
+
+    #[test]
     fn packed_handles() {
         // index 204, serial 3 -> full 204 | 3 << 15; packed 204 | 3 << 14
         let full = 204 | (3 << 15);
@@ -1310,6 +1448,16 @@ mod tests {
         for i in 0..2 {
             ids.extend([format!("vduo{i}"), format!("vduo{i}_ic"), format!("vduo{i}_bar")]);
         }
+        ids.push("w_blocks".into());
+        for r in 0..BLOCK_ROWS {
+            ids.push(format!("br{r}"));
+            for c in 0..BLOCK_COLS {
+                ids.extend([format!("b{r}_{c}"), format!("b{r}_{c}_img")]);
+                for v in ["bt", "bs", "bb"] {
+                    assert!(xml.contains(&format!("{{s:{v}{r}_{c}}}")), "layout lacks {{s:{v}{r}_{c}}}");
+                }
+            }
+        }
         for id in ids {
             assert!(xml.contains(&format!("id=\"{id}\"")), "layout lacks id {id}");
         }
@@ -1331,7 +1479,7 @@ mod tests {
         for t in TONES {
             assert!(css.contains(&format!(".ui-duo-opt.tone-{t} ")), "no tile colour for tone {t}");
         }
-        for c in [".ui-tiles.cards ", ".ui-win.fb-tabs ", ".ui-win.fb-rows ", ".ui-vote.duo ", ".ui-grow.duo ", ".ui-col.last ", ".ui-duo-opt.bar "] {
+        for c in [".ui-tiles.cards ", ".ui-win.fb-tabs ", ".ui-win.fb-rows ", ".ui-win.fb-blocks ", ".ui-vote.duo ", ".ui-grow.duo ", ".ui-col.last ", ".ui-duo-opt.bar "] {
             assert!(hand.contains(c), "stylesheet lacks {c}");
         }
     }

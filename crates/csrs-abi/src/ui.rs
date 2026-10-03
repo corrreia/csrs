@@ -50,6 +50,12 @@ pub const SWITCHES: usize = 3;
 pub const COLUMNS: usize = 4;
 pub const COLUMN_ITEMS: usize = 3;
 
+/// The window's blocks (`Window::blocks`): rows, and cells in each row.
+pub const BLOCK_ROWS: usize = 10;
+pub const BLOCK_COLS: usize = 6;
+/// What a block can be (`Block::kind`; "" is a button).
+pub const BLOCK_KINDS: [&str; 11] = ["button", "card", "tile", "text", "heading", "stat", "bar", "image", "chip", "spacer", "divider"];
+
 /// Themes a window, banner or prompt can take (`theme`): the two sides.
 pub const THEMES: [&str; 2] = ["t", "ct"];
 /// `Window::tile_style` for picture cards (weapons): bigger pictures, a hover
@@ -160,6 +166,40 @@ pub struct Column {
     pub items: Vec<Tile>,
 }
 
+/// A cell of the window's blocks: a kind (its parts and their places) and
+/// utility classes that restyle it (Tailwind's names: `bg-ct-800 hover:bg-ct-600
+/// w-1/2 rounded-lg`; addon/ui_classes.txt has every one the addon ships).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Block {
+    /// One of [`BLOCK_KINDS`] ("" = "button").
+    pub kind: String,
+    pub title: String,
+    pub sub: String,
+    /// Small tag in the corner (the value of a "bar").
+    pub badge: String,
+    /// Picture class without `ic-` (see `Tile::image`).
+    pub image: String,
+    /// Fill of a "bar", 0..=100.
+    pub percent: f32,
+    /// Utility classes, space separated.
+    pub class: String,
+    /// "", "primary", "danger", "good", "bad", "warn", "info", "muted", "t" or "ct".
+    pub tone: String,
+    pub active: bool,
+    pub disabled: bool,
+    pub action: Option<Action>,
+}
+
+/// A row of blocks (up to [`BLOCK_COLS`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlockRow {
+    /// Utility classes for the row (`gap-4`, `justify-center`, `mt-6`).
+    pub class: String,
+    pub blocks: Vec<Block>,
+}
+
 /// The window: every section is optional and drawn in this order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -194,6 +234,8 @@ pub struct Window {
     pub switch: Vec<Tab>,
     /// A board of columns, drawn after the tiles (up to [`COLUMNS`]).
     pub columns: Vec<Column>,
+    /// Rows of blocks laid out by the plugin, drawn after the paragraph (up to [`BLOCK_ROWS`]).
+    pub blocks: Vec<BlockRow>,
 }
 
 impl Default for Window {
@@ -220,6 +262,7 @@ impl Default for Window {
             tile_style: String::new(),
             switch: Vec::new(),
             columns: Vec::new(),
+            blocks: Vec::new(),
         }
     }
 }

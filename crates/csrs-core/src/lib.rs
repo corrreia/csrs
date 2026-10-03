@@ -5,6 +5,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 mod backup;
+mod blocks;
 mod commands;
 mod crash;
 mod dispatch;

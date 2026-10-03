@@ -276,7 +276,7 @@ own a player's window while another shows the info panel.
 
 | | |
 |---|---|
-| `Window` | tabs, filter chips, text, picture tiles (maps/weapons), list rows with buttons, a button grid, pager, footer; accent, position, width |
+| `Window` | tabs, filter chips, text, blocks (your own layout, Tailwind classes), picture tiles (maps/weapons), list rows with buttons, a button grid, pager, footer; accent, position, width |
 | `Status` | strip at the top: badge, 4 segments, hint |
 | `Info` | side panel: key/value lines and a progress bar |
 | `Toast` | stacked notifications (bottom right) |
@@ -297,6 +297,64 @@ look, so nothing breaks before it is republished):
 
 Forms whose choices are all weapons show them as cards, and a yes / no
 parameter as two big buttons.
+
+#### Blocks: screens you lay out yourself
+
+When the parts above don't fit, `Window::blocks(row_classes, [Block, ..])`
+lays out a screen from rows of blocks (up to 10 rows of 6), styled with
+**Tailwind's class names**. Nothing new has to be published for a new
+screen: the addon ships the blocks and every class once, and the server
+only switches classes on. Kinds give a block its parts: `Block::button`,
+`card` (a picture above its name), `tile` (a picture filling it), `text`,
+`heading`, `stat`, `bar`, `image`, `chip`, `spacer`, `divider`; then
+`.subtitle`, `.badge`, `.weapon` / `.map` / `.icon` / `.picture`, `.primary()`,
+`.danger()`, `.tone(..)`, `.side(..)`, `.active(..)`, `.disabled(..)`,
+`.on_click(..)` and `.class("...")`.
+
+```rust
+use csrs::ui::{act, act0, Block, Window};
+
+Window::new("Pick a rifle").team(Side::Ct)
+    .blocks("gap-3", [
+        Block::card("M4A1-S").weapon("m4a1_silencer").subtitle("$2900").active(true).on_click(act("pick", &1)),
+        Block::card("M4A4").weapon("m4a1").subtitle("$3100").on_click(act("pick", &2)),
+    ])
+    .blocks("mt-4 items-center", [
+        Block::text("Snipers only for the players who asked").class("text-sm w-2/3"),
+        Block::button("Done").primary().on_click(act0("done")),
+    ])
+    .show(p);
+```
+
+| Classes | Examples |
+|---|---|
+| spacing (1 = 4px) | `p-4`, `px-2`, `mt-1.5`, `m-0` |
+| width, height | `w-1/2`, `w-4/12`, `w-full`, `grow` (shares of the row), `w-24` (96px), `w-auto`, `h-32`, `min-h-12`, `aspect-square`, `aspect-video` |
+| colours (50..950, plus `t-*` and `ct-*` for the sides, `white`, `black`) | `bg-rose-600`, `bg-black/50`, `bg-slate-900/70`, `text-amber-300`, `border-ct-400`, `img-tint-emerald-400`, `badge-red-600` |
+| borders, corners, shadow | `border`, `border-2`, `border-l-4`, `border-dashed`, `rounded-xl`, `rounded-t-lg`, `rounded-full`, `shadow-lg`, `shadow-inner` |
+| text (the title; `sub-*` sizes the line under it) | `text-2xl`, `font-black`, `font-condensed`, `uppercase`, `tracking-widest`, `text-center`, `truncate`, `wrap`, `sub-sm` |
+| picture | `img-contain`, `img-cover`, `img-h-16`, `img-left`, `img-top`, `img-grayscale`, `img-opacity-50` |
+| effects | `opacity-60`, `grayscale`, `brightness-125`, `scale-105`, `glow`, `no-glow`, `blur-sm`, `duration-300` |
+| states | `hover:` (bg, text, border, opacity, scale, brightness, glow, picture), `active:scale-95` (pressed), `selected:` (bg, border; on `.active(true)`) |
+| rows (`blocks("...")`) | `gap-4`, `mt-6`, `mb-2`, `justify-center` / `justify-end` (with fixed widths), `items-center` |
+
+The complete list is `addon/ui_classes.txt`. A class that isn't in it is
+left out, and the server log says so once per plugin and class. Arbitrary
+values (`bg-[#123]`), `calc` and gradients don't exist: Panorama can't take
+values from the server. A row is shared by weight: blocks without a width
+split it equally, fractions take their part, and a lone `w-1/2` is half the
+row (a spacer takes the rest). The window's theme and accent colour the
+kinds, and classes always win over them.
+
+Budget: the game keeps at most 1024 class names per HUD entity and drops
+the rest silently. csrs stops sending new ones at 1000 (with a warning), so
+use a few colours and spacings consistently, not a new one per block.
+Players with an older copy of the addon see the blocks as list rows.
+
+To look at a screen without the game, add it to `preview_states` in
+`crates/csrs-core/src/blocks.rs` and run
+`CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs-core preview_states`,
+then `python3 tools/panorama/preview.py addon --state build/preview/blocks/*.json --assets build/preview/assets -o build/preview/blocks.html`.
 
 ```rust
 use csrs::ui::{self, act, Accent, Row, Tile, Toast, Window};
