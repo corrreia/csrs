@@ -143,7 +143,7 @@ pub fn admit(ctx: &Ctx, p: Player) -> String {
         if r.playing.len() >= min {
             // Enough players now: start the scenarios.
             announce(ctx, "starting", &[]);
-            ctx.server_command("mp_restartgame 1");
+            ctx.server_command(format!("mp_restartgame {}", cfg.start_countdown_secs.clamp(3, 30)));
         }
         return ctx.t(Some(p), "seated_now", &[]);
     }
@@ -516,7 +516,7 @@ mod tests {
         assert!(t.run(|ctx| super::prepare_round(ctx).scenario.is_none()));
         assert!(t.action(a, "join", &[]).ok);
         assert!(t.action(b, "join", &[]).ok);
-        assert!(t.server_commands().iter().any(|c| c == "mp_restartgame 1"), "enough players: the game restarts");
+        assert!(t.server_commands().iter().any(|c| c == "mp_restartgame 5"), "enough players: the game restarts");
         let first = t.run(|ctx| super::prepare_round(ctx)).scenario.expect("a scenario");
         for _ in 0..10 {
             let next = t.run(|ctx| super::prepare_round(ctx)).scenario.expect("a scenario");

@@ -24,6 +24,12 @@ pub struct Config {
     pub chat_triggers: Vec<String>,
     /// Seconds between the "changing map" announcement and the change.
     pub map_change_delay_secs: u32,
+    /// Seconds to show a map-vote result before starting its map-change countdown.
+    pub vote_result_hold_secs: u32,
+    /// Seconds of warning before disruptive server controls (restart, reload map, end warmup).
+    pub disruptive_action_delay_secs: u32,
+    /// Seconds an administrator announcement banner stays on screen.
+    pub announcement_secs: u32,
     /// Map vote length in seconds.
     pub vote_secs: u32,
     /// Add a "keep the current map" option to map votes between several maps.
@@ -49,7 +55,10 @@ impl Default for Config {
             default_comm_duration: "1h".into(),
             announcements: ["restart_soon", "last_round", "behave", "no_cheats"].map(String::from).to_vec(),
             chat_triggers: vec!["!".into(), "/".into()],
-            map_change_delay_secs: 3,
+            map_change_delay_secs: 7,
+            vote_result_hold_secs: 4,
+            disruptive_action_delay_secs: 5,
+            announcement_secs: 6,
             vote_secs: 25,
             vote_keep_option: true,
             log_size: 200,

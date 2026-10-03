@@ -76,7 +76,7 @@ fn schedule_change(ctx: &Ctx, id: &str) -> Result<(), String> {
     if maps::change_command(id).is_none() {
         return Err(tr(ctx, "unknown_map", &[("map", s(id))]));
     }
-    let delay = config::get(ctx).map_change_delay_secs;
+    let delay = config::get(ctx).map_change_delay_secs.clamp(5, 120);
     for p in ctx.players().filter(|p| !p.is_bot()) {
         let name = title(ctx, Some(p), id);
         p.print_chat(ctx.t(Some(p), "changing_map", &[("map", &name), ("secs", &delay.to_string())]));
@@ -343,12 +343,21 @@ fn finish(ctx: &Ctx, v: Vote) {
         let args = [("map", map.as_str()), ("votes", &votes.to_string()), ("total", &total.to_string())];
         p.print_chat(ctx.t(Some(p), key, &args));
         if ui::enabled(p) {
-            Banner::new(ctx.t(Some(p), &format!("ui_{key}"), &args)).subtitle(ctx.t(Some(p), "ui_vote_count", &args)).accent(Accent::Gold).secs(4.0).show(p);
+            let hold = config::get(ctx).vote_result_hold_secs.clamp(3, 30);
+            Banner::new(ctx.t(Some(p), &format!("ui_{key}"), &args)).subtitle(ctx.t(Some(p), "ui_vote_count", &args)).accent(Accent::Gold).secs(hold as f32).show(p);
         }
     }
     info!("map vote over: {:?} (counts {:?})", won, counts);
     if let Some(m) = change {
-        let _ = schedule_change(ctx, &m);
+        let hold = config::get(ctx).vote_result_hold_secs.clamp(3, 30);
+        let _ = ctx.schedule_in_map(Duration::from_secs(u64::from(hold)), "admin_change_after_vote", &m);
+    }
+}
+
+#[handler]
+fn admin_change_after_vote(ctx: &mut Ctx, map: String) {
+    if let Err(e) = schedule_change(ctx, &map) {
+        warn!("map vote change: {e}");
     }
 }
 

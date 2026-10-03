@@ -420,7 +420,7 @@ mod tests {
         assert!(out.ok, "{}", out.message);
         assert!(t.run(|ctx| game::active(ctx)));
         let cmds = t.server_commands();
-        assert!(cmds.iter().any(|c| c == "mp_restartgame 1"), "{cmds:?}");
+        assert!(cmds.iter().any(|c| c == "mp_restartgame 5"), "{cmds:?}");
         assert!(cmds.iter().any(|c| c == "mp_teammates_are_enemies 1"));
         assert!(!t.action(admin, "gungame", &[]).ok, "already on");
         assert!(t.printed_to(bob).iter().any(|l| l.contains("GunGame")));
@@ -485,11 +485,11 @@ mod tests {
         kill(&t, b, a, "ak47");
         assert_eq!(progress(&t, b).unwrap().level, 0);
         // No rtv: a new game on the same map after the delay.
-        let restarts = t.server_commands().iter().filter(|c| *c == "mp_restartgame 1").count();
+        let restarts = t.server_commands().iter().filter(|c| *c == "mp_restartgame 5").count();
         t.advance(9.0);
         let g = t.run(|ctx| game::load(ctx));
         assert!(!g.ended && g.players.is_empty(), "{g:?}");
-        assert_eq!(t.server_commands().iter().filter(|c| *c == "mp_restartgame 1").count(), restarts + 1);
+        assert_eq!(t.server_commands().iter().filter(|c| *c == "mp_restartgame 5").count(), restarts + 1);
     }
 
     /// After a win, rtv runs the map vote; when the map stays, a new game starts at once.

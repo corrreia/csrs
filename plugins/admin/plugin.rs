@@ -188,7 +188,7 @@ mod tests {
         missing.sort();
         missing.dedup();
         // Literals that look like keys but aren't (audit log action names, handlers).
-        missing.retain(|m| !["vote_cancel", "admin_steamid", "admin_vote", "admin_vote_tick", "admin_changelevel", "admin_map_grid", "admin_expire", "admin_enforce_ban"].contains(&m.as_str()));
+        missing.retain(|m| !["vote_cancel", "admin_steamid", "admin_vote", "admin_vote_tick", "admin_changelevel", "admin_change_after_vote", "admin_map_grid", "admin_run_server_op", "admin_expire", "admin_enforce_ban"].contains(&m.as_str()));
         assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
     }
 

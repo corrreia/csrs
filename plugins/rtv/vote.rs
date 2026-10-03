@@ -20,6 +20,8 @@ use csrs::prelude::*;
 use csrs::ui::{self, Accent, Banner, Prompt, act};
 
 const K_VOTE: &str = "vote.current";
+const K_RUNOFF: &str = "vote.runoff";
+const K_RESULT: &str = "vote.result";
 /// Most options a vote can have (the prompt shows 5).
 pub const MAX_OPTIONS: usize = 5;
 /// Option id for "don't change" / "keep the current map" (label translated).
@@ -110,7 +112,8 @@ pub struct Vote {
     pub req: Request,
     /// Slot -> option index.
     pub votes: BTreeMap<i32, usize>,
-    /// Game time (`curtime`) when it ends.
+    /// Game time (`curtime`) when it started and when it ends.
+    pub started: f32,
     pub ends: f32,
     pub timer: Option<TimerId>,
     /// This is the runoff of a tie (a second tie is broken at random).
@@ -139,6 +142,21 @@ pub struct VoteResult {
     pub total: usize,
     /// (option id, votes), in option order.
     pub counts: Vec<(String, usize)>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct PendingRunoff {
+    timer: u64,
+    tag: String,
+    notify: Notify,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Delivery {
+    notify: Notify,
+    result: VoteResult,
 }
 
 /// What `vote_state` reports.
@@ -238,6 +256,14 @@ pub fn active(ctx: &Ctx) -> Option<Vote> {
     ctx.kv().get::<Vote>(K_VOTE).filter(|v| !v.req.options.is_empty())
 }
 
+fn transitioning(ctx: &Ctx) -> bool {
+    ctx.kv().get::<PendingRunoff>(K_RUNOFF).is_some() || ctx.kv().get::<bool>(K_RESULT) == Some(true)
+}
+
+pub fn running(ctx: &Ctx) -> bool {
+    active(ctx).is_some() || transitioning(ctx)
+}
+
 fn save(ctx: &Ctx, v: &Vote) {
     let _ = ctx.kv().set(K_VOTE, v);
 }
@@ -252,6 +278,11 @@ fn connected_slots(ctx: &Ctx) -> Vec<i32> {
 
 pub fn secs_left(ctx: &Ctx, v: &Vote) -> u32 {
     (v.ends - ctx.curtime()).max(0.0).ceil() as u32
+}
+
+fn min_open_secs(ctx: &Ctx, v: &Vote) -> u32 {
+    let duration = (v.ends - v.started).max(0.0) as u32;
+    if duration < 3 { duration } else { crate::cfg(ctx).vote_min_secs.clamp(3, duration) }
 }
 
 /// The question for one reader.
@@ -279,7 +310,7 @@ pub fn label(ctx: &Ctx, reader: Option<Player>, o: &VoteOption) -> String {
 
 /// Starts a vote. Fails if one is running or there are fewer than two options.
 pub fn start(ctx: &Ctx, req: Request) -> Result<(), String> {
-    if active(ctx).is_some() {
+    if running(ctx) {
         return Err(ctx.t(ctx.caller().player(), "vote_running", &[]));
     }
     let mut req = req;
@@ -292,9 +323,11 @@ pub fn start(ctx: &Ctx, req: Request) -> Result<(), String> {
 }
 
 fn begin(ctx: &Ctx, req: Request, runoff: bool) {
+    ctx.kv().remove(K_RUNOFF);
     let secs = if req.secs == 0 { 20 } else { req.secs.clamp(5, 120) };
     let timer = ctx.schedule_every_map(Duration::from_secs(1), "on_vote_tick", &()).ok();
-    let v = Vote { req, votes: BTreeMap::new(), ends: ctx.curtime() + secs as f32, timer, runoff };
+    let started = ctx.curtime();
+    let v = Vote { req, votes: BTreeMap::new(), started, ends: started + secs as f32, timer, runoff };
     save(ctx, &v);
     info!("vote '{}' started: {:?}", v.req.tag, v.req.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>());
     for p in humans(ctx) {
@@ -345,8 +378,8 @@ pub fn cast(ctx: &Ctx, p: Player, idx: usize) -> Result<String, String> {
     v.votes.insert(p.slot, idx);
     save(ctx, &v);
     let connected = connected_slots(ctx);
-    if !v.req.full_time && connected.iter().all(|s| v.votes.contains_key(s)) {
-        // Everyone voted: no need to wait.
+    let min_secs = min_open_secs(ctx, &v);
+    if !v.req.full_time && ctx.curtime() >= v.started + min_secs as f32 && connected.iter().all(|s| v.votes.contains_key(s)) {
         finish(ctx, v);
     } else {
         for q in humans(ctx).into_iter().filter(|q| ui::enabled(*q)) {
@@ -373,7 +406,11 @@ fn on_vote_click(ctx: &mut Ctx, idx: usize) {
 #[handler]
 fn on_vote_tick(ctx: &mut Ctx) {
     let Some(v) = active(ctx) else { return };
-    if ctx.curtime() >= v.ends {
+    let connected = connected_slots(ctx);
+    let min_secs = min_open_secs(ctx, &v);
+    if ctx.curtime() >= v.ends
+        || (!v.req.full_time && ctx.curtime() >= v.started + min_secs as f32 && connected.iter().all(|s| v.votes.contains_key(s)))
+    {
         finish(ctx, v);
         return;
     }
@@ -402,11 +439,25 @@ fn finish(ctx: &Ctx, v: Vote) {
         Decision::Runoff(tied) => {
             let mut req = v.req.clone();
             req.options = tied.iter().map(|i| v.req.options[*i].clone()).collect();
+            let pause = crate::cfg(ctx).runoff_pause_secs.clamp(3, 30);
             for p in humans(ctx) {
                 let list: Vec<String> = req.options.iter().map(|o| label(ctx, Some(p), o)).collect();
-                p.print_chat(ctx.t(Some(p), "vote_tie_runoff", &[("list", &list.join(", "))]));
+                p.print_chat(ctx.t(Some(p), "vote_tie_runoff", &[("list", &list.join(", ")), ("secs", &pause.to_string())]));
+                if ui::enabled(p) {
+                    Banner::new(ctx.t(Some(p), "ui_vote_tie", &[]))
+                        .subtitle(ctx.t(Some(p), "ui_vote_runoff_in", &[("list", &list.join(", ")), ("secs", &pause.to_string())]))
+                        .accent(Accent::Gold)
+                        .secs(pause as f32)
+                        .show(p);
+                }
             }
-            begin(ctx, req, true);
+            match ctx.schedule_in_map(Duration::from_secs(u64::from(pause)), "begin_vote_runoff", &req) {
+                Ok(timer) => {
+                    let pending = PendingRunoff { timer: timer.0, tag: req.tag.clone(), notify: req.notify.clone() };
+                    let _ = ctx.kv().set(K_RUNOFF, &pending);
+                }
+                Err(_) => begin(ctx, req, true),
+            }
             return;
         }
         Decision::NoVotes => ("no_votes", None),
@@ -426,7 +477,8 @@ fn finish(ctx: &Ctx, v: Vote) {
         p.print_chat(ctx.t(Some(p), key, &args));
         if ui::enabled(p) {
             let banner = if won.is_some() { name.clone() } else { ctx.t(Some(p), "ui_vote_no_votes", &[]) };
-            Banner::new(banner).subtitle(ctx.t(Some(p), "ui_vote_count", &args)).accent(Accent::Gold).secs(4.0).show(p);
+            let hold = crate::cfg(ctx).result_hold_secs.clamp(3, 30);
+            Banner::new(banner).subtitle(ctx.t(Some(p), "ui_vote_count", &args)).accent(Accent::Gold).secs(hold as f32).show(p);
         }
     }
     let result = VoteResult {
@@ -438,7 +490,25 @@ fn finish(ctx: &Ctx, v: Vote) {
         total,
         counts: v.req.options.iter().zip(&counts).map(|(o, c)| (o.id.clone(), *c)).collect(),
     };
-    deliver(ctx, &v.req.notify, &result);
+    let hold = crate::cfg(ctx).result_hold_secs.clamp(3, 30);
+    let job = Delivery { notify: v.req.notify.clone(), result };
+    match ctx.schedule_in_map(Duration::from_secs(u64::from(hold)), "deliver_vote_result", &job) {
+        Ok(_) => {
+            let _ = ctx.kv().set(K_RESULT, &true);
+        }
+        Err(_) => deliver(ctx, &job.notify, &job.result),
+    }
+}
+
+#[handler]
+fn begin_vote_runoff(ctx: &mut Ctx, req: Request) {
+    begin(ctx, req, true);
+}
+
+#[handler]
+fn deliver_vote_result(ctx: &mut Ctx, job: Delivery) {
+    ctx.kv().remove(K_RESULT);
+    deliver(ctx, &job.notify, &job.result);
 }
 
 fn deliver(ctx: &Ctx, n: &Notify, result: &VoteResult) {
@@ -456,13 +526,23 @@ fn deliver(ctx: &Ctx, n: &Notify, result: &VoteResult) {
 /// Stops the running vote (with `tag`, only a vote with that tag). The caller
 /// is told with outcome "cancelled". Returns whether a vote was stopped.
 pub fn cancel(ctx: &Ctx, tag: Option<&str>) -> bool {
-    let Some(v) = active(ctx) else { return false };
-    if tag.is_some_and(|t| !t.is_empty() && t != v.req.tag) {
+    if let Some(v) = active(ctx) {
+        if tag.is_some_and(|t| !t.is_empty() && t != v.req.tag) {
+            return false;
+        }
+        clear(ctx, &v);
+        let result = VoteResult { tag: v.req.tag.clone(), outcome: "cancelled".into(), ..Default::default() };
+        deliver(ctx, &v.req.notify, &result);
+        return true;
+    }
+    let Some(pending) = ctx.kv().get::<PendingRunoff>(K_RUNOFF) else { return false };
+    if tag.is_some_and(|t| !t.is_empty() && t != pending.tag) {
         return false;
     }
-    clear(ctx, &v);
-    let result = VoteResult { tag: v.req.tag.clone(), outcome: "cancelled".into(), ..Default::default() };
-    deliver(ctx, &v.req.notify, &result);
+    ctx.cancel(TimerId(pending.timer));
+    ctx.kv().remove(K_RUNOFF);
+    let result = VoteResult { tag: pending.tag, outcome: "cancelled".into(), ..Default::default() };
+    deliver(ctx, &pending.notify, &result);
     true
 }
 
@@ -517,8 +597,10 @@ fn menu(ctx: &Ctx, p: Player, v: &Vote) {
 
 #[on_map_start]
 fn vote_engine_map_start(ctx: &mut Ctx) {
-    // Map-scoped timers are gone with the old map; so is the vote.
+    // Map-scoped timers are gone with the old map; so is the vote or transition.
     ctx.kv().remove(K_VOTE);
+    ctx.kv().remove(K_RUNOFF);
+    ctx.kv().remove(K_RESULT);
 }
 
 // ---------------------------------------------------------------------------
