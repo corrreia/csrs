@@ -1508,8 +1508,10 @@ mod tests {
         }
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after.matches("# Maps in rotation.").count(), 1, "{after}");
-        // A file an older version bloated is cleaned up.
-        let bloated = once.replacen("# Maps in rotation.", &"# Maps in rotation.\n\n".repeat(50), 1);
+        // A file an older version bloated is cleaned up: the comment repeated
+        // before every table, as on the dev server (2,491 copies in admin's).
+        let bloated = once.replace("[[maps]]", &format!("{}[[maps]]", "# Maps in rotation.\n\n".repeat(50)));
+        assert!(bloated.matches("# Maps in rotation.").count() > 100);
         std::fs::write(&path, &bloated).unwrap();
         assert_eq!(load(&t), 2);
         let cleaned = std::fs::read_to_string(&path).unwrap();
