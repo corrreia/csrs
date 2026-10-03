@@ -229,8 +229,25 @@ pub fn frame() {
         set_phase(Phase::Running);
     }
     let msgs: Vec<ToCore> = std::mem::take(&mut *IN.lock().unwrap_or_else(|p| p.into_inner()));
+    // One plugin load per frame: a load (copy, dlopen, registration, on_load)
+    // costs real time, and the 15 a background rebuild finishes together, done
+    // in one frame, froze it long enough to overflow players' receive queues.
+    let mut loaded = false;
+    let mut later: Vec<ToCore> = Vec::new();
     for m in msgs {
+        if matches!(m, ToCore::Load { .. }) {
+            if loaded {
+                later.push(m);
+                continue;
+            }
+            loaded = true;
+        }
         handle(m);
+    }
+    if !later.is_empty() {
+        let mut q = IN.lock().unwrap_or_else(|p| p.into_inner());
+        later.append(&mut q);
+        *q = later;
     }
     // About twice a second: players, map, plugin states.
     let due = with_state(|s| {
