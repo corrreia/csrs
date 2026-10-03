@@ -231,6 +231,10 @@ pub fn tick() {
 
 /// Drops menus owned by an unloaded plugin (not on hot reload).
 pub fn close_for_plugin(key: &str) {
+    // At shutdown there is nobody left to tell, and the game is being torn down.
+    if crate::plugins::shutting_down() {
+        return;
+    }
     let slots: Vec<i32> = with_core(|c| {
         c.menus.iter().enumerate().filter(|(_, m)| m.as_ref().is_some_and(|m| m.plugin_key == key)).map(|(i, _)| i as i32).collect()
     })
