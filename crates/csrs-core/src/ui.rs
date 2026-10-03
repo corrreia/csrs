@@ -8,6 +8,7 @@
 //! last spec. Exclusive class groups (icons, accents, tones, bar steps) remember
 //! what they applied so only the change is sent.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -228,6 +229,30 @@ fn tone(s: &str) -> Option<String> {
     TONES.contains(&s).then(|| format!("tone-{s}"))
 }
 
+/// A side's look on a window, banner or prompt (`th-t`, `th-ct`).
+fn theme(s: &str) -> Option<String> {
+    THEMES.contains(&s).then(|| format!("th-{s}"))
+}
+
+/// The colour of a prompt option's big tile: a tone or a side.
+fn option_tone(s: &str) -> Option<String> {
+    (TONES.contains(&s) || THEMES.contains(&s)).then(|| format!("tone-{s}"))
+}
+
+/// What a copy of the addon without the board shows instead: a list row per
+/// picture ("AK-47", "Full buy · Primary"), clicking what the picture clicks.
+fn column_rows(columns: &[Column]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for c in columns.iter().take(COLUMNS) {
+        for t in c.items.iter().take(COLUMN_ITEMS) {
+            let sub = if t.sub.is_empty() { c.title.clone() } else { format!("{} · {}", c.title, t.sub) };
+            rows.push(Row { title: t.title.clone(), sub, icon: t.image.clone(), active: t.active, disabled: t.disabled, action: t.action.clone(), ..Default::default() });
+        }
+    }
+    rows.truncate(ROWS);
+    rows
+}
+
 /// True if a tile picture is shown whole above the caption instead of filling
 /// the tile: weapon renders, icons, and anything asked for with `@fit`.
 fn fitted(image: &str) -> bool {
@@ -272,6 +297,7 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
         return clicks;
     };
     pen.exclusive("win", "accent", accent(&w.accent));
+    pen.exclusive("win", "theme", theme(&w.theme));
     pen.exclusive("win", "pos", ["left", "right"].contains(&w.position.as_str()).then(|| format!("pos-{}", w.position)));
     pen.exclusive("win", "width", ["s", "l"].contains(&w.width.as_str()).then(|| format!("w-{}", w.width)));
     pen.text("w_title", &w.title);
@@ -280,7 +306,26 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
     bind(&mut clicks, plugin, "win_back".into(), &w.back, true);
     pen.on("win_close", w.closable);
 
-    let tabs = &w.tabs[..w.tabs.len().min(TABS)];
+    // The header switch. A copy of the addon without it gets it as tabs (when
+    // the window has none), which the newer copy hides (`fb-tabs`).
+    let switch = &w.switch[..w.switch.len().min(SWITCHES)];
+    pen.on("w_switch", !switch.is_empty());
+    if !switch.is_empty() {
+        for i in 0..SWITCHES {
+            let id = format!("sw{i}");
+            let Some(t) = switch.get(i) else {
+                pen.on(&id, false);
+                continue;
+            };
+            pen.on(&id, true);
+            pen.class(&id, "active", t.active);
+            pen.text(&id, &t.label);
+            bind(&mut clicks, plugin, id, &t.action, true);
+        }
+    }
+    let fb_tabs = w.tabs.is_empty() && !switch.is_empty();
+    pen.class("win", "fb-tabs", fb_tabs);
+    let tabs = if fb_tabs { switch } else { &w.tabs[..w.tabs.len().min(TABS)] };
     pen.on("w_tabs", !tabs.is_empty());
     for i in 0..TABS {
         let id = format!("tab{i}");
@@ -313,6 +358,7 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
 
     let tiles = &w.tiles[..w.tiles.len().min(TILES)];
     pen.on("w_tiles", !tiles.is_empty());
+    pen.class("w_tiles", "cards", w.tile_style == TILE_CARDS);
     for i in 0..TILES {
         let id = format!("tile{i}");
         match tiles.get(i) {
@@ -326,6 +372,8 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
                 pen.exclusive(&format!("tile{i}_img"), "icon", icon(&t.image));
                 // Weapon renders and icons are fitted; map screenshots fill the tile.
                 pen.class(&format!("tile{i}_img"), "fit", fitted(&t.image));
+                // The game's icons stay icon-sized where weapon renders fill a card.
+                pen.class(&format!("tile{i}_img"), "icon", t.image.starts_with("i-"));
                 pen.on(&format!("tile{i}_gl"), !t.glyph.is_empty());
                 pen.text(&format!("tgl{i}"), &t.glyph);
                 pen.text(&format!("ti{i}"), &t.title);
@@ -336,7 +384,47 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
         }
     }
 
-    let rows = &w.rows[..w.rows.len().min(ROWS)];
+    // The board. A copy of the addon without it gets it as list rows (when the
+    // window has none), which the newer copy hides (`fb-rows`).
+    let columns = &w.columns[..w.columns.len().min(COLUMNS)];
+    pen.on("w_cols", !columns.is_empty());
+    if !columns.is_empty() {
+        for c in 0..COLUMNS {
+            let id = format!("col{c}");
+            let Some(col) = columns.get(c) else {
+                pen.on(&id, false);
+                continue;
+            };
+            pen.on(&id, true);
+            pen.class(&id, "active", col.active);
+            pen.class(&id, "last", c + 1 == columns.len());
+            pen.text(&format!("ch{c}"), &col.title);
+            pen.on(&format!("col{c}_b"), !col.badge.is_empty());
+            pen.text(&format!("cb{c}"), &col.badge);
+            pen.on(&format!("col{c}_s"), !col.sub.is_empty());
+            pen.text(&format!("cs{c}"), &col.sub);
+            for k in 0..COLUMN_ITEMS {
+                let iid = format!("colit{c}_{k}");
+                let Some(t) = col.items.get(k) else {
+                    pen.on(&iid, false);
+                    continue;
+                };
+                pen.on(&iid, true);
+                pen.class(&iid, "active", t.active);
+                pen.class(&iid, "disabled", t.disabled);
+                pen.class(&iid, "inert", t.action.is_none() && !t.disabled);
+                pen.exclusive(&format!("{iid}_img"), "icon", icon(&t.image));
+                pen.class(&format!("{iid}_img"), "icon", t.image.starts_with("i-"));
+                pen.text(&format!("cit{c}_{k}"), &t.title);
+                pen.text(&format!("cis{c}_{k}"), &t.sub);
+                bind(&mut clicks, plugin, iid, &t.action, !t.disabled);
+            }
+        }
+    }
+    let fb_rows = w.rows.is_empty() && !columns.is_empty();
+    pen.class("win", "fb-rows", fb_rows);
+    let rows: Cow<[Row]> = if fb_rows { Cow::Owned(column_rows(columns)) } else { Cow::Borrowed(&w.rows[..w.rows.len().min(ROWS)]) };
+    let rows = &rows[..];
     pen.on("w_list", !rows.is_empty());
     for i in 0..ROWS {
         let id = format!("row{i}");
@@ -379,6 +467,7 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
             continue;
         };
         pen.on(&gid, true);
+        pen.class(&gid, "duo", g.style == GRID_DUO);
         pen.on(&format!("grow{r}_h"), !g.title.is_empty());
         pen.text(&format!("gh{r}"), &g.title);
         for c in 0..GRID_COLS {
@@ -474,6 +563,7 @@ fn draw_banner(pen: &Pen, b: Option<&Banner>) {
     pen.on("banner", b.is_some());
     if let Some(b) = b {
         pen.exclusive("banner", "accent", accent(&b.accent));
+        pen.exclusive("banner", "theme", theme(&b.theme));
         pen.text("bn_t", &b.title);
         pen.text("bn_s", &b.sub);
     }
@@ -486,6 +576,11 @@ fn draw_prompt(pen: &Pen, p: Option<&Owned<Prompt>>) -> Clicks {
         return clicks;
     };
     pen.exclusive("vote", "accent", accent(&p.accent));
+    pen.exclusive("vote", "theme", theme(&p.theme));
+    // Two options: two big tiles (the list stays for older copies of the addon,
+    // which have no tiles; the newer copy hides it under `duo`).
+    let duo = p.options.len() == 2;
+    pen.class("vote", "duo", duo);
     pen.text("v_q", &p.question);
     pen.text("v_foot", &p.footer);
     for i in 0..PROMPT_OPTIONS {
@@ -501,6 +596,18 @@ fn draw_prompt(pen: &Pen, p: Option<&Owned<Prompt>>) -> Clicks {
         pen.text(&format!("vo{i}"), &o.label);
         pen.text(&format!("vc{i}"), &o.count);
         bind(&mut clicks, plugin, id, &o.action, !o.disabled);
+        if duo {
+            let tid = format!("vduo{i}");
+            pen.class(&tid, "active", o.active);
+            pen.class(&tid, "disabled", o.disabled);
+            pen.class(&tid, "bar", !o.count.is_empty() || o.percent > 0.0);
+            pen.exclusive(&tid, "tone", option_tone(&o.tone));
+            let ic = icon(&o.icon);
+            pen.on(&format!("vduo{i}_ic"), ic.is_some());
+            pen.exclusive(&format!("vduo{i}_ic"), "icon", ic);
+            pen.exclusive(&format!("vduo{i}_bar"), "step", Some(step(o.percent)));
+            bind(&mut clicks, plugin, tid, &o.action, !o.disabled);
+        }
     }
     pen.on("vote", true);
     clicks
@@ -1105,6 +1212,33 @@ mod tests {
     }
 
     #[test]
+    fn the_board_falls_back_to_rows() {
+        let pick = Action { handler: "pick".into(), payload: vec![1] };
+        let cols = vec![
+            Column { title: "Pistol round".into(), items: vec![Tile { title: "Glock-18".into(), sub: "Pistol · always".into(), image: "w-glock".into(), ..Default::default() }], ..Default::default() },
+            Column {
+                title: "Full buy".into(),
+                items: vec![
+                    Tile { title: "AK-47".into(), sub: "Primary".into(), image: "w-ak47".into(), action: Some(pick.clone()), ..Default::default() },
+                    Tile { title: "Desert Eagle".into(), image: "w-deagle".into(), active: true, ..Default::default() },
+                ],
+                ..Default::default()
+            },
+        ];
+        let rows = column_rows(&cols);
+        assert_eq!(rows.iter().map(|r| (r.title.as_str(), r.sub.as_str())).collect::<Vec<_>>(), vec![("Glock-18", "Pistol round · Pistol · always"), ("AK-47", "Full buy · Primary"), ("Desert Eagle", "Full buy")]);
+        assert_eq!((rows[1].icon.as_str(), rows[1].action.as_ref()), ("w-ak47", Some(&pick)), "the row clicks what the picture clicks");
+        assert!(rows[0].action.is_none() && rows[2].active);
+        let many = vec![Column { items: vec![Tile::default(); 3], ..Default::default() }; 4];
+        assert_eq!(column_rows(&many).len(), ROWS, "no more than the list holds");
+        assert_eq!(theme("ct"), Some("th-ct".into()));
+        assert_eq!(theme("teal"), None);
+        assert_eq!(option_tone("t"), Some("tone-t".into()));
+        assert_eq!(option_tone("good"), Some("tone-good".into()));
+        assert_eq!(option_tone("pink"), None);
+    }
+
+    #[test]
     fn packed_handles() {
         // index 204, serial 3 -> full 204 | 3 << 15; packed 204 | 3 << 14
         let full = 204 | (3 << 15);
@@ -1163,18 +1297,42 @@ mod tests {
         for i in 0..PROMPT_OPTIONS {
             ids.extend([format!("vopt{i}"), format!("vopt{i}_bar")]);
         }
+        // Newer parts: the header switch, the board, the two-option tiles.
+        ids.push("w_switch".into());
+        ids.extend((0..SWITCHES).map(|i| format!("sw{i}")));
+        ids.push("w_cols".into());
+        for c in 0..COLUMNS {
+            ids.extend([format!("col{c}"), format!("col{c}_b"), format!("col{c}_s")]);
+            for k in 0..COLUMN_ITEMS {
+                ids.extend([format!("colit{c}_{k}"), format!("colit{c}_{k}_img")]);
+            }
+        }
+        for i in 0..2 {
+            ids.extend([format!("vduo{i}"), format!("vduo{i}_ic"), format!("vduo{i}_bar")]);
+        }
         for id in ids {
             assert!(xml.contains(&format!("id=\"{id}\"")), "layout lacks id {id}");
         }
         let vars = ["w_title", "w_sub", "w_text", "w_page", "w_foot", "tab5", "chip7", "ti7", "ts7", "r9", "rs9", "rm9", "ra9_1", "gh5", "c5_3", "st_b", "st3", "st_h",
-            "i_title", "ik7", "iv7", "i_bar", "tt3", "tx3", "bn_t", "bn_s", "v_q", "vo4", "vc4", "v_foot"];
+            "i_title", "ik7", "iv7", "i_bar", "tt3", "tx3", "bn_t", "bn_s", "v_q", "vo4", "vc4", "v_foot", "sw2", "ch3", "cb3", "cs3", "cit3_2", "cis3_2"];
         for v in vars {
             assert!(xml.contains(&format!("{{s:{v}}}")), "layout lacks {{s:{v}}}");
         }
         // Every icon class the SDK offers exists in the generated stylesheet.
         let css = include_str!("../../../addon/panorama/styles/custom_game/csrs_ui_gen.css");
-        for c in ["ic-w-ak47", "ic-w-smokegrenade", "ic-w-incgrenade", "ic-m-de_mirage", "ic-m-de_dust2", "p0", "p20", "acc-grey"] {
+        for c in ["ic-w-ak47", "ic-w-smokegrenade", "ic-w-incgrenade", "ic-m-de_mirage", "ic-m-de_dust2", "ic-f-t", "ic-f-ct", "ic-i-check", "ic-i-cancel", "p0", "p20", "acc-grey"] {
             assert!(css.contains(&format!(".{c} ")), "stylesheet lacks .{c}");
+        }
+        // Every class the core sets for the newer parts has a rule.
+        let hand = include_str!("../../../addon/panorama/styles/custom_game/csrs_ui.css");
+        for t in THEMES {
+            assert!(css.contains(&format!(".ui-win.th-{t} ")) && css.contains(&format!(".ui-duo-opt.tone-{t} ")), "no look for theme {t}");
+        }
+        for t in TONES {
+            assert!(css.contains(&format!(".ui-duo-opt.tone-{t} ")), "no tile colour for tone {t}");
+        }
+        for c in [".ui-tiles.cards ", ".ui-win.fb-tabs ", ".ui-win.fb-rows ", ".ui-vote.duo ", ".ui-grow.duo ", ".ui-col.last ", ".ui-duo-opt.bar "] {
+            assert!(hand.contains(c), "stylesheet lacks {c}");
         }
     }
 }

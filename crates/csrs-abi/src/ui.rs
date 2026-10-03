@@ -44,6 +44,19 @@ pub const STATUS_SEGS: usize = 4;
 pub const INFO_LINES: usize = 8;
 pub const TOASTS: usize = 4;
 pub const PROMPT_OPTIONS: usize = 5;
+/// Segments of the window's header switch (`Window::switch`).
+pub const SWITCHES: usize = 3;
+/// Columns of the window's board (`Window::columns`) and picture buttons in each.
+pub const COLUMNS: usize = 4;
+pub const COLUMN_ITEMS: usize = 3;
+
+/// Themes a window, banner or prompt can take (`theme`): the two sides.
+pub const THEMES: [&str; 2] = ["t", "ct"];
+/// `Window::tile_style` for picture cards (weapons): bigger pictures, a hover
+/// line (the tile's `sub`), a check on the chosen one.
+pub const TILE_CARDS: &str = "card";
+/// `GridRow::style` for a row of two big buttons (confirm / cancel).
+pub const GRID_DUO: &str = "duo";
 
 /// What a click does: run the plugin's `#[handler] fn <handler>(ctx, payload)`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -120,6 +133,8 @@ pub struct GridRow {
     /// Small heading above the row ("" = none).
     pub title: String,
     pub cells: Vec<Cell>,
+    /// "" or "duo" ([`GRID_DUO`]: two big buttons side by side).
+    pub style: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -128,6 +143,21 @@ pub struct Pager {
     pub label: String,
     pub prev: Option<Action>,
     pub next: Option<Action>,
+}
+
+/// A column of the window's board: a heading, up to [`COLUMN_ITEMS`] picture
+/// buttons and a line at the bottom (a loadout per round type, say).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Column {
+    pub title: String,
+    /// Line at the bottom of the column.
+    pub sub: String,
+    /// Small tag beside the heading ("This round").
+    pub badge: String,
+    /// Lit (the one that matters now).
+    pub active: bool,
+    pub items: Vec<Tile>,
 }
 
 /// The window: every section is optional and drawn in this order.
@@ -156,6 +186,14 @@ pub struct Window {
     /// Keep its own position and width even when opened from the hub (e.g. a
     /// panel beside the game view). Default: the hub's frame.
     pub floating: bool,
+    /// "" or a side ("t", "ct", [`THEMES`]): the side's colours, emblem and type.
+    pub theme: String,
+    /// "" or "card" ([`TILE_CARDS`]): the tiles are picture cards.
+    pub tile_style: String,
+    /// A small switch in the header (up to [`SWITCHES`] segments: T / CT).
+    pub switch: Vec<Tab>,
+    /// A board of columns, drawn after the tiles (up to [`COLUMNS`]).
+    pub columns: Vec<Column>,
 }
 
 impl Default for Window {
@@ -178,6 +216,10 @@ impl Default for Window {
             pager: None,
             footer: String::new(),
             floating: false,
+            theme: String::new(),
+            tile_style: String::new(),
+            switch: Vec::new(),
+            columns: Vec::new(),
         }
     }
 }
@@ -244,6 +286,8 @@ pub struct Banner {
     pub sub: String,
     pub accent: String,
     pub secs: f32,
+    /// "" or a side ("t", "ct"): the side's colours and emblem.
+    pub theme: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -257,6 +301,11 @@ pub struct PromptOption {
     pub active: bool,
     pub disabled: bool,
     pub action: Option<Action>,
+    /// Picture of the option's big tile (a prompt with two options shows
+    /// tiles): class without `ic-` (`i-check`, `f-t`).
+    pub icon: String,
+    /// Colour of its tile: "good", "bad", "warn", "info", "muted", "t", "ct" or "".
+    pub tone: String,
 }
 
 /// A small card with a question and up to five clickable options (votes, confirmations).
@@ -271,6 +320,8 @@ pub struct Prompt {
     pub secs: f32,
     /// Give the player a cursor so the options can be clicked.
     pub capture: bool,
+    /// "" or a side ("t", "ct"): the side's colours and emblem.
+    pub theme: String,
 }
 
 /// A tile on the `!menu` hub, returned by a plugin's `#[menu_entries]`.

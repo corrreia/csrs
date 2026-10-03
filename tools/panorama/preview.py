@@ -112,7 +112,8 @@ def translate_decl(prop: str, value: str, assets: dict[str, str]) -> str:
             return f"background-image: {_gradient(v)}"
         return f"background-image: {v}"
     if p == "background-color" and v.startswith("gradient("):
-        return f"background-image: {_gradient(v)}"
+        # Panorama's gradient replaces the colour and ignores background-size.
+        return f"background-color: transparent; background-image: {_gradient(v)}; background-size: 100% 100%"
     if p == "box-shadow":
         m = re.match(r"(inset\s+|fill\s+|hollow\s+)?(#[0-9a-fA-F]+)\s+(.*)", v)
         if m:
@@ -137,6 +138,12 @@ def translate_decl(prop: str, value: str, assets: dict[str, str]) -> str:
         if "condensed" in v.lower():
             return "font-family: 'Barlow Condensed', 'DejaVu Sans Condensed', sans-serif; font-weight: 500"
         return "font-family: 'Barlow', 'DejaVu Sans', sans-serif"
+    if p == "font-weight":
+        return "font-weight: " + {"black": "900", "bold": "700", "medium": "500", "light": "300", "thin": "200"}.get(v, "400")
+    if p == "background-img-opacity":
+        # The web has no opacity for a background picture alone: a faint
+        # picture is left out rather than drawn at full strength.
+        return "--img-opacity: " + v
     if p == "pre-transform-scale2d":
         return f"scale: {v.replace(',', ' ')}"
     if p == "brightness":
@@ -164,11 +171,17 @@ def translate_css(text: str, assets: dict[str, str]) -> str:
             continue
         # Ids may repeat on the page (one stage per state), so they become attributes.
         sel = re.sub(r"#([A-Za-z_][\w-]*)", r'[data-id="\1"]', sel)
+        # A state can force a hover look: "#tile1.pv-hover" (a screenshot has no mouse).
+        if ":hover" in sel:
+            sel = f"{sel}, {sel.replace(':hover', '.pv-hover')}"
         decls = []
+        faint = re.search(r"background-img-opacity\s*:\s*0?\.", body) is not None
         for d in body.split(";"):
             if ":" not in d:
                 continue
             prop, value = d.split(":", 1)
+            if faint and prop.strip() == "background-image":
+                continue
             t = translate_decl(prop, value, assets)
             if t:
                 decls.append(t)

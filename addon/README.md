@@ -8,12 +8,25 @@ README); this folder is only the client half.
 
 | Component | Parts |
 |---|---|
-| Window | title/subtitle, back and close buttons, 6 tabs, 8 filter chips, a paragraph, 8 picture tiles (maps, weapons), 10 list rows (picture, title, subtitle, meta, 2 buttons), 6 rows of 4 grid buttons, pager, footer. Accent colours, left/center/right, 3 widths |
+| Window | title/subtitle, back and close buttons, a 3-segment header switch, 6 tabs, 8 filter chips, a paragraph, 8 picture tiles (maps, weapons; or weapon cards), a board of 4 columns of 3 picture buttons, 10 list rows (picture, title, subtitle, meta, 2 buttons), 8 rows of 4 grid buttons (or two big ones), pager, footer. Accent colours, the two sides' looks, left/center/right, 3 widths |
 | Status strip | badge, 4 text segments, hint (top centre) |
 | Info panel | title, 8 key/value lines, a progress bar (side) |
 | Toasts | 4 stacked notifications (bottom right) |
-| Banner | big title + subtitle (upper centre) |
-| Prompt | a question with up to 5 clickable options with bars and counts (votes, confirmations) |
+| Banner | big title + subtitle (upper centre), the side's emblem when themed |
+| Prompt | a question with up to 5 clickable options with bars and counts (votes, confirmations); two options are two big tiles coloured by meaning |
+
+The sides' looks (`.th-t`, `.th-ct` on the window, banner and prompt): T is
+warm sand with heavy type and a dashed rule, CT steel blue with light wide
+type and a clean rule; both put the side's emblem beside the title and
+faintly in the window's corner. Everything they use is the game's own: the
+emblems (`icons/t_logo`, `icons/ct_logo`, `icons/ui/*_logo_1c`), the check,
+the Stratum2 fonts. The palettes are `THEMES` and `TONE_TILES` in
+`make_layout.py`.
+
+What a copy of the addon older than these parts shows: the accent instead
+of the look, plain tiles instead of cards, the list instead of two-option
+tiles, and, drawn for it by the core, tabs instead of the header switch and
+list rows instead of the board (`fb-tabs`, `fb-rows`, which this copy hides).
 
 Pictures are the game's own renders: every weapon, knife, grenade and glove
 (`ic-w-<name>`) and the official maps' screenshots (`ic-m-<map>`).
@@ -119,7 +132,10 @@ preview shows the real icons, weapons and map screenshots.
   not light up or click: only what does something looks like a button.
 - Nothing moves or grows out of its parent on hover: panels are clipped to
   their parent, so a tile lifted by 2px loses its top edge. Hover changes
-  colour and border; pressing scales down, which stays inside.
+  colour and border; pressing scales down, which stays inside. The one
+  exception is weapon cards: their rows leave 6px of room above the cards,
+  and a card lifts by 5px into it. A picture may swing and grow inside its
+  own card (it is clipped there, where the render only has margin).
 
 ## Publishing (once, and after changes to these files)
 

@@ -932,7 +932,8 @@
 	transform: translateY( -14px );
 	horizontal-align: center;
 	y: 200px;
-	flow-children: down;
+	/* The side's emblem (when themed), then the text. */
+	flow-children: right;
 	padding: 10px 40px 12px 40px;
 	background-color: #0d1014d9;
 	border-bottom: 3px solid #5fb8a4;
@@ -1053,4 +1054,524 @@
 	color: #8b96a1;
 	font-family: Stratum2;
 	font-size: 13px;
+}
+
+/* ---- the sides' looks (.th-t / .th-ct; colours in csrs_ui_gen.css) ------ */
+/* T: warm sand, heavy type, a dashed rule under the header. CT: steel blue,
+   light wide type, a clean rule. Both: the side's emblem beside the title and
+   faintly in the window's corner. The emblems are the game's own pictures. */
+
+.ui-win.th-t
+{
+	border-radius: 2px;
+	background-size: 230px 230px;
+	background-position: 100% 100%;
+	background-repeat: no-repeat;
+}
+
+.ui-win.th-ct
+{
+	border-radius: 2px;
+	background-size: 230px 230px;
+	background-position: 100% 100%;
+	background-repeat: no-repeat;
+}
+
+.ui-win.th-t .ui-head { padding-bottom: 10px; }
+.ui-win.th-ct .ui-head { padding-bottom: 10px; }
+
+.ui-win.th-t .ui-title
+{
+	font-family: Stratum2;
+	font-weight: black;
+	letter-spacing: 3px;
+}
+
+.ui-win.th-ct .ui-title
+{
+	font-family: Stratum2;
+	font-weight: normal;
+	letter-spacing: 4px;
+}
+
+/* The emblem beside the title (shown by the theme). */
+.ui-mark
+{
+	visibility: collapse;
+	width: 46px;
+	height: 46px;
+	margin-right: 12px;
+	vertical-align: center;
+	background-size: contains;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+}
+
+/* ---- the header switch (Window::switch) --------------------------------- */
+/* Players with an older addon get it as tabs; this copy hides those. */
+
+.ui-win.fb-tabs .ui-tabs.on { visibility: collapse; }
+
+.ui-switch
+{
+	visibility: collapse;
+	vertical-align: center;
+	flow-children: right;
+	margin: 0px 12px 0px 10px;
+	padding: 2px;
+	background-color: #00000066;
+	border: 1px solid #ffffff1f;
+	border-radius: 17px;
+}
+
+.ui-switch.on { visibility: visible; }
+
+.ui-sw
+{
+	visibility: collapse;
+	height: 28px;
+	min-width: 56px;
+	padding: 0px 14px;
+	border-radius: 14px;
+	transition-property: background-color, pre-transform-scale2d;
+	transition-duration: 0.1s;
+}
+
+.ui-sw.on { visibility: visible; }
+.ui-sw:hover { background-color: #ffffff1a; sound: "UIPanorama.generic_button_rollover"; }
+.ui-sw:active { pre-transform-scale2d: 0.94; sound: "UIPanorama.generic_button_press"; }
+
+.ui-sw-lbl
+{
+	horizontal-align: center;
+	vertical-align: center;
+	color: #b5bec7;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 16px;
+	letter-spacing: 1.5px;
+	text-transform: uppercase;
+}
+
+.ui-sw.active .ui-sw-lbl { color: #0d1014; }
+
+/* ---- the hover glow (cards, board pictures, two-option tiles) ----------- */
+/* A colour rising from the bottom edge, faded in: no layout, only opacity. */
+
+.ui-glow
+{
+	width: 100%;
+	height: 100%;
+	opacity: 0;
+	transition-property: opacity;
+	transition-duration: 0.16s;
+	transition-timing-function: ease-out;
+}
+
+/* The check on the chosen card. */
+.ui-check
+{
+	visibility: collapse;
+	width: 24px;
+	height: 24px;
+	horizontal-align: right;
+	margin: 7px 7px 0px 0px;
+	border-radius: 12px;
+	background-color: #5fb8a4;
+	background-image: url("s2r://panorama/images/icons/ui/check.vsvg");
+	background-size: 14px 14px;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+	box-shadow: #00000099 0px 2px 6px 0px;
+}
+
+/* ---- picture cards (Window::cards: weapons) ----------------------------- */
+/* A card lifts on hover: each row leaves room above its cards for that (a
+   panel is clipped to its parent). The picture swings forward, the colour
+   rises from the bottom, and the name slides up for the price and type. */
+
+.ui-tiles.cards .ui-tile-row
+{
+	padding-top: 6px;
+	margin-bottom: 3px;
+}
+
+.ui-tiles.cards .ui-tile
+{
+	height: 150px;
+	background-color: gradient( linear, 0% 0%, 0% 100%, from( #1d242d ), to( #11151b ) );
+	transform: translateY( 0px );
+	transition-property: transform, pre-transform-scale2d, background-color;
+	transition-duration: 0.14s;
+	transition-timing-function: ease-out;
+}
+
+.ui-tiles.cards .ui-tile:not(.inert):hover { transform: translateY( -5px ); }
+
+.ui-tiles.cards .ui-tile-img.fit
+{
+	/* The renders are 4:3 with wide transparent margins: the picture's box
+	   runs past the card's top edge (cut off: only margin is there), so the
+	   gun is as big as the card allows and still clears the name. */
+	height: 128px;
+	margin-top: -12px;
+	transform: translateY( 0px ) rotateZ( 0deg );
+	transition-property: transform, pre-transform-scale2d;
+	transition-duration: 0.18s;
+	transition-timing-function: ease-out;
+}
+
+.ui-tiles.cards .ui-tile-img.fit.icon
+{
+	height: 50px;
+	margin-top: 30px;
+}
+
+.ui-tiles.cards .ui-tile:not(.inert):hover .ui-tile-img.fit
+{
+	pre-transform-scale2d: 1.12;
+	transform: translateY( -4px ) rotateZ( -6deg );
+}
+
+.ui-tiles.cards .ui-tile-shade
+{
+	height: 64px;
+	background-color: gradient( linear, 0% 0%, 0% 100%, from( #00000000 ), to( #000000cc ) );
+}
+
+.ui-tiles.cards .ui-tile-title
+{
+	margin: 0px 10px 9px 10px;
+	transform: translateY( 0px );
+	transition-property: transform;
+	transition-duration: 0.14s;
+}
+
+.ui-tiles.cards .ui-tile-sub
+{
+	margin: 0px 10px 8px 10px;
+	opacity: 0;
+	transform: translateY( 8px );
+	color: #e8ecf0;
+	font-family: Stratum2 Mono;
+	transition-property: opacity, transform;
+	transition-duration: 0.14s;
+}
+
+.ui-tiles.cards .ui-tile:not(.inert):hover .ui-tile-title { transform: translateY( -17px ); }
+.ui-tiles.cards .ui-tile:not(.inert):hover .ui-tile-sub { opacity: 1; transform: translateY( 0px ); }
+/* Nothing to hover on: the line is simply there. */
+.ui-tiles.cards .ui-tile.inert .ui-tile-title { transform: translateY( -17px ); }
+.ui-tiles.cards .ui-tile.inert .ui-tile-sub { opacity: 1; transform: translateY( 0px ); }
+
+.ui-tiles.cards .ui-tile:not(.inert):hover .ui-glow { opacity: 1; }
+.ui-tiles.cards .ui-tile.active .ui-glow { opacity: 0.6; }
+.ui-tiles.cards .ui-tile.active .ui-check { visibility: visible; }
+
+/* ---- the board (Window::columns) ---------------------------------------- */
+/* Players with an older addon get it as list rows; this copy hides those. */
+
+.ui-win.fb-rows .ui-list.on { visibility: collapse; }
+
+.ui-cols { visibility: collapse; width: 100%; flow-children: right; margin-bottom: 10px; }
+.ui-cols.on { visibility: visible; }
+
+.ui-col
+{
+	visibility: collapse;
+	width: fill-parent-flow( 1.0 );
+	min-height: 336px;
+	margin-right: 10px;
+	flow-children: down;
+	padding: 10px 10px 8px 10px;
+	background-color: #161b22;
+	border: 1px solid #ffffff12;
+	border-radius: 3px;
+}
+
+.ui-col.on { visibility: visible; }
+.ui-col.last { margin-right: 0px; }
+.ui-col.active { background-color: #1c232c; }
+
+.ui-col-head
+{
+	width: 100%;
+	flow-children: right;
+	margin-bottom: 2px;
+}
+
+.ui-col-title
+{
+	width: fill-parent-flow( 1.0 );
+	vertical-align: center;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 19px;
+	letter-spacing: 1.2px;
+	text-transform: uppercase;
+	text-overflow: shrink min( 12px ) ellipsis;
+}
+
+.ui-col-badge
+{
+	visibility: collapse;
+	vertical-align: center;
+	padding: 2px 6px;
+	border-radius: 2px;
+	background-color: #5fb8a4;
+	color: #0d1014;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 13px;
+	letter-spacing: 0.8px;
+	text-transform: uppercase;
+}
+
+.ui-col-badge.on { visibility: visible; }
+
+.ui-col-items
+{
+	width: 100%;
+	height: fill-parent-flow( 1.0 );
+	flow-children: down;
+}
+
+.ui-col-item
+{
+	visibility: collapse;
+	width: 100%;
+	height: 118px;
+	margin-top: 8px;
+	background-color: #ffffff08;
+	border: 1px solid #ffffff10;
+	border-radius: 3px;
+	transition-property: pre-transform-scale2d, background-color;
+	transition-duration: 0.1s;
+}
+
+.ui-col-item.on { visibility: visible; }
+.ui-col-item:not(.inert):hover { background-color: #ffffff12; sound: "UIPanorama.generic_button_rollover"; }
+.ui-col-item:not(.inert):active { pre-transform-scale2d: 0.97; sound: "UIPanorama.generic_button_press"; }
+.ui-col-item.disabled { opacity: 0.45; }
+
+.ui-col-img
+{
+	/* As on the cards: the box runs past the top edge, clear of the name. */
+	width: 100%;
+	height: 100px;
+	margin-top: -8px;
+	background-size: contains;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+	transform: translateY( 0px ) rotateZ( 0deg );
+	transition-property: transform, pre-transform-scale2d;
+	transition-duration: 0.18s;
+	transition-timing-function: ease-out;
+}
+
+.ui-col-img.icon
+{
+	height: 44px;
+	margin-top: 18px;
+}
+
+.ui-col-item:not(.inert):hover .ui-col-img
+{
+	pre-transform-scale2d: 1.1;
+	transform: translateY( -3px ) rotateZ( -5deg );
+}
+
+.ui-col-item:not(.inert):hover .ui-glow { opacity: 1; }
+/* Fixed (nothing to choose): quieter. */
+.ui-col-item.inert .ui-col-img { opacity: 0.75; }
+
+.ui-col-it-title
+{
+	width: 100%;
+	vertical-align: bottom;
+	margin: 0px 8px 21px 8px;
+	text-align: center;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 17px;
+	letter-spacing: 0.5px;
+	text-transform: uppercase;
+	text-overflow: shrink min( 11px ) ellipsis;
+}
+
+.ui-col-it-sub
+{
+	width: 100%;
+	vertical-align: bottom;
+	margin: 0px 8px 6px 8px;
+	text-align: center;
+	color: #8b96a1;
+	font-family: Stratum2;
+	font-size: 13px;
+	text-overflow: ellipsis;
+}
+
+.ui-col-sub
+{
+	visibility: collapse;
+	width: 100%;
+	margin-top: 8px;
+	color: #8b96a1;
+	font-family: Stratum2;
+	font-size: 13px;
+	white-space: normal;
+}
+
+.ui-col-sub.on { visibility: visible; }
+
+/* ---- two big buttons (GridRow "duo": do it / cancel) -------------------- */
+
+.ui-grow.duo .ui-cell
+{
+	width: 49%;
+	height: 58px;
+	margin-right: 2%;
+}
+
+.ui-grow.duo .ui-cell-lbl { font-size: 20px; letter-spacing: 1.5px; }
+.ui-grow.duo .ui-cell.danger { border: 1px solid #ef7a7288; }
+
+/* ---- banner: the side's emblem beside the text (when themed) ------------ */
+
+.ui-bn-mark
+{
+	visibility: collapse;
+	width: 62px;
+	height: 62px;
+	margin-right: 18px;
+	vertical-align: center;
+	background-size: contains;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+}
+
+.ui-bn-text
+{
+	vertical-align: center;
+	flow-children: down;
+}
+
+.ui-banner.th-t .ui-banner-title { font-family: Stratum2; font-weight: black; letter-spacing: 4px; }
+.ui-banner.th-ct .ui-banner-title { font-family: Stratum2; font-weight: normal; letter-spacing: 6px; }
+
+/* ---- prompt: the emblem, and two options as two big tiles --------------- */
+
+.ui-vote-head
+{
+	width: 100%;
+	flow-children: right;
+}
+
+.ui-vote-mark
+{
+	visibility: collapse;
+	width: 34px;
+	height: 34px;
+	margin: 0px 10px 8px 0px;
+	vertical-align: top;
+	background-size: contains;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+}
+
+.ui-vote-head .ui-vote-q { width: fill-parent-flow( 1.0 ); }
+
+.ui-vote.duo { width: 340px; }
+/* The list stays for older copies of the addon; this one shows the tiles. */
+.ui-vote.duo .ui-vopt { visibility: collapse; }
+
+.ui-duo
+{
+	visibility: collapse;
+	width: 100%;
+	flow-children: right;
+	margin: 2px 0px 4px 0px;
+}
+
+.ui-vote.duo .ui-duo { visibility: visible; }
+
+.ui-duo-opt
+{
+	width: 49%;
+	height: 124px;
+	margin-right: 2%;
+	background-color: gradient( linear, 0% 0%, 0% 100%, from( #1d232b ), to( #151a20 ) );
+	border: 1px solid #ffffff1f;
+	border-radius: 4px;
+	transition-property: pre-transform-scale2d, background-color;
+	transition-duration: 0.1s;
+}
+
+.ui-duo-opt:last-child { margin-right: 0px; }
+.ui-duo-opt:hover { border: 1px solid #ffffff66; sound: "UIPanorama.generic_button_rollover"; }
+.ui-duo-opt:active { pre-transform-scale2d: 0.96; sound: "UIPanorama.generic_button_press"; }
+.ui-duo-opt:hover .ui-glow { opacity: 1; }
+.ui-duo-opt.active .ui-glow { opacity: 0.7; }
+.ui-duo-opt.active { border: 2px solid #ffffffaa; }
+.ui-duo-opt.disabled { opacity: 0.45; }
+
+.ui-duo-ic
+{
+	visibility: collapse;
+	width: 48px;
+	height: 48px;
+	horizontal-align: center;
+	margin-top: 12px;
+	background-size: contains;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+	transition-property: pre-transform-scale2d, transform;
+	transition-duration: 0.16s;
+	transition-timing-function: ease-out;
+}
+
+.ui-duo-ic.on { visibility: visible; }
+.ui-duo-opt:hover .ui-duo-ic { pre-transform-scale2d: 1.16; transform: translateY( -2px ); }
+
+.ui-duo-lbl
+{
+	width: 100%;
+	vertical-align: bottom;
+	margin: 0px 8px 14px 8px;
+	text-align: center;
+	color: #ffffff;
+	font-family: Stratum2 Medium Condensed;
+	font-size: 18px;
+	letter-spacing: 1px;
+	text-transform: uppercase;
+	/* A longer answer ("Yes, change to Mirage") takes two lines. */
+	white-space: normal;
+}
+
+.ui-duo-count
+{
+	horizontal-align: right;
+	margin: 6px 8px 0px 0px;
+	color: #c7ced5;
+	font-family: Stratum2 Mono;
+	font-size: 14px;
+}
+
+.ui-duo-track
+{
+	visibility: collapse;
+	width: 100%;
+	height: 4px;
+	vertical-align: bottom;
+	background-color: #ffffff14;
+}
+
+.ui-duo-opt.bar .ui-duo-track { visibility: visible; }
+
+.ui-duo-bar
+{
+	width: 100%;
+	height: 100%;
+	background-color: #5fb8a4;
+	clip: rect( 0%, 0%, 100%, 0% );
+	transition-property: clip;
+	transition-duration: 0.3s;
 }

@@ -21,6 +21,7 @@ HERE = pathlib.Path(__file__).parent
 TABS, CHIPS, TILES, ROWS, ROW_ACTIONS = 6, 8, 8, 10, 2
 GRID_ROWS, GRID_COLS = 8, 4
 STATUS_SEGS, INFO_LINES, TOASTS, VOTE_OPTS = 4, 8, 4, 5
+SWITCHES, COLUMNS, COLUMN_ITEMS, DUO = 3, 4, 3, 2
 BAR_STEPS = 20  # bars move in 5% steps (classes p0..p20)
 
 WEAPONS = """ak47 aug awp bayonet bizon c4 cz75a deagle decoy elite famas fiveseven flashbang g3sg1 galilar glock
@@ -43,6 +44,29 @@ ACCENTS = {
     "purple": "#9b7ae0", "green": "#7cc56a", "gold": "#e3b341", "grey": "#9aa4ae",
 }
 
+# The sides' emblems, in colour (Image::team, the themes' marks).
+FACTIONS = {"t": "s2r://panorama/images/icons/t_logo.vsvg", "ct": "s2r://panorama/images/icons/ct_logo.vsvg"}
+# The sides' looks: colours, the header's rule (T rough and dashed, CT clean),
+# and a faint emblem in the window's corner.
+THEMES = {
+    "t": {"main": "#e3a04a", "light": "#f6ddb0", "muted": "#b49c7c", "top": "#2b1f11", "bottom": "#120d08",
+          "panel": "#2a2016", "hover": "#3c2e1d", "rule": "2px dashed #e3a04a59",
+          "watermark": "s2r://panorama/images/icons/ui/t_logo_1c.vsvg"},
+    "ct": {"main": "#6fa8dc", "light": "#e4f0ff", "muted": "#8ea8c2", "top": "#0f1c2b", "bottom": "#080e16",
+           "panel": "#152232", "hover": "#1f3246", "rule": "1px solid #6fa8dc59",
+           "watermark": "s2r://panorama/images/icons/ui/ct_logo_1c.vsvg"},
+}
+# Two-option prompt tiles by meaning: (colour, tile background).
+TONE_TILES = {
+    "good": ("#8fd694", "#1e3a24"), "bad": ("#ef7a72", "#3e1e1c"), "warn": ("#f0c05a", "#3a3018"),
+    "info": ("#7fd4ff", "#163040"), "muted": ("#9aa4ae", "#1f252c"),
+    "t": ("#e3a04a", "#35260f"), "ct": ("#6fa8dc", "#13263b"),
+}
+
+def glow(col):
+    """The hover glow: the colour rising from the bottom edge."""
+    return f"gradient( linear, 0% 100%, 0% 0%, from( {col}59 ), to( {col}00 ) )"
+
 def lbl(var, cls, id_=None):
     i = f' id="{id_}"' if id_ else ""
     return f'<Label{i} class="{cls}" text="{{s:{var}}}" />'
@@ -52,7 +76,10 @@ def window():
     o.append('<Panel id="win" class="ui-win" hittest="true">')
     o.append('\t<Panel class="ui-head">')
     o.append('\t\t<Button id="win_back" class="ui-back"><Label class="ui-glyph" text="&#x2039;" /></Button>')
+    o.append('\t\t<Panel class="ui-mark" hittest="false" />')
     o.append('\t\t<Panel class="ui-head-text">' + lbl("w_title", "ui-title") + lbl("w_sub", "ui-sub") + '</Panel>')
+    sw = "".join(f'<Button id="sw{i}" class="ui-sw">{lbl(f"sw{i}", "ui-sw-lbl")}</Button>' for i in range(SWITCHES))
+    o.append(f'\t\t<Panel id="w_switch" class="ui-switch">{sw}</Panel>')
     o.append('\t\t<Button id="win_close" class="ui-close"><Label class="ui-glyph" text="&#x2715;" /></Button>')
     o.append('\t</Panel>')
     o.append('\t<Panel id="w_tabs" class="ui-tabs">')
@@ -71,9 +98,20 @@ def window():
             i = r * 4 + c
             o.append(f'\t\t\t<Button id="tile{i}" class="ui-tile"><Panel id="tile{i}_img" class="ui-tile-img" />'
                      f'{lbl(f"tgl{i}", "ui-tile-glyph", f"tile{i}_gl")}'
-                     f'<Panel class="ui-tile-shade" />{lbl(f"ti{i}", "ui-tile-title")}{lbl(f"ts{i}", "ui-tile-sub")}'
-                     f'<Panel class="ui-tile-x" /></Button>')
+                     f'<Panel class="ui-tile-shade" /><Panel class="ui-glow" />{lbl(f"ti{i}", "ui-tile-title")}{lbl(f"ts{i}", "ui-tile-sub")}'
+                     f'<Panel class="ui-tile-x" /><Panel class="ui-check" /></Button>')
         o.append('\t\t</Panel>')
+    o.append('\t</Panel>')
+    # The board: columns of picture buttons (Window::columns).
+    o.append('\t<Panel id="w_cols" class="ui-cols">')
+    for c in range(COLUMNS):
+        items = "".join(
+            f'<Button id="colit{c}_{k}" class="ui-col-item"><Panel class="ui-glow" /><Panel id="colit{c}_{k}_img" class="ui-col-img" />'
+            f'{lbl(f"cit{c}_{k}", "ui-col-it-title")}{lbl(f"cis{c}_{k}", "ui-col-it-sub")}</Button>'
+            for k in range(COLUMN_ITEMS))
+        o.append(f'\t\t<Panel id="col{c}" class="ui-col"><Panel class="ui-col-head">{lbl(f"ch{c}", "ui-col-title")}'
+                 f'{lbl(f"cb{c}", "ui-col-badge", f"col{c}_b")}</Panel><Panel class="ui-col-items">{items}</Panel>'
+                 f'{lbl(f"cs{c}", "ui-col-sub", f"col{c}_s")}</Panel>')
     o.append('\t</Panel>')
     o.append('\t<Panel id="w_list" class="ui-list">')
     for i in range(ROWS):
@@ -116,13 +154,22 @@ def toasts():
     return o
 
 def banner():
-    return [f'<Panel id="banner" class="ui-banner" hittest="false">{lbl("bn_t", "ui-banner-title")}{lbl("bn_s", "ui-banner-sub")}</Panel>']
+    return [f'<Panel id="banner" class="ui-banner" hittest="false"><Panel class="ui-bn-mark" />'
+            f'<Panel class="ui-bn-text">{lbl("bn_t", "ui-banner-title")}{lbl("bn_s", "ui-banner-sub")}</Panel></Panel>']
 
 def vote():
-    o = ['<Panel id="vote" class="ui-vote" hittest="true">', '\t' + lbl("v_q", "ui-vote-q")]
+    o = ['<Panel id="vote" class="ui-vote" hittest="true">',
+         f'\t<Panel class="ui-vote-head"><Panel class="ui-vote-mark" />{lbl("v_q", "ui-vote-q")}</Panel>']
     for i in range(VOTE_OPTS):
         o.append(f'\t<Button id="vopt{i}" class="ui-vopt"><Panel id="vopt{i}_bar" class="ui-vopt-bar" />'
                  f'{lbl(f"vo{i}", "ui-vopt-lbl")}{lbl(f"vc{i}", "ui-vopt-count")}</Button>')
+    # Two options: two big tiles instead of the list (same texts).
+    duo = "".join(
+        f'<Button id="vduo{i}" class="ui-duo-opt"><Panel class="ui-glow" /><Panel id="vduo{i}_ic" class="ui-duo-ic" />'
+        f'{lbl(f"vo{i}", "ui-duo-lbl")}{lbl(f"vc{i}", "ui-duo-count")}'
+        f'<Panel class="ui-duo-track"><Panel id="vduo{i}_bar" class="ui-duo-bar" /></Panel></Button>'
+        for i in range(DUO))
+    o.append(f'\t<Panel class="ui-duo">{duo}</Panel>')
     o.append('\t' + lbl("v_foot", "ui-vote-foot"))
     o.append('</Panel>')
     return o
@@ -159,6 +206,8 @@ for m in MAPS:
     css.append(f'.ic-m-{m} {{ background-image: url("s2r://panorama/images/map_icons/screenshots/1080p/{m}_png.vtex"); }}')
 for n in UI_ICONS:
     css.append(f'.ic-i-{n} {{ background-image: url("s2r://panorama/images/icons/ui/{n}.vsvg"); }}')
+for side, url in FACTIONS.items():
+    css.append(f'.ic-f-{side} {{ background-image: url("{url}"); }}')
 for v in GAME_VIDEOS:
     css.append(f'.ic-v-{v} {{ background-image: url("file://{{resources}}/videos/{v}.webm"); }}')
 # The addon's own pictures: panorama/images/custom_game/<name>.png -> class ic-c-<name>
@@ -198,7 +247,75 @@ for name, col in ACCENTS.items():
         f"{a} .ui-vopt-bar {{ background-color: {col}40; }}",
         f"{a}.ui-banner {{ border-bottom: 3px solid {col}; }}",
         f"{a} .ui-info-title {{ color: {col}; }}",
+        f"{a} .ui-glow {{ background-color: {glow(col)}; }}",
+        f"{a} .ui-check {{ background-color: {col}; }}",
+        f"{a} .ui-col.active {{ border: 1px solid {col}aa; }}",
+        f"{a} .ui-col-badge {{ background-color: {col}; }}",
+        f"{a} .ui-col-item:not(.inert):hover {{ border: 1px solid {col}aa; }}",
+        f"{a} .ui-sw.active {{ background-color: {col}; }}",
     ]
+css.append("")
+# The sides' looks (.th-t / .th-ct on the window, banner and prompt). After the
+# accents, so a theme wins over the accent the plugin set for older addons.
+for name, th in THEMES.items():
+    x, m = f".th-{name}", th["main"]
+    body = f"gradient( linear, 0% 0%, 0% 100%, from( {th['top']}f7 ), to( {th['bottom']}f7 ) )"
+    mark = f'visibility: visible; background-image: url("{FACTIONS[name]}");'
+    css += [
+        f".ui-win{x} {{ background-color: {body}; border: 1px solid {m}40; border-top: 3px solid {m}; }}",
+        f".ui-win{x} {{ background-image: url(\"{th['watermark']}\"); background-img-opacity: 0.05; }}",
+        f".ui-win{x} .ui-mark {{ {mark} }}",
+        f"{x} .ui-title {{ color: {th['light']}; }}",
+        f"{x} .ui-sub {{ color: {th['muted']}; }}",
+        f"{x} .ui-head {{ border-bottom: {th['rule']}; }}",
+        f"{x} .ui-tab.active {{ border-bottom: 2px solid {m}; background-color: {m}1a; }}",
+        f"{x} .ui-chip {{ background-color: {th['panel']}; }}",
+        f"{x} .ui-chip.active {{ background-color: {m}; }}",
+        f"{x} .ui-row {{ background-color: {th['panel']}; }}",
+        f"{x} .ui-row.active {{ border-left: 3px solid {m}; background-color: {th['hover']}; }}",
+        f"{x} .ui-row-act.primary {{ background-color: {m}40; }}",
+        f"{x} .ui-row-act.primary:hover {{ background-color: {m}66; }}",
+        f"{x} .ui-cell {{ background-color: {th['panel']}; }}",
+        f"{x} .ui-cell:hover {{ background-color: {th['hover']}; }}",
+        f"{x} .ui-cell.active {{ background-color: {m}33; border: 1px solid {m}; }}",
+        f"{x} .ui-cell.primary {{ background-color: {m}55; border: 1px solid {m}; }}",
+        f"{x} .ui-cell.primary:hover {{ background-color: {m}88; }}",
+        f"{x} .ui-tile {{ background-color: {th['panel']}; }}",
+        f"{x} .ui-tile:not(.inert):hover {{ background-color: {th['hover']}; border: 2px solid {m}aa; }}",
+        f"{x} .ui-tile.active {{ border: 2px solid {m}; background-color: {m}1f; }}",
+        f"{x} .ui-glow {{ background-color: {glow(m)}; }}",
+        f"{x} .ui-check {{ background-color: {m}; }}",
+        f"{x} .ui-col {{ background-color: {th['panel']}c8; }}",
+        f"{x} .ui-col.active {{ border: 1px solid {m}aa; }}",
+        f"{x} .ui-col-badge {{ background-color: {m}; }}",
+        f"{x} .ui-col-item {{ background-color: {th['hover']}80; }}",
+        f"{x} .ui-col-item:not(.inert):hover {{ border: 1px solid {m}aa; }}",
+        f"{x} .ui-sw.active {{ background-color: {m}; }}",
+        f"{x} .ui-pg-btn {{ background-color: {th['panel']}; }}",
+        f"{x} .ui-vopt-bar {{ background-color: {m}40; }}",
+        f".ui-banner{x} {{ background-color: {body}; border-bottom: 3px solid {m}; }}",
+        f".ui-banner{x} .ui-bn-mark {{ {mark} }}",
+        f"{x} .ui-banner-title {{ color: {th['light']}; }}",
+        f"{x} .ui-banner-sub {{ color: {th['muted']}; }}",
+        f".ui-vote{x} {{ background-color: {body}; border: 1px solid {m}40; border-top: 3px solid {m}; }}",
+        f".ui-vote{x} .ui-vote-mark {{ {mark} }}",
+        f"{x} .ui-vote-q {{ color: {th['light']}; }}",
+    ]
+css.append("")
+# The big tiles of a two-option prompt, coloured by what the option means.
+for name, (col, bg) in TONE_TILES.items():
+    t = f".ui-duo-opt.tone-{name}"
+    css += [
+        f"{t} {{ background-color: gradient( linear, 0% 0%, 0% 100%, from( {bg} ), to( {bg}99 ) ); border: 1px solid {col}55; }}",
+        f"{t}:hover {{ border: 1px solid {col}; }}",
+        f"{t}.active {{ border: 2px solid {col}; }}",
+        f"{t} .ui-glow {{ background-color: {glow(col)}; }}",
+        f"{t} .ui-duo-bar {{ background-color: {col}; }}",
+        f"{t} .ui-duo-lbl {{ color: {col if name not in THEMES else '#ffffff'}; }}",
+    ]
+    if name not in THEMES:
+        # The game's icons are white: tint them (the sides' emblems keep their colours).
+        css.append(f"{t} .ui-duo-ic {{ wash-color: {col}; }}")
 (HERE / "panorama/styles/custom_game/csrs_ui_gen.css").write_text("\n".join(css) + "\n")
 
 # The build id: a short code for exactly this set of files, written into the
