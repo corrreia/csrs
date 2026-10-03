@@ -1467,6 +1467,50 @@ mod tests {
         std::mem::take(&mut *CHANGES.lock().unwrap())
     }
 
+    /// Settings with a list of tables (`[[maps]]`).
+    #[derive(Serialize, Deserialize, Clone, Default)]
+    #[serde(default)]
+    struct Entry {
+        id: String,
+    }
+    /// Settings with a list of tables.
+    #[derive(Serialize, Deserialize, crate::Config)]
+    #[serde(default)]
+    struct Pool {
+        /// Maps in rotation.
+        maps: Vec<Entry>,
+    }
+    impl Default for Pool {
+        fn default() -> Self {
+            Pool { maps: vec![Entry { id: "de_dust2".into() }, Entry { id: "de_mirage".into() }] }
+        }
+    }
+
+    /// A list of tables' comment was added again on every load: admin's
+    /// config.toml grew to 180 KB and every read of it slowed the server.
+    #[test]
+    fn a_list_of_tables_comment_is_written_once() {
+        let t = TestServer::start();
+        let path = t.temp_dir().join("pool.toml");
+        let _ = std::fs::remove_file(&path);
+        let load = |t: &TestServer| t.run(|ctx| crate::config::load::<Pool>(ctx, &path).map(|p| p.maps.len()).unwrap());
+        assert_eq!(load(&t), 2);
+        let once = std::fs::read_to_string(&path).unwrap();
+        for _ in 0..3 {
+            // Each read of an edited file goes through the comment check.
+            std::fs::write(&path, format!("{once}\n")).unwrap();
+            assert_eq!(load(&t), 2);
+        }
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after.matches("# Maps in rotation.").count(), 1, "{after}");
+        // A file an older version bloated is cleaned up.
+        let bloated = once.replacen("# Maps in rotation.", &"# Maps in rotation.\n\n".repeat(50), 1);
+        std::fs::write(&path, &bloated).unwrap();
+        assert_eq!(load(&t), 2);
+        let cleaned = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(cleaned.matches("# Maps in rotation.").count(), 1, "{cleaned}");
+    }
+
     #[test]
     fn mocked_plugins_are_game_modes_to_csrs_modes() {
         let t = TestServer::start();

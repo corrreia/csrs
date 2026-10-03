@@ -316,6 +316,7 @@ pub extern "C" fn rs_on_all_plugins_loaded() {}
 pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool) {
     guard("game frame", (), || {
         link::frame();
+        state::run_later();
         let pending: Vec<String> = std::mem::take(&mut *state::PENDING_CONSOLE.lock().unwrap());
         for line in pending {
             ffi::con_print(&format!("{line}\n"));
@@ -657,8 +658,12 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
         // The UI kit's clicks first: they don't depend on any plugin listening.
         if kind == CUSTOM_HUD_CLICKED
             && let Some((layout, button)) = decode_hud_click(bytes)
-            && ui::on_click(slot, layout, &button)
+            && ui::is_ours(slot, layout)
         {
+            // Handled next frame (see `state::later`): a click opening a big page can't kick.
+            state::later(move || {
+                ui::on_click(slot, layout, &button);
+            });
             return true;
         }
         let Some(targets) = with_core(|c| c.kind_targets.get(&(HandlerKind::ClientUserMessage as u32)).cloned()).flatten() else {

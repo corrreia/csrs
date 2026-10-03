@@ -195,7 +195,12 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
         return true;
     }
 
-    if (first == "say" || first == "say_team") && slot >= 0 && crate::flow::chat(slot, arg_string) {
+    // A form waiting for a typed value takes this chat line (handled next frame).
+    if (first == "say" || first == "say_team") && slot >= 0 && crate::flow::is_typing(slot) {
+        let text = arg_string.to_string();
+        crate::state::later(move || {
+            crate::flow::chat(slot, &text);
+        });
         return true;
     }
     if (first == "say" || first == "say_team") && slot >= 0 {
@@ -207,14 +212,18 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
             && n <= 9
             && crate::menus::is_open(slot)
         {
-            crate::menus::select(slot, n);
+            crate::state::later(move || {
+                crate::menus::select(slot, n);
+            });
             return true;
         }
         if !with_core(|c| c.commands.contains_key(&chat.name)).unwrap_or(false) {
             return false;
         }
-        run(slot, &chat.name, &chat.argv, &chat.rest, true, chat.silent);
-        return chat.silent;
+        // Whether the chat line is hidden is decided now; the command runs next frame.
+        let silent = chat.silent;
+        crate::state::later(move || run(slot, &chat.name, &chat.argv, &chat.rest, true, chat.silent));
+        return silent;
     }
 
     let name = with_core(|c| first.strip_prefix(&c.config.command_prefix).map(str::to_string)).flatten();
@@ -224,7 +233,13 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
     }
     let mut tokens = argv.to_vec();
     tokens[0] = name.clone();
-    run(slot, &name, &tokens, arg_string, false, false);
+    if slot >= 0 {
+        // A player's console command: next frame (see `state::later`).
+        let rest = arg_string.to_string();
+        crate::state::later(move || run(slot, &name, &tokens, &rest, false, false));
+    } else {
+        run(slot, &name, &tokens, arg_string, false, false);
+    }
     true
 }
 

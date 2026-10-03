@@ -20,6 +20,26 @@ pub const MAX_PLAYERS: usize = 64;
 pub static CORE: Mutex<Option<Core>> = Mutex::new(None);
 /// Console lines logged from other threads, printed on the next frame.
 pub static PENDING_CONSOLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Work a player asked for (their csrs commands, chat-menu picks, UI clicks),
+/// run at the start of the next frame instead of inside the game's processing
+/// of that player's messages: the game kicks a player whose messages take
+/// more than about 240 ms to process (NETWORK_DISCONNECT_OVERFLOW), so a slow
+/// plugin or a cold cache must cost a slow frame at most, never a kick.
+type Later = Box<dyn FnOnce() + Send>;
+static LATER: Mutex<Vec<Later>> = Mutex::new(Vec::new());
+
+pub fn later(f: impl FnOnce() + Send + 'static) {
+    LATER.lock().unwrap_or_else(|p| p.into_inner()).push(Box::new(f));
+}
+
+/// Runs what `later` queued (once per frame).
+pub fn run_later() {
+    let work: Vec<Later> = std::mem::take(&mut *LATER.lock().unwrap_or_else(|p| p.into_inner()));
+    for f in work {
+        f();
+    }
+}
 /// Commands queued by plugins to run as a player on the next frame (slot, command line).
 pub static PENDING_COMMANDS: std::sync::Mutex<Vec<(i32, String)>> = std::sync::Mutex::new(Vec::new());
 /// `post()` queue: (plugin key, handler, payload). Thread-safe.
