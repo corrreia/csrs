@@ -148,6 +148,17 @@ fn t_close(ctx: &mut Ctx) -> Outcome {
     called(ctx, "t_close", &[])
 }
 
+/// Opens the plugin's own window (like `!guns`): it stays up, with the
+/// hub's back arrow, and no "Done" toast covers it.
+#[action(group = "forms", title = "Own window", image = "i-menu", order = 14, when = "armed")]
+fn t_window(ctx: &mut Ctx) -> Outcome {
+    let _ = called(ctx, "t_window", &[]);
+    if let Some(p) = ctx.caller().player() {
+        Window::new("UI test window").text("opened by an action").footer("uitest window").show(p);
+    }
+    Outcome::ok("")
+}
+
 /// Always fails: a red toast, and the page stays.
 #[action(group = "forms", title = "Fails", image = "i-cancel", order = 12, when = "armed")]
 fn t_fail(ctx: &mut Ctx) -> Outcome {
