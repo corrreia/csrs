@@ -8,14 +8,21 @@
 //! offers exactly the mode's [`Table`] lists of each round type, so what a
 //! player picks is what they get.
 //!
-//! On screen it is one UI kit window: side tabs (T, CT), round-type chips,
-//! the weapon tiles of the choice being changed, and a row per choice of
-//! that round (primary, pistol, sniper) with what is chosen now. A choice
-//! with only one weapon is a greyed row that says so; the footer lists what
-//! else the round gives (armour, grenades, kit). Players without the kit get
-//! chat menus (side → round type → weapon). `!gun <weapon> [t|ct]`
-//! ([`set_by_name`]) works out which choices a weapon fits; `!awp`
-//! ([`sniper`]) switches the sniper choice.
+//! On screen it is a UI kit window in two screens, in the look of the side
+//! being shown (it opens on the player's own side):
+//!
+//! 1. **The loadout**: a column per round type the mode plays (pistol round,
+//!    half buy, full buy) with the pictures of the primary and pistol the
+//!    player gets, what else the round gives at the bottom, this round's type
+//!    lit; the sniper switch (off, AWP, scout, either: only what the mode
+//!    hands out) under it, and a small T / CT switch in the header. A weapon
+//!    with nothing to choose is a plain picture ("always").
+//! 2. **The picker** for one choice: weapon cards (price and type on hover,
+//!    the current one checked) and "Random"; a pick goes back to screen 1.
+//!
+//! Players without the kit get chat menus (side → round type → weapon).
+//! `!gun <weapon> [t|ct]` ([`set_by_name`]) works out which choices a weapon
+//! fits; `!awp` ([`sniper`]) switches the sniper choice.
 //!
 //! The text is built in (`guns/lang/en.toml`, `pt.toml`); a plugin's own
 //! `lang/` files override any key in [`KEYS`].
@@ -50,7 +57,7 @@ use serde::{Deserialize, Serialize};
 use crate::action::Choice;
 use crate::i18n;
 use crate::menu::Menu;
-use crate::ui::{self, Accent, Row, Tile, Window};
+use crate::ui::{self, Accent, Cell, Column, Tile, Width, Window};
 use crate::weapons::alloc::{GunSlot, RoundType, Table};
 use crate::weapons::{self, Armor, Category, Prefs, RANDOM, Side, SniperPref};
 use crate::{Ctx, Player};
@@ -123,6 +130,8 @@ pub enum Click {
     Back,
     /// The window was closed.
     Closed,
+    /// The window: open the picker of this slot (on the side shown).
+    Choose(GunSlot),
 }
 
 // ---------------------------------------------------------------------------
@@ -309,7 +318,7 @@ fn round_summary(ctx: &Ctx, p: Player, prefs: &Prefs, table: &Table, side: Side,
 }
 
 /// What else a round gives a side: armour, grenades, the kit, other items.
-fn gear(ctx: &Ctx, p: Player, table: &Table, side: Side, rt: RoundType) -> String {
+fn gear(ctx: &Ctx, p: Player, table: &Table, side: Side, rt: RoundType) -> Vec<String> {
     let tier = table.tier(rt);
     let mut items = Vec::new();
     match tier.armor {
@@ -332,7 +341,17 @@ fn gear(ctx: &Ctx, p: Player, table: &Table, side: Side, rt: RoundType) -> Strin
     if side == Side::Ct && tier.kit_percent > 0 {
         items.push(if tier.kit_percent >= 100 { t(ctx, p, "guns_kit", &[]) } else { t(ctx, p, "guns_kit_some", &[("percent", &tier.kit_percent.to_string())]) });
     }
-    if items.is_empty() { String::new() } else { t(ctx, p, "guns_gear", &[("items", &items.join(" · "))]) }
+    items
+}
+
+/// A weapon card's hover line: "$2700 · Rifle" (the type alone without a price).
+pub fn weapon_line(ctx: &Ctx, p: Player, name: &str) -> String {
+    let Some(w) = weapons::find(name) else { return String::new() };
+    let kind = t(ctx, p, &format!("guns_cat_{}", w.category.key()), &[]);
+    match w.price {
+        Some(price) => t(ctx, p, "guns_card", &[("price", &price.to_string()), ("kind", &kind)]),
+        None => kind,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -350,6 +369,8 @@ struct View {
     page: usize,
     /// Chat menus: 0 = the side's round types, 1 = a round's choices, 2 = a list.
     depth: u8,
+    /// The window's picker: the slot being changed (`None`: the loadout).
+    picking: Option<GunSlot>,
 }
 
 impl View {
@@ -403,6 +424,13 @@ pub fn click(ctx: &Ctx, p: Player, g: &Guns, c: Click) {
         Click::Side(s) => {
             v.side = Some(s);
             v.page = 0;
+            v.picking = None;
+        }
+        Click::Choose(slot) => {
+            if picker_slot(g, v.side(), Some(slot)).is_some() {
+                v.picking = Some(slot);
+                v.page = 0;
+            }
         }
         Click::Round(rt) if g.plays(rt) => {
             v.round = Some(rt);
@@ -418,6 +446,7 @@ pub fn click(ctx: &Ctx, p: Player, g: &Guns, c: Click) {
         }
         Click::Back => {
             v.depth = v.depth.saturating_sub(1);
+            v.picking = None;
             v.page = 0;
         }
         Click::Page(n) => v.page = n,
@@ -435,6 +464,8 @@ pub fn click(ctx: &Ctx, p: Player, g: &Guns, c: Click) {
             v.side = Some(side);
             v.round = Some(slot.round());
             v.depth = 1;
+            // The window goes back to the loadout, with the pick in it.
+            v.picking = None;
         }
         Click::Sniper(s) => {
             if all_sniper_choices(g).contains(&s) {
@@ -453,105 +484,110 @@ pub fn click(ctx: &Ctx, p: Player, g: &Guns, c: Click) {
     show(ctx, p, g, &v);
 }
 
-/// Weapon tiles per page (the eighth is "Random").
+/// Weapon cards per page (the eighth is "Random").
 const PER_PAGE: usize = 7;
 
-/// The window for a player's view.
+/// The slot the picker shows: `want` if it is a choice the mode offers `side`.
+fn picker_slot(g: &Guns, side: Side, want: Option<GunSlot>) -> Option<GunSlot> {
+    want.filter(|slot| g.plays(slot.round()) && matches!(offer(&g.table, side, slot.round(), slot.is_primary()), Offer::Choice(s, _) if s == *slot))
+}
+
+/// The window for a player's view: the loadout, or the picker of one slot.
 fn window(ctx: &Ctx, p: Player, g: &Guns, v: &View) -> Window {
     let side = v.side();
-    let rt = v.round.filter(|r| g.plays(*r)).unwrap_or_else(|| first_round(g));
     let prefs = Prefs::load(ctx, &g.namespace, p);
-    let table = &g.table;
-    let focus = focus_of(table, side, rt, v.focus);
-    let mut w = Window::new(t(ctx, p, "guns_title", &[]))
-        .subtitle(t(ctx, p, "guns_subtitle", &[]))
+    match picker_slot(g, side, v.picking) {
+        Some(slot) => picker(ctx, p, g, v, &prefs, side, slot),
+        None => loadout(ctx, p, g, &prefs, side),
+    }
+}
+
+/// Both screens: the side's look (and its accent, for older addons).
+fn frame(g: &Guns, side: Side, title: String) -> Window {
+    Window::new(title)
+        .team(side)
         .accent(if side == Side::T { Accent::Orange } else { Accent::Blue })
-        .on_close(act(g, Click::Closed));
+        .width(Width::Large)
+        .on_close(act(g, Click::Closed))
+}
+
+/// A picture of what a choice gives: the weapon, or the "random" icon.
+fn weapon_tile(ctx: &Ctx, p: Player, name: &str) -> Tile {
+    let tile = Tile::new(weapon_title(ctx, p, name));
+    if weapons::is_random(name) { tile.icon("random") } else { tile.weapon(&weapons::image(name)) }
+}
+
+/// Screen 1: a column per round type with the pictures of what the player
+/// gets, the sniper switch, the T / CT switch.
+fn loadout(ctx: &Ctx, p: Player, g: &Guns, prefs: &Prefs, side: Side) -> Window {
+    let table = &g.table;
+    let mut w = frame(g, side, t(ctx, p, "guns_title", &[])).subtitle(t(ctx, p, "guns_loadout_sub", &[("side", &side_title(ctx, p, side))]));
     for s in Side::BOTH {
-        w = w.tab(side_title(ctx, p, s), s == side, act(g, Click::Side(s)));
+        let label = t(ctx, p, if s == Side::T { "guns_switch_t" } else { "guns_switch_ct" }, &[]);
+        w = w.switch(label, s == side, act(g, Click::Side(s)));
     }
-    if g.rounds.len() > 1 {
-        for r in &g.rounds {
-            w = w.chip(round_title(ctx, p, *r), *r == rt, act(g, Click::Round(*r)));
+    for rt in &g.rounds {
+        let now = g.now == Some(*rt);
+        let mut col = Column::new(round_title(ctx, p, *rt)).active(now);
+        if now && g.rounds.len() > 1 {
+            col = col.badge(t(ctx, p, "guns_this_round", &[]));
         }
+        for primary in [true, false] {
+            let kind = kind_title(ctx, p, primary);
+            col = match offer(table, side, *rt, primary) {
+                Offer::Nothing => col,
+                Offer::Fixed(list) if list.len() == 1 => col.item(weapon_tile(ctx, p, &list[0]).subtitle(t(ctx, p, "guns_always", &[("slot", &kind)]))),
+                Offer::Fixed(_) => col.item(weapon_tile(ctx, p, RANDOM).subtitle(t(ctx, p, "guns_one_of", &[("slot", &kind)]))),
+                Offer::Choice(slot, _) => col.item(weapon_tile(ctx, p, &current(prefs, table, side, slot)).subtitle(kind).on_click(act(g, Click::Choose(slot)))),
+            };
+        }
+        let gear = gear(ctx, p, table, side, *rt);
+        if !gear.is_empty() {
+            col = col.subtitle(gear.join(" · "));
+        }
+        w = w.column(col);
     }
-
-    // The tiles of the choice being changed.
-    let round = round_title(ctx, p, rt);
-    match focus {
-        Some(Focus::Sniper) => {
-            let choices = sniper_choices(table, rt);
-            let mine = effective_sniper(table, prefs.sniper_choice());
-            w = w.text(t(ctx, p, "guns_heading_sniper", &[("round", &round)]));
-            for s in choices {
-                let tile = Tile::new(sniper_title(ctx, p, s)).active(s == mine).on_click(act(g, Click::Sniper(s)));
-                w = w.tile(match s {
-                    SniperPref::None => tile.icon("cancel"),
-                    SniperPref::Awp => tile.weapon(&weapons::image(&table.awp)),
-                    SniperPref::Scout => tile.weapon(&weapons::image(&table.scout)),
-                    SniperPref::Any => tile.icon("random"),
-                });
-            }
-        }
-        Some(f) => {
-            let primary = f == Focus::Primary;
-            if let Offer::Choice(slot, pool) = offer(table, side, rt, primary) {
-                let now = current(&prefs, table, side, slot);
-                w = w.text(t(ctx, p, "guns_heading", &[("round", &round), ("slot", &kind_title(ctx, p, primary))]));
-                let (items, page, pages) = ui::page(&pool, v.page, PER_PAGE);
-                for name in items {
-                    let tile = Tile::new(weapons::title(name)).weapon(&weapons::image(name)).active(weapons::same(&now, name));
-                    w = w.tile(tile.on_click(act(g, Click::Pick(side, slot, name.clone()))));
-                }
-                let random = Tile::new(t(ctx, p, "guns_random", &[])).subtitle(t(ctx, p, "guns_random_sub", &[])).icon("random").active(weapons::is_random(&now));
-                w = w.tile(random.on_click(act(g, Click::Pick(side, slot, RANDOM.to_string()))));
-                if pages > 1 {
-                    let prev = (page > 0).then(|| act(g, Click::Page(page - 1)));
-                    let next = (page + 1 < pages).then(|| act(g, Click::Page(page + 1)));
-                    w = w.pager(format!("{} / {pages}", page + 1), prev, next);
-                }
-            }
-        }
-        None => w = w.text(t(ctx, p, "guns_nothing", &[("round", &round)])),
-    }
-
-    // The round's choices, with what is chosen now.
-    for primary in [true, false] {
-        let title = kind_title(ctx, p, primary);
-        let this = if primary { Focus::Primary } else { Focus::Pistol };
-        match offer(table, side, rt, primary) {
-            Offer::Nothing => {}
-            Offer::Fixed(list) => {
-                let row = Row::new(title).subtitle(fixed_text(ctx, p, &list)).disabled(true);
-                w = w.row(if list.len() == 1 { row.weapon(&weapons::image(&list[0])) } else { row.image(ui::Image::icon("random")) });
-            }
-            Offer::Choice(slot, _) => {
-                let now = current(&prefs, table, side, slot);
-                let row = Row::new(title).subtitle(weapon_title(ctx, p, &now)).active(focus == Some(this)).on_click(act(g, Click::Focus(this)));
-                w = w.row(if weapons::is_random(&now) { row.image(ui::Image::icon("random")) } else { row.weapon(&weapons::image(&now)) });
-            }
-        }
-    }
-    if !sniper_choices(table, rt).is_empty() {
-        let (n, _, _) = table.snipers_on(rt);
+    let snipers = all_sniper_choices(g);
+    if let Some(rt) = g.rounds.iter().copied().find(|rt| !sniper_choices(table, *rt).is_empty()) {
         let mine = effective_sniper(table, prefs.sniper_choice());
+        let (n, _, _) = table.snipers_on(rt);
         let rule = if table.sniper_percent >= 100 {
             t(ctx, p, "guns_sniper_rule", &[("n", &n.to_string())])
         } else {
             t(ctx, p, "guns_sniper_rule_chance", &[("n", &n.to_string()), ("percent", &table.sniper_percent.to_string())])
         };
-        let row = Row::new(t(ctx, p, "guns_sniper", &[])).subtitle(sniper_title(ctx, p, mine)).meta(rule).active(focus == Some(Focus::Sniper)).on_click(act(g, Click::Focus(Focus::Sniper)));
-        w = w.row(match mine {
-            SniperPref::None => row.image(ui::Image::icon("cancel")),
-            SniperPref::Awp => row.weapon(&weapons::image(&table.awp)),
-            SniperPref::Scout => row.weapon(&weapons::image(&table.scout)),
-            SniperPref::Any => row.image(ui::Image::icon("random")),
+        let rounds: Vec<String> = g.rounds.iter().filter(|r| !sniper_choices(table, **r).is_empty()).map(|r| round_title(ctx, p, *r)).collect();
+        let heading = t(ctx, p, "guns_sniper_heading", &[("rounds", &rounds.join(", ")), ("rule", &rule)]);
+        let cells = snipers.iter().map(|s| {
+            let label = match s {
+                SniperPref::None => t(ctx, p, "guns_sw_none", &[]),
+                SniperPref::Any => t(ctx, p, "guns_sw_any", &[]),
+                other => sniper_title(ctx, p, *other),
+            };
+            Cell::new(label).active(*s == mine).on_click(act(g, Click::Sniper(*s)))
         });
+        w = w.grid(heading, cells);
     }
-    let gear = gear(ctx, p, table, side, rt);
-    let footer = if focus == Some(Focus::Sniper) { t(ctx, p, "guns_sniper_note", &[]) } else { gear };
-    if !footer.is_empty() {
-        w = w.footer(footer);
+    w.footer(t(ctx, p, if snipers.is_empty() { "guns_hint" } else { "guns_hint_snipers" }, &[]))
+}
+
+/// Screen 2: the weapon cards of one slot and "Random"; a pick goes back.
+fn picker(ctx: &Ctx, p: Player, g: &Guns, v: &View, prefs: &Prefs, side: Side, slot: GunSlot) -> Window {
+    let table = &g.table;
+    let pool = table.pool(side, slot);
+    let now = current(prefs, table, side, slot);
+    let mut w = frame(g, side, slot_title(ctx, p, slot)).subtitle(t(ctx, p, "guns_picker_sub", &[("side", &side_title(ctx, p, side))])).back(act(g, Click::Back)).cards();
+    let (items, page, pages) = ui::page(&pool, v.page, PER_PAGE);
+    for name in items {
+        let card = Tile::new(weapons::title(name)).subtitle(weapon_line(ctx, p, name)).weapon(&weapons::image(name)).active(weapons::same(&now, name));
+        w = w.tile(card.on_click(act(g, Click::Pick(side, slot, name.clone()))));
+    }
+    let random = Tile::new(t(ctx, p, "guns_random", &[])).subtitle(t(ctx, p, "guns_random_sub", &[])).icon("random").active(weapons::is_random(&now));
+    w = w.tile(random.on_click(act(g, Click::Pick(side, slot, RANDOM.to_string()))));
+    if pages > 1 {
+        let prev = (page > 0).then(|| act(g, Click::Page(page - 1)));
+        let next = (page + 1 < pages).then(|| act(g, Click::Page(page + 1)));
+        w = w.pager(format!("{} / {pages}", page + 1), prev, next);
     }
     w
 }
@@ -775,9 +811,8 @@ pub fn summary(ctx: &Ctx, p: Player, g: &Guns, side: Side) -> String {
 
 /// The text keys of the menu and its messages (built in; a plugin's `lang/`
 /// files may override them).
-pub const KEYS: [&str; 42] = [
+pub const KEYS: [&str; 58] = [
     "guns_title",
-    "guns_subtitle",
     "guns_side_t",
     "guns_side_ct",
     "guns_round_pistol",
@@ -786,9 +821,6 @@ pub const KEYS: [&str; 42] = [
     "guns_primary",
     "guns_pistol",
     "guns_slot",
-    "guns_heading",
-    "guns_heading_sniper",
-    "guns_nothing",
     "guns_random",
     "guns_random_sub",
     "guns_only",
@@ -800,14 +832,12 @@ pub const KEYS: [&str; 42] = [
     "guns_sniper_any",
     "guns_sniper_rule",
     "guns_sniper_rule_chance",
-    "guns_sniper_note",
     "guns_armor_kevlar",
     "guns_armor_helmet",
     "guns_grenade",
     "guns_grenades",
     "guns_kit",
     "guns_kit_some",
-    "guns_gear",
     "guns_back",
     "guns_switch",
     "guns_set",
@@ -818,6 +848,28 @@ pub const KEYS: [&str; 42] = [
     "guns_no_snipers",
     "guns_sniper_unknown",
     "guns_sniper_not_handed",
+    "guns_loadout_sub",
+    "guns_switch_t",
+    "guns_switch_ct",
+    "guns_this_round",
+    "guns_always",
+    "guns_one_of",
+    "guns_sniper_heading",
+    "guns_sw_none",
+    "guns_sw_any",
+    "guns_hint",
+    "guns_hint_snipers",
+    "guns_picker_sub",
+    "guns_card",
+    "guns_cat_pistol",
+    "guns_cat_smg",
+    "guns_cat_rifle",
+    "guns_cat_sniper",
+    "guns_cat_heavy",
+    "guns_cat_grenade",
+    "guns_cat_knife",
+    "guns_cat_gear",
+    "guns_cat_equipment",
 ];
 
 #[cfg(test)]
@@ -919,6 +971,7 @@ mod tests {
             Click::Page(2),
             Click::Back,
             Click::Closed,
+            Click::Choose(GunSlot::FullPistol),
         ] {
             let bytes = rmp_serde::to_vec(&c).unwrap();
             assert_eq!(rmp_serde::from_slice::<Click>(&bytes).unwrap(), c);
@@ -993,48 +1046,80 @@ mod live {
         rmp_serde::from_slice(&a.as_ref().expect("a click").payload).expect("a Click")
     }
 
+    /// (title, caption, click) of each picture in a column.
+    fn items(c: &csrs_abi::ui::Column) -> Vec<(String, String, Option<Click>)> {
+        c.items.iter().map(|t| (t.title.clone(), t.sub.clone(), t.action.as_ref().map(|a| rmp_serde::from_slice(&a.payload).expect("a Click")))).collect()
+    }
+
+    fn s(x: &str) -> String {
+        x.to_string()
+    }
+
     #[test]
     fn the_window_shows_what_the_allocator_gives() {
         let ts = TestServer::start();
         let p = ts.player("Alice");
         let g = guns();
         ts.run(|ctx| open(ctx, p, &g));
-        let w = draw(&ts, p, &g);
-        assert_eq!(w.title, "Guns");
-        assert_eq!(w.tabs.iter().map(|t| (t.label.as_str(), t.active)).collect::<Vec<_>>(), vec![("Terrorist", true), ("Counter-Terrorist", false)]);
-        assert_eq!(w.chips.iter().map(|c| (c.label.as_str(), c.active)).collect::<Vec<_>>(), vec![("Pistol round", false), ("Half buy", false), ("Full buy", true)]);
-        // Full buy, primary focused: the T rifles and Random.
-        assert_eq!(w.text, "Full buy · Primary");
-        assert_eq!(w.tiles.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["AK-47", "SG 553", "Random"]);
-        assert!(w.tiles[2].active, "nothing chosen: random");
-        assert_eq!(w.rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), vec!["Primary", "Pistol", "Sniper rifle"]);
-        assert!(w.rows[0].active);
-        assert_eq!(w.rows[2].sub, "No sniper");
-        assert!(w.footer.contains("Kevlar + helmet") && w.footer.contains("3 grenades"), "{}", w.footer);
 
-        // Pick the SG 553: saved, still on the same tiles, now lit.
+        // Screen 1, the loadout, on the player's side (T when on no team), in its look.
+        let w = draw(&ts, p, &g);
+        assert_eq!((w.title.as_str(), w.theme.as_str(), w.accent.as_str(), w.width.as_str()), ("Guns", "t", "orange", "l"));
+        assert_eq!(w.switch.iter().map(|t| (t.label.as_str(), t.active)).collect::<Vec<_>>(), vec![("T", true), ("CT", false)]);
+        assert!(w.tabs.is_empty() && w.chips.is_empty() && w.tiles.is_empty() && w.back.is_none());
+        assert_eq!(w.columns.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), vec!["Pistol round", "Half buy", "Full buy"]);
+        // One pistol on T pistol rounds: a plain picture, no click.
+        assert_eq!(items(&w.columns[0]), vec![(s("Glock-18"), s("Pistol · always"), None)]);
+        assert_eq!(w.columns[0].items[0].image, "w-glock");
+        assert_eq!(items(&w.columns[1]), vec![(s("Random"), s("Primary"), Some(Click::Choose(GunSlot::Force))), (s("Random"), s("Pistol"), Some(Click::Choose(GunSlot::ForcePistol)))]);
+        assert_eq!(items(&w.columns[2]), vec![(s("Random"), s("Primary"), Some(Click::Choose(GunSlot::Full))), (s("Random"), s("Pistol"), Some(Click::Choose(GunSlot::FullPistol)))]);
+        assert_eq!(w.columns[2].items[0].image, "i-random");
+        assert_eq!(w.columns[2].sub, "Kevlar + helmet · 3 grenades");
+        assert_eq!(w.columns[1].sub, "1 grenade", "the kit is for CTs");
+        // The sniper switch: what the mode hands out, none chosen yet.
+        assert_eq!(w.grid.len(), 1);
+        assert_eq!(w.grid[0].title, "Sniper rifle · Full buy: 1 per team");
+        assert_eq!(w.grid[0].cells.iter().map(|c| (c.label.as_str(), c.active)).collect::<Vec<_>>(), vec![("Off", true), ("AWP", false), ("Scout", false), ("Either", false)]);
+
+        // Screen 2: the full buy's primaries as cards, and Random (chosen).
+        ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::Full)));
+        let w = draw(&ts, p, &g);
+        assert_eq!((w.title.as_str(), w.subtitle.as_str(), w.tile_style.as_str(), w.theme.as_str()), ("Full buy · Primary", "Terrorist · choose one", "card", "t"));
+        assert_eq!(payload(&w.back), Click::Back);
+        assert_eq!(w.tiles.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["AK-47", "SG 553", "Random"]);
+        assert_eq!(w.tiles[0].sub, "$2700 · Rifle", "the hover line: price and type");
+        assert!(w.tiles[2].active && !w.tiles[0].active, "nothing chosen: random");
+        assert!(w.columns.is_empty() && w.switch.is_empty());
+
+        // Pick the SG 553: saved, and back on the loadout with its picture.
         let pick = payload(&w.tiles[1].action);
         assert_eq!(pick, Click::Pick(Side::T, GunSlot::Full, "weapon_sg556".into()));
         ts.run(|ctx| click(ctx, p, &g, pick));
         let w = draw(&ts, p, &g);
-        assert!(w.tiles[1].active && !w.tiles[2].active);
-        assert_eq!(w.rows[0].sub, "SG 553");
-        let prefs = ts.run(|ctx| Prefs::load(ctx, "test", p));
-        assert_eq!(prefs.gun(Side::T, GunSlot::Full), "weapon_sg556");
+        assert!(w.tiles.is_empty(), "back on the loadout");
+        assert_eq!((w.columns[2].items[0].title.as_str(), w.columns[2].items[0].image.as_str()), ("SG 553", "w-sg556"));
+        assert_eq!(ts.run(|ctx| Prefs::load(ctx, "test", p)).gun(Side::T, GunSlot::Full), "weapon_sg556");
+        // The picker shows it checked.
+        ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::Full)));
+        assert!(draw(&ts, p, &g).tiles[1].active);
+        ts.run(|ctx| click(ctx, p, &g, Click::Back));
+        assert!(draw(&ts, p, &g).tiles.is_empty(), "the back arrow: the loadout");
 
-        // The pistol row: the full buy's own pistols.
-        ts.run(|ctx| click(ctx, p, &g, Click::Focus(Focus::Pistol)));
+        // The full buy's own pistols.
+        ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::FullPistol)));
         let w = draw(&ts, p, &g);
         assert_eq!(w.tiles.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Desert Eagle", "Glock-18", "Random"]);
         ts.run(|ctx| click(ctx, p, &g, payload(&w.tiles[0].action)));
 
-        // The sniper: AWP.
-        ts.run(|ctx| click(ctx, p, &g, Click::Focus(Focus::Sniper)));
+        // The sniper switch: AWP.
         let w = draw(&ts, p, &g);
-        assert_eq!(w.tiles.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["No sniper", "AWP", "Scout", "AWP or Scout"]);
-        ts.run(|ctx| click(ctx, p, &g, payload(&w.tiles[1].action)));
+        assert_eq!(payload(&w.grid[0].cells[1].action), Click::Sniper(SniperPref::Awp));
+        ts.run(|ctx| click(ctx, p, &g, payload(&w.grid[0].cells[1].action)));
+        let w = draw(&ts, p, &g);
+        assert!(w.grid[0].cells[1].active && !w.grid[0].cells[0].active);
+        assert_eq!(items(&w.columns[2])[1].0, "Desert Eagle");
 
-        // What the allocator gives on full buys is what was picked.
+        // What the allocator gives on full buys is what the loadout shows.
         let prefs = ts.run(|ctx| Prefs::load(ctx, "test", p));
         let mut no_awp = prefs.clone();
         no_awp.set_sniper(SniperPref::None);
@@ -1045,18 +1130,18 @@ mod live {
             assert_eq!(l.primary.as_deref(), Some("weapon_awp"), "the AWP replaces the primary");
         }
 
-        // Half buy on CT: one gun and one pistol, nothing to choose; both rows say so.
+        // The CT switch: the CT look; on half buys one gun and one pistol,
+        // nothing to choose: plain pictures that say so.
         ts.run(|ctx| click(ctx, p, &g, Click::Side(Side::Ct)));
-        ts.run(|ctx| click(ctx, p, &g, Click::Round(RoundType::Force)));
         let w = draw(&ts, p, &g);
-        assert_eq!(w.accent, "blue");
-        assert!(w.tiles.is_empty());
-        assert!(w.text.contains("Nothing to choose"), "{}", w.text);
-        assert!(w.rows.iter().all(|r| r.disabled && r.action.is_none()));
-        assert_eq!(w.rows[0].sub, "Always the MP9");
-        assert!(w.footer.contains("defuse kit (50%)"), "{}", w.footer);
-        // No sniper row: half buys hand none out.
-        assert_eq!(w.rows.len(), 2);
+        assert_eq!((w.theme.as_str(), w.accent.as_str()), ("ct", "blue"));
+        assert_eq!(w.switch.iter().map(|t| t.active).collect::<Vec<_>>(), vec![false, true]);
+        assert_eq!(items(&w.columns[1]), vec![(s("MP9"), s("Primary · always"), None), (weapons::title("usp_silencer"), s("Pistol · always"), None)]);
+        assert!(w.columns[1].sub.contains("defuse kit (50%)"), "{}", w.columns[1].sub);
+        assert_eq!(items(&w.columns[0])[0].2, Some(Click::Choose(GunSlot::PistolRound)), "two CT pistols: a choice");
+        // A slot that isn't a choice there doesn't open.
+        ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::Force)));
+        assert!(draw(&ts, p, &g).tiles.is_empty());
 
         // Picks outside the lists are refused.
         ts.run(|ctx| click(ctx, p, &g, Click::Pick(Side::Ct, GunSlot::Full, "weapon_ak47".into())));
@@ -1066,12 +1151,54 @@ mod live {
     }
 
     #[test]
+    fn the_loadout_is_what_the_allocator_hands_out() {
+        // Every picture on screen 1, for both sides and every round type, after
+        // some picks: a fixed weapon or a pick is exactly what a player gets.
+        let ts = TestServer::start();
+        let p = ts.player("Erin");
+        let g = guns().now(Some(RoundType::Force));
+        ts.run(|ctx| open(ctx, p, &g));
+        for pick in [Click::Pick(Side::T, GunSlot::Force, "weapon_galilar".into()), Click::Pick(Side::T, GunSlot::ForcePistol, "weapon_tec9".into()), Click::Pick(Side::Ct, GunSlot::PistolRound, "weapon_hkp2000".into()), Click::Pick(Side::Ct, GunSlot::Full, "weapon_aug".into())] {
+            ts.run(|ctx| click(ctx, p, &g, pick));
+        }
+        let prefs = ts.run(|ctx| Prefs::load(ctx, "test", p));
+        for side in Side::BOTH {
+            ts.run(|ctx| click(ctx, p, &g, Click::Side(side)));
+            let w = draw(&ts, p, &g);
+            // This round's type is lit and says so.
+            assert_eq!(w.columns.iter().map(|c| (c.active, c.badge.as_str())).collect::<Vec<_>>(), vec![(false, ""), (true, "This round"), (false, "")]);
+            for (col, rt) in w.columns.iter().zip(RoundType::ALL) {
+                let shown: Vec<&str> = col.items.iter().map(|t| t.image.as_str()).collect();
+                let lists = [offer(&g.table, side, rt, true), offer(&g.table, side, rt, false)];
+                let lists: Vec<Vec<String>> = lists.into_iter().filter_map(|o| match o {
+                    Offer::Nothing => None,
+                    Offer::Fixed(l) | Offer::Choice(_, l) => Some(l),
+                }).collect();
+                assert_eq!(shown.len(), lists.len(), "{side:?} {rt:?}: a picture per weapon handed out");
+                for seed in 0..12 {
+                    let l = &alloc::allocate(&g.table, rt, &[Seat { id: 1, side, prefs: prefs.clone() }], &mut crate::rng::Rng::new(seed))[0].1;
+                    let given: Vec<String> = [l.primary.clone(), l.secondary.clone()].into_iter().flatten().collect();
+                    assert_eq!(given.len(), shown.len(), "{side:?} {rt:?}");
+                    for ((picture, list), w) in shown.iter().zip(&lists).zip(&given) {
+                        if *picture == "i-random" {
+                            assert!(list.iter().any(|x| weapons::same(x, w)), "{side:?} {rt:?}: {w} is one of {list:?}");
+                        } else {
+                            assert_eq!(*picture, format!("w-{}", weapons::image(w)), "{side:?} {rt:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn many_weapons_page() {
         let ts = TestServer::start();
         let p = ts.player("Bob");
         let mut g = guns();
         g.table.full.t.primary = v(&["ak47", "sg556", "galilar", "famas", "m4a1", "aug", "mp9", "mac10", "p90"]);
         ts.run(|ctx| open(ctx, p, &g));
+        ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::Full)));
         let w = draw(&ts, p, &g);
         assert_eq!(w.tiles.len(), 8);
         assert_eq!(w.tiles[7].title, "Random");
