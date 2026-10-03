@@ -314,6 +314,11 @@ pub struct Plugins {
     pub watch: bool,
     /// Build every plugin before the game starts.
     pub build_before_start: bool,
+    /// With `build_before_start`: when every plugin has a build from before,
+    /// start the game with those right away and rebuild in the background
+    /// (each plugin hot-reloads when its new build is ready), instead of
+    /// waiting for every build. Plugins without a build are still waited for.
+    pub start_with_last_builds: bool,
     /// Path to cargo ("" = ~/.cargo/bin/cargo, then PATH).
     pub cargo: String,
     /// No debug info: smaller, but crash backtraces lose file:line.
@@ -326,7 +331,7 @@ pub struct Plugins {
 
 impl Default for Plugins {
     fn default() -> Self {
-        Plugins { watch: true, build_before_start: true, cargo: String::new(), strip: false, priority: "idle".into(), timeout: "15m".into() }
+        Plugins { watch: true, build_before_start: true, start_with_last_builds: true, cargo: String::new(), strip: false, priority: "idle".into(), timeout: "15m".into() }
     }
 }
 

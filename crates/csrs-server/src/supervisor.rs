@@ -698,6 +698,14 @@ impl Sup {
             return;
         }
         if !self.saved.vanilla && !self.saved.safe_mode && self.home().cfg.plugins.build_before_start {
+            // Every plugin has a build from before: start with those, rebuild behind.
+            let plugins = crate::builds::discover(&self.home().plugins());
+            if self.home().cfg.plugins.start_with_last_builds && !plugins.is_empty() && plugins.keys().all(|k| crate::builds::last_build(self.home(), k).is_some() || matches!(plugins[k].1, csrs_build::package::SourceKind::So | csrs_build::package::SourceKind::FolderSo)) {
+                info!("starting with the last plugin builds; anything that changed is rebuilt in the background and hot-reloads");
+                self.builds.build_all(|_| {});
+                self.start_now(reason);
+                return;
+            }
             let limit = dur(&self.home().cfg.plugins.timeout, Duration::from_secs(900)).unwrap_or(Duration::from_secs(900));
             let tx = self.sh.tx.lock().unwrap().clone();
             self.builds.build_all(move |summary| {

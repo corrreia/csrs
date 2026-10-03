@@ -34,6 +34,9 @@ pub struct Options {
     pub strip: bool,
     /// Turn on the SDK's `testing` feature (`csrs::testing`), for `cargo test`.
     pub testing: bool,
+    /// A member of the builds workspace ([`workspace_manifest`]): no
+    /// `[workspace]` or `[profile]` of its own (the workspace root has them).
+    pub workspace: bool,
 }
 
 /// Entry source file of a folder plugin.
@@ -187,22 +190,43 @@ pub fn package_manifest(key: &str, entry: &Path, manifest: &str, sdk: &Path, opt
         deps.insert("serde".into(), toml::Value::Table(serde));
     }
 
-    // Standalone package (not part of any parent workspace).
-    doc.insert("workspace".into(), toml::Value::Table(toml::Table::new()));
+    if !opts.workspace {
+        // Standalone package (not part of any parent workspace).
+        doc.insert("workspace".into(), toml::Value::Table(toml::Table::new()));
+        doc.insert("profile".into(), toml::Value::Table(release_profile(opts.strip)));
+    }
+    toml::to_string(&doc).map_err(|e| e.to_string())
+}
+
+/// `[profile]` with the release settings every plugin is built with.
+fn release_profile(strip: bool) -> toml::Table {
     let mut release = toml::Table::new();
     release.insert("panic".into(), toml::Value::String("unwind".into()));
-    if opts.strip {
+    if strip {
         release.insert("debug".into(), toml::Value::Integer(0));
         release.insert("strip".into(), toml::Value::String("debuginfo".into()));
     } else {
         // Line tables: readable backtraces when a plugin crashes.
         release.insert("debug".into(), toml::Value::Integer(1));
     }
+    // An edited plugin recompiles only what changed.
+    release.insert("incremental".into(), toml::Value::Boolean(true));
     let mut profile = toml::Table::new();
     profile.insert("release".into(), toml::Value::Table(release));
-    doc.insert("profile".into(), toml::Value::Table(profile));
+    profile
+}
 
-    toml::to_string(&doc).map_err(|e| e.to_string())
+/// The root `Cargo.toml` of the builds workspace: every plugin package
+/// (`members`, folders next to it, written with `Options::workspace`) builds
+/// in one cargo run, so the SDK compiles once and the plugins in parallel.
+pub fn workspace_manifest(members: &[String], strip: bool) -> String {
+    let mut ws = toml::Table::new();
+    ws.insert("resolver".into(), toml::Value::String("3".into()));
+    ws.insert("members".into(), toml::Value::Array(members.iter().map(|m| toml::Value::String(m.clone())).collect()));
+    let mut doc = toml::Table::new();
+    doc.insert("workspace".into(), toml::Value::Table(ws));
+    doc.insert("profile".into(), toml::Value::Table(release_profile(strip)));
+    toml::to_string(&doc).unwrap_or_default()
 }
 
 /// Writes the generated package for the plugin at `path` into `dir`
@@ -314,7 +338,7 @@ mod tests {
 
     #[test]
     fn options() {
-        let opts = Options { strip: true, testing: true };
+        let opts = Options { strip: true, testing: true, workspace: false };
         let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &opts).unwrap()).unwrap();
         assert_eq!(t["profile"]["release"]["strip"].as_str(), Some("debuginfo"));
         assert_eq!(t["dependencies"]["csrs"]["features"][0].as_str(), Some("testing"));
@@ -325,5 +349,18 @@ mod tests {
         assert_eq!(crate_name("my-plugin"), "my_plugin");
         assert_eq!(crate_name("1v1"), "plugin_1v1");
         assert_eq!(plugin_key(Path::new("/x/retakes.rs")).as_deref(), Some("retakes"));
+    }
+
+    #[test]
+    fn workspace_members_leave_workspace_and_profile_to_the_root() {
+        let member = Options { workspace: true, ..Options::default() };
+        let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &member).unwrap()).unwrap();
+        assert!(t.get("workspace").is_none() && t.get("profile").is_none(), "{t:?}");
+        let alone: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &Options::default()).unwrap()).unwrap();
+        assert!(alone["workspace"].is_table() && alone["profile"]["release"]["incremental"].as_bool() == Some(true));
+        let root: toml::Table = toml::from_str(&workspace_manifest(&["a".into(), "b".into()], false)).unwrap();
+        assert_eq!(root["workspace"]["members"].as_array().unwrap().len(), 2);
+        assert_eq!(root["profile"]["release"]["panic"].as_str(), Some("unwind"));
+        assert_eq!(root["profile"]["release"]["debug"].as_integer(), Some(1));
     }
 }

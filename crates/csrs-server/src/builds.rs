@@ -64,6 +64,16 @@ impl Builder {
         let (otx, orx) = channel();
         let state = self.state.clone();
         let home = sh.home.clone();
+        // The last good builds, so a core that connects before anything is
+        // rebuilt (`start_with_last_builds`) loads them right away.
+        {
+            let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
+            for (key, (path, _)) in discover(&home.plugins()) {
+                if let Some(lib) = last_build(&home, &key) {
+                    s.good.entry(key).or_insert(Good { lib, source: path });
+                }
+            }
+        }
         std::thread::Builder::new().name("plugin-builds".into()).spawn(move || worker(home, state, crx, otx)).ok();
         self.cmd = Some(ctx);
         self.out = Some(orx);
@@ -160,57 +170,271 @@ fn find_cargo(configured: &str) -> PathBuf {
     PathBuf::from("cargo")
 }
 
-/// Builds one plugin; the library to load.
-pub fn build(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKind) -> Result<PathBuf, String> {
-    match kind {
-        SourceKind::So => return Ok(source.to_path_buf()),
-        SourceKind::FolderSo => return package::folder_library(source, key).ok_or_else(|| format!("{}: no {key}.so", source.display())),
-        _ => {}
-    }
-    let cfg = &home.cfg.plugins;
+/// The SDK plugins are built against, as a copy named by a hash of its
+/// contents (`cache/sdk/<hash>/`). A new csrs package whose SDK didn't change
+/// keeps the same path, so cargo reuses everything it compiled before;
+/// pointing at the package's own folder would rebuild every plugin on every
+/// upgrade. The hash is worked out once per package folder.
+fn stable_sdk(home: &crate::home::Home) -> Result<PathBuf, String> {
+    static DONE: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
     let sdk = home.csrs_current().join("addons/csrs/sdk");
     if !sdk.is_dir() {
         return Err(format!("the csrs SDK isn't installed ({}): install a csrs package first", sdk.display()));
     }
-    let cache = home.cache();
-    let target_dir = cache.join("target");
-    let dir = cache.join("src").join(key);
-    let opts = package::Options { strip: cfg.strip, testing: false };
-    let (manifest, lib_file) = package::write_package(key, source, kind, &sdk, &dir, &opts)?;
+    let real = std::fs::canonicalize(&sdk).unwrap_or(sdk.clone());
+    if let Some((from, to)) = DONE.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        && from == real
+        && to.is_dir()
+    {
+        return Ok(to);
+    }
+    let hash = tree_hash(&real);
+    let root = home.cache().join("sdk");
+    let to = root.join(format!("{hash:016x}"));
+    if !to.is_dir() {
+        let tmp = root.join(format!(".{hash:016x}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        copy_tree(&real, &tmp).map_err(|e| format!("copying the SDK: {e}"))?;
+        std::fs::rename(&tmp, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        // Older copies are no use once nothing points at them (the target dir keeps what it compiled).
+        for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+            if e.path() != to {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    *DONE.lock().unwrap_or_else(|p| p.into_inner()) = Some((real, to.clone()));
+    Ok(to)
+}
+
+/// FNV-1a over every file's relative path and contents, in a stable order.
+fn tree_hash(dir: &Path) -> u64 {
+    fn walk(base: &Path, dir: &Path, h: &mut u64) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                walk(base, &p, h);
+            } else if let Ok(bytes) = std::fs::read(&p) {
+                let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().into_owned();
+                for b in rel.bytes().chain([0]).chain(bytes.iter().copied()).chain([0]) {
+                    *h ^= b as u64;
+                    *h = h.wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+    }
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    walk(dir, dir, &mut h);
+    h
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() { copy_tree(&src, &dst)? } else { std::fs::copy(&src, &dst).map(|_| ())? }
+    }
+    Ok(())
+}
+
+/// A cargo command for plugin builds, at `[plugins] priority`.
+fn cargo_command(home: &crate::home::Home) -> (Command, PathBuf) {
+    let cfg = &home.cfg.plugins;
     let cargo_bin = find_cargo(&cfg.cargo);
-    let priority = cfg.priority.clone();
+    let mut cargo = Command::new(&cargo_bin);
+    let prio = cfg.priority.clone();
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cargo.pre_exec(move || {
+            match prio.as_str() {
+                "normal" => {}
+                "low" => {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                }
+                _ => {
+                    // Builds use every core for a minute; the game must never wait for them.
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+                    let param = libc::sched_param { sched_priority: 0 };
+                    libc::sched_setscheduler(0, libc::SCHED_IDLE, &param);
+                }
+            }
+            Ok(())
+        });
+    }
+    cargo.env("CARGO_TERM_COLOR", "never").env("RUSTFLAGS", package::RUSTFLAGS);
+    (cargo, cargo_bin)
+}
+
+/// A stable copy per plugin in `cache/built/` (the next build overwrites
+/// target/); an unchanged build keeps the copy and its time, so the core
+/// doesn't reload it.
+fn keep_built(home: &crate::home::Home, key: &str, lib: &Path) -> Result<PathBuf, String> {
+    if !lib.exists() {
+        return Err(format!("build succeeded but {} is missing (is crate-type = [\"cdylib\"] set?)", lib.display()));
+    }
+    let out_dir = home.cache().join("built");
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let out = out_dir.join(format!("{key}.so"));
+    let same = |a: &Path, b: &Path| -> bool {
+        let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+        x.len() == y.len() && x.modified().ok() <= y.modified().ok()
+    };
+    if !same(lib, &out) {
+        // A hard link costs no space (the core copies what it loads anyway).
+        let _ = std::fs::remove_file(&out);
+        if std::fs::hard_link(lib, &out).is_err() {
+            std::fs::copy(lib, &out).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(out)
+}
+
+/// The last good build of a plugin, if there is one (`cache/built/<key>.so`).
+pub fn last_build(home: &crate::home::Home, key: &str) -> Option<PathBuf> {
+    Some(home.cache().join("built").join(format!("{key}.so"))).filter(|p| p.is_file())
+}
+
+/// One plugin to build: key, source path, kind.
+type Item = (String, PathBuf, SourceKind);
+
+/// Builds `todo` (prebuilt libraries are just taken as they are). Plugins
+/// without a Cargo.lock of their own build together in the builds workspace
+/// (one cargo run: the SDK compiles once, the plugins in parallel on every
+/// core); `all` are every source plugin there is, the workspace's members.
+/// Plugins that ship a Cargo.lock build on their own, with it.
+pub fn build_many(home: &crate::home::Home, todo: &[Item], all: &[Item]) -> Vec<(String, Result<PathBuf, String>)> {
+    let mut out = Vec::new();
+    let mut shared = Vec::new();
+    let mut solo = Vec::new();
+    for (key, path, kind) in todo {
+        match kind {
+            SourceKind::So => out.push((key.clone(), Ok(path.clone()))),
+            SourceKind::FolderSo => out.push((key.clone(), package::folder_library(path, key).ok_or_else(|| format!("{}: no {key}.so", path.display())))),
+            _ if package::plugin_lock(path, *kind).is_some() => solo.push((key.clone(), path.clone(), *kind)),
+            _ => shared.push((key.clone(), path.clone(), *kind)),
+        }
+    }
+    let sdk = match stable_sdk(home) {
+        Ok(s) => s,
+        Err(e) => {
+            out.extend(shared.iter().chain(&solo).map(|(k, ..)| (k.clone(), Err(e.clone()))));
+            return out;
+        }
+    };
+    if !shared.is_empty() {
+        let members: Vec<Item> = all.iter().filter(|(_, p, k)| matches!(k, SourceKind::SingleFile | SourceKind::Folder) && package::plugin_lock(p, *k).is_none()).cloned().collect();
+        out.extend(build_workspace(home, &shared, &members, &sdk));
+    }
+    for (key, path, kind) in &solo {
+        out.push((key.clone(), build_solo(home, key, path, *kind, &sdk)));
+    }
+    out
+}
+
+/// The builds workspace (`cache/src/`): one member folder per plugin.
+fn build_workspace(home: &crate::home::Home, todo: &[Item], members: &[Item], sdk: &Path) -> Vec<(String, Result<PathBuf, String>)> {
+    let cache = home.cache();
+    let root = cache.join("src");
+    let target_dir = cache.join("target");
+    let opts = package::Options { strip: home.cfg.plugins.strip, testing: false, workspace: true };
+    let mut ok_members = Vec::new();
+    let mut out = Vec::new();
+    let mut libs: HashMap<String, (String, String)> = HashMap::new(); // crate name -> (key, lib file)
+    for (key, path, kind) in members {
+        match package::write_package(key, path, *kind, sdk, &root.join(key), &opts) {
+            Ok((_, lib_file)) => {
+                ok_members.push(key.clone());
+                libs.insert(package::crate_name(key), (key.clone(), lib_file));
+            }
+            Err(e) if todo.iter().any(|(k, ..)| k == key) => out.push((key.clone(), Err(e))),
+            Err(_) => {}
+        }
+    }
+    // Leftovers of plugins that are gone would otherwise sit in the workspace folder.
+    for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if e.path().is_dir() && !ok_members.contains(&name) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let manifest = root.join("Cargo.toml");
+    let text = package::workspace_manifest(&ok_members, home.cfg.plugins.strip);
+    if std::fs::read_to_string(&manifest).ok().as_deref() != Some(text.as_str()) && std::fs::write(&manifest, &text).is_err() {
+        return todo.iter().map(|(k, ..)| (k.clone(), Err(format!("can't write {}", manifest.display())))).collect();
+    }
+    let wanted: Vec<&Item> = todo.iter().filter(|(k, ..)| ok_members.contains(k)).collect();
+    if wanted.is_empty() {
+        return out;
+    }
+    let (mut cargo, cargo_bin) = cargo_command(home);
+    cargo.arg("build").arg("--release").arg("--keep-going").arg("--manifest-path").arg(&manifest).arg("--target-dir").arg(&target_dir).arg("--message-format=json-diagnostic-short");
+    for (key, ..) in &wanted {
+        cargo.arg("-p").arg(package::crate_name(key));
+    }
+    let output = match cargo.output() {
+        Ok(o) => o,
+        Err(e) => {
+            let msg = format!("could not run {} ({e}); install Rust (csrs server install --rust) or set [plugins] cargo", cargo_bin.display());
+            out.extend(wanted.iter().map(|(k, ..)| (k.clone(), Err(msg.clone()))));
+            return out;
+        }
+    };
+    // Per plugin: its library (compiler-artifact) or its errors (compiler-message).
+    let mut built: HashMap<String, PathBuf> = HashMap::new();
+    let mut errors: HashMap<String, Vec<String>> = HashMap::new();
+    // Errors in what the plugins depend on (the SDK, a crate), for every plugin that didn't build.
+    let mut shared_errors: Vec<String> = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let target = v["target"]["name"].as_str().unwrap_or_default().to_string();
+        match v["reason"].as_str() {
+            Some("compiler-artifact") if libs.contains_key(&target) => {
+                if let Some(f) = v["filenames"].as_array().and_then(|f| f.iter().filter_map(|x| x.as_str()).find(|x| x.ends_with(".so"))) {
+                    built.insert(target, PathBuf::from(f));
+                }
+            }
+            Some("compiler-message") if v["message"]["level"].as_str() == Some("error") => {
+                let text = v["message"]["rendered"].as_str().unwrap_or_default().trim().to_string();
+                if libs.contains_key(&target) {
+                    errors.entry(target).or_default().push(text);
+                } else {
+                    shared_errors.push(format!("[{target}] {text}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for (key, ..) in wanted {
+        let name = package::crate_name(key);
+        let r = match built.get(&name) {
+            Some(lib) => keep_built(home, key, lib),
+            None => Err(match errors.get(&name) {
+                Some(e) => e.iter().rev().take(40).rev().cloned().collect::<Vec<_>>().join("\n"),
+                // Not this plugin's own code: a dependency or cargo itself.
+                None if !shared_errors.is_empty() => shared_errors.iter().rev().take(40).rev().cloned().collect::<Vec<_>>().join("\n"),
+                None => stderr.lines().filter(|l| !l.trim_start().starts_with("Compiling") && !l.trim_start().starts_with("Updating") && !l.trim_start().starts_with("Locking")).rev().take(40).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"),
+            }),
+        };
+        out.push((key.clone(), r));
+    }
+    out
+}
+
+/// A plugin that ships its own Cargo.lock: built on its own package
+/// (`cache/solo/<key>/`) with those exact versions (`--locked`).
+fn build_solo(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKind, sdk: &Path) -> Result<PathBuf, String> {
+    let cache = home.cache();
+    let target_dir = cache.join("target-solo");
+    let dir = cache.join("solo").join(key);
+    let opts = package::Options { strip: home.cfg.plugins.strip, testing: false, workspace: false };
+    let (manifest, lib_file) = package::write_package(key, source, kind, sdk, &dir, &opts)?;
     let mut locked = package::use_lock(source, kind, &dir);
     let output = loop {
-        let mut cargo = Command::new(&cargo_bin);
-        let prio = priority.clone();
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            cargo.pre_exec(move || {
-                match prio.as_str() {
-                    "normal" => {}
-                    "low" => {
-                        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                    }
-                    _ => {
-                        // Builds use every core for a minute; the game must never wait for them.
-                        libc::setpriority(libc::PRIO_PROCESS, 0, 19);
-                        let param = libc::sched_param { sched_priority: 0 };
-                        libc::sched_setscheduler(0, libc::SCHED_IDLE, &param);
-                    }
-                }
-                Ok(())
-            });
-        }
-        cargo
-            .arg("build")
-            .arg("--release")
-            .arg("--manifest-path")
-            .arg(&manifest)
-            .arg("--target-dir")
-            .arg(&target_dir)
-            .arg("--message-format=short")
-            .env("CARGO_TERM_COLOR", "never")
-            .env("RUSTFLAGS", package::RUSTFLAGS);
+        let (mut cargo, cargo_bin) = cargo_command(home);
+        cargo.arg("build").arg("--release").arg("--manifest-path").arg(&manifest).arg("--target-dir").arg(&target_dir).arg("--message-format=short");
         if locked {
             cargo.arg("--locked");
         }
@@ -227,27 +451,7 @@ pub fn build(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKin
         let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim_start().starts_with("Compiling") && !l.trim_start().starts_with("Updating") && !l.trim_start().starts_with("Locking")).collect();
         return Err(lines.iter().rev().take(40).rev().cloned().collect::<Vec<_>>().join("\n"));
     }
-    let lib = target_dir.join("release").join(&lib_file);
-    if !lib.exists() {
-        return Err(format!("build succeeded but {} is missing (is crate-type = [\"cdylib\"] set?)", lib.display()));
-    }
-    // A stable copy per plugin: the next build of the same plugin overwrites target/.
-    let out_dir = cache.join("built");
-    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    let out = out_dir.join(format!("{key}.so"));
-    // Unchanged builds keep the copy (and its time): the core then doesn't reload it.
-    let same = |a: &Path, b: &Path| -> bool {
-        let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
-        x.len() == y.len() && x.modified().ok() <= y.modified().ok()
-    };
-    if !same(&lib, &out) {
-        // A hard link costs no space (the core copies what it loads anyway).
-        let _ = std::fs::remove_file(&out);
-        if std::fs::hard_link(&lib, &out).is_err() {
-            std::fs::copy(&lib, &out).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(out)
+    keep_built(home, key, &target_dir.join("release").join(&lib_file))
 }
 
 fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender<ToCore>) {
@@ -305,23 +509,30 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
         }
         todo.sort_by(|a, b| a.0.cmp(&b.0));
         let mut summary = Vec::new();
-        for (key, path, kind) in todo {
-            let needs_build = matches!(kind, SourceKind::SingleFile | SourceKind::Folder);
-            if needs_build {
-                state.lock().unwrap_or_else(|p| p.into_inner()).building = Some(key.clone());
-                state.lock().unwrap_or_else(|p| p.into_inner()).status.insert(key.clone(), "building".into());
-                let _ = out.send(ToCore::Build { key: key.clone(), state: "building".into(), error: String::new() });
-                log("info", &format!("building plugin '{key}'..."));
-            }
-            let t = Instant::now();
-            let r = build(&home, &key, &path, kind);
+        let compiled: Vec<&Item> = todo.iter().filter(|(_, _, k)| matches!(k, SourceKind::SingleFile | SourceKind::Folder)).collect();
+        if !compiled.is_empty() {
             let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
-            s.building = None;
+            s.building = compiled.first().map(|(k, ..)| k.clone());
+            for (key, ..) in &compiled {
+                s.status.insert(key.clone(), "building".into());
+                let _ = out.send(ToCore::Build { key: key.clone(), state: "building".into(), error: String::new() });
+            }
+            drop(s);
+            let names: Vec<&str> = compiled.iter().map(|(k, ..)| k.as_str()).collect();
+            log("info", &format!("building {}: {}...", if names.len() == 1 { "plugin".to_string() } else { format!("{} plugins together", names.len()) }, names.join(", ")));
+        }
+        let all: Vec<Item> = found.iter().map(|(k, (p, kind))| (k.clone(), p.clone(), *kind)).collect();
+        let t = Instant::now();
+        let results = build_many(&home, &todo, &all);
+        if !compiled.is_empty() {
+            log("info", &format!("built in {:.1}s", t.elapsed().as_secs_f32()));
+        }
+        let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
+        s.building = None;
+        for (key, r) in results {
+            let path = todo.iter().find(|(k, ..)| *k == key).map(|(_, p, _)| p.clone()).unwrap_or_default();
             match r {
                 Ok(lib) => {
-                    if needs_build {
-                        log("info", &format!("built plugin '{key}' in {:.1}s", t.elapsed().as_secs_f32()));
-                    }
                     s.good.insert(key.clone(), Good { lib: lib.clone(), source: path.clone() });
                     s.status.insert(key.clone(), "ok".into());
                     s.errors.remove(&key);
@@ -337,6 +548,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
                 }
             }
         }
+        drop(s);
         first = false;
         if all_now {
             for w in waiters.drain(..) {
