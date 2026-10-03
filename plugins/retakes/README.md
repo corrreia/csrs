@@ -21,10 +21,35 @@ hands out weapons for the round type.
   the game rules are told a bomb is planted. cs2-retakes plants the same way.
   With `"manual"`, the planter gets the C4 and plants it themself.
 - **Round types.** The first `pistol_rounds` rounds of a session are pistol
-  rounds. After that, rounds are random by weight (pistol, force, full buy),
-  or a fixed type (`round_types`). Each type has its own weapon lists,
-  armour, grenades per player and percentage of CTs with a defuse kit. Full
-  buys have one AWP per team, given at random to players who asked for it.
+  rounds. After that, rounds are random by weight (pistol, half buy, full
+  buy), or a fixed type (`round_types`). Each type has its own weapon lists
+  per side, armour, grenades per player and percentage of CTs with a defuse
+  kit. Full buys have one sniper rifle per team (`full_awps`), given at
+  random to players who asked for one (the AWP or the scout). There is no
+  eco round: none of the allocators retakes servers use has one, Valve's
+  own retakes doesn't either, and a pistol round already plays as the eco.
+- **Guns (`!guns`).** Every player has a profile per side and round type:
+  the pistol of pistol rounds, the primary and pistol of half buys, the
+  primary and pistol of full buys, plus one sniper choice (none, AWP, scout,
+  either) for the rounds that hand one out. The window (UI kit) has the
+  side as tabs (T, CT), the round types the session plays as chips, the
+  weapons of the choice being changed as picture tiles (the chosen one lit,
+  "Random" last), and a row per choice of that round with what is chosen
+  now. It offers exactly the settings' lists of that round type and side,
+  so what you pick is what you get; a choice with only one weapon is a
+  greyed row ("Always the Glock-18"), and the footer says what else the
+  round gives (armour, grenades, kit). Without the UI kit the same is a chat
+  menu: side → round type → weapon. Changes count from the next round.
+  `!gun <weapon> [t|ct]` sets a weapon everywhere it is offered, `!awp`
+  switches the sniper choice.
+- **The site badge.** At the start of a round the site is shown in the
+  middle of the screen for `site_center_secs`. With `site_style = "vanilla"`
+  (the default) it is the game's own text, in each player's language:
+  "Defend Site A!" for the Ts, "Retake Site A!" for the CTs and "Bomb Site A"
+  for spectators (`#GameUI_Retake_DefendA`, `#GameUI_Retake_RetakeA`,
+  `#SFUI_BombZoneA`, sent as a centre print the client translates). With
+  `"html"` it is the bombsite picture (`site_image`) with our own "Defend A"
+  / "Retake A" in the side's colour, the round type and the player counts.
 - **Teams.** Up to `max_players` play (default 9, T:CT `4:5`), and everyone
   else waits in a queue. When CT wins, the CTs with the most points that
   round move to T and everyone else plays CT. When T wins, nobody moves.
@@ -50,8 +75,9 @@ hands out weapons for the round type.
 |---|---|---|
 | `!retakes` | `retakes.admin` | Start retakes |
 | `!retakesoff` | `retakes.admin` | Stop retakes and run the exit cfg |
-| `!guns <t\|ct> <primary\|pistol> <weapon\|random>` | everyone | Your preferred weapon (`ak47`, `m4a1s`, `weapon_m4a1_silencer`...) |
-| `!awp [yes\|no]` | everyone | Ask for the AWP on full buys (no argument switches it) |
+| `!guns` | everyone | The guns menu: your weapons per side and round type, and the sniper choice |
+| `!gun <weapon> [t\|ct]` | everyone | A weapon by name (`ak`, `m4a1s`, `deagle`, `awp`...) becomes your choice on every round type that offers it (both sides unless one is given) |
+| `!awp [none\|awp\|ssg08\|any]` | everyone | The sniper rifle you want on rounds that hand one out (no argument: switch the AWP on or off) |
 | `!retakejoin` / `!retakeleave` | everyone | Join the queue / sit out and watch |
 | `!retakestats` | everyone | The session's points (a view) |
 | `!retakesite <a\|b\|random>` | `retakes.admin` | Force the site of the next rounds |
@@ -68,6 +94,9 @@ Each action is also a console command (`cr_retakes`), a form in the UI and
 other modes have too: while retakes runs, they are retakes'. The old names
 `!retakeguns` and `!retakeawp` still work. Weapon choices are kept per
 player in the store under `prefs.<steamid>` (`csrs::weapons::Prefs`).
+Choices saved by earlier versions still load: one primary per side counts
+for both buys, and one pistol per side for the pistol of both buys, until
+you choose something else.
 
 **`!menu` tiles.** While retakes is off, there is a **Retakes** tile in
 *Game mode*. It is lit when the map has spawns and two or more people are on.
@@ -129,14 +158,19 @@ commit, the maps with their spawn counts, and how the format was converted.
 | `busy_while_playing` | false | Refuse to be replaced by another mode mid-round |
 | `keep_on_map_change` | true | Stay on after a map change, if the new map has spawns |
 | `ui_info` | true | The info panel and banners |
+| `site_center` / `site_center_secs` | true / 4 | Show the site in the middle of the screen at round start, for this long |
+| `site_style` | `vanilla` | `vanilla` (the game's own "Retake Site A!", in each player's language) or `html` (the picture and our text) |
+| `site_image` | the bombsite icon | `html` style: the picture above the text |
 | `pistol_rounds` | 3 | Pistol rounds at the start of a session |
-| `round_types` | `mixed` | `mixed`, `pistol`, `force` or `full` |
+| `round_types` | `mixed` | `mixed`, `pistol`, `force` (half buys) or `full` |
 | `weight_pistol` / `weight_force` / `weight_full` | 10 / 25 / 65 | Weights in `mixed` |
 | `<type>_t_primary`, `<type>_ct_primary`, `<type>_t_secondary`, `<type>_ct_secondary` | see the file | Weapon lists per round type (`pistol_` has pistols only) |
 | `<type>_armor` | kevlar / kevlar / helmet | `none`, `kevlar` or `helmet` |
 | `<type>_grenades` | 1 / 1 / 3 | Grenades per player |
 | `<type>_kits_percent` | 50 / 100 / 100 | Percent of CTs with a defuse kit |
-| `full_awps` / `force_awps` | 1 / 0 | AWPs per team |
+| `full_awps` / `force_awps` | 1 / 0 | Sniper rifles per team, for players who want one |
+| `awp_weapon` / `scout_weapon` | `weapon_awp` / `weapon_ssg08` | The rifles handed out as "the AWP" and "the scout" (empty: not offered) |
+| `sniper_percent` | 100 | Chance that each sniper rifle of a round is handed out |
 | `t_grenades` / `ct_grenades` | see the file | Grenade pools |
 | `points_kill`, `points_headshot`, `points_assist`, `points_teamkill`, `points_defuse`, `points_round_win` | 50, 10, 25, -50, 100, 20 | Points |
 | `enter_cfg` / `exit_cfg` | `cfg/retakes.cfg` / `cfg/retakes_exit.cfg` | The mode's cfg files |
@@ -191,7 +225,28 @@ Developed with inspiration from:
   and the bundled spawns in `spawns/` (its `map_config` files, converted;
   see `spawns/SOURCES.md`).
 
-No code was copied from either project. This plugin is a new implementation
+The guns menu (`csrs::guns`, shared with executes) is modelled on the
+allocators CS2 retakes servers use:
+
+- **cs2-retakes-allocator** by **yonilerner** (now continued as
+  Micka2302/cs2-retakes-allocator-2.0), for CounterStrikeSharp:
+  <https://github.com/yonilerner/cs2-retakes-allocator> (GPL-3.0). Round
+  types Pistol / HalfBuy / FullBuy, a T and a CT loadout per round type
+  (pistol round, half-buy primary, full-buy primary, pistol), the AWP for
+  players who opted in, `!gun <weapon> [T|CT]` working out the slot, `!awp`.
+- **SwiftlyS2-Retakes** by **a2Labs**:
+  <https://github.com/a2Labs-cc/SwiftlyS2-Retakes> (no licence published:
+  only its ideas were used). A page per round type showing the current
+  primary and secondary, the pistol per round type, the scout as its own
+  sniper choice.
+- **K4-Arenas** by **K4ryuu** (KitsuneLab):
+  <https://github.com/K4ryuu/K4-Arenas> (GPL-3.0). "Random" as a choice and
+  the chosen weapon marked.
+- Valve's own retakes (CS:GO's Broken Fang mode, still in CS2): the round
+  tiers of `mp_retake_*_loadout_*` (no eco tier) and the site texts
+  `#GameUI_Retake_RetakeA` / `#GameUI_Retake_DefendA` the badge shows.
+
+No code was copied from any of these projects. This plugin is a new implementation
 for csrs, written against their documented behaviour. The only thing taken
 from cs2-retakes is its spawn data, which keeps its GPL-3.0 licence and
 credit in `spawns/SOURCES.md`.

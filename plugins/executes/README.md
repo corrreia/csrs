@@ -9,12 +9,19 @@ Counter-Terrorists hold it. It is the inverse of retakes.
 1. **Freeze time.** A scenario of the map is picked: only playable ones
    (switched on, a weight above 0, T and CT spawns, a player count that
    fits), weighted, and never the same one twice in a row while there is
-   another. A round type is picked too: pistol, force buy or full buy (by
-   weight).
+   another. A round type is picked too: pistol, half (force) buy or full
+   buy (by weight).
 2. Players are put on the scenario's spawns: Terrorists outside the site,
    Counter-Terrorists in their defensive positions. Every player gets the
-   round type's loadout for their team, and on full-buy rounds up to
-   `awps_per_team` players per team get an AWP. One Terrorist gets the bomb.
+   round type's loadout for their team, with the weapons they chose in
+   `!guns` where the list offers a choice, and on full-buy rounds up to
+   `awps_per_team` players per team who asked for a sniper rifle get one (the
+   AWP or the scout, as they chose; each with `awp_chance`). One Terrorist
+   gets the bomb. The site is shown in the middle of the screen
+   (`center_style`): with `vanilla` it is the game's own text in each
+   player's language ("Bombsite A!" for the Terrorists, "Defend Site A!" for
+   the CTs when `tell_ct_site` is on); with `html` the bombsite picture and
+   "Execute A: <scenario>".
    The other bomb site is turned off, so the plant has to be on the
    scenario's site.
 3. **The round goes live** (or at round start, see `utility_at`). The
@@ -46,6 +53,9 @@ a UI form and `POST /api/executes/<name>`.
 | `exnext <scenario>` | `executes.toggle` | Play this scenario next round. |
 | `info` (view) | everyone | This round's scenario and site (CTs only see the site with `tell_ct_site`), the round type, and your place in the game or the queue. |
 | `join` | everyone | Join the game, or the queue. |
+| `guns` | everyone | The guns menu (`csrs::guns`, the same as retakes'): your primary and pistol per side and round type, from the loadout lists, and the sniper choice. A UI kit window (side tabs, round-type chips, weapon tiles), chat menus without the kit. |
+| `gun <weapon> [t\|ct]` | everyone | A weapon by name becomes your choice on every round type that offers it. |
+| `awp [none\|awp\|ssg08\|any]` | everyone | The sniper rifle you want on full buys (no argument: switch the AWP on or off). |
 | `exnew <A\|B> <name>` | `executes.edit` | Make a scenario and select it for editing. |
 | `exedit <scenario>` | `executes.edit` | Select a scenario for editing. |
 | `exspawn <t\|ct>` | `executes.edit` | Add a spawn where you stand, facing where you look. |
@@ -61,9 +71,10 @@ a UI form and `POST /api/executes/<name>`.
 | `exreload` | `executes.edit` | Read the map's scenario file again after editing it by hand (a changed file is also noticed by itself). |
 | `exreset` | `executes.edit` | Delete this map's edited scenarios and use the bundled ones again (asks first). |
 
-`site`, `info` and `join` are names other modes have too. While executes
-runs, `!info` and the others go to it. The old names (`exsite`, `exinfo`,
-`exjoin`) still work. The editor keeps its `ex` names.
+`site`, `info`, `join`, `guns`, `gun` and `awp` are names other modes have
+too. While executes runs, `!info` and the others go to it. The old names
+(`exsite`, `exinfo`, `exjoin`) still work, and `!exguns` / `!exawp` too.
+Weapon choices are kept per player in the store under `prefs.<steamid>`. The editor keeps its `ex` names.
 
 The editor works whether executes is on or off. Building scenarios in
 practice mode (infinite grenades, noclip) works well: `!exnew A "A split"`,
@@ -77,7 +88,8 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
   is hidden while another mode is busy (a match being played).
 - While executes is on, there is a lit **Executes** tile showing the
   scenario and site, which opens `info`. Counter-Terrorists see "Hold the
-  site" unless `tell_ct_site` is on.
+  site" unless `tell_ct_site` is on. Next to it, a **Guns** tile shows your
+  guns for the round and opens `guns`.
 - In the Admin section, an **Executes** tile opens the admin group: mode
   controls and the editor.
 
@@ -98,6 +110,8 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
 | `busy_while_playing` | true | While two or more people play, executes reports `mode_busy`, so another mode can't replace it. |
 | `disable_other_site` | true | Each scenario can override it (`other_site`). |
 | `tell_ct_site` | false | Tell CTs which site is coming. |
+| `center_style` | `vanilla` | The site in the middle of the screen: `vanilla` (the game's own text, in each player's language) or `html` (the picture and our text). |
+| `site_image` | the bombsite icon | `html` style: the picture above the text. |
 | `round_time_secs` | 0 | For scenarios without their own `round_time` (0 = the cfg's value). |
 | `utility_at` | `freeze_end` | Or `round_start` (during freeze time). |
 | `utility_delay_secs` | 0 | Added to every grenade's delay. |
@@ -105,8 +119,8 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
 | `pistol_round_weight` / `force_round_weight` / `full_round_weight` | 15 / 25 / 60 | |
 | `strip_weapons` | true | Take everything away before giving the loadout (the knife is given back). |
 | `give_bomb` | true | Give the bomb to a random Terrorist. |
-| `awps_per_team` / `awp_chance` | 1 / 0.5 | AWPs on full-buy rounds. |
-| `loadout_<pistol\|force\|full>_<t\|ct>` | see `config.toml` | Item lists. The first entry is the primary, which an AWP replaces. `"a\|b"` means one of them at random. |
+| `awps_per_team` / `awp_chance` | 1 / 0.5 | Sniper rifles per team on full-buy rounds, for players who want one, and the chance of each. |
+| `loadout_<pistol\|force\|full>_<t\|ct>` | see `config.toml` | Item lists. An `"a\|b"` entry of primaries (or of pistols) is what players choose from in `!guns` (one at random for those who don't); armour, a kit and grenades are given as listed, other `"a\|b"` entries give one of them. A sniper rifle replaces the primary. |
 
 ## Scenario files
 
@@ -193,8 +207,11 @@ own code:
   rotation after each round (CT defends; the best Ts move over after a T win;
   a scramble after a CT streak) and moving players to their sides.
 - `csrs::spawns`: the spawn spots, the per-map files, capture and teleport.
-- `csrs::weapons::alloc`: the round types, `"a|b"` item lists and the AWPs;
+- `csrs::weapons::alloc`: the round types, the loadout table built from the
+  `"a|b"` item lists, the players' choices and the sniper rifles;
   `csrs::weapons` gives the loadout.
+- `csrs::guns`: the `!guns` menu, `!gun` and `!awp`, shared with retakes.
+- `csrs::bomb`: the site badge (the game's own localized site text).
 - `csrs::grenades`: the scripted throws and recording a real throw.
 - `csrs::cfgfile`: the enter and exit cfgs.
 
@@ -226,6 +243,13 @@ Developed with inspiration from:
   <https://github.com/JamesIde/cs2-retake-executes>, MIT. The bundled
   scenarios in `scenarios/` are its map configs, converted (see
   `scenarios/SOURCES.md`, which carries its licence).
+
+The guns menu (`csrs::guns`) is modelled on yonilerner's
+cs2-retakes-allocator (<https://github.com/yonilerner/cs2-retakes-allocator>,
+GPL-3.0), a2Labs' SwiftlyS2-Retakes
+(<https://github.com/a2Labs-cc/SwiftlyS2-Retakes>, no published licence:
+ideas only) and K4-Arenas (<https://github.com/K4ryuu/K4-Arenas>, GPL-3.0);
+see the retakes README.
 
 No code was copied from these projects. Only their design inspired this
 plugin, and the bundled scenarios are cs2-retake-executes' data. The grenade

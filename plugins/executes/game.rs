@@ -4,12 +4,13 @@
 
 use std::collections::BTreeMap;
 
+use csrs::bomb::{self, SiteRole};
 use csrs::prelude::*;
 use csrs::rng::Rng;
 use csrs::schema::CBombTarget;
 use csrs::teams::{self, Change, Roster, Side, Streak, Teams};
-use csrs::weapons::alloc::{self, RoundType};
-use csrs::weapons::{self, Loadout};
+use csrs::weapons::alloc::{self, RoundType, Seat};
+use csrs::weapons::{self, Prefs};
 use csrs::{grenades, spawns};
 
 use crate::scenario::{self, Scenario, Site};
@@ -344,21 +345,17 @@ fn setup_round(ctx: &mut Ctx, id: u64) {
             spawns::teleport(p, &spot);
         }
     }
-    // Loadouts: one option of each "a|b" entry; on full buys, the AWP replaces the primary.
-    let (t_list, ct_list) = match r.kind {
-        RoundType::Pistol => (&cfg.loadout_pistol_t, &cfg.loadout_pistol_ct),
-        RoundType::Force => (&cfg.loadout_force_t, &cfg.loadout_force_ct),
-        RoundType::Full => (&cfg.loadout_full_t, &cfg.loadout_full_ct),
-    };
-    for (players, list) in [(&ts, t_list), (&cts, ct_list)] {
-        let awps = if r.kind == RoundType::Full { alloc::choose_awps(players.len(), cfg.awps_per_team as usize, cfg.awp_percent(), &mut rng) } else { Vec::new() };
-        for (i, p) in players.iter().enumerate() {
-            let mut l = Loadout { strip: cfg.strip_weapons, knife: true, ..Loadout::from_items(&alloc::resolve(list, &mut rng)) };
-            if awps.contains(&i) {
-                l.primary = Some("weapon_awp".into());
-            }
-            weapons::give(*p, &l);
-        }
+    // Loadouts: what each player chose in !guns for this round type (one of
+    // the list's "a|b" otherwise); the sniper rifles go to players who want one.
+    let seats: Vec<Seat> = ts
+        .iter()
+        .map(|p| (*p, Side::T))
+        .chain(cts.iter().map(|p| (*p, Side::Ct)))
+        .map(|(p, side)| Seat { id: p.slot as u64, side, prefs: Prefs::load(ctx, crate::PREFS, p) })
+        .collect();
+    for (id, mut l) in alloc::allocate(&cfg.table(), r.kind, &seats, &mut rng) {
+        l.strip = cfg.strip_weapons;
+        weapons::give(Player::from_slot(id as i32), &l);
     }
     if cfg.give_bomb
         && let Some(p) = rng.pick(&ts)
@@ -367,18 +364,22 @@ fn setup_round(ctx: &mut Ctx, id: u64) {
     }
     let disable = s.disable_other_site.unwrap_or(cfg.disable_other_site);
     set_sites(ctx, if disable { Some(s.site) } else { None });
-    // Tell everyone what this round is.
+    // Tell everyone what this round is: the site badge (`center_style`: the
+    // game's own "Bombsite A!" / "Defend Site A!", or the picture with our text).
+    let style = cfg.badge_style();
     for p in ctx.players().filter(|p| !p.is_bot()) {
         let kind = ctx.t(Some(p), r.kind.key(), &[]);
         let site = s.site.letter();
         match p.team() {
             Team::Terrorist => {
                 p.print_chat(ctx.t(Some(p), "round_t", &[("name", &s.name), ("site", site), ("kind", &kind)]));
-                p.print_center(ctx.t(Some(p), "center_t", &[("name", &s.name), ("site", site)]));
+                let title = ctx.t(Some(p), "center_t", &[("name", &s.name), ("site", site)]);
+                bomb::show_site(p, style, site, SiteRole::Attack, &title, &kind, &cfg.site_image, 5);
             }
             Team::CounterTerrorist if cfg.tell_ct_site => {
                 p.print_chat(ctx.t(Some(p), "round_ct_site", &[("site", site), ("kind", &kind)]));
-                p.print_center(ctx.t(Some(p), "center_ct_site", &[("site", site)]));
+                let title = ctx.t(Some(p), "center_ct_site", &[("site", site)]);
+                bomb::show_site(p, style, site, SiteRole::Defend, &title, &kind, &cfg.site_image, 5);
             }
             Team::CounterTerrorist => {
                 p.print_chat(ctx.t(Some(p), "round_ct", &[("kind", &kind)]));

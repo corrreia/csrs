@@ -26,8 +26,11 @@
 //! Developed with inspiration from retakes by splewis (CS:GO, SourceMod,
 //! GPL-3.0) and cs2-retakes by B3none (CS2, CounterStrikeSharp, GPL-3.0): the
 //! rules and the auto-plant technique follow them, the code is our own (see
-//! README.md). Teams, spawns, loadouts, the random generator and the cfg
-//! files come from the SDK (`csrs::{teams, spawns, weapons, rng, cfgfile}`).
+//! README.md). The guns menu (`csrs::guns`) follows yonilerner's
+//! cs2-retakes-allocator (GPL-3.0), a2Labs' SwiftlyS2-Retakes and
+//! K4-Arenas (GPL-3.0), reimplemented. Teams, spawns, loadouts, the guns
+//! menu, the bomb, the random generator and the cfg files come from the SDK
+//! (`csrs::{teams, spawns, weapons, guns, bomb, rng, cfgfile}`).
 
 use csrs::prelude::*;
 
@@ -227,10 +230,6 @@ mod tests {
         for k in ["round_pistol", "round_force", "round_full"] {
             assert!(en.contains(k), "missing {k}");
         }
-        // csrs::guns' text.
-        for k in csrs::guns::KEYS {
-            assert!(en.contains(k) && keys(PT).contains(k), "missing {k} (csrs::guns)");
-        }
         assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
     }
 
@@ -369,7 +368,9 @@ mod tests {
         assert!(t.action(p, "gun", &["awp"]).ok);
         let prefs = t.run(|ctx| Prefs::load(ctx, state::PREFS, p));
         assert_eq!(prefs.gun(Side::Ct, GunSlot::Full), "weapon_m4a1_silencer");
-        assert_eq!(prefs.gun(Side::T, GunSlot::Secondary), "weapon_deagle");
+        // The Desert Eagle is a full-buy pistol only (the half-buy list doesn't have it).
+        assert_eq!(prefs.gun(Side::T, GunSlot::FullPistol), "weapon_deagle");
+        assert_eq!(prefs.gun(Side::T, GunSlot::ForcePistol), "");
         assert_eq!(prefs.gun(Side::T, GunSlot::Full), "", "the M4A1-S isn't a T rifle");
         assert_eq!(prefs.sniper_choice(), SniperPref::Awp);
         assert!(t.action(p, "awp", &["ssg08"]).ok);

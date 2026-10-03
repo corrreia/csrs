@@ -3,6 +3,7 @@
 
 use csrs::prelude::*;
 use csrs::teams::{Ratio, Rotation, Side};
+use csrs::weapons::alloc::{self, RoundType, Table};
 
 /// Executes settings.
 #[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
@@ -38,6 +39,14 @@ pub struct Settings {
     pub disable_other_site: bool,
     /// Tell the Counter-Terrorists which site is being executed.
     pub tell_ct_site: bool,
+    /// How the site is shown in the middle of the screen at the start of a
+    /// round: "vanilla" (the game's own "Bombsite A!" / "Defend Site A!", in
+    /// each player's language) or "html" (the bombsite picture and our text
+    /// with the scenario's name, in the side's colour).
+    pub center_style: String,
+    /// center_style = "html": the picture above the text; {site} is a or b
+    /// (file://{images}/... or an http(s) URL; empty: none).
+    pub site_image: String,
     /// Round time in seconds for scenarios without their own (0 = the cfg's mp_roundtime_defuse).
     pub round_time_secs: u32,
     /// When the scripted utility is thrown: "freeze_end" (when the round goes live) or "round_start" (during freeze time).
@@ -48,7 +57,7 @@ pub struct Settings {
     pub utility_per_terrorist: f32,
     /// Chance of a pistol round (weight against the other two).
     pub pistol_round_weight: u32,
-    /// Chance of a force-buy round (weight).
+    /// Chance of a half-buy (force) round (weight).
     pub force_round_weight: u32,
     /// Chance of a full-buy round (weight).
     pub full_round_weight: u32,
@@ -56,17 +65,19 @@ pub struct Settings {
     pub strip_weapons: bool,
     /// Give the bomb to a random Terrorist.
     pub give_bomb: bool,
-    /// AWPs per team on full-buy rounds.
+    /// Sniper rifles per team on full-buy rounds, for players who want one
+    /// (!guns, !awp: the AWP or the scout).
     pub awps_per_team: u32,
-    /// Chance (0..1) of each of those AWPs being handed out.
+    /// Chance (0..1) of each of those sniper rifles being handed out.
     pub awp_chance: f32,
-    /// Pistol round, Terrorists. Items, first = primary; "a|b" = one of them.
+    /// Pistol round, Terrorists. Items; "a|b" = one of them, and a list of
+    /// primaries or of pistols is what players choose from in !guns.
     pub loadout_pistol_t: Vec<String>,
     /// Pistol round, Counter-Terrorists.
     pub loadout_pistol_ct: Vec<String>,
-    /// Force-buy round, Terrorists.
+    /// Half-buy (force) round, Terrorists.
     pub loadout_force_t: Vec<String>,
-    /// Force-buy round, Counter-Terrorists.
+    /// Half-buy (force) round, Counter-Terrorists.
     pub loadout_force_ct: Vec<String>,
     /// Full-buy round, Terrorists.
     pub loadout_full_t: Vec<String>,
@@ -96,6 +107,8 @@ impl Default for Settings {
             busy_while_playing: true,
             disable_other_site: true,
             tell_ct_site: false,
+            center_style: "vanilla".into(),
+            site_image: "file://{images}/icons/ui/map_bombzone_{site}.svg".into(),
             round_time_secs: 0,
             utility_at: "freeze_end".into(),
             utility_delay_secs: 0.0,
@@ -138,6 +151,23 @@ impl Settings {
     /// `awp_chance` as a percentage.
     pub fn awp_percent(&self) -> u32 {
         (self.awp_chance.clamp(0.0, 1.0) * 100.0).round() as u32
+    }
+
+    /// What each round type hands out, from the loadout lists: the `"a|b"`
+    /// entries of primaries and of pistols are what players choose from.
+    pub fn table(&self) -> Table {
+        let lists = [[&self.loadout_pistol_t[..], &self.loadout_pistol_ct[..]], [&self.loadout_force_t[..], &self.loadout_force_ct[..]], [&self.loadout_full_t[..], &self.loadout_full_ct[..]]];
+        Table::from_lists(lists, self.awps_per_team, self.awp_percent())
+    }
+
+    /// The round types played (the guns menu offers these).
+    pub fn played(&self) -> Vec<RoundType> {
+        alloc::played(0, "mixed", self.round_weights())
+    }
+
+    /// The centre text's look (unknown names: vanilla).
+    pub fn badge_style(&self) -> csrs::bomb::BadgeStyle {
+        csrs::bomb::BadgeStyle::parse(&self.center_style).unwrap_or_default()
     }
 
     pub fn utility_at_round_start(&self) -> bool {

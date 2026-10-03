@@ -12,7 +12,6 @@ use csrs::spawns::{self, MarkerStyle, Spot, SpotTeam};
 use csrs::teams::{self, Joined, Side, TeamChoice, stable_key as key};
 use csrs::ui::{Image, MenuEntry};
 use csrs::guns;
-use csrs::weapons::{self, Prefs, SniperPref};
 
 use crate::round;
 use crate::settings;
@@ -125,34 +124,20 @@ fn require_on(ctx: &Ctx) -> Result<Session, String> {
     if s.active { Ok(s) } else { Err(tr(ctx, "not_on", &[])) }
 }
 
-/// The guns menu of retakes (`csrs::guns`): the choices per side and kind of
-/// round, from the settings' weapon lists.
+/// The guns menu of retakes (`csrs::guns`): a profile per side and round
+/// type, from the settings' weapon lists, on the round types a session plays;
+/// it opens on this round's type.
 pub fn guns_menu(ctx: &Ctx) -> guns::Guns {
-    guns::Guns { namespace: PREFS.into(), table: settings::get(ctx).table(), handler: "guns_click".into() }
+    let cfg = settings::get(ctx);
+    guns::Guns::new(PREFS, cfg.table(), "guns_click").rounds(cfg.played()).now(state::load(ctx).round_type)
 }
 
 /// Every weapon and sniper choice, for the `!gun` form.
 pub fn gun_choices(ctx: &Ctx) -> Vec<Choice> {
-    let table = settings::get(ctx).table();
-    let mut names: Vec<String> = Vec::new();
-    for side in [Side::T, Side::Ct] {
-        for w in table.primaries(side).into_iter().chain(table.secondaries(side)) {
-            if !names.iter().any(|n| weapons::same(n, &w)) {
-                names.push(w);
-            }
-        }
-    }
-    let (awp, scout) = table.snipers();
-    if awp {
-        names.push(table.awp.clone());
-    }
-    if scout {
-        names.push(table.scout.clone());
-    }
-    names.into_iter().map(|w| Choice { label: weapons::title(&w), image: format!("w-{}", weapons::image(&w)), value: weapons::short(&w) }).collect()
+    guns::weapon_choices(&guns_menu(ctx))
 }
 
-/// Your weapons for each kind of round: rifle, force buy, pistols, sniper.
+/// Your weapons per side and round type: pistol round, half buy, full buy, sniper.
 #[action(group = "play", permission = "retakes.use", image = "i-loadout", order = 10, player_only, close, title = "Guns", aliases = "retakeguns,weapons")]
 fn guns(ctx: &mut Ctx) -> Result<String, String> {
     let p = me(ctx)?;
@@ -160,8 +145,8 @@ fn guns(ctx: &mut Ctx) -> Result<String, String> {
     Ok(String::new())
 }
 
-/// Choose a weapon by name: it becomes your choice on every kind of round
-/// that hands it out (`!gun ak`, `!gun deagle ct`, `!gun awp`).
+/// Choose a weapon by name: it becomes your choice on every round type that
+/// hands it out (`!gun ak`, `!gun deagle ct`, `!gun awp`).
 #[action(group = "play", permission = "retakes.use", image = "w-ak47", order = 11, player_only, title = "Choose a weapon")]
 fn gun(
     ctx: &mut Ctx,
@@ -187,15 +172,7 @@ fn guns_click(ctx: &mut Ctx, c: guns::Click) {
 #[action(group = "play", permission = "retakes.use", image = "w-awp", order = 12, player_only, title = "Sniper", aliases = "retakeawp,sniper")]
 fn awp(ctx: &mut Ctx, #[param(title = "Sniper (skip: switch the AWP)", choices = "none,awp,ssg08,any")] choice: Option<String>) -> Result<String, String> {
     let p = me(ctx)?;
-    let mut prefs = Prefs::load(ctx, PREFS, p);
-    let want = match choice.as_deref() {
-        Some(c) => SniperPref::parse(c).ok_or_else(|| tr(ctx, "guns_unknown", &[]))?,
-        None if prefs.sniper_choice() == SniperPref::None => SniperPref::Awp,
-        None => SniperPref::None,
-    };
-    prefs.set_sniper(want);
-    prefs.save(ctx, PREFS, p);
-    Ok(tr(ctx, "guns_sniper_set", &[("sniper", &guns::sniper_title(ctx, p, want))]))
+    guns::sniper(ctx, p, &guns_menu(ctx), choice.as_deref())
 }
 
 /// Join the queue: you play from the next round with a free seat.
