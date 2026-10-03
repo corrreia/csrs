@@ -158,9 +158,15 @@ fn set_doc_comment(doc: &mut toml_edit::DocumentMut, key: &str, text: &str) {
     }
     let prefix = format!("\n{}", comment(text));
     // A list of tables (`[[maps]]`): the comment belongs to its first table,
-    // where reading the file puts it.
-    if let Some(first) = doc.get_mut(key).and_then(|i| i.as_array_of_tables_mut()).and_then(|a| a.get_mut(0)) {
-        first.decor_mut().set_prefix(prefix);
+    // where reading the file puts it; the other tables get none (an older
+    // version put it on the key, which is written before every table).
+    if let Some(list) = doc.get_mut(key).and_then(|i| i.as_array_of_tables_mut()) {
+        for (i, t) in list.iter_mut().enumerate() {
+            t.decor_mut().set_prefix(if i == 0 { prefix.clone() } else { "\n".to_string() });
+        }
+        if let Some(mut k) = doc.key_mut(key) {
+            k.leaf_decor_mut().set_prefix("");
+        }
         return;
     }
     if let Some(mut k) = doc.key_mut(key) {
@@ -169,6 +175,11 @@ fn set_doc_comment(doc: &mut toml_edit::DocumentMut, key: &str, text: &str) {
     if let Some(t) = doc.get_mut(key).and_then(|i| i.as_table_mut()) {
         t.decor_mut().set_prefix(prefix);
     }
+}
+
+/// A list of tables with comments before tables other than the first.
+fn later_tables_commented(doc: &toml_edit::DocumentMut, key: &str) -> bool {
+    doc.get(key).and_then(|i| i.as_array_of_tables()).is_some_and(|a| a.iter().skip(1).any(|t| t.decor().prefix().and_then(|p| p.as_str()).is_some_and(|p| p.contains('#'))))
 }
 
 fn comment_of(doc: &toml_edit::DocumentMut, key: &str) -> Option<String> {
@@ -309,8 +320,8 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
                     dirty = true;
                 }
                 // Earlier versions added a list of tables' comment again on
-                // every load (a file grew to 180 KB): write it once.
-                Some(c) if !help.is_empty() && help.lines().next().is_some_and(|first| c.matches(first.trim()).count() > 1) => {
+                // every load, before every table (a file grew to 180 KB): write it once.
+                Some(c) if !help.is_empty() && (help.lines().next().is_some_and(|first| c.matches(first.trim()).count() > 1) || later_tables_commented(&doc, key)) => {
                     set_doc_comment(&mut doc, key, &help);
                     dirty = true;
                 }
