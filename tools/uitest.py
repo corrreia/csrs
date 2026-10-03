@@ -578,6 +578,54 @@ def _(s: Server):
     expect(not st.on("st") and not st.on("info") and not st.on("vote"), "status, info and vote are taken down again")
 
 
+@check("kit: sides' looks, cards, the board, two big options (and what older addons get)")
+def _(s: Server):
+    st = s.read("cr_uitest_themes %d" % s.slot)
+    eq(st.title, "UI test themes", "window title")
+    expect(st.has("win", "th-ct") and st.has("win", "acc-blue"), "the CT look, and the accent an older addon shows")
+    expect(st.on("w_switch") and st.on("sw0") and st.on("sw1") and not st.on("sw2"), "the header switch")
+    eq([(st.text("sw0"), st.has("sw0", "active")), (st.text("sw1"), st.has("sw1", "active"))], [("T", False), ("CT", True)], "switch segments")
+    expect(st.has("win", "fb-tabs"), "the switch is also drawn as tabs for older addons")
+    eq([(t[1], t[2]) for t in st.tabs()], [("T", False), ("CT", True)], "fallback tabs")
+    expect(st.has("w_tiles", "cards"), "weapon tiles as cards")
+    eq(labels(st.tiles()), ["AK-47", "M4A4"], "cards")
+    expect(st.has("tile0", "active") and st.text("ts0") == "$2700 · Rifle", "the chosen card and its hover line")
+    expect(st.on("w_cols") and st.on("col0") and st.on("col1") and not st.on("col2"), "two columns")
+    eq((st.text("ch0"), st.text("ch1"), st.text("cs0")), ("Pistol round", "Full buy", "Kevlar"), "column texts")
+    expect(st.has("col1", "active") and st.has("col1", "last") and not st.has("col0", "last"), "the lit column, the last one")
+    expect(st.on("col1_b") and st.text("cb1") == "This round" and not st.on("col0_b"), "the badge")
+    expect(st.on("colit1_0") and st.on("colit1_1") and not st.on("colit1_2") and st.text("cit1_1") == "Desert Eagle", "column pictures")
+    expect(st.has("colit1_0_img", "ic-w-m4a1") and st.has("colit0_0", "inert") and not st.has("colit1_0", "inert"), "pictures, and the one without a click is inert")
+    expect(st.has("win", "fb-rows"), "the board is also drawn as rows for older addons")
+    eq(labels(st.rows()), ["USP-S", "M4A4", "Desert Eagle"], "fallback rows")
+    eq(st.text("rs1"), "Full buy · Primary", "a fallback row says where it is from")
+    expect(st.has("grow0", "duo") and st.has("cell0_0", "primary"), "two big buttons")
+    eq(labels(st.cells()), ["Do it", "Cancel"], "the big buttons")
+    # Banners queue: an earlier check's may still be up for a few seconds.
+    for _ in range(12):
+        if st.text("bn_t") == "RETAKE B":
+            break
+        time.sleep(1)
+        st = s.read()
+    expect(st.on("banner") and st.has("banner", "th-ct") and st.text("bn_t") == "RETAKE B", "a themed banner")
+    expect(st.on("vote") and st.has("vote", "duo") and st.has("vote", "th-t"), "a two-option prompt: tiles, the T look")
+    expect(st.has("vduo0", "tone-t") and st.has("vduo1", "tone-ct") and st.has("vduo0_ic", "ic-f-t") and st.on("vduo0_ic"), "the sides' colours and emblems")
+    eq((st.text("vo0"), st.text("vo1")), ("Stay", "Switch"), "the options")
+    for button, call in (("sw0", "t_click switch t"), ("tab1", "t_click switch ct"), ("tile1", "t_click card m4"), ("colit1_1", "t_click col deagle"),
+                         ("row1_hit", "t_click col m4"), ("cell0_0", "t_click duo go"), ("vduo1", "t_click prompt switch"), ("vopt0", "t_click prompt stay")):
+        s.click(button)
+        eq(last_call(s), call, "click on %s" % button)
+    before = len(s.calls())
+    s.click("colit0_0", "row0_hit")
+    eq(len(s.calls()), before, "a picture without a click (and its row) does nothing")
+    # A plain window and prompt take the newer looks off again.
+    st = s.read("cr_uitest_gallery %d" % s.slot)
+    expect(not st.has("win", "th-ct") and not st.has("w_tiles", "cards") and not st.has("win", "fb-tabs") and not st.has("win", "fb-rows"), "the gallery is plain")
+    expect(not st.on("w_cols") and not st.on("w_switch"), "no board, no switch")
+    expect(st.has("vote", "duo") and not st.has("vote", "th-t") and not st.has("vduo0", "tone-t") and not st.on("vduo0_ic"), "two plain options: neutral tiles")
+    s.read("cr_uitest_clear %d" % s.slot)
+
+
 @check("api: specs, light listing, computed choices on request")
 def _(s: Server):
     code, d = api("GET", "")

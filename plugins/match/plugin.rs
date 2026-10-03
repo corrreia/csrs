@@ -398,10 +398,15 @@ fn info_tick(ctx: &mut Ctx) {
 }
 
 /// A big banner for everyone with the UI kit (chat already has the text).
+/// Each player sees it in their side's look.
 fn banner_all(ctx: &Ctx, title: &str, sub: &str, accent: csrs::ui::Accent) {
     for p in ctx.players().filter(|p| !p.is_bot() && csrs::ui::enabled(*p)) {
         let secs = config(ctx).banner_secs.clamp(3.0, 30.0);
-        csrs::ui::Banner::new(ctx.t(Some(p), title, &[])).subtitle(ctx.t(Some(p), sub, &[])).accent(accent).secs(secs).show(p);
+        let mut b = csrs::ui::Banner::new(ctx.t(Some(p), title, &[])).subtitle(ctx.t(Some(p), sub, &[])).accent(accent).secs(secs);
+        if let Some(side) = csrs::teams::side_of(p) {
+            b = b.team(side);
+        }
+        b.show(p);
     }
 }
 
@@ -718,6 +723,10 @@ fn choose_side(ctx: &Ctx, switch: bool) {
     if let Some(t) = timer {
         ctx.cancel(TimerId(t));
     }
+    // The choice is made: the other winners' prompts go.
+    for p in ctx.players().filter(|p| !p.is_bot()) {
+        csrs::ui::close_prompt(p);
+    }
     if switch {
         ctx.server_command("mp_swapteams");
     }
@@ -972,8 +981,21 @@ fn after_knife(ctx: &mut Ctx, id: String) -> Result<()> {
     let team = s.knife_winner_name().to_string();
     let secs = c.side_choice_timeout_secs.to_string();
     announce(ctx, if c.side_choice_timeout_secs > 0 { "knife_won" } else { "knife_won_no_limit" }, &[("team", &team), ("seconds", &secs)]);
-    // A quick menu for the winners (chat: !1 / !2).
+    // The winners choose: two big tiles on the UI kit (stay on your side's
+    // emblem, switch on the other's), a quick chat menu without it (!1 / !2).
     for p in ctx.players().filter(|p| !p.is_bot() && side_of(*p) == s.knife_winner) {
+        if let (true, Some(here)) = (csrs::ui::enabled(p), csrs::teams::side_of(p)) {
+            let mut pr = csrs::ui::Prompt::new(ctx.t(Some(p), "menu_side_title", &[]))
+                .team(here)
+                .accent(csrs::ui::Accent::Gold)
+                .side_option(here, ctx.t(Some(p), "menu_stay", &[]), csrs::ui::act("side_menu", &false))
+                .side_option(here.other(), ctx.t(Some(p), "menu_switch", &[]), csrs::ui::act("side_menu", &true));
+            if c.side_choice_timeout_secs > 0 {
+                pr = pr.secs(c.side_choice_timeout_secs as f32);
+            }
+            pr.show(p);
+            continue;
+        }
         let menu = Menu::new(ctx.t(Some(p), "menu_side_title", &[]))
             .item(ctx.t(Some(p), "menu_stay", &[]), "side_menu", &false)?
             .item(ctx.t(Some(p), "menu_switch", &[]), "side_menu", &true)?;

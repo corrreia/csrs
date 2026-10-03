@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use csrs::maps::{self, Map};
 use csrs::prelude::*;
-use csrs::ui::{self, Accent, Banner, Prompt, act};
+use csrs::ui::{self, Accent, Banner, Image, Prompt, Tone, act};
 
 use crate::actions::{Done, need, s, tell_all, tr};
 use crate::config;
@@ -412,6 +412,11 @@ pub fn vote_prompt(ctx: &Ctx, p: Player, v: &Vote) {
     for (i, count) in counts.iter().enumerate() {
         let label = option_label(ctx, Some(p), v, i);
         pr = pr.option_with(format!("{}. {label}", i + 1), count.to_string(), util::percent(*count, total), mine == Some(i), act("admin_vote", &i));
+        // Yes / no (change to one map, or stay): the two big tiles say which is which.
+        if v.options.len() == 2 {
+            let stay = v.options[i].is_empty();
+            pr = pr.styled(Image::icon(if stay { "cancel" } else { "check" }), Some(if stay { Tone::Bad } else { Tone::Good }));
+        }
     }
     pr = match mine {
         Some(_) => pr.footer(ctx.t(Some(p), "ui_vote_footer_voted", &[])).no_cursor(),

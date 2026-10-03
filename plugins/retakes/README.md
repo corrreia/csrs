@@ -31,13 +31,15 @@ hands out weapons for the round type.
 - **Guns (`!guns`).** Every player has a profile per side and round type:
   the pistol of pistol rounds, the primary and pistol of half buys, the
   primary and pistol of full buys, plus one sniper choice (none, AWP, scout,
-  either) for the rounds that hand one out. The window (UI kit) has the
-  side as tabs (T, CT), the round types the session plays as chips, the
-  weapons of the choice being changed as picture tiles (the chosen one lit,
-  "Random" last), and a row per choice of that round with what is chosen
-  now. It offers exactly the settings' lists of that round type and side,
-  so what you pick is what you get; a choice with only one weapon is a
-  greyed row ("Always the Glock-18"), and the footer says what else the
+  either) for the rounds that hand one out. The window (UI kit) opens on
+  your side, in its look (T sand, CT steel blue): a column per round type
+  the session plays with the pictures of the primary and pistol you get
+  (this round's type lit), the sniper switch under them and a small T / CT
+  switch in the header. Clicking a weapon opens its picker: weapon cards
+  (price and type on hover, yours checked) and "Random"; a pick goes back.
+  It offers exactly the settings' lists of that round type and side, so
+  what you pick is what you get; a weapon with nothing to choose is a plain
+  picture ("Pistol · always"), and each column says what else the
   round gives (armour, grenades, kit). Without the UI kit the same is a chat
   menu: side → round type → weapon. Changes count from the next round.
   `!gun <weapon> [t|ct]` sets a weapon everywhere it is offered, `!awp`

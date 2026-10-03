@@ -23,7 +23,8 @@
 
 use csrs::action::{Choice, Link, Outcome, Players, Rest, Row, Span, View};
 use csrs::prelude::*;
-use csrs::ui::{self, Accent, Banner, Cell, Image, Info, MenuEntry, Prompt, Status, Tile, Toast, Tone, Window, act, act0};
+use csrs::teams::Side;
+use csrs::ui::{self, Accent, Banner, Cell, Column, Image, Info, MenuEntry, Prompt, Status, Tile, Toast, Tone, Window, act, act0};
 
 plugin! { name: "UI test", author: "csrs", description: "Fixtures for testing the menu, forms and UI kit" }
 
@@ -312,6 +313,42 @@ fn gallery(p: Player) {
     Toast::new("UI test").text("a toast").tone(Tone::Good).show(p);
     Banner::new("UI TEST").subtitle("a banner").secs(8.0).show(p);
     Prompt::new("A vote card?").option("Yes", click("vote yes")).option("No", click("vote no")).footer("uitest").show(p);
+}
+
+/// `cr_uitest_themes <slot>`: the newer parts: a side's look, the header
+/// switch, weapon cards, the board, two big buttons, a themed banner and a
+/// two-option prompt. The window has no tabs or rows of its own, so it also
+/// carries what older copies of the addon show instead (tabs, rows).
+#[command("uitest_themes", usage = "<slot>", who = "console", min_args = 1)]
+fn uitest_themes(_ctx: &mut Ctx, args: Args) -> CmdResult {
+    themes(Player::from_slot(args.parse(0, "slot")?));
+    Ok(())
+}
+
+fn themes(p: Player) {
+    let click = |what: &str| act("t_click", &what.to_string());
+    Window::new("UI test themes")
+        .subtitle("sides, cards, the board")
+        .accent(Accent::Blue)
+        .team(Side::Ct)
+        .switch("T", false, click("switch t"))
+        .switch("CT", true, click("switch ct"))
+        .cards()
+        .tile(Tile::new("AK-47").subtitle("$2700 · Rifle").weapon("ak47").active(true).on_click(click("card ak")))
+        .tile(Tile::new("M4A4").subtitle("$3100 · Rifle").weapon("m4a1").on_click(click("card m4")))
+        .column(Column::new("Pistol round").subtitle("Kevlar").item(Tile::new("USP-S").subtitle("Pistol · always").weapon("usp_silencer")))
+        .column(
+            Column::new("Full buy")
+                .badge("This round")
+                .active(true)
+                .item(Tile::new("M4A4").subtitle("Primary").weapon("m4a1").on_click(click("col m4")))
+                .item(Tile::new("Desert Eagle").subtitle("Pistol").weapon("deagle").on_click(click("col deagle"))),
+        )
+        .duo(Cell::new("Do it").primary().on_click(click("duo go")), Cell::new("Cancel").on_click(click("duo cancel")))
+        .footer("uitest themes")
+        .show(p);
+    Banner::new("RETAKE B").subtitle("a themed banner").accent(Accent::Blue).team(Side::Ct).secs(8.0).show(p);
+    Prompt::new("Stay or switch?").team(Side::T).side_option(Side::T, "Stay", click("prompt stay")).side_option(Side::Ct, "Switch", click("prompt switch")).show(p);
 }
 
 #[handler]
