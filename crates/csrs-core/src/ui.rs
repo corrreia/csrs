@@ -39,6 +39,8 @@ struct Slot {
     info: Option<Owned<Info>>,
     toasts: VecDeque<(Toast, Instant)>,
     banner: Option<(Banner, Instant)>,
+    /// Later banners wait their turn instead of erasing news before it can be read.
+    banners: VecDeque<(Banner, Duration)>,
     /// Player turned the kit off (`!hud`).
     off: bool,
     /// (panel, group) -> class applied, for exclusive groups.
@@ -144,6 +146,27 @@ fn entity() -> Option<*mut c_void> {
         }
     });
     Some(e)
+}
+
+/// Tells the engine the layout's networked state changed. The shim edits the
+/// per-player states and string tables in place, which the network layer does
+/// not see by itself: without this, a draw only reached clients once something
+/// unrelated (a round restart, another full update) re-sent the entity.
+pub(crate) fn mark_changed(e: *mut c_void) {
+    static OFFSETS: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+    let idx = crate::host::STATE_CHANGED_INDEX.load(std::sync::atomic::Ordering::Relaxed);
+    if idx < 0 || e.is_null() {
+        return;
+    }
+    let offsets = OFFSETS.get_or_init(|| {
+        ["m_vecPanelIds", "m_vecClassNames", "m_vecDialogVariableNames", "m_vecPlayerLayoutStates", "m_globalLayoutState"]
+            .iter()
+            .filter_map(|f| ffi::schema_field("CCSCustomHudLayout", f))
+            .collect()
+    });
+    for off in offsets {
+        unsafe { ffi::shim_state_changed(e, *off, idx) };
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -522,6 +545,7 @@ fn draw(slot: i32, parts: Parts) {
     });
     let Some((window, status, info, toasts, banner, prompt)) = snap else {
         hide_all(&pen);
+        mark_changed(e);
         return;
     };
     if let Some(w) = window {
@@ -551,6 +575,7 @@ fn draw(slot: i32, parts: Parts) {
     // Lets the stylesheet move side panels out of the way of an open window.
     pen.class(ROOT, "winopen", window_open);
     pen.capture(capture);
+    mark_changed(e);
 }
 
 fn hide_all(pen: &Pen) {
@@ -677,8 +702,21 @@ pub fn call(plugin: &str, slot: i32, op: u32, spec: &[u8]) -> i32 {
         UI_BANNER => {
             let Some(b) = decode::<Banner>(spec) else { return 0 };
             let secs = if b.secs > 0.0 { b.secs.min(60.0) } else { 3.0 };
-            with(|u| u.slots[slot as usize].banner = Some((b, now + Duration::from_secs_f32(secs))));
-            Parts { banner: true, ..NONE }
+            let duration = Duration::from_secs_f32(secs);
+            let show_now = with(|u| {
+                let s = &mut u.slots[slot as usize];
+                if s.banner.as_ref().is_some_and(|(_, until)| *until > now) {
+                    s.banners.push_back((b, duration));
+                    while s.banners.len() > 4 {
+                        s.banners.pop_front();
+                    }
+                    false
+                } else {
+                    s.banner = Some((b, now + duration));
+                    true
+                }
+            });
+            Parts { banner: show_now, ..NONE }
         }
         UI_PROMPT => {
             let Some(p) = decode::<Prompt>(spec) else { return 0 };
@@ -839,7 +877,7 @@ pub fn tick() {
             s.toasts.retain(|(_, until)| *until > now);
             p.toasts = s.toasts.len() != before;
             if s.banner.as_ref().is_some_and(|(_, until)| *until <= now) {
-                s.banner = None;
+                s.banner = s.banners.pop_front().map(|(b, duration)| (b, now + duration));
                 p.banner = true;
             }
             if s.prompt.as_ref().is_some_and(|(_, until)| until.is_some_and(|t| t <= now)) {
@@ -877,6 +915,7 @@ pub fn tick() {
     {
         for slot in expired {
             Pen { e, slot }.class("build", "on", false);
+            mark_changed(e);
         }
     }
     let settling: Vec<(i32, Settle)> = with(|u| {
@@ -903,6 +942,7 @@ pub fn tick() {
             Settle::Clear => {
                 if let Some(e) = entity() {
                     unsafe { ffi::shim_hud_reset(e, slot) };
+                    mark_changed(e);
                 }
             }
             Settle::Redraw => draw(slot, ALL),
@@ -933,6 +973,7 @@ pub fn on_map_start() {
             s.prompt_clicks.clear();
             s.toasts.clear();
             s.banner = None;
+            s.banners.clear();
             s.applied.clear();
             s.redraw = s.status.is_some() || s.info.is_some();
         }
@@ -953,6 +994,7 @@ pub fn show_build(slot: i32) {
     let Some(e) = entity() else { return };
     with(|u| u.slots[slot as usize].build_until = Some(Instant::now() + Duration::from_secs(BUILD_SECS)));
     Pen { e, slot }.class("build", "on", true);
+    mark_changed(e);
 }
 
 /// The client finished loading. What was drawn for it before that (a status
@@ -1026,6 +1068,26 @@ pub fn toggle(slot: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banners_wait_their_turn() {
+        let now = Instant::now();
+        let mut slot = Slot::default();
+        slot.banner = Some((Banner { title: "result".into(), ..Default::default() }, now + Duration::from_secs(4)));
+        slot.banners.push_back((Banner { title: "next".into(), ..Default::default() }, Duration::from_secs(3)));
+
+        let before = now + Duration::from_secs(2);
+        if slot.banner.as_ref().is_some_and(|(_, until)| *until <= before) {
+            slot.banner = slot.banners.pop_front().map(|(b, duration)| (b, before + duration));
+        }
+        assert_eq!(slot.banner.as_ref().map(|(b, _)| b.title.as_str()), Some("result"));
+
+        let after = now + Duration::from_secs(5);
+        if slot.banner.as_ref().is_some_and(|(_, until)| *until <= after) {
+            slot.banner = slot.banners.pop_front().map(|(b, duration)| (b, after + duration));
+        }
+        assert_eq!(slot.banner.as_ref().map(|(b, _)| b.title.as_str()), Some("next"));
+    }
 
     #[test]
     fn packed_handles() {

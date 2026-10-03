@@ -658,7 +658,11 @@ unsafe extern "C" fn h_hud_set_class(layout: *mut c_void, slot: i32, panel: Str,
         return false;
     }
     let (p, c) = (ffi::cstring(unsafe { s(panel) }), ffi::cstring(unsafe { s(class) }));
-    unsafe { ffi::shim_hud_set_class(layout, slot, p.as_ptr(), c.as_ptr(), status.clamp(-1, 1)) }
+    let ok = unsafe { ffi::shim_hud_set_class(layout, slot, p.as_ptr(), c.as_ptr(), status.clamp(-1, 1)) };
+    if ok {
+        crate::ui::mark_changed(layout);
+    }
+    ok
 }
 
 unsafe extern "C" fn h_hud_set_text(layout: *mut c_void, slot: i32, panel: Str, var: Str, value: Str, set: bool) -> bool {
@@ -666,18 +670,30 @@ unsafe extern "C" fn h_hud_set_text(layout: *mut c_void, slot: i32, panel: Str, 
         return false;
     }
     let (p, n, v) = (ffi::cstring(unsafe { s(panel) }), ffi::cstring(unsafe { s(var) }), ffi::cstring(unsafe { s(value) }));
-    unsafe { ffi::shim_hud_set_text(layout, slot, p.as_ptr(), n.as_ptr(), v.as_ptr(), set) }
+    let ok = unsafe { ffi::shim_hud_set_text(layout, slot, p.as_ptr(), n.as_ptr(), v.as_ptr(), set) };
+    if ok {
+        crate::ui::mark_changed(layout);
+    }
+    ok
 }
 
 unsafe extern "C" fn h_hud_capture(layout: *mut c_void, slot: i32, set: i32) -> i32 {
     if !is_hud_layout(layout) {
         return -1;
     }
-    unsafe { ffi::shim_hud_capture(layout, slot, set) }
+    let r = unsafe { ffi::shim_hud_capture(layout, slot, set) };
+    if set >= 0 && r >= 0 {
+        crate::ui::mark_changed(layout);
+    }
+    r
 }
 
 unsafe extern "C" fn h_hud_reset(layout: *mut c_void, slot: i32) -> bool {
-    is_hud_layout(layout) && unsafe { ffi::shim_hud_reset(layout, slot) }
+    let ok = is_hud_layout(layout) && unsafe { ffi::shim_hud_reset(layout, slot) };
+    if ok {
+        crate::ui::mark_changed(layout);
+    }
+    ok
 }
 
 /// A new player must not inherit the previous occupant's HUD state (per-player state is by slot).
@@ -691,6 +707,7 @@ pub fn hud_reset_slot(slot: i32) {
         }
         if is_hud_layout(e) {
             unsafe { ffi::shim_hud_reset(e, slot) };
+            crate::ui::mark_changed(e);
         }
     }
 }
