@@ -1473,12 +1473,17 @@ mod tests {
     struct Entry {
         id: String,
     }
-    /// Settings with a list of tables.
-    #[derive(Serialize, Deserialize, crate::Config)]
+    /// Settings with a list of tables. `Config` by hand, not derived: a
+    /// derived one registers itself as the test plugin's settings too.
+    #[derive(Serialize, Deserialize)]
     #[serde(default)]
     struct Pool {
-        /// Maps in rotation.
         maps: Vec<Entry>,
+    }
+    impl crate::config::Config for Pool {
+        fn fields() -> &'static [crate::config::FieldInfo] {
+            &[crate::config::FieldInfo { key: "maps", doc: "Maps in rotation.", kind: None, secret: false }]
+        }
     }
     impl Default for Pool {
         fn default() -> Self {
