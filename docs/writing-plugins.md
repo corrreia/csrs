@@ -276,6 +276,7 @@ own a player's window while another shows the info panel.
 
 | | |
 |---|---|
+| `Overlay` | blocks outside the window, placed anywhere (scoreboards, timers, side menus) |
 | `Window` | tabs, filter chips, text, blocks (your own layout, Tailwind classes), picture tiles (maps/weapons), list rows with buttons, a button grid, pager, footer; accent, position, width |
 | `Status` | strip at the top: badge, 4 segments, hint |
 | `Info` | side panel: key/value lines and a progress bar |
@@ -350,6 +351,25 @@ Budget: the game keeps at most 1024 class names per HUD entity and drops
 the rest silently. csrs stops sending new ones at 1000 (with a warning), so
 use a few colours and spacings consistently, not a new one per block.
 Players with an older copy of the addon see the blocks as list rows.
+
+#### Overlays: blocks anywhere on screen
+
+`ui::Overlay` takes the same blocks (up to 6 rows of 6) outside the window:
+a scoreboard, a round timer, a side menu, a widget that stays up while
+playing. It is placed with `.place(Place::TopRight)` (corners, edges'
+middles, the centre, all clear of the game's radar, scores, kill feed and
+weapon list) and sized with `.width(Width::Small)` / `.wide()`. It is bare
+by default (only the blocks show); `.panel()` gives it a window's surface,
+and `.team(..)` / `.accent(..)` colour it. `.clickable()` gives a cursor
+(the player can't move or shoot while it is up), and `.secs(..)` hides it
+after a while. There is one per player, independent of the window, and
+`ui::close_overlay(p)` hides yours. Older copies of the addon show nothing.
+
+```rust
+Overlay::new().place(Place::TopRight).width(Width::Small).panel().team(Side::T)
+    .blocks("gap-2", [Block::stat("1:12", "Bomb").class("text-amber-300"), Block::stat("3", "Alive")])
+    .show(p);
+```
 
 To look at a screen without the game, add it to `preview_states` in
 `crates/csrs-core/src/blocks.rs` and run

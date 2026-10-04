@@ -155,7 +155,7 @@ fn bar_step(p: f32) -> u32 {
 /// The cells' widths: fraction cells keep theirs, shares split what is left,
 /// own-width cells take none. Returns each cell's weight and the spacer to
 /// add after them (fractions that leave room and nothing to fill it).
-fn weights(sizes: &[Size], justified: bool) -> (Vec<Option<u32>>, Option<u32>) {
+fn weights(sizes: &[Size], justified: bool, cols: usize) -> (Vec<Option<u32>>, Option<u32>) {
     let used: u32 = sizes.iter().map(|s| if let Size::Frac(k) = s { *k } else { 0 }).sum();
     let shares = sizes.iter().filter(|s| **s == Size::Share).count() as u32;
     let share = if shares == 0 {
@@ -174,7 +174,7 @@ fn weights(sizes: &[Size], justified: bool) -> (Vec<Option<u32>>, Option<u32>) {
         })
         .collect();
     let has_frac = sizes.iter().any(|s| matches!(s, Size::Frac(_)));
-    let spacer = (!justified && shares == 0 && has_frac && used < UNITS && sizes.len() < BLOCK_COLS).then_some(UNITS - used);
+    let spacer = (!justified && shares == 0 && has_frac && used < UNITS && sizes.len() < cols).then_some(UNITS - used);
     (out, spacer)
 }
 
@@ -182,10 +182,20 @@ fn tone(t: &str) -> Option<&'static str> {
     ["primary", "danger", "good", "bad", "warn", "info", "muted", "t", "ct"].into_iter().find(|x| *x == t)
 }
 
-/// Lays out the window's blocks (extra rows and cells are left out).
-pub fn plan(rows: &[BlockRow], icon: impl Fn(&str) -> Option<String>) -> Plan {
+/// The window's pool and the overlay's.
+#[derive(Debug, Clone, Copy)]
+pub struct Pool {
+    pub rows: usize,
+    pub cols: usize,
+}
+
+pub const WINDOW: Pool = Pool { rows: BLOCK_ROWS, cols: BLOCK_COLS };
+pub const OVERLAY: Pool = Pool { rows: csrs_abi::ui::OVERLAY_ROWS, cols: csrs_abi::ui::OVERLAY_COLS };
+
+/// Lays out blocks on a pool (extra rows and cells are left out).
+pub fn plan(rows: &[BlockRow], pool: Pool, icon: impl Fn(&str) -> Option<String>) -> Plan {
     let mut out = Plan::default();
-    for row in rows.iter().take(BLOCK_ROWS) {
+    for row in rows.iter().take(pool.rows) {
         let mut rp = RowPlan::default();
         for t in row.class.split_whitespace() {
             match row_util(t) {
@@ -195,7 +205,7 @@ pub fn plan(rows: &[BlockRow], icon: impl Fn(&str) -> Option<String>) -> Plan {
             }
         }
         let justified = rp.classes.iter().any(|c| c.starts_with("justify-") && c != "justify-start");
-        let blocks: Vec<&Block> = row.blocks.iter().take(BLOCK_COLS).collect();
+        let blocks: Vec<&Block> = row.blocks.iter().take(pool.cols).collect();
         let mut sizes = Vec::with_capacity(blocks.len());
         for b in &blocks {
             let kind = if BLOCK_KINDS.contains(&b.kind.as_str()) { b.kind.as_str() } else { "button" };
@@ -246,7 +256,17 @@ pub fn plan(rows: &[BlockRow], icon: impl Fn(&str) -> Option<String>) -> Plan {
             cp.action = if cp.enabled { b.action.clone() } else { None };
             rp.cells.push(cp);
         }
-        let (ws, spacer) = weights(&sizes, justified);
+        // A centred or right-aligned row is as wide as its cells, so a cell
+        // can't take a share of it: cells without a width fit their content.
+        if justified {
+            for (cp, s) in rp.cells.iter_mut().zip(sizes.iter_mut()) {
+                if *s != Size::Own {
+                    *s = Size::Own;
+                    cp.classes.push("w-auto".into());
+                }
+            }
+        }
+        let (ws, spacer) = weights(&sizes, justified, pool.cols);
         for (cp, w) in rp.cells.iter_mut().zip(ws) {
             if let Some(w) = w {
                 cp.classes.push(format!("fw-{w}"));
@@ -300,23 +320,30 @@ mod tests {
     #[test]
     fn rows_are_shared_by_weight() {
         // Defaults share equally.
-        let p = plan(&[BlockRow { class: String::new(), blocks: vec![block("", ""); 4] }], icon);
+        let p = plan(&[BlockRow { class: String::new(), blocks: vec![block("", ""); 4] }], WINDOW, icon);
         assert!(p.rows[0].cells.iter().all(|c| c.classes.contains(&"fw-15".to_string())));
         assert_eq!(p.rows[0].cells.len(), 4, "no spacer");
         // A half alone is half: a spacer takes the rest.
-        let p = plan(&[BlockRow { class: String::new(), blocks: vec![block("", "w-1/2")] }], icon);
+        let p = plan(&[BlockRow { class: String::new(), blocks: vec![block("", "w-1/2")] }], WINDOW, icon);
         assert_eq!(p.rows[0].cells.len(), 2);
         assert!(p.rows[0].cells[0].classes.contains(&"fw-30".to_string()));
         assert_eq!(p.rows[0].cells[1].classes, vec!["k-spacer", "inert", "fw-30"]);
         // A fraction and a default: the default takes what's left.
-        let p = plan(&[BlockRow { class: String::new(), blocks: vec![block("", "w-2/3"), block("", "")] }], icon);
+        let p = plan(&[BlockRow { class: String::new(), blocks: vec![block("", "w-2/3"), block("", "")] }], WINDOW, icon);
         assert!(p.rows[0].cells[1].classes.contains(&"fw-20".to_string()));
         assert_eq!(p.rows[0].cells.len(), 2);
-        // Own widths take no share; a centred row gets no spacer.
-        let p = plan(&[BlockRow { class: "justify-center gap-4".into(), blocks: vec![block("", "w-40"), block("", "w-1/4")] }], icon);
-        assert!(!p.rows[0].cells[0].classes.iter().any(|c| c.starts_with("fw-")));
-        assert_eq!(p.rows[0].cells.len(), 2);
+        // A centred row: no shares (they'd collapse in a row as wide as its
+        // cells), cells fit their content, no spacer.
+        let p = plan(&[BlockRow { class: "justify-center gap-4".into(), blocks: vec![block("", "w-40"), block("", "w-1/4"), block("", "")] }], WINDOW, icon);
+        assert!(p.rows[0].cells.iter().all(|c| !c.classes.iter().any(|k| k.starts_with("fw-"))));
+        assert!(!p.rows[0].cells[0].classes.contains(&"w-auto".to_string()), "keeps its own width");
+        assert!(p.rows[0].cells[1].classes.contains(&"w-auto".to_string()) && p.rows[0].cells[2].classes.contains(&"w-auto".to_string()));
+        assert_eq!(p.rows[0].cells.len(), 3);
         assert_eq!(p.rows[0].classes, vec!["justify-center", "gap-4"]);
+        // The overlay's pool is smaller.
+        let rows = vec![BlockRow { class: String::new(), blocks: vec![block("", ""); 9] }; 9];
+        let p = plan(&rows, OVERLAY, icon);
+        assert_eq!((p.rows.len(), p.rows[0].cells.len()), (csrs_abi::ui::OVERLAY_ROWS, csrs_abi::ui::OVERLAY_COLS));
     }
 
     #[test]
@@ -329,7 +356,7 @@ mod tests {
         let mut bar = block("bar", "");
         bar.percent = 52.0;
         bar.action = None;
-        let p = plan(&[BlockRow { class: "gap-9000".into(), blocks: vec![b, bar, block("spacer", ""), block("rocket", "")] }], icon);
+        let p = plan(&[BlockRow { class: "gap-9000".into(), blocks: vec![b, bar, block("spacer", ""), block("rocket", "")] }], WINDOW, icon);
         let c = &p.rows[0].cells;
         assert_eq!(c[0].image.as_deref(), Some("ic-w-m4a1"));
         for want in ["k-card", "bg-ct-800", "hover-bg-ct-600", "tone-primary", "active", "has-title", "has-sub", "has-img"] {
@@ -346,7 +373,7 @@ mod tests {
     #[test]
     fn pool_limits() {
         let rows = vec![BlockRow { class: String::new(), blocks: vec![block("", ""); BLOCK_COLS + 3] }; BLOCK_ROWS + 2];
-        let p = plan(&rows, icon);
+        let p = plan(&rows, WINDOW, icon);
         assert_eq!(p.rows.len(), BLOCK_ROWS);
         assert!(p.rows.iter().all(|r| r.cells.len() == BLOCK_COLS));
     }
@@ -401,7 +428,7 @@ mod preview {
 
     fn state(title: &str, sub: &str, win: &[&str], rows: &[BlockRow]) -> serde_json::Value {
         let icon = |s: &str| (!s.is_empty()).then(|| format!("ic-{s}"));
-        let p = plan(rows, icon);
+        let p = plan(rows, WINDOW, icon);
         let mut classes: Vec<String> = win.iter().map(|c| format!("#win.{c}")).collect();
         classes.extend(["#win.open", "#ui.winopen", "#win_close.on", "#w_blocks.on"].map(String::from));
         let mut vars = serde_json::Map::new();
@@ -504,7 +531,7 @@ mod preview {
             ]),
         ];
         // bg-gradient-none is not a class: the sample must show that warnings work.
-        let free_check = plan(&free, |_| None);
+        let free_check = plan(&free, WINDOW, |_| None);
         assert_eq!(free_check.unknown, vec!["bg-gradient-none".to_string()]);
         let free: Vec<BlockRow> = free.into_iter().map(|mut r| {
             for b in &mut r.blocks {

@@ -16,6 +16,10 @@ file, so a utility always wins over the kit's own look.
 """
 
 BLOCK_ROWS, BLOCK_COLS = 10, 6
+# The overlay (ui::Overlay): blocks outside the window, anywhere on screen.
+OVERLAY_ROWS, OVERLAY_COLS = 6, 6
+OVERLAY_PLACES = "tl t tr l c r bl b br".split()
+OVERLAY_WIDTHS = {"s": 320, "m": 480, "l": 720, "xl": 960}
 FLOW_UNITS = 60  # w-1/2 = fw-30, w-1/3 = fw-20, w-1/5 = fw-12, w-1/12 = fw-5
 
 KINDS = "button card tile text heading stat bar image chip spacer divider".split()
@@ -91,18 +95,27 @@ def lbl(var, cls):
     return f'<Label class="{cls}" text="{{s:{var}}}" />'
 
 
+def pool(p, rows, cols):
+    """Rows `<p>r<r>` of cells `<p><r>_<c>`, texts `<p>t / <p>s / <p>b<r>_<c>`."""
+    o = []
+    for r in range(rows):
+        cells = "".join(
+            f'<Button id="{p}{r}_{c}" class="bk"><Panel id="{p}{r}_{c}_img" class="bk-img" /><Panel class="bk-shade" />'
+            f'<Panel class="bk-glow" /><Panel class="bk-body">{lbl(f"{p}t{r}_{c}", "bk-title")}{lbl(f"{p}s{r}_{c}", "bk-sub")}</Panel>'
+            f'{lbl(f"{p}b{r}_{c}", "bk-badge")}<Panel class="bk-track"><Panel class="bk-fill" /></Panel><Panel class="bk-check" /></Button>'
+            for c in range(cols))
+        o.append(f'\t<Panel id="{p}r{r}" class="bkr">{cells}</Panel>')
+    return o
+
+
 def xml():
     """The pool, inside the window (after its paragraph)."""
-    o = ['<Panel id="w_blocks" class="ui-blocks">']
-    for r in range(BLOCK_ROWS):
-        cells = "".join(
-            f'<Button id="b{r}_{c}" class="bk"><Panel id="b{r}_{c}_img" class="bk-img" /><Panel class="bk-shade" />'
-            f'<Panel class="bk-glow" /><Panel class="bk-body">{lbl(f"bt{r}_{c}", "bk-title")}{lbl(f"bs{r}_{c}", "bk-sub")}</Panel>'
-            f'{lbl(f"bb{r}_{c}", "bk-badge")}<Panel class="bk-track"><Panel class="bk-fill" /></Panel><Panel class="bk-check" /></Button>'
-            for c in range(BLOCK_COLS))
-        o.append(f'\t<Panel id="br{r}" class="bkr">{cells}</Panel>')
-    o.append('</Panel>')
-    return o
+    return ['<Panel id="w_blocks" class="ui-blocks">'] + pool("b", BLOCK_ROWS, BLOCK_COLS) + ['</Panel>']
+
+
+def overlay_xml():
+    """The overlay's pool, on its own, outside the window."""
+    return ['<Panel id="ov" class="ui-blocks ui-ov" hittest="false">'] + pool("o", OVERLAY_ROWS, OVERLAY_COLS) + ['</Panel>']
 
 
 def glow(col):
@@ -110,8 +123,25 @@ def glow(col):
 
 
 def look(accents, themes, tone_tiles):
-    """The kinds' colours per accent and per side, and the cells' tones."""
+    """The kinds' colours per accent and per side, the cells' tones, the overlay's places."""
     css = []
+    # The overlay: where it sits (clear of the radar, scores, kill feed and
+    # weapon list), how wide, and a window's surface when asked (`ov-panel`).
+    places = {"tl": ("left", "top", "300px 0px 0px 24px"), "t": ("center", "top", "110px 0px 0px 0px"),
+              "tr": ("right", "top", "260px 24px 0px 0px"), "l": ("left", "center", "0px 0px 0px 24px"),
+              "c": ("center", "center", "0px"), "r": ("right", "center", "0px 24px 0px 0px"),
+              "bl": ("left", "bottom", "0px 0px 260px 24px"), "b": ("center", "bottom", "0px 0px 150px 0px"),
+              "br": ("right", "bottom", "0px 24px 260px 0px")}
+    for k, (h, v, m) in places.items():
+        css.append(f".ui-ov.ov-{k} {{ horizontal-align: {h}; vertical-align: {v}; margin: {m}; }}")
+    for k, px in OVERLAY_WIDTHS.items():
+        css.append(f".ui-ov.ov-w-{k} {{ width: {px}px; }}")
+    for name, th in themes.items():
+        body = f"gradient( linear, 0% 0%, 0% 100%, from( {th['top']}f2 ), to( {th['bottom']}f2 ) )"
+        css.append(f".ui-ov.ov-panel.th-{name} {{ background-color: {body}; border: 1px solid {th['main']}40; border-top: 3px solid {th['main']}; }}")
+    for name, col in accents.items():
+        css.append(f".ui-ov.ov-panel.acc-{name} {{ border-top: 3px solid {col}; }}")
+    css.append("")
     for name, col in accents.items():
         a = f".acc-{name}"
         css += [

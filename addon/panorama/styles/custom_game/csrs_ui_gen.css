@@ -960,6 +960,30 @@
 .ui-duo-opt.tone-ct .ui-duo-bar { background-color: #6fa8dc; }
 .ui-duo-opt.tone-ct .ui-duo-lbl { color: #ffffff; }
 
+.ui-ov.ov-tl { horizontal-align: left; vertical-align: top; margin: 300px 0px 0px 24px; }
+.ui-ov.ov-t { horizontal-align: center; vertical-align: top; margin: 110px 0px 0px 0px; }
+.ui-ov.ov-tr { horizontal-align: right; vertical-align: top; margin: 260px 24px 0px 0px; }
+.ui-ov.ov-l { horizontal-align: left; vertical-align: center; margin: 0px 0px 0px 24px; }
+.ui-ov.ov-c { horizontal-align: center; vertical-align: center; margin: 0px; }
+.ui-ov.ov-r { horizontal-align: right; vertical-align: center; margin: 0px 24px 0px 0px; }
+.ui-ov.ov-bl { horizontal-align: left; vertical-align: bottom; margin: 0px 0px 260px 24px; }
+.ui-ov.ov-b { horizontal-align: center; vertical-align: bottom; margin: 0px 0px 150px 0px; }
+.ui-ov.ov-br { horizontal-align: right; vertical-align: bottom; margin: 0px 24px 260px 0px; }
+.ui-ov.ov-w-s { width: 320px; }
+.ui-ov.ov-w-m { width: 480px; }
+.ui-ov.ov-w-l { width: 720px; }
+.ui-ov.ov-w-xl { width: 960px; }
+.ui-ov.ov-panel.th-t { background-color: gradient( linear, 0% 0%, 0% 100%, from( #2b1f11f2 ), to( #120d08f2 ) ); border: 1px solid #e3a04a40; border-top: 3px solid #e3a04a; }
+.ui-ov.ov-panel.th-ct { background-color: gradient( linear, 0% 0%, 0% 100%, from( #0f1c2bf2 ), to( #080e16f2 ) ); border: 1px solid #6fa8dc40; border-top: 3px solid #6fa8dc; }
+.ui-ov.ov-panel.acc-teal { border-top: 3px solid #5fb8a4; }
+.ui-ov.ov-panel.acc-blue { border-top: 3px solid #4f9ae6; }
+.ui-ov.ov-panel.acc-orange { border-top: 3px solid #f08c3a; }
+.ui-ov.ov-panel.acc-red { border-top: 3px solid #e0524b; }
+.ui-ov.ov-panel.acc-purple { border-top: 3px solid #9b7ae0; }
+.ui-ov.ov-panel.acc-green { border-top: 3px solid #7cc56a; }
+.ui-ov.ov-panel.acc-gold { border-top: 3px solid #e3b341; }
+.ui-ov.ov-panel.acc-grey { border-top: 3px solid #9aa4ae; }
+
 .acc-teal .bk.active { border-color: #5fb8a4; }
 .acc-teal .k-button.active { background-color: #5fb8a433; }
 .acc-teal .k-chip.active { background-color: #5fb8a4; }

@@ -159,6 +159,8 @@ bool shim_hud_set_class(void *layout, int slot, const char *panel, const char *c
 bool shim_hud_set_text(void *layout, int slot, const char *panel, const char *var, const char *value, bool set);
 int shim_hud_capture(void *layout, int slot, int set);
 bool shim_hud_reset(void *layout, int slot);
+// Names interned on the layout: 0 panel ids, 1 class names, 2 dialog variable names.
+int shim_hud_count(void *layout, int which);
 
 #ifdef __cplusplus
 }

@@ -99,6 +99,11 @@ pub fn close_prompt(p: Player) -> bool {
     op(p, UI_CLOSE_PROMPT)
 }
 
+/// Hides your overlay (not another plugin's).
+pub fn close_overlay(p: Player) -> bool {
+    op(p, UI_CLOSE_OVERLAY)
+}
+
 /// Opens the `!menu` hub for the player (chat menu without the kit).
 pub fn open_hub(p: Player) -> bool {
     op(p, UI_OPEN_HUB)
@@ -732,6 +737,104 @@ impl Window {
     }
 }
 
+/// Where an overlay sits on the screen. The corners and edges keep clear of
+/// the game's radar, scores, kill feed and weapon list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Place {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    #[default]
+    Center,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+/// Blocks outside the window, anywhere on screen: a scoreboard, a round
+/// timer, a side menu, a widget that stays up while playing. Up to 6 rows of
+/// 6 [`Block`]s, styled the same way. One per player at a time (the last
+/// plugin to show one owns it), independent of the window; it needs the
+/// addon build that has it (older copies show nothing).
+///
+/// ```ignore
+/// Overlay::new().place(Place::TopRight).width(Width::Small).panel().team(Side::T)
+///     .blocks("gap-2", [Block::stat("1:12", "Bomb").class("text-amber-300"), Block::stat("3", "Alive")])
+///     .show(p);
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct Overlay(spec::Overlay);
+
+impl Overlay {
+    pub fn new() -> Overlay {
+        Overlay::default()
+    }
+    pub fn place(mut self, place: Place) -> Overlay {
+        self.0.place = match place {
+            Place::TopLeft => "tl",
+            Place::Top => "t",
+            Place::TopRight => "tr",
+            Place::Left => "l",
+            Place::Center => "c",
+            Place::Right => "r",
+            Place::BottomLeft => "bl",
+            Place::Bottom => "b",
+            Place::BottomRight => "br",
+        }
+        .into();
+        self
+    }
+    /// 320, 480 (default) or 720 px; [`Overlay::wide`] for 960.
+    pub fn width(mut self, w: Width) -> Overlay {
+        self.0.width = match w {
+            Width::Small => "s",
+            Width::Medium => "m",
+            Width::Large => "l",
+        }
+        .into();
+        self
+    }
+    pub fn wide(mut self) -> Overlay {
+        self.0.width = "xl".into();
+        self
+    }
+    /// A window's surface behind the blocks (otherwise only the blocks show).
+    pub fn panel(mut self) -> Overlay {
+        self.0.panel = true;
+        self
+    }
+    pub fn accent(mut self, a: Accent) -> Overlay {
+        self.0.accent = a.name().into();
+        self
+    }
+    pub fn team(mut self, side: Side) -> Overlay {
+        self.0.theme = theme(side).into();
+        self
+    }
+    /// A row of blocks with its own utility classes ("" = none); see [`Window::blocks`].
+    pub fn blocks(mut self, class: &str, blocks: impl IntoIterator<Item = Block>) -> Overlay {
+        self.0.rows.push(BlockRow { class: class.trim().into(), blocks: blocks.into_iter().map(|b| b.0).collect() });
+        self
+    }
+    /// Give the player a cursor so the blocks can be clicked (they can't move
+    /// or shoot while it is up: only for menus, not for widgets).
+    pub fn clickable(mut self) -> Overlay {
+        self.0.capture = true;
+        self
+    }
+    /// Hides itself after this many seconds.
+    pub fn secs(mut self, secs: f32) -> Overlay {
+        self.0.secs = secs;
+        self
+    }
+    /// Shows (or replaces) the player's overlay.
+    pub fn show(&self, p: Player) -> bool {
+        send(p, UI_OVERLAY, &self.0)
+    }
+}
+
 /// Splits `items` into pages of `per_page`: the items of `page` (clamped) and
 /// (page shown, page count).
 pub fn page<T>(items: &[T], page: usize, per_page: usize) -> (&[T], usize, usize) {
@@ -1097,6 +1200,19 @@ mod tests {
         assert_eq!((b[1].blocks[2].title.as_str(), b[1].blocks[2].sub.as_str(), b[1].blocks[2].tone.as_str()), ("3", "Wins", "ct"));
         let bytes = rmp_serde::to_vec_named(&w.0).unwrap();
         assert_eq!(rmp_serde::from_slice::<spec::Window>(&bytes).unwrap(), w.0);
+    }
+
+    #[test]
+    fn overlays_fill_the_spec() {
+        let o = Overlay::new().place(Place::BottomRight).wide().panel().team(Side::T).clickable().secs(5.0).blocks("gap-2", [Block::stat("1:12", "Bomb")]);
+        let s = &o.0;
+        assert_eq!((s.place.as_str(), s.width.as_str(), s.theme.as_str()), ("br", "xl", "t"));
+        assert!(s.panel && s.capture && s.secs == 5.0);
+        assert_eq!(s.rows[0].blocks[0].kind, "stat");
+        assert_eq!(Overlay::new().0.place, "", "the core puts it in the centre");
+        for p in [Place::TopLeft, Place::Top, Place::TopRight, Place::Left, Place::Center, Place::Right, Place::BottomLeft, Place::Bottom, Place::BottomRight] {
+            assert!(OVERLAY_PLACES.contains(&Overlay::new().place(p).0.place.as_str()));
+        }
     }
 
     #[test]
