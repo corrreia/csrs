@@ -1,0 +1,18 @@
+/*
+  The server's own look, loaded last (after the kit and its utilities), so a
+  rule here wins over both. Empty in the csrs copy of the addon.
+
+  Two ways to fill it:
+    - in a copy of the addon you publish yourself ([addons] client in
+      server.toml points at it), write your rules here;
+    - or ship only this file (panorama/styles/custom_game/csrs_brand.css) in a
+      small addon of your own listed after csrs_ui. Whether the game lets the
+      later addon's file win is not tested yet: check with !uiversion and a
+      visible rule before relying on it.
+
+  Examples:
+    .ui-win { border-radius: 0px; }
+    .acc-purple .k-button.active { background-color: #7c3aed55; }
+    .ui-title { font-family: Stratum2 Bold; }
+*/
+.csrs-brand { opacity: 1; }

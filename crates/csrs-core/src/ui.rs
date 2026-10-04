@@ -36,6 +36,8 @@ struct Slot {
     window_clicks: HashMap<String, (String, Action)>,
     prompt: Option<(Owned<Prompt>, Option<Instant>)>,
     prompt_clicks: HashMap<String, (String, Action)>,
+    overlay: Option<(Owned<Overlay>, Option<Instant>)>,
+    overlay_clicks: HashMap<String, (String, Action)>,
     status: Option<Owned<Status>>,
     info: Option<Owned<Info>>,
     toasts: VecDeque<(Toast, Instant)>,
@@ -74,8 +76,10 @@ struct Ui {
     interned: HashSet<String>,
 }
 
-/// Room kept under the game's 1024 class names per entity.
-const CLASS_BUDGET: usize = 1000;
+/// Class names plugins' blocks may bring to the entity: the game keeps 1024,
+/// and the rest is room for the kit's own (its pictures alone are ~630, of
+/// which a map uses a few dozen).
+const CLASS_BUDGET: usize = 800;
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
 
@@ -236,13 +240,24 @@ impl Pen {
             }
         }
         let mut now: Vec<&str> = Vec::with_capacity(classes.len());
+        // The entity's own count (right after a core reload too); ours if the
+        // shim can't tell.
+        let count = match unsafe { ffi::shim_hud_count(self.e, 1) } {
+            n if n >= 0 => n as usize,
+            _ => with(|u| u.interned.len()),
+        };
+        let mut added = 0;
         for c in classes {
             if !old.contains(&c.as_str()) {
-                let room = with(|u| u.interned.contains(c.as_str()) || u.interned.len() < CLASS_BUDGET);
+                let known = with(|u| u.interned.contains(c.as_str()));
+                let room = known || count + added < CLASS_BUDGET;
+                if room && !known {
+                    added += 1;
+                }
                 if !room {
                     static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                     if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        crate::log::warn(&format!("ui: the HUD has used {CLASS_BUDGET} class names this map; new ones (\"{c}\") are left out"));
+                        crate::log::warn(&format!("ui: blocks have used the HUD's {CLASS_BUDGET} class names this map; new ones (\"{c}\") are left out"));
                     }
                     continue;
                 }
@@ -332,23 +347,37 @@ fn warn_unknown(plugin: &str, unknown: &[String]) {
     }
 }
 
-fn draw_blocks(pen: &Pen, plugin: &str, rows: &[BlockRow], clicks: &mut Clicks) {
-    let plan = crate::blocks::plan(rows, icon);
+/// Where blocks are drawn: the window's pool (`b`) or the overlay's (`o`).
+struct BlockPool {
+    container: &'static str,
+    /// Rows `<p>r<r>`, cells `<p><r>_<c>`, texts `<p>t / <p>s / <p>b<r>_<c>`.
+    prefix: &'static str,
+    size: crate::blocks::Pool,
+}
+
+const WINDOW_BLOCKS: BlockPool = BlockPool { container: "w_blocks", prefix: "b", size: crate::blocks::WINDOW };
+const OVERLAY_BLOCKS: BlockPool = BlockPool { container: "ov", prefix: "o", size: crate::blocks::OVERLAY };
+
+fn draw_blocks(pen: &Pen, plugin: &str, rows: &[BlockRow], pool: &BlockPool, clicks: &mut Clicks) {
+    let plan = crate::blocks::plan(rows, pool.size, icon);
     warn_unknown(plugin, &plan.unknown);
-    pen.on("w_blocks", !plan.rows.is_empty());
+    let p = pool.prefix;
+    if pool.container == "w_blocks" {
+        pen.on(pool.container, !plan.rows.is_empty());
+    }
     if plan.rows.is_empty() {
         return;
     }
-    for r in 0..BLOCK_ROWS {
-        let rid = format!("br{r}");
+    for r in 0..pool.size.rows {
+        let rid = format!("{p}r{r}");
         let Some(row) = plan.rows.get(r) else {
             pen.on(&rid, false);
             continue;
         };
         pen.on(&rid, true);
         pen.set(&rid, &row.classes);
-        for c in 0..BLOCK_COLS {
-            let id = format!("b{r}_{c}");
+        for c in 0..pool.size.cols {
+            let id = format!("{p}{r}_{c}");
             let Some(cell) = row.cells.get(c) else {
                 pen.on(&id, false);
                 continue;
@@ -356,9 +385,9 @@ fn draw_blocks(pen: &Pen, plugin: &str, rows: &[BlockRow], clicks: &mut Clicks) 
             pen.on(&id, true);
             pen.set(&id, &cell.classes);
             pen.exclusive(&format!("{id}_img"), "icon", cell.image.clone());
-            pen.text(&format!("bt{r}_{c}"), &cell.title);
-            pen.text(&format!("bs{r}_{c}"), &cell.sub);
-            pen.text(&format!("bb{r}_{c}"), &cell.badge);
+            pen.text(&format!("{p}t{r}_{c}"), &cell.title);
+            pen.text(&format!("{p}s{r}_{c}"), &cell.sub);
+            pen.text(&format!("{p}b{r}_{c}"), &cell.badge);
             bind(clicks, plugin, id, &cell.action, cell.enabled);
         }
     }
@@ -466,7 +495,7 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
     }
     pen.on("w_text", !w.text.is_empty());
     pen.text("w_text", &w.text);
-    draw_blocks(pen, plugin, &w.blocks, &mut clicks);
+    draw_blocks(pen, plugin, &w.blocks, &WINDOW_BLOCKS, &mut clicks);
 
     let tiles = &w.tiles[..w.tiles.len().min(TILES)];
     pen.on("w_tiles", !tiles.is_empty());
@@ -622,6 +651,24 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
     clicks
 }
 
+fn draw_overlay(pen: &Pen, o: Option<&Owned<Overlay>>) -> Clicks {
+    let mut clicks = Clicks::new();
+    let Some(Owned { plugin, spec: o }) = o else {
+        pen.on("ov", false);
+        return clicks;
+    };
+    let place = if OVERLAY_PLACES.contains(&o.place.as_str()) { o.place.as_str() } else { "c" };
+    let width = if OVERLAY_WIDTHS.contains(&o.width.as_str()) { o.width.as_str() } else { "m" };
+    pen.exclusive("ov", "place", Some(format!("ov-{place}")));
+    pen.exclusive("ov", "width", Some(format!("ov-w-{width}")));
+    pen.exclusive("ov", "theme", theme(&o.theme));
+    pen.exclusive("ov", "accent", accent(&o.accent));
+    pen.class("ov", "ov-panel", o.panel);
+    draw_blocks(pen, plugin, &o.rows, &OVERLAY_BLOCKS, &mut clicks);
+    pen.on("ov", true);
+    clicks
+}
+
 fn draw_status(pen: &Pen, s: Option<&Owned<Status>>) {
     let Some(Owned { spec: s, .. }) = s else {
         pen.on("st", false);
@@ -743,14 +790,15 @@ struct Parts {
     toasts: bool,
     banner: bool,
     prompt: bool,
+    overlay: bool,
 }
 
 /// After the client reports it is in: wait, clear its state, wait, draw it all again.
 const SETTLE_AFTER: Duration = Duration::from_millis(1500);
 const SETTLE_GAP: Duration = Duration::from_millis(400);
 
-const ALL: Parts = Parts { window: true, status: true, info: true, toasts: true, banner: true, prompt: true };
-const NONE: Parts = Parts { window: false, status: false, info: false, toasts: false, banner: false, prompt: false };
+const ALL: Parts = Parts { window: true, status: true, info: true, toasts: true, banner: true, prompt: true, overlay: true };
+const NONE: Parts = Parts { window: false, status: false, info: false, toasts: false, banner: false, prompt: false, overlay: false };
 
 fn draw(slot: i32, parts: Parts) {
     // csrs is unloading at shutdown: the HUD entity may already be gone (a
@@ -774,9 +822,10 @@ fn draw(slot: i32, parts: Parts) {
             parts.toasts.then(|| s.toasts.clone()),
             parts.banner.then(|| s.banner.as_ref().map(|(b, _)| b.clone())),
             parts.prompt.then(|| s.prompt.as_ref().map(|(p, _)| Owned { plugin: p.plugin.clone(), spec: p.spec.clone() })),
+            parts.overlay.then(|| s.overlay.as_ref().map(|(o, _)| Owned { plugin: o.plugin.clone(), spec: o.spec.clone() })),
         ))
     });
-    let Some((window, status, info, toasts, banner, prompt)) = snap else {
+    let Some((window, status, info, toasts, banner, prompt, overlay)) = snap else {
         hide_all(&pen);
         mark_changed(e);
         return;
@@ -801,9 +850,14 @@ fn draw(slot: i32, parts: Parts) {
         let clicks = draw_prompt(&pen, p.as_ref());
         with(|u| u.slots[slot as usize].prompt_clicks = clicks);
     }
+    if let Some(o) = overlay {
+        let clicks = draw_overlay(&pen, o.as_ref());
+        with(|u| u.slots[slot as usize].overlay_clicks = clicks);
+    }
     let (capture, window_open) = with(|u| {
         let s = &u.slots[slot as usize];
-        (s.window.is_some() || s.prompt.as_ref().is_some_and(|(p, _)| p.spec.capture), s.window.is_some())
+        let wants = s.prompt.as_ref().is_some_and(|(p, _)| p.spec.capture) || s.overlay.as_ref().is_some_and(|(o, _)| o.spec.capture);
+        (s.window.is_some() || wants, s.window.is_some())
     });
     // Lets the stylesheet move side panels out of the way of an open window.
     pen.class(ROOT, "winopen", window_open);
@@ -813,7 +867,7 @@ fn draw(slot: i32, parts: Parts) {
 
 fn hide_all(pen: &Pen) {
     pen.class("win", "open", false);
-    for id in ["st", "info", "banner", "vote"] {
+    for id in ["st", "info", "banner", "vote", "ov"] {
         pen.on(id, false);
     }
     for i in 0..TOASTS {
@@ -957,6 +1011,27 @@ pub fn call(plugin: &str, slot: i32, op: u32, spec: &[u8]) -> i32 {
             with(|u| u.slots[slot as usize].prompt = Some((own(plugin, p), until)));
             Parts { prompt: true, ..NONE }
         }
+        UI_OVERLAY => {
+            let Some(o) = decode::<Overlay>(spec) else { return 0 };
+            let until = (o.secs > 0.0).then(|| now + Duration::from_secs_f32(o.secs.min(3600.0)));
+            with(|u| u.slots[slot as usize].overlay = Some((own(plugin, o), until)));
+            Parts { overlay: true, ..NONE }
+        }
+        UI_CLOSE_OVERLAY => {
+            let mine = with(|u| {
+                let s = &mut u.slots[slot as usize];
+                let mine = s.overlay.as_ref().is_some_and(|(o, _)| o.plugin == plugin);
+                if mine {
+                    s.overlay = None;
+                    s.overlay_clicks.clear();
+                }
+                mine
+            });
+            if !mine {
+                return 0;
+            }
+            Parts { overlay: true, ..NONE }
+        }
         UI_CLOSE_PROMPT => {
             with(|u| {
                 let s = &mut u.slots[slot as usize];
@@ -1022,7 +1097,7 @@ pub fn on_click(slot: i32, layout_handle: Option<u32>, button: &str) -> bool {
     }
     let target = with(|u| {
         let s = &u.slots[slot as usize];
-        s.window_clicks.get(button).or_else(|| s.prompt_clicks.get(button)).cloned()
+        s.window_clicks.get(button).or_else(|| s.prompt_clicks.get(button)).or_else(|| s.overlay_clicks.get(button)).cloned()
     });
     match target {
         Some((plugin, a)) if plugin == crate::hub::HOST => crate::hub::host_click(slot, &a),
@@ -1128,7 +1203,12 @@ pub fn tick() {
                 s.prompt_clicks.clear();
                 p.prompt = true;
             }
-            if p.toasts || p.banner || p.prompt {
+            if s.overlay.as_ref().is_some_and(|(_, until)| until.is_some_and(|t| t <= now)) {
+                s.overlay = None;
+                s.overlay_clicks.clear();
+                p.overlay = true;
+            }
+            if p.toasts || p.banner || p.prompt || p.overlay {
                 redraw.push((i as i32, p));
             }
         }
@@ -1214,6 +1294,8 @@ pub fn on_map_start() {
             s.window_clicks.clear();
             s.prompt = None;
             s.prompt_clicks.clear();
+            s.overlay = None;
+            s.overlay_clicks.clear();
             s.toasts.clear();
             s.banner = None;
             s.banners.clear();
@@ -1273,6 +1355,11 @@ pub fn drop_plugin(plugin: &str) {
             if s.prompt.as_ref().is_some_and(|(p, _)| p.plugin == plugin) {
                 s.prompt = None;
                 s.prompt_clicks.clear();
+                t = true;
+            }
+            if s.overlay.as_ref().is_some_and(|(o, _)| o.plugin == plugin) {
+                s.overlay = None;
+                s.overlay_clicks.clear();
                 t = true;
             }
             if s.status.as_ref().is_some_and(|x| x.plugin == plugin) {
@@ -1448,6 +1535,24 @@ mod tests {
         for i in 0..2 {
             ids.extend([format!("vduo{i}"), format!("vduo{i}_ic"), format!("vduo{i}_bar")]);
         }
+        let gen_css = include_str!("../../../addon/panorama/styles/custom_game/csrs_ui_gen.css");
+        ids.push("ov".into());
+        for r in 0..OVERLAY_ROWS {
+            ids.push(format!("or{r}"));
+            for c in 0..OVERLAY_COLS {
+                ids.extend([format!("o{r}_{c}"), format!("o{r}_{c}_img")]);
+                for v in ["ot", "os", "ob"] {
+                    assert!(xml.contains(&format!("{{s:{v}{r}_{c}}}")), "layout lacks {{s:{v}{r}_{c}}}");
+                }
+            }
+        }
+        for p in OVERLAY_PLACES {
+            assert!(gen_css.contains(&format!(".ui-ov.ov-{p} ")), "no place {p}");
+        }
+        for w in OVERLAY_WIDTHS {
+            assert!(gen_css.contains(&format!(".ui-ov.ov-w-{w} ")), "no width {w}");
+        }
+        assert!(xml.contains("csrs_brand.vcss_c"), "the server's own stylesheet is loaded");
         ids.push("w_blocks".into());
         for r in 0..BLOCK_ROWS {
             ids.push(format!("br{r}"));

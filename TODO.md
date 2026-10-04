@@ -41,7 +41,14 @@ In order. Linux only: Windows servers are not a goal.
 - [ ] **Blocks in game** (`Window::blocks`, branch `ui-blocks`, needs the addon
       republished): check fill-parent-flow shares with gaps, `rounded-full`
       (50%: an ellipse on wide blocks), `min-height`, `aspect-*`, `blur`, hover
-      brightness; then rebuild the guns screen and the hub's tiles on blocks.
+      brightness, the overlay's places, `ui-scale` on the `hud-*` sizes; then
+      rebuild the guns screen and the hub's tiles on blocks.
+- [ ] **Look settings**: named styles plugins expose with a default
+      (`.style("guns.card", "...")`) that the server's `ui.toml` overrides,
+      server-wide theme tokens, and players' own size (`hud-*`, already in the
+      addon), density and theme in a `!hud` page.
+- [ ] **A server's own look without forking the addon**: test whether a small
+      addon listed after csrs_ui wins for `csrs_brand.css`.
 - [x] **Plugin `Cargo.lock` + `--locked` builds**: `csrs build` writes it; servers
       build `--locked` with it, and fall back (with a warning) when it no longer fits.
 - [x] **Practice's grenade functions**: its own 5 `::Create` signatures

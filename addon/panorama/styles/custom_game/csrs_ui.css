@@ -1784,3 +1784,57 @@
 /* spacer and divider */
 .k-spacer { height: 1px; }
 .k-divider { height: 1px; margin-top: 6px; margin-bottom: 6px; background-color: #ffffff1f; }
+
+/* ---- the overlay (ui::Overlay) -------------------------------------------- */
+/* Blocks outside the window: a scoreboard, a timer, a side menu, a HUD widget.
+   Placed by .ov-<tl|t|tr|l|c|r|bl|b|br> and sized by .ov-w-<s|m|l|xl>
+   (csrs_ui_gen.css); bare by default (the blocks carry their own look), a
+   window's surface with .ov-panel. */
+
+.ui-ov
+{
+	width: 480px;
+	margin-bottom: 0px;
+	horizontal-align: center;
+	vertical-align: center;
+	opacity: 0;
+	transition-property: opacity;
+	transition-duration: 0.14s;
+	transition-timing-function: ease-out;
+}
+
+.ui-ov.on { opacity: 1; }
+
+.ui-ov.ov-panel
+{
+	padding: 14px 16px;
+	background-color: #0e1116f0;
+	border: 1px solid #ffffff1f;
+	border-radius: 5px;
+	box-shadow: #000000b0 0px 8px 30px 0px;
+}
+
+/* ---- the player's size (on the root: .hud-s / .hud-l / .hud-xl) ----------- */
+/* Each part scales itself (the root fills the screen and must not grow). */
+
+.ui-root.hud-s .ui-win { ui-scale: 85%; }
+.ui-root.hud-s .ui-ov { ui-scale: 85%; }
+.ui-root.hud-s .ui-vote { ui-scale: 85%; }
+.ui-root.hud-s .ui-info { ui-scale: 85%; }
+.ui-root.hud-s .ui-toasts { ui-scale: 85%; }
+.ui-root.hud-s .ui-st { ui-scale: 85%; }
+.ui-root.hud-s .ui-banner { ui-scale: 85%; }
+.ui-root.hud-l .ui-win { ui-scale: 115%; }
+.ui-root.hud-l .ui-ov { ui-scale: 115%; }
+.ui-root.hud-l .ui-vote { ui-scale: 115%; }
+.ui-root.hud-l .ui-info { ui-scale: 115%; }
+.ui-root.hud-l .ui-toasts { ui-scale: 115%; }
+.ui-root.hud-l .ui-st { ui-scale: 115%; }
+.ui-root.hud-l .ui-banner { ui-scale: 115%; }
+.ui-root.hud-xl .ui-win { ui-scale: 130%; }
+.ui-root.hud-xl .ui-ov { ui-scale: 130%; }
+.ui-root.hud-xl .ui-vote { ui-scale: 130%; }
+.ui-root.hud-xl .ui-info { ui-scale: 130%; }
+.ui-root.hud-xl .ui-toasts { ui-scale: 130%; }
+.ui-root.hud-xl .ui-st { ui-scale: 130%; }
+.ui-root.hud-xl .ui-banner { ui-scale: 130%; }

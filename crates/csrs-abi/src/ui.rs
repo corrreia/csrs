@@ -24,6 +24,10 @@ pub const UI_OPEN_HUB: u32 = 13;
 /// Opens the form of one of the calling plugin's actions for the player
 /// (payload: `(action, args)`), as typing its command without arguments does.
 pub const UI_START_ACTION: u32 = 14;
+/// Shows the calling plugin's overlay for the player ([`Overlay`]).
+pub const UI_OVERLAY: u32 = 15;
+/// Hides the calling plugin's overlay.
+pub const UI_CLOSE_OVERLAY: u32 = 16;
 
 /// Export every plugin can provide to put tiles on the `!menu` hub
 /// (`#[menu_entries]`): takes the player slot (i32), returns `Vec<MenuEntry>`.
@@ -53,6 +57,13 @@ pub const COLUMN_ITEMS: usize = 3;
 /// The window's blocks (`Window::blocks`): rows, and cells in each row.
 pub const BLOCK_ROWS: usize = 10;
 pub const BLOCK_COLS: usize = 6;
+/// The overlay's blocks: rows, and cells in each row.
+pub const OVERLAY_ROWS: usize = 6;
+pub const OVERLAY_COLS: usize = 6;
+/// Where an overlay sits: corners, edges' middles and the centre.
+pub const OVERLAY_PLACES: [&str; 9] = ["tl", "t", "tr", "l", "c", "r", "bl", "b", "br"];
+/// Overlay widths: 320, 480, 720 and 960 px.
+pub const OVERLAY_WIDTHS: [&str; 4] = ["s", "m", "l", "xl"];
 /// What a block can be (`Block::kind`; "" is a button).
 pub const BLOCK_KINDS: [&str; 11] = ["button", "card", "tile", "text", "heading", "stat", "bar", "image", "chip", "spacer", "divider"];
 
@@ -265,6 +276,28 @@ impl Default for Window {
             blocks: Vec::new(),
         }
     }
+}
+
+/// Blocks outside the window, anywhere on screen: a scoreboard, a timer, a
+/// side menu, a widget that stays up during rounds. One per player at a time
+/// (the last plugin to show one owns it), independent of the window.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overlay {
+    /// One of [`OVERLAY_PLACES`] ("" = "c").
+    pub place: String,
+    /// One of [`OVERLAY_WIDTHS`] ("" = "m").
+    pub width: String,
+    /// A window's surface behind the blocks (otherwise only the blocks show).
+    pub panel: bool,
+    /// "" or a side ("t", "ct").
+    pub theme: String,
+    pub accent: String,
+    pub rows: Vec<BlockRow>,
+    /// Give the player a cursor so the blocks can be clicked.
+    pub capture: bool,
+    /// Hides itself after this many seconds (0 = stays).
+    pub secs: f32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

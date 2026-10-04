@@ -1162,6 +1162,17 @@ static int HudIntern(void *layout, int32_t offset, const char *s)
 	return v->AddToTail(CUtlString(s));
 }
 
+// Names interned on the layout entity: 0 panel ids, 1 class names, 2 dialog
+// variable names (the game client keeps 1024 of each). -1 if unknown.
+int shim_hud_count(void *layout, int which)
+{
+	const CsHudLayoutInfo &o = HudInfo();
+	if (!o.ok || !layout || which < 0 || which > 2)
+		return -1;
+	int32_t off = which == 0 ? o.panelIds : which == 1 ? o.classNames : o.varNames;
+	return reinterpret_cast<CUtlVector<CUtlString> *>(static_cast<char *>(layout) + off)->Count();
+}
+
 bool shim_hud_set_class(void *layout, int slot, const char *panel, const char *cls, int status)
 {
 	char *st = HudState(layout, slot);
