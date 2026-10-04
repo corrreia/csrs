@@ -294,6 +294,112 @@ fn uidemo(ctx: &mut Ctx, args: Args) -> CmdResult {
     Ok(())
 }
 
+/// The blocks and the overlay: `!blocks` (tabs switch screens), `!blocks 5` for
+/// the overlay alone, `!blocks off` to hide the overlay.
+#[command("blocks", permission = "demo.info", usage = "[1-5|off]")]
+fn blocks_cmd(ctx: &mut Ctx, args: Args) -> CmdResult {
+    let Some(p) = ctx.caller().player() else {
+        ctx.reply("in game only");
+        return Ok(());
+    };
+    match args.get(0).unwrap_or("1") {
+        "off" => {
+            csrs::ui::close_overlay(p);
+        }
+        n => blocks_screen(ctx, p, n.parse().unwrap_or(1)),
+    }
+    Ok(())
+}
+
+#[handler]
+fn blocks_tab(ctx: &mut Ctx, n: u8) {
+    if let Some(p) = ctx.caller().player() {
+        blocks_screen(ctx, p, n);
+    }
+}
+
+fn blocks_screen(_ctx: &mut Ctx, p: Player, n: u8) {
+    use csrs::teams::Side;
+    use csrs::ui::{self, Accent, Block, Overlay, Place, Width, Window, act};
+    let click = |what: &str| act("uidemo_click", &what.to_string());
+    if n == 5 {
+        ui::close(p);
+        Overlay::new()
+            .place(Place::TopRight)
+            .width(Width::Small)
+            .panel()
+            .team(Side::T)
+            .blocks("gap-2", [Block::stat("1:12", "Bomb").class("text-amber-300"), Block::stat("3", "Alive"), Block::stat("2", "Enemies").class("text-red-400")])
+            .blocks("mt-2", [Block::bar("Defuse", "62%", 62.0).side(Side::Ct)])
+            .show(p);
+        return;
+    }
+    let tabs = ["Loadout CT", "Loadout T", "Stats", "Free style", "Overlay"];
+    let mut w = Window::new(match n {
+        3 => "Match stats",
+        4 => "Store",
+        _ => "Your loadout",
+    })
+    .subtitle("Blocks demo: !blocks 1-5, !blocks off");
+    for (i, t) in tabs.iter().enumerate() {
+        w = w.tab(*t, i + 1 == n as usize, act("blocks_tab", &(i as u8 + 1)));
+    }
+    let card = |t: &str, gun: &str, price: &str| Block::card(t).weapon(gun).subtitle(price).on_click(click(t));
+    w = match n {
+        1 | 2 => {
+            let side = if n == 1 { Side::Ct } else { Side::T };
+            w.team(side)
+                .accent(if n == 1 { Accent::Blue } else { Accent::Orange })
+                .blocks("", [Block::heading("Full buy · rifle")])
+                .blocks("gap-3", [card("M4A1-S", "m4a1_silencer", "$2900").active(true), card("M4A4", "m4a1", "$3100"), card("FAMAS", "famas", "$1950"), card("AUG", "aug", "$3300").badge("new")])
+                .blocks("mt-2", [Block::heading("Pistol")])
+                .blocks("gap-3", [card("USP-S", "usp_silencer", "$200").active(true), card("P250", "p250", "$300"), card("Five-SeveN", "fiveseven", "$500"), card("Desert Eagle", "deagle", "$700")])
+                .blocks("mt-4 items-center", [
+                    Block::text("Snipers only for the players who asked: switch it on to get an AWP on full buys.").class("text-sm w-2/3"),
+                    Block::button("Done").primary().on_click(click("done")),
+                ])
+        }
+        3 => w
+            .accent(Accent::Teal)
+            .blocks("gap-3", [
+                Block::stat("24", "Kills"),
+                Block::stat("1.32", "K/D").class("text-emerald-400"),
+                Block::stat("87", "ADR"),
+                Block::stat("#3", "Rank").class("bg-amber-500/20 border-amber-400 text-amber-300"),
+            ])
+            .blocks("mt-4 gap-3", [Block::bar("Headshots", "48%", 48.0), Block::bar("Clutches won", "7 / 12", 58.0).side(Side::Ct)])
+            .blocks("mt-4", [Block::heading("Next map")])
+            .blocks("gap-3", [
+                Block::tile("Mirage").map("de_mirage").subtitle("4 votes").active(true).on_click(click("mirage")),
+                Block::tile("Inferno").map("de_inferno").subtitle("2 votes").on_click(click("inferno")),
+                Block::tile("Nuke").map("de_nuke").subtitle("banned").class("grayscale opacity-60"),
+            ]),
+        _ => w
+            .accent(Accent::Purple)
+            .blocks("gap-2", [
+                Block::chip("All").class("sel-bg-rose-500").on_click(click("all")),
+                Block::chip("Rifles").class("sel-bg-rose-500").active(true).on_click(click("rifles")),
+                Block::chip("SMGs").class("sel-bg-rose-500").on_click(click("smgs")),
+                Block::chip("Heavy").class("sel-bg-rose-500").on_click(click("heavy")),
+                Block::spacer().class("w-1/3"),
+            ])
+            .blocks("mt-4 gap-4", [
+                Block::button("Daily drop")
+                    .subtitle("Open it before the next map")
+                    .class("w-2/3 h-32 bg-rose-600 hover:bg-rose-500 rounded-xl text-3xl font-black tracking-widest shadow-lg")
+                    .on_click(click("drop")),
+                Block::card("Butterfly").weapon("knife_butterfly").badge("rare").subtitle("Fade").class("bg-slate-900 border-fuchsia-400 rounded-xl hover:scale-105 hover:glow").on_click(click("knife")),
+            ])
+            .blocks("mt-4 gap-2", [
+                Block::button("Accept").icon("check").class("bg-emerald-600 hover:bg-emerald-500 border-0 rounded-full").on_click(click("accept")),
+                Block::button("Decline").icon("cancel").class("bg-transparent border-2 border-slate-500 hover:border-white rounded-full").on_click(click("decline")),
+                Block::divider().class("w-1/12 bg-transparent"),
+                Block::button("Later").class("bg-transparent text-slate-400 hover:text-white normal-case font-normal").on_click(click("later")),
+            ]),
+    };
+    w.show(p);
+}
+
 #[handler]
 fn uidemo_click(ctx: &mut Ctx, what: String) {
     info!("ui kit click from slot {:?}: {what}", ctx.caller().player().map(|p| p.slot));
