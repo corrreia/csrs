@@ -582,6 +582,79 @@ mod preview {
             }
             r
         }).collect();
+        // The site overlay of retakes (csrs::bomb::site_overlay), over the game.
+        for (name, theme, colour, title, sub) in [("site-ct", "ct", "ct-400", "Retake B", "Full buy · 3 vs 4"), ("site-t", "t", "t-400", "Defend A", "Pistol round · 5 vs 4")] {
+            let rows = vec![row("items-center gap-4", vec![
+                with(b("text", if title.ends_with('B') { "B" } else { "A" }, &format!("w-20 text-6xl font-black font-condensed text-center text-{colour}")), |x| x.action = None),
+                with(b("text", title, "content-center text-3xl font-condensed uppercase tracking-wide text-white sub-base"), |x| {
+                    x.sub = sub.into();
+                    x.action = None;
+                }),
+            ])];
+            let p = plan(&rows, OVERLAY, |_| None);
+            assert!(p.unknown.is_empty(), "{:?}", p.unknown);
+            let mut classes: Vec<String> = ["#ov.on", "#ov.ov-t", "#ov.ov-w-m", "#ov.ov-panel"].map(String::from).to_vec();
+            classes.push(format!("#ov.th-{theme}"));
+            let mut vars = serde_json::Map::new();
+            for (r, row) in p.rows.iter().enumerate() {
+                classes.push(format!("#or{r}.on"));
+                classes.extend(row.classes.iter().map(|c| format!("#or{r}.{c}")));
+                for (c, cell) in row.cells.iter().enumerate() {
+                    classes.push(format!("#o{r}_{c}.on"));
+                    classes.extend(cell.classes.iter().map(|k| format!("#o{r}_{c}.{k}")));
+                    vars.insert(format!("ot{r}_{c}"), cell.title.clone().into());
+                    vars.insert(format!("os{r}_{c}"), cell.sub.clone().into());
+                    vars.insert(format!("ob{r}_{c}"), cell.badge.clone().into());
+                }
+            }
+            std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&serde_json::json!({ "classes": classes, "vars": vars })).unwrap()).unwrap();
+        }
+        // Windows other tests wrote as specs (`<name>.window.json`): the
+        // window's own parts, then its blocks.
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = e.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".window.json")) else { continue };
+            let w: csrs_abi::ui::Window = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let mut win: Vec<String> = Vec::new();
+            if !w.theme.is_empty() {
+                win.push(format!("th-{}", w.theme));
+            }
+            win.push(format!("acc-{}", if w.accent.is_empty() { "teal" } else { &w.accent }));
+            if ["s", "l"].contains(&w.width.as_str()) {
+                win.push(format!("w-{}", w.width));
+            }
+            let mut s = state(&w.title, &w.subtitle, &win.iter().map(String::as_str).collect::<Vec<_>>(), &w.blocks);
+            let classes = s["classes"].as_array_mut().unwrap();
+            let mut extra: Vec<String> = Vec::new();
+            if !w.switch.is_empty() {
+                extra.push("#w_switch.on".into());
+                for (i, t) in w.switch.iter().enumerate() {
+                    extra.push(format!("#sw{i}.on"));
+                    if t.active {
+                        extra.push(format!("#sw{i}.active"));
+                    }
+                }
+            }
+            if w.back.is_some() {
+                extra.push("#win_back.on".into());
+            }
+            if !w.footer.is_empty() {
+                extra.push("#w_foot.on".into());
+            }
+            if w.pager.is_some() {
+                extra.push("#w_pager.on".into());
+            }
+            classes.extend(extra.into_iter().map(serde_json::Value::from));
+            let vars = s["vars"].as_object_mut().unwrap();
+            for (i, t) in w.switch.iter().enumerate() {
+                vars.insert(format!("sw{i}"), t.label.clone().into());
+            }
+            vars.insert("w_foot".into(), w.footer.clone().into());
+            if let Some(p) = &w.pager {
+                vars.insert("w_page".into(), p.label.clone().into());
+            }
+            std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        }
         for (name, title, sub, win, rows) in [
             ("1-rifles-ct", "Your loadout", "Counter-Terrorist", vec!["th-ct", "acc-blue", "w-l"], rifles.clone()),
             ("2-rifles-t", "Your loadout", "Terrorist", vec!["th-t", "acc-orange", "w-l"], rifles),
