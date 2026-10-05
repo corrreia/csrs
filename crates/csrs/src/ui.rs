@@ -30,7 +30,8 @@
 //!
 //! Pool sizes (extra items are dropped): 6 tabs, 8 chips, 8 tiles, 10 rows with 2
 //! buttons each, 8 grid rows of 4 cells, 4 columns of 3 pictures, 3 header
-//! switch segments, 4 status segments, 8 info lines, 4 toasts, 5 prompt options.
+//! switch segments, 4 status segments, 8 info lines, 4 toasts, 5 prompt options;
+//! blocks: 10 rows of 6 in the window, and 3 overlays of 6 rows of 6.
 //!
 //! A window, banner or prompt can take a side's look with `.team(Side::T)`:
 //! warm sand and the T emblem, or steel blue and the CT one. Weapon pictures
@@ -99,9 +100,14 @@ pub fn close_prompt(p: Player) -> bool {
     op(p, UI_CLOSE_PROMPT)
 }
 
-/// Hides your overlay (not another plugin's).
+/// Hides your overlays (not another plugin's).
 pub fn close_overlay(p: Player) -> bool {
     op(p, UI_CLOSE_OVERLAY)
+}
+
+/// Hides one of your overlays ([`Overlay::named`]).
+pub fn close_overlay_named(p: Player, name: &str) -> bool {
+    send(p, UI_CLOSE_OVERLAY, &name.to_string())
 }
 
 /// Opens the `!menu` hub for the player (chat menu without the kit).
@@ -518,6 +524,13 @@ impl Block {
         b.0.percent = percent;
         b
     }
+    /// A round gauge filled to `percent` (0..=100), `value` in the middle and
+    /// `label` under it: timers, cooldowns.
+    pub fn dial(value: impl Into<String>, label: impl Into<String>, percent: f32) -> Block {
+        let mut b = Block::of("dial", value).subtitle(label);
+        b.0.percent = percent;
+        b
+    }
     /// Only a picture.
     pub fn image(image: String) -> Block {
         Block::of("image", "").picture(image)
@@ -755,9 +768,11 @@ pub enum Place {
 
 /// Blocks outside the window, anywhere on screen: a scoreboard, a round
 /// timer, a side menu, a widget that stays up while playing. Up to 6 rows of
-/// 6 [`Block`]s, styled the same way. One per player at a time (the last
-/// plugin to show one owns it), independent of the window; it needs the
-/// addon build that has it (older copies show nothing).
+/// 6 [`Block`]s, styled the same way. Three can be up at once for a player,
+/// independent of the window: showing one replaces your overlay of the same
+/// name ([`Overlay::named`]), else takes a free slot, else the one shown the
+/// longest. It needs an addon build that has it (older copies show nothing,
+/// or only the first slot).
 ///
 /// ```ignore
 /// Overlay::new().place(Place::TopRight).width(Width::Small).panel().team(Side::T)
@@ -770,6 +785,10 @@ pub struct Overlay(spec::Overlay);
 impl Overlay {
     pub fn new() -> Overlay {
         Overlay::default()
+    }
+    /// A name to tell your overlays apart (a site badge and a timer).
+    pub fn named(name: impl Into<String>) -> Overlay {
+        Overlay(spec::Overlay { name: name.into(), ..Default::default() })
     }
     pub fn place(mut self, place: Place) -> Overlay {
         self.0.place = match place {

@@ -642,6 +642,7 @@ def _(s: Server):
     expect(st.has("win", "fb-blocks"), "older addons get the blocks as rows")
     expect(st.on("ov") and st.has("ov", "ov-tr") and st.has("ov", "ov-panel") and st.has("ov", "th-ct"), "the overlay: top right, a surface, the CT look")
     expect(st.on("or0") and st.has("o0_0", "k-stat") and st.text("ot0_0") == "1:12" and st.has("o0_0", "text-amber-300"), "its block")
+    expect(st.on("ov1") and st.has("ov1", "ov-l") and st.has("p0_0", "k-dial") and st.has("p0_0", "bar-12") and st.text("pt0_0") == "0:35", "a second overlay (named) in its own slot: a dial at 60%")
     for button, call in (("b1_1", "t_click block galil"), ("b2_0", "t_click block half"), ("o0_0", "t_click overlay bomb")):
         s.click(button)
         eq(last_call(s), call, "click on %s" % button)
@@ -649,7 +650,7 @@ def _(s: Server):
     s.click("b0_0", "b2_1")
     eq(len(s.calls()), before, "a heading and a spacer do nothing")
     st = s.read("cr_uitest_clear %d" % s.slot)
-    expect(not st.on("ov"), "the overlay is taken down again")
+    expect(not st.on("ov") and not st.on("ov1"), "the overlays are taken down again")
 
 
 @check("api: specs, light listing, computed choices on request")

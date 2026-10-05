@@ -24,9 +24,9 @@ pub const UI_OPEN_HUB: u32 = 13;
 /// Opens the form of one of the calling plugin's actions for the player
 /// (payload: `(action, args)`), as typing its command without arguments does.
 pub const UI_START_ACTION: u32 = 14;
-/// Shows the calling plugin's overlay for the player ([`Overlay`]).
+/// Shows one of the calling plugin's overlays for the player ([`Overlay`]).
 pub const UI_OVERLAY: u32 = 15;
-/// Hides the calling plugin's overlay.
+/// Hides the calling plugin's overlays (payload: the name, "" or none = all of them).
 pub const UI_CLOSE_OVERLAY: u32 = 16;
 
 /// Export every plugin can provide to put tiles on the `!menu` hub
@@ -57,7 +57,9 @@ pub const COLUMN_ITEMS: usize = 3;
 /// The window's blocks (`Window::blocks`): rows, and cells in each row.
 pub const BLOCK_ROWS: usize = 10;
 pub const BLOCK_COLS: usize = 6;
-/// The overlay's blocks: rows, and cells in each row.
+/// Overlays on screen at once (each its own pool of blocks).
+pub const OVERLAY_SLOTS: usize = 3;
+/// An overlay's blocks: rows, and cells in each row.
 pub const OVERLAY_ROWS: usize = 6;
 pub const OVERLAY_COLS: usize = 6;
 /// Where an overlay sits: corners, edges' middles and the centre.
@@ -65,7 +67,7 @@ pub const OVERLAY_PLACES: [&str; 9] = ["tl", "t", "tr", "l", "c", "r", "bl", "b"
 /// Overlay widths: 320, 480, 720 and 960 px.
 pub const OVERLAY_WIDTHS: [&str; 4] = ["s", "m", "l", "xl"];
 /// What a block can be (`Block::kind`; "" is a button).
-pub const BLOCK_KINDS: [&str; 11] = ["button", "card", "tile", "text", "heading", "stat", "bar", "image", "chip", "spacer", "divider"];
+pub const BLOCK_KINDS: [&str; 12] = ["button", "card", "tile", "text", "heading", "stat", "bar", "dial", "image", "chip", "spacer", "divider"];
 
 /// Themes a window, banner or prompt can take (`theme`): the two sides.
 pub const THEMES: [&str; 2] = ["t", "ct"];
@@ -191,7 +193,7 @@ pub struct Block {
     pub badge: String,
     /// Picture class without `ic-` (see `Tile::image`).
     pub image: String,
-    /// Fill of a "bar", 0..=100.
+    /// Fill of a "bar" or a "dial", 0..=100.
     pub percent: f32,
     /// Utility classes, space separated.
     pub class: String,
@@ -279,11 +281,15 @@ impl Default for Window {
 }
 
 /// Blocks outside the window, anywhere on screen: a scoreboard, a timer, a
-/// side menu, a widget that stays up during rounds. One per player at a time
-/// (the last plugin to show one owns it), independent of the window.
+/// side menu, a widget that stays up during rounds. Up to [`OVERLAY_SLOTS`]
+/// at once per player, independent of the window: showing one replaces the
+/// plugin's overlay of the same `name`, else takes a free slot, else the one
+/// shown the longest.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Overlay {
+    /// Tells a plugin's overlays apart ("" for a plugin with one).
+    pub name: String,
     /// One of [`OVERLAY_PLACES`] ("" = "c").
     pub place: String,
     /// One of [`OVERLAY_WIDTHS`] ("" = "m").

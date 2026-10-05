@@ -378,7 +378,7 @@
 	width: 100%;
 	height: 56px;
 	margin-top: 14px;
-	background-size: contains;
+	background-size: auto 100%;
 }
 
 /* Big text in place of a picture (tiles without an image). */
@@ -485,7 +485,7 @@
 	height: 38px;
 	vertical-align: center;
 	margin-right: 10px;
-	background-size: contains;
+	background-size: auto 100%;
 	background-position: 50% 50%;
 	background-repeat: no-repeat;
 }
@@ -1102,7 +1102,7 @@
 	height: 46px;
 	margin-right: 12px;
 	vertical-align: center;
-	background-size: contains;
+	background-size: auto 100%;
 	background-position: 50% 50%;
 	background-repeat: no-repeat;
 }
@@ -1358,7 +1358,7 @@
 	width: 100%;
 	height: 100px;
 	margin-top: -8px;
-	background-size: contains;
+	background-size: auto 100%;
 	background-position: 50% 50%;
 	background-repeat: no-repeat;
 	transform: translateY( 0px ) rotateZ( 0deg );
@@ -1443,7 +1443,7 @@
 	height: 62px;
 	margin-right: 18px;
 	vertical-align: center;
-	background-size: contains;
+	background-size: auto 100%;
 	background-position: 50% 50%;
 	background-repeat: no-repeat;
 }
@@ -1472,7 +1472,7 @@
 	height: 34px;
 	margin: 0px 10px 8px 0px;
 	vertical-align: top;
-	background-size: contains;
+	background-size: auto 100%;
 	background-position: 50% 50%;
 	background-repeat: no-repeat;
 }
@@ -1520,7 +1520,7 @@
 	height: 48px;
 	horizontal-align: center;
 	margin-top: 12px;
-	background-size: contains;
+	background-size: auto 100%;
 	background-position: 50% 50%;
 	background-repeat: no-repeat;
 	transition-property: pre-transform-scale2d, transform;
@@ -1621,7 +1621,7 @@
 	visibility: collapse;
 	width: 100%;
 	height: 100%;
-	background-size: contains;
+	background-size: auto 100%;
 	background-position: 50% 50%;
 	background-repeat: no-repeat;
 }
@@ -1773,6 +1773,16 @@
 .k-bar .bk-title { width: 75%; font-size: 15px; }
 .k-bar .bk-badge { margin: 0px; padding: 0px; background-color: #00000000; color: #e8ecf0; font-size: 15px; }
 .k-bar .bk-track { visibility: visible; }
+
+/* dial: a round gauge filled to the bar's step (timers, cooldowns), the
+   value in the middle and the label under it */
+.bk-dial { visibility: collapse; width: 64px; height: 64px; horizontal-align: center; margin-top: 10px; border-radius: 50%; background-color: #ffffff14; }
+.bk-dial-fill { width: 100%; height: 100%; border-radius: 50%; background-color: #5fb8a4; clip: radial( 50% 50%, 0deg, 0deg ); transition-property: clip; transition-duration: 0.3s; }
+.k-dial { height: 112px; background-color: #161b22; border-width: 1px; border-color: #ffffff12; }
+.k-dial .bk-dial { visibility: visible; }
+.k-dial .bk-body { vertical-align: top; margin-top: 30px; }
+.k-dial .bk-title { text-align: center; color: #ffffff; font-family: Stratum2 Medium Condensed; font-size: 20px; }
+.k-dial .bk-sub { margin-top: 30px; text-align: center; color: #8b96a1; letter-spacing: 1px; text-transform: uppercase; }
 
 /* image: only the picture */
 .k-image { height: 120px; }

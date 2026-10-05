@@ -1862,6 +1862,7 @@ img-center
 img-contain
 img-cover
 img-fill
+img-fit-width
 img-grayscale
 img-h-10
 img-h-12

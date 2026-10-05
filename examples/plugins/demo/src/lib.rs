@@ -332,6 +332,7 @@ fn blocks_screen(_ctx: &mut Ctx, p: Player, n: u8) {
             .blocks("gap-2", [Block::stat("1:12", "Bomb").class("text-amber-300"), Block::stat("3", "Alive"), Block::stat("2", "Enemies").class("text-red-400")])
             .blocks("mt-2", [Block::bar("Defuse", "62%", 62.0).side(Side::Ct)])
             .show(p);
+        Overlay::named("dial").place(Place::Left).width(Width::Small).blocks("", [Block::dial("0:35", "Bomb", 60.0)]).show(p);
         return;
     }
     let tabs = ["Loadout CT", "Loadout T", "Stats", "Free style", "Overlay"];

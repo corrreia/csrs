@@ -307,7 +307,7 @@ lays out a screen from rows of blocks (up to 10 rows of 6), styled with
 screen: the addon ships the blocks and every class once, and the server
 only switches classes on. Kinds give a block its parts: `Block::button`,
 `card` (a picture above its name), `tile` (a picture filling it), `text`,
-`heading`, `stat`, `bar`, `image`, `chip`, `spacer`, `divider`; then
+`heading`, `stat`, `bar`, `dial` (a round gauge: timers, cooldowns), `image`, `chip`, `spacer`, `divider`; then
 `.subtitle`, `.badge`, `.weapon` / `.map` / `.icon` / `.picture`, `.primary()`,
 `.danger()`, `.tone(..)`, `.side(..)`, `.active(..)`, `.disabled(..)`,
 `.on_click(..)` and `.class("...")`.
@@ -334,7 +334,7 @@ Window::new("Pick a rifle").team(Side::Ct)
 | colours (50..950, plus `t-*` and `ct-*` for the sides, `white`, `black`) | `bg-rose-600`, `bg-black/50`, `bg-slate-900/70`, `text-amber-300`, `border-ct-400`, `img-tint-emerald-400`, `badge-red-600` |
 | borders, corners, shadow | `border`, `border-2`, `border-l-4`, `border-dashed`, `rounded-xl`, `rounded-t-lg`, `rounded-full`, `shadow-lg`, `shadow-inner` |
 | text (the title; `sub-*` sizes the line under it) | `text-2xl`, `font-black`, `font-condensed`, `uppercase`, `tracking-widest`, `text-center`, `truncate`, `wrap`, `sub-sm` |
-| picture | `img-contain`, `img-cover`, `img-h-16`, `img-left`, `img-top`, `img-grayscale`, `img-opacity-50` |
+| picture | `img-cover` / `img-contain` (fit the height), `img-fit-width`, `img-h-16`, `img-left`, `img-top`, `img-grayscale`, `img-opacity-50` |
 | effects | `opacity-60`, `grayscale`, `brightness-125`, `scale-105`, `glow`, `no-glow`, `blur-sm`, `duration-300` |
 | states | `hover:` (bg, text, border, opacity, scale, brightness, glow, picture), `active:scale-95` (pressed), `selected:` (bg, border; on `.active(true)`) |
 | rows (`blocks("...")`) | `gap-4`, `mt-6`, `mb-2`, `justify-center` / `justify-end` (with fixed widths), `items-center` |
@@ -358,12 +358,15 @@ Players with an older copy of the addon see the blocks as list rows.
 a scoreboard, a round timer, a side menu, a widget that stays up while
 playing. It is placed with `.place(Place::TopRight)` (corners, edges'
 middles, the centre, all clear of the game's radar, scores, kill feed and
-weapon list) and sized with `.width(Width::Small)` / `.wide()`. It is bare
+weapon list) and sized with `.width(Width::Small)` / `.wide()`. Three can be
+up at once: showing one replaces your overlay of the same name
+(`Overlay::named("timer")`; `ui::close_overlay_named`), else takes a free
+slot, else the one shown the longest. It is bare
 by default (only the blocks show); `.panel()` gives it a window's surface,
 and `.team(..)` / `.accent(..)` colour it. `.clickable()` gives a cursor
 (the player can't move or shoot while it is up), and `.secs(..)` hides it
-after a while. There is one per player, independent of the window, and
-`ui::close_overlay(p)` hides yours. Older copies of the addon show nothing.
+after a while. They are independent of the window, and `ui::close_overlay(p)`
+hides yours. Older copies of the addon show nothing.
 
 ```rust
 Overlay::new().place(Place::TopRight).width(Width::Small).panel().team(Side::T)

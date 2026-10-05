@@ -16,13 +16,16 @@ file, so a utility always wins over the kit's own look.
 """
 
 BLOCK_ROWS, BLOCK_COLS = 10, 6
-# The overlay (ui::Overlay): blocks outside the window, anywhere on screen.
+# The overlays (ui::Overlay): blocks outside the window, anywhere on screen.
+# Three at once (container id, prefix of its rows, cells and texts), each
+# owned by one plugin's overlay.
 OVERLAY_ROWS, OVERLAY_COLS = 6, 6
+OVERLAY_POOLS = [("ov", "o"), ("ov1", "p"), ("ov2", "q")]
 OVERLAY_PLACES = "tl t tr l c r bl b br".split()
 OVERLAY_WIDTHS = {"s": 320, "m": 480, "l": 720, "xl": 960}
 FLOW_UNITS = 60  # w-1/2 = fw-30, w-1/3 = fw-20, w-1/5 = fw-12, w-1/12 = fw-5
 
-KINDS = "button card tile text heading stat bar image chip spacer divider".split()
+KINDS = "button card tile text heading stat bar dial image chip spacer divider".split()
 CELL_TONES = "primary danger good bad warn info muted t ct".split()
 STATES = "on active disabled inert has-img has-title has-sub has-badge".split()
 BAR_STEPS = 20
@@ -102,7 +105,8 @@ def pool(p, rows, cols):
         cells = "".join(
             f'<Button id="{p}{r}_{c}" class="bk"><Panel id="{p}{r}_{c}_img" class="bk-img" /><Panel class="bk-shade" />'
             f'<Panel class="bk-glow" /><Panel class="bk-body">{lbl(f"{p}t{r}_{c}", "bk-title")}{lbl(f"{p}s{r}_{c}", "bk-sub")}</Panel>'
-            f'{lbl(f"{p}b{r}_{c}", "bk-badge")}<Panel class="bk-track"><Panel class="bk-fill" /></Panel><Panel class="bk-check" /></Button>'
+            f'{lbl(f"{p}b{r}_{c}", "bk-badge")}<Panel class="bk-track"><Panel class="bk-fill" /></Panel>'
+            f'<Panel class="bk-dial"><Panel class="bk-dial-fill" /></Panel><Panel class="bk-check" /></Button>'
             for c in range(cols))
         o.append(f'\t<Panel id="{p}r{r}" class="bkr">{cells}</Panel>')
     return o
@@ -114,8 +118,11 @@ def xml():
 
 
 def overlay_xml():
-    """The overlay's pool, on its own, outside the window."""
-    return ['<Panel id="ov" class="ui-blocks ui-ov" hittest="false">'] + pool("o", OVERLAY_ROWS, OVERLAY_COLS) + ['</Panel>']
+    """The overlays' pools, on their own, outside the window."""
+    o = []
+    for cid, p in OVERLAY_POOLS:
+        o += [f'<Panel id="{cid}" class="ui-blocks ui-ov" hittest="false">'] + pool(p, OVERLAY_ROWS, OVERLAY_COLS) + ['</Panel>']
+    return o
 
 
 def glow(col):
@@ -149,6 +156,7 @@ def look(accents, themes, tone_tiles):
             f"{a} .k-button.active {{ background-color: {col}33; }}",
             f"{a} .k-chip.active {{ background-color: {col}; }}",
             f"{a} .bk-fill {{ background-color: {col}; }}",
+            f"{a} .bk-dial-fill {{ background-color: {col}; }}",
             f"{a} .bk-check {{ background-color: {col}; }}",
             f"{a} .bk-glow {{ background-color: {glow(col)}; }}",
             f"{a} .bk.tone-primary {{ background-color: {col}55; border-color: {col}; }}",
@@ -163,6 +171,7 @@ def look(accents, themes, tone_tiles):
             f"{x} .k-button.active {{ background-color: {m}33; }}",
             f"{x} .k-chip.active {{ background-color: {m}; }}",
             f"{x} .bk-fill {{ background-color: {m}; }}",
+            f"{x} .bk-dial-fill {{ background-color: {m}; }}",
             f"{x} .bk-check {{ background-color: {m}; }}",
             f"{x} .bk-glow {{ background-color: {glow(m)}; }}",
             f"{x} .bk.tone-primary {{ background-color: {m}55; border-color: {m}; }}",
@@ -182,11 +191,15 @@ def look(accents, themes, tone_tiles):
             f"{t} {{ background-color: gradient( linear, 0% 0%, 0% 100%, from( {bg} ), to( {bg}cc ) ); border-color: {col}66; }}",
             f"{t} .bk-glow {{ background-color: {glow(col)}; }}",
             f"{t} .bk-fill {{ background-color: {col}; }}",
+            f"{t} .bk-dial-fill {{ background-color: {col}; }}",
             f".bk.tone-{name} .bk-title {{ color: {col if name not in themes else '#ffffff'}; }}",
         ]
     css.append("")
     for s in range(BAR_STEPS + 1):
         css.append(f".bk.bar-{s} .bk-fill {{ clip: rect( 0%, {s * 100 // BAR_STEPS}%, 100%, 0% ); }}")
+    # The dial (k-dial) takes the same steps as a swept sector.
+    for s in range(BAR_STEPS + 1):
+        css.append(f".bk.bar-{s} .bk-dial-fill {{ clip: radial( 50% 50%, 0deg, {s * 360 // BAR_STEPS}deg ); }}")
     return css
 
 
@@ -353,7 +366,10 @@ def utilities(themes):
         u(f"sub-mt-{k}", f"margin-top: {px}px;", " .bk-sub")
 
     # The picture.
-    u("img-contain", "background-size: contains;", " .bk-img")
+    # `contains` doesn't scale the game's weapon renders in this HUD: fit by
+    # height (the pictures are wider than tall) or by width, explicitly.
+    u("img-contain", "background-size: auto 100%;", " .bk-img")
+    u("img-fit-width", "background-size: 100% auto;", " .bk-img")
     u("img-cover", "background-size: auto 100%;", " .bk-img")
     u("img-fill", "background-size: 100% 100%;", " .bk-img")
     for k, v in (("top", "top"), ("center", "center"), ("bottom", "bottom")):

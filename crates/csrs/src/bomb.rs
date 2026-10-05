@@ -358,7 +358,7 @@ pub fn site_overlay(site: &str, side: Option<crate::teams::Side>, title: &str, s
         Some(Side::Ct) => "ct-400",
         None => "slate-300",
     };
-    let mut o = Overlay::new().place(Place::Top).width(Width::Medium).panel();
+    let mut o = Overlay::named("site").place(Place::Top).width(Width::Medium).panel();
     if let Some(s) = side {
         o = o.team(s);
     }
