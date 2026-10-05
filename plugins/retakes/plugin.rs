@@ -58,9 +58,6 @@ fn loaded(ctx: &mut Ctx) {
     // The spawn cache survives hot reloads: read the files again.
     state::forget_spawns(ctx);
     colors::set_prefix(&cfg.chat_prefix);
-    if state::active(ctx) {
-        round::show_info(ctx);
-    }
 }
 
 #[on_config_change]
@@ -238,7 +235,7 @@ mod tests {
     fn actions_are_translated() {
         let (en, pt) = (keys(EN), keys(PT));
         let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
-        assert!(names.len() >= 14, "{names:?}");
+        assert!(names.len() >= 12, "{names:?}");
         for name in &names {
             for k in [format!("action.{name}"), format!("action.{name}.summary")] {
                 assert!(en.contains(&k) && pt.contains(&k), "missing translation {k}");
@@ -381,17 +378,15 @@ mod tests {
         assert_eq!(t.run(|ctx| Prefs::load(ctx, state::PREFS, p)).sniper_choice(), SniperPref::None, "the old name still works");
         // !guns opens the menu (no UI kit in the fake server: a chat menu).
         assert!(t.action(p, "guns", &[]).ok);
-        // The queue needs retakes on.
-        assert!(!t.action(p, "retakejoin", &[]).ok);
+        // The queue is the game's team menu: spectators sits out, a side joins.
         let admin = t.player("Admin");
         t.op(admin);
         write_spawns(&t, &site_a());
         assert!(t.action(admin, "retakes", &[]).ok);
-        assert!(t.action(p, "retakeleave", &[]).ok);
-        assert!(t.run(|ctx| state::load(ctx).roster.is_watching(&key)));
-        let out = t.action(p, "retakejoin", &[]);
-        assert!(out.ok, "{}", out.message);
-        assert!(t.run(|ctx| state::load(ctx).roster.position(&key).is_some()));
+        t.command(p, "jointeam 1");
+        assert!(t.run(|ctx| state::load(ctx).roster.is_watching(&key)), "spectators: sitting out");
+        t.command(p, "jointeam 3");
+        assert!(t.run(|ctx| state::load(ctx).roster.position(&key).is_some()), "a side: in the queue");
     }
 
     #[test]

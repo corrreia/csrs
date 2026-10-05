@@ -26,7 +26,10 @@
 //! localized text ([`site_token`]: "Retake Site A!", "Defend Site A!", which
 //! CS2 ships in every client language) as a centre print, so it looks and
 //! reads like Valve's retakes; [`BadgeStyle::Html`] draws the bombsite
-//! picture and the plugin's own text in the side's colour ([`site_html`]).
+//! picture and the plugin's own text in the side's colour ([`site_html`]);
+//! [`BadgeStyle::Overlay`] (the default) puts the site at the top of the
+//! screen in the UI kit, the letter big in the side's look ([`site_overlay`]),
+//! and falls back to the vanilla text for players without the kit.
 //!
 //! Modelled on cs2-instadefuse and cs2-instaplant (B3none, GPL-3.0),
 //! CS2InstantDefuse (LordFetznschaedl, GPL-3.0), Instant-Defuse (eyal282,
@@ -283,9 +286,12 @@ pub fn site_token(site: &str, role: SiteRole) -> Option<&'static str> {
 /// How the site badge looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BadgeStyle {
+    /// [`site_overlay`]: the UI kit's overlay at the top of the screen (the
+    /// vanilla text for players without the kit).
+    #[default]
+    Overlay,
     /// The game's own text ([`site_token`]) as a centre print, in each
     /// player's language; the plugin's text where there is no token.
-    #[default]
     Vanilla,
     /// [`site_html`]: the site's picture, the plugin's title in the side's
     /// colour and a line under it.
@@ -293,9 +299,11 @@ pub enum BadgeStyle {
 }
 
 impl BadgeStyle {
-    /// `"vanilla"` (also `"valve"`, `"game"`) or `"html"` (also `"picture"`, `"custom"`).
+    /// `"overlay"` (also `"kit"`, `"ui"`), `"vanilla"` (also `"valve"`,
+    /// `"game"`) or `"html"` (also `"picture"`, `"custom"`).
     pub fn parse(raw: &str) -> Option<BadgeStyle> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "overlay" | "kit" | "ui" => Some(BadgeStyle::Overlay),
             "vanilla" | "valve" | "game" => Some(BadgeStyle::Vanilla),
             "html" | "picture" | "custom" => Some(BadgeStyle::Html),
             _ => None,
@@ -316,8 +324,8 @@ pub enum Badge {
 /// and `image`.
 pub fn site_badge(style: BadgeStyle, site: &str, role: SiteRole, title: &str, sub: &str, image: &str) -> Badge {
     match (style, site_token(site, role)) {
-        (BadgeStyle::Vanilla, Some(token)) => Badge::Center(token.to_string()),
-        (BadgeStyle::Vanilla, None) => Badge::Center(title.to_string()),
+        (BadgeStyle::Vanilla | BadgeStyle::Overlay, Some(token)) => Badge::Center(token.to_string()),
+        (BadgeStyle::Vanilla | BadgeStyle::Overlay, None) => Badge::Center(title.to_string()),
         (BadgeStyle::Html, _) => Badge::Html(site_html(site, matches!(role, SiteRole::Defend | SiteRole::Attack), title, sub, image)),
     }
 }
@@ -326,12 +334,41 @@ pub fn site_badge(style: BadgeStyle, site: &str, role: SiteRole, title: &str, su
 /// print stays a few seconds, so send it again to keep it up).
 #[allow(clippy::too_many_arguments)]
 pub fn show_site(p: crate::Player, style: BadgeStyle, site: &str, role: SiteRole, title: &str, sub: &str, image: &str, secs: i32) {
+    if style == BadgeStyle::Overlay && crate::ui::enabled(p) {
+        site_overlay(site, crate::teams::side_of(p), title, sub).secs(secs.max(1) as f32).show(p);
+        return;
+    }
     match site_badge(style, site, role, title, sub, image) {
         Badge::Center(text) => p.print_center(text),
         Badge::Html(html) => {
             p.print_center_html(html, secs);
         }
     }
+}
+
+/// The site at the top of the screen, in the UI kit: the letter big in the
+/// side's colour beside `title` ("Retake B") and `sub` (the round type, the
+/// players), on the side's look (`side`: the player's side, `None` watching).
+pub fn site_overlay(site: &str, side: Option<crate::teams::Side>, title: &str, sub: &str) -> crate::ui::Overlay {
+    use crate::teams::Side;
+    use crate::ui::{Block, Overlay, Place, Width};
+    let letter = site.trim().to_ascii_uppercase();
+    let colour = match side {
+        Some(Side::T) => "t-400",
+        Some(Side::Ct) => "ct-400",
+        None => "slate-300",
+    };
+    let mut o = Overlay::new().place(Place::Top).width(Width::Medium).panel();
+    if let Some(s) = side {
+        o = o.team(s);
+    }
+    o.blocks(
+        "items-center gap-4",
+        [
+            Block::text(letter).class(&format!("w-20 text-6xl font-black font-condensed text-center text-{colour}")),
+            Block::text(title).subtitle(sub).class("content-center text-3xl font-condensed uppercase tracking-wide text-white sub-base"),
+        ],
+    )
 }
 
 /// Center-screen HTML for "this round is about site A": the site's picture
@@ -426,5 +463,8 @@ mod tests {
         assert_eq!(BadgeStyle::parse(" Vanilla "), Some(BadgeStyle::Vanilla));
         assert_eq!(BadgeStyle::parse("html"), Some(BadgeStyle::Html));
         assert_eq!(BadgeStyle::parse("x"), None);
+        assert_eq!(BadgeStyle::parse("overlay"), Some(BadgeStyle::Overlay));
+        assert_eq!(BadgeStyle::default(), BadgeStyle::Overlay);
+        assert_eq!(site_badge(BadgeStyle::Overlay, "A", SiteRole::Defend, "Defend A", "", ""), Badge::Center("#GameUI_Retake_DefendA".into()), "without the kit: the vanilla text");
     }
 }

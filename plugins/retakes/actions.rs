@@ -2,18 +2,18 @@
 //! UI form, `POST /api/retakes/<name>`), the `!menu` tiles and the jointeam
 //! listener that keeps the teams in the queue's hands.
 //!
-//! Groups: `mode` (start / stop), `play` (players: guns, AWP, queue, points),
-//! `admin` (site, scramble, the spawn editor).
+//! Groups: `mode` (start / stop), `play` (players: the guns menu; `!gun` and
+//! `!awp` are chat shortcuts into it), `admin` (site, scramble, the spawn
+//! editor). Joining and sitting out are the game's own team menu (`jointeam`).
 
 use csrs::action::{Choice, Link, Row, View};
 use csrs::cfgfile;
 use csrs::prelude::*;
 use csrs::spawns::{self, MarkerStyle, Spot, SpotTeam};
-use csrs::teams::{self, Joined, Side, TeamChoice, stable_key as key};
+use csrs::teams::{self, Side, TeamChoice, stable_key as key};
 use csrs::ui::{Image, MenuEntry};
 use csrs::guns;
 
-use crate::round;
 use crate::settings;
 use crate::state::{self, MARKERS, PLANTER, PREFS, SITES, Session, announce, announce_except, tr};
 
@@ -77,7 +77,6 @@ pub fn stop(ctx: &Ctx) -> bool {
         return false;
     }
     state::save(ctx, &Session::default());
-    round::clear_info(ctx);
     // At shutdown the game is going away: don't touch it.
     if !ctx.is_shutdown() {
         cfgfile::exec(ctx, &settings::get(ctx).exit_cfg, DEFAULT_EXIT);
@@ -147,7 +146,7 @@ fn guns(ctx: &mut Ctx) -> Result<String, String> {
 
 /// Choose a weapon by name: it becomes your choice on every round type that
 /// hands it out (`!gun ak`, `!gun deagle ct`, `!gun awp`).
-#[action(group = "play", permission = "retakes.use", image = "w-ak47", order = 11, player_only, title = "Choose a weapon")]
+#[action(group = "play", permission = "retakes.use", image = "w-ak47", order = 11, player_only, title = "Choose a weapon", hidden = "ui")]
 fn gun(
     ctx: &mut Ctx,
     #[param(title = "Weapon", presets_from = "gun_choices")] weapon: String,
@@ -169,50 +168,10 @@ fn guns_click(ctx: &mut Ctx, c: guns::Click) {
 }
 
 /// The sniper rifle you want when one is handed out (one per team on full buys).
-#[action(group = "play", permission = "retakes.use", image = "w-awp", order = 12, player_only, title = "Sniper", aliases = "retakeawp,sniper")]
+#[action(group = "play", permission = "retakes.use", image = "w-awp", order = 12, player_only, title = "Sniper", aliases = "retakeawp,sniper", hidden = "ui")]
 fn awp(ctx: &mut Ctx, #[param(title = "Sniper (skip: switch the AWP)", choices = "none,awp,ssg08,any")] choice: Option<String>) -> Result<String, String> {
     let p = me(ctx)?;
     guns::sniper(ctx, p, &guns_menu(ctx), choice.as_deref())
-}
-
-/// Join the queue: you play from the next round with a free seat.
-#[action(group = "play", permission = "retakes.use", image = "i-join_queue", order = 13, player_only, title = "Play")]
-fn retakejoin(ctx: &mut Ctx) -> Result<String, String> {
-    let p = me(ctx)?;
-    let mut s = require_on(ctx)?;
-    let Joined::Waiting(pos) = s.roster.join(key(p), false) else { return Err(tr(ctx, "already_playing", &[])) };
-    let total = s.roster.waiting.len();
-    state::save(ctx, &s);
-    round::show_info(ctx);
-    Ok(tr(ctx, "queue_joined", &[("pos", &pos.to_string()), ("total", &total.to_string())]))
-}
-
-/// Sit out: watch from the spectators until you join again.
-#[action(group = "play", permission = "retakes.use", image = "i-group_queue", order = 14, player_only, title = "Sit out")]
-fn retakeleave(ctx: &mut Ctx) -> Result<String, String> {
-    let p = me(ctx)?;
-    let mut s = require_on(ctx)?;
-    s.roster.sit_out(key(p));
-    state::save(ctx, &s);
-    teams::to_spectator(p);
-    round::show_info(ctx);
-    Ok(tr(ctx, "sitting_out", &[]))
-}
-
-/// Points of this session: kills, assists, defuses and round wins.
-#[view(group = "play", permission = "retakes.use", image = "i-leader", order = 15, title = "Points")]
-fn retakestats(ctx: &mut Ctx) -> View {
-    let s = state::load(ctx);
-    let v = View::new(tr(ctx, "view_stats", &[]));
-    let ranking = s.stats.ranking();
-    if ranking.is_empty() {
-        return v.empty(tr(ctx, "view_stats_empty", &[]));
-    }
-    v.rows(ranking.into_iter().enumerate().filter_map(|(i, id)| {
-        let l = s.stats.get(id)?;
-        let sub = tr(ctx, "view_stats_line", &[("kills", &l.kills.to_string()), ("deaths", &l.deaths.to_string()), ("assists", &l.assists.to_string()), ("defuses", &l.objectives.to_string())]);
-        Some(Row::new(format!("#{} {}", i + 1, l.name)).subtitle(sub).meta(l.points.to_string()).field("points", l.points))
-    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -427,7 +386,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
             v.push(MenuEntry::action(t("hub_start", &[]), "retakes").id("retakes").subtitle(sub).icon("bomb_c4").mode().highlight(!sites.is_empty() && people >= 2).order(12));
         }
     } else {
-        // The players' page: guns, AWP, queue, points; the subtitle says where you are.
+        // The guns menu; the subtitle says where you are and what you get.
         let id = key(p);
         let mut parts = Vec::new();
         if let Some(site) = &s.site {
@@ -440,7 +399,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         }
         let side = teams::side_of(p).unwrap_or(Side::T);
         parts.push(guns::summary(ctx, p, &guns_menu(ctx), side));
-        v.push(MenuEntry::group(t("hub_play", &[]), "play").id("play").subtitle(parts.join(" · ")).icon("bomb_c4").highlight(true).order(-5));
+        v.push(MenuEntry::action(t("hub_play", &[]), "guns").id("play").subtitle(parts.join(" · ")).icon("bomb_c4").highlight(true).order(-5));
     }
     // Running retakes and editing spawns: one admin page.
     v.push(MenuEntry::group(t("hub_admin", &[]), "admin").id("admin").subtitle(t("hub_admin_sub", &[])).section("admin").icon("edit").order(45));

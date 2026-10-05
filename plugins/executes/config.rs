@@ -39,10 +39,12 @@ pub struct Settings {
     pub disable_other_site: bool,
     /// Tell the Counter-Terrorists which site is being executed.
     pub tell_ct_site: bool,
-    /// How the site is shown in the middle of the screen at the start of a
-    /// round: "vanilla" (the game's own "Bombsite A!" / "Defend Site A!", in
-    /// each player's language) or "html" (the bombsite picture and our text
-    /// with the scenario's name, in the side's colour).
+    /// How the site is shown at the start of a round: "overlay" (the UI kit,
+    /// at the top of the screen: the site's letter big in the side's look,
+    /// the scenario and the round type; the vanilla text for players without
+    /// the kit), "vanilla" (the game's own "Bombsite A!" / "Defend Site A!",
+    /// in each player's language) or "html" (the bombsite picture and our
+    /// text with the scenario's name, in the side's colour).
     pub center_style: String,
     /// center_style = "html": the picture above the text; {site} is a or b
     /// (file://{images}/... or an http(s) URL; empty: none).
@@ -107,7 +109,7 @@ impl Default for Settings {
             busy_while_playing: true,
             disable_other_site: true,
             tell_ct_site: false,
-            center_style: "vanilla".into(),
+            center_style: "overlay".into(),
             site_image: "file://{images}/icons/ui/map_bombzone_{site}.svg".into(),
             round_time_secs: 0,
             utility_at: "freeze_end".into(),

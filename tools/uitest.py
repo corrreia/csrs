@@ -626,6 +626,32 @@ def _(s: Server):
     s.read("cr_uitest_clear %d" % s.slot)
 
 
+@check("kit: blocks (kinds, utility classes, row shares) and the overlay")
+def _(s: Server):
+    st = s.read("cr_uitest_blocks %d" % s.slot)
+    eq(st.title, "UI test blocks", "window title")
+    expect(st.on("w_blocks") and st.on("br0") and st.on("br3") and not st.on("br4"), "four rows of blocks")
+    expect(st.has("b0_0", "k-heading") and st.text("bt0_0") == "Rifles", "a heading")
+    expect(st.has("b1_0", "k-card") and st.has("b1_0", "active") and st.has("b1_0", "hover-bg-t-700"), "a card: kind, state, a hover: class")
+    expect(st.has("b1_0_img", "ic-w-ak47") and st.text("bs1_0") == "$2700" and st.has("b1_0", "has-sub"), "its picture and line")
+    expect(st.has("b1_1", "bg-black-50") and st.has("b1_1", "rounded-xl"), "Tailwind spelling: bg-black/50")
+    expect(st.has("b1_0", "fw-30") and st.has("b1_1", "fw-30"), "two cards share the row")
+    expect(st.has("b2_0", "fw-30") and st.has("b2_1", "k-spacer") and st.has("b2_1", "fw-30"), "w-1/2 alone: half, a spacer for the rest")
+    expect(not st.has("b2_0", "nonsense"), "an unknown class is left out")
+    expect(st.has("br3", "justify-center") and st.has("b3_0", "w-auto") and st.has("b3_0", "bar-12"), "a centred row: own widths; the bar at 60%")
+    expect(st.has("win", "fb-blocks"), "older addons get the blocks as rows")
+    expect(st.on("ov") and st.has("ov", "ov-tr") and st.has("ov", "ov-panel") and st.has("ov", "th-ct"), "the overlay: top right, a surface, the CT look")
+    expect(st.on("or0") and st.has("o0_0", "k-stat") and st.text("ot0_0") == "1:12" and st.has("o0_0", "text-amber-300"), "its block")
+    for button, call in (("b1_1", "t_click block galil"), ("b2_0", "t_click block half"), ("o0_0", "t_click overlay bomb")):
+        s.click(button)
+        eq(last_call(s), call, "click on %s" % button)
+    before = len(s.calls())
+    s.click("b0_0", "b2_1")
+    eq(len(s.calls()), before, "a heading and a spacer do nothing")
+    st = s.read("cr_uitest_clear %d" % s.slot)
+    expect(not st.on("ov"), "the overlay is taken down again")
+
+
 @check("api: specs, light listing, computed choices on request")
 def _(s: Server):
     code, d = api("GET", "")

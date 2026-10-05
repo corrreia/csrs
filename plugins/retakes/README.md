@@ -33,10 +33,10 @@ hands out weapons for the round type.
   primary and pistol of full buys, plus one sniper choice (none, AWP, scout,
   either) for the rounds that hand one out. The window (UI kit) opens on
   your side, in its look (T sand, CT steel blue): a column per round type
-  the session plays with the pictures of the primary and pistol you get
+  the session plays with small cards of the primary and pistol you get
   (this round's type lit), the sniper switch under them and a small T / CT
-  switch in the header. Clicking a weapon opens its picker: weapon cards
-  (price and type on hover, yours checked) and "Random"; a pick goes back.
+  switch in the header. Clicking a weapon opens its picker: weapon cards,
+  four a row (price and type, yours checked) and "Random"; a pick goes back.
   It offers exactly the settings' lists of that round type and side, so
   what you pick is what you get; a weapon with nothing to choose is a plain
   picture ("Pistol · always"), and each column says what else the
@@ -44,9 +44,12 @@ hands out weapons for the round type.
   menu: side → round type → weapon. Changes count from the next round.
   `!gun <weapon> [t|ct]` sets a weapon everywhere it is offered, `!awp`
   switches the sniper choice.
-- **The site badge.** At the start of a round the site is shown in the
-  middle of the screen for `site_center_secs`. With `site_style = "vanilla"`
-  (the default) it is the game's own text, in each player's language:
+- **The site badge.** At the start of a round the site is shown for
+  `site_center_secs`. With `site_style = "overlay"` (the default) it is a
+  panel at the top of the screen (UI kit): the site's letter big in your
+  side's look beside "Retake B" / "Defend B", the round type and the players
+  alive, kept up to date. Players without the kit get the vanilla text. With
+  `"vanilla"` it is the game's own text, in each player's language:
   "Defend Site A!" for the Ts, "Retake Site A!" for the CTs and "Bomb Site A"
   for spectators (`#GameUI_Retake_DefendA`, `#GameUI_Retake_RetakeA`,
   `#SFUI_BombZoneA`, sent as a centre print the client translates). With
@@ -56,12 +59,11 @@ hands out weapons for the round type.
   else waits in a queue. When CT wins, the CTs with the most points that
   round move to T and everyone else plays CT. When T wins, nobody moves.
   After `scramble_after_t_wins` T wins in a row (default 5), the teams are
-  scrambled. Players can't pick a team themselves: choosing T or CT joins
-  the queue, and choosing spectators sits you out.
+  scrambled. Players can't pick a team themselves: the game's team menu
+  (ESC, or M) is the queue: choosing T or CT joins it, choosing spectators
+  sits you out. Waiting players are told their place in chat every round.
 - **Points.** Kills, headshots, assists, the defuse and round wins give
-  points for the session. The info panel shows your points and rank, the
-  leader, the site, the round type, the T streak and your queue position.
-  `!retakestats` lists everyone.
+  points each round (`points_*`): they decide which CTs move to T.
 - **Server settings.** `cfg/retakes.cfg` runs when retakes starts and
   `cfg/retakes_exit.cfg` when it ends, so admins can edit both.
 - **Game modes.** The start tile is in the shared **Game mode** folder, and
@@ -80,8 +82,6 @@ hands out weapons for the round type.
 | `!guns` | everyone | The guns menu: your weapons per side and round type, and the sniper choice |
 | `!gun <weapon> [t\|ct]` | everyone | A weapon by name (`ak`, `m4a1s`, `deagle`, `awp`...) becomes your choice on every round type that offers it (both sides unless one is given) |
 | `!awp [none\|awp\|ssg08\|any]` | everyone | The sniper rifle you want on rounds that hand one out (no argument: switch the AWP on or off) |
-| `!retakejoin` / `!retakeleave` | everyone | Join the queue / sit out and watch |
-| `!retakestats` | everyone | The session's points (a view) |
 | `!retakesite <a\|b\|random>` | `retakes.admin` | Force the site of the next rounds |
 | `!retakescramble` | `retakes.admin` | Scramble the teams at the next round |
 | `!retakeedit [yes\|no]` | `retakes.admin` | Spawn markers: T orange, CT blue, planter red and taller |
@@ -103,8 +103,8 @@ you choose something else.
 **`!menu` tiles.** While retakes is off, there is a **Retakes** tile in
 *Game mode*. It is lit when the map has spawns and two or more people are on.
 While retakes is on, there is a **Retakes** tile in *Play*: its subtitle shows
-the site, your queue position and your guns, and it opens guns, AWP,
-play / sit out and points. Under *Admin* there is **Retakes admin** (site,
+the site, your queue position and your guns, and it opens the guns menu.
+`!gun` and `!awp` are chat shortcuts into it (not tiles). Under *Admin* there is **Retakes admin** (site,
 scramble, spawn editor) and, while retakes is on, **Stop retakes**.
 
 ## Making spawns
@@ -159,9 +159,8 @@ commit, the maps with their spawn counts, and how the format was converted.
 | `setup_delay_ms` | 100 | Delay after round start before players are placed |
 | `busy_while_playing` | false | Refuse to be replaced by another mode mid-round |
 | `keep_on_map_change` | true | Stay on after a map change, if the new map has spawns |
-| `ui_info` | true | The info panel and banners |
 | `site_center` / `site_center_secs` | true / 4 | Show the site in the middle of the screen at round start, for this long |
-| `site_style` | `vanilla` | `vanilla` (the game's own "Retake Site A!", in each player's language) or `html` (the picture and our text) |
+| `site_style` | `overlay` | `overlay` (the UI kit's panel at the top: the letter, "Retake B", round type, players alive), `vanilla` (the game's own "Retake Site A!", in each player's language) or `html` (the picture and our text) |
 | `site_image` | the bombsite icon | `html` style: the picture above the text |
 | `pistol_rounds` | 3 | Pistol rounds at the start of a session |
 | `round_types` | `mixed` | `mixed`, `pistol`, `force` (half buys) or `full` |
@@ -197,12 +196,12 @@ commit, the maps with their spawn counts, and how the format was converted.
 - `plugin.rs`: lifecycle, game-mode exports (`mode_active`, `mode_busy`,
   `mode_stop`, `is_active`) and tests.
 - `actions.rs`: actions, views, menu tiles and the `jointeam` listener.
-- `round.rs`: the round flow, planting, points and the info panel.
+- `round.rs`: the round flow, planting, points and the site badge.
 - `state.rs`: the session, the spawn cache (data folder first, then the
   bundled `spawns/`) and messages.
 - `spawns/`: the bundled spawn files and their `SOURCES.md`.
 - `settings.rs`: `config.toml`.
-- `stats.rs`: session points and ranking.
+- `stats.rs`: points (this round's decide who moves to T).
 
 What other modes need too comes from the SDK: `csrs::teams` (the roster:
 playing, queue, watching; T:CT ratio, the rotation and scramble, team moves,

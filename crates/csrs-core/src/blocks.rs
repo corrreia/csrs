@@ -378,6 +378,49 @@ mod tests {
         assert!(p.rows.iter().all(|r| r.cells.len() == BLOCK_COLS));
     }
 
+    /// Every class string written in the SDK, the plugins and the examples
+    /// (`.class("...")`, `const ..._CARD: &str = "..."`) is one the addon has:
+    /// a typo shows here, not as a warning on the server.
+    #[test]
+    fn classes_in_the_code_exist() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() && !p.ends_with("target") {
+                    files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut all = Vec::new();
+        for d in ["crates/csrs/src", "plugins", "examples/plugins"] {
+            files(&root.join(d), &mut all);
+        }
+        let mut checked = 0;
+        for f in all {
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            let mut strings: Vec<&str> = Vec::new();
+            for (marker, from) in [(".class(\"", 0usize), ("_CARD: &str = \"", 0)] {
+                let mut rest = &text[from..];
+                while let Some(i) = rest.find(marker) {
+                    rest = &rest[i + marker.len()..];
+                    if let Some(end) = rest.find('"') {
+                        strings.push(&rest[..end]);
+                    }
+                }
+            }
+            for s in strings {
+                for t in s.split_whitespace().filter(|t| !t.contains('{')) {
+                    assert!(cell_util(t).is_some(), "{}: no such block class: {t}", f.display());
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 20, "found the classes ({checked})");
+    }
+
     #[test]
     fn the_addon_has_what_the_core_sends() {
         let css = include_str!("../../../addon/panorama/styles/custom_game/csrs_ui_gen.css");
