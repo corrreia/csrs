@@ -88,6 +88,9 @@ impl Board {
         self.round.clear();
     }
 
+    /// Session total (the totals only feed the tests now: what moves players
+    /// between sides is this round's points).
+    #[cfg(test)]
     pub fn points(&self, id: u64) -> i64 {
         self.lines.get(&id).map(|l| l.points).unwrap_or(0)
     }
@@ -96,22 +99,7 @@ impl Board {
         self.round.get(&id).copied().unwrap_or(0)
     }
 
-    /// Ids by points, best first (ties: more kills, then the lower id).
-    pub fn ranking(&self) -> Vec<u64> {
-        let mut ids: Vec<u64> = self.lines.keys().copied().collect();
-        ids.sort_by_key(|id| {
-            let l = &self.lines[id];
-            (std::cmp::Reverse(l.points), std::cmp::Reverse(l.kills), *id)
-        });
-        ids
-    }
-
-    /// (1-based rank, players ranked) of `id`, among `among` (e.g. who is online) if given.
-    pub fn rank(&self, id: u64, among: Option<&[u64]>) -> Option<(usize, usize)> {
-        let ranked: Vec<u64> = self.ranking().into_iter().filter(|x| among.is_none_or(|a| a.contains(x))).collect();
-        ranked.iter().position(|x| *x == id).map(|i| (i + 1, ranked.len()))
-    }
-
+    #[cfg(test)]
     pub fn get(&self, id: u64) -> Option<&Line> {
         self.lines.get(&id)
     }
@@ -139,10 +127,6 @@ mod tests {
         assert_eq!(b.get(3).unwrap().deaths, 2);
         assert_eq!(b.get(1).unwrap().kills, 1, "teamkills aren't kills");
         assert_eq!(b.round_points(3), 145);
-        assert_eq!(b.ranking(), vec![3, 2, 1, 4]);
-        assert_eq!(b.rank(1, None), Some((3, 4)));
-        assert_eq!(b.rank(1, Some(&[1, 2])), Some((2, 2)));
-        assert_eq!(b.rank(9, None), None);
         b.new_round();
         assert_eq!(b.round_points(3), 0);
         assert_eq!(b.points(3), 145);

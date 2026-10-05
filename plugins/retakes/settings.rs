@@ -45,9 +45,12 @@ pub struct Settings {
     pub freeze_secs: u32,
     /// Show the site in the middle of the screen at the start of a round.
     pub site_center: bool,
-    /// How: "vanilla" (the game's own "Retake Site A!" / "Defend Site A!",
-    /// in each player's language) or "html" (the bombsite picture, our text
-    /// in the side's colour, the round type and the player counts).
+    /// How: "overlay" (the UI kit, at the top of the screen: the site's
+    /// letter big in the side's look, "Retake B", the round type and the
+    /// players alive; the vanilla text for players without the kit),
+    /// "vanilla" (the game's own "Retake Site A!" / "Defend Site A!", in each
+    /// player's language) or "html" (the bombsite picture, our text in the
+    /// side's colour, the round type and the player counts).
     pub site_style: String,
     /// Seconds the site stays in the middle of the screen.
     pub site_center_secs: u32,
@@ -73,8 +76,6 @@ pub struct Settings {
     pub busy_while_playing: bool,
     /// Keep retakes on across map changes (if the new map has spawns).
     pub keep_on_map_change: bool,
-    /// Show the info panel (UI kit) with the site, round type, points and queue.
-    pub ui_info: bool,
     /// The first rounds of a session are pistol rounds.
     pub pistol_rounds: u32,
     /// After them: "mixed" (random with the weights below), "pistol", "force" (half buys) or "full".
@@ -173,7 +174,7 @@ impl Default for Settings {
             setup_delay_ms: 100,
             freeze_secs: 4,
             site_center: true,
-            site_style: "vanilla".into(),
+            site_style: "overlay".into(),
             site_center_secs: 4,
             site_image: "file://{images}/icons/ui/map_bombzone_{site}.svg".into(),
             round_banner_secs: 4.0,
@@ -185,7 +186,6 @@ impl Default for Settings {
             instant_plant: true,
             busy_while_playing: false,
             keep_on_map_change: true,
-            ui_info: true,
             pistol_rounds: 3,
             round_types: "mixed".into(),
             weight_pistol: 10,

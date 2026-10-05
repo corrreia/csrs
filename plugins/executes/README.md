@@ -17,8 +17,11 @@ Counter-Terrorists hold it. It is the inverse of retakes.
    `!guns` where the list offers a choice, and on full-buy rounds up to
    `awps_per_team` players per team who asked for a sniper rifle get one (the
    AWP or the scout, as they chose; each with `awp_chance`). One Terrorist
-   gets the bomb. The site is shown in the middle of the screen
-   (`center_style`): with `vanilla` it is the game's own text in each
+   gets the bomb. The site is shown at the start of the round
+   (`center_style`): with `overlay` (the default) a panel at the top of the
+   screen (UI kit) with the site's letter big in the side's look, the
+   scenario and the round type (the vanilla text for players without the
+   kit); with `vanilla` it is the game's own text in each
    player's language ("Bombsite A!" for the Terrorists, "Defend Site A!" for
    the CTs when `tell_ct_site` is on); with `html` the bombsite picture and
    "Execute A: <scenario>".
@@ -51,8 +54,6 @@ a UI form and `POST /api/executes/<name>`.
 | `exitexecutes` | `executes.toggle` | Stop the mode and run `cfg/executes_exit.cfg`. |
 | `site <A\|B\|any>` | `executes.toggle` | Play only one site's scenarios from the next round on. |
 | `exnext <scenario>` | `executes.toggle` | Play this scenario next round. |
-| `info` (view) | everyone | This round's scenario and site (CTs only see the site with `tell_ct_site`), the round type, and your place in the game or the queue. |
-| `join` | everyone | Join the game, or the queue. |
 | `guns` | everyone | The guns menu (`csrs::guns`, the same as retakes'): your primary and pistol per side and round type, from the loadout lists, and the sniper choice. A UI kit window in your side's look: your loadout per round type as pictures, the sniper switch, a T / CT switch; a weapon opens its picker (weapon cards). Chat menus without the kit. |
 | `gun <weapon> [t\|ct]` | everyone | A weapon by name becomes your choice on every round type that offers it. |
 | `awp [none\|awp\|ssg08\|any]` | everyone | The sniper rifle you want on full buys (no argument: switch the AWP on or off). |
@@ -71,9 +72,10 @@ a UI form and `POST /api/executes/<name>`.
 | `exreload` | `executes.edit` | Read the map's scenario file again after editing it by hand (a changed file is also noticed by itself). |
 | `exreset` | `executes.edit` | Delete this map's edited scenarios and use the bundled ones again (asks first). |
 
-`site`, `info`, `join`, `guns`, `gun` and `awp` are names other modes have
-too. While executes runs, `!info` and the others go to it. The old names
-(`exsite`, `exinfo`, `exjoin`) still work, and `!exguns` / `!exawp` too.
+`site`, `guns`, `gun` and `awp` are names other modes have too. While
+executes runs, they go to it. The old names (`exsite`) still work, and
+`!exguns` / `!exawp` too. Joining and leaving are the game's team menu (ESC,
+or M): a side joins the game or its queue, spectators leaves it.
 Weapon choices are kept per player in the store under `prefs.<steamid>`. The editor keeps its `ex` names.
 
 The editor works whether executes is on or off. Building scenarios in
@@ -87,9 +89,9 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
   mode" folder (`.mode()`). Only people who may start the mode see it, and it
   is hidden while another mode is busy (a match being played).
 - While executes is on, there is a lit **Executes** tile showing the
-  scenario and site, which opens `info`. Counter-Terrorists see "Hold the
-  site" unless `tell_ct_site` is on. Next to it, a **Guns** tile shows your
-  guns for the round and opens `guns`.
+  scenario and site and your guns for the round, which opens `!guns`.
+  Counter-Terrorists see "Hold the site" unless `tell_ct_site` is on.
+  `!gun` and `!awp` are chat shortcuts into it (not tiles).
 - In the Admin section, an **Executes** tile opens the admin group: mode
   controls and the editor.
 
@@ -110,7 +112,7 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
 | `busy_while_playing` | true | While two or more people play, executes reports `mode_busy`, so another mode can't replace it. |
 | `disable_other_site` | true | Each scenario can override it (`other_site`). |
 | `tell_ct_site` | false | Tell CTs which site is coming. |
-| `center_style` | `vanilla` | The site in the middle of the screen: `vanilla` (the game's own text, in each player's language) or `html` (the picture and our text). |
+| `center_style` | `overlay` | The site at the start of a round: `overlay` (the UI kit's panel at the top: the letter, the scenario, the round type), `vanilla` (the game's own text, in each player's language) or `html` (the picture and our text). |
 | `site_image` | the bombsite icon | `html` style: the picture above the text. |
 | `round_time_secs` | 0 | For scenarios without their own `round_time` (0 = the cfg's value). |
 | `utility_at` | `freeze_end` | Or `round_start` (during freeze time). |

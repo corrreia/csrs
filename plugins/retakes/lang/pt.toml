@@ -39,8 +39,6 @@ teams_locked = "As equipas são geridas pelo retakes. Escreve {green}!retakeleav
 queue_joined = "Estás na fila: {green}#{pos}{default} de {total}. Jogas a partir da próxima ronda com um lugar livre."
 queue_position = "À espera para jogar: {green}#{pos}{default} de {total}."
 queue_your_turn = "{green}É a tua vez:{default} jogas esta ronda."
-already_playing = "Já estás a jogar."
-sitting_out = "Ficas de fora. Escreve {green}!retakejoin{default} para voltares a jogar."
 
 # armas
 
@@ -70,13 +68,6 @@ reset_no_bundled = "O plugin não tem posições para {map}: não há nada para 
 no_spawns_reset_hint = "O plugin traz posições para este mapa: {green}!retakeresetspawns{default} repõe-nas."
 
 # painel de informação
-info_title = "Retakes"
-info_site = "Local"
-info_round = "Ronda"
-info_streak = "Série T"
-info_points = "Os teus pontos"
-info_leader = "Líder"
-info_queue = "Fila"
 info_sitting_out = "de fora"
 
 # menu
@@ -91,9 +82,6 @@ hub_admin_sub = "Local, baralhar, editor de posições"
 hub_stop = "Parar o retakes"
 
 # vistas
-view_stats = "Pontos do retakes"
-view_stats_empty = "Ainda não há pontos nesta sessão."
-view_stats_line = "{kills} abates · {deaths} mortes · {assists} assistências · {defuses} desarmes"
 view_spawns = "Posições de retake: {map}"
 view_spawns_empty = "Nenhuma posição guardada: põe-te num sítio e usa Adicionar posição (!retakeaddspawn)."
 view_spawns_playable = "Locais jogáveis: {sites}."
@@ -115,12 +103,6 @@ view_reset_sub = "Apaga as alterações deste mapa e usa as posições que vêm 
 "action.retakesoff" = "Parar o retakes"
 "action.retakesoff.summary" = "Termina o retakes e repõe as definições normais do servidor."
 "action.retakesoff.confirm" = "Terminar o retakes para todos?"
-"action.retakejoin" = "Jogar"
-"action.retakejoin.summary" = "Entra na fila: jogas a partir da próxima ronda com um lugar livre."
-"action.retakeleave" = "Ficar de fora"
-"action.retakeleave.summary" = "Vê dos espectadores até voltares a entrar."
-"action.retakestats" = "Pontos"
-"action.retakestats.summary" = "Pontos desta sessão: abates, assistências, desarmes e rondas ganhas."
 "action.retakesite" = "Forçar um local"
 "action.retakesite.summary" = "Joga este local a partir da próxima ronda (aleatório: volta à definição)."
 "action.retakesite.site" = "Local"

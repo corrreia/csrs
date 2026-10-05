@@ -324,10 +324,37 @@ impl TestServer {
     fn run_command(&self, slot: i32, line: &str, from_chat: bool) -> Vec<String> {
         let tokens = crate::action::tokenize(line);
         let Some(name) = tokens.first().map(|n| n.to_ascii_lowercase()) else { return Vec::new() };
+        let mark = with(|s| s.printed.len());
+        // Command listeners first, as in the game (game commands such as
+        // `jointeam` reach only them); one that handles it stops the command.
+        let argv: Vec<Str> = tokens.iter().map(|t| Str::new(t)).collect();
+        let rest = line.trim_start()[tokens[0].len().min(line.trim_start().len())..].trim_start();
+        let mut listened = false;
+        for h in HANDLERS.iter().filter(|h| h.kind == HandlerKind::CommandListener && (h.name.eq_ignore_ascii_case(&name) || h.name == "*")) {
+            listened = true;
+            let mut call = raw_call(HandlerKind::CommandListener);
+            call.caller_slot = slot;
+            call.argv = argv.as_ptr();
+            call.argc = argv.len();
+            call.arg_string = Str::new(rest);
+            call.event_name = Str::new(&name);
+            match invoke(h.func, &mut call) {
+                Ok(code) if code >= HOOK_HANDLED => {
+                    self.drain_posts();
+                    return with(|s| s.printed[mark..].iter().filter(|p| p.to == Some(slot) || p.to.is_none()).map(|p| p.text.clone()).collect());
+                }
+                Ok(_) => {}
+                Err(e) => log_line(&format!("error: command listener '{name}': {e}")),
+            }
+        }
         let Some(h) = HANDLERS.iter().find(|h| h.kind == HandlerKind::Command && h.name.eq_ignore_ascii_case(&name)) else {
+            self.drain_posts();
+            if listened {
+                // A game command the plugins only listen to.
+                return with(|s| s.printed[mark..].iter().filter(|p| p.to == Some(slot) || p.to.is_none()).map(|p| p.text.clone()).collect());
+            }
             return vec![format!("unknown command '{name}'")];
         };
-        let mark = with(|s| s.printed.len());
         let refuse = |msg: String| {
             print_to(slot, DEST_CONSOLE, &msg);
         };

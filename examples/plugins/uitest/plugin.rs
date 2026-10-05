@@ -351,6 +351,29 @@ fn themes(p: Player) {
     Prompt::new("Stay or switch?").team(Side::T).side_option(Side::T, "Stay", click("prompt stay")).side_option(Side::Ct, "Switch", click("prompt switch")).show(p);
 }
 
+/// `cr_uitest_blocks <slot>`: a window of blocks (a heading, cards with a
+/// half-width row, a bar, utility classes) and an overlay at the top right.
+#[command("uitest_blocks", usage = "<slot>", who = "console", min_args = 1)]
+fn uitest_blocks(_ctx: &mut Ctx, args: Args) -> CmdResult {
+    use csrs::ui::{Block, Overlay, Place};
+    let p = Player::from_slot(args.parse(0, "slot")?);
+    let click = |what: &str| act("t_click", &what.to_string());
+    Window::new("UI test blocks")
+        .team(Side::T)
+        .blocks("", [Block::heading("Rifles")])
+        .blocks("gap-3", [
+            Block::card("AK-47").weapon("ak47").subtitle("$2700").active(true).class("hover:bg-t-700").on_click(click("block ak")),
+            Block::card("Galil AR").weapon("galilar").subtitle("$1800").class("bg-black/50 rounded-xl").on_click(click("block galil")),
+        ])
+        // An unknown class on purpose (built at run time: the core's test of
+        // the code's classes skips it).
+        .blocks("", [Block::button("Half").class(&format!("w-1/2 {}", "nonsense")).on_click(click("block half"))])
+        .blocks("justify-center", [Block::bar("Ready", "3 / 5", 60.0), Block::spacer()])
+        .show(p);
+    Overlay::new().place(Place::TopRight).panel().team(Side::Ct).blocks("gap-2", [Block::stat("1:12", "Bomb").class("text-amber-300").on_click(click("overlay bomb"))]).show(p);
+    Ok(())
+}
+
 #[handler]
 fn t_click(ctx: &mut Ctx, what: String) {
     let _ = called(ctx, "t_click", &[what]);
@@ -368,6 +391,7 @@ fn uitest_clear(_ctx: &mut Ctx, args: Args) -> CmdResult {
     ui::clear_status(p);
     ui::clear_info(p);
     ui::close_prompt(p);
+    ui::close_overlay(p);
     Ok(())
 }
 

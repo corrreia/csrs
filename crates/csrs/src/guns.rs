@@ -57,7 +57,7 @@ use serde::{Deserialize, Serialize};
 use crate::action::Choice;
 use crate::i18n;
 use crate::menu::Menu;
-use crate::ui::{self, Accent, Cell, Column, Tile, Width, Window};
+use crate::ui::{self, Accent, Block, Width, Window};
 use crate::weapons::alloc::{GunSlot, RoundType, Table};
 use crate::weapons::{self, Armor, Category, Prefs, RANDOM, Side, SniperPref};
 use crate::{Ctx, Player};
@@ -511,14 +511,20 @@ fn frame(g: &Guns, side: Side, title: String) -> Window {
         .on_close(act(g, Click::Closed))
 }
 
-/// A picture of what a choice gives: the weapon, or the "random" icon.
-fn weapon_tile(ctx: &Ctx, p: Player, name: &str) -> Tile {
-    let tile = Tile::new(weapon_title(ctx, p, name));
-    if weapons::is_random(name) { tile.icon("random") } else { tile.weapon(&weapons::image(name)) }
+/// The cards' size: small pictures, so the whole screen fits in the middle
+/// of the screen with room around it.
+const LOADOUT_CARD: &str = "h-28 img-h-12 img-mt-2 text-base";
+const PICKER_CARD: &str = "h-32 img-h-16 img-mt-3 text-base";
+
+/// A card for what a choice gives: the weapon, or the "random" icon.
+fn weapon_card(ctx: &Ctx, p: Player, name: &str, class: &str) -> Block {
+    let card = Block::card(weapon_title(ctx, p, name)).class(class);
+    if weapons::is_random(name) { card.icon("random") } else { card.weapon(&weapons::image(name)) }
 }
 
-/// Screen 1: a column per round type with the pictures of what the player
-/// gets, the sniper switch, the T / CT switch.
+/// Screen 1: a column per round type with the cards of what the player gets
+/// (headings, then a row per kind of gun, then the gear), the sniper switch,
+/// the T / CT switch in the header. Blocks, so its look is the server's.
 fn loadout(ctx: &Ctx, p: Player, g: &Guns, prefs: &Prefs, side: Side) -> Window {
     let table = &g.table;
     let mut w = frame(g, side, t(ctx, p, "guns_title", &[])).subtitle(t(ctx, p, "guns_loadout_sub", &[("side", &side_title(ctx, p, side))]));
@@ -526,27 +532,35 @@ fn loadout(ctx: &Ctx, p: Player, g: &Guns, prefs: &Prefs, side: Side) -> Window 
         let label = t(ctx, p, if s == Side::T { "guns_switch_t" } else { "guns_switch_ct" }, &[]);
         w = w.switch(label, s == side, act(g, Click::Side(s)));
     }
+    let mut heads = Vec::new();
+    let mut cols: Vec<Vec<Block>> = Vec::new();
+    let mut gears = Vec::new();
     for rt in &g.rounds {
         let now = g.now == Some(*rt);
-        let mut col = Column::new(round_title(ctx, p, *rt)).active(now);
+        let mut head = Block::heading(round_title(ctx, p, *rt)).active(now);
         if now && g.rounds.len() > 1 {
-            col = col.badge(t(ctx, p, "guns_this_round", &[]));
+            head = head.badge(t(ctx, p, "guns_this_round", &[]));
         }
+        heads.push(head);
+        let mut items = Vec::new();
         for primary in [true, false] {
             let kind = kind_title(ctx, p, primary);
-            col = match offer(table, side, *rt, primary) {
-                Offer::Nothing => col,
-                Offer::Fixed(list) if list.len() == 1 => col.item(weapon_tile(ctx, p, &list[0]).subtitle(t(ctx, p, "guns_always", &[("slot", &kind)]))),
-                Offer::Fixed(_) => col.item(weapon_tile(ctx, p, RANDOM).subtitle(t(ctx, p, "guns_one_of", &[("slot", &kind)]))),
-                Offer::Choice(slot, _) => col.item(weapon_tile(ctx, p, &current(prefs, table, side, slot)).subtitle(kind).on_click(act(g, Click::Choose(slot)))),
-            };
+            match offer(table, side, *rt, primary) {
+                Offer::Nothing => {}
+                Offer::Fixed(list) if list.len() == 1 => items.push(weapon_card(ctx, p, &list[0], LOADOUT_CARD).subtitle(t(ctx, p, "guns_always", &[("slot", &kind)]))),
+                Offer::Fixed(_) => items.push(weapon_card(ctx, p, RANDOM, LOADOUT_CARD).subtitle(t(ctx, p, "guns_one_of", &[("slot", &kind)]))),
+                Offer::Choice(slot, _) => items.push(weapon_card(ctx, p, &current(prefs, table, side, slot), LOADOUT_CARD).subtitle(kind).on_click(act(g, Click::Choose(slot)))),
+            }
         }
-        let gear = gear(ctx, p, table, side, *rt);
-        if !gear.is_empty() {
-            col = col.subtitle(gear.join(" · "));
-        }
-        w = w.column(col);
+        cols.push(items);
+        gears.push(Block::text(gear(ctx, p, table, side, *rt).join(" · ")).class("text-xs text-center"));
     }
+    w = w.blocks("gap-3", heads);
+    for k in 0..cols.iter().map(Vec::len).max().unwrap_or(0) {
+        let row: Vec<Block> = cols.iter().map(|c| c.get(k).cloned().unwrap_or_else(|| Block::spacer().class("h-28"))).collect();
+        w = w.blocks("gap-3", row);
+    }
+    w = w.blocks("gap-3", gears);
     let snipers = all_sniper_choices(g);
     if let Some(rt) = g.rounds.iter().copied().find(|rt| !sniper_choices(table, *rt).is_empty()) {
         let mine = effective_sniper(table, prefs.sniper_choice());
@@ -558,32 +572,54 @@ fn loadout(ctx: &Ctx, p: Player, g: &Guns, prefs: &Prefs, side: Side) -> Window 
         };
         let rounds: Vec<String> = g.rounds.iter().filter(|r| !sniper_choices(table, **r).is_empty()).map(|r| round_title(ctx, p, *r)).collect();
         let heading = t(ctx, p, "guns_sniper_heading", &[("rounds", &rounds.join(", ")), ("rule", &rule)]);
-        let cells = snipers.iter().map(|s| {
+        w = w.blocks("mt-3", [Block::heading(heading)]);
+        let buttons = snipers.iter().map(|s| {
             let label = match s {
                 SniperPref::None => t(ctx, p, "guns_sw_none", &[]),
                 SniperPref::Any => t(ctx, p, "guns_sw_any", &[]),
                 other => sniper_title(ctx, p, *other),
             };
-            Cell::new(label).active(*s == mine).on_click(act(g, Click::Sniper(*s)))
+            Block::button(label).active(*s == mine).on_click(act(g, Click::Sniper(*s)))
         });
-        w = w.grid(heading, cells);
+        w = w.blocks("gap-2", buttons);
     }
     w.footer(t(ctx, p, if snipers.is_empty() { "guns_hint" } else { "guns_hint_snipers" }, &[]))
 }
 
-/// Screen 2: the weapon cards of one slot and "Random"; a pick goes back.
+/// Screen 2: the weapon cards of one slot and "Random", 4 a row; a pick goes back.
 fn picker(ctx: &Ctx, p: Player, g: &Guns, v: &View, prefs: &Prefs, side: Side, slot: GunSlot) -> Window {
     let table = &g.table;
     let pool = table.pool(side, slot);
     let now = current(prefs, table, side, slot);
-    let mut w = frame(g, side, slot_title(ctx, p, slot)).subtitle(t(ctx, p, "guns_picker_sub", &[("side", &side_title(ctx, p, side))])).back(act(g, Click::Back)).cards();
+    let mut w = frame(g, side, slot_title(ctx, p, slot)).subtitle(t(ctx, p, "guns_picker_sub", &[("side", &side_title(ctx, p, side))])).back(act(g, Click::Back));
     let (items, page, pages) = ui::page(&pool, v.page, PER_PAGE);
-    for name in items {
-        let card = Tile::new(weapons::title(name)).subtitle(weapon_line(ctx, p, name)).weapon(&weapons::image(name)).active(weapons::same(&now, name));
-        w = w.tile(card.on_click(act(g, Click::Pick(side, slot, name.clone()))));
+    let mut cards: Vec<Block> = items
+        .iter()
+        .map(|name| {
+            Block::card(weapons::title(name))
+                .subtitle(weapon_line(ctx, p, name))
+                .weapon(&weapons::image(name))
+                .class(PICKER_CARD)
+                .active(weapons::same(&now, name))
+                .on_click(act(g, Click::Pick(side, slot, name.clone())))
+        })
+        .collect();
+    cards.push(
+        Block::card(t(ctx, p, "guns_random", &[]))
+            .subtitle(t(ctx, p, "guns_random_sub", &[]))
+            .icon("random")
+            .class(PICKER_CARD)
+            .active(weapons::is_random(&now))
+            .on_click(act(g, Click::Pick(side, slot, RANDOM.to_string()))),
+    );
+    for row in cards.chunks(4) {
+        let mut row = row.to_vec();
+        // Same size cards on every row: the last one is filled up.
+        while row.len() < 4 {
+            row.push(Block::spacer());
+        }
+        w = w.blocks("gap-3", row);
     }
-    let random = Tile::new(t(ctx, p, "guns_random", &[])).subtitle(t(ctx, p, "guns_random_sub", &[])).icon("random").active(weapons::is_random(&now));
-    w = w.tile(random.on_click(act(g, Click::Pick(side, slot, RANDOM.to_string()))));
     if pages > 1 {
         let prev = (page > 0).then(|| act(g, Click::Page(page - 1)));
         let next = (page + 1 < pages).then(|| act(g, Click::Page(page + 1)));
@@ -1038,8 +1074,76 @@ mod live {
         ts.run(|_| view(g, p))
     }
 
-    fn draw(ts: &TestServer, p: Player, g: &Guns) -> csrs_abi::ui::Window {
-        ts.run(|ctx| window(ctx, p, g, &view(g, p)).0)
+    /// A column of the loadout, read back from its blocks.
+    struct Col {
+        title: String,
+        badge: String,
+        active: bool,
+        items: Vec<csrs_abi::ui::Block>,
+        /// The gear line.
+        sub: String,
+    }
+
+    struct GridCell {
+        label: String,
+        active: bool,
+        action: Option<ui::Action>,
+    }
+
+    struct Grid {
+        title: String,
+        cells: Vec<GridCell>,
+    }
+
+    /// The window and what its blocks show: the loadout's columns and
+    /// sniper switch, or the picker's cards (`tiles`).
+    struct Drawn {
+        win: csrs_abi::ui::Window,
+        columns: Vec<Col>,
+        tiles: Vec<csrs_abi::ui::Block>,
+        grid: Vec<Grid>,
+    }
+
+    impl std::ops::Deref for Drawn {
+        type Target = csrs_abi::ui::Window;
+        fn deref(&self) -> &Self::Target {
+            &self.win
+        }
+    }
+
+    fn read(win: csrs_abi::ui::Window) -> Drawn {
+        let rows = &win.blocks;
+        let mut d = Drawn { columns: Vec::new(), tiles: Vec::new(), grid: Vec::new(), win: win.clone() };
+        let is = |r: &csrs_abi::ui::BlockRow, kind: &str| r.blocks.first().is_some_and(|b| b.kind == kind);
+        if rows.first().is_some_and(|r| is(r, "heading") && r.blocks.len() > 1 || is(r, "heading") && rows.get(1).is_some_and(|n| is(n, "card") || is(n, "spacer"))) {
+            d.columns = rows[0].blocks.iter().map(|h| Col { title: h.title.clone(), badge: h.badge.clone(), active: h.active, items: Vec::new(), sub: String::new() }).collect();
+            let mut i = 1;
+            while let Some(r) = rows.get(i).filter(|r| is(r, "card") || is(r, "spacer")) {
+                for (c, b) in d.columns.iter_mut().zip(&r.blocks) {
+                    if b.kind == "card" {
+                        c.items.push(b.clone());
+                    }
+                }
+                i += 1;
+            }
+            if let Some(r) = rows.get(i).filter(|r| is(r, "text")) {
+                for (c, b) in d.columns.iter_mut().zip(&r.blocks) {
+                    c.sub = b.title.clone();
+                }
+                i += 1;
+            }
+            if let (Some(h), Some(b)) = (rows.get(i), rows.get(i + 1)) {
+                let cells = b.blocks.iter().map(|x| GridCell { label: x.title.clone(), active: x.active, action: x.action.clone() }).collect();
+                d.grid.push(Grid { title: h.blocks[0].title.clone(), cells });
+            }
+        } else {
+            d.tiles = rows.iter().flat_map(|r| r.blocks.iter()).filter(|b| b.kind == "card").cloned().collect();
+        }
+        d
+    }
+
+    fn draw(ts: &TestServer, p: Player, g: &Guns) -> Drawn {
+        read(ts.run(|ctx| window(ctx, p, g, &view(g, p)).0))
     }
 
     fn payload(a: &Option<ui::Action>) -> Click {
@@ -1047,7 +1151,7 @@ mod live {
     }
 
     /// (title, caption, click) of each picture in a column.
-    fn items(c: &csrs_abi::ui::Column) -> Vec<(String, String, Option<Click>)> {
+    fn items(c: &Col) -> Vec<(String, String, Option<Click>)> {
         c.items.iter().map(|t| (t.title.clone(), t.sub.clone(), t.action.as_ref().map(|a| rmp_serde::from_slice(&a.payload).expect("a Click")))).collect()
     }
 
@@ -1084,7 +1188,9 @@ mod live {
         // Screen 2: the full buy's primaries as cards, and Random (chosen).
         ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::Full)));
         let w = draw(&ts, p, &g);
-        assert_eq!((w.title.as_str(), w.subtitle.as_str(), w.tile_style.as_str(), w.theme.as_str()), ("Full buy · Primary", "Terrorist · choose one", "card", "t"));
+        assert_eq!((w.title.as_str(), w.subtitle.as_str(), w.theme.as_str()), ("Full buy · Primary", "Terrorist · choose one", "t"));
+        assert!(w.win.tiles.is_empty() && w.win.columns.is_empty(), "blocks only");
+        assert!(w.blocks.iter().all(|r| r.blocks.len() == 4), "four cards a row, the last row filled up");
         assert_eq!(payload(&w.back), Click::Back);
         assert_eq!(w.tiles.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["AK-47", "SG 553", "Random"]);
         assert_eq!(w.tiles[0].sub, "$2700 · Rifle", "the hover line: price and type");

@@ -515,8 +515,9 @@ mod tests {
         });
         // Nobody plays: waiting.
         assert!(t.run(|ctx| super::prepare_round(ctx).scenario.is_none()));
-        assert!(t.action(a, "join", &[]).ok);
-        assert!(t.action(b, "join", &[]).ok);
+        // Joining is the game's team menu.
+        t.command(a, "jointeam 2");
+        t.command(b, "jointeam 3");
         assert!(t.server_commands().iter().any(|c| c == "mp_restartgame 5"), "enough players: the game restarts");
         let first = t.run(|ctx| super::prepare_round(ctx)).scenario.expect("a scenario");
         for _ in 0..10 {
@@ -541,10 +542,10 @@ mod tests {
         t.tick();
         assert!(t.console_action("executes", &[]).ok);
         let (a, b, c) = (t.player("A"), t.player("B"), t.player("C"));
-        assert!(t.action(a, "join", &[]).ok);
-        assert!(t.action(b, "join", &[]).ok);
-        let out = t.action(c, "join", &[]);
-        assert!(out.message.contains('1'), "C waits first in line: {}", out.message);
+        t.command(a, "jointeam 2");
+        t.command(b, "jointeam 3");
+        let out = t.command(c, "jointeam 2");
+        assert!(out.iter().any(|l| l.contains('1')), "C waits first in line: {out:?}");
         assert!(t.run(|ctx| !super::roster(ctx).is_playing(&c.slot)));
         // B leaves: C gets the seat when the round ends.
         t.disconnect(b);

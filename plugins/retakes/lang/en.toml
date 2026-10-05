@@ -38,8 +38,6 @@ teams_locked = "Teams are managed by retakes. Type {green}!retakeleave{default} 
 queue_joined = "You are in the queue: {green}#{pos}{default} of {total}. You play from the next round with a free seat."
 queue_position = "Waiting to play: {green}#{pos}{default} of {total}."
 queue_your_turn = "{green}Your turn:{default} you play this round."
-already_playing = "You are already playing."
-sitting_out = "You sit out. Type {green}!retakejoin{default} to play again."
 
 
 # admin
@@ -68,13 +66,6 @@ reset_no_bundled = "The plugin has no spawns for {map}: there is nothing to go b
 no_spawns_reset_hint = "The plugin ships spawns for this map: {green}!retakeresetspawns{default} brings them back."
 
 # info panel
-info_title = "Retakes"
-info_site = "Site"
-info_round = "Round"
-info_streak = "T streak"
-info_points = "Your points"
-info_leader = "Leader"
-info_queue = "Queue"
 info_sitting_out = "sitting out"
 
 # menu
@@ -89,9 +80,6 @@ hub_admin_sub = "Site, scramble, spawn editor"
 hub_stop = "Stop retakes"
 
 # views
-view_stats = "Retakes points"
-view_stats_empty = "No points yet this session."
-view_stats_line = "{kills} kills · {deaths} deaths · {assists} assists · {defuses} defuses"
 view_spawns = "Retake spawns: {map}"
 view_spawns_empty = "No spawns saved: stand on a spot and use Add a spawn (!retakeaddspawn)."
 view_spawns_playable = "Playable sites: {sites}."
@@ -113,12 +101,6 @@ view_reset_sub = "Delete this map's edits and use the spawns that come with the 
 "action.retakesoff" = "Stop retakes"
 "action.retakesoff.summary" = "End retakes and restore the normal server settings."
 "action.retakesoff.confirm" = "End retakes for everyone?"
-"action.retakejoin" = "Play"
-"action.retakejoin.summary" = "Join the queue: you play from the next round with a free seat."
-"action.retakeleave" = "Sit out"
-"action.retakeleave.summary" = "Watch from the spectators until you join again."
-"action.retakestats" = "Points"
-"action.retakestats.summary" = "Points of this session: kills, assists, defuses and round wins."
 "action.retakesite" = "Force a site"
 "action.retakesite.summary" = "Retake this site from the next round on (random: back to the setting)."
 "action.retakesite.site" = "Site"

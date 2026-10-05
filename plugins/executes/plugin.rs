@@ -36,7 +36,7 @@
 //! no code taken), `csrs::bomb` (the site badge), `csrs::grenades` (scripted throws; the
 //! factory signatures are in the core's gamedata) and `csrs::cfgfile`.
 
-use csrs::action::{Choice, Link, Row, View};
+use csrs::action::Choice;
 use csrs::prelude::*;
 use csrs::teams::Side;
 use csrs::ui::MenuEntry;
@@ -365,56 +365,6 @@ fn exnext(ctx: &mut Ctx, #[param(title = "Scenario", presets_from = "crate::scen
     Ok(tr(ctx, "next_set", &[("name", &s.name)]))
 }
 
-/// This round's scenario, the round type and your place in the game or the queue.
-#[view(group = "play", image = "i-info", order = 1, title = "Executes", aliases = "exinfo")]
-fn info(ctx: &mut Ctx) -> View {
-    let who = ctx.caller().player();
-    let t = |key: &str, args: &[(&str, &str)]| ctx.t(who, key, args);
-    let mut v = View::new(t("view_info_title", &[]));
-    if !active(ctx) {
-        return v.text(t("not_on", &[]));
-    }
-    let round = game::round(ctx);
-    let ct_side = who.is_some_and(|p| p.team() == Team::CounterTerrorist);
-    let show_site = !ct_side || config::get(ctx).tell_ct_site;
-    match (&round.scenario, round.site) {
-        (Some(name), Some(site)) if show_site => {
-            v = v.row(Row::new(name.clone()).subtitle(t("view_info_site", &[("site", site.letter())])).image(format!("i-map_bombzone_{}", site.letter().to_ascii_lowercase())));
-        }
-        (Some(_), _) => v = v.row(Row::new(t("view_info_hold", &[])).image("i-defuser")),
-        (None, _) => v = v.row(Row::new(t("waiting_players", &[("n", &config::get(ctx).min_players.to_string())])).image("i-hourglass")),
-    }
-    if round.scenario.is_some() {
-        v = v.row(Row::new(t(round.kind.key(), &[])).subtitle(t("view_info_round", &[])).image("i-bullet"));
-    }
-    if let Some(p) = who {
-        let roster = game::roster(ctx);
-        let line = if roster.is_playing(&p.slot) {
-            t("view_info_playing", &[])
-        } else if let Some(pos) = roster.position(&p.slot) {
-            t("view_info_queued", &[("pos", &pos.to_string()), ("n", &roster.waiting.len().to_string())])
-        } else {
-            t("view_info_out", &[])
-        };
-        let mut row = Row::new(line).image("i-join_queue");
-        if !roster.is_playing(&p.slot) && roster.position(&p.slot).is_none() {
-            row = row.link(Link::new(t("view_info_join", &[]), "join", &[]).primary());
-        }
-        v = v.row(row);
-    }
-    v
-}
-
-/// Join the executes game, or its waiting queue when it is full.
-#[action(group = "play", image = "i-join_queue", order = 2, player_only, title = "Join", aliases = "exjoin")]
-fn join(ctx: &mut Ctx) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
-    if !active(ctx) {
-        return fail(ctx, "not_on", &[]);
-    }
-    Ok(game::admit(ctx, p))
-}
-
 // ---------------------------------------------------------------------------
 // Guns (csrs::guns: the same menu as retakes)
 // ---------------------------------------------------------------------------
@@ -442,7 +392,7 @@ fn guns(ctx: &mut Ctx) -> Result<String> {
 
 /// Choose a weapon by name: it becomes your choice on every round type that
 /// hands it out (`!gun ak`, `!gun deagle ct`, `!gun awp`).
-#[action(group = "play", image = "w-ak47", order = 4, player_only, title = "Choose a weapon")]
+#[action(group = "play", image = "w-ak47", order = 4, player_only, title = "Choose a weapon", hidden = "ui")]
 fn gun(
     ctx: &mut Ctx,
     #[param(title = "Weapon", presets_from = "gun_choices")] weapon: String,
@@ -454,7 +404,7 @@ fn gun(
 }
 
 /// The sniper rifle you want when one is handed out (on full buys).
-#[action(group = "play", image = "w-awp", order = 5, player_only, title = "Sniper", aliases = "exawp,sniper")]
+#[action(group = "play", image = "w-awp", order = 5, player_only, title = "Sniper", aliases = "exawp,sniper", hidden = "ui")]
 fn awp(ctx: &mut Ctx, #[param(title = "Sniper (skip: switch the AWP)", choices = "none,awp,ssg08,any")] choice: Option<String>) -> Result<String> {
     let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
     Ok(guns::sniper(ctx, p, &guns_menu(ctx), choice.as_deref())?)
@@ -559,10 +509,10 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
             (Some(_), _) => t("view_info_hold", &[]),
             _ => t("ui_hub_waiting", &[]),
         };
-        v.push(MenuEntry::action(t("ui_hub_executes", &[]), "info").id("executes").subtitle(sub).icon("bomb_c4").highlight(true).order(0));
-        // Your guns: what you get on this round type.
+        // The guns menu; the subtitle says this round and what you get.
         let side = csrs::teams::side_of(p).unwrap_or(Side::T);
-        v.push(MenuEntry::action(t("ui_hub_guns", &[]), "guns").id("guns").subtitle(guns::summary(ctx, p, &guns_menu(ctx), side)).icon("loadout").order(1));
+        let sub = format!("{sub} · {}", guns::summary(ctx, p, &guns_menu(ctx), side));
+        v.push(MenuEntry::action(t("ui_hub_executes", &[]), "guns").id("executes").subtitle(sub).icon("bomb_c4").highlight(true).order(0));
     }
     v.push(MenuEntry::group(t("ui_hub_admin", &[]), "admin").id("executes_admin").subtitle(t("ui_hub_admin_sub", &[])).section("admin").icon("edit"));
     v
@@ -780,18 +730,16 @@ mod tests {
     }
 
     #[test]
-    fn info_view() {
+    fn joining_is_the_team_menu() {
         let t = TestServer::start();
         let bob = t.player("Bob");
-        let v = t.action(bob, "info", &[]).view.expect("a view");
-        assert!(v.text.contains("off"), "{}", v.text);
         assert!(t.console_action("executes", &[]).ok);
-        let v = t.action(bob, "info", &[]).view.expect("a view");
-        assert!(v.rows.iter().any(|r| r.title.contains("Waiting")), "{:?}", v.rows);
-        // Bob isn't on a team (the fake server has no teams): he joins.
-        let out = t.action(bob, "join", &[]);
-        assert!(out.ok, "{}", out.message);
+        // Bob isn't on a team (the fake server has no teams): picking one seats him.
+        t.command(bob, "jointeam 2");
         assert!(t.run(|ctx| super::game::roster(ctx).is_playing(&bob.slot)), "seated while there aren't enough players");
+        // Spectators: out of the game.
+        t.command(bob, "jointeam 1");
+        assert!(t.run(|ctx| !super::game::roster(ctx).is_playing(&bob.slot)));
     }
 
     // --- the bundled scenarios ----------------------------------------------

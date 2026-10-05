@@ -23,7 +23,7 @@ use csrs::rng::Rng;
 use csrs::schema::*;
 use csrs::spawns::{self, SpawnFile, Spot};
 use csrs::teams::{self, Change, Side, side_of as side, stable_key as key};
-use csrs::ui::{self, Accent, Banner, Info, Tone};
+use csrs::ui::{self, Accent, Banner};
 use csrs::weapons::alloc::{self, RoundType, Seat};
 use csrs::weapons::{self, Prefs};
 
@@ -249,7 +249,6 @@ fn setup_round(ctx: &mut Ctx, round_id: u64) {
     if t.is_empty() || ct.is_empty() || ((t.len() + ct.len()) as u32) < cfg.min_players.max(2) {
         announce(ctx, "waiting_players", &[("need", &cfg.min_players.max(2).to_string())]);
         state::save(ctx, &s);
-        show_info(ctx);
         return;
     }
     let set = state::spawn_set(ctx);
@@ -303,7 +302,6 @@ fn setup_round(ctx: &mut Ctx, round_id: u64) {
     if cfg.auto_plant() && (!cfg.plant_on_freeze_end || freeze_over(ctx)) {
         plant(ctx);
     }
-    show_info(ctx);
 }
 
 fn round_type_name(ctx: &Ctx, p: Option<Player>, rt: RoundType) -> String {
@@ -327,7 +325,7 @@ fn announce_round(ctx: &Ctx, s: &Session, cfg: &Settings, site: &str, rt: RoundT
             // The site badge in the middle of the screen says it.
             continue;
         }
-        if cfg.ui_info && ui::enabled(p) {
+        if ui::enabled(p) {
             let banner = Banner::new(title).subtitle(kind).accent(accent).secs(cfg.round_banner_secs.clamp(3.0, 30.0));
             // In the player's side's look (watchers keep the plain one).
             match side(p) {
@@ -552,7 +550,6 @@ fn on_round_end(ctx: &mut Ctx, ev: events::EventRoundEnd) {
         Some(Side::Ct) => announce(ctx, "won_ct", &[("site", &site)]),
         None => {}
     }
-    show_info(ctx);
 }
 
 #[on_player_connect]
@@ -582,51 +579,6 @@ fn on_disconnect(ctx: &mut Ctx, p: Player) {
 // ---------------------------------------------------------------------------
 // Info panel
 // ---------------------------------------------------------------------------
-
-/// The side panel for everyone with the UI kit: site, round type, streak,
-/// your points and rank, the leader, your queue position.
-pub fn show_info(ctx: &Ctx) {
-    let cfg = settings::get(ctx);
-    let s = state::load(ctx);
-    let online: Vec<u64> = ctx.players().map(key).collect();
-    for p in ctx.players().filter(|p| !p.is_bot() && ui::enabled(*p)) {
-        if !s.active || !cfg.ui_info {
-            ui::clear_info(p);
-            continue;
-        }
-        let t = |k: &str, a: &[(&str, &str)]| ctx.t(Some(p), k, a);
-        let id = key(p);
-        let mut info = Info::new(t("info_title", &[])).accent(Accent::Gold);
-        if let Some(site) = &s.site {
-            info = info.line(t("info_site", &[]), site.clone());
-        }
-        if let Some(rt) = s.round_type {
-            info = info.line(t("info_round", &[]), round_type_name(ctx, Some(p), rt));
-        }
-        if cfg.scramble_after_t_wins > 0 {
-            info = info.line(t("info_streak", &[]), format!("{} / {}", s.streak.of(Side::T), cfg.scramble_after_t_wins));
-        }
-        let points = s.stats.points(id).to_string();
-        let rank = s.stats.rank(id, Some(&online)).map(|(r, n)| format!(" (#{r}/{n})")).unwrap_or_default();
-        info = info.line_tone(t("info_points", &[]), format!("{points}{rank}"), Some(Tone::Good));
-        if let Some(best) = s.stats.ranking().into_iter().find(|x| online.contains(x)).and_then(|x| s.stats.get(x)) {
-            info = info.line(t("info_leader", &[]), format!("{} · {}", best.name, best.points));
-        }
-        if let Some(pos) = s.roster.position(&id) {
-            info = info.line_tone(t("info_queue", &[]), format!("#{pos} / {}", s.roster.waiting.len()), Some(Tone::Warn));
-        } else if s.roster.is_watching(&id) {
-            info = info.line_tone(t("info_queue", &[]), t("info_sitting_out", &[]), Some(Tone::Muted));
-        }
-        info.show(p);
-    }
-}
-
-/// Clears everyone's panel (retakes ended).
-pub fn clear_info(ctx: &Ctx) {
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        ui::clear_info(p);
-    }
-}
 
 #[cfg(test)]
 mod tests {
