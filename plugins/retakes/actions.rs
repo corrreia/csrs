@@ -174,6 +174,13 @@ fn awp(ctx: &mut Ctx, #[param(title = "Sniper (skip: switch the AWP)", choices =
     guns::sniper(ctx, p, &guns_menu(ctx), choice.as_deref())
 }
 
+/// The Zeus on every round type with money: bought when the money allows.
+#[action(group = "play", permission = "retakes.use", image = "w-taser", order = 13, player_only, title = "Zeus", hidden = "ui")]
+fn zeus(ctx: &mut Ctx, #[param(title = "On (skip: switch it)")] on: Option<bool>) -> Result<String, String> {
+    let p = me(ctx)?;
+    guns::zeus(ctx, p, &guns_menu(ctx), on)
+}
+
 // ---------------------------------------------------------------------------
 // Admin: running the mode
 // ---------------------------------------------------------------------------

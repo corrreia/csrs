@@ -44,6 +44,20 @@ hands out weapons for the round type.
   menu: side → round type → weapon. Changes count from the next round.
   `!gun <weapon> [t|ct]` sets a weapon everywhere it is offered, `!awp`
   switches the sniper choice.
+- **Money.** Each round type has money to spend like a real buy (`<type>_money`:
+  $800 / $2,800 / $5,800). Your weapons come first (the spawn pistols are
+  free), then the utility you chose in `!guns`: armour, the defuse kit (CTs),
+  the Zeus and your grenades in order, each while the money lasts. On a
+  pistol round that's Kevlar, or no armour and a Zeus and grenades. Under each
+  round type the loadout shows what your money buys ("Kevlar", "$650 of
+  $800"); clicking it opens the utility screen (the money bar, armour, kit, Zeus, grenade cards;
+  "no money" on what doesn't fit). Players who chose nothing get the round's
+  `<type>_armor`, kit and `<type>_grenades`, within the same money. `!zeus`
+  switches the Zeus everywhere.
+- **Team grenades.** Each side gets at most `<type>_<t|ct>_team_grenades`
+  grenades in all (pistol 1 / 1, half buy 1 / 2, full buy 3 / 5): what is
+  left of a team's utility at the end of a round. They go one per player at
+  a time in a random order, so sometimes your smoke isn't there.
 - **The site badge.** At the start of a round the site is shown for
   `site_center_secs`. With `site_style = "overlay"` (the default) it is a
   panel at the top of the screen (UI kit): the site's letter big in your
@@ -81,6 +95,7 @@ hands out weapons for the round type.
 | `!retakesoff` | `retakes.admin` | Stop retakes and run the exit cfg |
 | `!guns` | everyone | The guns menu: your weapons per side and round type, and the sniper choice |
 | `!gun <weapon> [t\|ct]` | everyone | A weapon by name (`ak`, `m4a1s`, `deagle`, `awp`...) becomes your choice on every round type that offers it (both sides unless one is given) |
+| `!zeus [on\|off]` | everyone | The Zeus on every round with money, bought when it fits (no argument: switch it) |
 | `!awp [none\|awp\|ssg08\|any]` | everyone | The sniper rifle you want on rounds that hand one out (no argument: switch the AWP on or off) |
 | `!retakesite <a\|b\|random>` | `retakes.admin` | Force the site of the next rounds |
 | `!retakescramble` | `retakes.admin` | Scramble the teams at the next round |
@@ -166,8 +181,9 @@ commit, the maps with their spawn counts, and how the format was converted.
 | `round_types` | `mixed` | `mixed`, `pistol`, `force` (half buys) or `full` |
 | `weight_pistol` / `weight_force` / `weight_full` | 10 / 25 / 65 | Weights in `mixed` |
 | `<type>_t_primary`, `<type>_ct_primary`, `<type>_t_secondary`, `<type>_ct_secondary` | see the file | Weapon lists per round type (`pistol_` has pistols only) |
-| `<type>_armor` | kevlar / kevlar / helmet | `none`, `kevlar` or `helmet` |
-| `force_no_armor` | `["weapon_deagle"]` | Half-buy weapons that come without armour: a player who chose one (the Deagle) gets no Kevlar that round. Random picks skip them |
+| `<type>_armor` | kevlar / kevlar / helmet | `none`, `kevlar` or `helmet`: what players who chose no utility get |
+| `<type>_money` | 800 / 2800 / 5800 | Money per player for weapons and utility (0: no money, the round's armour, grenades and kit for everyone) |
+| `<type>_t_team_grenades` / `<type>_ct_team_grenades` | 1 / 1, 1 / 2, 3 / 5 | Most grenades a side gets in all (0: no cap) |
 | `<type>_grenades` | 1 / 1 / 3 | Grenades per player |
 | `<type>_kits_percent` | 50 / 100 / 100 | Percent of CTs with a defuse kit |
 | `full_awps` / `force_awps` | 1 / 0 | Sniper rifles per team, for players who want one |

@@ -146,4 +146,7 @@ instant_wait_kit = "Not enough time without a kit: a teammate with one can still
 "action.awp" = "Sniper"
 "action.awp.summary" = "The sniper rifle you want when one is handed out (one per team on full buys)."
 "action.awp.choice" = "Sniper (skip: switch the AWP)"
+"action.zeus" = "Zeus"
+"action.zeus.summary" = "Buy the Zeus on every round with money, when it fits."
+"action.zeus.on" = "On (skip: switch it)"
 bad_side = "Side must be t or ct."
