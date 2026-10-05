@@ -365,9 +365,10 @@ mod tests {
         assert!(t.action(p, "gun", &["awp"]).ok);
         let prefs = t.run(|ctx| Prefs::load(ctx, state::PREFS, p));
         assert_eq!(prefs.gun(Side::Ct, GunSlot::Full), "weapon_m4a1_silencer");
-        // The Desert Eagle is a full-buy pistol only (the half-buy list doesn't have it).
+        // The Desert Eagle is in both buys' pistols (on half buys without Kevlar).
         assert_eq!(prefs.gun(Side::T, GunSlot::FullPistol), "weapon_deagle");
-        assert_eq!(prefs.gun(Side::T, GunSlot::ForcePistol), "");
+        assert_eq!(prefs.gun(Side::T, GunSlot::ForcePistol), "weapon_deagle");
+        assert!(t.run(|ctx| crate::settings::get(ctx).table().force.strips_armor("weapon_deagle")));
         assert_eq!(prefs.gun(Side::T, GunSlot::Full), "", "the M4A1-S isn't a T rifle");
         assert_eq!(prefs.sniper_choice(), SniperPref::Awp);
         assert!(t.action(p, "awp", &["ssg08"]).ok);

@@ -318,10 +318,14 @@ fn round_summary(ctx: &Ctx, p: Player, prefs: &Prefs, table: &Table, side: Side,
 }
 
 /// What else a round gives a side: armour, grenades, the kit, other items.
-fn gear(ctx: &Ctx, p: Player, table: &Table, side: Side, rt: RoundType) -> Vec<String> {
+/// What else a round gives a side: armour (none when a chosen weapon comes
+/// without it: `chosen`), grenades, extras, the kit.
+fn gear(ctx: &Ctx, p: Player, table: &Table, side: Side, rt: RoundType, chosen: &[String]) -> Vec<String> {
     let tier = table.tier(rt);
     let mut items = Vec::new();
-    match tier.armor {
+    let chosen: Vec<&str> = chosen.iter().map(String::as_str).collect();
+    match tier.armor_with(&chosen) {
+        Armor::None if tier.armor != Armor::None => items.push(t(ctx, p, "guns_armor_none", &[])),
         Armor::None => {}
         Armor::Kevlar => items.push(t(ctx, p, "guns_armor_kevlar", &[])),
         Armor::Helmet => items.push(t(ctx, p, "guns_armor_helmet", &[])),
@@ -513,8 +517,10 @@ fn frame(g: &Guns, side: Side, title: String) -> Window {
 
 /// The cards' size: small pictures, so the whole screen fits in the middle
 /// of the screen with room around it.
-const LOADOUT_CARD: &str = "h-28 img-h-12 img-mt-2 text-base";
-const PICKER_CARD: &str = "h-32 img-h-16 img-mt-3 text-base";
+/// The pictures are sized by height (`img-cover`): the game's weapon renders
+/// (512 x 384) ignore `contains` in this HUD and would be drawn full size.
+const LOADOUT_CARD: &str = "h-28 img-h-14 img-mt-1 img-cover text-base";
+const PICKER_CARD: &str = "h-32 img-h-16 img-mt-3 img-cover text-base";
 
 /// A card for what a choice gives: the weapon, or the "random" icon.
 fn weapon_card(ctx: &Ctx, p: Player, name: &str, class: &str) -> Block {
@@ -543,17 +549,25 @@ fn loadout(ctx: &Ctx, p: Player, g: &Guns, prefs: &Prefs, side: Side) -> Window 
         }
         heads.push(head);
         let mut items = Vec::new();
+        let mut chosen = Vec::new();
         for primary in [true, false] {
             let kind = kind_title(ctx, p, primary);
             match offer(table, side, *rt, primary) {
                 Offer::Nothing => {}
-                Offer::Fixed(list) if list.len() == 1 => items.push(weapon_card(ctx, p, &list[0], LOADOUT_CARD).subtitle(t(ctx, p, "guns_always", &[("slot", &kind)]))),
+                Offer::Fixed(list) if list.len() == 1 => {
+                    chosen.push(list[0].clone());
+                    items.push(weapon_card(ctx, p, &list[0], LOADOUT_CARD).subtitle(t(ctx, p, "guns_always", &[("slot", &kind)])));
+                }
                 Offer::Fixed(_) => items.push(weapon_card(ctx, p, RANDOM, LOADOUT_CARD).subtitle(t(ctx, p, "guns_one_of", &[("slot", &kind)]))),
-                Offer::Choice(slot, _) => items.push(weapon_card(ctx, p, &current(prefs, table, side, slot), LOADOUT_CARD).subtitle(kind).on_click(act(g, Click::Choose(slot)))),
+                Offer::Choice(slot, _) => {
+                    let now = current(prefs, table, side, slot);
+                    chosen.push(now.clone());
+                    items.push(weapon_card(ctx, p, &now, LOADOUT_CARD).subtitle(kind).on_click(act(g, Click::Choose(slot))));
+                }
             }
         }
         cols.push(items);
-        gears.push(Block::text(gear(ctx, p, table, side, *rt).join(" · ")).class("text-xs text-center"));
+        gears.push(Block::text(gear(ctx, p, table, side, *rt, &chosen).join(" · ")).class("text-xs text-center"));
     }
     w = w.blocks("gap-3", heads);
     for k in 0..cols.iter().map(Vec::len).max().unwrap_or(0) {
@@ -596,8 +610,12 @@ fn picker(ctx: &Ctx, p: Player, g: &Guns, v: &View, prefs: &Prefs, side: Side, s
     let mut cards: Vec<Block> = items
         .iter()
         .map(|name| {
+            let mut line = weapon_line(ctx, p, name);
+            if table.tier(slot.round()).strips_armor(name) {
+                line = format!("{line} · {}", t(ctx, p, "guns_no_armor", &[]));
+            }
             Block::card(weapons::title(name))
-                .subtitle(weapon_line(ctx, p, name))
+                .subtitle(line)
                 .weapon(&weapons::image(name))
                 .class(PICKER_CARD)
                 .active(weapons::same(&now, name))
@@ -847,7 +865,7 @@ pub fn summary(ctx: &Ctx, p: Player, g: &Guns, side: Side) -> String {
 
 /// The text keys of the menu and its messages (built in; a plugin's `lang/`
 /// files may override them).
-pub const KEYS: [&str; 58] = [
+pub const KEYS: [&str; 60] = [
     "guns_title",
     "guns_side_t",
     "guns_side_ct",
@@ -869,6 +887,8 @@ pub const KEYS: [&str; 58] = [
     "guns_sniper_rule",
     "guns_sniper_rule_chance",
     "guns_armor_kevlar",
+    "guns_armor_none",
+    "guns_no_armor",
     "guns_armor_helmet",
     "guns_grenade",
     "guns_grenades",
@@ -922,7 +942,7 @@ mod tests {
         Table {
             pistol: Tier { t: side(&[], &["glock"]), ct: side(&[], &["usp_silencer", "hkp2000"]), armor: Armor::Kevlar, ..Tier::default() },
             force: Tier { t: side(&["mac10", "galilar"], &["glock", "tec9"]), ct: side(&["mp9"], &["usp_silencer"]), grenades: 1, kit_percent: 50, ..Tier::default() },
-            full: Tier { t: side(&["ak47", "sg556"], &["deagle", "glock"]), ct: side(&["m4a1", "aug"], &["deagle"]), awps: 1, armor: Armor::Helmet, grenades: 3, kit_percent: 100 },
+            full: Tier { t: side(&["ak47", "sg556"], &["deagle", "glock"]), ct: side(&["m4a1", "aug"], &["deagle"]), awps: 1, armor: Armor::Helmet, grenades: 3, kit_percent: 100, no_armor: Vec::new() },
             awp: "weapon_awp".into(),
             scout: "weapon_ssg08".into(),
             sniper_percent: 100,
@@ -1061,7 +1081,7 @@ mod live {
         let table = Table {
             pistol: Tier { t: side(&[], &["glock"]), ct: side(&[], &["usp_silencer", "hkp2000"]), armor: Armor::Kevlar, ..Tier::default() },
             force: Tier { t: side(&["mac10", "galilar"], &["glock", "tec9"]), ct: side(&["mp9"], &["usp_silencer"]), grenades: 1, kit_percent: 50, ..Tier::default() },
-            full: Tier { t: side(&["ak47", "sg556"], &["deagle", "glock"]), ct: side(&["m4a1", "aug"], &["deagle"]), awps: 1, armor: Armor::Helmet, grenades: 3, kit_percent: 100 },
+            full: Tier { t: side(&["ak47", "sg556"], &["deagle", "glock"]), ct: side(&["m4a1", "aug"], &["deagle"]), awps: 1, armor: Armor::Helmet, grenades: 3, kit_percent: 100, no_armor: Vec::new() },
             awp: "weapon_awp".into(),
             scout: "weapon_ssg08".into(),
             sniper_percent: 100,
@@ -1322,6 +1342,26 @@ mod live {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_deagle_without_kevlar_says_so() {
+        let ts = TestServer::start();
+        let p = ts.player("Dan");
+        let mut g = guns();
+        g.table.force.t.secondary = v(&["glock", "deagle"]);
+        g.table.force.armor = Armor::Kevlar;
+        g.table.force.no_armor = v(&["deagle"]);
+        ts.run(|ctx| open(ctx, p, &g));
+        ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::ForcePistol)));
+        let w = draw(&ts, p, &g);
+        assert_eq!(w.tiles.iter().map(|t| t.sub.as_str()).collect::<Vec<_>>()[..2], ["$200 · Pistol", "$700 · Pistol · no Kevlar"]);
+        assert!(w.columns.is_empty());
+        assert!(draw(&ts, p, &g).blocks.iter().flat_map(|r| &r.blocks).filter(|b| b.kind == "card").all(|b| b.class.contains("img-cover")), "pictures sized by height");
+        ts.run(|ctx| click(ctx, p, &g, payload(&w.tiles[1].action)));
+        let w = draw(&ts, p, &g);
+        assert!(w.columns[1].sub.starts_with("No Kevlar"), "{}", w.columns[1].sub);
+        assert!(w.columns[0].sub.starts_with("Kevlar"), "other rounds keep theirs: {}", w.columns[0].sub);
     }
 
     #[test]

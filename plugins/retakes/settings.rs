@@ -106,6 +106,9 @@ pub struct Settings {
     pub force_ct_secondary: Vec<String>,
     /// Half buy armour: "none", "kevlar" or "helmet".
     pub force_armor: String,
+    /// Half buy: weapons that come without armour (the money went into the
+    /// gun): a player who chose one gets no armour that round.
+    pub force_no_armor: Vec<String>,
     /// Half buy: grenades per player.
     pub force_grenades: u32,
     /// Half buy: percent of CTs with a defuse kit.
@@ -198,9 +201,10 @@ impl Default for Settings {
             pistol_kits_percent: 50,
             force_t_primary: list(&["weapon_galilar", "weapon_mac10", "weapon_ump45", "weapon_mp7"]),
             force_ct_primary: list(&["weapon_famas", "weapon_mp9", "weapon_ump45", "weapon_mp7"]),
-            force_t_secondary: list(&["weapon_glock", "weapon_p250", "weapon_tec9"]),
-            force_ct_secondary: list(&["weapon_usp_silencer", "weapon_hkp2000", "weapon_p250", "weapon_fiveseven"]),
+            force_t_secondary: list(&["weapon_glock", "weapon_p250", "weapon_tec9", "weapon_deagle"]),
+            force_ct_secondary: list(&["weapon_usp_silencer", "weapon_hkp2000", "weapon_p250", "weapon_fiveseven", "weapon_deagle"]),
             force_armor: "kevlar".into(),
+            force_no_armor: list(&["weapon_deagle"]),
             force_grenades: 1,
             force_kits_percent: 100,
             full_t_primary: list(&["weapon_ak47", "weapon_sg556"]),
@@ -261,6 +265,7 @@ impl Settings {
                 grenades: self.pistol_grenades,
                 kit_percent: self.pistol_kits_percent,
                 awps: 0,
+                no_armor: Vec::new(),
             },
             force: Tier {
                 t: SideTier { primary: self.force_t_primary.clone(), secondary: self.force_t_secondary.clone(), extras: Vec::new() },
@@ -269,6 +274,7 @@ impl Settings {
                 grenades: self.force_grenades,
                 kit_percent: self.force_kits_percent,
                 awps: self.force_awps,
+                no_armor: self.force_no_armor.clone(),
             },
             full: Tier {
                 t: SideTier { primary: self.full_t_primary.clone(), secondary: self.full_t_secondary.clone(), extras: Vec::new() },
@@ -277,6 +283,7 @@ impl Settings {
                 grenades: self.full_grenades,
                 kit_percent: self.full_kits_percent,
                 awps: self.full_awps,
+                no_armor: Vec::new(),
             },
             t_grenades: self.t_grenades.clone(),
             ct_grenades: self.ct_grenades.clone(),

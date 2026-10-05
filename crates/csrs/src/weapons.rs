@@ -598,6 +598,11 @@ pub fn in_category(pool: &[String], category: Category) -> Vec<String> {
 /// otherwise a random entry of the pool; [`RANDOM`] and `""` always pick at
 /// random. Returns the pool's entry as written; `None` for an empty pool.
 pub fn choose(pool: &[String], wanted: &str, rng: &mut Rng) -> Option<String> {
+    choose_or(pool, pool, wanted, rng)
+}
+
+/// [`choose`], with random picks from `random` (a part of `pool`).
+pub fn choose_or(pool: &[String], random: &[String], wanted: &str, rng: &mut Rng) -> Option<String> {
     if !is_random(wanted) {
         let hit = match find(wanted) {
             Some(w) => pool.iter().find(|p| find(p).is_some_and(|x| x.def == w.def)),
@@ -607,7 +612,7 @@ pub fn choose(pool: &[String], wanted: &str, rng: &mut Rng) -> Option<String> {
             return Some(hit.clone());
         }
     }
-    rng.pick(pool).cloned()
+    rng.pick(if random.is_empty() { pool } else { random }).cloned()
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,7 +1243,7 @@ impl Prefs {
 pub mod alloc {
     use serde::{Deserialize, Serialize};
 
-    use super::{Armor, Category, Loadout, Prefs, Side, SniperPref, choose, find, same};
+    use super::{Armor, Category, Loadout, Prefs, Side, SniperPref, choose_or, find, same};
     use crate::rng::Rng;
 
     /// A weapon a player chooses for a kind of round: the primary and the
@@ -1439,9 +1444,30 @@ pub mod alloc {
         pub kit_percent: u32,
         /// AWPs handed out per side, to players who want one.
         pub awps: u32,
+        /// Weapons that come without armour on this round type: a player who
+        /// chose one gets no armour (a Deagle on half buys: the money went
+        /// into the gun).
+        pub no_armor: Vec<String>,
     }
 
     impl Tier {
+        /// The armour of a player who gets these weapons.
+        pub fn armor_with(&self, weapons: &[&str]) -> Armor {
+            if weapons.iter().any(|w| self.no_armor.iter().any(|x| same(x, w))) { Armor::None } else { self.armor }
+        }
+
+        /// What a random pick draws from: `list` without the weapons that
+        /// cost the armour (only a player who chose one loses it).
+        pub fn random_pool(&self, list: &[String]) -> Vec<String> {
+            let kept: Vec<String> = list.iter().filter(|w| !self.strips_armor(w)).cloned().collect();
+            if kept.is_empty() { list.to_vec() } else { kept }
+        }
+
+        /// True if `weapon` comes without armour here.
+        pub fn strips_armor(&self, weapon: &str) -> bool {
+            self.no_armor.iter().any(|x| same(x, weapon))
+        }
+
         /// One side's weapons.
         pub fn side(&self, side: Side) -> &SideTier {
             match side {
@@ -1540,7 +1566,7 @@ pub mod alloc {
             let tier = |[t, ct]: [&[String]; 2], awps: u32| {
                 let (t, t_armor, _) = side_tier(t);
                 let (ct, ct_armor, kit) = side_tier(ct);
-                Tier { t, ct, armor: t_armor.max_with(ct_armor), grenades: 0, kit_percent: if kit { 100 } else { 0 }, awps }
+                Tier { t, ct, armor: t_armor.max_with(ct_armor), grenades: 0, kit_percent: if kit { 100 } else { 0 }, awps, no_armor: Vec::new() }
             };
             Table {
                 pistol: tier(lists[0], 0),
@@ -1622,19 +1648,21 @@ pub mod alloc {
                 let wanted = primary_slot.map(|slot| s.prefs.gun(s.side, slot)).unwrap_or("");
                 let primary = match snipers.iter().find(|(id, _)| *id == s.id) {
                     Some((_, rifle)) => Some(rifle.clone()),
-                    None => choose(&st.primary, wanted, rng),
+                    None => choose_or(&st.primary, &tier.random_pool(&st.primary), wanted, rng),
                 };
-                let secondary = choose(&st.secondary, s.prefs.gun(s.side, pistol_slot), rng);
+                let secondary = choose_or(&st.secondary, &tier.random_pool(&st.secondary), s.prefs.gun(s.side, pistol_slot), rng);
                 let mut pool: Vec<String> = table.grenades(s.side).to_vec();
                 rng.shuffle(&mut pool);
                 pool.truncate(tier.grenades as usize);
                 let mut extras = resolve(&st.extras, rng);
                 extras.extend(pool);
+                let given: Vec<&str> = primary.iter().chain(secondary.iter()).map(String::as_str).collect();
+                let armor = tier.armor_with(&given);
                 let loadout = Loadout {
                     primary,
                     secondary,
                     extras,
-                    armor: tier.armor,
+                    armor,
                     kit: s.side == Side::Ct && rng.chance(tier.kit_percent),
                     ..Loadout::default()
                 };
@@ -1686,6 +1714,7 @@ pub mod alloc {
                 grenades,
                 kit_percent,
                 awps,
+                no_armor: Vec::new(),
             };
             Table {
                 pistol: tier(&[], &[], Armor::Kevlar, 0, 0, 0),
@@ -1701,6 +1730,25 @@ pub mod alloc {
 
         fn seat(id: u64, side: Side, awp: bool) -> Seat {
             Seat { id, side, prefs: Prefs { awp, ..Default::default() } }
+        }
+
+        #[test]
+        fn a_deagle_on_half_buys_comes_without_armour() {
+            let mut table = table();
+            table.force.t.secondary = v(&["weapon_glock", "weapon_deagle"]);
+            table.force.no_armor = v(&["weapon_deagle"]);
+            let mut prefs = Prefs::default();
+            prefs.set_gun(Side::T, GunSlot::ForcePistol, "weapon_deagle");
+            let deagle = Seat { id: 1, side: Side::T, prefs };
+            let glock = seat(2, Side::T, false);
+            for s in 0..8 {
+                let out = allocate(&table, RoundType::Force, &[deagle.clone(), glock.clone()], &mut Rng::new(s));
+                assert_eq!((out[0].1.secondary.as_deref(), out[0].1.armor), (Some("weapon_deagle"), Armor::None));
+                assert_eq!(out[1].1.armor, Armor::Kevlar, "the others keep theirs");
+            }
+            // Only where the list says so: full buys keep the helmet.
+            assert_eq!(table.full.armor_with(&["weapon_deagle"]), Armor::Helmet);
+            assert!(table.force.strips_armor("deagle") && !table.force.strips_armor("weapon_glock"));
         }
 
         #[test]

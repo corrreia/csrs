@@ -167,6 +167,7 @@ commit, the maps with their spawn counts, and how the format was converted.
 | `weight_pistol` / `weight_force` / `weight_full` | 10 / 25 / 65 | Weights in `mixed` |
 | `<type>_t_primary`, `<type>_ct_primary`, `<type>_t_secondary`, `<type>_ct_secondary` | see the file | Weapon lists per round type (`pistol_` has pistols only) |
 | `<type>_armor` | kevlar / kevlar / helmet | `none`, `kevlar` or `helmet` |
+| `force_no_armor` | `["weapon_deagle"]` | Half-buy weapons that come without armour: a player who chose one (the Deagle) gets no Kevlar that round. Random picks skip them |
 | `<type>_grenades` | 1 / 1 / 3 | Grenades per player |
 | `<type>_kits_percent` | 50 / 100 / 100 | Percent of CTs with a defuse kit |
 | `full_awps` / `force_awps` | 1 / 0 | Sniper rifles per team, for players who want one |
