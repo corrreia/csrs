@@ -96,6 +96,16 @@ pub struct Settings {
     pub pistol_grenades: u32,
     /// Pistol round: percent of CTs with a defuse kit.
     pub pistol_kits_percent: u32,
+    /// Pistol round: money each player has for the utility they choose in !guns
+    /// (armour, kit, Zeus, grenades), after the weapons. The armour, grenades
+    /// and kit above are what a player who chose nothing gets. 0: no money,
+    /// everyone gets those.
+    pub pistol_money: u32,
+    /// Pistol round: most grenades the Terrorists get in all (what is left of a
+    /// team's utility); 0: no cap.
+    pub pistol_t_team_grenades: u32,
+    /// Pistol round: most grenades the Counter-Terrorists get in all; 0: no cap.
+    pub pistol_ct_team_grenades: u32,
     /// Half buy (force): T primaries.
     pub force_t_primary: Vec<String>,
     /// Half buy: CT primaries.
@@ -106,13 +116,20 @@ pub struct Settings {
     pub force_ct_secondary: Vec<String>,
     /// Half buy armour: "none", "kevlar" or "helmet".
     pub force_armor: String,
-    /// Half buy: weapons that come without armour (the money went into the
-    /// gun): a player who chose one gets no armour that round.
-    pub force_no_armor: Vec<String>,
     /// Half buy: grenades per player.
     pub force_grenades: u32,
     /// Half buy: percent of CTs with a defuse kit.
     pub force_kits_percent: u32,
+    /// Half buy: money each player has for the utility they choose in !guns
+    /// (armour, kit, Zeus, grenades), after the weapons. The armour, grenades
+    /// and kit above are what a player who chose nothing gets. 0: no money,
+    /// everyone gets those.
+    pub force_money: u32,
+    /// Half buy: most grenades the Terrorists get in all (what is left of a
+    /// team's utility); 0: no cap.
+    pub force_t_team_grenades: u32,
+    /// Half buy: most grenades the Counter-Terrorists get in all; 0: no cap.
+    pub force_ct_team_grenades: u32,
     /// Full buy: T primaries.
     pub full_t_primary: Vec<String>,
     /// Full buy: CT primaries.
@@ -127,6 +144,16 @@ pub struct Settings {
     pub full_grenades: u32,
     /// Full buy: percent of CTs with a defuse kit.
     pub full_kits_percent: u32,
+    /// Full buy: money each player has for the utility they choose in !guns
+    /// (armour, kit, Zeus, grenades), after the weapons. The armour, grenades
+    /// and kit above are what a player who chose nothing gets. 0: no money,
+    /// everyone gets those.
+    pub full_money: u32,
+    /// Full buy: most grenades the Terrorists get in all (what is left of a
+    /// team's utility); 0: no cap.
+    pub full_t_team_grenades: u32,
+    /// Full buy: most grenades the Counter-Terrorists get in all; 0: no cap.
+    pub full_ct_team_grenades: u32,
     /// Full buy: sniper rifles per team, for players who want one (!guns, !awp).
     pub full_awps: u32,
     /// Half buy: sniper rifles per team.
@@ -199,14 +226,19 @@ impl Default for Settings {
             pistol_armor: "kevlar".into(),
             pistol_grenades: 1,
             pistol_kits_percent: 50,
+            pistol_money: 800,
+            pistol_t_team_grenades: 1,
+            pistol_ct_team_grenades: 1,
             force_t_primary: list(&["weapon_galilar", "weapon_mac10", "weapon_ump45", "weapon_mp7"]),
             force_ct_primary: list(&["weapon_famas", "weapon_mp9", "weapon_ump45", "weapon_mp7"]),
             force_t_secondary: list(&["weapon_glock", "weapon_p250", "weapon_tec9", "weapon_deagle"]),
             force_ct_secondary: list(&["weapon_usp_silencer", "weapon_hkp2000", "weapon_p250", "weapon_fiveseven", "weapon_deagle"]),
             force_armor: "kevlar".into(),
-            force_no_armor: list(&["weapon_deagle"]),
             force_grenades: 1,
             force_kits_percent: 100,
+            force_money: 2800,
+            force_t_team_grenades: 1,
+            force_ct_team_grenades: 2,
             full_t_primary: list(&["weapon_ak47", "weapon_sg556"]),
             full_ct_primary: list(&["weapon_m4a1", "weapon_m4a1_silencer", "weapon_aug"]),
             full_t_secondary: list(&["weapon_glock", "weapon_tec9", "weapon_deagle", "weapon_p250"]),
@@ -214,6 +246,9 @@ impl Default for Settings {
             full_armor: "helmet".into(),
             full_grenades: 3,
             full_kits_percent: 100,
+            full_money: 5800,
+            full_t_team_grenades: 3,
+            full_ct_team_grenades: 5,
             full_awps: 1,
             force_awps: 0,
             awp_weapon: "weapon_awp".into(),
@@ -259,31 +294,31 @@ impl Settings {
     pub fn table(&self) -> Table {
         Table {
             pistol: Tier {
-                t: SideTier { primary: Vec::new(), secondary: self.pistol_t_secondary.clone(), extras: Vec::new() },
-                ct: SideTier { primary: Vec::new(), secondary: self.pistol_ct_secondary.clone(), extras: Vec::new() },
+                t: SideTier { primary: Vec::new(), secondary: self.pistol_t_secondary.clone(), extras: Vec::new(), team_grenades: self.pistol_t_team_grenades },
+                ct: SideTier { primary: Vec::new(), secondary: self.pistol_ct_secondary.clone(), extras: Vec::new(), team_grenades: self.pistol_ct_team_grenades },
+                money: self.pistol_money,
                 armor: armor(&self.pistol_armor),
                 grenades: self.pistol_grenades,
                 kit_percent: self.pistol_kits_percent,
                 awps: 0,
-                no_armor: Vec::new(),
             },
             force: Tier {
-                t: SideTier { primary: self.force_t_primary.clone(), secondary: self.force_t_secondary.clone(), extras: Vec::new() },
-                ct: SideTier { primary: self.force_ct_primary.clone(), secondary: self.force_ct_secondary.clone(), extras: Vec::new() },
+                t: SideTier { primary: self.force_t_primary.clone(), secondary: self.force_t_secondary.clone(), extras: Vec::new(), team_grenades: self.force_t_team_grenades },
+                ct: SideTier { primary: self.force_ct_primary.clone(), secondary: self.force_ct_secondary.clone(), extras: Vec::new(), team_grenades: self.force_ct_team_grenades },
+                money: self.force_money,
                 armor: armor(&self.force_armor),
                 grenades: self.force_grenades,
                 kit_percent: self.force_kits_percent,
                 awps: self.force_awps,
-                no_armor: self.force_no_armor.clone(),
             },
             full: Tier {
-                t: SideTier { primary: self.full_t_primary.clone(), secondary: self.full_t_secondary.clone(), extras: Vec::new() },
-                ct: SideTier { primary: self.full_ct_primary.clone(), secondary: self.full_ct_secondary.clone(), extras: Vec::new() },
+                t: SideTier { primary: self.full_t_primary.clone(), secondary: self.full_t_secondary.clone(), extras: Vec::new(), team_grenades: self.full_t_team_grenades },
+                ct: SideTier { primary: self.full_ct_primary.clone(), secondary: self.full_ct_secondary.clone(), extras: Vec::new(), team_grenades: self.full_ct_team_grenades },
+                money: self.full_money,
                 armor: armor(&self.full_armor),
                 grenades: self.full_grenades,
                 kit_percent: self.full_kits_percent,
                 awps: self.full_awps,
-                no_armor: Vec::new(),
             },
             t_grenades: self.t_grenades.clone(),
             ct_grenades: self.ct_grenades.clone(),

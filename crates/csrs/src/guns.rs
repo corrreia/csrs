@@ -59,7 +59,8 @@ use crate::i18n;
 use crate::menu::Menu;
 use crate::ui::{self, Accent, Block, Width, Window};
 use crate::weapons::alloc::{GunSlot, RoundType, Table};
-use crate::weapons::{self, Armor, Category, Prefs, RANDOM, Side, SniperPref};
+use crate::weapons::alloc;
+use crate::weapons::{self, Armor, Category, Prefs, RANDOM, Side, SniperPref, Utility};
 use crate::{Ctx, Player};
 
 /// The menu of one mode.
@@ -132,6 +133,13 @@ pub enum Click {
     Closed,
     /// The window: open the picker of this slot (on the side shown).
     Choose(GunSlot),
+    /// The window: open the utility of this round type (rounds with money).
+    Utility(RoundType),
+    /// Utility choices of a round type, on the side shown.
+    Armor(RoundType, Armor),
+    Kit(RoundType),
+    Zeus(RoundType),
+    Nade(RoundType, String),
 }
 
 // ---------------------------------------------------------------------------
@@ -267,6 +275,64 @@ pub fn weapon_title(ctx: &Ctx, p: Player, name: &str) -> String {
 }
 
 /// "Pistol round" / "Half buy" / "Full buy".
+/// The weapons a round type's column shows, for its money: the choices, and
+/// for a random one the dearest it can be.
+fn column_weapons(prefs: &Prefs, table: &Table, side: Side, rt: RoundType) -> Vec<String> {
+    let dearest = |l: &[String]| l.iter().max_by_key(|w| weapons::price(w)).cloned();
+    [true, false]
+        .into_iter()
+        .filter_map(|primary| match offer(table, side, rt, primary) {
+            Offer::Nothing => None,
+            Offer::Fixed(l) => dearest(&l),
+            Offer::Choice(slot, l) => {
+                let now = current(prefs, table, side, slot);
+                if weapons::is_random(&now) { dearest(&l) } else { Some(now) }
+            }
+        })
+        .collect()
+}
+
+/// The utility a player wants on a round type: theirs, else the round's own
+/// (its armour and kit, its number of grenades from the side's list).
+fn wanted(prefs: &Prefs, table: &Table, side: Side, rt: RoundType) -> Utility {
+    prefs.utility(side, rt).cloned().unwrap_or_else(|| {
+        let tier = table.tier(rt);
+        let grenades = table.grenades(side).iter().take(tier.grenades as usize).cloned().collect();
+        Utility { armor: tier.armor, kit: side == Side::Ct && tier.kit_percent > 0, zeus: false, grenades }
+    })
+}
+
+/// What a player buys on a round type with money, and the money spent.
+fn bought(prefs: &Prefs, table: &Table, side: Side, rt: RoundType) -> (Utility, u32) {
+    let weapons = column_weapons(prefs, table, side, rt);
+    let refs: Vec<&str> = weapons.iter().map(String::as_str).collect();
+    let money = table.tier(rt).money;
+    let (got, left) = alloc::buy(money, &refs, &wanted(prefs, table, side, rt), side);
+    (got, money - left)
+}
+
+/// "Kevlar · defuse kit · Zeus x27 · Flashbang".
+fn utility_text(ctx: &Ctx, p: Player, u: &Utility) -> String {
+    let mut parts = Vec::new();
+    match u.armor {
+        Armor::None => {}
+        Armor::Kevlar => parts.push(t(ctx, p, "guns_armor_kevlar", &[])),
+        Armor::Helmet => parts.push(t(ctx, p, "guns_armor_helmet", &[])),
+    }
+    if u.kit {
+        parts.push(t(ctx, p, "guns_kit", &[]));
+    }
+    if u.zeus {
+        parts.push(weapons::title("weapon_taser"));
+    }
+    parts.extend(u.grenades.iter().map(|g| weapons::title(g)));
+    if parts.is_empty() { t(ctx, p, "guns_nothing", &[]) } else { parts.join(" · ") }
+}
+
+fn dollars(n: u32) -> String {
+    format!("${n}")
+}
+
 pub fn round_title(ctx: &Ctx, p: Player, rt: RoundType) -> String {
     t(ctx, p, &format!("guns_round_{}", rt.name()), &[])
 }
@@ -318,14 +384,10 @@ fn round_summary(ctx: &Ctx, p: Player, prefs: &Prefs, table: &Table, side: Side,
 }
 
 /// What else a round gives a side: armour, grenades, the kit, other items.
-/// What else a round gives a side: armour (none when a chosen weapon comes
-/// without it: `chosen`), grenades, extras, the kit.
-fn gear(ctx: &Ctx, p: Player, table: &Table, side: Side, rt: RoundType, chosen: &[String]) -> Vec<String> {
+fn gear(ctx: &Ctx, p: Player, table: &Table, side: Side, rt: RoundType) -> Vec<String> {
     let tier = table.tier(rt);
     let mut items = Vec::new();
-    let chosen: Vec<&str> = chosen.iter().map(String::as_str).collect();
-    match tier.armor_with(&chosen) {
-        Armor::None if tier.armor != Armor::None => items.push(t(ctx, p, "guns_armor_none", &[])),
+    match tier.armor {
         Armor::None => {}
         Armor::Kevlar => items.push(t(ctx, p, "guns_armor_kevlar", &[])),
         Armor::Helmet => items.push(t(ctx, p, "guns_armor_helmet", &[])),
@@ -375,6 +437,8 @@ struct View {
     depth: u8,
     /// The window's picker: the slot being changed (`None`: the loadout).
     picking: Option<GunSlot>,
+    /// The window's utility screen of a round type.
+    utility: Option<RoundType>,
 }
 
 impl View {
@@ -429,6 +493,7 @@ pub fn click(ctx: &Ctx, p: Player, g: &Guns, c: Click) {
             v.side = Some(s);
             v.page = 0;
             v.picking = None;
+            v.utility = None;
         }
         Click::Choose(slot) => {
             if picker_slot(g, v.side(), Some(slot)).is_some() {
@@ -451,8 +516,37 @@ pub fn click(ctx: &Ctx, p: Player, g: &Guns, c: Click) {
         Click::Back => {
             v.depth = v.depth.saturating_sub(1);
             v.picking = None;
+            v.utility = None;
             v.page = 0;
         }
+        Click::Utility(rt) => {
+            if g.plays(rt) && g.table.tier(rt).money > 0 {
+                v.utility = Some(rt);
+                v.picking = None;
+            }
+        }
+        Click::Armor(rt, _) | Click::Kit(rt) | Click::Zeus(rt) | Click::Nade(rt, _) if g.plays(rt) && g.table.tier(rt).money > 0 => {
+            let side = v.side();
+            let mut prefs = Prefs::load(ctx, &g.namespace, p);
+            let mut u = wanted(&prefs, &g.table, side, rt);
+            match c {
+                Click::Armor(_, a) => u.armor = a,
+                Click::Kit(_) => u.kit = !u.kit,
+                Click::Zeus(_) => u.zeus = !u.zeus,
+                Click::Nade(_, n) => {
+                    if let Some(i) = u.grenades.iter().position(|x| weapons::same(x, &n)) {
+                        u.grenades.remove(i);
+                    } else if u.grenades.len() < 4 && g.table.grenades(side).iter().any(|x| weapons::same(x, &n)) {
+                        u.grenades.push(n);
+                    }
+                }
+                _ => {}
+            }
+            prefs.set_utility(side, rt, u);
+            prefs.save(ctx, &g.namespace, p);
+            v.utility = Some(rt);
+        }
+        Click::Armor(..) | Click::Kit(_) | Click::Zeus(_) | Click::Nade(..) => {}
         Click::Page(n) => v.page = n,
         Click::Pick(side, slot, name) => {
             let ok = g.plays(slot.round()) && (weapons::is_random(&name) || g.table.pool(side, slot).iter().any(|w| weapons::same(w, &name)));
@@ -500,6 +594,9 @@ fn picker_slot(g: &Guns, side: Side, want: Option<GunSlot>) -> Option<GunSlot> {
 fn window(ctx: &Ctx, p: Player, g: &Guns, v: &View) -> Window {
     let side = v.side();
     let prefs = Prefs::load(ctx, &g.namespace, p);
+    if let Some(rt) = v.utility.filter(|rt| g.plays(*rt) && g.table.tier(*rt).money > 0) {
+        return utility(ctx, p, g, &prefs, side, rt);
+    }
     match picker_slot(g, side, v.picking) {
         Some(slot) => picker(ctx, p, g, v, &prefs, side, slot),
         None => loadout(ctx, p, g, &prefs, side),
@@ -549,25 +646,25 @@ fn loadout(ctx: &Ctx, p: Player, g: &Guns, prefs: &Prefs, side: Side) -> Window 
         }
         heads.push(head);
         let mut items = Vec::new();
-        let mut chosen = Vec::new();
         for primary in [true, false] {
             let kind = kind_title(ctx, p, primary);
             match offer(table, side, *rt, primary) {
                 Offer::Nothing => {}
-                Offer::Fixed(list) if list.len() == 1 => {
-                    chosen.push(list[0].clone());
-                    items.push(weapon_card(ctx, p, &list[0], LOADOUT_CARD).subtitle(t(ctx, p, "guns_always", &[("slot", &kind)])));
-                }
+                Offer::Fixed(list) if list.len() == 1 => items.push(weapon_card(ctx, p, &list[0], LOADOUT_CARD).subtitle(t(ctx, p, "guns_always", &[("slot", &kind)]))),
                 Offer::Fixed(_) => items.push(weapon_card(ctx, p, RANDOM, LOADOUT_CARD).subtitle(t(ctx, p, "guns_one_of", &[("slot", &kind)]))),
-                Offer::Choice(slot, _) => {
-                    let now = current(prefs, table, side, slot);
-                    chosen.push(now.clone());
-                    items.push(weapon_card(ctx, p, &now, LOADOUT_CARD).subtitle(kind).on_click(act(g, Click::Choose(slot))));
-                }
+                Offer::Choice(slot, _) => items.push(weapon_card(ctx, p, &current(prefs, table, side, slot), LOADOUT_CARD).subtitle(kind).on_click(act(g, Click::Choose(slot)))),
             }
         }
         cols.push(items);
-        gears.push(Block::text(gear(ctx, p, table, side, *rt, &chosen).join(" · ")).class("text-xs text-center"));
+        let money = table.tier(*rt).money;
+        gears.push(if money > 0 {
+            // Rounds with money: what the rest of it buys, a click to change it.
+            let (got, spent) = bought(prefs, table, side, *rt);
+            let line = t(ctx, p, "guns_money_line", &[("spent", &dollars(spent)), ("money", &dollars(money))]);
+            Block::text(utility_text(ctx, p, &got)).subtitle(line).class("text-xs text-center").on_click(act(g, Click::Utility(*rt)))
+        } else {
+            Block::text(gear(ctx, p, table, side, *rt).join(" · ")).class("text-xs text-center")
+        });
     }
     w = w.blocks("gap-3", heads);
     for k in 0..cols.iter().map(Vec::len).max().unwrap_or(0) {
@@ -600,6 +697,43 @@ fn loadout(ctx: &Ctx, p: Player, g: &Guns, prefs: &Prefs, side: Side) -> Window 
     w.footer(t(ctx, p, if snipers.is_empty() { "guns_hint" } else { "guns_hint_snipers" }, &[]))
 }
 
+/// The utility of a round type with money: the money bar, armour, the kit
+/// and the Zeus, the grenades; what the money doesn't cover says so.
+fn utility(ctx: &Ctx, p: Player, g: &Guns, prefs: &Prefs, side: Side, rt: RoundType) -> Window {
+    let table = &g.table;
+    let tier = table.tier(rt);
+    let want = wanted(prefs, table, side, rt);
+    let (got, spent) = bought(prefs, table, side, rt);
+    let short = t(ctx, p, "guns_no_money", &[]);
+    let names: Vec<String> = column_weapons(prefs, table, side, rt).iter().map(|w| weapons::title(w)).collect();
+    let sub = t(ctx, p, "guns_utility_sub", &[("side", &side_title(ctx, p, side)), ("weapons", &names.join(" + "))]);
+    let mut w = frame(g, side, t(ctx, p, "guns_utility_title", &[("round", &round_title(ctx, p, rt))])).subtitle(sub).back(act(g, Click::Back));
+    let percent = if tier.money == 0 { 0.0 } else { spent as f32 * 100.0 / tier.money as f32 };
+    w = w.blocks("", [Block::bar(t(ctx, p, "guns_money", &[]), format!("{} / {}", dollars(spent), dollars(tier.money)), percent)]);
+    // A choice: lit when bought, "no money" when wanted and not bought.
+    let choice = |label: String, item: &str, wanted: bool, has: bool, c: Click| {
+        let b = Block::button(label).subtitle(if item.is_empty() { String::new() } else { dollars(weapons::price(item)) }).active(has).on_click(act(g, c));
+        if wanted && !has { b.badge(short.clone()) } else { b }
+    };
+    let armors = [(Armor::None, "guns_armor_none", ""), (Armor::Kevlar, "guns_armor_kevlar", "item_kevlar"), (Armor::Helmet, "guns_armor_helmet", "item_assaultsuit")];
+    w = w.blocks("mt-3", [Block::heading(t(ctx, p, "guns_armor", &[]))]);
+    w = w.blocks("gap-2", armors.map(|(a, key, item)| choice(t(ctx, p, key, &[]), item, want.armor == a, got.armor == a, Click::Armor(rt, a))));
+    let mut extras = vec![choice(weapons::title("weapon_taser"), "weapon_taser", want.zeus, got.zeus, Click::Zeus(rt))];
+    if side == Side::Ct {
+        extras.push(choice(t(ctx, p, "guns_kit_title", &[]), "item_defuser", want.kit, got.kit, Click::Kit(rt)));
+    }
+    w = w.blocks("mt-3", [Block::heading(t(ctx, p, "guns_extras", &[]))]).blocks("gap-2", extras);
+    let cap = tier.side(side).team_grenades;
+    let heading = if cap > 0 { t(ctx, p, "guns_grenades_team", &[("n", &cap.to_string())]) } else { t(ctx, p, "guns_grenades_heading", &[]) };
+    w = w.blocks("mt-3", [Block::heading(heading)]);
+    let nades = table.grenades(side).iter().take(6).map(|n| {
+        let has = got.grenades.contains(n);
+        let card = Block::card(weapons::title(n)).weapon(&weapons::image(n)).subtitle(dollars(weapons::price(n))).class(PICKER_CARD).active(has).on_click(act(g, Click::Nade(rt, n.clone())));
+        if want.grenades.contains(n) && !has { card.badge(short.clone()) } else { card }
+    });
+    w.blocks("gap-3", nades).footer(t(ctx, p, "guns_utility_hint", &[]))
+}
+
 /// Screen 2: the weapon cards of one slot and "Random", 4 a row; a pick goes back.
 fn picker(ctx: &Ctx, p: Player, g: &Guns, v: &View, prefs: &Prefs, side: Side, slot: GunSlot) -> Window {
     let table = &g.table;
@@ -610,12 +744,8 @@ fn picker(ctx: &Ctx, p: Player, g: &Guns, v: &View, prefs: &Prefs, side: Side, s
     let mut cards: Vec<Block> = items
         .iter()
         .map(|name| {
-            let mut line = weapon_line(ctx, p, name);
-            if table.tier(slot.round()).strips_armor(name) {
-                line = format!("{line} · {}", t(ctx, p, "guns_no_armor", &[]));
-            }
             Block::card(weapons::title(name))
-                .subtitle(line)
+                .subtitle(weapon_line(ctx, p, name))
                 .weapon(&weapons::image(name))
                 .class(PICKER_CARD)
                 .active(weapons::same(&now, name))
@@ -693,6 +823,10 @@ fn chat(ctx: &Ctx, p: Player, g: &Guns, v: &View) {
             if !sniper_choices(table, rt).is_empty() {
                 let mine = effective_sniper(table, prefs.sniper_choice());
                 items.push((format!("{}: {}", t(ctx, p, "guns_sniper", &[]), sniper_title(ctx, p, mine)), Some(Click::Focus(Focus::Sniper))));
+            }
+            if table.tier(rt).money > 0 {
+                // Shown, not changed here: the utility screen is the window's (`!zeus` works anywhere).
+                items.push((utility_text(ctx, p, &bought(&prefs, table, side, rt).0), None));
             }
             items.push((back, Some(Click::Back)));
         }
@@ -853,6 +987,26 @@ pub fn weapon_choices(g: &Guns) -> Vec<Choice> {
 /// A one-line summary of a player's guns on a side, for menu tiles: this
 /// round's (or the full buy's) primary and pistol, and the sniper choice
 /// ("AK-47 + Desert Eagle · AWP").
+/// `!zeus [on|off]`: the Zeus on every round type with money, both sides
+/// (no argument: switches it). Bought when the money allows.
+pub fn zeus(ctx: &Ctx, p: Player, g: &Guns, on: Option<bool>) -> Result<String, String> {
+    let rounds: Vec<RoundType> = g.rounds.iter().copied().filter(|rt| g.table.tier(*rt).money > 0).collect();
+    if rounds.is_empty() {
+        return Err(t(ctx, p, "guns_no_zeus", &[]));
+    }
+    let mut prefs = Prefs::load(ctx, &g.namespace, p);
+    let on = on.unwrap_or_else(|| !rounds.iter().any(|rt| wanted(&prefs, &g.table, Side::T, *rt).zeus));
+    for side in Side::BOTH {
+        for rt in &rounds {
+            let mut u = wanted(&prefs, &g.table, side, *rt);
+            u.zeus = on;
+            prefs.set_utility(side, *rt, u);
+        }
+    }
+    prefs.save(ctx, &g.namespace, p);
+    Ok(t(ctx, p, if on { "guns_zeus_on" } else { "guns_zeus_off" }, &[]))
+}
+
 pub fn summary(ctx: &Ctx, p: Player, g: &Guns, side: Side) -> String {
     let prefs = Prefs::load(ctx, &g.namespace, p);
     let mut s = round_summary(ctx, p, &prefs, &g.table, side, first_round(g));
@@ -865,7 +1019,23 @@ pub fn summary(ctx: &Ctx, p: Player, g: &Guns, side: Side) -> String {
 
 /// The text keys of the menu and its messages (built in; a plugin's `lang/`
 /// files may override them).
-pub const KEYS: [&str; 60] = [
+pub const KEYS: [&str; 74] = [
+    "guns_utility_title",
+    "guns_utility_sub",
+    "guns_money",
+    "guns_money_line",
+    "guns_armor",
+    "guns_armor_none",
+    "guns_extras",
+    "guns_kit_title",
+    "guns_grenades_heading",
+    "guns_grenades_team",
+    "guns_no_money",
+    "guns_nothing",
+    "guns_utility_hint",
+    "guns_zeus_on",
+    "guns_zeus_off",
+    "guns_no_zeus",
     "guns_title",
     "guns_side_t",
     "guns_side_ct",
@@ -887,8 +1057,6 @@ pub const KEYS: [&str; 60] = [
     "guns_sniper_rule",
     "guns_sniper_rule_chance",
     "guns_armor_kevlar",
-    "guns_armor_none",
-    "guns_no_armor",
     "guns_armor_helmet",
     "guns_grenade",
     "guns_grenades",
@@ -938,11 +1106,11 @@ mod tests {
     }
 
     fn table() -> Table {
-        let side = |p: &[&str], s: &[&str]| SideTier { primary: v(p), secondary: v(s), extras: Vec::new() };
+        let side = |p: &[&str], s: &[&str]| SideTier { primary: v(p), secondary: v(s), ..SideTier::default() };
         Table {
             pistol: Tier { t: side(&[], &["glock"]), ct: side(&[], &["usp_silencer", "hkp2000"]), armor: Armor::Kevlar, ..Tier::default() },
             force: Tier { t: side(&["mac10", "galilar"], &["glock", "tec9"]), ct: side(&["mp9"], &["usp_silencer"]), grenades: 1, kit_percent: 50, ..Tier::default() },
-            full: Tier { t: side(&["ak47", "sg556"], &["deagle", "glock"]), ct: side(&["m4a1", "aug"], &["deagle"]), awps: 1, armor: Armor::Helmet, grenades: 3, kit_percent: 100, no_armor: Vec::new() },
+            full: Tier { t: side(&["ak47", "sg556"], &["deagle", "glock"]), ct: side(&["m4a1", "aug"], &["deagle"]), awps: 1, armor: Armor::Helmet, grenades: 3, kit_percent: 100, money: 0 },
             awp: "weapon_awp".into(),
             scout: "weapon_ssg08".into(),
             sniper_percent: 100,
@@ -1077,11 +1245,11 @@ mod live {
     }
 
     fn guns() -> Guns {
-        let side = |p: &[&str], s: &[&str]| SideTier { primary: v(p), secondary: v(s), extras: Vec::new() };
+        let side = |p: &[&str], s: &[&str]| SideTier { primary: v(p), secondary: v(s), ..SideTier::default() };
         let table = Table {
             pistol: Tier { t: side(&[], &["glock"]), ct: side(&[], &["usp_silencer", "hkp2000"]), armor: Armor::Kevlar, ..Tier::default() },
             force: Tier { t: side(&["mac10", "galilar"], &["glock", "tec9"]), ct: side(&["mp9"], &["usp_silencer"]), grenades: 1, kit_percent: 50, ..Tier::default() },
-            full: Tier { t: side(&["ak47", "sg556"], &["deagle", "glock"]), ct: side(&["m4a1", "aug"], &["deagle"]), awps: 1, armor: Armor::Helmet, grenades: 3, kit_percent: 100, no_armor: Vec::new() },
+            full: Tier { t: side(&["ak47", "sg556"], &["deagle", "glock"]), ct: side(&["m4a1", "aug"], &["deagle"]), awps: 1, armor: Armor::Helmet, grenades: 3, kit_percent: 100, money: 0 },
             awp: "weapon_awp".into(),
             scout: "weapon_ssg08".into(),
             sniper_percent: 100,
@@ -1301,6 +1469,15 @@ mod live {
         save("guns-2-loadout-ct");
         ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::Full)));
         save("guns-3-picker-ct");
+        // A round with money: the utility screen.
+        let mut g = g.clone();
+        g.table.pistol.money = 800;
+        g.table.pistol.ct.team_grenades = 1;
+        ts.run(|ctx| click(ctx, p, &g, Click::Back));
+        ts.run(|ctx| click(ctx, p, &g, Click::Utility(RoundType::Pistol)));
+        ts.run(|ctx| click(ctx, p, &g, Click::Zeus(RoundType::Pistol)));
+        let w = draw(&ts, p, &g).win;
+        std::fs::write(dir.join("guns-4-utility-ct.window.json"), serde_json::to_string_pretty(&w).unwrap()).unwrap();
     }
 
     #[test]
@@ -1345,23 +1522,52 @@ mod live {
     }
 
     #[test]
-    fn a_deagle_without_kevlar_says_so() {
+    fn utility_with_money() {
         let ts = TestServer::start();
-        let p = ts.player("Dan");
+        let p = ts.player("Eve");
         let mut g = guns();
-        g.table.force.t.secondary = v(&["glock", "deagle"]);
-        g.table.force.armor = Armor::Kevlar;
-        g.table.force.no_armor = v(&["deagle"]);
+        g.table.pistol.money = 800;
+        g.table.pistol.t.team_grenades = 2;
+        g.table.t_grenades = v(&["flashbang", "smokegrenade", "molotov"]);
         ts.run(|ctx| open(ctx, p, &g));
-        ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::ForcePistol)));
+        // The loadout: the pistol round's line says what the money buys, and opens the utility.
         let w = draw(&ts, p, &g);
-        assert_eq!(w.tiles.iter().map(|t| t.sub.as_str()).collect::<Vec<_>>()[..2], ["$200 · Pistol", "$700 · Pistol · no Kevlar"]);
-        assert!(w.columns.is_empty());
-        assert!(draw(&ts, p, &g).blocks.iter().flat_map(|r| &r.blocks).filter(|b| b.kind == "card").all(|b| b.class.contains("img-cover")), "pictures sized by height");
-        ts.run(|ctx| click(ctx, p, &g, payload(&w.tiles[1].action)));
+        assert_eq!((w.columns[0].sub.as_str()), "Kevlar");
+        let line = w.blocks.iter().flat_map(|r| &r.blocks).find(|b| b.kind == "text" && b.title == "Kevlar").expect("the pistol round's line");
+        assert_eq!(line.sub, "$650 of $800");
+        assert_eq!(payload(&line.action), Click::Utility(RoundType::Pistol));
+        assert_eq!(w.columns[1].sub, "1 grenade", "no money: the round's gear as before");
+        // The utility screen: the money, Kevlar lit.
+        ts.run(|ctx| click(ctx, p, &g, Click::Utility(RoundType::Pistol)));
         let w = draw(&ts, p, &g);
-        assert!(w.columns[1].sub.starts_with("No Kevlar"), "{}", w.columns[1].sub);
-        assert!(w.columns[0].sub.starts_with("Kevlar"), "other rounds keep theirs: {}", w.columns[0].sub);
+        let blocks: Vec<&csrs_abi::ui::Block> = w.blocks.iter().flat_map(|r| &r.blocks).collect();
+        let find = |title: &str| blocks.iter().find(|b| b.title == title).copied().unwrap_or_else(|| panic!("no {title}"));
+        assert_eq!((find("Money").badge.as_str(), find("Kevlar").active), ("$650 / $800", true));
+        assert_eq!(payload(&w.back), Click::Back);
+        // The Zeus doesn't fit next to the Kevlar: wanted, not bought.
+        ts.run(|ctx| click(ctx, p, &g, Click::Zeus(RoundType::Pistol)));
+        let w = draw(&ts, p, &g);
+        let z = w.blocks.iter().flat_map(|r| &r.blocks).find(|b| b.title == "Zeus x27").unwrap();
+        assert!(!z.active && z.badge == "no money");
+        // No armour: the Zeus and two grenades fit.
+        for c in [Click::Armor(RoundType::Pistol, Armor::None), Click::Nade(RoundType::Pistol, "weapon_flashbang".into()), Click::Nade(RoundType::Pistol, "weapon_smokegrenade".into())] {
+            ts.run(|ctx| click(ctx, p, &g, c));
+        }
+        let prefs = ts.run(|ctx| Prefs::load(ctx, "test", p));
+        let (got, spent) = bought(&prefs, &g.table, Side::T, RoundType::Pistol);
+        assert_eq!((got.armor, got.zeus, got.grenades.len(), spent), (Armor::None, true, 2, 700));
+        // The allocator hands out the same.
+        let l = &alloc::allocate(&g.table, RoundType::Pistol, &[Seat { id: 1, side: Side::T, prefs: prefs.clone() }], &mut crate::rng::Rng::new(3))[0].1;
+        assert_eq!(l.armor, Armor::None);
+        assert!(l.extras.iter().any(|e| e == "weapon_taser") && l.extras.iter().filter(|e| e.contains("grenade") || e.contains("flash")).count() == 2, "{:?}", l.extras);
+        // Back: the loadout, its line updated.
+        ts.run(|ctx| click(ctx, p, &g, Click::Back));
+        assert_eq!(draw(&ts, p, &g).columns[0].sub, "Zeus x27 · Flashbang · Smoke Grenade");
+        // !zeus off: everywhere with money.
+        assert!(ts.run(|ctx| zeus(ctx, p, &g, Some(false))).is_ok());
+        assert!(!wanted(&ts.run(|ctx| Prefs::load(ctx, "test", p)), &g.table, Side::Ct, RoundType::Pistol).zeus);
+        g.table.pistol.money = 0;
+        assert!(ts.run(|ctx| zeus(ctx, p, &g, None)).is_err(), "no money anywhere");
     }
 
     #[test]

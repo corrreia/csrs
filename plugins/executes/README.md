@@ -123,7 +123,6 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
 | `give_bomb` | true | Give the bomb to a random Terrorist. |
 | `awps_per_team` / `awp_chance` | 1 / 0.5 | Sniper rifles per team on full-buy rounds, for players who want one, and the chance of each. |
 | `loadout_<pistol\|force\|full>_<t\|ct>` | see `config.toml` | Item lists. An `"a\|b"` entry of primaries (or of pistols) is what players choose from in `!guns` (one at random for those who don't); armour, a kit and grenades are given as listed, other `"a\|b"` entries give one of them. A sniper rifle replaces the primary. |
-| `force_no_armor` | `["weapon_deagle"]` | Half-buy weapons that come without armour: a player who chose one (the Deagle) gets no Kevlar that round. Random picks skip them. |
 
 ## Scenario files
 
