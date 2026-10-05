@@ -1256,6 +1256,33 @@ mod live {
         assert!(!view_of(&ts, p, &g).open);
     }
 
+    /// The screens as window specs for the preview (`tools/panorama/preview.py`
+    /// via csrs-core's `preview_states`), written only when asked:
+    /// `CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs --features testing preview_windows`.
+    #[test]
+    fn preview_windows() {
+        let Ok(dir) = std::env::var("CSRS_PREVIEW_DIR") else { return };
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let ts = TestServer::start();
+        let p = ts.player("Alice");
+        let g = guns().now(Some(RoundType::Full));
+        ts.run(|ctx| open(ctx, p, &g));
+        for pick in [Click::Pick(Side::T, GunSlot::Full, "weapon_ak47".into()), Click::Pick(Side::T, GunSlot::FullPistol, "weapon_deagle".into()), Click::Pick(Side::Ct, GunSlot::Full, "weapon_m4a1".into())] {
+            ts.run(|ctx| click(ctx, p, &g, pick));
+        }
+        let save = |name: &str| {
+            let w = draw(&ts, p, &g).win;
+            std::fs::write(dir.join(format!("{name}.window.json")), serde_json::to_string_pretty(&w).unwrap()).unwrap();
+        };
+        ts.run(|ctx| click(ctx, p, &g, Click::Side(Side::T)));
+        save("guns-1-loadout-t");
+        ts.run(|ctx| click(ctx, p, &g, Click::Side(Side::Ct)));
+        save("guns-2-loadout-ct");
+        ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::Full)));
+        save("guns-3-picker-ct");
+    }
+
     #[test]
     fn the_loadout_is_what_the_allocator_hands_out() {
         // Every picture on screen 1, for both sides and every round type, after

@@ -375,6 +375,10 @@ To look at a screen without the game, add it to `preview_states` in
 `crates/csrs-core/src/blocks.rs` and run
 `CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs-core preview_states`,
 then `python3 tools/panorama/preview.py addon --state build/preview/blocks/*.json --assets build/preview/assets -o build/preview/blocks.html`.
+Any window a test builds can join them: write its spec as
+`<name>.window.json` into the same folder before `preview_states` runs (the
+guns menu's `preview_windows` test does:
+`CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs --features testing preview_windows`).
 
 ```rust
 use csrs::ui::{self, act, Accent, Row, Tile, Toast, Window};
