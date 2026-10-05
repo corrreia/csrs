@@ -344,7 +344,8 @@ fn blocks_screen(_ctx: &mut Ctx, p: Player, n: u8) {
     for (i, t) in tabs.iter().enumerate() {
         w = w.tab(*t, i + 1 == n as usize, act("blocks_tab", &(i as u8 + 1)));
     }
-    let card = |t: &str, gun: &str, price: &str| Block::card(t).weapon(gun).subtitle(price).on_click(click(t));
+    // Weapon renders are sized by height (`img-cover`): this HUD ignores `contains` on them.
+    let card = |t: &str, gun: &str, price: &str| Block::card(t).weapon(gun).subtitle(price).class("img-cover").on_click(click(t));
     w = match n {
         1 | 2 => {
             let side = if n == 1 { Side::Ct } else { Side::T };
@@ -388,7 +389,7 @@ fn blocks_screen(_ctx: &mut Ctx, p: Player, n: u8) {
                     .subtitle("Open it before the next map")
                     .class("w-2/3 h-32 bg-rose-600 hover:bg-rose-500 rounded-xl text-3xl font-black tracking-widest shadow-lg")
                     .on_click(click("drop")),
-                Block::card("Butterfly").weapon("knife_butterfly").badge("rare").subtitle("Fade").class("bg-slate-900 border-fuchsia-400 rounded-xl hover:scale-105 hover:glow").on_click(click("knife")),
+                Block::card("Butterfly").weapon("knife_butterfly").badge("rare").subtitle("Fade").class("bg-slate-900 border-fuchsia-400 rounded-xl hover:scale-105 hover:glow img-cover").on_click(click("knife")),
             ])
             .blocks("mt-4 gap-2", [
                 Block::button("Accept").icon("check").class("bg-emerald-600 hover:bg-emerald-500 border-0 rounded-full").on_click(click("accept")),

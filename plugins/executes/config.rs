@@ -81,6 +81,9 @@ pub struct Settings {
     pub loadout_force_t: Vec<String>,
     /// Half-buy (force) round, Counter-Terrorists.
     pub loadout_force_ct: Vec<String>,
+    /// Half-buy round: weapons that come without armour (the money went into
+    /// the gun): a player who chose one gets no armour that round.
+    pub force_no_armor: Vec<String>,
     /// Full-buy round, Terrorists.
     pub loadout_full_t: Vec<String>,
     /// Full-buy round, Counter-Terrorists.
@@ -126,6 +129,7 @@ impl Default for Settings {
             loadout_pistol_ct: list(&["weapon_usp_silencer|weapon_hkp2000|weapon_p250|weapon_fiveseven", "item_kevlar", "item_defuser"]),
             loadout_force_t: list(&["weapon_galilar|weapon_mac10|weapon_ssg08", "weapon_glock|weapon_deagle", "item_kevlar", "weapon_flashbang"]),
             loadout_force_ct: list(&["weapon_famas|weapon_mp9|weapon_ssg08", "weapon_usp_silencer|weapon_deagle", "item_kevlar", "item_defuser", "weapon_flashbang"]),
+            force_no_armor: list(&["weapon_deagle"]),
             loadout_full_t: list(&["weapon_ak47", "weapon_glock", "item_assaultsuit", "weapon_flashbang"]),
             loadout_full_ct: list(&[
                 "weapon_m4a1|weapon_m4a1_silencer",
@@ -159,7 +163,9 @@ impl Settings {
     /// entries of primaries and of pistols are what players choose from.
     pub fn table(&self) -> Table {
         let lists = [[&self.loadout_pistol_t[..], &self.loadout_pistol_ct[..]], [&self.loadout_force_t[..], &self.loadout_force_ct[..]], [&self.loadout_full_t[..], &self.loadout_full_ct[..]]];
-        Table::from_lists(lists, self.awps_per_team, self.awp_percent())
+        let mut table = Table::from_lists(lists, self.awps_per_team, self.awp_percent());
+        table.force.no_armor = self.force_no_armor.clone();
+        table
     }
 
     /// The round types played (the guns menu offers these).

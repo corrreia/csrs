@@ -43,6 +43,12 @@ In order. Linux only: Windows servers are not a goal.
       (50%: an ellipse on wide blocks), `min-height`, `aspect-*`, `blur`, hover
       brightness, the overlay's places, `ui-scale` on the `hud-*` sizes; then
       rebuild the guns screen and the hub's tiles on blocks.
+- [ ] **`background-size: contains` doesn't scale the weapon renders** (seen
+      in game 2026-10-05: 512x384 PNGs drawn full size, cropped by the box).
+      The guns menu and the demo use `img-cover` (`auto 100%`) for now. At the
+      next addon publish: `.bk-img`, `img-contain`, `.ui-col-img`,
+      `.ui-tile-img.fit`, `.ui-duo-ic` and the other `contains` rules to
+      explicit sizes, and check the old cards/board in game.
 - [ ] **Look settings**: named styles plugins expose with a default
       (`.style("guns.card", "...")`) that the server's `ui.toml` overrides,
       server-wide theme tokens, and players' own size (`hud-*`, already in the
