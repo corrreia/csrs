@@ -36,7 +36,8 @@ struct Slot {
     window_clicks: HashMap<String, (String, Action)>,
     prompt: Option<(Owned<Prompt>, Option<Instant>)>,
     prompt_clicks: HashMap<String, (String, Action)>,
-    overlay: Option<(Owned<Overlay>, Option<Instant>)>,
+    /// The overlays by slot: (spec, hides at, shown at).
+    overlays: [Option<(Owned<Overlay>, Option<Instant>, Instant)>; OVERLAY_SLOTS],
     overlay_clicks: HashMap<String, (String, Action)>,
     status: Option<Owned<Status>>,
     info: Option<Owned<Info>>,
@@ -356,7 +357,21 @@ struct BlockPool {
 }
 
 const WINDOW_BLOCKS: BlockPool = BlockPool { container: "w_blocks", prefix: "b", size: crate::blocks::WINDOW };
-const OVERLAY_BLOCKS: BlockPool = BlockPool { container: "ov", prefix: "o", size: crate::blocks::OVERLAY };
+const OVERLAY_BLOCKS: [BlockPool; OVERLAY_SLOTS] = [
+    BlockPool { container: "ov", prefix: "o", size: crate::blocks::OVERLAY },
+    BlockPool { container: "ov1", prefix: "p", size: crate::blocks::OVERLAY },
+    BlockPool { container: "ov2", prefix: "q", size: crate::blocks::OVERLAY },
+];
+
+/// The slot an overlay goes in: the plugin's own of that name, else a free
+/// one, else the one shown the longest. `slots`: (plugin, name, shown at).
+fn overlay_slot(slots: &[Option<(&str, &str, Instant)>], plugin: &str, name: &str) -> usize {
+    slots
+        .iter()
+        .position(|s| s.is_some_and(|(p, n, _)| p == plugin && n == name))
+        .or_else(|| slots.iter().position(Option::is_none))
+        .unwrap_or_else(|| slots.iter().enumerate().min_by_key(|(_, s)| s.map(|(_, _, t)| t)).map(|(i, _)| i).unwrap_or(0))
+}
 
 fn draw_blocks(pen: &Pen, plugin: &str, rows: &[BlockRow], pool: &BlockPool, clicks: &mut Clicks) {
     let plan = crate::blocks::plan(rows, pool.size, icon);
@@ -651,21 +666,22 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
     clicks
 }
 
-fn draw_overlay(pen: &Pen, o: Option<&Owned<Overlay>>) -> Clicks {
+fn draw_overlay(pen: &Pen, pool: &BlockPool, o: Option<&Owned<Overlay>>) -> Clicks {
     let mut clicks = Clicks::new();
+    let id = pool.container;
     let Some(Owned { plugin, spec: o }) = o else {
-        pen.on("ov", false);
+        pen.on(id, false);
         return clicks;
     };
     let place = if OVERLAY_PLACES.contains(&o.place.as_str()) { o.place.as_str() } else { "c" };
     let width = if OVERLAY_WIDTHS.contains(&o.width.as_str()) { o.width.as_str() } else { "m" };
-    pen.exclusive("ov", "place", Some(format!("ov-{place}")));
-    pen.exclusive("ov", "width", Some(format!("ov-w-{width}")));
-    pen.exclusive("ov", "theme", theme(&o.theme));
-    pen.exclusive("ov", "accent", accent(&o.accent));
-    pen.class("ov", "ov-panel", o.panel);
-    draw_blocks(pen, plugin, &o.rows, &OVERLAY_BLOCKS, &mut clicks);
-    pen.on("ov", true);
+    pen.exclusive(id, "place", Some(format!("ov-{place}")));
+    pen.exclusive(id, "width", Some(format!("ov-w-{width}")));
+    pen.exclusive(id, "theme", theme(&o.theme));
+    pen.exclusive(id, "accent", accent(&o.accent));
+    pen.class(id, "ov-panel", o.panel);
+    draw_blocks(pen, plugin, &o.rows, pool, &mut clicks);
+    pen.on(id, true);
     clicks
 }
 
@@ -822,7 +838,7 @@ fn draw(slot: i32, parts: Parts) {
             parts.toasts.then(|| s.toasts.clone()),
             parts.banner.then(|| s.banner.as_ref().map(|(b, _)| b.clone())),
             parts.prompt.then(|| s.prompt.as_ref().map(|(p, _)| Owned { plugin: p.plugin.clone(), spec: p.spec.clone() })),
-            parts.overlay.then(|| s.overlay.as_ref().map(|(o, _)| Owned { plugin: o.plugin.clone(), spec: o.spec.clone() })),
+            parts.overlay.then(|| s.overlays.iter().map(|o| o.as_ref().map(|(o, _, _)| Owned { plugin: o.plugin.clone(), spec: o.spec.clone() })).collect::<Vec<_>>()),
         ))
     });
     let Some((window, status, info, toasts, banner, prompt, overlay)) = snap else {
@@ -850,13 +866,16 @@ fn draw(slot: i32, parts: Parts) {
         let clicks = draw_prompt(&pen, p.as_ref());
         with(|u| u.slots[slot as usize].prompt_clicks = clicks);
     }
-    if let Some(o) = overlay {
-        let clicks = draw_overlay(&pen, o.as_ref());
+    if let Some(overlays) = overlay {
+        let mut clicks = Clicks::new();
+        for (pool, o) in OVERLAY_BLOCKS.iter().zip(&overlays) {
+            clicks.extend(draw_overlay(&pen, pool, o.as_ref()));
+        }
         with(|u| u.slots[slot as usize].overlay_clicks = clicks);
     }
     let (capture, window_open) = with(|u| {
         let s = &u.slots[slot as usize];
-        let wants = s.prompt.as_ref().is_some_and(|(p, _)| p.spec.capture) || s.overlay.as_ref().is_some_and(|(o, _)| o.spec.capture);
+        let wants = s.prompt.as_ref().is_some_and(|(p, _)| p.spec.capture) || s.overlays.iter().flatten().any(|(o, _, _)| o.spec.capture);
         (s.window.is_some() || wants, s.window.is_some())
     });
     // Lets the stylesheet move side panels out of the way of an open window.
@@ -867,7 +886,7 @@ fn draw(slot: i32, parts: Parts) {
 
 fn hide_all(pen: &Pen) {
     pen.class("win", "open", false);
-    for id in ["st", "info", "banner", "vote", "ov"] {
+    for id in ["st", "info", "banner", "vote", "ov", "ov1", "ov2"] {
         pen.on(id, false);
     }
     for i in 0..TOASTS {
@@ -1014,18 +1033,26 @@ pub fn call(plugin: &str, slot: i32, op: u32, spec: &[u8]) -> i32 {
         UI_OVERLAY => {
             let Some(o) = decode::<Overlay>(spec) else { return 0 };
             let until = (o.secs > 0.0).then(|| now + Duration::from_secs_f32(o.secs.min(3600.0)));
-            with(|u| u.slots[slot as usize].overlay = Some((own(plugin, o), until)));
+            with(|u| {
+                let s = &mut u.slots[slot as usize];
+                let shown: Vec<Option<(&str, &str, Instant)>> = s.overlays.iter().map(|x| x.as_ref().map(|(o, _, t)| (o.plugin.as_str(), o.spec.name.as_str(), *t))).collect();
+                let i = overlay_slot(&shown, plugin, &o.name);
+                s.overlays[i] = Some((own(plugin, o), until, now));
+            });
             Parts { overlay: true, ..NONE }
         }
         UI_CLOSE_OVERLAY => {
+            let name = rmp_serde::from_slice::<String>(spec).unwrap_or_default();
             let mine = with(|u| {
                 let s = &mut u.slots[slot as usize];
-                let mine = s.overlay.as_ref().is_some_and(|(o, _)| o.plugin == plugin);
-                if mine {
-                    s.overlay = None;
-                    s.overlay_clicks.clear();
+                let mut any = false;
+                for o in &mut s.overlays {
+                    if o.as_ref().is_some_and(|(o, _, _)| o.plugin == plugin && (name.is_empty() || o.spec.name == name)) {
+                        *o = None;
+                        any = true;
+                    }
                 }
-                mine
+                any
             });
             if !mine {
                 return 0;
@@ -1203,10 +1230,11 @@ pub fn tick() {
                 s.prompt_clicks.clear();
                 p.prompt = true;
             }
-            if s.overlay.as_ref().is_some_and(|(_, until)| until.is_some_and(|t| t <= now)) {
-                s.overlay = None;
-                s.overlay_clicks.clear();
-                p.overlay = true;
+            for o in &mut s.overlays {
+                if o.as_ref().is_some_and(|(_, until, _)| until.is_some_and(|t| t <= now)) {
+                    *o = None;
+                    p.overlay = true;
+                }
             }
             if p.toasts || p.banner || p.prompt || p.overlay {
                 redraw.push((i as i32, p));
@@ -1294,7 +1322,7 @@ pub fn on_map_start() {
             s.window_clicks.clear();
             s.prompt = None;
             s.prompt_clicks.clear();
-            s.overlay = None;
+            s.overlays = Default::default();
             s.overlay_clicks.clear();
             s.toasts.clear();
             s.banner = None;
@@ -1357,10 +1385,11 @@ pub fn drop_plugin(plugin: &str) {
                 s.prompt_clicks.clear();
                 t = true;
             }
-            if s.overlay.as_ref().is_some_and(|(o, _)| o.plugin == plugin) {
-                s.overlay = None;
-                s.overlay_clicks.clear();
-                t = true;
+            for o in &mut s.overlays {
+                if o.as_ref().is_some_and(|(o, _, _)| o.plugin == plugin) {
+                    *o = None;
+                    t = true;
+                }
             }
             if s.status.as_ref().is_some_and(|x| x.plugin == plugin) {
                 s.status = None;
@@ -1444,6 +1473,21 @@ mod tests {
         assert_eq!(option_tone("t"), Some("tone-t".into()));
         assert_eq!(option_tone("good"), Some("tone-good".into()));
         assert_eq!(option_tone("pink"), None);
+    }
+
+    #[test]
+    fn overlays_take_their_own_slot() {
+        let t0 = Instant::now();
+        let later = t0 + Duration::from_secs(5);
+        let none: Vec<Option<(&str, &str, Instant)>> = vec![None; OVERLAY_SLOTS];
+        assert_eq!(overlay_slot(&none, "retakes", ""), 0);
+        let one = vec![Some(("retakes", "", t0)), None, None];
+        assert_eq!(overlay_slot(&one, "retakes", ""), 0, "its own again");
+        assert_eq!(overlay_slot(&one, "timer", ""), 1, "another plugin: a free slot");
+        assert_eq!(overlay_slot(&one, "retakes", "queue"), 1, "another name: a free slot");
+        let full = vec![Some(("a", "", later)), Some(("b", "", t0)), Some(("c", "", later))];
+        assert_eq!(overlay_slot(&full, "d", ""), 1, "all taken: the one shown the longest");
+        assert_eq!(overlay_slot(&full, "c", ""), 2);
     }
 
     #[test]
@@ -1536,13 +1580,16 @@ mod tests {
             ids.extend([format!("vduo{i}"), format!("vduo{i}_ic"), format!("vduo{i}_bar")]);
         }
         let gen_css = include_str!("../../../addon/panorama/styles/custom_game/csrs_ui_gen.css");
-        ids.push("ov".into());
-        for r in 0..OVERLAY_ROWS {
-            ids.push(format!("or{r}"));
-            for c in 0..OVERLAY_COLS {
-                ids.extend([format!("o{r}_{c}"), format!("o{r}_{c}_img")]);
-                for v in ["ot", "os", "ob"] {
-                    assert!(xml.contains(&format!("{{s:{v}{r}_{c}}}")), "layout lacks {{s:{v}{r}_{c}}}");
+        for pool in &OVERLAY_BLOCKS {
+            let p = pool.prefix;
+            ids.push(pool.container.into());
+            for r in 0..OVERLAY_ROWS {
+                ids.push(format!("{p}r{r}"));
+                for c in 0..OVERLAY_COLS {
+                    ids.extend([format!("{p}{r}_{c}"), format!("{p}{r}_{c}_img")]);
+                    for v in ["t", "s", "b"] {
+                        assert!(xml.contains(&format!("{{s:{p}{v}{r}_{c}}}")), "layout lacks {{s:{p}{v}{r}_{c}}}");
+                    }
                 }
             }
         }

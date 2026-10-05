@@ -988,6 +988,7 @@
 .acc-teal .k-button.active { background-color: #5fb8a433; }
 .acc-teal .k-chip.active { background-color: #5fb8a4; }
 .acc-teal .bk-fill { background-color: #5fb8a4; }
+.acc-teal .bk-dial-fill { background-color: #5fb8a4; }
 .acc-teal .bk-check { background-color: #5fb8a4; }
 .acc-teal .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #5fb8a459 ), to( #5fb8a400 ) ); }
 .acc-teal .bk.tone-primary { background-color: #5fb8a455; border-color: #5fb8a4; }
@@ -995,6 +996,7 @@
 .acc-blue .k-button.active { background-color: #4f9ae633; }
 .acc-blue .k-chip.active { background-color: #4f9ae6; }
 .acc-blue .bk-fill { background-color: #4f9ae6; }
+.acc-blue .bk-dial-fill { background-color: #4f9ae6; }
 .acc-blue .bk-check { background-color: #4f9ae6; }
 .acc-blue .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #4f9ae659 ), to( #4f9ae600 ) ); }
 .acc-blue .bk.tone-primary { background-color: #4f9ae655; border-color: #4f9ae6; }
@@ -1002,6 +1004,7 @@
 .acc-orange .k-button.active { background-color: #f08c3a33; }
 .acc-orange .k-chip.active { background-color: #f08c3a; }
 .acc-orange .bk-fill { background-color: #f08c3a; }
+.acc-orange .bk-dial-fill { background-color: #f08c3a; }
 .acc-orange .bk-check { background-color: #f08c3a; }
 .acc-orange .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #f08c3a59 ), to( #f08c3a00 ) ); }
 .acc-orange .bk.tone-primary { background-color: #f08c3a55; border-color: #f08c3a; }
@@ -1009,6 +1012,7 @@
 .acc-red .k-button.active { background-color: #e0524b33; }
 .acc-red .k-chip.active { background-color: #e0524b; }
 .acc-red .bk-fill { background-color: #e0524b; }
+.acc-red .bk-dial-fill { background-color: #e0524b; }
 .acc-red .bk-check { background-color: #e0524b; }
 .acc-red .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #e0524b59 ), to( #e0524b00 ) ); }
 .acc-red .bk.tone-primary { background-color: #e0524b55; border-color: #e0524b; }
@@ -1016,6 +1020,7 @@
 .acc-purple .k-button.active { background-color: #9b7ae033; }
 .acc-purple .k-chip.active { background-color: #9b7ae0; }
 .acc-purple .bk-fill { background-color: #9b7ae0; }
+.acc-purple .bk-dial-fill { background-color: #9b7ae0; }
 .acc-purple .bk-check { background-color: #9b7ae0; }
 .acc-purple .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #9b7ae059 ), to( #9b7ae000 ) ); }
 .acc-purple .bk.tone-primary { background-color: #9b7ae055; border-color: #9b7ae0; }
@@ -1023,6 +1028,7 @@
 .acc-green .k-button.active { background-color: #7cc56a33; }
 .acc-green .k-chip.active { background-color: #7cc56a; }
 .acc-green .bk-fill { background-color: #7cc56a; }
+.acc-green .bk-dial-fill { background-color: #7cc56a; }
 .acc-green .bk-check { background-color: #7cc56a; }
 .acc-green .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #7cc56a59 ), to( #7cc56a00 ) ); }
 .acc-green .bk.tone-primary { background-color: #7cc56a55; border-color: #7cc56a; }
@@ -1030,6 +1036,7 @@
 .acc-gold .k-button.active { background-color: #e3b34133; }
 .acc-gold .k-chip.active { background-color: #e3b341; }
 .acc-gold .bk-fill { background-color: #e3b341; }
+.acc-gold .bk-dial-fill { background-color: #e3b341; }
 .acc-gold .bk-check { background-color: #e3b341; }
 .acc-gold .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #e3b34159 ), to( #e3b34100 ) ); }
 .acc-gold .bk.tone-primary { background-color: #e3b34155; border-color: #e3b341; }
@@ -1037,6 +1044,7 @@
 .acc-grey .k-button.active { background-color: #9aa4ae33; }
 .acc-grey .k-chip.active { background-color: #9aa4ae; }
 .acc-grey .bk-fill { background-color: #9aa4ae; }
+.acc-grey .bk-dial-fill { background-color: #9aa4ae; }
 .acc-grey .bk-check { background-color: #9aa4ae; }
 .acc-grey .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #9aa4ae59 ), to( #9aa4ae00 ) ); }
 .acc-grey .bk.tone-primary { background-color: #9aa4ae55; border-color: #9aa4ae; }
@@ -1051,6 +1059,7 @@
 .th-t .k-button.active { background-color: #e3a04a33; }
 .th-t .k-chip.active { background-color: #e3a04a; }
 .th-t .bk-fill { background-color: #e3a04a; }
+.th-t .bk-dial-fill { background-color: #e3a04a; }
 .th-t .bk-check { background-color: #e3a04a; }
 .th-t .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #e3a04a59 ), to( #e3a04a00 ) ); }
 .th-t .bk.tone-primary { background-color: #e3a04a55; border-color: #e3a04a; }
@@ -1069,6 +1078,7 @@
 .th-ct .k-button.active { background-color: #6fa8dc33; }
 .th-ct .k-chip.active { background-color: #6fa8dc; }
 .th-ct .bk-fill { background-color: #6fa8dc; }
+.th-ct .bk-dial-fill { background-color: #6fa8dc; }
 .th-ct .bk-check { background-color: #6fa8dc; }
 .th-ct .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #6fa8dc59 ), to( #6fa8dc00 ) ); }
 .th-ct .bk.tone-primary { background-color: #6fa8dc55; border-color: #6fa8dc; }
@@ -1081,34 +1091,42 @@
 .bk.tone-good { background-color: gradient( linear, 0% 0%, 0% 100%, from( #1e3a24 ), to( #1e3a24cc ) ); border-color: #8fd69466; }
 .bk.tone-good .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #8fd69459 ), to( #8fd69400 ) ); }
 .bk.tone-good .bk-fill { background-color: #8fd694; }
+.bk.tone-good .bk-dial-fill { background-color: #8fd694; }
 .bk.tone-good .bk-title { color: #8fd694; }
 .bk.tone-bad { background-color: gradient( linear, 0% 0%, 0% 100%, from( #3e1e1c ), to( #3e1e1ccc ) ); border-color: #ef7a7266; }
 .bk.tone-bad .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #ef7a7259 ), to( #ef7a7200 ) ); }
 .bk.tone-bad .bk-fill { background-color: #ef7a72; }
+.bk.tone-bad .bk-dial-fill { background-color: #ef7a72; }
 .bk.tone-bad .bk-title { color: #ef7a72; }
 .bk.tone-warn { background-color: gradient( linear, 0% 0%, 0% 100%, from( #3a3018 ), to( #3a3018cc ) ); border-color: #f0c05a66; }
 .bk.tone-warn .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #f0c05a59 ), to( #f0c05a00 ) ); }
 .bk.tone-warn .bk-fill { background-color: #f0c05a; }
+.bk.tone-warn .bk-dial-fill { background-color: #f0c05a; }
 .bk.tone-warn .bk-title { color: #f0c05a; }
 .bk.tone-info { background-color: gradient( linear, 0% 0%, 0% 100%, from( #163040 ), to( #163040cc ) ); border-color: #7fd4ff66; }
 .bk.tone-info .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #7fd4ff59 ), to( #7fd4ff00 ) ); }
 .bk.tone-info .bk-fill { background-color: #7fd4ff; }
+.bk.tone-info .bk-dial-fill { background-color: #7fd4ff; }
 .bk.tone-info .bk-title { color: #7fd4ff; }
 .bk.tone-muted { background-color: gradient( linear, 0% 0%, 0% 100%, from( #1f252c ), to( #1f252ccc ) ); border-color: #9aa4ae66; }
 .bk.tone-muted .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #9aa4ae59 ), to( #9aa4ae00 ) ); }
 .bk.tone-muted .bk-fill { background-color: #9aa4ae; }
+.bk.tone-muted .bk-dial-fill { background-color: #9aa4ae; }
 .bk.tone-muted .bk-title { color: #9aa4ae; }
 .bk.tone-t { background-color: gradient( linear, 0% 0%, 0% 100%, from( #35260f ), to( #35260fcc ) ); border-color: #e3a04a66; }
 .bk.tone-t .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #e3a04a59 ), to( #e3a04a00 ) ); }
 .bk.tone-t .bk-fill { background-color: #e3a04a; }
+.bk.tone-t .bk-dial-fill { background-color: #e3a04a; }
 .bk.tone-t .bk-title { color: #ffffff; }
 .bk.tone-ct { background-color: gradient( linear, 0% 0%, 0% 100%, from( #13263b ), to( #13263bcc ) ); border-color: #6fa8dc66; }
 .bk.tone-ct .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #6fa8dc59 ), to( #6fa8dc00 ) ); }
 .bk.tone-ct .bk-fill { background-color: #6fa8dc; }
+.bk.tone-ct .bk-dial-fill { background-color: #6fa8dc; }
 .bk.tone-ct .bk-title { color: #ffffff; }
 .bk.tone-danger { background-color: gradient( linear, 0% 0%, 0% 100%, from( #3e1e1c ), to( #3e1e1ccc ) ); border-color: #ef7a7266; }
 .bk.tone-danger .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #ef7a7259 ), to( #ef7a7200 ) ); }
 .bk.tone-danger .bk-fill { background-color: #ef7a72; }
+.bk.tone-danger .bk-dial-fill { background-color: #ef7a72; }
 .bk.tone-danger .bk-title { color: #ef7a72; }
 
 .bk.bar-0 .bk-fill { clip: rect( 0%, 0%, 100%, 0% ); }
@@ -1132,6 +1150,27 @@
 .bk.bar-18 .bk-fill { clip: rect( 0%, 90%, 100%, 0% ); }
 .bk.bar-19 .bk-fill { clip: rect( 0%, 95%, 100%, 0% ); }
 .bk.bar-20 .bk-fill { clip: rect( 0%, 100%, 100%, 0% ); }
+.bk.bar-0 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 0deg ); }
+.bk.bar-1 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 18deg ); }
+.bk.bar-2 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 36deg ); }
+.bk.bar-3 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 54deg ); }
+.bk.bar-4 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 72deg ); }
+.bk.bar-5 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 90deg ); }
+.bk.bar-6 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 108deg ); }
+.bk.bar-7 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 126deg ); }
+.bk.bar-8 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 144deg ); }
+.bk.bar-9 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 162deg ); }
+.bk.bar-10 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 180deg ); }
+.bk.bar-11 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 198deg ); }
+.bk.bar-12 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 216deg ); }
+.bk.bar-13 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 234deg ); }
+.bk.bar-14 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 252deg ); }
+.bk.bar-15 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 270deg ); }
+.bk.bar-16 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 288deg ); }
+.bk.bar-17 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 306deg ); }
+.bk.bar-18 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 324deg ); }
+.bk.bar-19 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 342deg ); }
+.bk.bar-20 .bk-dial-fill { clip: radial( 50% 50%, 0deg, 360deg ); }
 
 .bkr .bk.p-0 { padding-top: 0px; padding-right: 0px; padding-bottom: 0px; padding-left: 0px; }
 .bkr .bk.p-px { padding-top: 1px; padding-right: 1px; padding-bottom: 1px; padding-left: 1px; }
@@ -4279,7 +4318,8 @@
 .bkr .bk.sub-mt-2 .bk-sub { margin-top: 4px; }
 .bkr .bk.sub-mt-3 .bk-sub { margin-top: 6px; }
 .bkr .bk.sub-mt-4 .bk-sub { margin-top: 8px; }
-.bkr .bk.img-contain .bk-img { background-size: contains; }
+.bkr .bk.img-contain .bk-img { background-size: auto 100%; }
+.bkr .bk.img-fit-width .bk-img { background-size: 100% auto; }
 .bkr .bk.img-cover .bk-img { background-size: auto 100%; }
 .bkr .bk.img-fill .bk-img { background-size: 100% 100%; }
 .bkr .bk.img-top .bk-img { vertical-align: top; }

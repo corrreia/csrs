@@ -41,14 +41,13 @@ In order. Linux only: Windows servers are not a goal.
 - [ ] **Blocks in game** (`Window::blocks`, branch `ui-blocks`, needs the addon
       republished): check fill-parent-flow shares with gaps, `rounded-full`
       (50%: an ellipse on wide blocks), `min-height`, `aspect-*`, `blur`, hover
-      brightness, the overlay's places, `ui-scale` on the `hud-*` sizes; then
+      brightness, the overlays' places (three at once), the dial's radial
+      clip, `ui-scale` on the `hud-*` sizes; then
       rebuild the guns screen and the hub's tiles on blocks.
-- [ ] **`background-size: contains` doesn't scale the weapon renders** (seen
-      in game 2026-10-05: 512x384 PNGs drawn full size, cropped by the box).
-      The guns menu and the demo use `img-cover` (`auto 100%`) for now. At the
-      next addon publish: `.bk-img`, `img-contain`, `.ui-col-img`,
-      `.ui-tile-img.fit`, `.ui-duo-ic` and the other `contains` rules to
-      explicit sizes, and check the old cards/board in game.
+- [x] **`background-size: contains` doesn't scale the weapon renders**
+      (seen in game 2026-10-05): every rule uses explicit sizes since addon
+      build bab2a34e (`auto 100%`; blocks: `img-cover`, `img-contain`,
+      `img-fit-width`).
 - [ ] **Look settings**: named styles plugins expose with a default
       (`.style("guns.card", "...")`) that the server's `ui.toml` overrides,
       server-wide theme tokens, and players' own size (`hud-*`, already in the

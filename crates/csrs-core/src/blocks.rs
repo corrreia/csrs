@@ -249,7 +249,7 @@ pub fn plan(rows: &[BlockRow], pool: Pool, icon: impl Fn(&str) -> Option<String>
             if cp.image.is_some() {
                 cp.classes.push("has-img".into());
             }
-            if kind == "bar" {
+            if matches!(kind, "bar" | "dial") {
                 cp.classes.push(format!("bar-{}", bar_step(b.percent)));
             }
             cp.enabled = !b.disabled && !inert;

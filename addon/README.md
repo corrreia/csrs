@@ -14,9 +14,9 @@ README); this folder is only the client half.
 | Toasts | 4 stacked notifications (bottom right) |
 | Banner | big title + subtitle (upper centre), the side's emblem when themed |
 | Prompt | a question with up to 5 clickable options with bars and counts (votes, confirmations); two options are two big tiles coloured by meaning |
-| Blocks (in the window) | 10 rows of 6 cells laid out by the plugin (`Window::blocks`). Each cell has every part (picture, shade, glow, title, subtitle, badge, bar, check); its kind (`k-button`, `k-card`, `k-tile`, `k-text`, `k-heading`, `k-stat`, `k-bar`, `k-image`, `k-chip`, `k-spacer`, `k-divider`) places them, and about 3,000 utility classes with Tailwind's names restyle it (`make_blocks.py` generates them; `ui_classes.txt` lists them for the core) |
+| Blocks (in the window) | 10 rows of 6 cells laid out by the plugin (`Window::blocks`). Each cell has every part (picture, shade, glow, title, subtitle, badge, bar, check); its kind (`k-button`, `k-card`, `k-tile`, `k-text`, `k-heading`, `k-stat`, `k-bar`, `k-dial`, `k-image`, `k-chip`, `k-spacer`, `k-divider`) places them, and about 3,000 utility classes with Tailwind's names restyle it (`make_blocks.py` generates them; `ui_classes.txt` lists them for the core) |
 
-| Overlay | 6 rows of 6 cells outside the window (`ui::Overlay`), placed at a corner, an edge's middle or the centre (`ov-tl` .. `ov-br`), 320 to 960 px wide (`ov-w-s` .. `ov-w-xl`), bare or on a window's surface (`ov-panel`), themed like the window |
+| Overlays | three pools of 6 rows of 6 cells outside the window (`ui::Overlay`: `ov`, `ov1`, `ov2`), placed at a corner, an edge's middle or the centre (`ov-tl` .. `ov-br`), 320 to 960 px wide (`ov-w-s` .. `ov-w-xl`), bare or on a window's surface (`ov-panel`), themed like the window |
 | Sizes | `hud-s`, `hud-l`, `hud-xl` on the root scale every part (85%, 115%, 130%, with `ui-scale`) for a player's own size setting |
 | `csrs_brand.css` | the server's own look, loaded last so it wins over the kit and its utilities; empty here (see the file) |
 
@@ -39,6 +39,10 @@ What a copy of the addon older than these parts shows: the accent instead
 of the look, plain tiles instead of cards, the list instead of two-option
 tiles, and, drawn for it by the core, tabs instead of the header switch and
 list rows instead of the board (`fb-tabs`, `fb-rows`, which this copy hides).
+
+Pictures are sized by explicit sizes (`auto 100%`: the height of their box,
+centred), never `contains`: in this HUD `contains` leaves the game's weapon
+renders (512 x 384 bitmaps) at full size, cropped by the box.
 
 Pictures are the game's own renders: every weapon, knife, grenade and glove
 (`ic-w-<name>`) and the official maps' screenshots (`ic-m-<map>`).

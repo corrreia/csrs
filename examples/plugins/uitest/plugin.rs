@@ -371,6 +371,8 @@ fn uitest_blocks(_ctx: &mut Ctx, args: Args) -> CmdResult {
         .blocks("justify-center", [Block::bar("Ready", "3 / 5", 60.0), Block::spacer()])
         .show(p);
     Overlay::new().place(Place::TopRight).panel().team(Side::Ct).blocks("gap-2", [Block::stat("1:12", "Bomb").class("text-amber-300").on_click(click("overlay bomb"))]).show(p);
+    // A second one of the same plugin, by name: its own slot, a dial.
+    Overlay::named("timer").place(Place::Left).width(csrs::ui::Width::Small).blocks("", [Block::dial("0:35", "Defuse", 60.0)]).show(p);
     Ok(())
 }
 
