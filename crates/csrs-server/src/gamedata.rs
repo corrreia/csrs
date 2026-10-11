@@ -38,6 +38,13 @@ pub fn prepare(home: &Home) -> (Vec<String>, u32) {
     (lines, p.missing as u32)
 }
 
+/// A gamedata file is newer than the last prepared result (or there is none).
+pub fn stale(home: &Home) -> bool {
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(prepared) = modified(&home.cache().join(csrs_gamedata::PREPARED_FILE)) else { return true };
+    files(home).iter().any(|f| modified(f).is_some_and(|t| t > prepared))
+}
+
 /// The last prepared result has signatures nothing could fix.
 pub fn has_missing(home: &Home) -> bool {
     PreparedFile::load(&home.cache().join(csrs_gamedata::PREPARED_FILE)).is_some_and(|p| p.files.values().any(|f| f.signatures.values().any(|s| s.source == Source::Missing)))
