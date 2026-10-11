@@ -356,7 +356,7 @@ version. Before every start all plugins are built first
 (`build_before_start`), so the server comes up with them ready.
 
 ```
-csrs server plugins               # builds: ok, building, failed (with the compiler's error)
+csrs server plugins               # each build (ok, building, failed with the compiler's error) and its state in the game
 csrs server plugins build <name>  # build one again
 ```
 
