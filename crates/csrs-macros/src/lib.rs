@@ -940,10 +940,12 @@ pub fn on_config_change(attr: TokenStream, item: TokenStream) -> TokenStream {
     if !attr.is_empty() {
         return syn::Error::new(Span::call_site(), "#[on_config_change] takes no options").to_compile_error().into();
     }
-    let func: ItemFn = match syn::parse(item) {
+    let mut func: ItemFn = match syn::parse(item) {
         Ok(f) => f,
         Err(e) => return e.to_compile_error().into(),
     };
+    // Settings read earlier in this tick are stale now.
+    func.block.stmts.insert(0, syn::parse_quote!(::csrs::__private::settings_changed();));
     let opts = Opts { name: Some(format!("{}_{}", "__csrs_on_config_change", func.sig.ident)), ..Default::default() };
     match expand_fn(&func, &opts, "Named", ParamMode::Payload, true) {
         Ok(t) => t.into(),

@@ -92,6 +92,17 @@ static FILES: Mutex<Option<HashMap<PathBuf, Cached>>> = Mutex::new(None);
 /// plugins read their config often (in menus, per item), and parsing it each
 /// time cost milliseconds on the game thread.
 static PARSED: Mutex<Option<HashMap<(PathBuf, &'static str), ((SystemTime, u64), toml::Table)>>> = Mutex::new(None);
+/// The same with the console variables applied, for the tick they were read in:
+/// a menu reads the settings of every plugin many times in one tick.
+type Current = HashMap<(PathBuf, &'static str), ((SystemTime, u64), i32, toml::Table)>;
+static CURRENT: Mutex<Option<Current>> = Mutex::new(None);
+/// Each settings type's console-variable settings (they never change).
+static SPECS: Mutex<Option<HashMap<&'static str, Vec<SettingSpec>>>> = Mutex::new(None);
+
+/// A console variable was set from this plugin: the next read looks again.
+pub(crate) fn convars_changed() {
+    *CURRENT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let m = std::fs::metadata(path).ok()?;
@@ -126,6 +137,7 @@ fn write(path: &Path, text: &str) -> Result<()> {
 pub(crate) fn reset() {
     *FILES.lock().unwrap_or_else(|p| p.into_inner()) = None;
     *PARSED.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    convars_changed();
 }
 
 /// `# ` comment lines for a doc comment.
@@ -224,6 +236,16 @@ fn kind_of(v: &toml::Value) -> Option<u32> {
 
 /// The settings of `T` that are console variables (secrets included, marked).
 pub fn specs<T: Config>() -> Vec<SettingSpec> {
+    let name = std::any::type_name::<T>();
+    if let Some(v) = SPECS.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(name)) {
+        return v.clone();
+    }
+    let v = specs_of::<T>();
+    SPECS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(name, v.clone());
+    v
+}
+
+fn specs_of<T: Config>() -> Vec<SettingSpec> {
     let table: toml::Table = toml::to_string(&T::default()).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
     table
         .iter()
@@ -285,8 +307,17 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
     if let Some(now) = stamp(path) {
         let cached = PARSED.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&key).filter(|(s, _)| *s == now).map(|(_, full)| full.clone()));
         if let Some(full) = cached {
-            let plugin = plugin_key(path);
-            return with_convars::<T>(ctx, &plugin, full, path);
+            let tick = ctx.tick();
+            let current = CURRENT.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&key).filter(|(s, t, _)| *s == now && *t == tick).map(|(_, _, c)| c.clone()));
+            let current = match current {
+                Some(c) => c,
+                None => {
+                    let c = with_convars::<T>(ctx, &plugin_key(path), full);
+                    CURRENT.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key, (now, tick, c.clone()));
+                    c
+                }
+            };
+            return current.try_into().map_err(|e| Error(format!("{}: {e}", path.display())));
         }
     }
     let (text, before) = match read(path) {
@@ -356,11 +387,11 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
         PARSED.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key, (now, full.clone()));
     }
     let _ = value;
-    with_convars::<T>(ctx, &plugin, full, path)
+    with_convars::<T>(ctx, &plugin, full).try_into().map_err(|e| Error(format!("{}: {e}", path.display())))
 }
 
 /// The file's settings with the console variables' current values (set by a cfg, the console...).
-fn with_convars<T: Config>(ctx: &Ctx, plugin: &str, mut full: toml::Table, path: &Path) -> Result<T> {
+fn with_convars<T: Config>(ctx: &Ctx, plugin: &str, mut full: toml::Table) -> toml::Table {
     for spec in specs::<T>().into_iter().filter(|s| !s.secret) {
         let Some(file_value) = full.get(&spec.key).cloned() else { continue };
         if let Some(current) = ctx.convar(&setting_convar(plugin, &spec.key)).and_then(|t| parse_like(&file_value, &t))
@@ -369,7 +400,7 @@ fn with_convars<T: Config>(ctx: &Ctx, plugin: &str, mut full: toml::Table, path:
             full.insert(spec.key.clone(), current);
         }
     }
-    full.try_into().map_err(|e| Error(format!("{}: {e}", path.display())))
+    full
 }
 
 /// A settings type registered by `#[derive(Config)]`.
