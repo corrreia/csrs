@@ -2,8 +2,13 @@
 //! against the game files on disk, broken ones taken from `[gamedata] feed`
 //! only if they match exactly once, and the result written for the core
 //! (`cache/gamedata.prepared.json`), which then needs no network.
+//! While some stay broken, [`recheck`] looks at the feeds again (upstream
+//! often publishes fixes hours after a CS2 update).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+use csrs_gamedata::{PreparedFile, Source};
 
 use crate::home::Home;
 
@@ -31,4 +36,50 @@ pub fn prepare(home: &Home) -> (Vec<String>, u32) {
     let mut lines = vec![format!("gamedata (CS2 build {build}, {} file(s)):", files.len())];
     lines.extend(p.text().lines().map(|l| format!("  {l}")));
     (lines, p.missing as u32)
+}
+
+/// The last prepared result has signatures nothing could fix.
+pub fn has_missing(home: &Home) -> bool {
+    PreparedFile::load(&home.cache().join(csrs_gamedata::PREPARED_FILE)).is_some_and(|p| p.files.values().any(|f| f.signatures.values().any(|s| s.source == Source::Missing)))
+}
+
+/// Prepares again; returns the files (`core` or a plugin's folder name) that
+/// got fixes they didn't have, and the report lines.
+pub fn recheck(home: &Home) -> (Vec<String>, Vec<String>) {
+    let path = home.cache().join(csrs_gamedata::PREPARED_FILE);
+    let before = PreparedFile::load(&path);
+    let (lines, _) = prepare(home);
+    (newly_fixed(before.as_ref(), PreparedFile::load(&path).as_ref()), lines)
+}
+
+/// Files whose fixes from the feeds are new or different in `after`.
+fn newly_fixed(before: Option<&PreparedFile>, after: Option<&PreparedFile>) -> Vec<String> {
+    let fixes = |p: Option<&PreparedFile>| -> BTreeMap<String, Vec<(String, String)>> {
+        p.map(|p| p.files.iter().map(|(label, f)| (label.clone(), f.signatures.iter().filter(|(_, s)| s.source == Source::Feed).map(|(n, s)| (n.clone(), s.pattern.clone())).collect())).collect()).unwrap_or_default()
+    };
+    let before = fixes(before);
+    fixes(after).into_iter().filter(|(label, f)| !f.is_empty() && before.get(label) != Some(f)).map(|(label, _)| label).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_files_with_new_fixes_count() {
+        let file = |sigs: &[(&str, &str, Source)]| -> PreparedFile {
+            let mut p = PreparedFile { build: "1".into(), ..Default::default() };
+            for (label, pattern, source) in sigs {
+                let sig = csrs_gamedata::PreparedSignature { library: "server".into(), pattern: pattern.to_string(), source: *source, detail: String::new(), from: String::new() };
+                p.files.entry(label.to_string()).or_default().signatures.insert("S".into(), sig);
+            }
+            p
+        };
+        let before = file(&[("core", "AA", Source::Feed), ("inventory", "BB", Source::Missing), ("practice", "CC", Source::File)]);
+        let after = file(&[("core", "AA", Source::Feed), ("inventory", "BD", Source::Feed), ("practice", "CC", Source::File)]);
+        assert_eq!(newly_fixed(Some(&before), Some(&after)), ["inventory"]);
+        assert_eq!(newly_fixed(Some(&after), Some(&after)), Vec::<String>::new());
+        assert_eq!(newly_fixed(None, Some(&after)), ["core", "inventory"]);
+        assert_eq!(newly_fixed(Some(&before), None), Vec::<String>::new());
+    }
 }

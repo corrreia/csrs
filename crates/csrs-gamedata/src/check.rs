@@ -51,8 +51,10 @@ pub struct Entry {
     pub pattern: String,
     pub status: Status,
     pub source: Source,
-    /// Why the feed couldn't fix it (empty otherwise).
+    /// Why the feeds couldn't fix it (empty otherwise).
     pub feed_note: String,
+    /// The feed it was fixed from (empty unless `source` is `Feed`).
+    pub fixed_from: String,
 }
 
 /// One gamedata file's results.
@@ -63,6 +65,8 @@ pub struct FileResult {
     pub label: String,
     /// The file couldn't be read.
     pub error: Option<String>,
+    /// The file's own feeds (tried before the global one).
+    pub feeds: Vec<String>,
     pub offsets: BTreeMap<String, i32>,
     pub entries: Vec<Entry>,
     /// Offsets where the feed differs: (name, ours, the feed's).
@@ -95,8 +99,8 @@ impl Report {
 pub struct Prepared {
     pub build: String,
     pub feed: String,
-    /// The feed was needed but couldn't be read.
-    pub feed_error: Option<String>,
+    /// Feeds that were needed but couldn't be read: (url, why).
+    pub feed_errors: Vec<(String, String)>,
     pub report: Report,
     /// Signatures found exactly once with our own pattern.
     pub found: usize,
@@ -112,8 +116,8 @@ impl Prepared {
     pub fn text(&self) -> String {
         let mut out = self.report.lines.join("\n");
         out.push_str(&format!("\n\n{} found, {} fixed from the feed, {} missing", self.found, self.fixed, self.missing));
-        if let Some(e) = &self.feed_error {
-            out.push_str(&format!("\nfeed {}: couldn't be read: {e}", self.feed));
+        for (url, e) in &self.feed_errors {
+            out.push_str(&format!("\nfeed {url}: couldn't be read: {e}"));
         }
         if let Some(e) = &self.write_error {
             out.push_str(&format!("\nprepared gamedata not written: {e}"));
@@ -152,6 +156,9 @@ pub struct PreparedSignature {
     /// Why it is missing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// The feed a fix came from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
 }
 
 impl PreparedFile {
@@ -228,6 +235,7 @@ fn scan(game: &Path, files: &[PathBuf], libs: &mut Libraries) -> Vec<FileResult>
             }
         };
         r.offsets = file.offsets;
+        r.feeds = file.feeds;
         for (name, sig) in file.signatures {
             let mut status = Status::Missing;
             match (library_file(game, &sig.library), Pattern::parse(&sig.pattern)) {
@@ -241,7 +249,7 @@ fn scan(game: &Path, files: &[PathBuf], libs: &mut Libraries) -> Vec<FileResult>
                     }
                 },
             }
-            r.entries.push(Entry { name, library: sig.library, pattern: sig.pattern, status, source: Source::File, feed_note: String::new() });
+            r.entries.push(Entry { name, library: sig.library, pattern: sig.pattern, status, source: Source::File, feed_note: String::new(), fixed_from: String::new() });
         }
         results.push(r);
     }
@@ -262,15 +270,21 @@ fn scan(game: &Path, files: &[PathBuf], libs: &mut Libraries) -> Vec<FileResult>
     results
 }
 
-/// Takes same-named signatures from the feed where ours can't be used, if the
-/// feed's pattern matches exactly once on disk.
-fn apply_feed(game: &Path, feed: &Feed, results: &mut [FileResult], libs: &mut Libraries) {
+/// Takes same-named signatures from the feed at `url` where ours can't be
+/// used (in the files `applies` picks), if the feed's pattern matches exactly
+/// once on disk.
+fn apply_feed(game: &Path, url: &str, feed: &Feed, results: &mut [FileResult], libs: &mut Libraries, applies: impl Fn(&FileResult) -> bool) {
     let mut jobs: Vec<(PathBuf, Pattern)> = Vec::new();
     let mut job_of: Vec<(usize, usize, String, String)> = Vec::new();
     for (fi, r) in results.iter_mut().enumerate() {
-        r.offset_differences = feed.offset_differences(&r.offsets);
+        if r.error.is_some() || !applies(r) {
+            continue;
+        }
+        if r.offset_differences.is_empty() {
+            r.offset_differences = feed.offset_differences(&r.offsets);
+        }
         for (ei, e) in r.entries.iter_mut().enumerate() {
-            if e.status == Status::Found {
+            if e.source != Source::Missing {
                 continue;
             }
             let sig = match feed.signature(&e.name, &e.library) {
@@ -303,6 +317,8 @@ fn apply_feed(game: &Path, feed: &Feed, results: &mut [FileResult], libs: &mut L
                 e.library = library;
                 e.pattern = pattern;
                 e.source = Source::Feed;
+                e.fixed_from = url.to_string();
+                e.feed_note.clear();
             }
             0 => e.feed_note = "the feed's pattern isn't in this game either".into(),
             _ => e.feed_note = "the feed's pattern matches several places".into(),
@@ -325,7 +341,7 @@ fn describe(game: &Path, results: &[FileResult]) -> (Vec<String>, usize) {
             let feed = if e.feed_note.is_empty() { String::new() } else { format!("; feed: {}", e.feed_note) };
             let line = match (&e.status, e.source) {
                 (Status::Found, _) => format!("  ok       {}", e.name),
-                (_, Source::Feed) => format!("  FIXED    {} ({}): ours no longer matches once; the feed's pattern matches exactly once", e.name, e.library),
+                (_, Source::Feed) => format!("  FIXED    {} ({}): ours no longer matches once; the pattern from {} matches exactly once", e.name, e.library, e.fixed_from),
                 (Status::NoLibrary, _) => format!("  MISSING  {}: library '{}' not found in {}{feed}", e.name, e.library, game.display()),
                 (Status::BadPattern(why), _) => format!("  BAD      {}: {why}{feed}", e.name),
                 (Status::Missing, _) => format!("  MISSING  {} ({}): not found; the function changed or moved{feed}", e.name, e.library),
@@ -356,18 +372,40 @@ pub fn check(game: &Path, files: &[PathBuf]) -> Report {
 }
 
 /// Before launching the game: [`check`], then for signatures that can't be used,
-/// the same-named entry from the feed at `feed_url` ("" = never) if it matches
-/// exactly once on disk. Writes the result to `cache` ([`PreparedFile`]) for
-/// the core, made for CS2 build `build`.
+/// the same-named entry from the file's own `feeds`, then from the feed at
+/// `feed_url` ("" = never), if it matches exactly once on disk. Writes the
+/// result to `cache` ([`PreparedFile`]) for the core, made for CS2 build `build`.
 pub fn prepare(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, build: &str) -> Prepared {
+    prepare_with(game, files, feed_url, cache, build, feed::fetch)
+}
+
+fn prepare_with(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, build: &str, fetch: impl Fn(&str) -> Result<Feed, String>) -> Prepared {
     let mut libs = Libraries::default();
     let mut results = scan(game, files, &mut libs);
-    let needs_feed = results.iter().any(|r| r.entries.iter().any(|e| e.source == Source::Missing));
-    let mut feed_error = None;
-    if needs_feed && !feed_url.is_empty() {
-        match feed::fetch(feed_url) {
-            Ok(feed) => apply_feed(game, &feed, &mut results, &mut libs),
-            Err(e) => feed_error = Some(e),
+    let missing = |r: &FileResult| r.entries.iter().any(|e| e.source == Source::Missing);
+    // Each file's own feeds first (each fetched once), then the global one for all.
+    let mut urls: Vec<String> = Vec::new();
+    for r in results.iter().filter(|r| missing(r)) {
+        for u in &r.feeds {
+            if !u.is_empty() && !urls.contains(u) {
+                urls.push(u.clone());
+            }
+        }
+    }
+    let mut feed_errors = Vec::new();
+    for url in &urls {
+        if !results.iter().any(|r| missing(r) && r.feeds.contains(url)) {
+            continue;
+        }
+        match fetch(url) {
+            Ok(feed) => apply_feed(game, url, &feed, &mut results, &mut libs, |r| r.feeds.contains(url)),
+            Err(e) => feed_errors.push((url.clone(), e)),
+        }
+    }
+    if !feed_url.is_empty() && results.iter().any(missing) {
+        match fetch(feed_url) {
+            Ok(feed) => apply_feed(game, feed_url, &feed, &mut results, &mut libs, |_| true),
+            Err(e) => feed_errors.push((feed_url.to_string(), e)),
         }
     }
     let (lines, problems) = describe(game, &results);
@@ -392,7 +430,7 @@ pub fn prepare(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, bui
                             (Status::Ambiguous(_), _) => "matches several places".into(),
                             _ => "not found".into(),
                         };
-                        (e.name.clone(), PreparedSignature { library: e.library.clone(), pattern: e.pattern.clone(), source: e.source, detail })
+                        (e.name.clone(), PreparedSignature { library: e.library.clone(), pattern: e.pattern.clone(), source: e.source, detail, from: e.fixed_from.clone() })
                     })
                     .collect();
                 let offset_differences = r.offset_differences.iter().map(|(n, a, b)| (n.clone(), (*a, *b))).collect();
@@ -401,7 +439,7 @@ pub fn prepare(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, bui
             .collect(),
     };
     let write_error = write(cache, &file).err();
-    Prepared { build: build.to_string(), feed: feed_url.to_string(), feed_error, report: Report { files: results, lines, problems }, found, fixed, missing: problems, write_error }
+    Prepared { build: build.to_string(), feed: feed_url.to_string(), feed_errors, report: Report { files: results, lines, problems }, found, fixed, missing: problems, write_error }
 }
 
 /// Writes through a temporary file, so the core never reads half a file.
@@ -509,10 +547,11 @@ mod tests {
         let feed = Feed::parse(r#"{"Gone": {"signatures": {"library": "server", "linux": "55 48 89 E5 41 57"}}, "Twice": {"signatures": {"linux": "AA"}}, "X": {"offsets": {"linux": 2}}}"#).unwrap();
         let mut libs = Libraries::default();
         let mut results = scan(&g.root, &[f], &mut libs);
-        apply_feed(&g.root, &feed, &mut results, &mut libs);
+        apply_feed(&g.root, "F", &feed, &mut results, &mut libs, |_| true);
         let e = |n: &str| results[0].entries.iter().find(|e| e.name == n).unwrap().clone();
         assert_eq!(e("Gone").source, Source::Feed);
         assert_eq!(e("Gone").pattern, "55 48 89 E5 41 57");
+        assert_eq!(e("Gone").fixed_from, "F");
         assert_eq!(e("Twice").source, Source::Missing);
         assert_eq!(e("Twice").feed_note, "the feed's pattern matches several places");
         assert_eq!(e("NotInFeed").feed_note, "not in the feed");
@@ -521,5 +560,34 @@ mod tests {
         assert_eq!(problems, 2);
         assert!(lines.iter().any(|l| l.starts_with("  FIXED    Gone")), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("offset X: ours 1, the feed has 2")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_files_own_feed_comes_first_and_the_core_reads_where_from() {
+        let g = Game::new("ownfeed");
+        let gone = serde_json::json!({"Gone": {"linux": "55 48 89 E5 41 58"}});
+        let core = g.gamedata("gamedata/gamedata.json", gone.clone());
+        let plugin = g.root.join("plugins/inv/gamedata.json");
+        std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+        std::fs::write(&plugin, serde_json::json!({"feeds": ["up", "down"], "signatures": gone}).to_string()).unwrap();
+        let fetched = std::cell::RefCell::new(Vec::new());
+        let fetch = |url: &str| -> Result<Feed, String> {
+            fetched.borrow_mut().push(url.to_string());
+            match url {
+                "down" => Err("offline".into()),
+                // Upstream's pattern; the global feed has one that matches nowhere.
+                "up" => Feed::parse(r#"{"Gone": {"signatures": {"linux": "55 48 89 E5 41 57"}}}"#),
+                _ => Feed::parse(r#"{"Gone": {"signatures": {"linux": "01 02 03"}}}"#),
+            }
+        };
+        let cache = g.root.join("cache").join(crate::PREPARED_FILE);
+        let p = prepare_with(&g.root, &[core, plugin], "global", &cache, "1", fetch);
+        assert_eq!(*fetched.borrow(), ["up", "global"], "'down' isn't needed once 'up' fixed it");
+        assert_eq!((p.fixed, p.missing), (1, 1), "{}", p.text());
+        let file = PreparedFile::for_build(&cache, "1").unwrap();
+        let inv = &file.files["inv"].signatures["Gone"];
+        assert_eq!((inv.source, inv.from.as_str(), inv.pattern.as_str()), (Source::Feed, "up", "55 48 89 E5 41 57"));
+        assert_eq!(file.files["core"].signatures["Gone"].source, Source::Missing, "the core's file doesn't list 'up'");
+        assert!(p.text().contains("the pattern from up matches exactly once"), "{}", p.text());
     }
 }

@@ -1,13 +1,16 @@
 //! Gamedata: vtable offsets and function signatures that change with CS2 updates.
-//! Stored in `addons/csrs/gamedata/gamedata.json` (format: `csrs-gamedata`).
+//! Stored in `addons/csrs/gamedata/gamedata.json` (format: `csrs-gamedata`),
+//! and a plugin's own in `plugins/<name>/gamedata.json`.
 //! A missing entry disables the feature that needs it; it never aborts the load.
 //!
 //! The supervisor checks every signature against the game files before it
-//! launches the game, and where one of ours no longer matches it takes the
-//! same-named one from CounterStrikeSharp's published gamedata if that matches
-//! exactly once. It writes the result to `cache/gamedata.prepared.json`; at
-//! startup the core uses the fixes made for the running CS2 build (verifying
-//! each again in memory). The core itself never goes to the network. Offsets
+//! launches the game, and where one no longer matches it takes the same-named
+//! one from the file's own `feeds` or CounterStrikeSharp's published gamedata
+//! if that matches exactly once. It writes the result to
+//! `cache/gamedata.prepared.json`; the core uses the fixes made for the running
+//! CS2 build (verifying each again in memory): its own at startup, a plugin's
+//! when the plugin first asks (`for_plugin`; dropped when it unloads, so a
+//! reload sees new fixes). The core itself never goes to the network. Offsets
 //! can't be checked that way: differences are reported (`cr_gamedata`), not
 //! applied.
 
@@ -17,7 +20,7 @@ use std::path::Path;
 use csrs_gamedata::{GamedataFile, PREPARED_FILE, PreparedFile, Source};
 
 use crate::memory::Module;
-use crate::state::{Config, Paths};
+use crate::state::{Config, Core, Paths};
 
 pub use csrs_gamedata::library_suffix;
 
@@ -47,7 +50,7 @@ pub fn load_for_startup(paths: &Paths, _cfg: &Config) -> GameData {
     });
     let build = cs2_build(&paths.root);
     let prepared = paths.cache.join(PREPARED_FILE);
-    let fixed = gamedata.apply_prepared(&prepared, &build);
+    let fixed = gamedata.apply_prepared(&prepared, &build, "core");
     if fixed > 0 {
         crate::log::info(&format!("gamedata: {fixed} signature(s) fixed for CS2 build {build} (prepared by the supervisor from the feed)"));
     }
@@ -57,6 +60,42 @@ pub fn load_for_startup(paths: &Paths, _cfg: &Config) -> GameData {
         crate::log::warn(&format!("gamedata: {} signature(s) not found ({}): the features using them are off", missing.len(), names.join(", ")));
     }
     gamedata
+}
+
+/// Plugin `key`'s own `gamedata.json` (folder plugins), with the supervisor's
+/// fixes for this CS2 build; loaded on first use. None without one.
+pub fn for_plugin<'a>(core: &'a mut Core, key: &str) -> Option<&'a mut GameData> {
+    if !core.plugin_gamedata.contains_key(key) {
+        let path = crate::state::plugin_folder(key)?.join("gamedata.json");
+        if !path.is_file() {
+            return None;
+        }
+        let mut gd = GameData::load(&path).unwrap_or_else(|e| {
+            crate::log::error(&format!("plugin '{key}' gamedata: {e}"));
+            GameData::default()
+        });
+        let fixed = gd.apply_prepared(&core.paths.cache.join(PREPARED_FILE), &cs2_build(&core.paths.root), key);
+        if fixed > 0 {
+            crate::log::info(&format!("plugin '{key}' gamedata: {fixed} signature(s) fixed for this CS2 build (prepared by the supervisor)"));
+        }
+        core.plugin_gamedata.insert(key.to_string(), gd);
+    }
+    core.plugin_gamedata.get_mut(key)
+}
+
+/// An offset for plugin `key` (None = the core asking): its own file first, then the core's.
+pub fn offset(core: &mut Core, key: Option<&str>, name: &str) -> Option<i32> {
+    key.and_then(|k| for_plugin(core, k)).and_then(|g| g.offset(name)).or_else(|| core.gamedata.offset(name))
+}
+
+/// A signature's address for plugin `key`: its own file first, then the core's.
+pub fn address(core: &mut Core, key: Option<&str>, name: &str) -> Option<usize> {
+    if let Some(g) = key.and_then(|k| for_plugin(core, k))
+        && g.signatures.contains_key(name)
+    {
+        return g.address(name);
+    }
+    core.gamedata.address(name)
 }
 
 impl GameData {
@@ -94,9 +133,10 @@ impl GameData {
             .collect()
     }
 
-    /// Uses the feed fixes the supervisor prepared for this CS2 build, each only
-    /// if it matches exactly once in the running game too. Returns how many.
-    pub fn apply_prepared(&mut self, path: &Path, build: &str) -> usize {
+    /// Uses the feed fixes the supervisor prepared for this CS2 build for the
+    /// file `label` (`core` or a plugin's folder name), each only if it matches
+    /// exactly once in the running game too. Returns how many.
+    pub fn apply_prepared(&mut self, path: &Path, build: &str, label: &str) -> usize {
         let Some(prepared) = PreparedFile::load(path) else {
             self.feed_status = "nothing prepared by the supervisor".into();
             return 0;
@@ -105,24 +145,24 @@ impl GameData {
             self.feed_status = format!("prepared for CS2 build {}, not this one ({build}): not used", prepared.build);
             return 0;
         }
-        let Some(core) = prepared.files.get("core") else { return 0 };
-        self.offset_differences = core.offset_differences.clone().into_iter().collect();
-        let source = if prepared.feed.is_empty() { "the feed".to_string() } else { prepared.feed.clone() };
+        let Some(file) = prepared.files.get(label) else { return 0 };
+        self.offset_differences = file.offset_differences.clone().into_iter().collect();
+        let source = |from: &str| if !from.is_empty() { from.to_string() } else if prepared.feed.is_empty() { "the feed".to_string() } else { prepared.feed.clone() };
         let mut n = 0;
-        for (name, sig) in &core.signatures {
+        for (name, sig) in &file.signatures {
             if sig.source != Source::Feed {
                 continue;
             }
             let ok = Module::find(&library_suffix(&sig.library)).is_some_and(|m| m.count_signature(&sig.pattern, 2) == 1);
             if ok {
-                self.set_signature(name, &sig.library, &sig.pattern, &source);
+                self.set_signature(name, &sig.library, &sig.pattern, &source(&sig.from));
                 n += 1;
             } else {
                 crate::log::warn(&format!("gamedata: the prepared fix for {name} doesn't match exactly once in memory; not used"));
             }
         }
-        let missing = core.signatures.values().filter(|s| s.source == Source::Missing).count();
-        self.feed_status = format!("prepared by the supervisor for this build: {n} fixed from {source}, {missing} missing");
+        let missing = file.signatures.values().filter(|s| s.source == Source::Missing).count();
+        self.feed_status = format!("prepared by the supervisor for this build: {n} fixed, {missing} missing");
         n
     }
 
@@ -199,9 +239,9 @@ mod tests {
         let path = dir.join(PREPARED_FILE);
         std::fs::write(&path, r#"{"build": "1", "feed": "x", "files": {"core": {"signatures": {}}}}"#).unwrap();
         let mut g = GameData::default();
-        assert_eq!(g.apply_prepared(&path, "2"), 0);
+        assert_eq!(g.apply_prepared(&path, "2", "core"), 0);
         assert!(g.feed_status.contains("not this one"), "{}", g.feed_status);
-        assert_eq!(g.apply_prepared(&path, "1"), 0);
+        assert_eq!(g.apply_prepared(&path, "1", "core"), 0);
         assert!(g.feed_status.contains("0 fixed"), "{}", g.feed_status);
         let _ = std::fs::remove_dir_all(dir);
     }

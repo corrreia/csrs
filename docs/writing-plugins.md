@@ -621,6 +621,23 @@ change_team, switch_team, respawn), entities (`ctx.create_entity`,
 `Entity`: `ent.get::<i32>("CBaseEntity", "m_iHealth")` / `ent.set(...)`
 (networked fields are marked changed automatically).
 
+Signatures and offsets a plugin needs for itself go in `gamedata.json` in
+its folder (the same format as csrs's `gamedata/gamedata.json`), read with
+`ctx.gamedata_address(name)` / `ctx.gamedata_offset(name)`: the plugin's own
+file first, then csrs's. The supervisor checks every signature after each CS2
+update; one that broke is replaced with the same-named one from the file's
+`feeds` (where upstream publishes fixes, in CounterStrikeSharp's format), then
+from `[gamedata] feed`, if it matches exactly once, and the plugin gets that
+one. While some stay broken it looks again every `[gamedata] recheck` and
+reloads the plugins that got fixes. Return an error from `#[on_load]` when a
+signature the plugin can't do without is missing (see `plugins/inventory`).
+
+```json
+{ "feeds": ["https://raw.githubusercontent.com/<upstream>/gamedata.json"],
+  "signatures": { "CEconItemView::CEconItemView": { "library": "server", "linux": "55 48 8D 05 ? ? ? ?" } },
+  "offsets": { "CGameTrace::sizeof": 192 } }
+```
+
 ### Shared building blocks
 
 What several game modes need is in the SDK once, so plugins don't each carry

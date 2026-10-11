@@ -129,7 +129,7 @@ fn load(ctx: &mut Ctx) -> Result<()> {
     }
     let saved: HashMap<u64, Equipped> = ctx.kv().get(KV_INVENTORIES).unwrap_or_default();
     *INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()) = Some(saved);
-    natives::init(&ctx.plugin_dir().join("gamedata.json"), ctx.gamedata_address("GiveNamedItem"))?;
+    natives::init(ctx)?;
     // Players already on the server (plugin loaded or reloaded mid-game).
     for p in ctx.players().filter(|p| !p.is_bot()) {
         let known = INVENTORIES.lock().unwrap_or_else(|x| x.into_inner()).as_ref().is_some_and(|m| m.contains_key(&p.steamid()));

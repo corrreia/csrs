@@ -338,13 +338,16 @@ impl Default for Plugins {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Gamedata {
-    /// Fixes for broken signatures ("" = never).
+    /// Fixes for broken signatures ("" = never); a gamedata file's own `feeds` come first.
     pub feed: String,
+    /// While signatures are missing, look at the feeds again this often and
+    /// reload the plugins that got fixes ("off" = only before a start).
+    pub recheck: String,
 }
 
 impl Default for Gamedata {
     fn default() -> Self {
-        Gamedata { feed: "https://gamedata.cssharp.dev/latest.json".into() }
+        Gamedata { feed: "https://gamedata.cssharp.dev/latest.json".into(), recheck: "30m".into() }
     }
 }
 
@@ -494,6 +497,7 @@ impl Config {
             d(&format!("{name}.max_wait"), &u.max_wait);
         }
         d("plugins.timeout", &self.plugins.timeout);
+        d("gamedata.recheck", &self.gamedata.recheck);
         for s in &self.restart.schedule {
             d("restart.schedule.max_wait", &s.max_wait);
         }

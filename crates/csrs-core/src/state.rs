@@ -204,6 +204,8 @@ pub struct Core {
     pub paths: Paths,
     pub config: Config,
     pub gamedata: GameData,
+    /// Plugins' own `gamedata.json`, loaded on first use (`gamedata::for_plugin`).
+    pub plugin_gamedata: HashMap<String, GameData>,
     pub perms: PermissionEngine,
     pub perms_mtime: Option<std::time::SystemTime>,
     pub players: Vec<Option<PlayerInfo>>,

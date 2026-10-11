@@ -436,7 +436,7 @@ fn handle(m: ToCore) {
             crate::state::with_stores(|s| s.flush());
             reply(id, 200, json!({"ok": true}));
         }
-        ToCore::Load { key, lib, source } => {
+        ToCore::Load { key, lib, source, reload } => {
             if safe_mode() {
                 crate::plugins::mark_blocked(&key, &source, "safe mode: the supervisor started the server without plugins after repeated crashes");
                 return;
@@ -449,7 +449,7 @@ fn handle(m: ToCore) {
             // The same build again (a supervisor that restarted sends everything): nothing to do.
             let (size, mtime) = stamp(&lib);
             let loaded = with_core(|c| c.plugins.get(&key).is_some()).unwrap_or(false);
-            if loaded && with_state(|s| s.loaded.get(&key) == Some(&(lib.clone(), size, mtime))) {
+            if loaded && !reload && with_state(|s| s.loaded.get(&key) == Some(&(lib.clone(), size, mtime))) {
                 return;
             }
             if crate::plugins::load(&key, std::path::Path::new(&lib), std::path::Path::new(&source)).is_ok() {
