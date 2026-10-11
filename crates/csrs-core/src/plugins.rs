@@ -721,7 +721,17 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     for t in load_targets {
         let mut call = dispatch::raw_call(HandlerKind::Load);
         call.reload = is_reload;
-        dispatch::invoke(&t, &mut call, "on_load");
+        // A plugin whose on_load failed (outdated gamedata, a missing file)
+        // is half set up: take it out and report it failed, like a bad build.
+        if let Err(e) = dispatch::try_invoke(&t, &mut call, "on_load") {
+            let e = format!("on_load failed: {e}");
+            log::error(&format!("plugin '{key}' unloaded: {e}"));
+            crate::link::event("plugin.failed", serde_json::json!({"plugin": key, "error": e}));
+            unload_with_dependents(key);
+            with_core(|core| core.plugins.errors.insert(key.to_string(), e.clone()));
+            retry_blocked();
+            return Err(e);
+        }
     }
     // Its settings' console variables (types and secrets from the plugin itself).
     crate::settings::adopt(key);

@@ -311,7 +311,10 @@ fn report_plugins() {
         return;
     }
     let list = briefs();
-    let busy = list.iter().any(|p| p.state == csrs_abi::manifest::STATE_COMPILING || p.state == csrs_abi::manifest::STATE_WAITING);
+    // Loads still queued (one runs per frame) count too: a plugin not handled
+    // yet isn't in the list, and "ready" with half of them hides failures.
+    let queued = IN.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|m| matches!(m, ToCore::Load { .. }));
+    let busy = queued || list.iter().any(|p| p.state == csrs_abi::manifest::STATE_COMPILING || p.state == csrs_abi::manifest::STATE_WAITING);
     let send_it = with_state(|s| {
         if !s.ready_sent {
             // The supervisor sends every plugin right after the welcome; once
