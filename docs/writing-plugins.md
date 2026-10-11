@@ -145,7 +145,7 @@ automatically.
 | `#[on_take_damage]` | before damage is applied; can change or block it | `Damage` |
 | `#[entity_output("func_button", "OnPressed")]` (either may be `"*"`) | before an entity output fires; can block | `Output` |
 | `#[on_entity_created]` / `#[on_entity_spawned]` / `#[on_entity_deleted]` | entity lifecycle | `Entity` |
-| `#[on_load]` / `#[on_unload]` | plugin (re)loads / unloads (`ctx.is_reload()`; `ctx.is_shutdown()` when the server is shutting down: save your own state, but the game world may be gone, so don't restore game settings or touch entities) | |
+| `#[on_load]` / `#[on_unload]` | plugin (re)loads / unloads (`ctx.is_reload()`; an error from `on_load` unloads the plugin and reports it failed, so return one when the plugin can't work, e.g. a signature not found; `ctx.is_shutdown()` when the server is shutting down: save your own state, but the game world may be gone, so don't restore game settings or touch entities) | |
 | `#[on_player_connect]` / `#[on_player_disconnect]` / `#[on_player_authorized]` | player joins / leaves / Steam-validated | `Player` |
 | `#[on_map_start]` / `#[on_map_end]` / `#[on_tick]` | map change / every frame | |
 

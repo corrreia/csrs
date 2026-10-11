@@ -811,6 +811,24 @@ def _(s: Server):
         plugin_states(lambda by: not any(k.startswith("uitest_") for k in by), "cleaning up the throwaway plugins")
 
 
+@check("plugins: one whose on_load fails is reported failed, not loaded")
+def _(s: Server):
+    st = lambda by, k: by.get(k, {}).get("state")
+    bad = dep_plugin("uitest_badload").replace(
+        "plugin! {", "#[on_load]\nfn loaded(_ctx: &mut Ctx) -> Result<()> {\n    Err(Error::msg(\"refusing on purpose\"))\n}\nplugin! {")
+    try:
+        put_plugins({"uitest_badload": bad, "uitest_needsbad": dep_plugin("uitest_needsbad", 'uitest_badload = "1"\n')})
+        by = plugin_states(lambda by: st(by, "uitest_badload") == "error" and st(by, "uitest_needsbad") == "blocked", "a failed on_load takes the plugin out")
+        expect("on_load failed: refusing on purpose" in by["uitest_badload"]["reason"], "why: %s" % by["uitest_badload"]["reason"])
+        expect("failed to load" in by["uitest_needsbad"]["reason"], "its dependent: %s" % by["uitest_needsbad"]["reason"])
+        out = console("cr_plugins", until="plugin libraries")
+        line = re.search(r"^\s+uitest_badload .*$", out, re.M)
+        expect(line and "(error" in line.group(0), "cr_plugins shows it failed: %s" % (line.group(0) if line else out[-600:]))
+    finally:
+        ssh("rm -f %s/uitest_*.rs" % PLUGINS_DIR)
+        plugin_states(lambda by: not any(k.startswith("uitest_") for k in by), "cleaning up the throwaway plugins")
+
+
 @check("settings: cfg/console changes reach the plugin, last until restart, save writes them")
 def _(s: Server):
     path = "%s/uitest/config.toml" % PLUGINS_DIR

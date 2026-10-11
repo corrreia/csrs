@@ -53,6 +53,17 @@ pub fn current() -> Option<u32> {
 
 /// Calls a handler and logs failures. Returns true on success.
 pub fn invoke(target: &Target, call: &mut RawCall, what: &str) -> bool {
+    match try_invoke(target, call, what) {
+        Ok(()) => true,
+        Err(err) => {
+            log::line("error", &target.plugin_key, &format!("{what} failed: {err}"));
+            false
+        }
+    }
+}
+
+/// Calls a handler; the plugin's error on failure (not logged).
+pub fn try_invoke(target: &Target, call: &mut RawCall, what: &str) -> Result<(), String> {
     let started = std::time::Instant::now();
     let rc = as_plugin(target.plugin, || unsafe { (target.func)(call) });
     // Handlers run on the game thread: one that eats most of a tick (15.6 ms)
@@ -63,11 +74,9 @@ pub fn invoke(target: &Target, call: &mut RawCall, what: &str) -> bool {
         log::line("warning", &target.plugin_key, &format!("slow handler: {what} took {ms:.1} ms"));
     }
     if rc == RESULT_OK {
-        return true;
+        return Ok(());
     }
-    let err = unsafe { call.error.as_str() };
-    log::line("error", &target.plugin_key, &format!("{what} failed: {err}"));
-    false
+    Err(unsafe { call.error.as_str() }.to_string())
 }
 
 pub fn broadcast(kind: HandlerKind, mut make: impl FnMut() -> RawCall, what: &str) {
