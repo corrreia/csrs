@@ -1886,7 +1886,18 @@ impl Sup {
                 ok(format!("'{plugin}' released; it loads again"))
             }
             Req::Extensions => Some((200, self.ext.status())),
-            Req::Builds => Some((200, self.builds.status())),
+            Req::Builds => {
+                // A good build isn't a running plugin: add what the game says.
+                let mut v = self.builds.status();
+                let game: Vec<PluginBrief> = self.proc().map(|p| p.plugins.clone()).unwrap_or_default();
+                for p in v["plugins"].as_array_mut().into_iter().flatten() {
+                    if let Some(g) = game.iter().find(|g| p["key"] == g.key.as_str()) {
+                        p["game"] = json!(g.state);
+                        p["game_reason"] = json!(g.reason);
+                    }
+                }
+                Some((200, v))
+            }
             Req::Build { key } => {
                 self.builds.request(&key);
                 ok(format!("building '{key}'"))

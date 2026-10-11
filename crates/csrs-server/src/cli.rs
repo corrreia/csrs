@@ -259,7 +259,13 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let v = call(&home, "GET", "/api/supervisor/plugins", None)?;
             print_list(&v["plugins"], |p| {
                 let err = p["error"].as_str().map(|e| format!("\n    {}", e.lines().take(6).collect::<Vec<_>>().join("\n    "))).unwrap_or_default();
-                format!("{}  {}{err}", p["key"].as_str().unwrap_or(""), p["state"].as_str().unwrap_or(""))
+                // The build, then what the game made of it (a good build can still fail to load).
+                let game = match (p["game"].as_str(), p["game_reason"].as_str().unwrap_or("")) {
+                    (Some(g), "") => format!(", {g}"),
+                    (Some(g), why) => format!(", {g}: {why}"),
+                    (None, _) => String::new(),
+                };
+                format!("{}  build {}{game}{err}", p["key"].as_str().unwrap_or(""), p["state"].as_str().unwrap_or(""))
             }, "no plugins in plugins/");
             Ok(())
         }

@@ -28,7 +28,7 @@ const ROUTES: &[Route] = &[
     ("get", "/api/supervisor/crashes", "status", "Crash history", "Crashes, quarantined plugins, whether the next start is safe mode or vanilla.", &[], &[]),
     ("post", "/api/supervisor/crashes/clear", "admin", "Forget the crash history", "The next start is a normal one (not safe mode or vanilla).", &[], &[]),
     ("post", "/api/supervisor/quarantine/release", "admin", "Release a quarantined plugin", "", &[("plugin", "string", "the plugin's name")], &[]),
-    ("get", "/api/supervisor/plugins", "status", "Plugin builds", "Every plugin's build state and errors.", &[], &[]),
+    ("get", "/api/supervisor/plugins", "status", "Plugin builds", "Every plugin's build state and errors, and its state in the game (`game`, `game_reason`).", &[], &[]),
     ("post", "/api/supervisor/plugins/build", "admin", "Build a plugin again", "Then the game loads it.", &[("key", "string", "the plugin's name")], &[]),
     ("get", "/api/supervisor/extensions", "status", "Extensions", "Managed extensions and their state.", &[], &[]),
     ("get", "/api/supervisor/config", "admin", "The configuration", "Every setting in effect, as TOML (`# default` marks unset ones).", &[], &[]),
