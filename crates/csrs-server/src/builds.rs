@@ -146,7 +146,7 @@ fn fingerprint(path: &Path, kind: SourceKind) -> u128 {
                 if !(top && matches!(name, "data" | "lang" | "target" | "cfg")) && !name.starts_with('.') {
                     walk(&p, false, acc);
                 }
-            } else if name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" || name.ends_with(".so") {
+            } else if name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" || name.ends_with(".so") || (top && name == "gamedata.json") {
                 *acc = acc.wrapping_mul(31).wrapping_add(stamp(&p));
             }
         }
@@ -532,6 +532,12 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
         let results = build_many(&home, &todo, &all);
         if !compiled.is_empty() {
             log("info", &format!("built in {:.1}s", t.elapsed().as_secs_f32()));
+        }
+        // A gamedata.json changed since the last check: check again (and take
+        // fixes from the feeds) before the plugins load and read it.
+        if results.iter().any(|(_, r)| r.is_ok()) && crate::gamedata::stale(&home) {
+            let (lines, missing) = crate::gamedata::prepare(&home);
+            log(if missing > 0 { "warning" } else { "info" }, &format!("gamedata checked again (a file changed):\n{}", lines.join("\n")));
         }
         let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
         s.building = None;
