@@ -89,7 +89,7 @@ impl Builder {
     /// Loads for everything that built, for a core that just (re)connected.
     pub fn replay(&self) -> Vec<ToCore> {
         let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let mut v: Vec<ToCore> = s.good.iter().map(|(k, g)| ToCore::Load { key: k.clone(), lib: g.lib.display().to_string(), source: g.source.display().to_string() }).collect();
+        let mut v: Vec<ToCore> = s.good.iter().map(|(k, g)| ToCore::Load { key: k.clone(), lib: g.lib.display().to_string(), source: g.source.display().to_string(), reload: false }).collect();
         for (k, e) in &s.errors {
             v.push(ToCore::Build { key: k.clone(), state: "failed".into(), error: e.clone() });
         }
@@ -97,6 +97,12 @@ impl Builder {
             v.push(ToCore::Build { key: k.clone(), state: "building".into(), error: String::new() });
         }
         v
+    }
+
+    /// Loads the current build of `key` again (None if it has none).
+    pub fn reload_msg(&self, key: &str) -> Option<ToCore> {
+        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.good.get(key).map(|g| ToCore::Load { key: key.to_string(), lib: g.lib.display().to_string(), source: g.source.display().to_string(), reload: true })
     }
 
     pub fn request(&self, key: &str) {
@@ -537,7 +543,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
                     s.status.insert(key.clone(), "ok".into());
                     s.errors.remove(&key);
                     summary.push(format!("{key} ok"));
-                    let _ = out.send(ToCore::Load { key: key.clone(), lib: lib.display().to_string(), source: path.display().to_string() });
+                    let _ = out.send(ToCore::Load { key: key.clone(), lib: lib.display().to_string(), source: path.display().to_string(), reload: false });
                 }
                 Err(e) => {
                     log("error", &format!("plugin '{key}' failed to build:\n{e}"));

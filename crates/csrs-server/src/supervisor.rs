@@ -80,6 +80,8 @@ pub enum Job {
     /// The release channel: a new version downloaded (version, file), or nothing new.
     Channel(Result<Option<(String, PathBuf)>, String>),
     Backup(Result<String, String>),
+    /// The feeds looked at again: files that got new fixes, the report.
+    Gamedata(Vec<String>, Vec<String>),
 }
 
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -285,6 +287,8 @@ pub struct Sup {
     last_uptime: u64,
     next_channel_check: Instant,
     channel_busy: bool,
+    next_gamedata_check: Instant,
+    gamedata_checking: bool,
     /// The previous supervisor process (a reload) wants the game started like this.
     carried_start: Option<StartReason>,
 }
@@ -328,6 +332,8 @@ impl Sup {
             last_status_sent: now(),
             last_uptime: 0,
             next_channel_check: now() + Duration::from_secs(60),
+            next_gamedata_check: now() + Duration::from_secs(120),
+            gamedata_checking: false,
             channel_busy: false,
             carried_start: None,
         }
@@ -642,6 +648,7 @@ impl Sup {
         self.schedule_tick();
         self.update_tick();
         self.channel_tick();
+        self.gamedata_tick();
         self.checks_tick();
         self.ext.tick(&self.sh);
         if self.link.is_some() && self.last_status_sent.elapsed() >= Duration::from_secs(5) {
@@ -1567,6 +1574,7 @@ impl Sup {
                     self.send(&msg);
                 }
             }
+            Job::Gamedata(changed, lines) => self.on_gamedata_fixed(changed, lines),
             Job::Backup(r) => match r {
                 Ok(path) => {
                     info!("backup: {path}");
@@ -1574,6 +1582,44 @@ impl Sup {
                 }
                 Err(e) => warn!("backup failed: {e}"),
             },
+        }
+    }
+
+    /// `[gamedata] recheck`: while signatures are missing, the feeds again.
+    fn gamedata_tick(&mut self) {
+        if self.gamedata_checking || now() < self.next_gamedata_check || !matches!(self.run, Run::Running(_)) {
+            return;
+        }
+        let Some(every) = dur(&self.home().cfg.gamedata.recheck, Duration::from_secs(1800)) else { return };
+        self.next_gamedata_check = now() + every;
+        if !crate::gamedata::has_missing(self.home()) {
+            return;
+        }
+        self.gamedata_checking = true;
+        let home = self.home().clone();
+        let tx = self.sh.tx.lock().unwrap().clone();
+        std::thread::spawn(move || {
+            let (changed, lines) = crate::gamedata::recheck(&home);
+            let _ = tx.send(Ev::Job(Job::Gamedata(changed, lines)));
+        });
+    }
+
+    /// New fixes: plugins reload (they read their gamedata through the core
+    /// when they load); csrs's own need a restart, done when the server is empty.
+    fn on_gamedata_fixed(&mut self, changed: Vec<String>, lines: Vec<String>) {
+        self.gamedata_checking = false;
+        if changed.is_empty() {
+            return;
+        }
+        info!("gamedata: new fixes from the feeds for {}:\n{}", changed.join(", "), lines.join("\n"));
+        self.event("gamedata.fixed", json!({"files": changed}));
+        for label in &changed {
+            if label == "core" {
+                self.plan("restart", When::Empty, None, "signatures fixed from the gamedata feed", "gamedata", After::Restart(StartReason::Planned { why: "gamedata fixes".into() }));
+            } else if let Some(msg) = self.builds.reload_msg(label) {
+                info!("reloading plugin '{label}' with its gamedata fixes");
+                self.send(&msg);
+            }
         }
     }
 

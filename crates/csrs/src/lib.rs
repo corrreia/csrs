@@ -1178,12 +1178,16 @@ impl<'a> Ctx<'a> {
     }
 
     // --- engine ---
-    /// Gamedata offset by name (see gamedata.json).
+    /// Gamedata offset by name: your plugin's own `gamedata.json` (in its
+    /// folder) first, then csrs's.
     pub fn gamedata_offset(&self, name: &str) -> Option<i32> {
         let v = unsafe { (host().gamedata_offset)(Str::new(name)) };
         (v >= 0).then_some(v)
     }
-    /// Gamedata signature address by name.
+    /// Gamedata signature address by name, in the same order. After a CS2
+    /// update the supervisor replaces a signature that no longer matches with
+    /// the one from the file's `feeds` (or the global feed) if that matches
+    /// exactly once, and you get that one.
     pub fn gamedata_address(&self, name: &str) -> Option<*mut c_void> {
         let p = unsafe { (host().gamedata_address)(Str::new(name)) };
         (!p.is_null()).then_some(p)

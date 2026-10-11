@@ -192,8 +192,15 @@ pub enum ToCore {
     Check { id: u64, what: String },
     /// The server is about to stop: run `#[on_server_stopping]`, flush stores, reply.
     Stopping { id: u64, grace_ms: u64 },
-    /// Load (or hot-reload) a plugin the supervisor built.
-    Load { key: String, lib: String, source: String },
+    /// Load (or hot-reload) a plugin the supervisor built; `reload`: even the
+    /// same build that is already loaded (its gamedata got fixes).
+    Load {
+        key: String,
+        lib: String,
+        source: String,
+        #[serde(default)]
+        reload: bool,
+    },
     /// The plugin's source is gone: unload it.
     Unload { key: String },
     /// A build started or failed (shown by `cr_plugins`).

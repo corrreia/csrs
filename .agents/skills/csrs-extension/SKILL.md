@@ -39,7 +39,7 @@ Scopes for `allow`: `events`, `status`, `actions` (or `actions:<plugin>.*`),
 
 Event types: the supervisor's `server.*` (`starting`, `started`, `stopped`,
 `crashed`, `hung`, `not_started`), `csrs.not_loaded`, `plugin.quarantined`,
-`restart.*`, `update.*`, `upgrade.*`, `backup.created`; from the game
+`restart.*`, `update.*`, `gamedata.fixed`, `upgrade.*`, `backup.created`; from the game
 `player.connected` / `player.disconnected`, `map.started`, `plugin.loaded` /
 `plugin.failed`; and whatever plugins publish as `<plugin>.<kind>`.
 

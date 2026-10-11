@@ -189,6 +189,7 @@ fn init(late: bool) -> Result<(), String> {
         paths,
         config,
         gamedata,
+        plugin_gamedata: Default::default(),
         perms: csrs_perms::PermissionEngine::new(perms_data),
         perms_mtime,
         players: vec![None; state::MAX_PLAYERS],

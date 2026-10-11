@@ -223,14 +223,17 @@ unsafe extern "C" fn h_state_changed(entity: *mut c_void, offset: i32) {
     }
 }
 
+// A plugin's own gamedata.json first (with the supervisor's fixes), then the core's.
 unsafe extern "C" fn h_gamedata_offset(name: Str) -> i32 {
     let name = unsafe { s(name) };
-    with_core(|c| c.gamedata.offset(name)).flatten().unwrap_or(-1)
+    let key = crate::dispatch::current().and_then(crate::state::plugin_key);
+    with_core(|c| crate::gamedata::offset(c, key.as_deref(), name)).flatten().unwrap_or(-1)
 }
 
 unsafe extern "C" fn h_gamedata_address(name: Str) -> *mut c_void {
     let name = unsafe { s(name) };
-    with_core(|c| c.gamedata.address(name)).flatten().map(|a| a as *mut c_void).unwrap_or(std::ptr::null_mut())
+    let key = crate::dispatch::current().and_then(crate::state::plugin_key);
+    with_core(|c| crate::gamedata::address(c, key.as_deref(), name)).flatten().map(|a| a as *mut c_void).unwrap_or(std::ptr::null_mut())
 }
 
 unsafe extern "C" fn h_event_get_int(ev: *mut c_void, key: Str) -> i32 {

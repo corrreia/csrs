@@ -20,7 +20,9 @@ In order. Linux only: Windows servers are not a goal.
       only if they match exactly once; the result is `cache/gamedata.prepared.json`,
       which the core reads (and checks again in memory); offset differences
       reported, not applied; `cr_gamedata`; in the update reports.
-      (Inventory's signatures from Ian Lucas's files: still to do.)
+      Since 2026-10-11 a gamedata file can name its own `feeds` (inventory:
+      Ian Lucas's file), plugins read theirs through the core so they get the
+      fixes, and `[gamedata] recheck` looks again while some are broken.
 - [x] **Saved data can't be lost**: every store change is journaled at once
       (a crash loses nothing; replayed at load), full saves are synced before
       replacing the file, an unreadable store is set aside (never overwritten)

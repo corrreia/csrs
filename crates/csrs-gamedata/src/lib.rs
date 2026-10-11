@@ -3,16 +3,19 @@
 //!
 //! - [`GamedataFile`]: the format of `gamedata/gamedata.json` (the core's) and
 //!   `plugins/<name>/gamedata.json` (a plugin's own):
-//!   `{ "offsets": { "Name": { "linux": 1, "windows": 2 } },
+//!   `{ "feeds": ["https://..."],
+//!      "offsets": { "Name": { "linux": 1, "windows": 2 } },
 //!      "signatures": { "Name": { "library": "server", "linux": "55 48 ..." } } }`
+//!   (`feeds`, optional: where upstream publishes fixes for this file, in the
+//!   feed format; tried before `[gamedata] feed`)
 //! - [`Pattern`]: IDA-style patterns, used for the core's in-memory scan and
 //!   for the on-disk checks, so both agree on what "matches exactly once" means.
 //! - [`check`]: every signature against the game's binaries on disk, without
 //!   running the game (each must match exactly once in its library's code).
 //! - [`prepare`]: what the supervisor runs before launching the game: the check,
-//!   plus same-named fixes from CounterStrikeSharp's published gamedata
-//!   ([`feed`]) where ours no longer match, written to `gamedata.prepared.json`
-//!   for the core to use.
+//!   plus same-named fixes from the file's own feeds and CounterStrikeSharp's
+//!   published gamedata ([`feed`]) where ours no longer match, written to
+//!   `gamedata.prepared.json` for the core (and through it the plugins) to use.
 
 pub mod check;
 pub mod elf;
@@ -44,6 +47,8 @@ pub struct Signature {
 /// One gamedata file (Linux values only; Windows ones are ignored).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GamedataFile {
+    /// Where upstream publishes fixes for this file (feed format), tried first.
+    pub feeds: Vec<String>,
     pub offsets: BTreeMap<String, i32>,
     pub signatures: BTreeMap<String, Signature>,
 }
@@ -86,6 +91,8 @@ enum RawSignature {
 #[derive(Deserialize, Default)]
 struct RawFile {
     #[serde(default)]
+    feeds: Vec<String>,
+    #[serde(default)]
     offsets: BTreeMap<String, RawOffset>,
     #[serde(default)]
     signatures: BTreeMap<String, RawSignature>,
@@ -95,6 +102,7 @@ impl GamedataFile {
     pub fn parse(text: &str) -> Result<GamedataFile, String> {
         let raw: RawFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
         Ok(GamedataFile {
+            feeds: raw.feeds,
             offsets: raw
                 .offsets
                 .into_iter()
@@ -168,10 +176,11 @@ mod tests {
     #[test]
     fn file_format() {
         let f = GamedataFile::parse(
-            r#"{"_comment": "x", "offsets": {"A": {"linux": 7, "windows": 8}, "W": {"windows": 1}, "P": 29},
+            r#"{"_comment": "x", "feeds": ["https://a/b.json"], "offsets": {"A": {"linux": 7, "windows": 8}, "W": {"windows": 1}, "P": 29},
                 "signatures": {"S": {"library": "engine2", "linux": "55 48"}, "D": {"linux": "90"}, "Win": {"windows": "90"}}}"#,
         )
         .unwrap();
+        assert_eq!(f.feeds, ["https://a/b.json"]);
         assert_eq!(f.offsets.get("A"), Some(&7));
         assert!(!f.offsets.contains_key("W"));
         assert_eq!(f.offsets.get("P"), Some(&29), "plain numbers (plugins' files)");

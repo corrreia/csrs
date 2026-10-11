@@ -10,7 +10,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use csrs::entity::{Pawn, find_signature, schema_class_size};
+use csrs::entity::{Pawn, schema_class_size};
 use csrs::prelude::*;
 use csrs::schema::*;
 use detour::RawDetour;
@@ -73,27 +73,12 @@ static VIEWS: Mutex<Option<HashMap<ViewKey, (usize, String)>>> = Mutex::new(None
 pub const FIRST_ITEM_ID: u64 = 65155030971;
 static NEXT_ITEM_ID: AtomicU64 = AtomicU64::new(FIRST_ITEM_ID);
 
-#[derive(serde::Deserialize)]
-struct Sig {
-    library: String,
-    linux: String,
-}
-
-#[derive(serde::Deserialize)]
-struct GameData {
-    signatures: HashMap<String, Sig>,
-    offsets: HashMap<String, usize>,
-}
-
-/// Resolves everything from the plugin's gamedata.json and installs the detours.
-pub fn init(gamedata_path: &std::path::Path, give_named_item: Option<*mut c_void>) -> Result<()> {
-    let text = std::fs::read_to_string(gamedata_path).map_err(|e| Error::msg(format!("{}: {e}", gamedata_path.display())))?;
-    let gd: GameData = serde_json::from_str(&text)?;
-    let sig = |name: &str| -> Result<*mut c_void> {
-        let s = gd.signatures.get(name).ok_or_else(|| Error::msg(format!("gamedata: signature {name} missing")))?;
-        find_signature(&s.library, &s.linux).ok_or_else(|| Error::msg(format!("signature {name} not found (outdated gamedata?)")))
-    };
-    let off = |name: &str| -> Result<usize> { gd.offsets.get(name).copied().ok_or_else(|| Error::msg(format!("gamedata: offset {name} missing"))) };
+/// Resolves everything from the plugin's gamedata.json (through the host, so
+/// fixes the supervisor found after a CS2 update apply) and installs the detours.
+pub fn init(ctx: &Ctx) -> Result<()> {
+    let give_named_item = ctx.gamedata_address("GiveNamedItem");
+    let sig = |name: &str| -> Result<*mut c_void> { ctx.gamedata_address(name).ok_or_else(|| Error::msg(format!("signature {name} not found (outdated gamedata?)"))) };
+    let off = |name: &str| -> Result<usize> { ctx.gamedata_offset(name).map(|o| o as usize).ok_or_else(|| Error::msg(format!("gamedata: offset {name} missing"))) };
     unsafe {
         let natives = Natives {
             ctor: std::mem::transmute::<*mut c_void, Ctor>(sig("CEconItemView::CEconItemView")?),

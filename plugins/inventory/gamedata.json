@@ -1,5 +1,6 @@
 {
-  "_comment": "Signatures and offsets from Inventory Simulator (MIT, Ian Lucas). Update when CS2 updates break them.",
+  "_comment": "Signatures and offsets from Inventory Simulator (MIT, Ian Lucas). After a CS2 update the supervisor takes broken signatures from its gamedata (feeds) when they match exactly once; update this file from there too.",
+  "feeds": ["https://raw.githubusercontent.com/ianlucas/cs2-inventory-simulator-plugin/main/gamedata/inventory-simulator.json"],
   "signatures": {
     "CAttributeList::SetOrAddAttributeValueByName": {
       "library": "server",

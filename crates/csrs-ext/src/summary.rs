@@ -198,6 +198,11 @@ pub fn describe(e: &Event) -> Summary {
             add("why", s(e.text("why")));
             (format!("{p} rolled back"), String::new(), Severity::Critical)
         }
+        "gamedata.fixed" => {
+            let files: Vec<&str> = e.body["files"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+            add("files", Some(files.join(", ")));
+            ("Signatures fixed from the feeds".to_string(), "Plugins with fixes reload; csrs's own apply at the next restart.".to_string(), Severity::Ok)
+        }
         "backup.created" => {
             add("path", s(e.text("path")));
             ("Backup made".to_string(), String::new(), Severity::Info)
@@ -265,6 +270,9 @@ mod tests {
     fn updates_and_restarts() {
         assert_eq!(describe(&ev("update.finished", json!({"ok": false}))).severity, Severity::Critical);
         assert_eq!(describe(&ev("update.finished", json!({"ok": true, "to": "1.41.8.9"}))).title, "CS2 updated");
+        let fixed = describe(&ev("gamedata.fixed", json!({"files": ["inventory", "core"]})));
+        assert_eq!((fixed.title.as_str(), fixed.severity), ("Signatures fixed from the feeds", Severity::Ok));
+        assert!(fixed.fields.iter().any(|(k, v)| k == "files" && v == "inventory, core"), "{:?}", fixed.fields);
         let s = describe(&ev("restart.scheduled", json!({"kind": "update", "when": "empty", "reason": "CS2 update"})));
         assert_eq!(s.title, "Update scheduled");
         assert!(s.fields.contains(&("when".into(), "when the server is empty".into())));

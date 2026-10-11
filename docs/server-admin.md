@@ -111,7 +111,7 @@ written `"15s"`, `"5m"`, `"2h30m"`, `"1d"`; `""` or `"off"` turns a limit off.
 | `[steamcmd]` | `app` (730), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
 | `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token) |
 | `[plugins]` | `watch` (true: rebuild and reload on change), `build_before_start` (true), `cargo` (`""`: ~/.cargo/bin/cargo, then PATH), `strip` (false: no debug info, smaller but backtraces lose file:line), `priority` (`"idle"`; `low`, `normal`: how builds compete with the game for the CPU), `timeout` (`"15m"`) |
-| `[gamedata]` | `feed` (`"https://gamedata.cssharp.dev/latest.json"`; `""` = never) |
+| `[gamedata]` | `feed` (`"https://gamedata.cssharp.dev/latest.json"`; `""` = never; a gamedata file's own `feeds` are tried first), `recheck` (`"30m"`: while signatures are broken, look at the feeds again and reload the plugins that got fixes; csrs's own fixes restart the server when it's empty; `"off"`) |
 | `[backups]` | `enabled` (true), `daily` (`"04:30"`), `keep_days` (7) |
 | `[logs]` | `keep_days` (14), `events_keep_days` (7) |
 | `[extensions.<name>]` | `enabled` (true), `run`, `events`, `allow`, `config`, `env` (below) |
@@ -156,7 +156,9 @@ the console makes it ask at once. When an update is out:
    reports it: run `csrs server update`);
 2. graceful stop, SteamCMD `app_update`, the Metamod line back into
    `gameinfo.gi`, every signature checked against the new files (broken ones
-   taken from `[gamedata] feed` only if they match exactly once);
+   taken from the file's own `feeds`, then `[gamedata] feed`, only if they
+   match exactly once; still broken ones are looked for again every
+   `[gamedata] recheck`, and the event `gamedata.fixed` says when some were);
 3. start, then `cr_selftest`, the gamedata state and the plugin states over the
    link;
 4. a report in `instances/main/reports/` (`latest.txt` points at the newest)
@@ -315,7 +317,7 @@ Everything that happens goes into the event log
 `server.started`, `server.stopped`, `server.crashed`, `server.hung`,
 `server.not_started`, `csrs.not_loaded`, `plugin.quarantined`,
 `restart.scheduled`, `restart.cancelled`, `restart.held`, `update.available`,
-`update.finished`, `upgrade.finished`, `upgrade.rolled_back`, `backup.created`,
+`update.finished`, `gamedata.fixed`, `upgrade.finished`, `upgrade.rolled_back`, `backup.created`,
 from the game `player.connected`, `player.disconnected`, `map.started`,
 `plugin.loaded`, `plugin.failed`, and what plugins publish as `<plugin>.<kind>`
 (`match.ended`). `csrs server events -f` follows it.

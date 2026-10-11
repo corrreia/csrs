@@ -895,6 +895,8 @@ pub fn unload(key: &str, reload: bool) -> bool {
         }
         rebuild_caches(core);
         core.perms.unregister_plugin(key);
+        // Read again (with the supervisor's newest fixes) by the next version.
+        core.plugin_gamedata.remove(key);
         if !reload {
             core.timers.retain(|t| t.plugin_key != key);
         }
