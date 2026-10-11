@@ -737,6 +737,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     crate::settings::adopt(key);
     let version = with_core(|c| c.plugins.get(key).map(|p| p.version.clone())).flatten().unwrap_or_default();
     crate::link::event("plugin.loaded", serde_json::json!({"plugin": key, "version": version, "reload": is_reload}));
+    crate::hub::forget_shown();
     remember_for_crashes();
     retry_blocked();
     Ok(())
@@ -909,6 +910,7 @@ pub fn unload(key: &str, reload: bool) -> bool {
     let Some(plugin) = plugin else { return false };
 
     crate::actions::drop_plugin(key);
+    crate::hub::forget_shown();
     if !reload {
         crate::menus::close_for_plugin(key);
         crate::ui::drop_plugin(key);

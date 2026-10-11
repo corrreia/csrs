@@ -188,8 +188,22 @@ unsafe extern "C" fn collect(ud: *mut c_void, data: Bytes) {
     out.extend_from_slice(unsafe { data.as_slice() });
 }
 
+/// Milliseconds each plugin took to answer, for the slow warning: (tiles, actions).
+type Costs = HashMap<String, (f64, f64)>;
+
+fn ms_since(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// The plugins that took longest, most first: "shop 4.1+0.3, ranks 2.0+1.2".
+fn slowest(costs: &Costs) -> String {
+    let mut v: Vec<(&String, &(f64, f64))> = costs.iter().collect();
+    v.sort_by(|a, b| (b.1.0 + b.1.1).total_cmp(&(a.1.0 + a.1.1)));
+    v.iter().take(5).map(|(k, (t, a))| format!("{k} {t:.1}+{a:.1}")).collect::<Vec<_>>().join(", ")
+}
+
 /// What plugins put on the menu for this player.
-fn offered(slot: i32) -> Vec<(String, MenuEntry)> {
+fn offered(slot: i32, costs: &mut Costs) -> Vec<(String, MenuEntry)> {
     let targets = with_core(|c| c.plugins.loaded.iter().filter_map(|p| c.plugins.handler(&p.key, HandlerKind::Export, MENU_EXPORT)).collect::<Vec<_>>())
         .unwrap_or_default();
     let payload = rmp_serde::to_vec(&slot).unwrap_or_default();
@@ -202,7 +216,10 @@ fn offered(slot: i32) -> Vec<(String, MenuEntry)> {
         call.event_name = csrs_abi::Str::new(HOST);
         call.reply = Some(collect);
         call.reply_ud = &mut reply as *mut Vec<u8> as *mut c_void;
-        if !dispatch::invoke(&t, &mut call, "menu entries") {
+        let started = Instant::now();
+        let ok = dispatch::invoke(&t, &mut call, "menu entries");
+        costs.entry(t.plugin_key.clone()).or_default().0 += ms_since(started);
+        if !ok {
             continue;
         }
         match rmp_serde::from_slice::<Vec<MenuEntry>>(&reply) {
@@ -238,15 +255,26 @@ fn target(a: Option<&Action>) -> Target {
 
 /// Every tile the player sees, with the owner's `menu.toml` applied.
 pub fn entries(slot: i32) -> Vec<Entry> {
-    let _t = crate::log::Timed::new("hub: collecting entries");
+    let started = Instant::now();
     let cfg = config();
     let l = crate::lang::of(slot);
+    let mut costs = Costs::new();
+    let tiles = offered(slot, &mut costs);
     // A plugin's actions as this player sees them in the UI, read once per plugin.
     let mut seen: HashMap<String, Vec<ActionSpec>> = HashMap::new();
-    let mut visible = |plugin: &str| -> Vec<ActionSpec> { seen.entry(plugin.to_string()).or_insert_with(|| actions::visible(plugin, slot, "ui")).clone() };
+    let mut visible = |plugin: &str| -> Vec<ActionSpec> {
+        seen.entry(plugin.to_string())
+            .or_insert_with(|| {
+                let t = Instant::now();
+                let v = actions::visible(plugin, slot, "ui");
+                costs.entry(plugin.to_string()).or_default().1 += ms_since(t);
+                v
+            })
+            .clone()
+    };
 
     let mut out: Vec<Entry> = Vec::new();
-    for (plugin, mut entry) in offered(slot) {
+    for (plugin, mut entry) in tiles {
         let what = target(entry.action.as_ref());
         // A tile for an action or a group is only for players who may use it.
         let usable = match &what {
@@ -332,6 +360,10 @@ pub fn entries(slot: i32) -> Vec<Entry> {
                 e.entry.subtitle = s.clone();
             }
         }
+    }
+    let ms = ms_since(started);
+    if ms >= 8.0 {
+        crate::log::warn(&format!("slow: hub: collecting entries took {ms:.1} ms (slowest, tiles+actions ms: {})", slowest(&costs)));
     }
     out
 }
@@ -435,9 +467,30 @@ pub fn describe(slot: i32) -> String {
     out
 }
 
+/// The tiles each player was last shown, for switching tabs and pages without
+/// asking every plugin again. Kept briefly: what matters now can change.
+type Shown = HashMap<i32, (Instant, Vec<Entry>)>;
+static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+const SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A plugin came or went: tiles shown before are out of date.
+pub fn forget_shown() {
+    *SHOWN.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// Another tab or page of the hub that is on screen, from the tiles just shown.
+fn turn(slot: i32, tab: Option<String>, page: Option<usize>) {
+    let shown = SHOWN.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&slot)).filter(|(at, _)| at.elapsed() < SHOWN_FOR).map(|(_, all)| all.clone());
+    match shown {
+        Some(all) if ui::host_window_open(slot) && crate::flow::is_at_hub(slot) => draw(slot, &config(), folded(slot, all), tab, page),
+        _ => open(slot, tab, page),
+    }
+}
+
 /// Opens (or redraws) the hub for a player on `tab`/`page` (None: keep the last ones).
 pub fn open(slot: i32, tab: Option<String>, page: Option<usize>) {
     let all = entries(slot);
+    SHOWN.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(slot, (Instant::now(), all.clone()));
     // Navigating inside a hub that is on screen stays there.
     if !ui::enabled(slot) && !ui::host_window_open(slot) {
         return open_chat(slot, &all);
@@ -603,8 +656,8 @@ pub fn host_click(slot: i32, a: &Action) {
                 draw_folder(slot, &name);
             }
         }
-        "tab" => open(slot, rmp_serde::from_slice::<String>(&a.payload).ok(), Some(0)),
-        "page" => open(slot, None, rmp_serde::from_slice::<usize>(&a.payload).ok()),
+        "tab" => turn(slot, rmp_serde::from_slice::<String>(&a.payload).ok(), Some(0)),
+        "page" => turn(slot, None, rmp_serde::from_slice::<usize>(&a.payload).ok()),
         "hud" => {
             ui::toggle(slot);
         }
