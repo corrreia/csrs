@@ -549,7 +549,9 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
                     s.status.insert(key.clone(), "ok".into());
                     s.errors.remove(&key);
                     summary.push(format!("{key} ok"));
-                    let _ = out.send(ToCore::Load { key: key.clone(), lib: lib.display().to_string(), source: path.display().to_string(), reload: false });
+                    // After the first pass something changed or an admin asked: reload
+                    // even when the build is the same (a gamedata.json edit).
+                    let _ = out.send(ToCore::Load { key: key.clone(), lib: lib.display().to_string(), source: path.display().to_string(), reload: !first });
                 }
                 Err(e) => {
                     log("error", &format!("plugin '{key}' failed to build:\n{e}"));
