@@ -559,6 +559,7 @@ impl TestServer {
     /// changed) and `#[on_config_change]` runs.
     pub fn set_convar(&self, name: &str, value: &str) {
         with(|s| s.convars.insert(name.into(), value.into()));
+        crate::config::convars_changed();
         self.watch_settings();
     }
 

@@ -1063,6 +1063,7 @@ impl<'a> Ctx<'a> {
         self.convar(name)?.trim().parse().ok()
     }
     pub fn set_convar(&self, name: &str, value: impl std::fmt::Display) -> bool {
+        config::convars_changed();
         unsafe { (host().convar_set)(Str::new(name), Str::new(&value.to_string())) }
     }
     /// Creates a convar owned by this plugin (removed on unload, value kept across hot reloads).

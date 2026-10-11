@@ -378,6 +378,11 @@ pub unsafe fn run_handler(call: *mut RawCall, f: impl FnOnce(&mut Ctx, &RawCall)
 // Sinks
 // ---------------------------------------------------------------------------
 
+/// A setting changed (`#[on_config_change]` runs): the next read looks again.
+pub fn settings_changed() {
+    crate::config::convars_changed();
+}
+
 pub unsafe extern "C" fn sink_vec(ud: *mut c_void, data: Bytes) {
     let v = unsafe { &mut *(ud as *mut Vec<u8>) };
     v.extend_from_slice(unsafe { data.as_slice() });
