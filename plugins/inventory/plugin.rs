@@ -488,6 +488,10 @@ fn player_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
     if player.is_bot() {
         return Ok(());
     }
+    // The game may only have the player's items now: check the offsets and apply.
+    if natives::offsets_unchecked() {
+        natives::send_inventory_update(player);
+    }
     let team = player.team() as u8;
     let fallback = natives::FALLBACK_TEAM.load(std::sync::atomic::Ordering::Relaxed);
     let has_gloves = INVENTORIES

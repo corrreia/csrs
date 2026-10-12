@@ -9,5 +9,6 @@ capabilities = ["client_commands", "entities", "hooks"]
 
 [dependencies]
 detour = "0.9"
+libc = "0.2"
 ureq = "3"
 serde_json = "1"

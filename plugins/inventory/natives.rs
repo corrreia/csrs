@@ -7,15 +7,15 @@
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use csrs::entity::{Pawn, schema_class_size};
+use csrs::entity::{Pawn, schema_class_size, schema_offset};
 use csrs::prelude::*;
 use csrs::schema::*;
 use detour::RawDetour;
 
-use crate::model::{Equipped, Item, SLOT_MELEE};
+use crate::model::{Equipped, Item, SLOT_EQUIPMENT5, SLOT_MELEE};
 
 type Ctor = unsafe extern "C" fn(*mut c_void);
 type Assign = unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void;
@@ -69,6 +69,19 @@ pub static FALLBACK_TEAM: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 /// Our item views per (steamid, team, slot): (pointer, item hash).
 type ViewKey = (u64, u8, i32);
 static VIEWS: Mutex<Option<HashMap<ViewKey, (usize, String)>>> = Mutex::new(None);
+/// Offsets only a player can confirm (a CS2 update may move them; nothing on
+/// disk shows it): unknown until the first human checks them, then good or bad.
+/// While not good, the detours leave the game's own items alone.
+const UNKNOWN: u8 = 0;
+const GOOD: u8 = 1;
+const BAD: u8 = 2;
+/// `m_pInventory`, `m_pSOCache`, `m_Owner`: a player's inventory leads back to their SteamID.
+static INVENTORY_OFFSETS: AtomicU8 = AtomicU8::new(UNKNOWN);
+/// `CPlayerPawnComponent::m_pPawn`: item services lead back to their pawn.
+static PAWN_OFFSET: AtomicU8 = AtomicU8::new(UNKNOWN);
+/// Where libserver's code is (a vtable slot must point there).
+static SERVER_CODE: OnceLock<Vec<(usize, usize)>> = OnceLock::new();
+
 /// Item ids above what real inventories use, so the game treats them as custom.
 pub const FIRST_ITEM_ID: u64 = 65155030971;
 static NEXT_ITEM_ID: AtomicU64 = AtomicU64::new(FIRST_ITEM_ID);
@@ -105,6 +118,11 @@ pub fn init(ctx: &Ctx) -> Result<()> {
             off_def_index: off("CEconItemDefinition::m_nDefIndex")?,
             off_def_slot: off("CEconItemDefinition::m_iDefaultLoadoutSlot")?,
         };
+        // Offsets are not in the binaries: after a CS2 update a wrong one would read
+        // the wrong memory. Check what can be checked now, refuse to load if wrong.
+        check_items(&natives)?;
+        check_trace(&natives)?;
+        let _ = SERVER_CODE.set(code_ranges("libserver.so"));
         let _ = NATIVES.set(natives);
 
         let mut hooks = HOOKS.lock().unwrap_or_else(|p| p.into_inner());
@@ -142,6 +160,161 @@ unsafe fn read<T: Copy>(base: *const c_void, off: usize) -> T {
     unsafe { std::ptr::read_unaligned((base as *const u8).add(off) as *const T) }
 }
 
+/// Reads memory that may not be there (a wrong offset): None instead of a crash.
+fn peek<T: Copy>(addr: usize) -> Option<T> {
+    if addr == 0 {
+        return None;
+    }
+    let len = std::mem::size_of::<T>();
+    let mut out = std::mem::MaybeUninit::<T>::uninit();
+    let local = libc::iovec { iov_base: out.as_mut_ptr() as *mut c_void, iov_len: len };
+    let remote = libc::iovec { iov_base: addr as *mut c_void, iov_len: len };
+    // Reading our own memory through the kernel: an unmapped address is an error, not a fault.
+    let n = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+    (n == len as isize).then(|| unsafe { out.assume_init() })
+}
+
+/// A C string at `addr` that may not be there (up to 63 bytes).
+fn peek_str(addr: usize) -> Option<String> {
+    let bytes: [u8; 64] = peek(addr).or_else(|| {
+        // Near the end of a mapping: read what is there, byte by byte.
+        let mut b = [0u8; 64];
+        for (i, x) in b.iter_mut().enumerate() {
+            *x = peek(addr + i)?;
+            if *x == 0 {
+                break;
+            }
+        }
+        Some(b)
+    })?;
+    let end = bytes.iter().position(|&b| b == 0)?;
+    String::from_utf8(bytes[..end].to_vec()).ok()
+}
+
+/// The executable mappings of a library, from /proc/self/maps.
+fn code_ranges(library: &str) -> Vec<(usize, usize)> {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    maps.lines()
+        .filter(|l| l.ends_with(library))
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            let (range, perms) = (it.next()?, it.next()?);
+            let (a, b) = range.split_once('-')?;
+            perms.contains('x').then_some((usize::from_str_radix(a, 16).ok()?, usize::from_str_radix(b, 16).ok()?))
+        })
+        .collect()
+}
+
+/// The item-definition offsets, on the AK-47 (7) and the knife (42).
+fn check_items(n: &Natives) -> Result<()> {
+    let bad = |what: &str| Error::msg(format!("{what} (outdated gamedata.json after a CS2 update?)"));
+    let schema = unsafe { (n.get_schema)() };
+    if schema.is_null() {
+        return Err(bad("GetItemSchema returned nothing"));
+    }
+    let ak = unsafe { (n.def_by_index)(schema, 7, 0) };
+    let by_name = unsafe { (n.def_by_name)(schema, c"weapon_ak47".as_ptr()) };
+    if ak.is_null() || ak != by_name {
+        return Err(bad("item definitions: looking up the AK-47 by number and by name disagree"));
+    }
+    let ak = ak as usize;
+    let name = peek::<usize>(ak + n.off_def_name).and_then(peek_str);
+    if name.as_deref() != Some("weapon_ak47") {
+        return Err(bad(&format!("offset CEconItemDefinition::m_pszDefinitionName ({}) reads {name:?}, not \"weapon_ak47\"", n.off_def_name)));
+    }
+    let index = peek::<u16>(ak + n.off_def_index);
+    if index != Some(7) {
+        return Err(bad(&format!("offset CEconItemDefinition::m_nDefIndex ({}) reads {index:?}, not 7", n.off_def_index)));
+    }
+    let knife = unsafe { (n.def_by_index)(schema, 42, 0) } as usize;
+    let (ak_slot, knife_slot) = (peek::<i32>(ak + n.off_def_slot), peek::<i32>(knife + n.off_def_slot));
+    if knife_slot != Some(SLOT_MELEE) || !ak_slot.is_some_and(|s| s > SLOT_MELEE && s <= SLOT_EQUIPMENT5) {
+        return Err(bad(&format!("offset CEconItemDefinition::m_iDefaultLoadoutSlot ({}) reads {knife_slot:?} for the knife and {ak_slot:?} for the AK-47", n.off_def_slot)));
+    }
+    Ok(())
+}
+
+/// The trace's fields must lie inside it.
+fn check_trace(n: &Natives) -> Result<()> {
+    let vector = std::mem::size_of::<Vector>();
+    if n.trace_size > 4096 || n.off_trace_end + vector > n.trace_size || n.off_trace_normal + vector > n.trace_size {
+        return Err(Error::msg(format!(
+            "CGameTrace offsets don't fit: size {}, m_vEndPos {}, m_vHitNormal {} (outdated gamedata.json?)",
+            n.trace_size, n.off_trace_end, n.off_trace_normal
+        )));
+    }
+    Ok(())
+}
+
+/// The inventory offsets on a connected player, read without trusting them: their
+/// inventory must lead back to their SteamID. Once good, the detours work; if
+/// bad, inventory stays off (the game's own items) and says why.
+fn check_player(player: Player) {
+    if INVENTORY_OFFSETS.load(Ordering::Relaxed) != UNKNOWN || player.is_bot() {
+        return;
+    }
+    let Some(n) = n() else { return };
+    let Some(services) = CCSPlayerController::from(match player.controller() {
+        Some(c) => c,
+        None => return,
+    })
+    .inventory_services() else {
+        return;
+    };
+    let inv = peek::<usize>(services.as_ptr() as usize + n.off_inventory);
+    let cache = inv.filter(|&i| i != 0).map(|i| peek::<usize>(i + n.off_so_cache));
+    let verdict = match cache {
+        None if inv.is_none() => Some(Err("CCSPlayerController_InventoryServices::m_pInventory points nowhere".to_string())),
+        None => None,                    // no inventory yet
+        Some(None) => Some(Err("CCSPlayerInventory::m_pSOCache points nowhere".to_string())),
+        Some(Some(0)) => None,           // the game hasn't got the player's items yet
+        Some(Some(c)) => match peek::<u64>(c + n.off_owner) {
+            Some(id) if id == player.steamid() => Some(Ok(())),
+            Some(0) => None,
+            Some(id) => Some(Err(format!("CGCClientSharedObjectCache::m_Owner reads {id}, not the player's SteamID {}", player.steamid()))),
+            None => Some(Err("CGCClientSharedObjectCache::m_Owner points nowhere".to_string())),
+        },
+    };
+    match verdict {
+        Some(Ok(())) => {
+            INVENTORY_OFFSETS.store(GOOD, Ordering::Relaxed);
+            info!("inventory offsets checked on {}: good", player.name());
+        }
+        Some(Err(why)) => {
+            INVENTORY_OFFSETS.store(BAD, Ordering::Relaxed);
+            error!("inventory is off: {why}. gamedata.json is outdated (a CS2 update moved it); players keep their default items until it is fixed and the plugin reloaded");
+        }
+        None => {}
+    }
+}
+
+/// True until a player confirmed the inventory offsets (or showed them wrong).
+pub fn offsets_unchecked() -> bool {
+    INVENTORY_OFFSETS.load(Ordering::Relaxed) == UNKNOWN
+}
+
+/// `CPlayerPawnComponent::m_pPawn` on the item services the game passed us: the
+/// pawn it reads must point back to them. Checked once.
+fn pawn_offset_good(n: &Natives, services: *mut c_void) -> bool {
+    match PAWN_OFFSET.load(Ordering::Relaxed) {
+        GOOD => return true,
+        BAD => return false,
+        _ => {}
+    }
+    let Some(field) = schema_offset("CBasePlayerPawn", "m_pItemServices") else { return false };
+    let pawn = peek::<usize>(services as usize + n.off_component_pawn);
+    let back = pawn.filter(|&p| p != 0).and_then(|p| peek::<usize>(p + field as usize));
+    let good = back == Some(services as usize);
+    PAWN_OFFSET.store(if good { GOOD } else { BAD }, Ordering::Relaxed);
+    if !good {
+        error!(
+            "inventory: items given by name stay the game's own: CPlayerPawnComponent::m_pPawn ({}) does not lead to the pawn. gamedata.json is outdated (a CS2 update moved it)",
+            n.off_component_pawn
+        );
+    }
+    good
+}
+
 /// SteamID64 owning a `CCSPlayerInventory`.
 fn inventory_owner(inv: *mut c_void) -> Option<u64> {
     let n = n()?;
@@ -156,6 +329,9 @@ fn inventory_owner(inv: *mut c_void) -> Option<u64> {
 /// The `CCSPlayerInventory*` of a player.
 pub fn player_inventory(player: Player) -> Option<*mut c_void> {
     let n = n()?;
+    if INVENTORY_OFFSETS.load(Ordering::Relaxed) != GOOD {
+        return None;
+    }
     let controller = CCSPlayerController::from(player.controller()?);
     let services = controller.inventory_services()?;
     let inv: *mut c_void = unsafe { read(services.as_ptr(), n.off_inventory) };
@@ -164,6 +340,7 @@ pub fn player_inventory(player: Player) -> Option<*mut c_void> {
 
 /// Makes the game re-read the player's loadout (after loading their inventory).
 pub fn send_inventory_update(player: Player) {
+    check_player(player);
     if let (Some(n), Some(inv)) = (n(), player_inventory(player)) {
         unsafe { (n.send_inventory_update)(inv) }
     }
@@ -187,6 +364,12 @@ pub fn spray_trace(pawn: Pawn) -> Option<(Vector, Vector)> {
     }
     let end: Vector = unsafe { read(tp, n.off_trace_end) };
     let normal: Vector = unsafe { read(tp, n.off_trace_normal) };
+    // A surface's normal is one unit long; anything else is a moved field.
+    let length = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+    if !(0.9..=1.1).contains(&length) {
+        warn_once(&format!("spraying is off: CGameTrace::m_vHitNormal ({}) is not a surface normal (outdated gamedata.json?)", n.off_trace_normal));
+        return None;
+    }
     (end != Vector::default()).then_some((end, normal))
 }
 
@@ -224,10 +407,25 @@ pub fn item_definition(def: u16) -> Option<(String, i32)> {
 pub fn drop_weapon(pawn: Pawn, weapon: Entity) {
     let Some(n) = n() else { return };
     let Some(services) = pawn.get_ptr("CBasePlayerPawn", "m_pWeaponServices") else { return };
+    // The vtable slot must hold a function of the server (a moved slot would call anything).
+    let f = peek::<usize>(services as usize).and_then(|vtable| peek::<usize>(vtable + n.drop_weapon_index * 8));
+    let Some(f) = f.filter(|f| SERVER_CODE.get().is_some_and(|r| r.iter().any(|&(a, b)| (a..b).contains(f)))) else {
+        warn_once(&format!("dropping weapons is off: vtable slot CCSPlayer_WeaponServices::DropWeapon ({}) is not a server function (outdated gamedata.json?)", n.drop_weapon_index));
+        return;
+    };
     unsafe {
-        let vtable = *(services as *const *const *const c_void);
-        let f: DropWeapon = std::mem::transmute(*vtable.add(n.drop_weapon_index));
+        let f: DropWeapon = std::mem::transmute(f);
         f(services, weapon.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut());
+    }
+}
+
+/// Logs a problem once per message.
+fn warn_once(msg: &str) {
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|p| p.into_inner());
+    if !said.iter().any(|m| m == msg) {
+        said.push(msg.to_string());
+        error!("{msg}");
     }
 }
 
@@ -302,7 +500,7 @@ fn item_for(steamid: u64, team: u8, slot: i32, def: u16) -> Option<Item> {
 }
 
 fn loadout_replacement(inv: *mut c_void, team: i32, slot: i32, ret: *mut c_void) -> Option<*mut c_void> {
-    if inv.is_null() || ret.is_null() {
+    if inv.is_null() || ret.is_null() || INVENTORY_OFFSETS.load(Ordering::Relaxed) != GOOD {
         return None;
     }
     let steamid = inventory_owner(inv)?;
@@ -319,7 +517,7 @@ unsafe extern "C" fn hook_get_item_in_loadout(inv: *mut c_void, team: i32, slot:
 
 fn give_replacement(services: *mut c_void, name: *const c_char) -> Option<*mut c_void> {
     let n = n()?;
-    if services.is_null() || name.is_null() {
+    if services.is_null() || name.is_null() || INVENTORY_OFFSETS.load(Ordering::Relaxed) != GOOD || !pawn_offset_good(n, services) {
         return None;
     }
     let pawn_ptr: *mut c_void = unsafe { read(services, n.off_component_pawn) };
@@ -362,4 +560,21 @@ unsafe extern "C" fn hook_give_named_item(
         script_item
     };
     unsafe { original(services, name, subtype, script, a5, a6) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peek_reads_memory_that_is_there_and_refuses_what_is_not() {
+        let value: u64 = 0x1122_3344_5566_7788;
+        assert_eq!(peek::<u64>(&value as *const u64 as usize), Some(value));
+        let name = c"weapon_ak47";
+        assert_eq!(peek_str(name.as_ptr() as usize).as_deref(), Some("weapon_ak47"));
+        // An address nothing is mapped at (a wrong offset): no crash, no value.
+        assert_eq!(peek::<u64>(0x10), None);
+        assert_eq!(peek::<u64>(usize::MAX - 4), None);
+        assert_eq!(peek_str(0x10), None);
+    }
 }

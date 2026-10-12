@@ -137,6 +137,16 @@ both, but publishing to crates.io is only for the second.
       events)? Each one moved there never breaks again.
 - [x] ~~Practice's 5 grenade `::Create` signatures first~~: kept as they are
       (found through `Instance.SpawnGrenadeProjectile`, each checked at load).
+- [x] Inventory (2026-10-12): 3 unused entries removed (11 signatures, 11
+      offsets left). Its offsets are checked before use, reading through
+      `process_vm_readv` so a wrong one can't crash: item definitions on the
+      AK-47 and the knife at load (refuses to load), the inventory chain on the
+      first human (skins stay off), `m_pPawn` on the first item given, the trace
+      fields, the `DropWeapon` vtable slot (must point into libserver), the spray
+      normal. CounterStrikeSharp's feed has none of its entries (only
+      `GiveNamedItem`, already the core's): Inventory Simulator's file stays its feed.
+- [ ] A way for a plugin to raise an alert (an event the notifiers send), for
+      problems found after loading (inventory's player checks only log).
 
 ### Stage 3: learn new signatures ourselves
 
