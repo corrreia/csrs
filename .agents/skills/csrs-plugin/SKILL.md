@@ -125,7 +125,8 @@ plugin and hot-reloads it. Then:
 - `runuser -l cs2server -c "csrs server plugins"` for the build state and
   compiler errors;
 - `csrs server logs` for errors and slow-handler warnings;
-- `csrs server exec "cr_menu <slot>"` lists the tiles a player sees;
+- `csrs server exec "cr_menu <slot>"` lists the tiles a player sees
+  (`cr_menu <slot> time` measures collecting them: keep `#[menu_entries]` light);
 - `tools/uitest.py` runs the end-to-end UI checks.
 
 Never target real players in tests, and use test slots or bots.

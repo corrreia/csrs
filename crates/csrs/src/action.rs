@@ -561,6 +561,11 @@ fn translated(ctx: &Ctx, lang: &crate::i18n::Lookup, reg: &ActionReg, complete: 
     spec
 }
 
+/// Every action as the menu needs it (`SPECS_BRIEF`): untranslated, a few fields.
+pub(crate) fn briefs(ctx: &Ctx) -> Vec<wire::BriefSpec> {
+    crate::private::ACTIONS.iter().map(|r| (r.spec)(ctx, false).into()).collect()
+}
+
 pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
     let lang = (req.slot >= 0).then(|| Player::from_slot(req.slot).language()).filter(|l| !l.is_empty()).unwrap_or_else(|| "english".into());
     let lang = crate::i18n::Lookup::new(&ctx.plugin_dir().join("lang"), &lang);
@@ -682,6 +687,15 @@ pub fn tokenize(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brief_keeps_what_decides_who_sees_it() {
+        let target = |optional| wire::ParamSpec { name: "target".into(), title: "Target".into(), kind: wire::kind::PLAYER.into(), optional, ..Default::default() };
+        let full = ActionSpec { name: "kick".into(), title: "Kick".into(), group: "players".into(), permission: "admin.kick".into(), hidden: vec!["chat".into()], params: vec![target(false)], ..Default::default() };
+        let b = wire::BriefSpec::from(full.clone());
+        assert_eq!(b, wire::BriefSpec { name: "kick".into(), group: "players".into(), permission: "admin.kick".into(), hidden: vec!["chat".into()], takes_player: true });
+        assert!(!wire::BriefSpec::from(ActionSpec { params: vec![target(true)], ..full }).takes_player);
+    }
 
     #[test]
     fn words() {

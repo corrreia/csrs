@@ -29,6 +29,27 @@ pub fn specs(plugin: &str, slot: i32) -> Vec<ActionSpec> {
     decode(dispatch::call_export(plugin, ACTIONS_EXPORT, &payload, slot)).unwrap_or_default()
 }
 
+/// Every action as the menu needs it (a few fields, untranslated): cheap
+/// enough for the menu, which asks on every draw. Older SDKs: the full list.
+pub fn brief(plugin: &str, slot: i32) -> Vec<BriefSpec> {
+    if !LEGACY.lock().unwrap().iter().any(|p| p == plugin) {
+        let payload = rmp_serde::to_vec_named(&SpecsRequest { slot, action: SPECS_BRIEF.into() }).unwrap_or_default();
+        // An SDK from before SPECS_BRIEF knows no action by that name: [].
+        let list = dispatch::call_export(plugin, ACTIONS_EXPORT, &payload, slot).and_then(|b| rmp_serde::from_slice::<Vec<BriefSpec>>(&b).ok());
+        if let Some(list) = list
+            && !list.is_empty()
+        {
+            return list;
+        }
+    }
+    specs(plugin, slot).into_iter().map(BriefSpec::from).collect()
+}
+
+/// The actions a player sees on a surface, as the menu needs them.
+pub fn visible_brief(plugin: &str, slot: i32, surface: &str) -> Vec<BriefSpec> {
+    brief(plugin, slot).into_iter().filter(|s| !s.hidden_on(surface) && (slot < 0 || with_core(|c| c.has_permission(slot, &s.permission)).unwrap_or(false))).collect()
+}
+
 /// One action's complete spec, with its computed choices and presets.
 pub fn spec(plugin: &str, action: &str, slot: i32) -> Option<ActionSpec> {
     let legacy = LEGACY.lock().unwrap().iter().any(|p| p == plugin);

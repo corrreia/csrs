@@ -541,6 +541,13 @@ run): the sections and their order, and per tile (`<plugin>.<id>`) its section,
 order, title or `hidden`; `hide = ["demo.*"]` drops a whole plugin. `cr_menu
 <slot>` in the server console lists the tiles a slot sees with their ids.
 
+Every plugin's `#[menu_entries]` (and its `when` functions) run each time a
+player opens the menu, on the game thread: keep them light (read state you
+already have; no files, no loops over the world). Switching tabs or pages
+reuses the tiles just collected. `cr_menu <slot> time` measures the whole
+collection; a slow one is logged as `slow: hub: collecting entries` with the
+plugins that took longest.
+
 Pictures: `.weapon(..)`, `.map(..)`, `.icon(..)` (the game's ~500 UI icons,
 listed in `addon/ui_icons.txt`), `.glyph("5v5")`, or your own:
 `Image::custom("logo")` for a PNG the addon ships (`addon/README.md` has how,

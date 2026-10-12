@@ -19,12 +19,41 @@ pub struct SpecsRequest {
     /// Player the specs are for (-1: console/API, default language).
     pub slot: i32,
     /// "" = every action, without computed lists; a name = that action only,
-    /// complete; `SPECS_COMPLETE` = every action, complete.
+    /// complete; `SPECS_COMPLETE` = every action, complete; `SPECS_BRIEF` =
+    /// every action, only what decides who sees it.
     pub action: String,
 }
 
 /// `SpecsRequest::action`: every action with its computed lists.
 pub const SPECS_COMPLETE: &str = "*";
+/// `SpecsRequest::action`: every action as a `BriefSpec` (what the menu needs to
+/// pick tiles; it asks on every draw). SDKs before it answer `[]`.
+pub const SPECS_BRIEF: &str = "-";
+
+/// What decides who sees an action and where, nothing else (`SPECS_BRIEF`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BriefSpec {
+    pub name: String,
+    pub group: String,
+    pub permission: String,
+    pub hidden: Vec<String>,
+    /// Its first parameter is a required player (`ActionSpec::takes_player`).
+    pub takes_player: bool,
+}
+
+impl BriefSpec {
+    pub fn hidden_on(&self, surface: &str) -> bool {
+        self.hidden.iter().any(|h| h == surface)
+    }
+}
+
+impl From<ActionSpec> for BriefSpec {
+    fn from(s: ActionSpec) -> Self {
+        let takes_player = s.takes_player();
+        BriefSpec { name: s.name, group: s.group, permission: s.permission, hidden: s.hidden, takes_player }
+    }
+}
 /// Export every plugin has: payload = `RunRequest`, reply = `Outcome`.
 pub const RUN_EXPORT: &str = "__csrs_run";
 
@@ -152,6 +181,11 @@ impl ActionSpec {
     }
     pub fn hidden_on(&self, surface: &str) -> bool {
         self.hidden.iter().any(|h| h == surface)
+    }
+    /// Its first parameter is a required player (one, several or a SteamID):
+    /// an action someone does to a player.
+    pub fn takes_player(&self) -> bool {
+        self.params.first().is_some_and(|p| !p.optional && matches!(p.kind.as_str(), kind::PLAYER | kind::PLAYERS | kind::STEAMID))
     }
     /// `name <required> [optional]`.
     pub fn usage(&self) -> String {

@@ -307,6 +307,15 @@ def _(s: Server):
     expect(st.has("ui", "winopen"), "the root is not marked winopen")
 
 
+@check("hub: collecting the tiles stays fast (every plugin is asked on each open, on the game thread)")
+def _(s: Server):
+    out = console("cr_menu %d time 30" % s.slot, until="median")
+    m = re.search(r"median ([0-9.]+) ms", out)
+    expect(m, "cr_menu time did not answer: %s" % out[-200:])
+    # About 5 ms with the bundled plugins on the dev server (15 ms before 2026-10-12).
+    expect(float(m.group(1)) < 10, "collecting the menu's tiles takes %s ms (median); see 'slow: hub' in the csrs log for the slowest plugins" % m.group(1))
+
+
 @check("hub: tile pictures (custom, fitted) and the inert class")
 def _(s: Server):
     st, tile = hub_tile(s, "UI test: forms")

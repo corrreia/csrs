@@ -13,7 +13,7 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("help", "", "list the commands you can use"),
     ("selftest", "csrs.selftest", "check gamedata, schema and engine access (run after CS2 updates)"),
     ("hud", "", "turn the on-screen UI (windows, status, toasts) off or on for you"),
-    ("menu", "", "open or close the menu (bind a key: bind n cr_menu)"),
+    ("menu", "", "open or close the menu (bind a key: bind n cr_menu); console: <slot> lists its tiles, <slot> time [runs] times collecting them"),
     ("uiversion", "", "show which copy of the UI addon your game has, and which one the server expects"),
     ("uiclick", "csrs.debug", "<slot> <button id>: simulate a UI kit click (testing)"),
     ("crashes", "csrs.plugins", "the last crash reports (logs/crash-*.txt)"),
@@ -369,9 +369,10 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
             String::new()
         }
         // Console: `menu <slot>` lists what that player would see and draws the hub there (testing).
-        "menu" => match args.first().and_then(|s| s.parse::<i32>().ok()) {
-            Some(s) => crate::hub::describe(s),
-            None => "[csrs] usage (console): menu <slot>".into(),
+        "menu" => match (args.first().and_then(|s| s.parse::<i32>().ok()), args.get(1).map(String::as_str)) {
+            (Some(s), Some("time")) => crate::hub::time(s, args.get(2).and_then(|n| n.parse().ok()).unwrap_or(20)),
+            (Some(s), _) => crate::hub::describe(s),
+            _ => "[csrs] usage (console): menu <slot> [time [runs]]".into(),
         },
         "uiversion" if slot >= 0 => {
             crate::ui::show_build(slot);

@@ -127,6 +127,9 @@ unsafe extern "C" fn actions_export(call: *mut RawCall) -> i32 {
                 Ok(slot) => abi::actions::SpecsRequest { slot, action: String::new() },
                 Err(_) => decode_payload(raw)?,
             };
+            if req.action == abi::actions::SPECS_BRIEF {
+                return export_reply(raw, Ok::<_, Error>(crate::action::briefs(ctx)));
+            }
             export_reply(raw, Ok::<_, Error>(crate::action::specs(ctx, &req)))
         })
     }
