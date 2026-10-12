@@ -13,3 +13,4 @@ path = "src/main.rs"
 csrs-build = { path = "../csrs-build" }
 csrs-abi = { path = "../csrs-abi" }
 csrs-server = { path = "../csrs-server" }
+libc = "0.2"
