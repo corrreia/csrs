@@ -35,6 +35,12 @@ path: a plugin folder or .rs file (default: the current folder)
 options: --sdk <dir> (the folder holding the csrs SDK crates; or $CSRS_SDK)";
 
 fn main() -> ExitCode {
+    // Output piped into something that stops reading (`| head`, `| grep -q`)
+    // ends the program quietly, as with other command-line tools, instead of a
+    // panic. The supervisor ignores SIGPIPE again when it starts running.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("new") => new(&args[1..]),
