@@ -144,7 +144,7 @@ fn action_row(plugin: &str, s: &ActionSpec, args: Vec<String>) -> Row {
 /// True if the action is about a player: its first parameter picks one, and
 /// has to (an optional one, like "whose balance", defaults to the caller).
 pub fn takes_player(spec: &ActionSpec) -> bool {
-    spec.params.first().is_some_and(|p| !p.optional && matches!(p.kind.as_str(), kind::PLAYER | kind::PLAYERS | kind::STEAMID))
+    spec.takes_player()
 }
 
 fn online() -> Vec<(i32, String, bool, u64)> {

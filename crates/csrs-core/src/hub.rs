@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime};
 
-use csrs_abi::actions::ActionSpec;
+use csrs_abi::actions::BriefSpec;
 use csrs_abi::ui::*;
 use csrs_abi::{Bytes, HandlerKind};
 
@@ -255,18 +255,35 @@ fn target(a: Option<&Action>) -> Target {
 
 /// Every tile the player sees, with the owner's `menu.toml` applied.
 pub fn entries(slot: i32) -> Vec<Entry> {
+    collect_entries(slot, true)
+}
+
+/// Console testing: how long collecting the tiles takes (`cr_menu <slot> time [n]`).
+pub fn time(slot: i32, runs: usize) -> String {
+    let mut ms: Vec<f64> = (0..runs.clamp(1, 200))
+        .map(|_| {
+            let t = Instant::now();
+            collect_entries(slot, false);
+            ms_since(t)
+        })
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    format!("[csrs] menu for slot {slot}, {} runs: min {:.2} ms, median {:.2} ms, max {:.2} ms", ms.len(), ms[0], ms[ms.len() / 2], ms[ms.len() - 1])
+}
+
+fn collect_entries(slot: i32, warn: bool) -> Vec<Entry> {
     let started = Instant::now();
     let cfg = config();
     let l = crate::lang::of(slot);
     let mut costs = Costs::new();
     let tiles = offered(slot, &mut costs);
     // A plugin's actions as this player sees them in the UI, read once per plugin.
-    let mut seen: HashMap<String, Vec<ActionSpec>> = HashMap::new();
-    let mut visible = |plugin: &str| -> Vec<ActionSpec> {
+    let mut seen: HashMap<String, Vec<BriefSpec>> = HashMap::new();
+    let mut visible = |plugin: &str| -> Vec<BriefSpec> {
         seen.entry(plugin.to_string())
             .or_insert_with(|| {
                 let t = Instant::now();
-                let v = actions::visible(plugin, slot, "ui");
+                let v = actions::visible_brief(plugin, slot, "ui");
                 costs.entry(plugin.to_string()).or_default().1 += ms_since(t);
                 v
             })
@@ -303,7 +320,7 @@ pub fn entries(slot: i32) -> Vec<Entry> {
     let host = |id: &str, e: MenuEntry| Entry { plugin: HOST.into(), id: format!("{HOST}.{id}"), entry: e };
     let keys = actions::plugin_keys();
     // "Players" is for whoever may do something to a player, whichever plugin offers it.
-    if keys.iter().any(|k| visible(k).iter().any(crate::flow::takes_player)) {
+    if keys.iter().any(|k| visible(k).iter().any(|s| s.takes_player)) {
         out.push(host(
             "players",
             MenuEntry {
@@ -362,7 +379,7 @@ pub fn entries(slot: i32) -> Vec<Entry> {
         }
     }
     let ms = ms_since(started);
-    if ms >= 8.0 {
+    if warn && ms >= 8.0 {
         crate::log::warn(&format!("slow: hub: collecting entries took {ms:.1} ms (slowest, tiles+actions ms: {})", slowest(&costs)));
     }
     out
