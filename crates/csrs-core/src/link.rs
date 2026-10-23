@@ -234,6 +234,13 @@ pub fn frame() {
     // in one frame, froze it long enough to overflow players' receive queues.
     let mut loaded = false;
     let mut later: Vec<ToCore> = Vec::new();
+    // Plugins whose load waits for a later frame exist already: one that
+    // needs them waits for them instead of calling them not installed.
+    for m in &msgs {
+        if let ToCore::Load { key, .. } = m {
+            crate::plugins::announce(key);
+        }
+    }
     for m in msgs {
         if matches!(m, ToCore::Load { .. }) {
             if loaded {
