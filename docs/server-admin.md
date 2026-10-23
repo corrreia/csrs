@@ -107,7 +107,7 @@ written `"15s"`, `"5m"`, `"2h30m"`, `"1d"`; `""` or `"off"` turns a limit off.
 | `[restart]` | `schedule` (`[]`, e.g. `[{ at = "05:00", when = "empty", max_wait = "2h" }]`), `max_hold` (`"3h"`: how long holds may delay a restart), `notice` (`["5m", "1m", "30s", "10s"]`: what players are told before a planned restart) |
 | `[updates.cs2]` | `check_every` (`"5m"`), `policy` (`"when_empty"`; `asap`, `when_free`, `window`, `manual`), `window` (`""`, for `policy = "window"`: `"04:00-07:00"`), `max_wait` (`"2h"`), `validate` (false), `if_csrs_broken` (`"vanilla"`: keep CS2 running without csrs; or `"stop"`) |
 | `[updates.csrs]` | `policy` and `max_wait`: when an upgrade restarts the server (`upgrade --when` overrides it); `channel` (`""`): a release manifest to install new versions from (below); `check_every` (`"5m"`) |
-| `[versions]` | `metamod` (`"2.0.0-git1472"`), `multiaddonmanager` (`"1.7"`), `multiaddonmanager_runtime` (`"steamrt3"`), `keep` (3 csrs versions kept) |
+| `[versions]` | `metamod` (`"2.0.0-git1483"`), `multiaddonmanager` (`"1.7"`), `multiaddonmanager_runtime` (`"steamrt3"`), `keep` (3 csrs versions kept) |
 | `[steamcmd]` | `app` (730), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
 | `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token) |
 | `[plugins]` | `watch` (true: rebuild and reload on change), `build_before_start` (true), `cargo` (`""`: ~/.cargo/bin/cargo, then PATH), `strip` (false: no debug info, smaller but backtraces lose file:line), `priority` (`"idle"`; `low`, `normal`: how builds compete with the game for the CPU), `timeout` (`"15m"`) |

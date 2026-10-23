@@ -30,17 +30,18 @@ In order. Linux only: Windows servers are not a goal.
       configs and permissions in `instances/<name>/backups/<date>/`, 7 days kept.
 
 ### 🟠 High
-- [ ] **CS2 1.41.9.2 (2026-10-22) on the dev server** (branch `cs2-update-2026-10`):
-      the IVEngineServer2 shift (log line at load, kicks, auth, voice mutes),
-      round backups and `!restore`, the UI addon reaching players with
-      MultiAddonManager 1.7, `csrs server check`, inventory's offsets, and
-      whether the game now clearing a player's `custom_hud_layout` state on
-      connect drops classes the core memoized.
+- [ ] **CS2 1.41.9.2 (2026-10-22), what needs a person in game**: running on
+      the dev server since 2026-10-23 (shift detected, kicks, round backups,
+      gamedata, self-test and uitest pass on Metamod 1483 + MultiAddonManager
+      1.7). Left: the auth check on a real client, voice mutes, the UI addon
+      reaching a player, inventory's offsets (log "inventory is off"), clan
+      tags, and classes the core sends early surviving the game's own
+      per-player HUD reset on connect.
 - [ ] **hl2sdk → s2sdk**: hl2sdk's `cs2` branch is unmaintained since
       2026-10-07; fixes (the 1.41.9.2 vtable) land in `alliedmodders/s2sdk`.
-      Move the submodule and Metamod (2.0.0.1472 → current) to it, then drop
-      the shim's runtime shift once the SDK has the new layout.
-- [ ] **Metamod 1483** as the default (`[versions] metamod`) after a run on the dev server.
+      Move the submodule and the Metamod submodule (headers 2.0.0.1472; the
+      runtime default is 1483) to it, then drop the shim's runtime shift once
+      the SDK has the new layout.
 - [ ] **`HUD_CHAT_VISIBLE` / `HUD_TEAMMENU_VISIBLE`** (new top-level
       custom_hud_layout classes, 2026-10-22): keep windows clear of the chat
       box and out of the way of the team menu; needs an addon publish and a
