@@ -158,6 +158,10 @@ pub fn command(home: &Home, o: &LaunchOptions) -> Launch {
     let s = &home.cfg.server;
     let mut args: Vec<String> = vec!["-dedicated".into(), "-ip".into(), s.ip.clone(), "-port".into(), s.port.to_string(), "-maxplayers".into(), s.maxplayers.to_string()];
     let mut shown = args.join(" ");
+    if s.round_backups {
+        args.push("-allow_round_backup_files".into());
+        shown += " -allow_round_backup_files";
+    }
     if let Some(key) = home.secret(&s.web_api_key) {
         args.extend(["-authkey".into(), key]);
         shown += " -authkey <secret>";
@@ -245,6 +249,17 @@ mod tests {
         assert!(l.env.iter().any(|(k, _)| k == "CSRS_SAFE_MODE"));
         let v = command(&h, &LaunchOptions { map: String::new(), safe_mode: false, vanilla: true });
         assert!(!v.env.iter().any(|(k, _)| k == "CSRS_LINK"));
+        std::fs::remove_dir_all(&h.root).ok();
+    }
+
+    /// CS2 writes no round backups without the flag (2026-10-14), so it's on unless turned off.
+    #[test]
+    fn round_backups_flag() {
+        let mut h = crate::home::temp_home("rb");
+        let o = LaunchOptions { map: String::new(), safe_mode: false, vanilla: false };
+        assert!(command(&h, &o).args.iter().any(|a| a == "-allow_round_backup_files"));
+        h.cfg.server.round_backups = false;
+        assert!(!command(&h, &o).args.iter().any(|a| a == "-allow_round_backup_files"));
         std::fs::remove_dir_all(&h.root).ok();
     }
 

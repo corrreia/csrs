@@ -29,6 +29,30 @@
 // Globals
 // ---------------------------------------------------------------------------
 static IVEngineServer2 *g_engine = nullptr;
+
+// CS2 1.41.9.2 (2026-10-22) added IVEngineServer2::IsSpawnGroupLoadedForClient after
+// MakeSpawnGroupActive without changing the interface version, so every later virtual moved one
+// slot. The SDK csrs builds with has the old layout: calls and hooks past that point go through
+// EngineSlot, which adds the shift found at load. GetAppID answers 730, and in the new layout it
+// sits in GetClientSteamID's old slot, whose answer (a CSteamID pointer, 8-aligned, or null) can't
+// be 730. The slot below GetAppID is SetTimescale in the new layout, so it is never probed.
+static uint32_t g_engineShift = 0;
+
+static uint32_t FindEngineShift(IVEngineServer2 *engine)
+{
+	int appId = KHook::GetVtableIndex(&IVEngineServer2::GetAppID);
+	if (appId < 0)
+		return 0;
+	void **vtable = *reinterpret_cast<void ***>(engine);
+	auto probe = reinterpret_cast<uint64 (*)(IVEngineServer2 *, CPlayerSlot)>(vtable[appId + 1]);
+	return static_cast<uint32_t>(probe(engine, CPlayerSlot(0))) == 730 ? 1 : 0;
+}
+
+template <typename F> static uint32_t EngineSlot(F method)
+{
+	int i = KHook::GetVtableIndex(method);
+	return static_cast<uint32_t>(i) + (i > KHook::GetVtableIndex(&IVEngineServer2::MakeSpawnGroupActive) ? g_engineShift : 0);
+}
 static ISource2Server *g_server = nullptr;
 static ISource2GameClients *g_gameclients = nullptr;
 static ISource2GameEntities *g_gameEntities = nullptr;
@@ -200,7 +224,7 @@ struct CsrsPlugin::Hooks
 		  DispatchConCommand(&ICvar::DispatchConCommand, p, &CsrsPlugin::Hook_DispatchConCommand, nullptr),
 		  LoadEventsFromFile(&IGameEventManager2::LoadEventsFromFile, p, nullptr, &CsrsPlugin::Hook_LoadEventsFromFile),
 		  FireEvent(&IGameEventManager2::FireEvent, p, &CsrsPlugin::Hook_FireEvent, nullptr),
-		  SetClientListening(&IVEngineServer2::SetClientListening, p, &CsrsPlugin::Hook_SetClientListening, nullptr),
+		  SetClientListening(EngineSlot(&IVEngineServer2::SetClientListening), p, &CsrsPlugin::Hook_SetClientListening, nullptr),
 		  ClientSvcUserMessage(&ISource2GameClients::ClientSvcUserMessage, p, &CsrsPlugin::Hook_ClientSvcUserMessage, nullptr)
 	{
 	}
@@ -243,6 +267,9 @@ bool CsrsPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t maxlen, bo
 	GET_V_IFACE_ANY(GetServerFactory, g_server, ISource2Server, SOURCE2SERVER_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetServerFactory, g_gameclients, ISource2GameClients, SOURCE2GAMECLIENTS_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetServerFactory, g_gameEntities, ISource2GameEntities, SOURCE2GAMEENTITIES_INTERFACE_VERSION);
+	g_engineShift = FindEngineShift(g_engine);
+	if (g_engineShift)
+		META_CONPRINTF("[csrs] IVEngineServer2 has %u more virtual(s) than the SDK (CS2 1.41.9.2+); calls adjusted\n", g_engineShift);
 
 	// Pin csrs.so: it is never unmapped, so anything that still points at
 	// it after Unload (KHook trampolines on the current call stack, engine
@@ -677,7 +704,9 @@ void shim_client_command(int slot, const char *cmd) { g_engine->ClientCommand(CP
 
 void shim_kick(int slot, const char *reason)
 {
-	g_engine->KickClient(CPlayerSlot(slot), reason ? reason : "", NETWORK_DISCONNECT_KICKED);
+	void **vtable = *reinterpret_cast<void ***>(g_engine);
+	auto kick = reinterpret_cast<void (*)(IVEngineServer2 *, CPlayerSlot, const char *, ENetworkDisconnectionReason)>(vtable[EngineSlot(&IVEngineServer2::KickClient)]);
+	kick(g_engine, CPlayerSlot(slot), reason ? reason : "", NETWORK_DISCONNECT_KICKED);
 }
 
 const char *shim_client_convar(int slot, const char *name)
@@ -686,7 +715,12 @@ const char *shim_client_convar(int slot, const char *name)
 	return v ? v : "";
 }
 
-bool shim_client_authenticated(int slot) { return g_engine->IsClientFullyAuthenticated(CPlayerSlot(slot)); }
+bool shim_client_authenticated(int slot)
+{
+	void **vtable = *reinterpret_cast<void ***>(g_engine);
+	auto authenticated = reinterpret_cast<bool (*)(IVEngineServer2 *, CPlayerSlot)>(vtable[EngineSlot(&IVEngineServer2::IsClientFullyAuthenticated)]);
+	return authenticated(g_engine, CPlayerSlot(slot));
+}
 
 void shim_set_legacy_listener_fn(void *fn) { g_getLegacyListener = reinterpret_cast<GetLegacyGameEventListener_t>(fn); }
 
