@@ -75,6 +75,9 @@ pub struct Server {
     pub env: BTreeMap<String, String>,
     /// Keep the server running frames while empty (`sv_hibernate_when_empty 0`).
     pub no_hibernation: bool,
+    /// Let the game write round backups (`-allow_round_backup_files`; CS2 writes
+    /// none without it since 2026-10-14, and match's `!restore` needs them).
+    pub round_backups: bool,
 }
 
 impl Default for Server {
@@ -91,6 +94,7 @@ impl Default for Server {
             web_api_key: "webapi".into(),
             env: BTreeMap::new(),
             no_hibernation: true,
+            round_backups: true,
         }
     }
 }
