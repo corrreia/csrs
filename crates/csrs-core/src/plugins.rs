@@ -416,6 +416,11 @@ pub fn building(key: &str, on: bool) {
     });
 }
 
+/// The supervisor sent `key` to load; the load itself may come frames later.
+pub fn announce(key: &str) {
+    with_core(|core| core.plugins.found.insert(key.to_string()));
+}
+
 /// A build failed: the running version (if any) stays.
 pub fn failed(key: &str, error: &str) {
     with_core(|core| {
