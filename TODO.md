@@ -42,10 +42,11 @@ In order. Linux only: Windows servers are not a goal.
       Move the submodule and the Metamod submodule (headers 2.0.0.1472; the
       runtime default is 1483) to it, then drop the shim's runtime shift once
       the SDK has the new layout.
-- [ ] **`HUD_CHAT_VISIBLE` / `HUD_TEAMMENU_VISIBLE`** (new top-level
-      custom_hud_layout classes, 2026-10-22): keep windows clear of the chat
-      box and out of the way of the team menu; needs an addon publish and a
-      look in game.
+- [ ] **The other HUD classes**: the game also marks the layout's root with
+      `HUD_BUYMENU_VISIBLE`, `HUD_SCOREBOARD_VISIBLE`, `HUD_WINPANEL_VISIBLE`,
+      `HUD_TEAMINTRO_VISIBLE`, `HUD_ENDOFMATCH_VISIBLE` (the team menu and chat
+      ones are used since addon 4cf1b8a1): step aside for the scoreboard and the
+      buy menu too? (Not the end of match: rtv's vote shows then.)
 - [x] **The supervisor** (2026-10-02; csrs is one bundle): install, launch,
       watchdog (crashes, hangs), crash loops (quarantine, safe mode, vanilla,
       rollback), planned restarts with holds and notices, CS2 updates,

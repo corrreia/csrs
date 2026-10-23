@@ -41,6 +41,26 @@
 	height: 100%;
 }
 
+/* The game marks the layout's root while its own HUD is up (HUD_CHAT_VISIBLE and
+   HUD_TEAMMENU_VISIBLE since 2026-10-22; also BUYMENU, SCOREBOARD, WINPANEL,
+   TEAMINTRO, ENDOFMATCH). The team menu gets the screen: the kit sits above
+   every HUD layer, so a window left open would cover it and take its clicks.
+   Collapsed, not faded, so nothing of it catches the mouse; it comes back as it
+   was when the menu closes. */
+.HUD_TEAMMENU_VISIBLE .ui-screen
+{
+	visibility: collapse;
+}
+
+/* The open chat's history grows up the left edge into the side panel and the
+   vote card: they fade while the player types. The window stays: a form can be
+   waiting for a value typed in chat. */
+.HUD_CHAT_VISIBLE .ui-info.on,
+.HUD_CHAT_VISIBLE .ui-vote.on
+{
+	opacity: 0.3;
+}
+
 /* Which copy of the addon this client has (shown by the server on request). */
 .ui-build
 {
@@ -739,6 +759,8 @@
 .ui-info
 {
 	visibility: collapse;
+	transition-property: opacity;
+	transition-duration: 0.15s;
 	width: 250px;
 	horizontal-align: left;
 	vertical-align: center;
@@ -972,6 +994,8 @@
 .ui-vote
 {
 	visibility: collapse;
+	transition-property: opacity;
+	transition-duration: 0.15s;
 	width: 300px;
 	horizontal-align: left;
 	vertical-align: center;
