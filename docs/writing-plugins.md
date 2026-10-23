@@ -284,6 +284,11 @@ own a player's window while another shows the info panel.
 | `Banner` | big title ("KNIFE ROUND") |
 | `Prompt` | question with up to 5 clickable options (votes, confirmations) |
 
+The game's own HUD comes first, client-side: while the team menu is open the
+whole kit is hidden (and comes back as it was), and while the chat is open the
+side panel and the prompt fade, so the chat stays readable. The window stays
+up with the chat, for forms that wait for a value typed there.
+
 Looks that go on top (players with an older copy of the addon get the plain
 look, so nothing breaks before it is republished):
 
