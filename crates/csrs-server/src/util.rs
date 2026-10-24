@@ -117,6 +117,14 @@ pub fn next_clock(now: u64, (hh, mm): (u32, u32)) -> u64 {
     if delta <= 0 {
         delta += 86400;
     }
+    // A daylight saving change in between moves the local clock; correct by
+    // what it reads then.
+    let (_, _, _, h, m, ..) = local(now + delta as u64);
+    let drift = (target - (h * 3600 + m * 60) as i64 + 43200).rem_euclid(86400) - 43200;
+    delta += drift;
+    if delta <= 0 {
+        delta += 86400;
+    }
     now + delta as u64
 }
 

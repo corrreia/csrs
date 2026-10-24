@@ -33,7 +33,7 @@ In order. Linux only: Windows servers are not a goal.
 - [ ] **CS2 1.41.9.2 (2026-10-22), what needs a person in game**: running on
       the dev server since 2026-10-23 (shift detected, kicks, round backups,
       gamedata, self-test and uitest pass on Metamod 1483 + MultiAddonManager
-      1.7). Left: the auth check on a real client, voice mutes, the UI addon
+      1.7; 1.7.2 is the default now, untested there). Left: the auth check on a real client, voice mutes, the UI addon
       reaching a player, inventory's offsets (log "inventory is off"), clan
       tags, and classes the core sends early surviving the game's own
       per-player HUD reset on connect.
