@@ -261,14 +261,12 @@ fn check_player(player: Player) {
     .inventory_services() else {
         return;
     };
-    let inv = peek::<usize>(services.as_ptr() as usize + n.off_inventory);
-    let cache = inv.filter(|&i| i != 0).map(|i| peek::<usize>(i + n.off_so_cache));
-    let verdict = match cache {
-        None if inv.is_none() => Some(Err("CCSPlayerController_InventoryServices::m_pInventory points nowhere".to_string())),
-        None => None,                    // no inventory yet
-        Some(None) => Some(Err("CCSPlayerInventory::m_pSOCache points nowhere".to_string())),
-        Some(Some(0)) => None,           // the game hasn't got the player's items yet
-        Some(Some(c)) => match peek::<u64>(c + n.off_owner) {
+    // The inventory is inside the services, not pointed to.
+    let inv = services.as_ptr() as usize + n.off_inventory;
+    let verdict = match peek::<usize>(inv + n.off_so_cache) {
+        None => Some(Err("CCSPlayerInventory::m_pSOCache points nowhere".to_string())),
+        Some(0) => None, // the game hasn't got the player's items yet
+        Some(c) => match peek::<u64>(c + n.off_owner) {
             Some(id) if id == player.steamid() => Some(Ok(())),
             Some(0) => None,
             Some(id) => Some(Err(format!("CGCClientSharedObjectCache::m_Owner reads {id}, not the player's SteamID {}", player.steamid()))),
@@ -334,8 +332,8 @@ pub fn player_inventory(player: Player) -> Option<*mut c_void> {
     }
     let controller = CCSPlayerController::from(player.controller()?);
     let services = controller.inventory_services()?;
-    let inv: *mut c_void = unsafe { read(services.as_ptr(), n.off_inventory) };
-    (!inv.is_null()).then_some(inv)
+    // Inside the services, not pointed to (as upstream since February 2026).
+    Some(unsafe { services.as_ptr().cast::<u8>().add(n.off_inventory) }.cast())
 }
 
 /// Makes the game re-read the player's loadout (after loading their inventory).
