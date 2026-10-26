@@ -122,6 +122,15 @@ Not covered: the C++ shim and anything needing CS2 (`tools/uitest.py` on the
 dev server; the supervisor checks every CS2 update itself and writes a
 report).
 
+`.github/workflows/upstream-watch.yml` runs `tools/upstream_watch.py` daily
+(or by hand from the Actions tab): CS2's version and patch notes, the latest
+Metamod and MultiAddonManager (against our defaults in `config.rs`),
+CounterStrikeSharp's releases and gamedata, s2sdk, and Inventory Simulator
+(`plugins/inventory` is a port of it, so its commits are fixes to consider).
+It keeps one open issue, "Upstream watch": the body shows where each one is,
+and each change adds a comment. `--dry-run` prints instead of writing; to add
+a source, add a line to `WATCH`.
+
 Gone: `tools/console.sh` (now `csrs server exec`), `tools/cs2_update_watch.sh`
 and its cron job (the supervisor's update handling),
 `tools/gamedata_check.py` (crates/csrs-gamedata; its tests moved with it).

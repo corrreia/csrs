@@ -3,7 +3,7 @@
 #   - the workspace builds and its unit tests pass
 #   - every bundled and example plugin passes `csrs check` (manifest, capabilities,
 #     compiles) and its own tests against the fake server (`csrs test`)
-#   - the Python tools' tests (Panorama compiler, gamedata checker)
+#   - the Python tools' tests (Panorama compiler, gamedata checker, upstream watch)
 # Not covered: the C++ shim (`make`, needs the SDK submodules) and anything
 # needing CS2 itself (tools/uitest.py on the dev server; the supervisor checks every CS2 update).
 set -euo pipefail
@@ -34,6 +34,7 @@ done
 
 step "python tools"
 python3 -m unittest discover -s tools/panorama -p 'test_*.py'
+python3 -m unittest discover -s tools -p 'test_*.py'
 
 if [ ${#failed[@]} -gt 0 ]; then
   printf '\nFAILED: %s\n' "${failed[@]}"
