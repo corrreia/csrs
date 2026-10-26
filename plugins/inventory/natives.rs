@@ -19,7 +19,7 @@ use crate::model::{Equipped, Item, SLOT_EQUIPMENT5, SLOT_MELEE};
 
 type Ctor = unsafe extern "C" fn(*mut c_void);
 type Assign = unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void;
-type SetAttr = unsafe extern "C" fn(*mut c_void, *const c_char, f32) -> i32;
+type SetAttr = unsafe extern "C" fn(*mut c_void, *const c_char, f32);
 type OneArg = unsafe extern "C" fn(*mut c_void);
 type GetSchema = unsafe extern "C" fn() -> *mut c_void;
 type DefByName = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void;

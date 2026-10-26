@@ -1,0 +1,20 @@
+# Daily: what changed upstream (CS2, Metamod, MultiAddonManager, the SDK, the
+# code csrs ports). Keeps one open issue up to date; each change is a comment
+# on it. See tools/upstream_watch.py.
+name: upstream-watch
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/upstream_watch.py
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
