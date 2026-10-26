@@ -1,20 +1,23 @@
 """What changed upstream since the last run: CS2 itself, the tools the server
 runs (Metamod, MultiAddonManager), the SDK and the code csrs ports.
 
-Runs daily from .github/workflows/upstream-watch.yml. Keeps one open issue:
-its body shows where everything is now (and the state, in a hidden comment);
-each change adds a comment, which is what notifies. A source that can't be
-reached keeps its last value and is named in the body.
+Runs daily from .github/workflows/upstream-watch.yml. Keeps one open issue,
+"Upstream watch": its body shows where everything is now (and the state, in a
+hidden comment). Each change gets its own issue (labelled "upstream"), or a
+comment on that source's issue if one is still open; the workflow then has
+Claude triage each one. A source that can't be reached keeps its last value
+and is named in the body.
 
   python3 tools/upstream_watch.py             # GITHUB_TOKEN, GITHUB_REPOSITORY
   python3 tools/upstream_watch.py --dry-run   # prints instead of writing
 """
-import json, os, pathlib, re, sys, urllib.request
+import json, os, pathlib, re, sys, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MARKER = "upstream-watch-state"
 TITLE = "Upstream watch"
+LABEL = "upstream"
 
 # (key, kind, what, why it matters to csrs)
 WATCH = [
@@ -124,8 +127,8 @@ def render_body(state, failed, defaults, now):
     )
     parts = [
         "Where csrs's upstreams are, checked daily by `tools/upstream_watch.py` "
-        "(`.github/workflows/upstream-watch.yml`). Each change is a comment below. "
-        "After a CS2 update see `docs/development.md` and the update checklist.",
+        "(`.github/workflows/upstream-watch.yml`). "
+        "Each change gets its own issue, labelled `upstream`.",
         f"\n| Source | Now | Why |\n|---|---|---|\n{rows}",
         f"\nLast checked {now}.",
     ]
@@ -152,20 +155,43 @@ class Issues:
 
     def call(self, method, url, data):
         if self.dry:
-            print(f"--- {method} {url}\n{data.get('body', data)}\n")
+            print(f"--- {method} {url} {data.get('title', '')}\n{data.get('body', data)}\n")
             return {}
         req = urllib.request.Request(url, data=json.dumps(data).encode(), method=method, headers={
             "User-Agent": "csrs-upstream-watch", "Accept": "application/vnd.github+json", "Authorization": f"Bearer {self.token}"})
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read().decode())
 
-    def find(self):
+    def open(self):
         if not self.token:
-            return None
-        for issue in get(f"{self.base}?state=open&per_page=100", self.token):
-            if MARKER in (issue.get("body") or "") and "pull_request" not in issue:
-                return issue
-        return None
+            return []
+        return [i for i in get(f"{self.base}?state=open&per_page=100", self.token) if "pull_request" not in i]
+
+    def label(self):
+        """Creates the label once (422: it exists)."""
+        try:
+            self.call("POST", self.base.rsplit("/", 1)[0] + "/labels",
+                      {"name": LABEL, "color": "c5def5", "description": "a change upstream (tools/upstream_watch.py)"})
+        except urllib.error.HTTPError as e:
+            if e.code != 422:
+                raise
+
+
+def source_title(key):
+    return f"Upstream: {key} "
+
+
+def report(issues, open_issues, key, now, text, tracker):
+    """Opens the issue for a change, or adds it to that source's open one. Returns its number."""
+    mine = next((i for i in open_issues if i["title"].startswith(source_title(key)) and i["number"] != tracker), None)
+    if mine:
+        issues.call("POST", f"{issues.base}/{mine['number']}/comments", {"body": "Moved again:\n\n" + text})
+        return mine["number"]
+    title = (source_title(key) + now["text"])[:200]
+    footer = (f"\n\n---\nFrom the upstream watch (#{tracker}). Claude triages it: closes it if csrs needs "
+              "nothing, or opens a PR that closes it; `needs-human` means a person has to look.")
+    created = issues.call("POST", issues.base, {"title": title, "body": text + footer, "labels": [LABEL]})
+    return created.get("number")
 
 
 def main():
@@ -175,7 +201,8 @@ def main():
     if not token and not dry:
         sys.exit("GITHUB_TOKEN is not set (or use --dry-run)")
     issues = Issues(repo, token, dry)
-    issue = issues.find()
+    open_issues = issues.open()
+    issue = next((i for i in open_issues if MARKER in (i.get("body") or "")), None)
     old = parse_state(issue["body"]) if issue else {}
 
     new, failed = {}, {}
@@ -194,11 +221,17 @@ def main():
         created = issues.call("POST", issues.base, {"title": TITLE, "body": body})
         print(f"started watching ({len(state)} sources): {created.get('html_url', 'dry run')}")
         return
+    reported = []
     if moved:
-        text = "\n\n".join(describe(k, old[k], new[k], token) for k in moved)
-        issues.call("POST", f"{issues.base}/{issue['number']}/comments", {"body": text})
+        issues.label()
+        reported = [report(issues, open_issues, k, new[k], describe(k, old[k], new[k], token), issue["number"]) for k in moved]
     issues.call("PATCH", f"{issues.base}/{issue['number']}", {"body": body})
-    print(f"{len(moved)} change(s): {', '.join(moved) or 'none'}" + (f"; couldn't check {', '.join(failed)}" if failed else ""))
+    # For the workflow's next job: the issues Claude should triage.
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            out.write(f"issues={json.dumps([n for n in reported if n])}\n")
+    print(f"{len(moved)} change(s): {', '.join(moved) or 'none'}" + (f" (issues {reported})" if reported else "")
+          + (f"; couldn't check {', '.join(failed)}" if failed else ""))
 
 
 if __name__ == "__main__":

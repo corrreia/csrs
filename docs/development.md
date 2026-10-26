@@ -127,9 +127,16 @@ report).
 Metamod and MultiAddonManager (against our defaults in `config.rs`),
 CounterStrikeSharp's releases and gamedata, s2sdk, and Inventory Simulator
 (`plugins/inventory` is a port of it, so its commits are fixes to consider).
-It keeps one open issue, "Upstream watch": the body shows where each one is,
-and each change adds a comment. `--dry-run` prints instead of writing; to add
-a source, add a line to `WATCH`.
+It keeps one open issue, "Upstream watch", whose body shows where each one
+is, and opens an issue per change (label `upstream`; a source that moves again
+while its issue is open gets a comment there). Then Claude (the workflow's
+`triage` job, `CLAUDE_CODE_OAUTH_TOKEN`) takes each one: it closes the issue
+when csrs needs nothing, opens a PR that closes it, or labels it `needs-human`
+(anything needing CS2, the dev server or a player). It never merges. Run the
+workflow by hand with an issue number to triage that one again; `@claude` in
+any issue or PR asks it directly (`claude.yml`), and every PR gets a review
+(`claude-code-review.yml`). `--dry-run` prints instead of writing; to add a
+source, add a line to `WATCH`.
 
 Gone: `tools/console.sh` (now `csrs server exec`), `tools/cs2_update_watch.sh`
 and its cron job (the supervisor's update handling),
