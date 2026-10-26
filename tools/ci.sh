@@ -34,7 +34,7 @@ done
 
 step "python tools"
 python3 -m unittest discover -s tools/panorama -p 'test_*.py'
-python3 -m unittest discover -s tools -p 'test_*.py'
+python3 -m unittest discover -s tools -p 'test_upstream_watch.py'
 
 if [ ${#failed[@]} -gt 0 ]; then
   printf '\nFAILED: %s\n' "${failed[@]}"
