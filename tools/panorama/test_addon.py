@@ -91,7 +91,8 @@ class AddonTest(unittest.TestCase):
         self.assertEqual(tags, printed)
         red2 = kv3.decode(res.block("RED2").data).root
         self.assertEqual([w.value for w in red2["m_WeakReferenceList"]], [
-            "panorama/styles/custom_game/csrs_ui.vcss_c", "panorama/styles/custom_game/csrs_ui_gen.vcss_c"])
+            "panorama/styles/custom_game/csrs_brand.vcss_c", "panorama/styles/custom_game/csrs_ui.vcss_c",
+            "panorama/styles/custom_game/csrs_ui_gen.vcss_c"])
 
     def test_style_content(self):
         res = Resource.parse(self.files[EXPECTED[2]])
