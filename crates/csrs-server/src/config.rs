@@ -267,7 +267,7 @@ pub struct Versions {
 
 impl Default for Versions {
     fn default() -> Self {
-        Versions { metamod: "2.0.0-git1483".into(), multiaddonmanager: "1.7.2".into(), multiaddonmanager_runtime: "steamrt3".into(), keep: 3 }
+        Versions { metamod: "2.0.0-git1483".into(), multiaddonmanager: "1.7.3".into(), multiaddonmanager_runtime: "steamrt3".into(), keep: 3 }
     }
 }
 
