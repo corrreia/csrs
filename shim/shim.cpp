@@ -672,32 +672,38 @@ bool shim_schema_field(const char *class_name, const char *field, int32_t *out_o
 	return FindField(info, field, 0, out_offset, 0);
 }
 
-// Layout of the engine's state-changed descriptor (from community reversing).
-struct CsNetworkStateChangedInfo
+// What an entity's state-changed virtual takes: the byte offsets of the fields that changed.
+// The layout is not in the SDK headers. It comes from community reverse engineering of the
+// engine (public research by Metamod plugin authors such as CS2Fixes); the asserts pin it.
+struct CsStateChange
 {
-	CsNetworkStateChangedInfo(uint32_t offset)
-	{
-		m_vecOffsetData.EnsureCount(1);
-		m_vecOffsetData[0] = offset;
-	}
-	int m_nSize = 0;
-	CUtlVector<uint32_t> m_vecOffsetData;
-	char *m_pszFieldName = nullptr;
-	char *m_pszFileName = nullptr;
-	uint32_t unk_30 = (uint32_t)-1;
-	uint32_t m_nArrayIndex = (uint32_t)-1;
-	uint32_t m_nPathIndex = (uint32_t)-1;
-	uint16_t unk_3c = 0;
+	int32_t size = 0;
+	CUtlVector<uint32_t> offsets;
+	const char *field_name = nullptr;
+	const char *file_name = nullptr;
+	uint32_t unknown_30 = UINT32_MAX;
+	uint32_t array_index = UINT32_MAX;
+	uint32_t path_index = UINT32_MAX;
+	uint16_t unknown_3c = 0;
 };
+static_assert(sizeof(CsStateChange) == 0x40);
+static_assert(offsetof(CsStateChange, size) == 0x00);
+static_assert(offsetof(CsStateChange, offsets) == 0x08);
+static_assert(offsetof(CsStateChange, field_name) == 0x20);
+static_assert(offsetof(CsStateChange, file_name) == 0x28);
+static_assert(offsetof(CsStateChange, unknown_30) == 0x30);
+static_assert(offsetof(CsStateChange, array_index) == 0x34);
+static_assert(offsetof(CsStateChange, path_index) == 0x38);
+static_assert(offsetof(CsStateChange, unknown_3c) == 0x3c);
 
 void shim_state_changed(void *entity, int32_t field_offset, int vfunc_index)
 {
 	if (!entity || vfunc_index < 0)
 		return;
-	CsNetworkStateChangedInfo info((uint32_t)field_offset);
+	CsStateChange change;
+	change.offsets.AddToTail((uint32_t)field_offset);
 	void **vtable = *reinterpret_cast<void ***>(entity);
-	auto fn = reinterpret_cast<void (*)(void *, CsNetworkStateChangedInfo *)>(vtable[vfunc_index]);
-	fn(entity, &info);
+	reinterpret_cast<void (*)(void *, CsStateChange *)>(vtable[vfunc_index])(entity, &change);
 }
 
 void shim_client_command(int slot, const char *cmd) { g_engine->ClientCommand(CPlayerSlot(slot), "%s", cmd); }
@@ -1002,48 +1008,74 @@ bool shim_entity_aabb(void *entity, float *mins, float *maxs)
 	return true;
 }
 
-// Sound emission (layouts from community reversing, as used by CounterStrikeSharp).
-struct CsEmitSound
+// The engine's sound call takes a recipient filter, an entity and these parameters, and returns
+// a handle. As with CsStateChange, the layouts come from community reverse engineering of the
+// engine, and the asserts pin them.
+struct CsSoundParams
 {
-	const char *m_pSoundName = nullptr;
-	Vector m_vecOrigin = Vector(0, 0, 0);
-	float m_flVolume = 1.0f;
-	float m_flSoundTime = 0.0f;
-	CEntityIndex m_nSpeakerEntity = CEntityIndex(-1);
-	uint32 m_nForceGuid = 0;
-	CEntityIndex m_nSourceSoundscape = CEntityIndex(0);
-	uint16 m_nPitch = 100;
-	uint8 m_nFlags = 0;
+	const char *name = nullptr;
+	Vector origin{0, 0, 0};
+	float volume = 1.0f;
+	float delay = 0.0f;
+	CEntityIndex speaker{-1};
+	uint32 guid = 0;
+	CEntityIndex soundscape{0};
+	uint16 pitch = 100; // percent
+	uint8 flags = 0;
 };
-struct CsSndOpEventGuid
+static_assert(sizeof(CsSoundParams) == 0x30);
+static_assert(offsetof(CsSoundParams, name) == 0x00);
+static_assert(offsetof(CsSoundParams, origin) == 0x08);
+static_assert(offsetof(CsSoundParams, volume) == 0x14);
+static_assert(offsetof(CsSoundParams, delay) == 0x18);
+static_assert(offsetof(CsSoundParams, speaker) == 0x1c);
+static_assert(offsetof(CsSoundParams, guid) == 0x20);
+static_assert(offsetof(CsSoundParams, soundscape) == 0x24);
+static_assert(offsetof(CsSoundParams, pitch) == 0x28);
+static_assert(offsetof(CsSoundParams, flags) == 0x2a);
+
+struct CsSoundHandle
 {
-	uint32 m_nGuid;
-	uint64 m_hStackHash;
-	uint64 pad;
+	uint32 guid;
+	uint64 stack_hash;
+	uint64 reserved;
 };
-class CsRecipientFilter : public IRecipientFilter
+static_assert(sizeof(CsSoundHandle) == 0x18);
+static_assert(offsetof(CsSoundHandle, guid) == 0x00);
+static_assert(offsetof(CsSoundHandle, stack_hash) == 0x08);
+static_assert(offsetof(CsSoundHandle, reserved) == 0x10);
+
+// Sends to the player slots set in a 64-bit mask. The fields after `players` mirror the
+// engine's own filter class, which has one virtual more than IRecipientFilter.
+class CsSlotFilter : public IRecipientFilter
 {
 public:
-	CsRecipientFilter(uint64 mask)
+	explicit CsSlotFilter(uint64 mask)
 	{
-		for (int i = 0; i < 64; i++)
-			if (mask & (1ull << i))
-				m_Recipients.Set(i);
+		for (int slot = 0; mask; slot++, mask >>= 1)
+			if (mask & 1)
+				players.Set(slot);
 	}
-	~CsRecipientFilter() override {}
-	NetChannelBufType_t GetNetworkBufType(void) const override { return BUF_RELIABLE; }
-	bool IsInitMessage(void) const override { return false; }
-	const CPlayerBitVec &GetRecipients(void) const override { return m_Recipients; }
-	CPlayerSlot GetPredictedPlayerSlot(void) const override { return CPlayerSlot(-1); }
-	virtual CPlayerSlot GetExcludedPlayerDueToPrediction() const { return CPlayerSlot(-1); }
+	NetChannelBufType_t GetNetworkBufType() const override { return buf_type; }
+	bool IsInitMessage() const override { return init_message; }
+	const CPlayerBitVec &GetRecipients() const override { return players; }
+	CPlayerSlot GetPredictedPlayerSlot() const override { return excluded; }
+	virtual CPlayerSlot ExcludedSlot() const { return excluded; }
 
-	CPlayerBitVec m_Recipients;
-	CPlayerSlot m_slotExcluded = CPlayerSlot(-1);
-	NetChannelBufType_t m_nBufType = BUF_RELIABLE;
-	bool m_bInitMessage = false;
-	bool m_bDoNotSuppressPrediction = false;
+	CPlayerBitVec players;
+	CPlayerSlot excluded{-1};
+	NetChannelBufType_t buf_type = BUF_RELIABLE;
+	bool init_message = false;
+	bool keep_prediction = false;
 };
-typedef CsSndOpEventGuid (*EmitSoundFilter_t)(IRecipientFilter &filter, CEntityIndex ent, const CsEmitSound &params);
+static_assert(sizeof(CsSlotFilter) == 0x18);
+static_assert(offsetof(CsSlotFilter, players) == 0x08);
+static_assert(offsetof(CsSlotFilter, excluded) == 0x10);
+static_assert(offsetof(CsSlotFilter, buf_type) == 0x14);
+static_assert(offsetof(CsSlotFilter, init_message) == 0x15);
+static_assert(offsetof(CsSlotFilter, keep_prediction) == 0x16);
+
+typedef CsSoundHandle (*EmitSoundFilter_t)(IRecipientFilter &filter, CEntityIndex ent, const CsSoundParams &params);
 static EmitSoundFilter_t g_emitSound = nullptr;
 void shim_set_emit_sound_fn(void *fn) { g_emitSound = reinterpret_cast<EmitSoundFilter_t>(fn); }
 
@@ -1051,13 +1083,12 @@ uint32_t shim_emit_sound(int entity_index, const char *sound, float volume, floa
 {
 	if (!g_emitSound || !sound)
 		return 0;
-	CsRecipientFilter filter(recipients);
-	CsEmitSound params;
-	params.m_pSoundName = sound;
-	params.m_flVolume = volume;
-	params.m_nPitch = (uint16)(pitch * 100.0f);
-	CsSndOpEventGuid r = g_emitSound(filter, CEntityIndex(entity_index), params);
-	return r.m_nGuid;
+	CsSlotFilter filter(recipients);
+	CsSoundParams params;
+	params.name = sound;
+	params.volume = volume;
+	params.pitch = (uint16)(pitch * 100.0f);
+	return g_emitSound(filter, CEntityIndex(entity_index), params).guid;
 }
 
 bool shim_post_usermessage(const char *name, const uint8_t *data, size_t len, uint64_t recipients)
