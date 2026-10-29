@@ -82,6 +82,7 @@ fn hello(ctx: &mut Ctx, name: Option<String>) -> Outcome {
 | `kz` | KZ / climb: a timer started and stopped by the map, checkpoints and teleports, PRO/TP personal bests and records per map, a speedometer and jump stats | `!kz` `!kzoff` `!cp` `!tp` `!r` `!top` |
 | `surf` | Surf: surf physics, a run timer with stages and bonuses, personal bests, map and stage records, a speedometer | `!surf` `!exitsurf` `!r` `!pb` `!top` |
 | `bhop` | Bunny hop mode (no landing speed loss, high air acceleration, optional auto hop) and a speedometer with take-off speed and hop streak | `!bhop` `!exitbhop` `!speed` |
+| `fun` | Big heads (your own, someone else's, or everyone's by KD; the game's Big Head mutator), third person, and admin fun commands after SourceMod's funcommands: beacon, slap, freeze, speed, gravity, noclip, god | `!bighead [players] [size]` `!bigheadkd` `!3p` `!beacon` `!slap` `!freeze` `!speed` `!gravity` `!noclip` `!god` |
 
 `match` and `practice` cooperate through exports: `match` exposes `state` /
 `is_live`, `practice` exposes `is_active` / `stop`. Practice can't start during a

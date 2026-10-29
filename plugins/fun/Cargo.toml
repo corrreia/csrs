@@ -3,6 +3,7 @@
 [package]
 version = "0.1.0"
 authors = ["csrs"]
+license = "MIT"
 description = "Big heads (your own, or everyone's by KD) and a third-person camera"
 
 # What the plugin may do beyond the basics, and the plugins it works with.
