@@ -105,7 +105,7 @@ view_show_nade = "{delay} s depois de a ronda começar"
 
 # menu
 ui_hub_start = "Executes"
-ui_hub_start_sub = "Executar um bombsite com granadas"
+ui_hub_start_sub = "Atacar um bombsite"
 ui_hub_executes = "Executes"
 ui_hub_round = "{name} · bombsite {site}"
 ui_hub_waiting = "À espera de jogadores"

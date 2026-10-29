@@ -90,8 +90,8 @@ ui_no_pb = "Ainda sem tempo"
 ui_footer = "Atribui teclas: bind 1 cr_cp; bind 2 cr_tp; bind 3 cr_r"
 
 hub_kz = "KZ"
-hub_kz_off = "Mapas de escalada: cronómetro, checkpoints, recordes"
-hub_kz_on = "Checkpoints, cronómetro, recordes"
+hub_kz_off = "Escalada com cronómetro"
+hub_kz_on = "Checkpoints e recordes"
 hub_kz_admin = "Zonas e tempos KZ"
 
 view_pb_title = "Melhores tempos pessoais em {map}"

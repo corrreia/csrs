@@ -96,10 +96,10 @@ zone_kind_bonus_start = "bonus start"
 zone_kind_bonus_end = "bonus end"
 
 menu_surf = "Surf"
-menu_surf_off = "Surf physics, timer and records"
-menu_surf_on = "Restart, top times, your best"
+menu_surf_off = "Surf physics and timer"
+menu_surf_on = "Restart, top times"
 menu_zones = "Surf zones"
-menu_zones_sub = "Draw zones, start positions, times"
+menu_zones_sub = "Zones and start points"
 
 "group.mode" = "Surf mode"
 "group.play" = "Surf"

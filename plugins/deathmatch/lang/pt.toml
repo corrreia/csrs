@@ -94,7 +94,7 @@ hub_dm_off = "Respawns, as tuas armas"
 hub_weapons = "Armas"
 hub_admin = "Deathmatch"
 hub_spawns = "Spawns DM"
-hub_spawns_sub = "Pontos de spawn personalizados"
+hub_spawns_sub = "Spawns personalizados"
 
 "group.dm" = "Deathmatch"
 "group.player" = "Deathmatch"
