@@ -21,7 +21,7 @@ crates/csrs-ext      the client library extensions are written with
 extensions/          csrs-webhook, csrs-discord, csrs-ntfy, csrs-alertmanager, csrs-prometheus
 gamedata/            vtable offsets / signatures that change with CS2 updates
 addon/               the csrs_ui Panorama addon (client side of the UI kit)
-plugins/             match, practice, inventory, admin
+plugins/             match, practice, admin, inventory, ranks, rtv and the game modes (retakes, executes, deathmatch, arena, gungame, kz, surf, bhop)
 examples/plugins/    demo (cargo project), stress (reload test), econ, showcase, uitest, hello.rs, chaos.rs
 ```
 

@@ -1,5 +1,9 @@
 # csrs
 
+> **Status.** csrs is early, and so far it runs on one server. The plugin SDK,
+> the ABI between the core and plugins, and csrs.toml may still change before
+> 1.0. Linux only.
+
 A Rust modding framework for Counter-Strike 2 dedicated servers, in the spirit
 of CounterStrikeSharp, and the program that runs the server. csrs is one
 bundle:
@@ -68,12 +72,31 @@ fn hello(ctx: &mut Ctx, name: Option<String>) -> Outcome {
 | `practice` | Practice mode (MatchZy port) with an on-screen window, status strip and toasts on the UI kit (`!menu`): prac cfg, saved grenade lineups per map (menu) + lineup codes, throw history, rethrow for every grenade (the game's own projectile factories; signatures in `plugins/practice/gamedata.json`), throw delay, saved positions, fast-forward, dry run, boost bots, best/worst spawn, spawn beams, no-flash, break/solid/impacts/trajectory toggles, practice bots, noclip/god, clear nades, spawns, stopwatch | `!throwindex` `!lastindex` `!delay` `!importnade` `!savepos` `!loadpos` `!ff` `!dryrun` `!boost` `!crouchboost` `!bestspawn` `!worstspawn` `!showspawns` `!hidespawns` `!noflash` `!break` `!solid` `!impacts` `!traj` `!fas` `!prac` `!exitprac` `!savenade` `!nades` `!loadnade` `!delnade` `!last` `!back` `!forward` `!rethrow` `!bot` `!crouchbot` `!nobots` `!noclip` `!god` `!clear` `!spawn` `!timer` `!ct` `!t` `!spec` `!prachelp` |
 | `admin` | Server administration, all as actions (console, chat, the HTTP API; in `!menu` one tile per area in the Admin section plus the Players page): players (kick, slay, respawn, team), punishments (ban/banid/unban, mute/gag/silence and their undo) stored by SteamID64 with expiry and enforced on connect, voice and chat, immunity levels, maps (change, map vote with a live vote card), server (restart, warmup, pause, bots, cheats, announcements), plugins (load/reload/unload), permission groups, and an audit log | `!players` `!kick` `!ban` `!banid` `!unban` `!mute` `!gag` `!silence` `!unmute` `!ungag` `!unsilence` `!bans` `!slay` `!respawn` `!team` `!map` `!mapvote` `!vote` `!cancelvote` `!restartgame` `!reloadmap` `!warmup` `!endwarmup` `!pausematch` `!unpausematch` `!addbot` `!kickbots` `!cheats` `!announce` `!pluginlist` `!loadplugin` `!reloadplugin` `!unloadplugin` `!groups` `!setgroup` `!adminlog` `!admin` |
 | `inventory` | Skins, knives, gloves, agents, pins, music kits and StatTrak from inventory.cstrike.app (Inventory Simulator port; detours `GetItemInLoadout` and `GiveNamedItem`) | `!ws`, admin `cr_wscheck <steamid>` |
+| `ranks` | Player stats and ranks: points for kills, headshots, assists, MVPs and objectives (or an ELO rating), rank names and announcements, leaderboards; also the stats layer other plugins use | `!rank` `!top` `!stats <player>` |
+| `rtv` | Players choose the next map: rock the vote, nominations from a picture grid of the server's maps, an end-of-map vote | `!rtv` `!nominate [map]` `!nextmap` `!timeleft` |
+| `retakes` | Retakes: every round the bomb is already planted on A or B, the Terrorists hold it and the Counter-Terrorists retake it; weapons by round type, spawns for the official maps | `!retakes` `!retakesoff` `!guns` `!retakeedit` |
+| `executes` | Executes, the inverse of retakes: every round the Terrorists execute onto a site with scripted utility while the Counter-Terrorists hold it; scenarios per map, with an in-game editor | `!executes` `!exitexecutes` `!guns` `!exedit` |
+| `deathmatch` | Free-for-all or team deathmatch: instant respawns with spawn protection, random spawns away from enemies, a remembered weapon choice, presets (headshots only, pistols, rifles, random weapons) that can rotate on a timer | `!dm` `!dmstop` `!guns` `!dmstats` |
+| `arena` | Multi-1v1 arenas for `am_*` maps: a ladder where winners move up an arena and losers down, rifle, pistol, AWP or knife rounds, an Elo rating with a leaderboard | `!arena` `!arenastop` `!guns` `!top` |
+| `gungame` | GunGame (Arms Race): every kill gives you the next weapon of the ladder, and the first kill with the last one wins | `!gungame` `!ggstop` `!level` `!top` |
+| `kz` | KZ / climb: a timer started and stopped by the map, checkpoints and teleports, PRO/TP personal bests and records per map, a speedometer and jump stats | `!kz` `!kzoff` `!cp` `!tp` `!r` `!top` |
+| `surf` | Surf: surf physics, a run timer with stages and bonuses, personal bests, map and stage records, a speedometer | `!surf` `!exitsurf` `!r` `!pb` `!top` |
+| `bhop` | Bunny hop mode (no landing speed loss, high air acceleration, optional auto hop) and a speedometer with take-off speed and hop streak | `!bhop` `!exitbhop` `!speed` |
 
 `match` and `practice` cooperate through exports: `match` exposes `state` /
 `is_live`, `practice` exposes `is_active` / `stop`. Practice can't start during a
 match, and starting a match (`!start force`) ends practice mode first. Each works
-alone if the other isn't installed. Copy a folder into the server's
+alone if the other isn't installed. Game modes (practice, a match, retakes,
+executes, deathmatch, arena, gungame, kz, surf, bhop) run one at a time.
+Starting one asks before it stops the one running, and commands several of
+them have (`!r`, `!guns`) go to the one that is on. Copy a folder into the server's
 `instances/main/plugins/` to install it; configs are generated inside the folder.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md)
+says how to build and test and what every change follows. Report security
+problems privately ([SECURITY.md](SECURITY.md)).
 
 ## License
 
