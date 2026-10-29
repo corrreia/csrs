@@ -4,6 +4,14 @@ The files in this folder are the spawns the retakes plugin uses on a map
 until an admin edits that map's spawns. They were converted from another
 project. No coordinates were added, moved or invented.
 
+## Licence
+
+The spawn files in this folder (`*.toml`) are licensed under the GNU General
+Public License version 3 (GPL-3.0), the licence of the project they come
+from. They are not under csrs's MIT licence. `LICENSE` in this folder is the
+full GPL-3.0 text. If you copy or share these files, the GPL-3.0 terms apply
+to them. The rest of the retakes plugin is MIT.
+
 ## Source
 
 | | |
@@ -13,7 +21,7 @@ project. No coordinates were added, moved or invented.
 | Files | `RetakesPlugin/map_config/<map>.json` |
 | Commit | `2fde4a9cc21e791d6909b98bacc833aa5c54bdad` (2026-09-16) |
 | Fetched | 2026-10-02 |
-| Licence | GPL-3.0 (the repository's `LICENSE`) |
+| Licence | GPL-3.0 (the repository's `LICENSE`, copied here as `LICENSE`) |
 
 The project's README says that its release zip "includes pre-configured map
 spawns". The spawn files are not credited to anyone else, so they are taken
