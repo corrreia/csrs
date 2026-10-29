@@ -25,6 +25,9 @@
       animated (the ones that work in a custom_hud_layout; @keyframes on
       transform do not), and nothing is animated that a text update re-lays-out.
     - Text is never smaller than 13px: at 1280x1024 that is already 12 pixels.
+    - A one-line label has `white-space: nowrap` as well as `text-overflow`:
+      a Label wraps by default, and a wrapped caption pinned to a tile's
+      bottom grows upwards over the title above it.
 */
 
 .ui-screen
@@ -173,6 +176,7 @@
 	letter-spacing: 1.5px;
 	text-transform: uppercase;
 	text-overflow: shrink min( 16px ) ellipsis;
+	white-space: nowrap;
 }
 
 .ui-sub
@@ -182,6 +186,7 @@
 	font-family: Stratum2;
 	font-size: 14px;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .ui-back
@@ -271,6 +276,7 @@
 	letter-spacing: 1px;
 	text-transform: uppercase;
 	text-overflow: shrink min( 11px ) ellipsis;
+	white-space: nowrap;
 }
 
 .ui-tab:hover .ui-tab-lbl { color: #e8ecf0; }
@@ -314,6 +320,7 @@
 	letter-spacing: 0.8px;
 	text-transform: uppercase;
 	text-overflow: shrink min( 10px ) ellipsis;
+	white-space: nowrap;
 }
 
 .ui-chip.active .ui-chip-lbl { color: #0d1014; }
@@ -437,6 +444,7 @@
 	letter-spacing: 0.6px;
 	text-transform: uppercase;
 	text-overflow: shrink min( 11px ) ellipsis;
+	white-space: nowrap;
 }
 
 .ui-tile-sub
@@ -448,6 +456,7 @@
 	font-family: Stratum2;
 	font-size: 13px;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .ui-tile-x
@@ -581,6 +590,7 @@
 	letter-spacing: 0.6px;
 	text-transform: uppercase;
 	text-overflow: shrink min( 10px ) ellipsis;
+	white-space: nowrap;
 }
 
 /* grid of buttons */
@@ -653,6 +663,7 @@
 	letter-spacing: 0.8px;
 	text-transform: uppercase;
 	text-overflow: shrink min( 10px ) ellipsis;
+	white-space: nowrap;
 }
 
 /* pager + footer */
@@ -812,6 +823,7 @@
 	font-family: Stratum2;
 	font-size: 14px;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .ui-info-val
@@ -933,6 +945,7 @@
 	letter-spacing: 0.6px;
 	text-transform: uppercase;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .ui-toast-msg
@@ -1059,6 +1072,7 @@
 	font-family: Stratum2 Medium Condensed;
 	font-size: 17px;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .ui-vopt-count
@@ -1333,6 +1347,7 @@
 	letter-spacing: 1.2px;
 	text-transform: uppercase;
 	text-overflow: shrink min( 12px ) ellipsis;
+	white-space: nowrap;
 }
 
 .ui-col-badge
@@ -1419,6 +1434,7 @@
 	letter-spacing: 0.5px;
 	text-transform: uppercase;
 	text-overflow: shrink min( 11px ) ellipsis;
+	white-space: nowrap;
 }
 
 .ui-col-it-sub
@@ -1431,6 +1447,7 @@
 	font-family: Stratum2;
 	font-size: 13px;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .ui-col-sub
@@ -1674,6 +1691,7 @@
 	font-family: Stratum2;
 	font-size: 16px;
 	text-overflow: shrink min( 11px ) ellipsis;
+	white-space: nowrap;
 }
 
 .bk.has-title .bk-title { visibility: visible; }
@@ -1687,6 +1705,7 @@
 	font-family: Stratum2;
 	font-size: 13px;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .bk.has-sub .bk-sub { visibility: visible; }
