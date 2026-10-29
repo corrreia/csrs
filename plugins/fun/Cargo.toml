@@ -1,0 +1,13 @@
+# A csrs plugin. Only [package] (with [package.metadata.csrs]) and
+# [dependencies] are used; csrs and serde are provided.
+[package]
+version = "0.1.0"
+authors = ["csrs"]
+description = "Big heads (your own, or everyone's by KD) and a third-person camera"
+
+# What the plugin may do beyond the basics, and the plugins it works with.
+# `csrs check` tells you which capabilities your code looks like it needs.
+[package.metadata.csrs]
+capabilities = ["entities"]
+
+[dependencies]
