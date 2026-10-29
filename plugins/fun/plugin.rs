@@ -388,7 +388,7 @@ fn slap(ctx: &mut Ctx, players: Players, #[param(presets = "0,5,10,25,50")] dama
         if !s.slap_sound.is_empty() {
             ctx.emit_sound(pawn, &s.slap_sound, 1.0);
         }
-        if damage > 0 {
+        if damage > 0 && !effects(*p).god {
             let hp = pawn.health() - damage;
             if hp <= 0 {
                 p.slay();
