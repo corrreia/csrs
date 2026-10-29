@@ -6,6 +6,7 @@
 
 mod backup;
 mod blocks;
+mod caption;
 mod commands;
 mod crash;
 mod dispatch;
