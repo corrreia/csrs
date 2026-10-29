@@ -33,6 +33,12 @@ class UpstreamWatch(unittest.TestCase):
         late = w.behind({"metamod": src("2.0.0-git1490"), "multiaddonmanager": src("v1.8")}, DEFAULTS)
         self.assertEqual(len(late), 2)
 
+    def test_only_our_issues_are_read_back(self):
+        bot = {"user": {"login": "github-actions[bot]"}, "author_association": "NONE"}
+        owner = {"user": {"login": "someone"}, "author_association": "OWNER"}
+        stranger = {"user": {"login": "someone-else"}, "author_association": "NONE"}
+        self.assertEqual([w.ours(i) for i in (bot, owner, stranger)], [True, True, False])
+
 
 if __name__ == "__main__":
     unittest.main()

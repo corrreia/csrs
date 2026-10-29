@@ -18,6 +18,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 MARKER = "upstream-watch-state"
 TITLE = "Upstream watch"
 LABEL = "upstream"
+# Anyone can open an issue on a public repository, with the state marker or a
+# source's title in it. Only these authors' issues are read back and triaged.
+TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+BOT = "github-actions[bot]"
 
 # (key, kind, what, why it matters to csrs)
 WATCH = [
@@ -165,7 +169,7 @@ class Issues:
     def open(self):
         if not self.token:
             return []
-        return [i for i in get(f"{self.base}?state=open&per_page=100", self.token) if "pull_request" not in i]
+        return [i for i in get(f"{self.base}?state=open&per_page=100", self.token) if "pull_request" not in i and ours(i)]
 
     def label(self):
         """Creates the label once (422: it exists)."""
@@ -175,6 +179,10 @@ class Issues:
         except urllib.error.HTTPError as e:
             if e.code != 422:
                 raise
+
+
+def ours(issue):
+    return issue.get("author_association") in TRUSTED or (issue.get("user") or {}).get("login") == BOT
 
 
 def source_title(key):
