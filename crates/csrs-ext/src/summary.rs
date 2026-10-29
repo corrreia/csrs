@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn crashes() {
-        let s = describe(&ev("server.crashed", json!({"signal": "SIGSEGV (invalid memory access)", "plugin": "match", "report": "/home/x/logs/crash-1790000000.txt", "uptime": 3700})));
+        let s = describe(&ev("server.crashed", json!({"signal": "SIGSEGV (invalid memory access)", "plugin": "match", "report": "/home/cs2server/csrs/instances/main/logs/crash-1790000000.txt", "uptime": 3700})));
         assert_eq!(s.title, "Server crashed");
         assert_eq!(s.severity, Severity::Critical);
         assert!(s.text.contains("'match'"));

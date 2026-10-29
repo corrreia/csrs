@@ -716,9 +716,9 @@ mod tests {
 
     #[test]
     fn steamids() {
-        assert_eq!(SteamId::from_text("76561198205470048"), Some(SteamId(76561198205470048)));
-        assert_eq!(SteamId::from_text("STEAM_1:0:122602160"), Some(SteamId(76561198205470048)));
-        assert_eq!(SteamId::from_text("[U:1:245204320]"), Some(SteamId(76561198205470048)));
+        assert_eq!(SteamId::from_text("76561197960287930"), Some(SteamId(76561197960287930)));
+        assert_eq!(SteamId::from_text("STEAM_1:0:11101"), Some(SteamId(76561197960287930)));
+        assert_eq!(SteamId::from_text("[U:1:22202]"), Some(SteamId(76561197960287930)));
         assert_eq!(SteamId::from_text("12"), None);
         assert_eq!(SteamId::from_text("bob"), None);
     }

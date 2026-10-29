@@ -490,7 +490,7 @@ mod tests {
         assert_eq!(parse_like(&b, "true"), Some(toml::Value::Boolean(true)));
         assert_eq!(parse_like(&b, "0"), Some(toml::Value::Boolean(false)));
         assert_eq!(parse_like(&toml::Value::Integer(0), "30"), Some(toml::Value::Integer(30)));
-        assert_eq!(parse_like(&toml::Value::Integer(0), "76561198205470048"), Some(toml::Value::Integer(76561198205470048)));
+        assert_eq!(parse_like(&toml::Value::Integer(0), "76561197960287930"), Some(toml::Value::Integer(76561197960287930)));
         assert_eq!(parse_like(&toml::Value::Integer(0), "x"), None);
         assert!(same(&toml::Value::Float(0.1), &parse_like(&toml::Value::Float(0.0), "0.100000").unwrap()));
         assert_eq!(plugin_key(Path::new("/a/plugins/my-plug/config.toml")), "my-plug");

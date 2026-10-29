@@ -265,9 +265,9 @@ mod tests {
 
     #[test]
     fn steamids() {
-        let id = 76_561_198_205_470_048u64;
+        let id = 76_561_197_960_287_930u64;
         let account = id - STEAMID64_BASE;
-        assert_eq!(parse_steamid("76561198205470048"), Some(id));
+        assert_eq!(parse_steamid("76561197960287930"), Some(id));
         let s2 = steam2(id);
         assert_eq!(s2, format!("STEAM_1:{}:{}", account & 1, account >> 1));
         assert_eq!(parse_steamid(&s2), Some(id));

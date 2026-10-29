@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn reads_plain_settings_and_their_comments() {
-        let text = "# Match settings.\n# Starting values.\n\n# Play a knife round.\nknife_round = true\n\n# Players per team.\n# (both teams)\nplayers_per_team = 5\nratio = 0.5\nprefix = \"[M]\"\nowner = 76561198205470048\nmaps = [\"a\"]\n\n# The key.\n# Secret: only in this file, never a console variable.\ntoken = \"x\"\n\n[nested]\nx = 1\n";
+        let text = "# Match settings.\n# Starting values.\n\n# Play a knife round.\nknife_round = true\n\n# Players per team.\n# (both teams)\nplayers_per_team = 5\nratio = 0.5\nprefix = \"[M]\"\nowner = 76561197960287930\nmaps = [\"a\"]\n\n# The key.\n# Secret: only in this file, never a console variable.\ntoken = \"x\"\n\n[nested]\nx = 1\n";
         let s = read_file(text).unwrap();
         assert_eq!(s.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), ["knife_round", "owner", "players_per_team", "prefix", "ratio", "token"]);
         assert_eq!(s[0], FileSetting { key: "knife_round".into(), kind: CONVAR_BOOL, value: "1".into(), comment: "Play a knife round.".into() });
