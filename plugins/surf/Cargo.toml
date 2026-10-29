@@ -3,6 +3,7 @@
 authors = ["csrs"]
 version = "0.1.0"
 description = "Surf mode: surf physics, a run timer with map and admin zones, stages, bonuses, personal bests and map records"
+license = "MIT"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 # server_commands: the mode's cfg files; hooks: trigger outputs;

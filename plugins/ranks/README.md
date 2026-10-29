@@ -121,8 +121,8 @@ clan tag). A player with no record in a scope has its start points
 Developed with inspiration from, and no code copied from:
 
 - **RankMe** by lok1, and its continuation **Kento-RankMe** by Kento
-  (rogeraabbccdd), SourceMod plugins for CS:GO (as SourceMod plugins, GPL-3.0):
-  <https://github.com/rogeraabbccdd/Kento-Rankme>. The point events, the ELO
+  (rogeraabbccdd), SourceMod plugins for CS:GO (the repository publishes no
+  licence): <https://github.com/rogeraabbccdd/Kento-Rankme>. The point events, the ELO
   mode, the bots and minimum-players rules, `!rank` / `!top` / `!stats`.
 - **K4-System** by K4ryuu (KitsuneLab Development), a CounterStrikeSharp plugin
   for CS2, GPL-3.0: <https://github.com/KitsuneLab-Development/K4-System>.

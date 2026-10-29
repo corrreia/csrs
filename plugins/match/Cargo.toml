@@ -3,6 +3,7 @@
 authors = ["csrs"]
 version = "1.0.0"
 description = "Competitive match management (ready system, knife round, pauses, backups, demos), MatchZy-style"
+license = "MIT"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]

@@ -3,6 +3,7 @@
 authors = ["csrs"]
 version = "0.2.0"
 description = "Practice mode: lineups, throw history, bots, noclip, spawns (MatchZy-style)"
+license = "MIT"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]

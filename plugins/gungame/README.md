@@ -151,5 +151,4 @@ modelled on how these mods play.
   plugin borrows the reversed ladder, the golden knife as the final weapon,
   and instant respawn.
 - **cs2-gungame** by ssypchenko, a CounterStrikeSharp port to CS2:
-  <https://github.com/ssypchenko/cs2-gungame>. See that repository for its
-  licence.
+  <https://github.com/ssypchenko/cs2-gungame> (MIT).

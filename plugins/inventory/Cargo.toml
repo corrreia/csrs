@@ -2,6 +2,7 @@
 authors = ["csrs"]
 version = "1.0.0"
 description = "Skins, knives, gloves, agents, music kits and pins from inventory.cstrike.app (port of Inventory Simulator)"
+license = "MIT"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]

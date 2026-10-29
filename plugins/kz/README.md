@@ -127,7 +127,7 @@ Developed with inspiration from:
   `climb_endbutton` / `climb_bonusN_` map entity names and the jump stats
   conventions (edge-to-edge distances, pre and max speed).
 - **cs2kz-metamod** by the KZGlobalTeam, the CS2 KZ plugin:
-  <https://github.com/KZGlobalTeam/cs2kz-metamod>, GPL-3.0. Timer zones as
+  <https://github.com/KZGlobalTeam/cs2kz-metamod>, AGPL-3.0. Timer zones as
   map triggers on CS2 climb maps, and what CS2 climb players expect from a KZ
   server (movement settings, checkpoints, PRO/TP, jump stats).
 

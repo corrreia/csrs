@@ -3,6 +3,7 @@
 authors = ["csrs"]
 version = "1.0.0"
 description = "Server administration: players, bans/mutes/gags, maps and map votes, server controls, plugins, permission groups, audit log"
+license = "MIT"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]
