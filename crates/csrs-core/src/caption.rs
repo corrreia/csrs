@@ -21,10 +21,12 @@ pub struct Font {
     pub spacing: f32,
 }
 
-pub const TILE_TITLE: Font = Font { px: 18.0, condensed: true, caps: true, mono: false, spacing: 0.6 };
+/// Titles shrink to 11px before the addon cuts them (`text-overflow: shrink
+/// min( 11px ) ellipsis`): only what doesn't fit even then is cut here.
+pub const TILE_TITLE: Font = Font { px: 11.0, condensed: true, caps: true, mono: false, spacing: 0.6 };
 pub const TILE_SUB: Font = Font { px: 13.0, condensed: false, caps: false, mono: false, spacing: 0.0 };
 pub const CARD_SUB: Font = Font { mono: true, ..TILE_SUB };
-pub const ITEM_TITLE: Font = Font { px: 17.0, spacing: 0.5, ..TILE_TITLE };
+pub const ITEM_TITLE: Font = Font { spacing: 0.5, ..TILE_TITLE };
 pub const ITEM_SUB: Font = TILE_SUB;
 
 /// A character's advance in ems, in Stratum2. Measured on a similar face and
