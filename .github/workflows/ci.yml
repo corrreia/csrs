@@ -4,6 +4,9 @@ name: ci
 on:
   push:
   pull_request:
+# Needs no secrets, so it runs the same for a fork's PR.
+permissions:
+  contents: read
 jobs:
   ci:
     runs-on: ubuntu-latest
