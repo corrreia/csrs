@@ -113,7 +113,7 @@ only steps in when the game changed in a way that needs new code.
 | What changes | Where it lives | How a fix ships |
 |---|---|---|
 | **Signatures and offsets** (byte patterns of game functions, vtable slots, struct offsets) | data: `gamedata/gamedata.json`, `plugins/*/gamedata.json` | a new gamedata file, downloaded by servers. **No crate release**: it is data read at runtime |
-| **The game's schema and events** (entity classes, fields, enums, game events) | code generated into the SDK: `crates/csrs/src/schema/*` by `tools/schemagen/gen.py` from `schema/server.json` and `schema/gameevents/` | regenerate, test, new SDK version **published to crates.io** |
+| **The game's schema and events** (entity classes, fields, enums, game events) | code generated into the SDK: `crates/csrs/src/schema/*` by `tools/schemagen/gen.py` from `schema/server.json` and the game's `.gameevents` files (downloaded at a GameTracking-CS2 commit pinned in `gen.py`) | regenerate, test, new SDK version **published to crates.io** |
 
 Most updates only move functions (first row). Only new or changed classes,
 fields or events need an SDK release (second row). The pipeline below handles
@@ -205,7 +205,8 @@ new CS2 build (the supervisor: update, check, report, update.finished event)
 ```
 
 - [ ] Dump the schema and events from the new build (Source2SchemaDumper or our
-      own dumper from a running server), run `tools/schemagen/gen.py`, diff.
+      own dumper from a running server), move the GameTracking-CS2 commit in
+      `tools/schemagen/gen.py` forward if events changed, run it, diff.
 - [ ] A GitHub token on the VM (made by the user, limited to this repo) so an
       extension listening for `update.finished` can push a branch and open the
       pull request.

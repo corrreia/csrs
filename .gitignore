@@ -6,3 +6,5 @@ __pycache__/
 /plugins/*/data/
 /examples/plugins/*/data/
 .claude/worktrees/
+# Valve's event definitions, downloaded by tools/schemagen/gen.py
+/schema/gameevents/

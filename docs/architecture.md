@@ -234,7 +234,11 @@ The server console passes every check.
 `tools/schemagen/gen.py` turns a schema dump (`schema/server.json`, about 750
 classes and 540 enums) and the game's event files into the SDK's generated
 classes, enums and typed events (`crates/csrs/src/schema/`,
-`crates/csrs/src/events.rs`). Offsets are never baked in: each field is looked
+`crates/csrs/src/events.rs`). The event files (`core`, `game` and
+`mod.gameevents`) are Valve's, so they are not in the repository. `gen.py`
+downloads them from SteamTracking/GameTracking-CS2 at a pinned commit into
+`schema/gameevents/` (ignored by git) and checks each file's hash. Only event
+names, key names and key types go into the generated code. Offsets are never baked in: each field is looked
 up by name through the host at first use and cached; setters on networked
 fields notify the engine.
 
