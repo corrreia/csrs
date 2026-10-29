@@ -1,7 +1,7 @@
 # Builds build/package (addons/... + VERSION): the csrs package the supervisor installs.
 #   make            release build of csrs.so and the package
 #   make cli        the csrs binary (plugin tools + the supervisor: csrs server ...)
-#   make deploy     package -> the dev server's supervisor (csrs server upgrade; the
+#   make deploy     package -> the test server's supervisor (csrs server upgrade; the
 #                   server restarts with it, WHEN=now|empty|free, default now)
 #   make deploy-all also the csrs binary, and restart the supervisor (systemd)
 #   make deploy-supervisor  only the csrs binary: `csrs server reload` (the game keeps running)
@@ -18,7 +18,10 @@ OUT    := build
 PKG    := $(OUT)/package/addons
 BIN    := $(PKG)/csrs/bin/linuxsteamrt64
 
-DEPLOY_HOST ?= root@192.0.2.10
+# Your own settings (DEPLOY_HOST at least, for the deploy targets) go in
+# local.mk, which git ignores. See docs/development.md.
+-include local.mk
+DEPLOY_HOST ?=
 DEPLOY_USER ?= cs2server
 DEPLOY_HOME ?= /home/cs2server/csrs
 DEPLOY_UNIT ?= csrs-main
@@ -58,6 +61,12 @@ RUST_LIB := target/release/libcsrs_core.a
 
 LIBS := $(SDK)/lib/linux64/interfaces.a $(SDK)/lib/linux64/mathlib.a $(SDK)/lib/linux64/release/libprotobuf.a \
 	-L$(SDK)/lib/linux64 -ltier0 -lgcc_s -lpthread -ldl -lm -lrt
+
+ifneq ($(filter deploy deploy-all deploy-supervisor,$(MAKECMDGOALS)),)
+ifeq ($(strip $(DEPLOY_HOST)),)
+$(error DEPLOY_HOST is not set. Put "DEPLOY_HOST = root@<your test server>" in local.mk, or pass it on the command line (make $(MAKECMDGOALS) DEPLOY_HOST=root@<host>))
+endif
+endif
 
 .PHONY: all rust cli deploy deploy-all deploy-supervisor release clean package addon workshop
 

@@ -7,8 +7,8 @@
     tools/uitest.py --list          the checks
 
 It needs the `uitest` plugin (examples/plugins/uitest) loaded on the server and
-the dev server's console reachable the way `tools/console.sh` reaches it
-(DEPLOY_HOST, default root@192.0.2.10).
+root SSH to the test server in DEPLOY_HOST: the environment's, else the one
+local.mk gives `make deploy` (docs/development.md).
 
 How it works: the menu is opened for an EMPTY player slot (`cr_menu <slot>`),
 buttons are pressed with `cr_uiclick <slot> <button>`, and what the HUD entity
@@ -33,7 +33,21 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HOST = os.environ.get("DEPLOY_HOST", "root@192.0.2.10")
+
+
+def local_mk_host() -> str:
+    try:
+        with open(os.path.join(HERE, "..", "local.mk")) as f:
+            for line in f:
+                m = re.match(r"\s*DEPLOY_HOST\s*[:?]?=\s*(\S+)", line)
+                if m:
+                    return m.group(1)
+    except FileNotFoundError:
+        pass
+    return ""
+
+
+HOST = os.environ.get("DEPLOY_HOST") or local_mk_host()
 # The server runs under the csrs supervisor (csrs server run) in this home.
 CSRS_HOME = os.environ.get("CSRS_HOME", "/home/cs2server/csrs")
 INSTANCE = CSRS_HOME + "/instances/main"
@@ -901,6 +915,9 @@ def main() -> int:
         for name, _, modes in CHECKS:
             print(("  [modes] " if modes else "  ") + name)
         return 0
+    if not HOST:
+        print("DEPLOY_HOST is not set: the test server to reach over SSH, e.g. DEPLOY_HOST=root@my-test-server tools/uitest.py, or DEPLOY_HOST = root@my-test-server in local.mk")
+        return 2
 
     code, server = api("GET", "/server")
     if code != 200:

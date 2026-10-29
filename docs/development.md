@@ -47,8 +47,20 @@ uncommitted changes). The supervisor installs it as a version of its own
 
 ## The dev loop
 
-The dev server (`DEPLOY_HOST`, default `root@192.0.2.10`) runs the supervisor
-as `cs2server` under systemd (unit `csrs-main`, home `/home/cs2server/csrs`).
+The deploy targets and `tools/uitest.py` reach a test server over SSH as
+root. Name it in `local.mk` at the top of the repository, which git ignores
+and both read:
+
+```make
+DEPLOY_HOST = root@my-test-server
+```
+
+There is no default, so the deploy targets stop with a message until it is
+set (or passed, as in `make deploy DEPLOY_HOST=...`). The server runs the
+supervisor as `cs2server` under systemd (unit `csrs-main`, home
+`/home/cs2server/csrs`); `DEPLOY_USER`, `DEPLOY_UNIT` and `DEPLOY_HOME` in
+`local.mk` change those. `export STEAM_USER = <account>` there saves typing
+it for `make workshop`.
 
 ```sh
 make deploy             # package → the VM → csrs server upgrade (the server restarts with it; WHEN=now|empty|free)
