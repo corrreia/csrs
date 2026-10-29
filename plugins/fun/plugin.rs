@@ -9,8 +9,10 @@
 //!   ThirdPerson plugin (https://github.com/criskkky/sws2-thirdperson,
 //!   Apache-2.0).
 //!
-//! Everything is applied from the tick, so it survives respawns, map changes
-//! and reloads by itself.
+//! Big heads need the game rules' Big Head mutator bit, which the plugin turns
+//! on while anyone's head isn't 1x, and the size written after the game resets
+//! it each frame (`#[on_check_transmit]`). Everything is reapplied from the
+//! tick, so it survives respawns, map changes and reloads by itself.
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -63,11 +65,19 @@ fn settings(ctx: &Ctx) -> Settings {
 const P_HEAD: &str = "head";
 const P_TP: &str = "tp";
 const P_CAMERA: &str = "camera";
-/// `ctx.kv()`: KD heads switched by `!bigheadkd` (else the setting).
+/// `ctx.kv()`: KD heads switched by `!bigheadkd` (else the setting); the
+/// mutator bit set by this plugin; the game rules proxy's handle.
 const K_KD: &str = "kd_heads";
-/// Heads are checked every this many ticks; cameras move every tick.
+const K_MUTATOR: &str = "mutator";
+const K_RULES: &str = "rules";
+/// `CCSGameRules::m_nActiveMutators` bit the game checks before drawing big heads.
+const MUTATOR_BIG_HEAD: i32 = 1;
+const HEAD: &str = "m_flBigHeadScale";
+/// Head sizes are worked out every this many ticks; cameras move every tick.
 const HEAD_EVERY: u32 = 16;
 static TICKS: AtomicU32 = AtomicU32::new(0);
+/// Each slot's head size (f32 bits), for `#[on_check_transmit]`.
+static WANT: [AtomicU32; 64] = [const { AtomicU32::new(0x3f80_0000) }; 64];
 
 /// Head size for a KD: 1 at KD 1, `step` bigger per 1 of KD above, smaller below.
 fn kd_scale(kills: i32, deaths: i32, s: &Settings) -> f32 {
@@ -143,15 +153,38 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 
 #[on_tick]
 fn tick(ctx: &mut Ctx) {
-    let heads = TICKS.fetch_add(1, Ordering::Relaxed) % HEAD_EVERY == 0;
-    let s = if heads { Some(settings(ctx)) } else { None };
-    let kd = s.as_ref().is_some_and(|s| kd_heads(ctx, s));
-    for p in ctx.players() {
-        if let Some(s) = &s {
-            update_head(p, s, kd);
+    if TICKS.fetch_add(1, Ordering::Relaxed) % HEAD_EVERY == 0 {
+        let s = settings(ctx);
+        let kd = kd_heads(ctx, &s);
+        let mut any = false;
+        for p in ctx.players() {
+            let want = wanted_head(p, &s, kd);
+            any |= want != 1.0;
+            if let Some(w) = WANT.get(p.slot as usize) {
+                w.store(want.to_bits(), Ordering::Relaxed);
+            }
         }
+        mutator(ctx, any);
+    }
+    for p in ctx.players() {
         if !p.is_bot() && p.data().get::<bool>(P_TP).unwrap_or(false) {
             follow(ctx, p);
+        }
+    }
+}
+
+/// The game puts every head back to 1 each frame, after `#[on_tick]`: the
+/// size is written again here, just before the frame is sent.
+#[on_check_transmit]
+fn heads(ctx: &mut Ctx, _t: Transmit) {
+    for p in ctx.players() {
+        let Some(want) = WANT.get(p.slot as usize).map(|w| f32::from_bits(w.load(Ordering::Relaxed))) else { continue };
+        if want == 1.0 {
+            continue;
+        }
+        let Some(pawn) = p.pawn().filter(|pawn| pawn.is_alive()) else { continue };
+        if pawn.get::<f32>("CCSPlayerPawn", HEAD).is_some_and(|now| now != want) {
+            pawn.set::<f32>("CCSPlayerPawn", HEAD, want);
         }
     }
 }
@@ -159,6 +192,9 @@ fn tick(ctx: &mut Ctx) {
 #[on_player_disconnect]
 fn left(_ctx: &mut Ctx, p: Player) {
     remove_camera(p);
+    if let Some(w) = WANT.get(p.slot as usize) {
+        w.store(1.0f32.to_bits(), Ordering::Relaxed);
+    }
 }
 
 #[on_unload]
@@ -168,25 +204,52 @@ fn unload(ctx: &mut Ctx) {
     }
     for p in ctx.players() {
         camera_off(p);
-        if let Some(pawn) = p.pawn() {
-            pawn.set::<f32>("CCSPlayerPawn", "m_flBigHeadScale", 1.0);
-        }
     }
+    mutator(ctx, false);
 }
 
-/// Sets the pawn's head to what it should be, when it isn't.
-fn update_head(p: Player, s: &Settings, kd: bool) {
-    let Some(pawn) = p.pawn().filter(|pawn| pawn.is_alive()) else { return };
-    let want = if kd {
+/// The head size a player should have now (1 while dead).
+fn wanted_head(p: Player, s: &Settings, kd: bool) -> f32 {
+    if !p.pawn().is_some_and(|pawn| pawn.is_alive()) {
+        return 1.0;
+    }
+    if kd {
         let stats = p.controller().and_then(|c| CCSPlayerController::from(c).action_tracking_services()).and_then(|a| a.match_stats());
         stats.map(|m| kd_scale(m.kills(), m.deaths(), s)).unwrap_or(1.0)
     } else {
         p.data().get::<f32>(P_HEAD).unwrap_or(1.0)
-    };
-    let now = pawn.get::<f32>("CCSPlayerPawn", "m_flBigHeadScale").unwrap_or(1.0);
-    if (now - want).abs() > 0.01 {
-        pawn.set::<f32>("CCSPlayerPawn", "m_flBigHeadScale", want);
     }
+}
+
+/// The game draws `m_flBigHeadScale` only while the game rules' Big Head
+/// mutator is on: on while someone's head isn't 1, and off again after (only
+/// if this plugin turned it on).
+fn mutator(ctx: &mut Ctx, on: bool) {
+    let ours = ctx.kv().get::<bool>(K_MUTATOR).unwrap_or(false);
+    if !on && !ours {
+        return;
+    }
+    let proxy = match ctx.kv().get::<u32>(K_RULES).and_then(Entity::from_handle) {
+        Some(e) => e,
+        None => {
+            let Some(e) = Entity::iter().find(|e| e.classname() == "cs_gamerules") else { return };
+            let _ = ctx.kv().set(K_RULES, &e.handle());
+            e
+        }
+    };
+    let (Some(rules), Some(off)) = (proxy.get_ptr("CCSGameRulesProxy", "m_pGameRules"), schema_offset("CCSGameRules", "m_nActiveMutators")) else { return };
+    if rules.is_null() {
+        return;
+    }
+    let at = unsafe { (rules as *mut u8).add(off as usize) as *mut i32 };
+    let now = unsafe { std::ptr::read_unaligned(at) };
+    let want = if on { now | MUTATOR_BIG_HEAD } else { now & !MUTATOR_BIG_HEAD };
+    if want != now {
+        unsafe { std::ptr::write_unaligned(at, want) };
+        // The rules aren't an entity: announced on the proxy's pointer to them.
+        proxy.set::<*mut c_void>("CCSGameRulesProxy", "m_pGameRules", rules);
+    }
+    let _ = ctx.kv().set(K_MUTATOR, &on);
 }
 
 /// Moves (or makes) the camera behind a player in third person; none while dead.
@@ -195,9 +258,12 @@ fn follow(ctx: &mut Ctx, p: Player) {
         camera_off(p);
         return;
     };
-    let (Some(eye), Some(angles)) = (p.eye_position(), p.eye_angles()) else { return };
+    // `v_angle` is the player's own input, what other third-person plugins
+    // follow (with `m_angEyeAngles` the mouse got stuck).
+    let (Some(eye), Some(angles)) = (p.eye_position(), pawn.get::<Vector>("CBasePlayerPawn", "v_angle")) else { return };
     let s = settings(ctx);
-    let f = trace::forward(angles);
+    // Behind on the ground plane only: looking up or down doesn't swing it.
+    let f = trace::forward(Vector::new(0.0, angles.y, 0.0));
     let head = Vector::new(eye.x, eye.y, eye.z + s.tp_height);
     let back = Vector::new(head.x - f.x * s.tp_distance, head.y - f.y * s.tp_distance, head.z - f.z * s.tp_distance);
     // Not through walls: stop a little before what's behind.
