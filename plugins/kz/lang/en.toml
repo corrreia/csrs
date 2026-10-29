@@ -90,7 +90,7 @@ ui_no_pb = "No time yet"
 ui_footer = "Bind keys: bind 1 cr_cp; bind 2 cr_tp; bind 3 cr_r"
 
 hub_kz = "KZ"
-hub_kz_off = "Climb maps: timer, checkpoints, records"
+hub_kz_off = "Climbing, timer, records"
 hub_kz_on = "Checkpoints, timer, records"
 hub_kz_admin = "KZ zones and times"
 

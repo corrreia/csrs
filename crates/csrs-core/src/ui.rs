@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use csrs_abi::ui::*;
 
 use crate::state::{self, with_core};
-use crate::{dispatch, ffi};
+use crate::{caption, dispatch, ffi};
 
 /// Root panel that carries every dialog variable.
 const ROOT: &str = "ui";
@@ -514,7 +514,9 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
 
     let tiles = &w.tiles[..w.tiles.len().min(TILES)];
     pen.on("w_tiles", !tiles.is_empty());
-    pen.class("w_tiles", "cards", w.tile_style == TILE_CARDS);
+    let cards = w.tile_style == TILE_CARDS;
+    pen.class("w_tiles", "cards", cards);
+    let room = caption::tile_room(&w.width, cards);
     for i in 0..TILES {
         let id = format!("tile{i}");
         match tiles.get(i) {
@@ -532,8 +534,8 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
                 pen.class(&format!("tile{i}_img"), "icon", t.image.starts_with("i-"));
                 pen.on(&format!("tile{i}_gl"), !t.glyph.is_empty());
                 pen.text(&format!("tgl{i}"), &t.glyph);
-                pen.text(&format!("ti{i}"), &t.title);
-                pen.text(&format!("ts{i}"), &t.sub);
+                pen.text(&format!("ti{i}"), &caption::one_line(&t.title, room, caption::TILE_TITLE));
+                pen.text(&format!("ts{i}"), &caption::one_line(&t.sub, room, if cards { caption::CARD_SUB } else { caption::TILE_SUB }));
                 bind(&mut clicks, plugin, id, &t.action, !t.disabled);
             }
             None => pen.on(&id, false),
@@ -545,6 +547,7 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
     let columns = &w.columns[..w.columns.len().min(COLUMNS)];
     pen.on("w_cols", !columns.is_empty());
     if !columns.is_empty() {
+        let room = caption::item_room(&w.width, columns.len());
         for c in 0..COLUMNS {
             let id = format!("col{c}");
             let Some(col) = columns.get(c) else {
@@ -571,8 +574,8 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
                 pen.class(&iid, "inert", t.action.is_none() && !t.disabled);
                 pen.exclusive(&format!("{iid}_img"), "icon", icon(&t.image));
                 pen.class(&format!("{iid}_img"), "icon", t.image.starts_with("i-"));
-                pen.text(&format!("cit{c}_{k}"), &t.title);
-                pen.text(&format!("cis{c}_{k}"), &t.sub);
+                pen.text(&format!("cit{c}_{k}"), &caption::one_line(&t.title, room, caption::ITEM_TITLE));
+                pen.text(&format!("cis{c}_{k}"), &caption::one_line(&t.sub, room, caption::ITEM_SUB));
                 bind(&mut clicks, plugin, iid, &t.action, !t.disabled);
             }
         }

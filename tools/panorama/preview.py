@@ -128,7 +128,9 @@ def translate_decl(prop: str, value: str, assets: dict[str, str]) -> str:
         lens = [n for n in nums if n.endswith("px")][:3]
         return f"text-shadow: {' '.join(lens)} {colour}"
     if p == "text-overflow":
-        return "text-overflow: ellipsis; overflow: hidden; white-space: nowrap" if ("ellipsis" in v or "shrink" in v) else ""
+        # Truncates only what doesn't fit the label's box: a Label still wraps
+        # (and grows) unless it also has `white-space: nowrap`, as in the game.
+        return "text-overflow: ellipsis; overflow: hidden" if ("ellipsis" in v or "shrink" in v) else ""
     if p == "overflow":
         first = v.split()[0]
         return "overflow: " + {"noclip": "visible", "clip": "hidden", "squish": "hidden", "scroll": "auto"}.get(first, "visible")

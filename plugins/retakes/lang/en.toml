@@ -70,13 +70,13 @@ info_sitting_out = "sitting out"
 
 # menu
 hub_start = "Retakes"
-hub_start_sub = "Retake the planted bomb · {sites}"
+hub_start_sub = "Retake the bomb · {sites}"
 hub_start_no_spawns = "No spawns on this map yet"
 hub_play = "Retakes"
 hub_site = "Site {site}"
 hub_queue = "Queue #{pos}"
 hub_admin = "Retakes admin"
-hub_admin_sub = "Site, scramble, spawn editor"
+hub_admin_sub = "Sites, scramble, spawns"
 hub_stop = "Stop retakes"
 
 # views

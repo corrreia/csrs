@@ -109,7 +109,7 @@ dryrun_over = "Dry run over: {green}practice mode{default} again."
 # Practice HUD (plain text: chat colour tags don't work on the HUD)
 ui_hub_practice = "Practice"
 ui_hub_practice_off = "Start practice mode"
-ui_hub_practice_on = "Lineups, throws, tools, bots"
+ui_hub_practice_on = "Lineups, tools, bots"
 ui_title = "Practice"
 ui_subtitle = "{map} · {lineups} lineups · {throws} throws"
 ui_tab_nades = "Lineups"

@@ -537,6 +537,11 @@ fn entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 }
 ```
 
+A tile's title is a few words and its subtitle one short line (about 25
+characters in the menu's window, less in a narrow one): each gets one line,
+and the server cuts what doesn't fit with "…" (tiles and the board's pictures
+alike). Detail belongs on the page the tile opens.
+
 The host adds three tiles of its own (plus a folder tile per shared folder): **Players** (Admin: pick a player, then
 see everything you may do to them, from every plugin, i.e. every action whose
 first parameter is a required player), **Commands** (everything you may run,

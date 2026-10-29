@@ -96,10 +96,10 @@ zone_kind_bonus_start = "partida do bónus"
 zone_kind_bonus_end = "chegada do bónus"
 
 menu_surf = "Surf"
-menu_surf_off = "Física de surf, cronómetro e recordes"
-menu_surf_on = "Recomeçar, melhores tempos, o teu recorde"
+menu_surf_off = "Física de surf e tempos"
+menu_surf_on = "Recomeçar, recordes"
 menu_zones = "Zonas de surf"
-menu_zones_sub = "Desenhar zonas, posições de partida, tempos"
+menu_zones_sub = "Zonas e partidas"
 
 "group.mode" = "Modo surf"
 "group.play" = "Surf"

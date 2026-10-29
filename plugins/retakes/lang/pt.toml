@@ -72,13 +72,13 @@ info_sitting_out = "de fora"
 
 # menu
 hub_start = "Retakes"
-hub_start_sub = "Recupera a bomba plantada · {sites}"
+hub_start_sub = "Recupera a bomba · {sites}"
 hub_start_no_spawns = "Ainda sem posições neste mapa"
 hub_play = "Retakes"
 hub_site = "Local {site}"
 hub_queue = "Fila #{pos}"
 hub_admin = "Admin do retakes"
-hub_admin_sub = "Local, baralhar, editor de posições"
+hub_admin_sub = "Locais, baralhar, posições"
 hub_stop = "Parar o retakes"
 
 # vistas
