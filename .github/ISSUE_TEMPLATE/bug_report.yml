@@ -1,0 +1,44 @@
+name: Bug report
+description: Something in csrs (the supervisor, the core, a bundled plugin, the SDK) doesn't work.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security problem? Report it privately instead (SECURITY.md).
+  - type: input
+    id: csrs
+    attributes:
+      label: csrs version
+      description: The `csrs` part of `csrs server status` (the installed package, `<version>+<commit>`).
+      placeholder: 0.1.0+a03836f
+    validations:
+      required: true
+  - type: input
+    id: cs2
+    attributes:
+      label: CS2 version and build
+      description: The `CS2 ... (build ...)` part of `csrs server status`.
+      placeholder: 1.41.9.2 (build 10123)
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where it runs
+      description: Distribution, and bare metal, Docker or Pterodactyl. Any plugins besides the bundled ones.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what happened instead. Steps to reproduce if you have them.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        The relevant lines from `instances/main/logs/` (`supervisor-<date>.log`, `csrs-<date>.log`,
+        `console-<date>.log`), and the `crash-<time>.txt` for a crash. Remove anything private first.
+      render: text

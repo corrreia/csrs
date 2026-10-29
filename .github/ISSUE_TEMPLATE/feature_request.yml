@@ -1,0 +1,24 @@
+name: Feature request
+description: Something csrs, a bundled plugin or the SDK should do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you want to do
+      description: The problem on your server or in your plugin, and what you'd like csrs to do about it.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How it could work
+      description: |
+        Optional. csrs already has actions, the menu, the UI kit, settings, stores,
+        events and extensions; say which of them it would use, if you know.
+  - type: input
+    id: csrs
+    attributes:
+      label: csrs version
+      description: The `csrs` part of `csrs server status`, if you run it.
+      placeholder: 0.1.0+a03836f
