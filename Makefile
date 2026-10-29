@@ -106,6 +106,9 @@ package: $(BIN)/csrs.so cli
 	for c in $(SDK_CRATES); do mkdir -p $(PKG)/csrs/sdk/$$c && cp -r crates/$$c/Cargo.toml crates/$$c/src $(PKG)/csrs/sdk/$$c/ && if [ -f crates/$$c/build.rs ]; then cp crates/$$c/build.rs $(PKG)/csrs/sdk/$$c/; fi; done
 	python3 tools/fix_sdk_manifests.py $(PKG)/csrs/sdk
 	echo "$(VERSION)" > $(OUT)/package/VERSION
+	cp LICENSE THIRD_PARTY.md $(OUT)/package/
+	@mkdir -p $(OUT)/package/licenses
+	cp $(SDK)/thirdparty/protobuf-3.21.8/LICENSE $(OUT)/package/licenses/protobuf.txt
 	# The bundle: the supervisor that goes with this csrs.so.
 	cp target/release/csrs $(OUT)/package/csrs
 

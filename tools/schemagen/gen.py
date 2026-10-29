@@ -13,23 +13,49 @@ Regenerates, deterministically, from the inputs in `schema/`:
 
 Inputs:
   schema/server.json          Source2SchemaDumper output for the server module
-  schema/gameevents/*.gameevents   KeyValues event definitions (core, game, mod)
+  the game's core, game and mod .gameevents files (KeyValues event definitions)
+
+The .gameevents files are Valve's and are not in this repository. gen.py
+downloads them from SteamTracking/GameTracking-CS2 at GAMEEVENTS_COMMIT into
+schema/gameevents/ (ignored by git), checks each one against GAMEEVENTS_BLOBS,
+and reuses that copy on later runs. After a CS2 update that changes events,
+point GAMEEVENTS_COMMIT at a newer GameTracking-CS2 commit and update
+GAMEEVENTS_BLOBS to match:
+  gh api 'repos/SteamTracking/GameTracking-CS2/contents/<path>?ref=<commit>' --jq .sha
+
+Only event names, key names and key types are read from those files. Their
+comments are not copied into the generated code.
 
 Usage: python3 tools/schemagen/gen.py   (Python 3.8+, stdlib only)
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import sys
+import urllib.request
 from collections import OrderedDict
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCHEMA_JSON = os.path.join(ROOT, "schema", "server.json")
 EVENT_FILES = ["game.gameevents", "core.gameevents", "mod.gameevents"]  # first definition wins, later files add keys
 EVENT_DIR = os.path.join(ROOT, "schema", "gameevents")
+GAMEEVENTS_REPO = "SteamTracking/GameTracking-CS2"
+GAMEEVENTS_COMMIT = "b73cfdeb35e48bb20a5e6b2edc8ee3aad14dcf39"  # 2026-10-28
+GAMEEVENTS_PATHS = {
+    "core.gameevents": "game/core/pak01_dir/resource/core.gameevents",
+    "game.gameevents": "game/csgo/pak01_dir/resource/game.gameevents",
+    "mod.gameevents": "game/csgo/pak01_dir/resource/mod.gameevents",
+}
+# Git blob ids of the files at GAMEEVENTS_COMMIT, so every download is checked byte for byte.
+GAMEEVENTS_BLOBS = {
+    "core.gameevents": "f3764e22bbeb55c468eac6bf4d1e15b58395ef68",
+    "game.gameevents": "7a3ba802fe1cbbb28bdb07668754b9b526d91abb",
+    "mod.gameevents": "79cd715f3e5d7750a9a9c19f3142bbe1c90f9662",
+}
 OUT_SCHEMA = os.path.join(ROOT, "crates", "csrs", "src", "schema")
 OUT_EVENTS = os.path.join(ROOT, "crates", "csrs", "src", "events.rs")
 
@@ -667,6 +693,35 @@ pub use classes::*;
 # ---------------------------------------------------------------------------
 
 
+def git_blob_id(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def fetch_gameevents():
+    """Makes sure EVENT_DIR holds the pinned .gameevents files, downloading any missing or different one."""
+    os.makedirs(EVENT_DIR, exist_ok=True)
+    for fn, path in GAMEEVENTS_PATHS.items():
+        local = os.path.join(EVENT_DIR, fn)
+        if os.path.exists(local):
+            with open(local, "rb") as f:
+                if git_blob_id(f.read()) == GAMEEVENTS_BLOBS[fn]:
+                    continue
+        url = f"https://raw.githubusercontent.com/{GAMEEVENTS_REPO}/{GAMEEVENTS_COMMIT}/{path}"
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                data = r.read()
+        except OSError as e:
+            sys.exit(f"error: could not download {fn} from {url}: {e}\n"
+                     f"Download that file by hand, save it as {local} and run gen.py again.")
+        got = git_blob_id(data)
+        if got != GAMEEVENTS_BLOBS[fn]:
+            sys.exit(f"error: {url} has blob id {got}, expected {GAMEEVENTS_BLOBS[fn]}. "
+                     "GAMEEVENTS_COMMIT and GAMEEVENTS_BLOBS must name the same version.")
+        with open(local, "wb") as f:
+            f.write(data)
+        print(f"downloaded {fn} ({GAMEEVENTS_REPO} at {GAMEEVENTS_COMMIT[:10]})")
+
+
 def tokenize_kv(text):
     """Yields (kind, value, line) with kind in {'str', '{', '}', 'comment'}."""
     i, n, line = 0, len(text), 1
@@ -708,14 +763,9 @@ def tokenize_kv(text):
 
 
 def parse_events(path):
-    """Returns OrderedDict name -> {'doc': str, 'keys': [(key, type, doc)]}."""
+    """Returns OrderedDict name -> {'keys': [(key, type)]}. Comments are skipped, as they are Valve's text."""
     with open(path, encoding="utf-8", errors="replace") as f:
-        toks = list(tokenize_kv(f.read()))
-    comments = {}
-    for kind, val, line in toks:
-        if kind == "comment" and line not in comments:
-            comments[line] = val
-    toks = [t for t in toks if t[0] != "comment"]
+        toks = [t for t in tokenize_kv(f.read()) if t[0] != "comment"]
     events = OrderedDict()
     # top level: "name" { events... }
     i = 0
@@ -728,13 +778,11 @@ def parse_events(path):
             break
         if kind == "str" and i + 1 < len(toks) and toks[i + 1][0] == "{":
             name = val
-            doc = comments.get(line, "") or comments.get(toks[i + 1][2], "")
             keys = []
             i += 2
             while i < len(toks) and toks[i][0] != "}":
                 if toks[i][0] == "str" and i + 1 < len(toks) and toks[i + 1][0] == "str":
-                    k, ty, kline = toks[i][1], toks[i + 1][1], toks[i + 1][2]
-                    keys.append((k, ty.strip(), comments.get(kline, "")))
+                    keys.append((toks[i][1], toks[i + 1][1].strip()))
                     i += 2
                 elif toks[i][0] == "{":  # nested block: skip
                     depth = 1
@@ -745,7 +793,7 @@ def parse_events(path):
                 else:
                     i += 1
             i += 1
-            events[name] = {"doc": doc, "keys": keys}
+            events[name] = {"keys": keys}
         else:
             i += 1
     return events
@@ -774,13 +822,12 @@ def emit_events():
     for fn in EVENT_FILES:
         for name, ev in parse_events(os.path.join(EVENT_DIR, fn)).items():
             if name not in merged:
-                merged[name] = {"doc": ev["doc"], "keys": list(ev["keys"]), "file": fn}
+                merged[name] = {"keys": list(ev["keys"]), "file": fn}
             else:
-                have = {k for k, _, _ in merged[name]["keys"]}
+                have = {k for k, _ in merged[name]["keys"]}
                 merged[name]["keys"].extend(k for k in ev["keys"] if k[0] not in have)
-                if not merged[name]["doc"]:
-                    merged[name]["doc"] = ev["doc"]
-    out = [HEADER, """//! Typed game events, generated from `schema/gameevents/*.gameevents` by `tools/schemagen`.
+    out = [HEADER, """//! Typed game events, generated by `tools/schemagen` from the event names, key names and key
+//! types in the game's `.gameevents` files.
 //!
 //! Use one as an event handler parameter; the handler subscribes to `GameEvent::NAME`:
 //!
@@ -846,15 +893,12 @@ macro_rules! game_event {
             print(f"warning: duplicate event type {ty}", file=sys.stderr)
             continue
         type_names.add(ty)
-        doc = doc_escape(ev["doc"])
-        docs = []
-        docs.append(f"`{name}`" + (f": {doc}" if doc else ""))
-        attrs = "".join(f"#[doc = {json.dumps(' ' + d)}] " for d in docs)
+        attrs = f"#[doc = {json.dumps(' `' + name + '`')}] "
         out.append(f"game_event!({attrs}{ty}, \"{name}\");\n")
         n_events += 1
         methods = []
         used = {"event", "from_event", "deref"}  # `name` is allowed: it shadows Event::name (use NAME)
-        for key, kty, kdoc in ev["keys"]:
+        for key, kty in ev["keys"]:
             if key in EVENT_RESERVED_KEYS and kty == "1":
                 continue
             ident = fix_ident(snake(re.sub(r"[^A-Za-z0-9_]", "_", key)).lower() or "key")
@@ -863,8 +907,7 @@ macro_rules! game_event {
             while ident in used or ("set_" + ident) in used:
                 ident = f"{base}_{i}"
                 i += 1
-            kd = doc_escape(kdoc)
-            d = f"    /// `{key}` ({kty})" + (f": {kd}" if kd else "") + "\n"
+            d = f"    /// `{key}` ({kty})\n"
             if kty in EVENT_TYPES:
                 rty, getter, sty, setter = EVENT_TYPES[kty]
                 used.update({ident, "set_" + ident})
@@ -882,7 +925,7 @@ macro_rules! game_event {
                 methods.append(f"    /// Sets `{key}` to a player (by slot).\n    #[inline] pub fn set_{ident}(&self, v: Player) {{ self.0.set_player(\"{key}\", v) }}\n")
                 if kty == "player_controller_and_pawn":
                     pn = ident + "_pawn"
-                    if pn not in used and not any(k == key + "_pawn" for k, _, _ in ev["keys"]):
+                    if pn not in used and not any(k == key + "_pawn" for k, _ in ev["keys"]):
                         used.add(pn)
                         methods.append(f"    /// Pawn of `{key}`.\n    #[inline] pub fn {pn}(&self) -> Option<Pawn> {{ self.0.pawn(\"{key}\") }}\n")
             elif kty == "ehandle":
@@ -918,6 +961,7 @@ def main():
     write(os.path.join(OUT_SCHEMA, "enums.rs"), enums_rs)
     write(os.path.join(OUT_SCHEMA, "classes.rs"), classes_rs)
     write(os.path.join(OUT_SCHEMA, "mod.rs"), emit_mod(s, stats, n_enums))
+    fetch_gameevents()
     events_rs, n_events, n_keys, ev_skipped = emit_events()
     write(OUT_EVENTS, events_rs)
     print(f"schema: {stats['classes']} classes, {n_enums} enums, {stats['fields']} fields "

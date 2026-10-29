@@ -84,10 +84,10 @@ Developed with inspiration from these projects. No code was copied from them.
 csrs's own practice plugin is where the cfg-file mode pattern comes from.
 
 - **cs2kz-metamod** by KZGlobalTeam: speed and jump readouts for movement
-  modes. <https://github.com/KZGlobalTeam/cs2kz-metamod> (GPL-3.0)
+  modes. <https://github.com/KZGlobalTeam/cs2kz-metamod> (AGPL-3.0)
 - **SharpTimer** by DEAFPS and contributors (CounterStrikeSharp): the
   bhop/surf server convars and the speedometer HUD idea.
-  <https://github.com/DEAFPS/SharpTimer> (licence: see the repository)
+  <https://github.com/DEAFPS/SharpTimer> (GPL-3.0)
 - **MovementUnlocker** by Source2ZE: why `sv_enablebunnyhopping` matters (no
   landing speed cap). <https://github.com/Source2ZE/MovementUnlocker> (GPL-3.0)
 - **MatchZy** by shobhit-pathak: mode settings kept in admin-editable cfg

@@ -266,5 +266,5 @@ allocators CS2 retakes servers use:
 
 No code was copied from any of these projects. This plugin is a new implementation
 for csrs, written against their documented behaviour. The only thing taken
-from cs2-retakes is its spawn data, which keeps its GPL-3.0 licence and
-credit in `spawns/SOURCES.md`.
+from cs2-retakes is its spawn data. Those files stay under GPL-3.0, not MIT:
+`spawns/LICENSE` is the licence text and `spawns/SOURCES.md` the credit.

@@ -3,6 +3,7 @@
 authors = ["csrs"]
 version = "1.0.0"
 description = "Rock the vote, nominations and the end-of-map vote: players choose the next map"
+license = "MIT"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]

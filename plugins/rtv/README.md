@@ -140,8 +140,7 @@ Developed with inspiration from:
   wait, one nomination per player, excluding recently played maps, the
   end-of-map vote with an extend option and the runoff for ties follow them.
 - **cs2-rockthevote** by abnerfs (CounterStrikeSharp):
-  <https://github.com/abnerfs/cs2-rockthevote> (licence: see its
-  repository). Reading time left from `mp_timelimit` against the game rules'
+  <https://github.com/abnerfs/cs2-rockthevote> (no licence published). Reading time left from `mp_timelimit` against the game rules'
   game start time and rounds left from `mp_maxrounds` and the rounds played,
   and loading the voted map at the end-of-match scoreboard, follow it.
 

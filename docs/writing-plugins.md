@@ -236,7 +236,8 @@ reloads and restarts; use it from `ctx.spawn` for big files.
 
 `csrs::schema` has typed wrappers for ~700 game classes (4,700+ fields) and
 ~180 enums, generated from the game's schema dump by `tools/schemagen/gen.py`
-(`python3 tools/schemagen/gen.py` after refreshing `schema/server.json`).
+(`python3 tools/schemagen/gen.py` after refreshing `schema/server.json`; it
+downloads the game's `.gameevents` files at the commit pinned in `gen.py`).
 Offsets are resolved by name at runtime, never baked in, so they survive most
 CS2 updates. `csrs::events` has all 273 game events as typed structs (player
 and entity keys have setters for pre-hooks). Vectors and arrays of structs

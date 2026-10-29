@@ -3,6 +3,8 @@
 authors = ["csrs"]
 version = "0.1.0"
 description = "Retakes: the bomb is planted, Ts hold the site, CTs retake it (inspired by splewis/B3none retakes)"
+# The code is MIT; the bundled spawns/*.toml are GPL-3.0 (spawns/LICENSE).
+license = "MIT AND GPL-3.0-only"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]
