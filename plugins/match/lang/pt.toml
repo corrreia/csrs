@@ -374,7 +374,7 @@ ui_veto_title_short = "Veto de mapas"
 "action.lastmatch.summary" = "As últimas partidas terminadas"
 "action.lastmatch.count" = "Quantas"
 "action.matchsettings" = "Definições da partida"
-"action.matchsettings.summary" = "As definições da partida (admins: junta <definição> <valor> para alterar uma, como !matchset)"
+"action.matchsettings.summary" = "Ver as definições; admins alteram-nas"
 "action.matchsettings.setting" = "Definição"
 "action.matchsettings.value" = "Valor"
 

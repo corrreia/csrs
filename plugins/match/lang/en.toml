@@ -373,7 +373,7 @@ ui_veto_title_short = "Map veto"
 "action.lastmatch.summary" = "The last finished matches"
 "action.lastmatch.count" = "How many"
 "action.matchsettings" = "Match settings"
-"action.matchsettings.summary" = "The match settings (admins: add <setting> <value> to change one, like !matchset)"
+"action.matchsettings.summary" = "See the settings; admins change them"
 "action.matchsettings.setting" = "Setting"
 "action.matchsettings.value" = "Value"
 
