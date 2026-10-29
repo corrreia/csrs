@@ -592,7 +592,7 @@ fn names<'a>(items: impl Iterator<Item = &'a model::Item>, max: usize) -> String
     shown
 }
 
-/// Rows describing a loadout (the player's own, or wscheck's).
+/// Rows describing a loadout, for `wscheck`.
 fn loadout_rows(ctx: &Ctx, player: Option<Player>, e: &Equipped) -> Vec<ViewRow> {
     let t = |key: &str| ctx.t(player, key, &[]);
     let none = t("loadout_none");
@@ -628,7 +628,6 @@ fn loadout_rows(ctx: &Ctx, player: Option<Player>, e: &Equipped) -> Vec<ViewRow>
     ]
 }
 
-/// Where your skins come from, and what you have equipped.
 /// The player's corner of `!menu`: their loadout, a refresh and the spray.
 /// Tiles for actions that are off (`when`) or not allowed don't show.
 #[menu_entries]
@@ -656,12 +655,11 @@ fn loadout(ctx: &mut Ctx) -> View {
         ViewRow::new(t("loadout_how", &[])).subtitle(t("loadout_how_sub", &[])).image("i-steam_logo_white"),
     );
     view = view.row(refresh);
+    // Only whether they arrived: what is equipped is the website's to show.
     if let Some(p) = player {
-        let mine = INVENTORIES.lock().unwrap_or_else(|x| x.into_inner()).as_ref().and_then(|m| m.get(&p.steamid()).cloned());
-        match mine {
-            Some(e) => view = view.rows(loadout_rows(ctx, player, &e)),
-            None => view = view.row(ViewRow::new(t("loadout_yours", &[])).subtitle(t("loadout_not_loaded", &[])).image("i-info")),
-        }
+        let loaded = INVENTORIES.lock().unwrap_or_else(|x| x.into_inner()).as_ref().is_some_and(|m| m.contains_key(&p.steamid()));
+        let status = t(if loaded { "loadout_loaded" } else { "loadout_not_loaded" }, &[]);
+        view = view.row(ViewRow::new(t("loadout_yours", &[])).subtitle(status).image("i-info").field("loaded", loaded));
     }
     view
 }
@@ -711,4 +709,35 @@ fn ws_on(_: &Ctx) -> bool {
 
 fn spray_on(_: &Ctx) -> bool {
     cfg().spray_enabled
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use csrs::testing::TestServer;
+
+    use super::{Equipped, INVENTORIES, model};
+
+    #[test]
+    fn own_loadout_says_whether_skins_arrived_not_what_they_are() {
+        let t = TestServer::start();
+        let p = t.player("Player");
+        // (titles, the status line)
+        let shown = |t: &TestServer| {
+            let v = t.action(p, "loadout", &[]).view.expect("a view");
+            assert!(v.rows.iter().any(|r| r.sub.contains("!ws")), "how to refresh stays: {:?}", v.rows);
+            let status: Vec<String> = v.rows.iter().filter(|r| r.title == "Your skins").map(|r| r.sub.clone()).collect();
+            (v.rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>(), status)
+        };
+        assert_eq!(shown(&t).1, ["Not loaded yet"]);
+
+        let mut e = Equipped::default();
+        e.ct_weapons.insert(7, model::Item { def: Some(7), ..Default::default() });
+        e.knives.insert(3, model::Item { def: Some(507), ..Default::default() });
+        INVENTORIES.lock().unwrap().get_or_insert_with(HashMap::new).insert(p.steamid(), e);
+        let (titles, status) = shown(&t);
+        assert_eq!(status, ["Loaded"]);
+        assert!(!titles.iter().any(|t| ["CT weapons", "Knives", "Gloves"].contains(&t.as_str())), "no item list: {titles:?}");
+    }
 }
