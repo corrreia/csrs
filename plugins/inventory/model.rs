@@ -50,6 +50,8 @@ pub struct Keychain {
     pub seed: i32,
     pub slot: u32,
     pub sticker: Option<u32>,
+    /// Highlight reel id (highlight charms).
+    pub highlight: Option<u32>,
     pub x: Option<f32>,
     pub y: Option<f32>,
     pub z: Option<f32>,
@@ -63,6 +65,8 @@ pub struct Item {
     pub seed: Option<i32>,
     pub wear: Option<f32>,
     pub stattrak: Option<i32>,
+    /// Souvenir weapon (entity quality 12).
+    pub souvenir: Option<bool>,
     pub nametag: Option<String>,
     pub stickers: Option<Vec<Sticker>>,
     pub keychains: Option<Vec<Keychain>>,
@@ -121,6 +125,9 @@ impl Item {
             a.push((format!("{slot} seed"), bits_i(k.seed)));
             if let Some(s) = k.sticker {
                 a.push((format!("{slot} sticker"), bits_u(s)));
+            }
+            if let Some(h) = k.highlight {
+                a.push((format!("{slot} highlight"), bits_u(h)));
             }
             if let Some(v) = k.x {
                 a.push((format!("{slot} offset x"), v));
@@ -221,5 +228,15 @@ mod tests {
         let attrs = e.weapon(TEAM_CT, 7, false).unwrap().attributes();
         assert!(attrs.iter().any(|(n, v)| n == "kill eater" && v.to_bits() == 5));
         assert!(attrs.iter().any(|(n, _)| n == "sticker slot 0 id"));
+    }
+
+    #[test]
+    fn souvenir_and_highlight_charm() {
+        let json = r#"{"ctWeapons":{"7":{"def":7,"souvenir":true,"keychains":[{"def":1,"slot":0,"seed":3,"highlight":42}]}}}"#;
+        let e: Equipped = serde_json::from_str(json).unwrap();
+        let item = e.weapon(TEAM_CT, 7, false).unwrap();
+        assert_eq!(item.souvenir, Some(true));
+        let attrs = item.attributes();
+        assert!(attrs.iter().any(|(n, v)| n == "keychain slot 0 highlight" && v.to_bits() == 42));
     }
 }
