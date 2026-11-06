@@ -25,6 +25,11 @@
 
 #include "csrs_shim.h"
 
+// The workspace version (the Makefile passes it from Cargo.toml).
+#ifndef CSRS_VERSION
+#define CSRS_VERSION "dev"
+#endif
+
 // ---------------------------------------------------------------------------
 // Globals
 // ---------------------------------------------------------------------------
@@ -203,7 +208,7 @@ public:
 	const char *GetDescription() override { return "Rust modding framework for CS2"; }
 	const char *GetURL() override { return ""; }
 	const char *GetLicense() override { return ""; }
-	const char *GetVersion() override { return "0.1.0"; }
+	const char *GetVersion() override { return CSRS_VERSION; }
 	const char *GetDate() override { return __DATE__; }
 	const char *GetLogTag() override { return "CSRS"; }
 
@@ -548,7 +553,6 @@ uint64_t shim_event_get_uint64(void *ev, const char *key) { return EVENT(ev)->Ge
 float shim_event_get_float(void *ev, const char *key) { return EVENT(ev)->GetFloat(GameEventKeySymbol_t(key)); }
 const char *shim_event_get_string(void *ev, const char *key) { return EVENT(ev)->GetString(GameEventKeySymbol_t(key)); }
 int shim_event_get_player_slot(void *ev, const char *key) { return EVENT(ev)->GetPlayerSlot(GameEventKeySymbol_t(key)).Get(); }
-void *shim_event_get_player_controller(void *ev, const char *key) { return EVENT(ev)->GetPlayerController(GameEventKeySymbol_t(key)); }
 void *shim_event_get_player_pawn(void *ev, const char *key) { return EVENT(ev)->GetPlayerPawn(GameEventKeySymbol_t(key)); }
 void shim_event_set_int(void *ev, const char *key, int value) { EVENT(ev)->SetInt(GameEventKeySymbol_t(key), value); }
 void shim_event_set_uint64(void *ev, const char *key, uint64_t value) { EVENT(ev)->SetUint64(GameEventKeySymbol_t(key), value); }
@@ -643,6 +647,7 @@ static CSchemaClassInfo *FindClass(const char *class_name)
 	CSchemaClassInfo *info = scope ? scope->FindDeclaredClass(class_name).Get() : nullptr;
 	if (!info)
 	{
+		// Some classes (CTakeDamageInfo, CInButtonState, ...) live in the global scope.
 		CSchemaSystemTypeScope *global = g_pSchemaSystem->GlobalTypeScope();
 		info = global ? global->FindDeclaredClass(class_name).Get() : nullptr;
 	}
@@ -657,19 +662,7 @@ int shim_schema_class_size(const char *class_name)
 
 bool shim_schema_field(const char *class_name, const char *field, int32_t *out_offset)
 {
-	if (!g_pSchemaSystem)
-		return false;
-	CSchemaSystemTypeScope *scope = g_pSchemaSystem->FindTypeScopeForModule("libserver.so");
-	if (!scope)
-		return false;
-	CSchemaClassInfo *info = scope->FindDeclaredClass(class_name).Get();
-	if (!info)
-	{
-		// Some classes (CTakeDamageInfo, CInButtonState, ...) live in the global scope.
-		CSchemaSystemTypeScope *global = g_pSchemaSystem->GlobalTypeScope();
-		info = global ? global->FindDeclaredClass(class_name).Get() : nullptr;
-	}
-	return FindField(info, field, 0, out_offset, 0);
+	return FindField(FindClass(class_name), field, 0, out_offset, 0);
 }
 
 // What an entity's state-changed virtual takes: the byte offsets of the fields that changed.
@@ -934,6 +927,15 @@ static int32_t SchemaOffset(const char *cls, const char *field)
 	return shim_schema_field(cls, field, &off) ? off : -1;
 }
 
+// Plugins read it as csrs_abi::TraceResult (#[repr(C)], checked there too).
+static_assert(sizeof(CsTraceResult) == 80);
+static_assert(offsetof(CsTraceResult, start) == 8);
+static_assert(offsetof(CsTraceResult, fraction) == 56);
+static_assert(offsetof(CsTraceResult, contents) == 64);
+static_assert(offsetof(CsTraceResult, hitbox_bone) == 72);
+static_assert(offsetof(CsTraceResult, start_in_solid) == 76);
+static_assert(offsetof(CsTraceResult, did_hit) == 77);
+
 bool shim_trace(const float *start, const float *end, const float *mins, const float *maxs, void *ignore,
 				uint64_t interacts_as, uint64_t interacts_with, uint64_t interacts_exclude, CsTraceResult *out)
 {
@@ -1112,8 +1114,6 @@ bool shim_post_usermessage(const char *name, const uint8_t *data, size_t len, ui
 	delete netmsg;
 	return true;
 }
-
-} // extern "C"
 
 // ---- Spawning with keyvalues ----------------------------------------------
 
@@ -1316,3 +1316,5 @@ bool shim_hud_reset(void *layout, int slot)
 		*reinterpret_cast<bool *>(st + o.stCapture) = false;
 	return true;
 }
+
+} // extern "C"

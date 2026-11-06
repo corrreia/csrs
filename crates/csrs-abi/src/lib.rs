@@ -143,6 +143,17 @@ pub struct TraceResult {
     pub did_hit: bool,
 }
 
+// The shim fills it as its CsTraceResult (csrs_shim.h; static_asserts there too).
+const _: () = {
+    assert!(core::mem::size_of::<TraceResult>() == 80);
+    assert!(core::mem::offset_of!(TraceResult, start) == 8);
+    assert!(core::mem::offset_of!(TraceResult, fraction) == 56);
+    assert!(core::mem::offset_of!(TraceResult, contents) == 64);
+    assert!(core::mem::offset_of!(TraceResult, hitbox_bone) == 72);
+    assert!(core::mem::offset_of!(TraceResult, start_in_solid) == 76);
+    assert!(core::mem::offset_of!(TraceResult, did_hit) == 77);
+};
+
 /// Argument of CheckTransmit handlers.
 #[repr(C)]
 pub struct TransmitList {
