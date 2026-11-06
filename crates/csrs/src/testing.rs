@@ -623,6 +623,8 @@ impl TestServer {
                 let name = csrs_abi::settings::setting_convar(&key, &spec.key);
                 let value = values.get(&spec.key).cloned().unwrap_or_default();
                 s.kinds.insert(spec.key.clone(), spec.kind);
+                // The plugin's own, like the convars it creates (it may set them without `convars`).
+                s.own_convars.insert(name.clone());
                 s.convars.insert(name.clone(), value.clone());
                 s.settings.insert(name, (spec.key, value));
             }
