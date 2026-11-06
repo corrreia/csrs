@@ -129,7 +129,8 @@ packages, and runs the supervisor. `CSRS_API_TOKEN`, `CSRS_GSLT` and
 
 `tools/ci.sh` (also `.github/workflows/ci.yml`) builds the workspace, runs the
 unit tests (the supervisor's fake-game test included), runs `csrs check` and
-`csrs test` on every bundled and example plugin, and the Python tools' tests.
+`csrs test` on every bundled and example plugin, checks that `addon/make_layout.py`
+leaves the addon's generated files as committed, and the Python tools' tests.
 Not covered: the C++ shim and anything needing CS2 (`tools/uitest.py` on the
 dev server; the supervisor checks every CS2 update itself and writes a
 report).
