@@ -1,0 +1,9 @@
+[package]
+name = "csrs-util"
+description = "csrs: small helpers every csrs crate shares (atomic files, set-aside loading, time, durations)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = "0.2"

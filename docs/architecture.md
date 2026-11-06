@@ -290,6 +290,7 @@ crates/csrs-perms    the permission engine
 crates/csrs-build    plugin manifests and packaging (shared by the supervisor and `csrs build`)
 crates/csrs-cli      the `csrs` binary: plugin tools + `csrs server`
 crates/csrs-ext      the extension client
+crates/csrs-util     helpers every crate shares: atomic files, set-aside loading, time, durations
 extensions/          csrs-webhook, csrs-discord, csrs-ntfy, csrs-alertmanager, csrs-prometheus
 gamedata/            the core's signatures and offsets
 addon/               the csrs_ui Panorama addon (client side of the UI kit)
