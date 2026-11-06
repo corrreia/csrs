@@ -924,6 +924,20 @@ mod tests {
         assert!(!inline(&many));
     }
 
+    /// Pages end with the map (every window is gone) and with their plugin.
+    #[test]
+    fn pages_end_with_the_map_and_the_plugin() {
+        with(|s| {
+            s.trail.insert(40, vec![(Home::Hub, 0), (Home::Plugin { plugin: "shop".into() }, 1)]);
+            s.trail.insert(41, vec![(Home::Hub, 0), (Home::Commands, 0)]);
+        });
+        forget_plugin("shop");
+        assert_eq!(with(|s| s.trail[&40].clone()), vec![(Home::Hub, 0)]);
+        assert_eq!(with(|s| s.trail[&41].len()), 2);
+        on_map_start();
+        assert!(with(|s| s.trail.is_empty() && s.forms.is_empty()));
+    }
+
     #[test]
     fn player_actions() {
         use csrs_abi::actions::ParamSpec;

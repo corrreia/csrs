@@ -108,3 +108,27 @@ pub fn forget_plugin(plugin: &str, reload: bool) {
         flow::forget_plugin(plugin);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Every key the menu's modules look up is in the built-in English (a
+    /// missing one shows players the key itself).
+    #[test]
+    fn lang_keys_exist() {
+        let en: std::collections::HashMap<String, String> = toml::from_str(include_str!("../lang/en.toml")).unwrap();
+        let sources = [include_str!("hub.rs"), include_str!("flow.rs"), include_str!("menus.rs"), include_str!("actions.rs"), include_str!("actions/gate.rs")];
+        let mut checked = 0;
+        for src in sources {
+            for marker in [".t(\"", ".f(\"", "refuse(\""] {
+                for part in src.split(marker).skip(1) {
+                    let key = &part[..part.find('"').unwrap()];
+                    if key.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                        assert!(en.contains_key(key), "lang/en.toml lacks {key}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 40, "found the keys ({checked})");
+    }
+}

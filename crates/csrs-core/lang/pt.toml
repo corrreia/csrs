@@ -60,3 +60,17 @@ mode_again = "Volta a usar {command} nos próximos 15 segundos para o fazer."
 mode_again_api = "Envia \"replace\": true para o fazer."
 mode_replaced_by = "{this} vai começar"
 mode_stop_failed = "{mode} não parou."
+
+# Menus de chat (as teclas são os números).
+menu_back = "Voltar"
+menu_next = "Seguinte"
+menu_exit = "Sair"
+# Escolher jogadores por lado, e um comando na lista de chat de um grupo.
+team_ct = "CT"
+team_t = "T"
+chat_command = "[csrs] {usage} — {title}"
+# Correr uma ação que não pode correr.
+action_unknown = "{plugin} não tem a ação '{action}'"
+action_unavailable = "'{action}' não está disponível aqui"
+action_denied = "não tens acesso a '{action}' (precisa de {permission})"
+action_failed = "'{action}' falhou (ver o registo do servidor)"
