@@ -749,7 +749,7 @@ unsafe extern "C" fn h_ui(plugin: u32, slot: i32, op: u32, spec: Bytes) -> i32 {
 
 unsafe extern "C" fn h_run_command(slot: i32, line: Str) {
     let line = unsafe { s(line) }.to_string();
-    state::PENDING_COMMANDS.lock().unwrap_or_else(|p| p.into_inner()).push((slot, line));
+    state::later(move || crate::commands::run_line(slot, &line));
 }
 
 unsafe extern "C" fn h_vscript_function(entity: *mut c_void, name: Str) -> *mut c_void {

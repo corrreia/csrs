@@ -164,8 +164,15 @@ pub fn preload(core: &mut Core) {
 
 /// After a plugin loaded: its own word on its settings.
 pub fn adopt(key: &str) {
-    let specs = crate::dispatch::call_export(key, SETTINGS_EXPORT, &[], -1).and_then(|b| rmp_serde::from_slice::<Vec<SettingSpec>>(&b).ok());
-    let Some(specs) = specs else { return };
+    // No reply: a plugin built before settings existed (the file's guesses stay).
+    let Some(reply) = crate::dispatch::call_export(key, SETTINGS_EXPORT, &[], -1) else { return };
+    let specs = match rmp_serde::from_slice::<Vec<SettingSpec>>(&reply) {
+        Ok(s) => s,
+        Err(e) => {
+            crate::log::line("warning", key, &format!("its settings list can't be read ({e}); settings are guessed from config.toml"));
+            return;
+        }
+    };
     with_core(|core| {
         let Some(p) = core.plugins.get(key) else { return };
         let file = paths().plugin_config(&p.key);

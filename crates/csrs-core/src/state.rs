@@ -40,8 +40,6 @@ pub fn run_later() {
         f();
     }
 }
-/// Commands queued by plugins to run as a player on the next frame (slot, command line).
-pub static PENDING_COMMANDS: std::sync::Mutex<Vec<(i32, String)>> = std::sync::Mutex::new(Vec::new());
 /// `post()` queue: (plugin key, handler, payload). Thread-safe.
 pub static POSTS: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
 /// Plugin id → plugin key, for host functions plugins call from their own

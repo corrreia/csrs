@@ -332,10 +332,6 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
         for line in pending {
             ffi::con_print(&format!("{line}\n"));
         }
-        let commands: Vec<(i32, String)> = std::mem::take(&mut *state::PENDING_COMMANDS.lock().unwrap_or_else(|p| p.into_inner()));
-        for (slot, line) in commands {
-            commands::run_line(slot, &line);
-        }
 
         let (do_scan, do_flush, perms_changed) = with_core(|c| {
             let permissions = state::paths().permissions();
@@ -674,4 +670,15 @@ pub extern "C" fn rs_on_game_event(name: *const c_char, event: *mut c_void) {
         let name = unsafe { ffi::from_cstr(name) }.into_owned();
         events::on_game_event(&name, event);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_starting_core_toml_holds_the_defaults() {
+        let file: Config = toml::from_str(DEFAULT_CORE).unwrap();
+        assert_eq!(format!("{file:?}"), format!("{:?}", Config::default()));
+    }
 }

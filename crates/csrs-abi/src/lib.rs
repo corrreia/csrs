@@ -510,7 +510,8 @@ pub struct HostApi {
     pub post: unsafe extern "C" fn(plugin: u32, handler: Str, payload: Bytes),
 
     // --- files ---
-    /// Plugin config file path (`configs/plugins/<name>.toml`).
+    /// Plugin config file path (`plugins/<name>/config.toml` for a folder
+    /// plugin, `configs/plugins/<name>.toml` for a single file).
     pub config_path: unsafe extern "C" fn(plugin: u32, sink: Sink, ud: *mut c_void),
     /// Plugin data directory (created on demand).
     pub data_dir: unsafe extern "C" fn(plugin: u32, sink: Sink, ud: *mut c_void),
