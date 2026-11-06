@@ -66,7 +66,7 @@ pub fn load_for_startup(paths: &Paths, _cfg: &Config) -> GameData {
 /// fixes for this CS2 build; loaded on first use. None without one.
 pub fn for_plugin<'a>(core: &'a mut Core, key: &str) -> Option<&'a mut GameData> {
     if !core.plugin_gamedata.contains_key(key) {
-        let path = crate::state::plugin_folder(key)?.join("gamedata.json");
+        let path = crate::state::paths().plugin_folder(key)?.join("gamedata.json");
         if !path.is_file() {
             return None;
         }
@@ -74,7 +74,8 @@ pub fn for_plugin<'a>(core: &'a mut Core, key: &str) -> Option<&'a mut GameData>
             crate::log::error(&format!("plugin '{key}' gamedata: {e}"));
             GameData::default()
         });
-        let fixed = gd.apply_prepared(&core.paths.cache.join(PREPARED_FILE), &cs2_build(&core.paths.root), key);
+        let paths = crate::state::paths();
+        let fixed = gd.apply_prepared(&paths.cache.join(PREPARED_FILE), &cs2_build(&paths.root), key);
         if fixed > 0 {
             crate::log::info(&format!("plugin '{key}' gamedata: {fixed} signature(s) fixed for this CS2 build (prepared by the supervisor)"));
         }

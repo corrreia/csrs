@@ -17,13 +17,13 @@
 //!   values to the file, `reset` goes back to the file's.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::PathBuf;
 
-use csrs_abi::manifest::{CONFIG_CHANGE_PREFIX, SECRET_MARK, SETTINGS_EXPORT, SettingSpec, looks_secret, setting_convar};
-use csrs_abi::{Bytes, CONVAR_BOOL, CONVAR_FLOAT, CONVAR_INT, CONVAR_STRING, HandlerKind, Str};
+use csrs_abi::settings::{CONFIG_CHANGE_PREFIX, SETTINGS_EXPORT, SettingSpec, normalize as norm, read_file, save_values, setting_convar};
+use csrs_abi::{Bytes, HandlerKind, RawCall, Str};
+use csrs_util::fs::{Stamp, stamp};
 
-use crate::state::{Core, PluginConVar, with_core};
+use crate::state::{Core, PluginConVar, Target, paths, with_core};
 
 /// One setting that is a console variable.
 pub struct Var {
@@ -37,7 +37,7 @@ pub struct Var {
 /// A plugin's settings.
 pub struct PluginSettings {
     pub file: PathBuf,
-    stamp: Option<(SystemTime, u64)>,
+    stamp: Option<Stamp>,
     /// Plain values in the file (console text), by key.
     pub file_values: BTreeMap<String, String>,
     pub vars: BTreeMap<String, Var>,
@@ -47,78 +47,6 @@ pub struct PluginSettings {
     pub error: Option<String>,
     /// The plugin told us its settings (types, secrets).
     pub adopted: bool,
-}
-
-fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len()))
-}
-
-/// A plain setting read from a file: (key, kind guessed from the value, console text, comment).
-#[derive(Debug, PartialEq)]
-pub struct FileSetting {
-    pub key: String,
-    pub kind: u32,
-    pub value: String,
-    pub comment: String,
-}
-
-pub fn as_text(v: &toml::Value) -> Option<(u32, String)> {
-    Some(match v {
-        toml::Value::Boolean(b) => (CONVAR_BOOL, (if *b { "1" } else { "0" }).to_string()),
-        toml::Value::Integer(i) => {
-            // Console integers are 32-bit; bigger ones are kept whole as text.
-            let kind = if i32::try_from(*i).is_ok() { CONVAR_INT } else { CONVAR_STRING };
-            (kind, i.to_string())
-        }
-        toml::Value::Float(f) => (CONVAR_FLOAT, f.to_string()),
-        toml::Value::String(s) => (CONVAR_STRING, s.clone()),
-        _ => return None,
-    })
-}
-
-/// The top-level plain settings of a `config.toml`, with the comment above each.
-pub fn read_file(text: &str) -> Result<Vec<FileSetting>, String> {
-    let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
-    let mut comments = HashMap::new();
-    let mut pending: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with('[') {
-            break;
-        }
-        if let Some(c) = t.strip_prefix('#') {
-            pending.push(c.trim().to_string());
-        } else if let Some((k, _)) = t.split_once('=') {
-            comments.insert(k.trim().trim_matches('"').to_string(), pending.iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>().join("\n"));
-            pending.clear();
-        } else if t.is_empty() {
-            pending.clear();
-        }
-    }
-    let mut out: Vec<FileSetting> = table
-        .iter()
-        .filter_map(|(k, v)| {
-            let (kind, value) = as_text(v)?;
-            Some(FileSetting { key: k.clone(), kind, value, comment: comments.get(k).cloned().unwrap_or_default() })
-        })
-        .collect();
-    out.sort_by(|a, b| a.key.cmp(&b.key));
-    Ok(out)
-}
-
-/// Normalizes console text for comparing (`true` vs `1`, `20` vs `20.000000`).
-fn norm(kind: u32, text: &str) -> String {
-    let t = text.trim();
-    match kind {
-        CONVAR_BOOL => (if matches!(t, "1" | "true" | "True" | "TRUE") { "1" } else { "0" }).into(),
-        CONVAR_INT | CONVAR_FLOAT => t.parse::<f64>().map(|f| format!("{:.6}", f)).unwrap_or_else(|_| t.to_string()),
-        _ => text.to_string(),
-    }
-}
-
-fn config_file(core: &Core, key: &str, source: &Path) -> PathBuf {
-    if source.is_dir() { source.join("config.toml") } else { core.paths.configs.join("plugins").join(format!("{key}.toml")) }
 }
 
 fn create(core: &mut Core, key: &str, name: &str, kind: u32, value: &str, help: &str) -> bool {
@@ -142,12 +70,13 @@ fn destroy(core: &mut Core, name: &str) {
 
 /// Builds (or rebuilds) a plugin's settings from its file and, when known, its specs.
 fn register(core: &mut Core, key: &str, file: PathBuf, specs: Option<Vec<SettingSpec>>) {
-    let text = std::fs::read_to_string(&file).ok();
-    let read = text.as_deref().map(read_file);
-    let (settings, error) = match read {
-        Some(Ok(s)) => (s, None),
-        Some(Err(e)) => (Vec::new(), Some(e)),
-        None => (Vec::new(), None),
+    let (settings, error) = match csrs_util::fs::read_existing(&file) {
+        Ok(None) => (Vec::new(), None),
+        Ok(Some(bytes)) => match String::from_utf8(bytes).map_err(|e| e.to_string()).and_then(|t| read_file(&t)) {
+            Ok(s) => (s, None),
+            Err(e) => (Vec::new(), Some(e)),
+        },
+        Err(e) => (Vec::new(), Some(e.to_string())),
     };
     let adopted = specs.is_some();
     let specs: HashMap<String, SettingSpec> = specs.unwrap_or_default().into_iter().map(|s| (s.key.clone(), s)).collect();
@@ -169,7 +98,7 @@ fn register(core: &mut Core, key: &str, file: PathBuf, specs: Option<Vec<Setting
     let mut wanted: BTreeMap<String, (u32, String, String)> = BTreeMap::new();
     for s in &settings {
         let spec = specs.get(&s.key);
-        let secret = spec.map(|x| x.secret).unwrap_or(false) || s.comment.contains(SECRET_MARK) || looks_secret(&s.key);
+        let secret = spec.map(|x| x.secret).unwrap_or(false) || s.secret();
         if secret || (adopted && spec.is_none()) {
             continue;
         }
@@ -220,8 +149,8 @@ fn register(core: &mut Core, key: &str, file: PathBuf, specs: Option<Vec<Setting
 /// At server start: every installed plugin's settings, from the files.
 pub fn preload(core: &mut Core) {
     let mut n = 0;
-    for (key, (source, _)) in csrs_build::package::discover(&core.paths.plugins) {
-        let file = config_file(core, &key, &source);
+    for key in csrs_build::package::discover(&paths().plugins).into_keys() {
+        let file = paths().plugin_config(&key);
         if !file.exists() {
             continue;
         }
@@ -239,7 +168,7 @@ pub fn adopt(key: &str) {
     let Some(specs) = specs else { return };
     with_core(|core| {
         let Some(p) = core.plugins.get(key) else { return };
-        let file = core.paths.plugin_config(&p.key);
+        let file = paths().plugin_config(&p.key);
         if !file.exists() && specs.is_empty() {
             return;
         }
@@ -318,22 +247,22 @@ pub fn watch() {
 }
 
 fn notify(key: &str, changed: &[String]) {
-    let targets: Vec<(crate::state::Target, String)> = with_core(|c| {
+    let targets: Vec<(Target, String)> = with_core(|c| {
         c.plugins
             .get(key)
             .map(|p| {
                 p.handlers
                     .iter()
                     .filter(|h| h.kind == HandlerKind::Named && h.name.starts_with(CONFIG_CHANGE_PREFIX))
-                    .map(|h| (crate::state::Target { plugin: p.id, plugin_key: p.key.clone(), func: h.func }, h.name.clone()))
+                    .map(|h| (Target::of(p, h.func), h.name.clone()))
                     .collect()
             })
             .unwrap_or_default()
     })
     .unwrap_or_default();
-    let payload = rmp_serde::to_vec_named(&changed).unwrap_or_default();
+    let payload = rmp_serde::to_vec_named(&changed).expect("a list of names always encodes");
     for (t, name) in targets {
-        let mut call = crate::dispatch::raw_call(HandlerKind::Named);
+        let mut call = RawCall::new(HandlerKind::Named);
         call.payload = Bytes::new(&payload);
         call.event_name = Str::new(&name);
         crate::dispatch::invoke(&t, &mut call, "on_config_change");
@@ -400,45 +329,18 @@ fn save(core: &mut Core, key: &str) -> String {
         Ok(t) => t,
         Err(e) => return format!("[csrs] {}: {e}", s.file.display()),
     };
-    let mut doc: toml_edit::DocumentMut = match text.parse() {
-        Ok(d) => d,
+    let current: Vec<(String, String)> = s.vars.iter().filter_map(|(k, v)| Some((k.clone(), crate::ffi::convar_get(&v.convar)?))).collect();
+    let (text, saved) = match save_values(&text, current.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+        Ok(r) => r,
         Err(e) => return format!("[csrs] {}: {e}", s.file.display()),
     };
-    let mut saved = Vec::new();
-    for (k, v) in &s.vars {
-        let Some(current) = crate::ffi::convar_get(&v.convar) else { continue };
-        let Some(old) = doc.get(k).and_then(|i| i.as_value()).cloned() else { continue };
-        if s.file_values.get(k).is_some_and(|f| norm(v.kind, f) == norm(v.kind, &current)) {
-            continue;
-        }
-        let t = current.trim();
-        let new: toml_edit::Value = match &old {
-            toml_edit::Value::Boolean(_) => matches!(t, "1" | "true" | "True" | "TRUE").into(),
-            toml_edit::Value::Integer(_) => match t.parse::<i64>() {
-                Ok(i) => i.into(),
-                Err(_) => continue,
-            },
-            toml_edit::Value::Float(_) => match t.parse::<f64>() {
-                Ok(f) => f.into(),
-                Err(_) => continue,
-            },
-            _ => current.as_str().into(),
-        };
-        let decor = old.decor().clone();
-        doc[k.as_str()] = toml_edit::Item::Value(new);
-        if let Some(val) = doc.get_mut(k).and_then(|i| i.as_value_mut()) {
-            *val.decor_mut() = decor;
-        }
-        saved.push(format!("{k} = {current}"));
-    }
     if saved.is_empty() {
         return format!("[csrs] {key}: nothing to save, config.toml already has the current values");
     }
-    let tmp = s.file.with_extension("toml.csrs-tmp");
-    if let Err(e) = std::fs::write(&tmp, doc.to_string()).and_then(|_| std::fs::rename(&tmp, &s.file)) {
+    if let Err(e) = csrs_util::fs::write_atomic(&s.file, text.as_bytes()) {
         return format!("[csrs] {}: {e}", s.file.display());
     }
-    if let Ok(settings) = read_file(&doc.to_string()) {
+    if let Ok(settings) = read_file(&text) {
         s.file_values = settings.into_iter().map(|x| (x.key, x.value)).collect();
     }
     s.stamp = stamp(&s.file);
@@ -458,30 +360,4 @@ fn reset(core: &mut Core, key: &str) -> String {
         }
     }
     format!("[csrs] {key}: {n} setting(s) back to config.toml's values")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_plain_settings_and_their_comments() {
-        let text = "# Match settings.\n# Starting values.\n\n# Play a knife round.\nknife_round = true\n\n# Players per team.\n# (both teams)\nplayers_per_team = 5\nratio = 0.5\nprefix = \"[M]\"\nowner = 76561197960287930\nmaps = [\"a\"]\n\n# The key.\n# Secret: only in this file, never a console variable.\ntoken = \"x\"\n\n[nested]\nx = 1\n";
-        let s = read_file(text).unwrap();
-        assert_eq!(s.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), ["knife_round", "owner", "players_per_team", "prefix", "ratio", "token"]);
-        assert_eq!(s[0], FileSetting { key: "knife_round".into(), kind: CONVAR_BOOL, value: "1".into(), comment: "Play a knife round.".into() });
-        assert_eq!(s[2].comment, "Players per team.\n(both teams)");
-        assert_eq!((s[2].kind, s[2].value.as_str()), (CONVAR_INT, "5"));
-        assert_eq!(s[1].kind, CONVAR_STRING, "a 64-bit number stays whole as text");
-        assert_eq!(s[4].kind, CONVAR_FLOAT);
-        assert!(s[5].comment.contains(SECRET_MARK));
-        assert!(read_file("not toml [").is_err());
-    }
-
-    #[test]
-    fn values_compare_by_meaning() {
-        assert_eq!(norm(CONVAR_BOOL, "true"), norm(CONVAR_BOOL, "1"));
-        assert_eq!(norm(CONVAR_FLOAT, "20"), norm(CONVAR_FLOAT, "20.000000"));
-        assert_ne!(norm(CONVAR_INT, "20"), norm(CONVAR_INT, "21"));
-    }
 }

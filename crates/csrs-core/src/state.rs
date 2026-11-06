@@ -3,19 +3,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use serde::Deserialize;
 
-use csrs_abi::{HandlerFn, HandlerKind};
+use csrs_abi::HandlerFn;
 use csrs_perms::{Contexts, PermissionEngine};
 
 use crate::gamedata::GameData;
 use crate::plugins::Plugins;
 
-pub const MAX_PLAYERS: usize = 64;
+pub use csrs_abi::MAX_PLAYERS;
 
 pub static CORE: Mutex<Option<Core>> = Mutex::new(None);
 /// Console lines logged from other threads, printed on the next frame.
@@ -44,13 +44,20 @@ pub fn run_later() {
 pub static PENDING_COMMANDS: std::sync::Mutex<Vec<(i32, String)>> = std::sync::Mutex::new(Vec::new());
 /// `post()` queue: (plugin key, handler, payload). Thread-safe.
 pub static POSTS: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
-/// Plugin id → plugin key, readable from any thread.
+/// Plugin id → plugin key, for host functions plugins call from their own
+/// threads (logging, stores), which can't take the core lock. Set and cleared
+/// with `Core::plugins` (`plugins::load` / `unload`).
 pub static PLUGIN_KEYS: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
-/// Plugin key → plugin folder, for folder plugins (config.toml, data/, lang/ live there).
-pub static PLUGIN_DIRS: Mutex<Option<HashMap<String, PathBuf>>> = Mutex::new(None);
 
-pub fn plugin_folder(key: &str) -> Option<PathBuf> {
-    PLUGIN_DIRS.lock().unwrap().as_ref().and_then(|m| m.get(key).cloned())
+static PATHS: OnceLock<Paths> = OnceLock::new();
+
+/// Where everything is (set once at startup, readable from any thread).
+pub fn paths() -> &'static Paths {
+    PATHS.get().expect("paths are set at startup")
+}
+
+pub fn set_paths(paths: Paths) {
+    let _ = PATHS.set(paths);
 }
 
 /// Runs `f` with the core state. Returns None (and logs) if the state is not
@@ -98,21 +105,37 @@ impl Paths {
             root: install,
         }
     }
+
+    // A plugin's files. A folder plugin (`plugins/<key>/`) keeps them in its
+    // folder: config.toml, data/ (store.json there), lang/, gamedata.json.
+    // A single-file or prebuilt plugin (`plugins/<key>.rs` / `.so`) has
+    // `configs/plugins/<key>.toml` and `data/<key>/`.
+
+    /// `plugins/<key>/` for a folder plugin.
+    pub fn plugin_folder(&self, key: &str) -> Option<PathBuf> {
+        let dir = self.plugins.join(key);
+        dir.is_dir().then_some(dir)
+    }
     pub fn plugin_config(&self, key: &str) -> PathBuf {
-        match plugin_folder(key) {
+        match self.plugin_folder(key) {
             Some(dir) => dir.join("config.toml"),
             None => self.configs.join("plugins").join(format!("{key}.toml")),
         }
     }
+    /// Created on demand by whoever writes there.
     pub fn plugin_data(&self, key: &str) -> PathBuf {
-        match plugin_folder(key) {
+        match self.plugin_folder(key) {
             Some(dir) => dir.join("data"),
             None => self.data.join(key),
         }
     }
+    /// The plugin's persistent store (`store.journal` next to it).
+    pub fn plugin_store(&self, key: &str) -> PathBuf {
+        self.plugin_data(key).join("store.json")
+    }
     /// The plugin's own folder, or its data dir for single-file plugins.
     pub fn plugin_dir(&self, key: &str) -> PathBuf {
-        plugin_folder(key).unwrap_or_else(|| self.data.join(key))
+        self.plugin_folder(key).unwrap_or_else(|| self.data.join(key))
     }
     pub fn permissions(&self) -> PathBuf {
         self.configs.join("permissions.toml")
@@ -162,7 +185,6 @@ pub struct PlayerInfo {
     pub in_game: bool,
 }
 
-/// A registered command.
 #[derive(Clone)]
 pub struct Command {
     pub plugin: Option<u32>,
@@ -176,12 +198,17 @@ pub struct Command {
     pub who: u32,
 }
 
-/// A plugin handler reference used for dispatch.
 #[derive(Clone)]
 pub struct Target {
     pub plugin: u32,
     pub plugin_key: String,
     pub func: HandlerFn,
+}
+
+impl Target {
+    pub fn of(plugin: &crate::plugins::Plugin, func: HandlerFn) -> Target {
+        Target { plugin: plugin.id, plugin_key: plugin.key.clone(), func }
+    }
 }
 
 pub struct Timer {
@@ -194,20 +221,22 @@ pub struct Timer {
     pub flags: u32,
 }
 
-/// A convar created by a plugin.
 pub struct PluginConVar {
     pub plugin_key: String,
     pub handle: *mut c_void,
 }
 
 pub struct Core {
-    pub paths: Paths,
     pub config: Config,
     pub gamedata: GameData,
     /// Plugins' own `gamedata.json`, loaded on first use (`gamedata::for_plugin`).
     pub plugin_gamedata: HashMap<String, GameData>,
     pub perms: PermissionEngine,
     pub perms_mtime: Option<std::time::SystemTime>,
+    /// Why permissions.toml couldn't be read (at start or on the last reload):
+    /// it may hold edits the engine doesn't have, so it isn't written over
+    /// until it reads again.
+    pub perms_unreadable: Option<String>,
     pub players: Vec<Option<PlayerInfo>>,
     pub plugins: Plugins,
     pub commands: HashMap<String, Command>,
@@ -225,7 +254,7 @@ pub struct Core {
     /// Pre-hooks and command listeners by name ("*" = all).
     pub events_pre: HashMap<String, Vec<Target>>,
     pub command_listeners: HashMap<String, Vec<Target>>,
-    /// Handlers per kind for hot paths (entities, damage), rebuilt on (un)load.
+    /// Handlers per kind (every kind that has any), for hot paths; rebuilt on (un)load.
     pub kind_targets: HashMap<u32, Vec<Target>>,
     /// Entity-output handlers with their (classname, output) patterns.
     pub output_targets: Vec<(String, String, Target)>,
@@ -285,124 +314,199 @@ impl Core {
 /// store (disk), and per-player data. Thread-safe.
 pub static STORES: Mutex<Option<Stores>> = Mutex::new(None);
 
-#[derive(Default)]
 pub struct Stores {
-    pub data_dir: PathBuf,
+    pub paths: Paths,
     pub memory: HashMap<String, HashMap<String, Vec<u8>>>,
-    pub persistent: HashMap<String, (HashMap<String, Vec<u8>>, bool)>,
+    persistent: HashMap<String, Persistent>,
+    /// Per-player data by (plugin, slot), cleared when the player disconnects.
     pub players: HashMap<(String, i32), HashMap<String, Vec<u8>>>,
 }
 
-impl Stores {
-    fn persistent_path(&self, key: &str) -> PathBuf {
-        match plugin_folder(key) {
-            Some(dir) => dir.join("data").join("store.json"),
-            None => self.data_dir.join(key).join("store.json"),
+/// A plugin's persistent store: `store.json`, plus `store.journal` with every
+/// change since store.json was last written.
+struct Persistent {
+    /// store.json, as it was when the store was loaded (where it is written back).
+    path: PathBuf,
+    values: HashMap<String, Vec<u8>>,
+    /// Changed since store.json was written.
+    dirty: bool,
+    /// store.json or its journal couldn't be read nor set aside: writing
+    /// would destroy them, so changes stay in memory.
+    read_only: bool,
+    /// The last write (journal or store.json) failed: logged once until one works.
+    failing: bool,
+}
+
+impl Persistent {
+    fn journal(&self) -> PathBuf {
+        self.path.with_extension("journal")
+    }
+
+    /// Logs a failed write, once until writing works again.
+    fn failed(&mut self, key: &str, what: &str, e: &std::io::Error) {
+        if !self.failing {
+            crate::log::error(&format!("plugin '{key}': {what}: {e} (changes are kept in memory and written when it works again)"));
         }
+        self.failing = true;
+    }
+
+    fn worked(&mut self, key: &str) {
+        if self.failing {
+            crate::log::info(&format!("plugin '{key}': store writes work again"));
+        }
+        self.failing = false;
+    }
+}
+
+/// Reads a store file that may not exist. One that can't be read or
+/// understood is set aside (never written over) and `Err` says what happened;
+/// `Ok(None)`: there is none.
+fn read_aside<T>(key: &str, path: &Path, parse: impl FnOnce(&str) -> Option<T>) -> Result<Option<T>, String> {
+    let problem = match csrs_util::fs::read_existing(path) {
+        Ok(None) => return Ok(None),
+        Ok(Some(bytes)) => match String::from_utf8(bytes).ok().and_then(|t| parse(&t)) {
+            Some(v) => return Ok(Some(v)),
+            None => "could not be understood".to_string(),
+        },
+        Err(e) => format!("could not be read ({e})"),
+    };
+    match csrs_util::fs::set_aside(path, "corrupt") {
+        Ok(aside) => Err(format!("plugin '{key}': {} {problem}; kept as {}", path.display(), aside.display())),
+        Err(e) => Err(format!("plugin '{key}': {} {problem}, and moving it aside failed ({e}): the store is not written until it is fixed", path.display())),
+    }
+}
+
+impl Stores {
+    pub fn new(paths: Paths) -> Stores {
+        Stores { paths, memory: HashMap::new(), persistent: HashMap::new(), players: HashMap::new() }
     }
 
     /// A plugin's persistent store, loaded on first use: `store.json`, then the
-    /// changes in `store.journal` made after it was last written. A store that
-    /// can't be read is set aside (never overwritten) and the newest backup used.
-    pub fn persistent_mut(&mut self, key: &str) -> &mut (HashMap<String, Vec<u8>>, bool) {
+    /// changes in `store.journal` made after it was last written. A file that
+    /// can't be read is set aside (never overwritten) and the newest backup
+    /// used; if it can't even be moved, the store stays in memory only.
+    fn persistent(&mut self, key: &str) -> &mut Persistent {
         if !self.persistent.contains_key(key) {
-            let path = self.persistent_path(key);
-            let mut map = match std::fs::read_to_string(&path) {
-                Err(_) => HashMap::new(),
-                Ok(text) => match parse_store(&text) {
-                    Some(m) => m,
-                    None => {
-                        let aside = path.with_extension(format!("json.corrupt-{}", unix_now()));
-                        let _ = std::fs::rename(&path, &aside);
-                        let backup = crate::backup::newest_store(key);
-                        crate::log::error(&format!(
-                            "plugin '{key}': {} could not be read; kept as {}, {}",
-                            path.display(),
-                            aside.display(),
-                            match &backup {
-                                Some((day, _)) => format!("using the backup of {day}"),
-                                None => "no backup to use: starting empty".into(),
-                            }
-                        ));
-                        backup.map(|(_, m)| m).unwrap_or_default()
-                    }
-                },
-            };
-            // Changes after the last full write (a crash or a kill since then).
-            let journal = path.with_extension("journal");
-            let mut replayed = 0;
-            if let Ok(text) = std::fs::read_to_string(&journal) {
-                for line in text.lines() {
-                    // A torn last line (the process died while writing it) is skipped.
-                    let Ok(op) = serde_json::from_str::<JournalOp>(line) else { continue };
-                    match op.v.as_deref().map(hex_decode) {
-                        Some(Some(v)) => {
-                            map.insert(op.k, v);
-                        }
-                        Some(None) => continue,
-                        None => {
-                            map.remove(&op.k);
-                        }
-                    }
-                    replayed += 1;
-                }
-            }
-            if replayed > 0 {
-                crate::log::info(&format!("plugin '{key}': {replayed} store change(s) recovered from store.journal"));
-            }
-            self.persistent.insert(key.to_string(), (map, replayed > 0));
+            let store = self.load(key);
+            self.persistent.insert(key.to_string(), store);
         }
-        self.persistent.get_mut(key).unwrap()
+        self.persistent.get_mut(key).expect("inserted above")
     }
 
-    /// Sets (`Some`) or removes (`None`) a persistent value, journaled at once.
-    pub fn persistent_put(&mut self, key: &str, k: &str, v: Option<Vec<u8>>) -> bool {
-        let journal = self.persistent_path(key).with_extension("journal");
-        let entry = self.persistent_mut(key);
-        let changed = match &v {
-            Some(v) => entry.0.insert(k.to_string(), v.clone()).is_none_or(|old| &old != v),
-            None => entry.0.remove(k).is_some(),
+    fn load(&self, key: &str) -> Persistent {
+        let path = self.paths.plugin_store(key);
+        let mut read_only = false;
+        let mut values = match read_aside(key, &path, parse_store) {
+            Ok(v) => v.unwrap_or_default(),
+            Err(problem) => {
+                read_only = path.exists();
+                let backup = crate::backup::newest_store(&self.paths, key);
+                crate::log::error(&format!(
+                    "{problem}; {}",
+                    match &backup {
+                        Some((day, _)) => format!("using the backup of {day}"),
+                        None => "no backup to use: starting empty".into(),
+                    }
+                ));
+                backup.map(|(_, m)| m).unwrap_or_default()
+            }
         };
-        if changed {
-            entry.1 = true;
-            let op = JournalOp { k: k.to_string(), v: v.as_deref().map(hex_encode) };
-            if let Some(dir) = journal.parent() {
-                let _ = std::fs::create_dir_all(dir);
+        // Changes after the last full write (a crash or a kill since then).
+        let journal = path.with_extension("journal");
+        let replayed = match read_aside(key, &journal, |text| Some(replay(&mut values, text))) {
+            Ok(n) => n.unwrap_or(0),
+            Err(problem) => {
+                read_only |= journal.exists();
+                crate::log::error(&problem);
+                0
             }
-            if let (Ok(mut f), Ok(line)) = (std::fs::OpenOptions::new().create(true).append(true).open(&journal), serde_json::to_string(&op)) {
-                use std::io::Write;
-                let _ = f.write_all(format!("{line}\n").as_bytes());
-            }
+        };
+        if replayed > 0 {
+            crate::log::info(&format!("plugin '{key}': {replayed} store change(s) recovered from store.journal"));
+        }
+        Persistent { path, values, dirty: replayed > 0, read_only, failing: false }
+    }
+
+    pub fn persistent_get(&mut self, key: &str, k: &str) -> Option<Vec<u8>> {
+        self.persistent(key).values.get(k).cloned()
+    }
+
+    /// Sets (`Some`) or removes (`None`) a persistent value. Returns whether
+    /// the value changed. A change is appended to the journal at once (a
+    /// failure is logged) and written to store.json by the next `flush`.
+    pub fn persistent_put(&mut self, key: &str, k: &str, v: Option<Vec<u8>>) -> bool {
+        let store = self.persistent(key);
+        let changed = match &v {
+            Some(v) => store.values.insert(k.to_string(), v.clone()).is_none_or(|old| &old != v),
+            None => store.values.remove(k).is_some(),
+        };
+        if !changed || store.read_only {
+            return changed;
+        }
+        store.dirty = true;
+        let op = JournalOp { k: k.to_string(), v: v.as_deref().map(hex_encode) };
+        let line = format!("{}\n", serde_json::to_string(&op).expect("plain struct"));
+        let journal = store.journal();
+        let appended = journal.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+            use std::io::Write;
+            std::fs::OpenOptions::new().create(true).append(true).open(&journal)?.write_all(line.as_bytes())
+        });
+        match appended {
+            Ok(()) => store.worked(key),
+            Err(e) => store.failed(key, &format!("appending to {}", journal.display()), &e),
         }
         changed
     }
 
-    /// Writes changed stores: a temporary file, synced to disk, renamed over
-    /// store.json; then the journal is emptied.
+    /// Writes changed stores to store.json (atomically), then empties their journals.
     pub fn flush(&mut self) {
-        let paths: HashMap<String, PathBuf> = self.persistent.keys().map(|k| (k.clone(), self.persistent_path(k))).collect();
-        for (key, (map, dirty)) in self.persistent.iter_mut() {
-            if !*dirty {
+        for (key, store) in self.persistent.iter_mut() {
+            if !store.dirty || store.read_only {
                 continue;
             }
-            let path = paths[key].clone();
-            let _ = std::fs::create_dir_all(path.parent().unwrap());
-            let encoded: std::collections::BTreeMap<&String, String> = map.iter().map(|(k, v)| (k, hex_encode(v))).collect();
-            let tmp = path.with_extension("json.tmp");
-            let written = std::fs::File::create(&tmp).and_then(|mut f| {
-                use std::io::Write;
-                f.write_all(serde_json::to_string_pretty(&encoded).unwrap_or_default().as_bytes())?;
-                f.sync_all()
-            });
-            if written.is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-                *dirty = false;
-                // Everything in the journal is in store.json now.
-                if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path.with_extension("journal")) {
-                    let _ = f.set_len(0);
-                }
+            let encoded: std::collections::BTreeMap<&String, String> = store.values.iter().map(|(k, v)| (k, hex_encode(v))).collect();
+            let text = serde_json::to_string_pretty(&encoded).expect("strings always serialize");
+            if let Err(e) = csrs_util::fs::write_atomic(&store.path, text.as_bytes()) {
+                let what = format!("writing {}", store.path.display());
+                store.failed(key, &what, &e);
+                continue;
+            }
+            store.dirty = false;
+            // Everything in the journal is in store.json now.
+            match std::fs::OpenOptions::new().write(true).open(store.journal()).and_then(|f| f.set_len(0)) {
+                Ok(()) => store.worked(key),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => store.worked(key),
+                // Replaying it again later only repeats changes store.json has.
+                Err(e) => store.failed(key, "emptying store.journal", &e),
             }
         }
     }
+
+    /// Writes a plugin's store and forgets it (the plugin is gone).
+    pub fn forget(&mut self, key: &str) {
+        self.flush();
+        self.persistent.remove(key);
+    }
+}
+
+/// Applies a journal's changes to `values`; returns how many were applied.
+fn replay(values: &mut HashMap<String, Vec<u8>>, text: &str) -> usize {
+    let mut replayed = 0;
+    for line in text.lines() {
+        // A torn last line (the process died while writing it) is skipped.
+        let Ok(op) = serde_json::from_str::<JournalOp>(line) else { continue };
+        match op.v.as_deref().map(hex_decode) {
+            Some(Some(v)) => {
+                values.insert(op.k, v);
+            }
+            Some(None) => continue,
+            None => {
+                values.remove(&op.k);
+            }
+        }
+        replayed += 1;
+    }
+    replayed
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -422,12 +526,8 @@ pub fn parse_store(text: &str) -> Option<HashMap<String, Vec<u8>>> {
     m.into_iter().map(|(k, v)| hex_decode(&v).map(|b| (k, b))).collect()
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 pub fn with_stores<R>(f: impl FnOnce(&mut Stores) -> R) -> Option<R> {
-    STORES.lock().unwrap().as_mut().map(f)
+    STORES.lock().unwrap_or_else(|p| p.into_inner()).as_mut().map(f)
 }
 
 fn hex_encode(b: &[u8]) -> String {
@@ -441,48 +541,28 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
 }
 
-pub fn handler_kind_name(k: HandlerKind) -> &'static str {
-    match k {
-        HandlerKind::Command => "command",
-        HandlerKind::Event => "event",
-        HandlerKind::Named => "handler",
-        HandlerKind::Tick => "tick",
-        HandlerKind::Load => "load",
-        HandlerKind::Unload => "unload",
-        HandlerKind::PlayerConnect => "player_connect",
-        HandlerKind::PlayerDisconnect => "player_disconnect",
-        HandlerKind::MapStart => "map_start",
-        HandlerKind::MapEnd => "map_end",
-        HandlerKind::EventPre => "event_pre",
-        HandlerKind::CommandListener => "command_listener",
-        HandlerKind::EntityCreated => "entity_created",
-        HandlerKind::EntitySpawned => "entity_spawned",
-        HandlerKind::EntityDeleted => "entity_deleted",
-        HandlerKind::PlayerAuthorized => "player_authorized",
-        HandlerKind::Export => "export",
-        HandlerKind::TakeDamage => "take_damage",
-        HandlerKind::EntityOutput => "entity_output",
-        HandlerKind::CheckTransmit => "check_transmit",
-        HandlerKind::ClientUserMessage => "client_usermessage",
-        HandlerKind::RestartNotice => "restart_notice",
-        HandlerKind::NoticeCancelled => "notice_cancelled",
-        HandlerKind::ServerStopping => "server_stopping",
-    }
-}
-
 #[cfg(test)]
 mod store_tests {
     use super::*;
 
-    fn stores(dir: &std::path::Path) -> Stores {
-        Stores { data_dir: dir.to_path_buf(), ..Default::default() }
+    fn dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("csrs-store-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn stores(dir: &Path) -> Stores {
+        Stores::new(Paths::new(dir.to_path_buf(), dir.to_path_buf()))
+    }
+
+    fn aside(dir: &Path, prefix: &str) -> Option<PathBuf> {
+        std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with(prefix))
     }
 
     #[test]
     fn a_crash_loses_nothing_and_a_bad_file_is_kept() {
-        let dir = std::env::temp_dir().join(format!("csrs-store-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let file = dir.join("p/store.json");
+        let dir = dir("crash");
+        let file = dir.join("data/p/store.json");
         {
             let mut s = stores(&dir);
             s.persistent_put("p", "ban:1", Some(vec![1]));
@@ -491,21 +571,53 @@ mod store_tests {
             // No flush: the process "crashes" here.
         }
         let mut s = stores(&dir);
-        let m = &s.persistent_mut("p").0;
-        assert_eq!((m.get("ban:1"), m.get("ban:2")), (None, Some(&vec![2])), "replayed from the journal");
+        assert_eq!((s.persistent_get("p", "ban:1"), s.persistent_get("p", "ban:2")), (None, Some(vec![2])), "replayed from the journal");
         s.flush();
         assert!(file.exists());
-        assert_eq!(std::fs::metadata(dir.join("p/store.journal")).unwrap().len(), 0, "journal emptied after a full write");
+        assert_eq!(std::fs::metadata(dir.join("data/p/store.journal")).unwrap().len(), 0, "journal emptied after a full write");
         // A torn journal line (died mid-write) is skipped.
-        std::fs::write(dir.join("p/store.journal"), "{\"k\":\"x\",\"v\":\"07\"}\n{\"k\":\"y\",\"v\"").unwrap();
+        std::fs::write(dir.join("data/p/store.journal"), "{\"k\":\"x\",\"v\":\"07\"}\n{\"k\":\"y\",\"v\"").unwrap();
         let mut s = stores(&dir);
-        assert_eq!(s.persistent_mut("p").0.get("x"), Some(&vec![7]));
+        assert_eq!(s.persistent_get("p", "x"), Some(vec![7]));
         // A store.json that can't be read is set aside, never overwritten.
         std::fs::write(&file, "{ not json").unwrap();
         let mut s = stores(&dir);
-        assert!(s.persistent_mut("p").0.get("ban:2").is_none());
-        let kept = std::fs::read_dir(dir.join("p")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("store.json.corrupt-"));
-        assert!(kept, "the unreadable file is kept");
+        assert!(s.persistent_get("p", "ban:2").is_none());
+        assert!(aside(&dir.join("data/p"), "store.json.corrupt-").is_some(), "the unreadable file is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A store.json that wasn't valid UTF-8 (a damaged disk block) read as an
+    /// empty store, and the next flush wrote that over it.
+    #[test]
+    fn a_damaged_store_is_never_written_over() {
+        let dir = dir("damaged");
+        let file = dir.join("data/p/store.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"{\"a\":\"01\xff\"}").unwrap();
+        let mut s = stores(&dir);
+        s.persistent_put("p", "b", Some(vec![2]));
+        s.flush();
+        let kept = aside(&dir.join("data/p"), "store.json.corrupt-").expect("set aside");
+        assert_eq!(std::fs::read(kept).unwrap(), b"{\"a\":\"01\xff\"}");
+        assert_eq!(stores(&dir).persistent_get("p", "b"), Some(vec![2]), "the new store works");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_plugin_keeps_its_store_in_its_folder() {
+        let dir = dir("folder");
+        std::fs::create_dir_all(dir.join("plugins/f")).unwrap();
+        let mut s = stores(&dir);
+        s.persistent_put("f", "k", Some(vec![1]));
+        s.persistent_put("single", "k", Some(vec![1]));
+        s.flush();
+        assert!(dir.join("plugins/f/data/store.json").exists());
+        assert!(dir.join("data/single/store.json").exists());
+        let p = Paths::new(dir.clone(), dir.clone());
+        assert_eq!(p.plugin_config("f"), dir.join("plugins/f/config.toml"));
+        assert_eq!(p.plugin_config("single"), dir.join("configs/plugins/single.toml"));
+        assert_eq!(p.plugin_dir("single"), dir.join("data/single"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

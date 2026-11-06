@@ -14,6 +14,7 @@ csrs-perms = { path = "../csrs-perms" }
 csrs-build = { path = "../csrs-build" }
 csrs-ipc = { path = "../csrs-ipc" }
 csrs-gamedata = { path = "../csrs-gamedata" }
+csrs-util = { path = "../csrs-util" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rmp-serde = "1"

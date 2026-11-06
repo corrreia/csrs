@@ -148,7 +148,7 @@ pub fn config() -> MenuConfig {
     {
         return l.config.clone();
     }
-    let Some(path) = with_core(|c| c.paths.configs.join("menu.toml")) else { return MenuConfig::default() };
+    let path = crate::state::paths().configs.join("menu.toml");
     if !path.exists() {
         let _ = std::fs::write(&path, DEFAULT_FILE);
     }
@@ -210,7 +210,7 @@ fn offered(slot: i32, costs: &mut Costs) -> Vec<(String, MenuEntry)> {
     let mut out = Vec::new();
     for t in targets {
         let mut reply: Vec<u8> = Vec::new();
-        let mut call = dispatch::raw_call(HandlerKind::Export);
+        let mut call = csrs_abi::RawCall::new(HandlerKind::Export);
         call.payload = Bytes::new(&payload);
         call.caller_slot = slot;
         call.event_name = csrs_abi::Str::new(HOST);
