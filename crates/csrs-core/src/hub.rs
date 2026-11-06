@@ -11,20 +11,256 @@
 //! lists it all for whoever is looking (see `flow.rs`).
 
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime};
 
 use csrs_abi::actions::BriefSpec;
 use csrs_abi::ui::*;
-use csrs_abi::{Bytes, HandlerKind};
+use serde::de::DeserializeOwned;
 
 use crate::state::with_core;
+use crate::ui::HOST;
 use crate::{actions, dispatch, menus, ui};
 
-/// Owner name of host-drawn UI and of `@csrs:` actions.
-pub const HOST: &str = "csrs";
 const PER_PAGE: usize = TILES;
+/// The section of a tile that names none.
+const DEFAULT_SECTION: &str = "play";
+/// The menu's window width (the hub, its pages, and windows opened from it).
+const MENU_WIDTH: &str = "l";
+/// Pictures of the folders the host knows (others take their first tile's).
+const FOLDER_IMAGES: [(&str, &str); 1] = [(FOLDER_MODES, "i-competitive")];
+
+// ---------------------------------------------------------------------------
+// `@csrs:` buttons
+// ---------------------------------------------------------------------------
+
+/// What an `@csrs:` button does: the host runs it (`CORE_ACTION_PREFIX` + its
+/// name; the payload is msgpack of its fields, in order).
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostAction {
+    /// Plugins' own buttons (the SDK's `ui::run_action`, `ui::open_group`,
+    /// `ui::hub_action`): one of the plugin's actions or groups; back to the hub.
+    ActSelf { action: String, args: Vec<String> },
+    GroupSelf(String),
+    Hub,
+    /// The hub: a section, a page of it, a folder of tiles, a plugin's tile
+    /// (its handler, run so its window comes back to the hub), the kit on/off.
+    Tab(String),
+    Page(usize),
+    Folder(String),
+    Launch { plugin: String, handler: String, payload: Vec<u8> },
+    Hud,
+    /// The generated pages (`flow.rs`).
+    Commands,
+    Players,
+    Plugin(String),
+    Player(i32),
+    Group { plugin: String, group: String },
+    Act { plugin: String, action: String, args: Vec<String> },
+    Pick { value: String, label: String },
+    Skip,
+    /// A choice on the one-screen form: (parameter, value, label).
+    FormPick { index: usize, value: String, label: String },
+    /// Type the value of a parameter of the one-screen form in chat.
+    FormType(usize),
+    Type,
+    Confirm,
+    Replace,
+    Cancel,
+    FormPage(usize),
+    Back,
+}
+
+fn encode<T: serde::Serialize + ?Sized>(v: &T) -> Vec<u8> {
+    rmp_serde::to_vec(v).unwrap_or_default()
+}
+
+fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T, String> {
+    rmp_serde::from_slice(b).map_err(|e| e.to_string())
+}
+
+impl HostAction {
+    pub fn action(&self) -> Action {
+        use HostAction::*;
+        let (name, payload) = match self {
+            ActSelf { action, args } => (HOST_ACT_SELF, encode(&(action, args))),
+            GroupSelf(group) => (HOST_GROUP_SELF, encode(group)),
+            Hub => (HOST_HUB, encode(&())),
+            Tab(tab) => ("tab", encode(tab)),
+            Page(page) => ("page", encode(page)),
+            Folder(name) => ("folder", encode(name)),
+            Launch { plugin, handler, payload } => ("launch", encode(&(plugin, handler, payload))),
+            Hud => ("hud", encode(&())),
+            Commands => ("commands", encode(&())),
+            Players => ("players", encode(&())),
+            Plugin(key) => ("plugin", encode(key)),
+            Player(slot) => ("player", encode(slot)),
+            Group { plugin, group } => ("group", encode(&(plugin, group))),
+            Act { plugin, action, args } => ("act", encode(&(plugin, action, args))),
+            Pick { value, label } => ("pick", encode(&(value, label))),
+            Skip => ("skip", encode(&())),
+            FormPick { index, value, label } => ("fpick", encode(&(index, value, label))),
+            FormType(index) => ("ftype", encode(index)),
+            Type => ("type", encode(&())),
+            Confirm => ("confirm", encode(&())),
+            Replace => ("replace", encode(&())),
+            Cancel => ("cancel", encode(&())),
+            FormPage(page) => ("fpage", encode(page)),
+            Back => ("back", encode(&())),
+        };
+        Action::host(name, payload)
+    }
+
+    pub fn decode(a: &Action) -> Result<HostAction, String> {
+        use HostAction::*;
+        let Some(name) = a.host_name() else { return Err("not a host action".into()) };
+        let b = &a.payload;
+        Ok(match name {
+            HOST_ACT_SELF => {
+                let (action, args) = decode(b)?;
+                ActSelf { action, args }
+            }
+            HOST_GROUP_SELF => GroupSelf(decode(b)?),
+            HOST_HUB => Hub,
+            "tab" => Tab(decode(b)?),
+            "page" => Page(decode(b)?),
+            "folder" => Folder(decode(b)?),
+            "launch" => {
+                let (plugin, handler, payload) = decode(b)?;
+                Launch { plugin, handler, payload }
+            }
+            "hud" => Hud,
+            "commands" => Commands,
+            "players" => Players,
+            "plugin" => Plugin(decode(b)?),
+            "player" => Player(decode(b)?),
+            "group" => {
+                let (plugin, group) = decode(b)?;
+                Group { plugin, group }
+            }
+            "act" => {
+                let (plugin, action, args) = decode(b)?;
+                Act { plugin, action, args }
+            }
+            "pick" => {
+                let (value, label) = decode(b)?;
+                Pick { value, label }
+            }
+            "skip" => Skip,
+            "fpick" => {
+                let (index, value, label) = decode(b)?;
+                FormPick { index, value, label }
+            }
+            "ftype" => FormType(decode(b)?),
+            "type" => Type,
+            "confirm" => Confirm,
+            "replace" => Replace,
+            "cancel" => Cancel,
+            "fpage" => FormPage(decode(b)?),
+            "back" => Back,
+            other => return Err(format!("no host action '{other}'")),
+        })
+    }
+}
+
+/// A plugin's buttons that name its own action or group, as the host's.
+fn resolve_self(plugin: &str, a: HostAction) -> HostAction {
+    match a {
+        HostAction::ActSelf { action, args } => HostAction::Act { plugin: plugin.into(), action, args },
+        HostAction::GroupSelf(group) => HostAction::Group { plugin: plugin.into(), group },
+        other => other,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Where each player is in the menu
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Nav {
+    /// The last section and page.
+    tab: Option<String>,
+    page: usize,
+    /// A plugin whose window was opened from the menu: its windows get the
+    /// menu's frame and a back arrow to it.
+    launched: Option<String>,
+    /// The tiles last shown, for switching tabs and pages without asking every
+    /// plugin again. Kept briefly: what matters now can change.
+    shown: Option<(Instant, Vec<Entry>)>,
+}
+
+static NAV: Mutex<Option<HashMap<i32, Nav>>> = Mutex::new(None);
+const SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn nav<R>(slot: i32, f: impl FnOnce(&mut Nav) -> R) -> R {
+    let mut g = NAV.lock().unwrap_or_else(|p| p.into_inner());
+    f(g.get_or_insert_with(HashMap::new).entry(slot).or_default())
+}
+
+/// A plugin came or went: tiles shown before are out of date.
+pub fn forget_shown() {
+    if let Some(all) = NAV.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        for n in all.values_mut() {
+            n.shown = None;
+        }
+    }
+}
+
+/// A player took or left the slot.
+pub fn forget_slot(slot: i32) {
+    if let Some(all) = NAV.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        all.remove(&slot);
+    }
+}
+
+/// New map: no window is open, so none is one opened from the menu.
+pub fn on_map_start() {
+    if let Some(all) = NAV.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        for n in all.values_mut() {
+            n.launched = None;
+        }
+    }
+}
+
+/// Which plugin's window the player opened from the menu (None: none, or they left it).
+pub fn set_launched(slot: i32, plugin: Option<String>) {
+    nav(slot, |n| n.launched = plugin);
+}
+
+/// A window `plugin` shows: one opened from the menu takes the menu's frame
+/// (unless it floats) and a back arrow to the menu.
+pub fn frame_launched(slot: i32, plugin: &str, w: &mut Window) {
+    if !nav(slot, |n| n.launched.as_deref() == Some(plugin)) {
+        return;
+    }
+    if w.back.is_none() {
+        w.back = Some(HostAction::Hub.action());
+    }
+    if !w.floating {
+        w.position = POSITION_DEFAULT.into();
+        w.width = MENU_WIDTH.into();
+    }
+}
+
+/// The menu's frame: the hub, its folders and the generated pages.
+pub fn frame(title: String, subtitle: String, back: Option<HostAction>) -> Window {
+    Window { title, subtitle, accent: ACCENT_DEFAULT.into(), width: MENU_WIDTH.into(), back: back.map(|b| b.action()), ..Default::default() }
+}
+
+/// Shows a page of the menu: the player is back in it, out of any plugin's window.
+pub fn show_page(slot: i32, w: Window) {
+    set_launched(slot, None);
+    ui::show_host_window(slot, w);
+}
+
+/// "2 / 5" with the buttons to the pages around it; none for one page.
+pub fn pager(page: usize, pages: usize, to: impl Fn(usize) -> HostAction) -> Option<Pager> {
+    (pages > 1).then(|| Pager {
+        label: format!("{} / {pages}", page + 1),
+        prev: (page > 0).then(|| to(page - 1).action()),
+        next: (page + 1 < pages).then(|| to(page + 1).action()),
+    })
+}
 
 // ---------------------------------------------------------------------------
 // configs/menu.toml
@@ -72,7 +308,7 @@ impl MenuConfig {
         for s in &mut c.section {
             s.id = s.id.trim().to_ascii_lowercase();
             if s.title.is_empty() {
-                s.title = default_label(&s.id);
+                s.title = actions::label(&s.id);
             }
         }
         if c.section.is_empty() {
@@ -96,7 +332,8 @@ impl MenuConfig {
 
     /// A section's name for a player: the owner's, or the built-in one in the player's language.
     fn title(&self, section: &str, l: &crate::lang::Lang) -> String {
-        let title = self.section.iter().find(|s| s.id == section).map(|s| s.title.clone()).unwrap_or_else(|| default_label(section));
+        let title = self.section.iter().find(|s| s.id == section).map(|s| s.title.clone()).unwrap_or_else(|| actions::label(section));
+        // Files written before the titles were translated carry the built-in English ones.
         let built_in = MenuConfig::default().section.into_iter().any(|s| s.id == section && s.title == title);
         if built_in { l.t(&format!("section_{section}")) } else { title }
     }
@@ -149,8 +386,10 @@ pub fn config() -> MenuConfig {
         return l.config.clone();
     }
     let Some(path) = with_core(|c| c.paths.configs.join("menu.toml")) else { return MenuConfig::default() };
-    if !path.exists() {
-        let _ = std::fs::write(&path, DEFAULT_FILE);
+    if !path.exists()
+        && let Err(e) = std::fs::write(&path, DEFAULT_FILE)
+    {
+        crate::log::error(&format!("{}: {e}", path.display()));
     }
     let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     if let Some(l) = g.as_mut()
@@ -183,11 +422,6 @@ pub struct Entry {
     pub entry: MenuEntry,
 }
 
-unsafe extern "C" fn collect(ud: *mut c_void, data: Bytes) {
-    let out = unsafe { &mut *(ud as *mut Vec<u8>) };
-    out.extend_from_slice(unsafe { data.as_slice() });
-}
-
 /// Milliseconds each plugin took to answer, for the slow warning: (tiles, actions).
 type Costs = HashMap<String, (f64, f64)>;
 
@@ -204,27 +438,16 @@ fn slowest(costs: &Costs) -> String {
 
 /// What plugins put on the menu for this player.
 fn offered(slot: i32, costs: &mut Costs) -> Vec<(String, MenuEntry)> {
-    let targets = with_core(|c| c.plugins.loaded.iter().filter_map(|p| c.plugins.handler(&p.key, HandlerKind::Export, MENU_EXPORT)).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let payload = rmp_serde::to_vec(&slot).unwrap_or_default();
+    let payload = encode(&slot);
     let mut out = Vec::new();
-    for t in targets {
-        let mut reply: Vec<u8> = Vec::new();
-        let mut call = dispatch::raw_call(HandlerKind::Export);
-        call.payload = Bytes::new(&payload);
-        call.caller_slot = slot;
-        call.event_name = csrs_abi::Str::new(HOST);
-        call.reply = Some(collect);
-        call.reply_ud = &mut reply as *mut Vec<u8> as *mut c_void;
+    for key in actions::plugin_keys() {
         let started = Instant::now();
-        let ok = dispatch::invoke(&t, &mut call, "menu entries");
-        costs.entry(t.plugin_key.clone()).or_default().0 += ms_since(started);
-        if !ok {
-            continue;
-        }
+        let reply = dispatch::call_export(&key, MENU_EXPORT, &payload, slot);
+        costs.entry(key.clone()).or_default().0 += ms_since(started);
+        let Some(reply) = reply else { continue };
         match rmp_serde::from_slice::<Vec<MenuEntry>>(&reply) {
-            Ok(list) => out.extend(list.into_iter().map(|e| (t.plugin_key.clone(), e))),
-            Err(e) => crate::log::line("warn", &t.plugin_key, &format!("bad menu entries: {e}")),
+            Ok(list) => out.extend(list.into_iter().map(|e| (key.clone(), e))),
+            Err(e) => crate::log::line("warn", &key, &format!("bad menu entries: {e}")),
         }
     }
     out
@@ -245,11 +468,14 @@ enum Target {
 
 fn target(a: Option<&Action>) -> Target {
     let Some(a) = a else { return Target::None };
-    match a.handler.strip_prefix(CORE_ACTION_PREFIX) {
-        Some("act_self") => rmp_serde::from_slice::<(String, Vec<String>)>(&a.payload).map(|(n, _)| Target::Action(n)).unwrap_or(Target::None),
-        Some("group_self") => rmp_serde::from_slice::<String>(&a.payload).map(Target::Group).unwrap_or(Target::None),
-        Some(other) => Target::Handler(other.to_string()),
+    match a.host_name() {
         None => Target::Handler(a.handler.clone()),
+        Some(name) => match HostAction::decode(a) {
+            Ok(HostAction::ActSelf { action, .. }) => Target::Action(action),
+            Ok(HostAction::GroupSelf(group)) => Target::Group(group),
+            Ok(_) => Target::Handler(name.to_string()),
+            Err(_) => Target::None,
+        },
     }
 }
 
@@ -329,7 +555,7 @@ fn collect_entries(slot: i32, warn: bool) -> Vec<Entry> {
                 image: "i-player".into(),
                 category: "admin".into(),
                 order: -100,
-                action: Some(host_action("players", &())),
+                action: Some(HostAction::Players.action()),
                 ..Default::default()
             },
         ));
@@ -343,7 +569,7 @@ fn collect_entries(slot: i32, warn: bool) -> Vec<Entry> {
                 image: "i-info".into(),
                 category: "me".into(),
                 order: 900,
-                action: Some(host_action("commands", &())),
+                action: Some(HostAction::Commands.action()),
                 ..Default::default()
             },
         ));
@@ -356,7 +582,7 @@ fn collect_entries(slot: i32, warn: bool) -> Vec<Entry> {
             image: "i-settings".into(),
             category: "me".into(),
             order: 1000,
-            action: Some(host_action("hud", &())),
+            action: Some(HostAction::Hud.action()),
             ..Default::default()
         },
     ));
@@ -365,7 +591,7 @@ fn collect_entries(slot: i32, warn: bool) -> Vec<Entry> {
     for e in &mut out {
         let rule = cfg.tile.get(&e.id);
         let wanted = rule.and_then(|r| r.section.clone()).unwrap_or_else(|| e.entry.category.clone());
-        e.entry.category = cfg.section_of(if wanted.trim().is_empty() { "play" } else { &wanted });
+        e.entry.category = cfg.section_of(if wanted.trim().is_empty() { DEFAULT_SECTION } else { &wanted });
         if let Some(r) = rule {
             if let Some(o) = r.order {
                 e.entry.order = o;
@@ -407,11 +633,11 @@ fn fold(mut all: Vec<Entry>, title: impl Fn(&str) -> String) -> Vec<Entry> {
             entry: MenuEntry {
                 title: title(&name),
                 subtitle: inside.iter().map(|e| e.entry.title.as_str()).collect::<Vec<_>>().join(" · "),
-                image: if name == "modes" { "i-competitive".into() } else { first.entry.image.clone() },
+                image: FOLDER_IMAGES.iter().find(|(f, _)| *f == name).map(|(_, i)| i.to_string()).unwrap_or_else(|| first.entry.image.clone()),
                 category: first.entry.category.clone(),
                 order: first.entry.order,
                 highlight: inside.iter().any(|e| e.entry.highlight),
-                action: Some(host_action("folder", &name)),
+                action: Some(HostAction::Folder(name.clone()).action()),
                 ..Default::default()
             },
         };
@@ -424,7 +650,7 @@ fn fold(mut all: Vec<Entry>, title: impl Fn(&str) -> String) -> Vec<Entry> {
 fn folder_title(l: &crate::lang::Lang, name: &str) -> String {
     let key = format!("folder_{name}");
     let t = l.t(&key);
-    if t == key { default_label(name) } else { t }
+    if t == key { actions::label(name) } else { t }
 }
 
 fn folded(slot: i32, all: Vec<Entry>) -> Vec<Entry> {
@@ -437,28 +663,18 @@ fn draw_folder(slot: i32, name: &str) {
     let l = crate::lang::of(slot);
     let mut list: Vec<Entry> = entries(slot).into_iter().filter(|e| e.entry.folder == name).collect();
     list.sort_by(|a, b| b.entry.highlight.cmp(&a.entry.highlight).then(a.entry.order.cmp(&b.entry.order)));
-    let mut w = Window { title: folder_title(&l, name), accent: "teal".into(), width: "l".into(), back: Some(host_action("hub", &())), ..Default::default() };
+    let mut w = frame(folder_title(&l, name), String::new(), Some(HostAction::Hub));
     w.tiles = list.iter().take(PER_PAGE).map(tile).collect();
     if list.is_empty() {
         w.text = l.t("nothing");
     }
     crate::flow::at_hub(slot);
-    ui::show_host_window(slot, w);
-}
-
-/// An action the host runs itself (`@csrs:<name>`).
-pub fn host_action<P: serde::Serialize + ?Sized>(name: &str, payload: &P) -> Action {
-    Action { handler: format!("{CORE_ACTION_PREFIX}{name}"), payload: rmp_serde::to_vec(payload).unwrap_or_default() }
+    show_page(slot, w);
 }
 
 /// Sections that have tiles, in the owner's order.
 pub fn tabs(cfg: &MenuConfig, entries: &[Entry]) -> Vec<String> {
     cfg.section.iter().map(|s| s.id.clone()).filter(|id| entries.iter().any(|e| &e.entry.category == id)).collect()
-}
-
-fn default_label(cat: &str) -> String {
-    let mut c = cat.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// The tiles of one section: what matters now first, then the owner's/plugin's order.
@@ -484,20 +700,9 @@ pub fn describe(slot: i32) -> String {
     out
 }
 
-/// The tiles each player was last shown, for switching tabs and pages without
-/// asking every plugin again. Kept briefly: what matters now can change.
-type Shown = HashMap<i32, (Instant, Vec<Entry>)>;
-static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
-const SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// A plugin came or went: tiles shown before are out of date.
-pub fn forget_shown() {
-    *SHOWN.lock().unwrap_or_else(|p| p.into_inner()) = None;
-}
-
 /// Another tab or page of the hub that is on screen, from the tiles just shown.
 fn turn(slot: i32, tab: Option<String>, page: Option<usize>) {
-    let shown = SHOWN.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&slot)).filter(|(at, _)| at.elapsed() < SHOWN_FOR).map(|(_, all)| all.clone());
+    let shown = nav(slot, |n| n.shown.as_ref().filter(|(at, _)| at.elapsed() < SHOWN_FOR).map(|(_, all)| all.clone()));
     match shown {
         Some(all) if ui::host_window_open(slot) && crate::flow::is_at_hub(slot) => draw(slot, &config(), folded(slot, all), tab, page),
         _ => open(slot, tab, page),
@@ -507,7 +712,7 @@ fn turn(slot: i32, tab: Option<String>, page: Option<usize>) {
 /// Opens (or redraws) the hub for a player on `tab`/`page` (None: keep the last ones).
 pub fn open(slot: i32, tab: Option<String>, page: Option<usize>) {
     let all = entries(slot);
-    SHOWN.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(slot, (Instant::now(), all.clone()));
+    nav(slot, |n| n.shown = Some((Instant::now(), all.clone())));
     // Navigating inside a hub that is on screen stays there.
     if !ui::enabled(slot) && !ui::host_window_open(slot) {
         return open_chat(slot, &all);
@@ -528,36 +733,33 @@ pub fn toggle(slot: i32) {
 
 fn draw(slot: i32, cfg: &MenuConfig, all: Vec<Entry>, tab: Option<String>, page: Option<usize>) {
     let tabs = tabs(cfg, &all);
-    let (last_tab, last_page) = ui::hub_position(slot);
+    let (last_tab, last_page) = nav(slot, |n| (n.tab.clone(), n.page));
     let tab = tab.or(last_tab).filter(|t| tabs.contains(t)).or_else(|| tabs.first().cloned()).unwrap_or_else(|| cfg.section[0].id.clone());
     let list = in_tab(&all, &tab);
     let pages = list.len().div_ceil(PER_PAGE).max(1);
     let page = page.unwrap_or(last_page).min(pages - 1);
-    ui::set_hub_position(slot, Some(tab.clone()), page);
+    nav(slot, |n| {
+        n.tab = Some(tab.clone());
+        n.page = page;
+    });
     crate::flow::at_hub(slot);
 
     let name = with_core(|c| c.player(slot).map(|p| p.name.clone())).flatten().unwrap_or_default();
     let l = crate::lang::of(slot);
-    let mut w = Window { title: l.t("menu"), subtitle: name, accent: "teal".into(), width: "l".into(), ..Default::default() };
+    let mut w = frame(l.t("menu"), name, None);
     // One section: no tabs to think about.
     if tabs.len() > 1 {
         for t in &tabs {
-            w.tabs.push(Tab { label: cfg.title(t, &l), active: *t == tab, action: Some(host_action("tab", t)) });
+            w.tabs.push(Tab { label: cfg.title(t, &l), active: *t == tab, action: Some(HostAction::Tab(t.clone()).action()) });
         }
     }
     w.tiles = list.iter().skip(page * PER_PAGE).take(PER_PAGE).map(|e| tile(e)).collect();
     if list.is_empty() {
         w.text = l.t("empty_tab");
     }
-    if pages > 1 {
-        w.pager = Some(Pager {
-            label: format!("{} / {pages}", page + 1),
-            prev: (page > 0).then(|| host_action("page", &(page - 1))),
-            next: (page + 1 < pages).then(|| host_action("page", &(page + 1))),
-        });
-    }
+    w.pager = pager(page, pages, HostAction::Page);
     w.footer = l.t("bind_hint");
-    ui::show_host_window(slot, w);
+    show_page(slot, w);
 }
 
 fn tile(e: &Entry) -> Tile {
@@ -573,30 +775,15 @@ fn tile(e: &Entry) -> Tile {
     }
 }
 
-/// Buttons drawn by a plugin that name its own action or group
-/// (`ui::run_action`, `ui::open_group`): turn them into host clicks for that plugin.
-pub fn resolve_self(plugin: &str, a: Action) -> Action {
-    match a.handler.strip_prefix(CORE_ACTION_PREFIX) {
-        Some("act_self") => match rmp_serde::from_slice::<(String, Vec<String>)>(&a.payload) {
-            Ok((action, args)) => host_action("act", &(plugin.to_string(), action, args)),
-            Err(_) => a,
-        },
-        Some("group_self") => match rmp_serde::from_slice::<String>(&a.payload) {
-            Ok(group) => host_action("group", &(plugin.to_string(), group)),
-            Err(_) => a,
-        },
-        _ => a,
-    }
-}
-
 /// Hub tiles run in their plugin: remember which one, so its windows get a back arrow.
 fn tag(plugin: &str, a: Action) -> Action {
-    let a = resolve_self(plugin, a);
-    if a.handler.starts_with(CORE_ACTION_PREFIX) {
-        return a;
+    if a.host_name().is_none() {
+        return HostAction::Launch { plugin: plugin.into(), handler: a.handler, payload: a.payload }.action();
     }
-    let payload = rmp_serde::to_vec(&(plugin, &a.handler, &a.payload)).unwrap_or_default();
-    Action { handler: format!("{CORE_ACTION_PREFIX}launch"), payload }
+    match HostAction::decode(&a) {
+        Ok(h) => resolve_self(plugin, h).action(),
+        Err(_) => a,
+    }
 }
 
 fn initials(title: &str) -> String {
@@ -612,75 +799,81 @@ fn open_chat(slot: i32, all: &[Entry]) {
     for t in &tabs {
         for e in in_tab(all, t) {
             let Some(a) = &e.entry.action else { continue };
-            let a = resolve_self(&e.plugin, a.clone());
-            let host = a.handler.strip_prefix(CORE_ACTION_PREFIX);
-            // Host pages that only exist on screen have no chat form.
-            if host.is_some_and(|n| !matches!(n, "act" | "group" | "commands")) {
-                continue;
-            }
-            items.push(menus::MenuItem {
-                label: if tabs.len() > 1 { format!("{} · {}", cfg.title(t, &l), e.entry.title) } else { e.entry.title.clone() },
-                handler: a.handler.clone(),
-                payload: a.payload.clone(),
-                disabled: false,
-                plugin: Some(if host.is_some() { HOST.to_string() } else { e.plugin.clone() }),
-            });
+            let (owner, a) = match a.host_name() {
+                None => (e.plugin.clone(), a.clone()),
+                Some(_) => match HostAction::decode(a).map(|h| resolve_self(&e.plugin, h)) {
+                    Ok(h) if has_chat_form(&h) => (HOST.to_string(), h.action()),
+                    // Host pages that only exist on screen have no chat form.
+                    _ => continue,
+                },
+            };
+            let label = if tabs.len() > 1 { format!("{} · {}", cfg.title(t, &l), e.entry.title) } else { e.entry.title.clone() };
+            items.push((owner, ChatMenuItem { label, handler: a.handler, payload: a.payload, disabled: false }));
         }
     }
-    let spec = menus::MenuSpec { title: l.t("menu"), style: 0, exit: true, items, timeout: 0.0 };
-    menus::open(slot, HOST.into(), spec);
+    menus::open_for(slot, l.t("menu"), items, chat_menu_pick);
+}
+
+/// A pick in the chat menu of the hub's tiles: a plugin's handler, or the host's.
+fn chat_menu_pick(slot: i32, owner: &str, item: &ChatMenuItem) {
+    if owner == HOST {
+        chat_pick(slot, &Action { handler: item.handler.clone(), payload: item.payload.clone() });
+    } else {
+        dispatch::run_named_for(owner, &item.handler, &item.payload, slot);
+    }
+}
+
+/// The host tiles `chat_pick` can do in chat.
+fn has_chat_form(a: &HostAction) -> bool {
+    matches!(a, HostAction::Act { .. } | HostAction::Group { .. } | HostAction::Commands)
 }
 
 /// A chat-menu pick of a host tile (players without the kit): run what needs no
 /// more input, otherwise say what to type.
-pub fn chat_pick(slot: i32, handler: &str, payload: &[u8]) {
+fn chat_pick(slot: i32, a: &Action) {
     let say = |msg: &str| crate::commands::reply(slot, true, msg);
     let l = crate::lang::of(slot);
-    let trigger = with_core(|c| c.config.chat_trigger.clone()).unwrap_or_else(|| "!".into());
-    match handler.trim_start_matches(CORE_ACTION_PREFIX) {
-        "act" => {
-            let Ok((plugin, action, args)) = rmp_serde::from_slice::<(String, String, Vec<String>)>(payload) else { return };
+    match HostAction::decode(a) {
+        Ok(HostAction::Act { plugin, action, args }) => {
             let Some(spec) = actions::spec(&plugin, &action, slot) else { return };
             if spec.params.iter().filter(|p| !p.optional).count() > args.len() {
-                return say(&l.f("chat_type", &[("title", &spec.title), ("usage", &format!("{trigger}{}", spec.usage()))]));
+                return say(&l.f("chat_type", &[("title", &spec.title), ("usage", &actions::chat_usage(&spec))]));
             }
             let out = actions::run(&plugin, &action, args, slot, "chat");
             if !out.message.is_empty() {
                 say(&out.message);
             }
         }
-        "group" => {
-            let Ok((plugin, group)) = rmp_serde::from_slice::<(String, String)>(payload) else { return };
+        Ok(HostAction::Group { plugin, group }) => {
             for s in actions::visible(&plugin, slot, "chat").iter().filter(|s| s.group == group) {
-                say(&format!("[csrs] {trigger}{} — {}", s.usage(), s.title));
+                say(&l.f("chat_command", &[("usage", &actions::chat_usage(s)), ("title", &s.title)]));
             }
         }
-        "commands" => say(&l.f("chat_help", &[("usage", &format!("{trigger}help"))])),
-        _ => {}
+        Ok(HostAction::Commands) => say(&l.f("chat_help", &[("usage", &actions::chat_command("help"))])),
+        Ok(_) => {}
+        Err(e) => crate::log::warn(&format!("hub: bad chat menu pick {}: {e}", a.handler)),
     }
 }
 
-/// Runs an `@csrs:` action from `slot`.
-pub fn host_click(slot: i32, a: &Action) {
-    let name = a.handler.trim_start_matches(CORE_ACTION_PREFIX);
-    if crate::flow::click(slot, name, &a.payload) {
+/// Runs an `@csrs:` button drawn by `plugin`.
+pub fn host_click(slot: i32, plugin: &str, a: &Action) {
+    let action = match HostAction::decode(a) {
+        Ok(h) => resolve_self(plugin, h),
+        Err(e) => return crate::log::line("warn", plugin, &format!("bad button {}: {e}", a.handler)),
+    };
+    if crate::flow::click(slot, &action) {
         return;
     }
-    match name {
-        "hub" => open(slot, None, None),
-        "folder" => {
-            if let Ok(name) = rmp_serde::from_slice::<String>(&a.payload) {
-                draw_folder(slot, &name);
-            }
-        }
-        "tab" => turn(slot, rmp_serde::from_slice::<String>(&a.payload).ok(), Some(0)),
-        "page" => turn(slot, None, rmp_serde::from_slice::<usize>(&a.payload).ok()),
-        "hud" => {
+    match action {
+        HostAction::Hub => open(slot, None, None),
+        HostAction::Folder(name) => draw_folder(slot, &name),
+        HostAction::Tab(tab) => turn(slot, Some(tab), Some(0)),
+        HostAction::Page(page) => turn(slot, None, Some(page)),
+        HostAction::Hud => {
             ui::toggle(slot);
         }
-        "launch" => {
-            let Ok((plugin, handler, payload)) = rmp_serde::from_slice::<(String, String, Vec<u8>)>(&a.payload) else { return };
-            ui::set_from_hub(slot, Some(plugin.clone()));
+        HostAction::Launch { plugin, handler, payload } => {
+            set_launched(slot, Some(plugin.clone()));
             dispatch::run_named_for(&plugin, &handler, &payload, slot);
         }
         _ => {}
@@ -769,11 +962,55 @@ hidden = true
         assert_eq!(a.handler, "@csrs:launch");
         let (p, h, pl): (String, String, Vec<u8>) = rmp_serde::from_slice(&a.payload).unwrap();
         assert_eq!((p.as_str(), h.as_str(), pl), ("practice", "open", vec![1, 2]));
-        assert_eq!(tag("practice", host_action("hub", &())).handler, "@csrs:hub");
-        let g = resolve_self("admin", host_action("group_self", "maps"));
+        assert_eq!(tag("practice", HostAction::Hub.action()).handler, "@csrs:hub");
+        let g = tag("admin", HostAction::GroupSelf("maps".into()).action());
         assert_eq!(g.handler, "@csrs:group");
         assert_eq!(rmp_serde::from_slice::<(String, String)>(&g.payload).unwrap(), ("admin".to_string(), "maps".to_string()));
-        assert!(matches!(target(Some(&host_action("act_self", &("spray", Vec::<String>::new())))), Target::Action(n) if n == "spray"));
+        assert!(matches!(target(Some(&HostAction::ActSelf { action: "spray".into(), args: Vec::new() }.action())), Target::Action(n) if n == "spray"));
         assert_eq!(slug("Map vote!"), "map_vote");
+    }
+
+    #[test]
+    fn host_actions_round_trip() {
+        use HostAction::*;
+        let s = |x: &str| x.to_string();
+        let all = [
+            ActSelf { action: s("kick"), args: vec![s("#3")] },
+            GroupSelf(s("maps")),
+            Hub,
+            Tab(s("me")),
+            Page(2),
+            Folder(s("modes")),
+            Launch { plugin: s("shop"), handler: s("open"), payload: vec![1, 2] },
+            Hud,
+            Commands,
+            Players,
+            Plugin(s("admin")),
+            Player(7),
+            Group { plugin: s("admin"), group: s("maps") },
+            Act { plugin: s("admin"), action: s("kick"), args: vec![s("#3")] },
+            Pick { value: s("#3"), label: s("Bob") },
+            Skip,
+            FormPick { index: 1, value: s("30m"), label: s("30 min") },
+            FormType(1),
+            Type,
+            Confirm,
+            Replace,
+            Cancel,
+            FormPage(3),
+            Back,
+        ];
+        for a in all {
+            assert_eq!(HostAction::decode(&a.action()), Ok(a.clone()), "{a:?}");
+        }
+        // What the SDK sends (csrs::ui::run_action, open_group, hub_action).
+        let sdk = Action::host(HOST_ACT_SELF, rmp_serde::to_vec(&("kick", vec![s("#3")])).unwrap());
+        assert_eq!(HostAction::decode(&sdk), Ok(ActSelf { action: s("kick"), args: vec![s("#3")] }));
+        assert_eq!(HostAction::decode(&Action::host(HOST_GROUP_SELF, rmp_serde::to_vec("maps").unwrap())), Ok(GroupSelf(s("maps"))));
+        assert_eq!(HostAction::decode(&Action::host(HOST_HUB, rmp_serde::to_vec(&()).unwrap())), Ok(Hub));
+        // A bad payload or name is an error, not a silent no-op.
+        assert!(HostAction::decode(&Action::host("act", vec![1])).is_err());
+        assert!(HostAction::decode(&Action::host("view", Vec::new())).is_err());
+        assert!(HostAction::decode(&Action { handler: s("open"), payload: Vec::new() }).is_err());
     }
 }

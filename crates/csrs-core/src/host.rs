@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use csrs_abi::*;
 
 use crate::ffi;
+use crate::ui::is_hud_layout;
 use crate::state::{self, Paths, Timer, with_core, with_stores};
 
 pub static PATHS: OnceLock<Paths> = OnceLock::new();
@@ -507,11 +508,28 @@ pub(crate) fn gamedata_fn(name: &str) -> Option<usize> {
     with_core(|c| c.gamedata.address(name)).flatten()
 }
 
-unsafe extern "C" fn h_entity_create(classname: Str) -> *mut c_void {
+/// A new entity of a class, not spawned yet (null if the game can't make one).
+pub(crate) fn create_entity(classname: &str) -> *mut c_void {
     let Some(f) = gamedata_fn("UTIL_CreateEntityByName") else { return std::ptr::null_mut() };
     let f: unsafe extern "C" fn(*const std::ffi::c_char, i32) -> *mut c_void = unsafe { std::mem::transmute(f) };
-    let c = ffi::cstring(unsafe { s(classname) });
+    let c = ffi::cstring(classname);
     unsafe { f(c.as_ptr(), -1) }
+}
+
+/// Spawns a created entity with its keyvalues.
+pub(crate) fn spawn_entity(entity: *mut c_void, pairs: &[(&str, &str)]) -> bool {
+    let Some(f) = gamedata_fn("CBaseEntity_DispatchSpawn") else { return false };
+    if entity.is_null() {
+        return false;
+    }
+    let owned: Vec<(std::ffi::CString, std::ffi::CString)> = pairs.iter().map(|(k, v)| (ffi::cstring(k), ffi::cstring(v))).collect();
+    let k: Vec<*const std::ffi::c_char> = owned.iter().map(|(k, _)| k.as_ptr()).collect();
+    let v: Vec<*const std::ffi::c_char> = owned.iter().map(|(_, v)| v.as_ptr()).collect();
+    unsafe { ffi::shim_dispatch_spawn_kv(f as *mut c_void, entity, k.as_ptr(), v.as_ptr(), k.len() as i32) }
+}
+
+unsafe extern "C" fn h_entity_create(classname: Str) -> *mut c_void {
+    create_entity(unsafe { s(classname) })
 }
 
 unsafe extern "C" fn h_entity_spawn(entity: *mut c_void) -> bool {
@@ -546,7 +564,7 @@ unsafe extern "C" fn h_entity_accept_input(entity: *mut c_void, input: Str, acti
 
 unsafe extern "C" fn h_menu_open(plugin: u32, slot: i32, spec: Bytes) -> bool {
     let Some(pk) = state::plugin_key(plugin) else { return false };
-    match rmp_serde::from_slice::<crate::menus::MenuSpec>(unsafe { spec.as_slice() }) {
+    match rmp_serde::from_slice::<csrs_abi::ui::ChatMenu>(unsafe { spec.as_slice() }) {
         Ok(spec) => crate::menus::open(slot, pk, spec),
         Err(e) => {
             crate::log::line("error", &pk, &format!("invalid menu: {e}"));
@@ -641,20 +659,11 @@ unsafe extern "C" fn h_entity_set_name(entity: *mut c_void, name: Str) {
 }
 
 unsafe extern "C" fn h_entity_spawn_kv(entity: *mut c_void, keys: Bytes) -> bool {
-    let Some(f) = gamedata_fn("CBaseEntity_DispatchSpawn") else { return false };
-    if entity.is_null() {
-        return false;
-    }
     let Ok(pairs) = rmp_serde::from_slice::<Vec<(String, String)>>(unsafe { keys.as_slice() }) else { return false };
-    let owned: Vec<(std::ffi::CString, std::ffi::CString)> = pairs.iter().map(|(k, v)| (ffi::cstring(k), ffi::cstring(v))).collect();
-    let k: Vec<*const std::ffi::c_char> = owned.iter().map(|(k, _)| k.as_ptr()).collect();
-    let v: Vec<*const std::ffi::c_char> = owned.iter().map(|(_, v)| v.as_ptr()).collect();
-    unsafe { ffi::shim_dispatch_spawn_kv(f as *mut c_void, entity, k.as_ptr(), v.as_ptr(), k.len() as i32) }
+    let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    spawn_entity(entity, &pairs)
 }
 
-fn is_hud_layout(layout: *mut c_void) -> bool {
-    !layout.is_null() && unsafe { ffi::from_cstr(ffi::shim_entity_classname(layout)) } == "custom_hud_layout"
-}
 
 unsafe extern "C" fn h_hud_set_class(layout: *mut c_void, slot: i32, panel: Str, class: Str, status: i32) -> bool {
     if !is_hud_layout(layout) {
