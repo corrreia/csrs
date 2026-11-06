@@ -502,7 +502,7 @@ fn read_manifest(handle: *mut c_void, key: &str) -> Result<Manifest, String> {
 
 /// Installed as a compiled library rather than source the server builds.
 pub fn is_binary(source: &Path) -> bool {
-    if source.is_dir() { csrs_build::package::folder_entry(source).is_none() } else { source.extension().is_some_and(|x| x == "so") }
+    if source.is_dir() { csrs_build::plugin::folder_entry(source).is_none() } else { source.extension().is_some_and(|x| x == "so") }
 }
 
 fn dlerror() -> String {
@@ -625,7 +625,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
         Ok(o) => o,
         Err(OpenError::Failed(e)) => {
             log::error(&format!("failed to load plugin '{key}': {e}"));
-            crate::link::event("plugin.failed", serde_json::json!({"plugin": key, "error": e}));
+            crate::link::event(csrs_ipc::event::kind::PLUGIN_FAILED, &csrs_ipc::event::PluginFailed { plugin: key.to_string(), error: e.clone() });
             with_core(|core| {
                 core.plugins.blocked.remove(key);
                 core.plugins.errors.insert(key.to_string(), e.clone())
@@ -731,7 +731,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
         if let Err(e) = dispatch::try_invoke(&t, &mut call, "on_load") {
             let e = format!("on_load failed: {e}");
             log::error(&format!("plugin '{key}' unloaded: {e}"));
-            crate::link::event("plugin.failed", serde_json::json!({"plugin": key, "error": e}));
+            crate::link::event(csrs_ipc::event::kind::PLUGIN_FAILED, &csrs_ipc::event::PluginFailed { plugin: key.to_string(), error: e.clone() });
             unload_with_dependents(key);
             with_core(|core| core.plugins.errors.insert(key.to_string(), e.clone()));
             retry_blocked();
@@ -741,7 +741,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     // Its settings' console variables (types and secrets from the plugin itself).
     crate::settings::adopt(key);
     let version = with_core(|c| c.plugins.get(key).map(|p| p.version.clone())).flatten().unwrap_or_default();
-    crate::link::event("plugin.loaded", serde_json::json!({"plugin": key, "version": version, "reload": is_reload}));
+    crate::link::event(csrs_ipc::event::kind::PLUGIN_LOADED, &csrs_ipc::event::PluginLoaded { plugin: key.to_string(), version, reload: is_reload });
     crate::hub::forget_shown();
     remember_for_crashes();
     retry_blocked();

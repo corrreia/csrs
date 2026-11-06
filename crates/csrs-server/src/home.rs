@@ -94,11 +94,14 @@ impl Home {
     pub fn name(&self) -> &str {
         &self.cfg.server.name
     }
-    /// `<install>/game`
+    /// The instance folder as the core sees it too.
+    pub fn layout(&self) -> csrs_ipc::layout::Instance {
+        csrs_ipc::layout::Instance::new(&self.instance)
+    }
+    /// The game folder (holding `bin/` and `csgo/`).
     pub fn game(&self) -> PathBuf {
         self.install.join("game")
     }
-    /// `<install>/game/csgo`
     pub fn csgo(&self) -> PathBuf {
         self.game().join("csgo")
     }
@@ -106,22 +109,22 @@ impl Home {
         self.game().join("bin/linuxsteamrt64/cs2")
     }
     pub fn plugins(&self) -> PathBuf {
-        self.instance.join("plugins")
+        self.layout().plugins()
     }
     pub fn configs(&self) -> PathBuf {
-        self.instance.join("configs")
+        self.layout().configs()
     }
     pub fn data(&self) -> PathBuf {
-        self.instance.join("data")
+        self.layout().data()
     }
     pub fn cache(&self) -> PathBuf {
-        self.instance.join("cache")
+        self.layout().cache()
     }
     pub fn logs(&self) -> PathBuf {
-        self.instance.join("logs")
+        self.layout().logs()
     }
     pub fn backups(&self) -> PathBuf {
-        self.instance.join("backups")
+        self.layout().backups()
     }
     /// The instance's cfg folder, linked as `game/csgo/cfg/csrs-<name>`.
     pub fn cfg_dir(&self) -> PathBuf {
@@ -244,7 +247,7 @@ pub fn import_old(home: &Home, old: &Path) -> Result<String, String> {
     for (from, to) in [("plugins", home.plugins()), ("configs", home.configs()), ("data", home.data()), ("backups", home.backups())] {
         let src = old.join(from);
         if src.is_dir() {
-            let n = copy_dir(&src, &to).map_err(|e| format!("{}: {e}", src.display()))?;
+            let n = crate::util::copy_dir(&src, &to).map_err(|e| format!("{}: {e}", src.display()))?;
             out += &format!("imported {n} file(s) from {}\n", src.display());
         }
     }
@@ -252,37 +255,12 @@ pub fn import_old(home: &Home, old: &Path) -> Result<String, String> {
     if let Ok(rd) = std::fs::read_dir(old.join("logs")) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with("crash-") {
+            if csrs_ipc::layout::crash::time_of(&name).is_some() {
                 let _ = std::fs::copy(e.path(), home.logs().join(&name));
             }
         }
     }
     Ok(out)
-}
-
-/// Copies a tree (files and folders; symlinks as links). Returns the number of files.
-pub fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<usize> {
-    std::fs::create_dir_all(dst)?;
-    let mut n = 0;
-    for e in std::fs::read_dir(src)? {
-        let e = e?;
-        let (s, d) = (e.path(), dst.join(e.file_name()));
-        let ft = e.file_type()?;
-        if ft.is_dir() {
-            if e.file_name() == "target" {
-                continue; // build output
-            }
-            n += copy_dir(&s, &d)?;
-        } else if ft.is_symlink() {
-            let t = std::fs::read_link(&s)?;
-            let _ = std::fs::remove_file(&d);
-            std::os::unix::fs::symlink(t, &d)?;
-        } else {
-            std::fs::copy(&s, &d)?;
-            n += 1;
-        }
-    }
-    Ok(n)
 }
 
 #[cfg(test)]

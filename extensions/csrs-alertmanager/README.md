@@ -21,13 +21,15 @@ config = { url = "http://alertmanager:9093", labels = { team = "cs2" } }
 | `CsrsNotLoaded` | critical | `csrs.not_loaded` | `server.started` |
 | `CS2UpdateFailed` | critical | `update.finished` with `ok: false` | `update.finished` with `ok: true` |
 | `CsrsPluginQuarantined` (label `plugin`) | warning | `plugin.quarantined` | expires after `quarantine_hours` |
-| `CsrsUpgradeRolledBack` (label `package`) | warning | `upgrade.rolled_back` | expires after `rollback_hours` |
+| `CsrsUpgradeRolledBack` (label `package`) | critical | `upgrade.rolled_back` | expires after `rollback_hours` |
 
-Every alert has the labels `alertname`, `severity`, `service="csrs"`,
+The severity is the event's in `csrs_ext::summary` (what every notifier
+uses). Every alert has the labels `alertname`, `severity`, `service="csrs"`,
 `instance` (the csrs instance) and your `labels`; annotations `summary` and
 `description`. Firing alerts are resent every `resend` seconds; resolved ones
 are sent once with `endsAt` = now. Active alerts are kept in the extension's
-state folder, so restarting it doesn't lose them.
+state folder, so restarting it doesn't lose them (a file it can't read is set
+aside, not overwritten).
 
 ## Config
 

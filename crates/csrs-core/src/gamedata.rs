@@ -17,7 +17,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use csrs_gamedata::{GamedataFile, PREPARED_FILE, PreparedFile, Source};
+use csrs_gamedata::{CORE_LABEL, GamedataFile, PREPARED_FILE, PreparedFile, Source};
+use csrs_ipc::layout::package;
 
 use crate::memory::Module;
 use crate::state::{Config, Core, Paths};
@@ -37,20 +38,20 @@ pub struct GameData {
     pub feed_status: String,
 }
 
-/// The CS2 build id (`?` if unknown); `root` = `game/csgo/addons/csrs`.
+/// The CS2 build id (`?` if unknown); `root` = the core's folder in the game.
 pub fn cs2_build(root: &Path) -> String {
-    root.ancestors().nth(3).map(csrs_gamedata::build_id).unwrap_or_else(|| "?".into())
+    package::game_of_core(root).map(csrs_gamedata::build_id).unwrap_or_else(|| "?".into())
 }
 
-/// At core load: `gamedata/gamedata.json` with the supervisor's fixes for this CS2 build.
+/// At core load: the package's gamedata with the supervisor's fixes for this CS2 build.
 pub fn load_for_startup(paths: &Paths, _cfg: &Config) -> GameData {
-    let mut gamedata = GameData::load(&paths.root.join("gamedata").join("gamedata.json")).unwrap_or_else(|e| {
+    let mut gamedata = GameData::load(&paths.root.join(package::GAMEDATA)).unwrap_or_else(|e| {
         crate::log::error(&format!("gamedata: {e}"));
         GameData::default()
     });
     let build = cs2_build(&paths.root);
     let prepared = paths.cache.join(PREPARED_FILE);
-    let fixed = gamedata.apply_prepared(&prepared, &build, "core");
+    let fixed = gamedata.apply_prepared(&prepared, &build, CORE_LABEL);
     if fixed > 0 {
         crate::log::info(&format!("gamedata: {fixed} signature(s) fixed for CS2 build {build} (prepared by the supervisor from the feed)"));
     }
@@ -134,7 +135,7 @@ impl GameData {
     }
 
     /// Uses the feed fixes the supervisor prepared for this CS2 build for the
-    /// file `label` (`core` or a plugin's folder name), each only if it matches
+    /// file `label` ([`CORE_LABEL`] or a plugin's folder name), each only if it matches
     /// exactly once in the running game too. Returns how many.
     pub fn apply_prepared(&mut self, path: &Path, build: &str, label: &str) -> usize {
         let Some(prepared) = PreparedFile::load(path) else {
@@ -208,6 +209,15 @@ impl GameData {
     }
 }
 
+/// The supervisor's check after an update or upgrade: every signature resolves.
+pub fn check() -> csrs_ipc::CheckReport {
+    crate::state::with_core(|c| {
+        let missing = c.gamedata.missing().len();
+        csrs_ipc::CheckReport { ok: missing == 0, text: c.gamedata.describe() }
+    })
+    .unwrap_or_else(|| csrs_ipc::CheckReport { ok: false, text: "the core isn't ready".into() })
+}
+
 /// `cr_gamedata [update]`.
 pub fn command(args: &[String]) -> String {
     if args.first().is_some_and(|a| a.eq_ignore_ascii_case("update")) {
@@ -215,7 +225,6 @@ pub fn command(args: &[String]) -> String {
     }
     crate::state::with_core(|c| c.gamedata.describe()).unwrap_or_default()
 }
-
 
 #[cfg(test)]
 mod tests {

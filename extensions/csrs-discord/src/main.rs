@@ -1,35 +1,19 @@
 //! csrs-discord: Discord webhook messages for what happens on the server.
 
-use std::time::Duration;
-
 use csrs_ext::summary::{self, Severity, describe, truncate};
-use csrs_ext::{Client, Event, http::Http, log};
+use csrs_ext::{Client, Event, OrExit, http::Http, log};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const DEFAULT_TYPES: &[&str] = &[
-    "server.crashed",
-    "server.hung",
-    "server.started",
-    "csrs.not_loaded",
-    "plugin.quarantined",
-    "restart.scheduled",
-    "update.available",
-    "update.finished",
-    "upgrade.finished",
-    "upgrade.rolled_back",
-    "match.ended",
-];
-
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone)]
 #[serde(default)]
 struct Config {
     /// Name of the secret file with the webhook URL (required).
     webhook: String,
     /// Who to ping for serious events: a role id, `here`, `everyone`, or a raw mention like `<@123>`.
     mention: String,
-    /// Event types that ping `mention`.
-    mention_on: Vec<String>,
+    /// Event types that ping `mention` (unset: the critical ones, see `csrs_ext::summary`).
+    mention_on: Option<Vec<String>>,
     username: String,
     avatar_url: String,
     /// Skip "server is up" after a plain first start.
@@ -41,7 +25,7 @@ impl Default for Config {
         Config {
             webhook: String::new(),
             mention: String::new(),
-            mention_on: ["server.crashed", "server.hung", "csrs.not_loaded", "upgrade.rolled_back"].iter().map(|s| s.to_string()).collect(),
+            mention_on: None,
             username: "csrs".into(),
             avatar_url: String::new(),
             skip_fresh_starts: true,
@@ -74,7 +58,6 @@ fn mention(m: &str) -> (String, Value) {
     }
 }
 
-/// The webhook body for an event.
 fn message(cfg: &Config, e: &Event) -> Value {
     let s = describe(e);
     let fields: Vec<Value> = s
@@ -98,7 +81,10 @@ fn message(cfg: &Config, e: &Event) -> Value {
     if !e.instance.is_empty() {
         embed["footer"] = json!({"text": format!("server: {}", e.instance)});
     }
-    let ping = csrs_ext::matches_any(&cfg.mention_on, &e.kind);
+    let ping = match &cfg.mention_on {
+        Some(types) => csrs_ext::matches_any(types, &e.kind),
+        None => s.severity == Severity::Critical,
+    };
     let (content, allowed) = if ping { mention(&cfg.mention) } else { (String::new(), json!({"parse": []})) };
     let mut body = json!({"username": cfg.username, "content": content, "embeds": [embed], "allowed_mentions": allowed});
     if !cfg.avatar_url.is_empty() {
@@ -107,54 +93,20 @@ fn message(cfg: &Config, e: &Event) -> Value {
     body
 }
 
-/// Seconds Discord asks to wait (body `retry_after`, else the header).
-fn retry_after(r: &csrs_ext::http::Reply) -> Duration {
-    serde_json::from_str::<Value>(&r.body)
-        .ok()
-        .and_then(|v| v.get("retry_after").and_then(Value::as_f64))
-        .map(Duration::from_secs_f64)
-        .or(r.retry_after)
-        .unwrap_or(Duration::from_secs(2))
-        .min(Duration::from_secs(120))
-}
-
 fn main() {
-    let client = Client::from_env().unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
-    let cfg: Config = client.config().unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
-    let url = client.secret("webhook").unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
+    let (client, cfg): (Client, Config) = csrs_ext::start();
+    let url = client.secret("webhook").or_exit();
     let http = Http::default();
+    let types: Vec<&str> = summary::NOTABLE.iter().copied().chain(["match.ended"]).collect();
     log("posting to Discord");
-    let err = client.run(DEFAULT_TYPES, |e| {
+    csrs_ext::stop(client.run(&types, |e| {
         if cfg.skip_fresh_starts && summary::routine_start(e) {
             return Ok(());
         }
         let body = message(&cfg, e);
-        for _ in 0..5 {
-            let r = http.post_json(&url, &[], &body)?;
-            if r.ok() {
-                return Ok(());
-            }
-            if r.status == 429 {
-                let wait = retry_after(&r);
-                log(&format!("Discord rate limit: waiting {:.1}s", wait.as_secs_f64()));
-                std::thread::sleep(wait);
-                continue;
-            }
-            return Err(format!("Discord answered HTTP {}: {}", r.status, truncate(r.body.trim(), 200)));
-        }
-        Err("still rate limited".into())
-    });
-    log(&format!("stopped: {err}"));
-    std::process::exit(1);
+        // Discord's rate limits answer 429 with a Retry-After.
+        csrs_ext::http::with_retries(5, || http.post_json(&url, &[], &body))?.into_result("Discord").map(drop)
+    }))
 }
 
 #[cfg(test)]
@@ -168,6 +120,10 @@ mod tests {
     #[test]
     fn crash_message() {
         let cfg = Config { mention: "1234".into(), ..Default::default() };
+        let failed = message(&cfg, &ev("update.finished", json!({"ok": false})));
+        assert_eq!(failed["content"], "<@&1234>", "every critical event pings by default");
+        let only = Config { mention_on: Some(vec!["server.hung".into()]), ..cfg.clone() };
+        assert_eq!(message(&only, &ev("server.crashed", json!({})))["content"], "");
         let m = message(&cfg, &ev("server.crashed", json!({"plugin": "practice", "signal": "SIGSEGV", "report": "/x/logs/crash-1.txt"})));
         assert_eq!(m["content"], "<@&1234>");
         assert_eq!(m["allowed_mentions"]["roles"][0], "1234");
@@ -195,7 +151,5 @@ mod tests {
         let long = "x".repeat(5000);
         let m = message(&Config::default(), &ev("match.ended", json!({"log": long})));
         assert_eq!(m["embeds"][0]["fields"][0]["value"].as_str().unwrap().chars().count(), 300);
-        let r = csrs_ext::http::Reply { status: 429, retry_after: None, body: r#"{"retry_after": 1.5}"#.into() };
-        assert_eq!(retry_after(&r), Duration::from_millis(1500));
     }
 }

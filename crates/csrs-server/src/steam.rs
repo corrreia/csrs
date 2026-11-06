@@ -211,7 +211,7 @@ pub fn app_update(home: &Home, validate: bool, line: &mut dyn FnMut(&str)) -> Re
 
 /// Steam's answer for this `PatchVersion`: `Ok(None)` = up to date, `Ok(Some(required))` = outdated.
 pub fn outdated(app: u32, patch_version: &str) -> Result<Option<String>, String> {
-    let url = format!("https://api.steampowered.com/ISteamApps/UpToDateCheck/v1/?appid={app}&version={}", crate::http::encode(patch_version));
+    let url = format!("https://api.steampowered.com/ISteamApps/UpToDateCheck/v1/?appid={app}&version={}", csrs_ipc::url::encode(patch_version));
     let text = get_text(&url, 20)?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("UpToDateCheck: {e}"))?;
     let r = &v["response"];

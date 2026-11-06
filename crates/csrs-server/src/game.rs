@@ -3,9 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
+use csrs_ipc::layout::package;
+
 use crate::home::Home;
 
-const METAMOD_LINE: &str = "csgo/addons/metamod";
+/// Metamod's search path in gameinfo.gi.
+pub const METAMOD_LINE: &str = "csgo/addons/metamod";
 
 /// Puts Metamod's search path into gameinfo.gi (CS2 updates remove it).
 /// Returns whether the file changed. Line endings are kept (the file is CRLF).
@@ -14,7 +17,7 @@ pub fn patch_gameinfo(csgo: &Path) -> Result<bool, String> {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     match add_metamod(&text) {
         Some(new) => {
-            crate::util::write_atomic(&path, new.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+            csrs_util::fs::write_atomic(&path, new.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
             Ok(true)
         }
         None => Ok(false),
@@ -31,7 +34,7 @@ pub fn unpatch_gameinfo(csgo: &Path) -> Result<bool, String> {
     if new == text {
         return Ok(false);
     }
-    crate::util::write_atomic(&path, new.as_bytes()).map_err(|e| e.to_string())?;
+    csrs_util::fs::write_atomic(&path, new.as_bytes()).map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -70,11 +73,6 @@ pub fn build_id(install: &Path, app: u32) -> Option<String> {
     })
 }
 
-/// The csrs package's version (its `VERSION` file).
-pub fn package_version(pkg: &Path) -> Option<String> {
-    std::fs::read_to_string(pkg.join("VERSION")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-}
-
 fn relink(link: &Path, target: &Path) -> std::io::Result<()> {
     if let Ok(cur) = std::fs::read_link(link)
         && cur == target
@@ -84,7 +82,7 @@ fn relink(link: &Path, target: &Path) -> std::io::Result<()> {
     if link.symlink_metadata().is_ok() {
         if link.is_dir() && !link.symlink_metadata()?.file_type().is_symlink() {
             // An old manual install in the way: keep it aside.
-            let aside = link.with_file_name(format!("{}.old-{}", link.file_name().unwrap().to_string_lossy(), crate::util::unix_now()));
+            let aside = link.with_file_name(format!("{}.old-{}", link.file_name().unwrap().to_string_lossy(), csrs_util::time::unix_secs()));
             std::fs::rename(link, aside)?;
         } else {
             std::fs::remove_file(link)?;
@@ -103,14 +101,14 @@ pub fn link(home: &Home) -> Result<(), String> {
         return Err(format!("CS2 is not installed at {} (run `csrs server install`)", home.install.display()));
     }
     let pkg = home.csrs_current();
-    if !pkg.join("addons/csrs/bin/linuxsteamrt64/csrs.so").exists() {
-        return Err(format!("no csrs package at {} (run `csrs server install` or `csrs server upgrade csrs --from <dir>`)", pkg.display()));
+    if !package::library(&pkg).exists() {
+        return Err(format!("no csrs package at {} (run `csrs server install` or `csrs server upgrade --from <dir>`)", pkg.display()));
     }
     let e = |what: &str, err: std::io::Error| format!("{what}: {err}");
-    relink(&csgo.join("addons/csrs"), &pkg.join("addons/csrs")).map_err(|x| e("addons/csrs", x))?;
-    let vdf_dir = csgo.join("addons/metamod");
-    std::fs::create_dir_all(&vdf_dir).map_err(|x| e("addons/metamod", x))?;
-    std::fs::copy(pkg.join("addons/metamod/csrs.vdf"), vdf_dir.join("csrs.vdf")).map_err(|x| e("csrs.vdf", x))?;
+    relink(&home.game().join(package::CORE_IN_GAME), &package::core(&pkg)).map_err(|x| e(package::CORE, x))?;
+    let vdf = csgo.join(package::METAMOD_VDF);
+    std::fs::create_dir_all(vdf.parent().unwrap_or(&csgo)).map_err(|x| e("addons/metamod", x))?;
+    std::fs::copy(pkg.join(package::METAMOD_VDF), &vdf).map_err(|x| e(package::METAMOD_VDF, x))?;
     relink(&csgo.join("cfg").join(format!("csrs-{}", home.name())), &home.cfg_dir()).map_err(|x| e("cfg link", x))?;
     Ok(())
 }
@@ -127,7 +125,7 @@ pub fn write_addons_cfg(home: &Home) -> Result<(), String> {
     }
     let dir = home.csgo().join("cfg/multiaddonmanager");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    crate::util::write_atomic(&dir.join("multiaddonmanager.cfg"), text.as_bytes()).map_err(|e| e.to_string())
+    csrs_util::fs::write_atomic(&dir.join("multiaddonmanager.cfg"), text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// How the game is started.

@@ -1,22 +1,9 @@
 //! csrs-ntfy: phone notifications through ntfy (https://ntfy.sh or your own server).
 
 use csrs_ext::summary::{self, Severity, describe, truncate};
-use csrs_ext::{Client, Event, http::Http, log};
+use csrs_ext::{Client, Event, OrExit, http::Http, log};
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-const DEFAULT_TYPES: &[&str] = &[
-    "server.crashed",
-    "server.hung",
-    "server.started",
-    "csrs.not_loaded",
-    "plugin.quarantined",
-    "restart.scheduled",
-    "update.available",
-    "update.finished",
-    "upgrade.finished",
-    "upgrade.rolled_back",
-];
 
 #[derive(Deserialize, Debug)]
 #[serde(default)]
@@ -77,41 +64,19 @@ fn publish(cfg: &Config, topic: &str, e: &Event) -> Value {
 }
 
 fn main() {
-    let client = Client::from_env().unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
-    let cfg: Config = client.config().unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
-    let topic = client.secret("topic").unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
-    let mut headers = Vec::new();
-    if !cfg.token.is_empty() {
-        match client.secret("token") {
-            Ok(t) => headers.push(("Authorization".to_string(), format!("Bearer {t}"))),
-            Err(e) => {
-                log(&e.0);
-                std::process::exit(2);
-            }
-        }
-    }
+    let (client, cfg): (Client, Config) = csrs_ext::start();
+    let topic = client.secret("topic").or_exit();
+    let headers: Vec<(String, String)> = client.optional_secret("token").or_exit().map(|t| csrs_ext::http::bearer(&t)).into_iter().collect();
     let url = cfg.server.trim_end_matches('/').to_string();
     let http = Http::default();
     log(&format!("publishing to {url}"));
-    let err = client.run(DEFAULT_TYPES, |e| {
+    csrs_ext::stop(client.run(summary::NOTABLE, |e| {
         if cfg.skip_fresh_starts && summary::routine_start(e) {
             return Ok(());
         }
         let body = publish(&cfg, &topic, e);
-        let r = csrs_ext::http::with_retries(4, || http.post_json(&url, &headers, &body))?;
-        if r.ok() { Ok(()) } else { Err(format!("ntfy answered HTTP {}: {}", r.status, truncate(r.body.trim(), 200))) }
-    });
-    log(&format!("stopped: {err}"));
-    std::process::exit(1);
+        csrs_ext::http::with_retries(4, || http.post_json(&url, &headers, &body))?.into_result("ntfy").map(drop)
+    }))
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use csrs_build::package::SourceKind;
+use csrs_build::plugin::{SourceKind, rust_files};
 
 /// (code pattern, capability, what to call it in messages)
 const PATTERNS: &[(&str, &str, &str)] = &[
@@ -50,24 +50,6 @@ const PATTERNS: &[(&str, &str, &str)] = &[
     (".events().publish(", "events", "ctx.events().publish"),
 ];
 
-fn sources(path: &Path, kind: SourceKind, out: &mut Vec<String>) {
-    match kind {
-        SourceKind::SingleFile => out.extend(std::fs::read_to_string(path).ok()),
-        _ => {
-            let Ok(rd) = std::fs::read_dir(path) else { return };
-            for e in rd.flatten() {
-                let p = e.path();
-                let name = e.file_name().to_string_lossy().into_owned();
-                if p.is_dir() && !matches!(name.as_str(), "target" | "data" | "lang") && !name.starts_with('.') {
-                    sources(&p, kind, out);
-                } else if name.ends_with(".rs") {
-                    out.extend(std::fs::read_to_string(&p).ok());
-                }
-            }
-        }
-    }
-}
-
 /// Marks a line the check should not count (e.g. a call that is refused on purpose).
 pub const IGNORE: &str = "csrs-check: ignore";
 
@@ -100,9 +82,7 @@ fn code_only(text: &str) -> String {
 
 /// Capabilities the code seems to use: (capability, an example of why).
 pub fn capabilities(path: &Path, kind: SourceKind) -> Vec<(String, String)> {
-    let mut texts = Vec::new();
-    sources(path, kind, &mut texts);
-    let code: Vec<String> = texts.iter().map(|t| code_only(t)).collect();
+    let code: Vec<String> = rust_files(path, kind).iter().filter_map(|f| std::fs::read_to_string(f).ok()).map(|t| code_only(&t)).collect();
     let mut out: Vec<(String, String)> = Vec::new();
     for (pattern, cap, what) in PATTERNS {
         if code.iter().any(|c| c.contains(pattern)) && !out.iter().any(|(c, _)| c == cap) {

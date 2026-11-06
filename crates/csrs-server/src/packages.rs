@@ -6,7 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::home::{Home, copy_dir};
+use csrs_ipc::layout::package;
+
+use crate::home::Home;
+use crate::util::copy_dir;
 
 fn csrs_dir(home: &Home) -> PathBuf {
     home.packages.join("csrs")
@@ -32,6 +35,11 @@ fn set_link(dir: &Path, name: &str, version: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, dir.join(name))
 }
 
+/// A package's version (its `VERSION` file).
+fn version_of(pkg: &Path) -> Option<String> {
+    std::fs::read_to_string(pkg.join(package::VERSION)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// Unpacks a csrs package (a folder like `build/package`, or a .tar.gz of one)
 /// as a new version and makes it current. Returns (version, previous version).
 pub fn install_csrs(home: &Home, from: &Path) -> Result<(String, Option<String>), String> {
@@ -50,17 +58,16 @@ pub fn install_csrs(home: &Home, from: &Path) -> Result<(String, Option<String>)
     } else {
         std::fs::read_dir(&staging).ok().and_then(|mut rd| rd.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.join("addons").is_dir()))).unwrap_or(staging.clone())
     };
-    let so = root.join("addons/csrs/bin/linuxsteamrt64/csrs.so");
-    if !so.exists() || !root.join("addons/metamod/csrs.vdf").exists() {
+    if !package::library(&root).exists() || !root.join(package::METAMOD_VDF).exists() {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!("{} is not a csrs package (no addons/csrs/bin/linuxsteamrt64/csrs.so and addons/metamod/csrs.vdf)", from.display()));
+        return Err(format!("{} is not a csrs package (no {}/{} and {})", from.display(), package::CORE, package::LIBRARY, package::METAMOD_VDF));
     }
-    let version = crate::game::package_version(&root).unwrap_or_else(|| format!("dev-{}", crate::util::unix_now()));
+    let version = version_of(&root).unwrap_or_else(|| format!("dev-{}", csrs_util::time::unix_secs()));
     let target = dir.join(&version);
     let current = csrs_current(home);
     if current.as_deref() == Some(version.as_str()) {
         // Same version again (a dev build without a new VERSION): replace it under a new name.
-        let v2 = format!("{version}-{}", crate::util::unix_now());
+        let v2 = format!("{version}-{}", csrs_util::time::unix_secs());
         return finish(home, &dir, &root, &staging, &v2, current);
     }
     if target.exists() {
@@ -191,7 +198,7 @@ pub fn mam_url(version: &str, runtime: &str) -> String {
 
 /// Downloads (once) and copies a package's `addons/` into the game.
 fn install_into_game(home: &Home, name: &str, version: &str, url: &str, log: &mut dyn FnMut(&str)) -> Result<bool, String> {
-    if installed(home, name).as_deref() == Some(version) && home.csgo().join("addons").join(if name == "metamod" { "metamod" } else { "multiaddonmanager" }).is_dir() {
+    if installed(home, name).as_deref() == Some(version) && home.csgo().join("addons").join(name).is_dir() {
         return Ok(false);
     }
     let dir = home.packages.join(name).join(version);
@@ -229,11 +236,11 @@ mod tests {
     use super::*;
 
     fn fake_package(dir: &Path, version: &str) {
-        std::fs::create_dir_all(dir.join("addons/csrs/bin/linuxsteamrt64")).unwrap();
-        std::fs::create_dir_all(dir.join("addons/metamod")).unwrap();
-        std::fs::write(dir.join("addons/csrs/bin/linuxsteamrt64/csrs.so"), version).unwrap();
-        std::fs::write(dir.join("addons/metamod/csrs.vdf"), "x").unwrap();
-        std::fs::write(dir.join("VERSION"), version).unwrap();
+        std::fs::create_dir_all(package::library(dir).parent().unwrap()).unwrap();
+        std::fs::create_dir_all(dir.join(package::METAMOD_VDF).parent().unwrap()).unwrap();
+        std::fs::write(package::library(dir), version).unwrap();
+        std::fs::write(dir.join(package::METAMOD_VDF), "x").unwrap();
+        std::fs::write(dir.join(package::VERSION), version).unwrap();
     }
 
     #[test]
@@ -244,7 +251,7 @@ mod tests {
         assert_eq!(install_csrs(&h, &src).unwrap(), ("0.1.0+a".into(), None));
         fake_package(&src, "0.1.0+b");
         assert_eq!(install_csrs(&h, &src).unwrap(), ("0.1.0+b".into(), Some("0.1.0+a".into())));
-        assert_eq!(std::fs::read_to_string(h.csrs_current().join("addons/csrs/bin/linuxsteamrt64/csrs.so")).unwrap(), "0.1.0+b");
+        assert_eq!(std::fs::read_to_string(package::library(&h.csrs_current())).unwrap(), "0.1.0+b");
         assert_eq!(rollback_csrs(&h).unwrap(), ("0.1.0+a".into(), "0.1.0+b".into()));
         assert_eq!(csrs_current(&h).as_deref(), Some("0.1.0+a"));
         // b failed: gone, and not the rollback target any more.

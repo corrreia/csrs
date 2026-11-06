@@ -1,101 +1,16 @@
-//! Small helpers: durations, local time, the supervisor's own log, files.
+//! The supervisor's own helpers: local clock times for schedules, its log,
+//! files (dated logs, trees, locks), console text.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
-/// `"5m"`, `"15s"`, `"2h30m"`, `"1d"`, `"500ms"`; `""`, `"off"` and `"never"` = `None`.
-pub fn parse_duration(s: &str) -> Result<Option<Duration>, String> {
-    let s = s.trim();
-    if s.is_empty() || s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("never") {
-        return Ok(None);
-    }
-    let mut total = Duration::ZERO;
-    let mut num = String::new();
-    let mut chars = s.chars().peekable();
-    let mut any = false;
-    while let Some(c) = chars.next() {
-        if c.is_ascii_digit() || c == '.' {
-            num.push(c);
-            continue;
-        }
-        if c.is_whitespace() {
-            continue;
-        }
-        let mut unit = c.to_string();
-        if c == 'm' && chars.peek() == Some(&'s') {
-            unit.push(chars.next().unwrap());
-        }
-        let n: f64 = num.parse().map_err(|_| format!("'{s}': expected a number before '{unit}'"))?;
-        num.clear();
-        let secs = match unit.as_str() {
-            "ms" => n / 1000.0,
-            "s" => n,
-            "m" => n * 60.0,
-            "h" => n * 3600.0,
-            "d" => n * 86400.0,
-            _ => return Err(format!("'{s}': unknown unit '{unit}' (use ms, s, m, h, d)")),
-        };
-        total += Duration::from_secs_f64(secs);
-        any = true;
-    }
-    if !num.is_empty() {
-        // A bare number means seconds.
-        total += Duration::from_secs_f64(num.parse().map_err(|_| format!("'{s}' is not a duration"))?);
-        any = true;
-    }
-    if !any {
-        return Err(format!("'{s}' is not a duration"));
-    }
-    Ok(Some(total))
-}
+use csrs_util::time::{local, local_now, unix_secs};
 
-pub fn format_duration(d: Duration) -> String {
-    let s = d.as_secs();
-    if s == 0 {
-        return format!("{}ms", d.as_millis());
-    }
-    let (h, m, sec) = (s / 3600, (s % 3600) / 60, s % 60);
-    let mut out = String::new();
-    if h > 0 {
-        out += &format!("{h}h");
-    }
-    if m > 0 {
-        out += &format!("{m}m");
-    }
-    if sec > 0 || out.is_empty() {
-        out += &format!("{sec}s");
-    }
-    out
-}
-
-pub fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-pub fn unix_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
-/// Local time of `t`: (year, month, day, hour, minute, second, weekday 0=Sunday).
-pub fn local(t: u64) -> (i32, u32, u32, u32, u32, u32, u32) {
-    let tt = t as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&tt, &mut tm) };
-    (tm.tm_year + 1900, tm.tm_mon as u32 + 1, tm.tm_mday as u32, tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32, tm.tm_wday as u32)
-}
-
-/// `20261002`
-pub fn today() -> String {
-    let (y, mo, d, ..) = local(unix_now());
-    format!("{y:04}{mo:02}{d:02}")
-}
-
-/// `2026-10-02 14:03:09`
+/// `2026-10-02 14:03:09` (local time).
 pub fn timestamp(t: u64) -> String {
-    let (y, mo, d, h, mi, s, _) = local(t);
-    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+    local(t as i64).date_time()
 }
 
 /// `"05:00"` → (5, 0).
@@ -110,8 +25,8 @@ pub fn parse_clock(s: &str) -> Result<(u32, u32), String> {
 
 /// The next unix time (after `now`) whose local clock reads `hh:mm`.
 pub fn next_clock(now: u64, (hh, mm): (u32, u32)) -> u64 {
-    let (_, _, _, h, m, s, _) = local(now);
-    let since_midnight = (h * 3600 + m * 60 + s) as i64;
+    let t = local(now as i64);
+    let since_midnight = (t.hour * 3600 + t.minute * 60 + t.second) as i64;
     let target = (hh * 3600 + mm * 60) as i64;
     let mut delta = target - since_midnight;
     if delta <= 0 {
@@ -119,8 +34,8 @@ pub fn next_clock(now: u64, (hh, mm): (u32, u32)) -> u64 {
     }
     // A daylight saving change in between moves the local clock; correct by
     // what it reads then.
-    let (_, _, _, h, m, ..) = local(now + delta as u64);
-    let drift = (target - (h * 3600 + m * 60) as i64 + 43200).rem_euclid(86400) - 43200;
+    let then = local(now as i64 + delta);
+    let drift = (target - (then.hour * 3600 + then.minute * 60) as i64 + 43200).rem_euclid(86400) - 43200;
     delta += drift;
     if delta <= 0 {
         delta += 86400;
@@ -132,24 +47,10 @@ pub fn next_clock(now: u64, (hh, mm): (u32, u32)) -> u64 {
 pub fn in_window(now: u64, window: &str) -> Result<bool, String> {
     let (a, b) = window.split_once('-').ok_or_else(|| format!("'{window}': expected HH:MM-HH:MM"))?;
     let (a, b) = (parse_clock(a)?, parse_clock(b)?);
-    let (_, _, _, h, m, ..) = local(now);
-    let cur = h * 60 + m;
+    let t = local(now as i64);
+    let cur = t.hour * 60 + t.minute;
     let (a, b) = (a.0 * 60 + a.1, b.0 * 60 + b.1);
     Ok(if a <= b { cur >= a && cur < b } else { cur >= a || cur < b })
-}
-
-/// Writes a file atomically (temporary file, sync, rename).
-pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)
 }
 
 /// Removes ANSI escape sequences and carriage returns.
@@ -178,7 +79,7 @@ pub fn strip_ansi(s: &str) -> String {
 /// Deletes `<prefix>YYYYMMDD<suffix>` files in `dir` older than `keep` days.
 pub fn prune_dated(dir: &Path, prefix: &str, suffix: &str, keep_days: u64) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let cutoff = unix_now().saturating_sub(keep_days * 86400);
+    let cutoff = unix_secs().saturating_sub(keep_days * 86400);
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if !(name.starts_with(prefix) && name.ends_with(suffix)) {
@@ -203,11 +104,12 @@ pub fn log_init(dir: &Path) {
 }
 
 pub fn log(level: &str, msg: &str) {
-    let line = format!("{} [{level}] {msg}", timestamp(unix_now()));
+    let now = local_now();
+    let line = format!("{} [{level}] {msg}", now.date_time());
     eprintln!("{line}");
     let mut g = LOG.lock().unwrap_or_else(|p| p.into_inner());
     if let Some((dir, day, file)) = g.as_mut() {
-        let t = today();
+        let t = now.compact_date();
         if *day != t || file.is_none() {
             *file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(format!("supervisor-{t}.log"))).ok();
             *day = t;
@@ -216,6 +118,45 @@ pub fn log(level: &str, msg: &str) {
             let _ = writeln!(f, "{line}");
         }
     }
+}
+
+/// Copies a tree (files and folders; symlinks as links), leaving out `target/`
+/// build folders. Returns the number of files.
+pub fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<usize> {
+    std::fs::create_dir_all(dst)?;
+    let mut n = 0;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let (s, d) = (e.path(), dst.join(e.file_name()));
+        let ft = e.file_type()?;
+        if ft.is_dir() {
+            if e.file_name() == "target" {
+                continue;
+            }
+            n += copy_dir(&s, &d)?;
+        } else if ft.is_symlink() {
+            let t = std::fs::read_link(&s)?;
+            let _ = std::fs::remove_file(&d);
+            std::os::unix::fs::symlink(t, &d)?;
+        } else {
+            std::fs::copy(&s, &d)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Opens (creating) a lock file and takes `flock` `op` on it (`LOCK_EX`,
+/// `LOCK_SH`, with `LOCK_NB` to not wait). The lock lasts as long as the file
+/// stays open. `Ok(None)`: someone else holds it (with `LOCK_NB`).
+pub fn lock_file(path: &Path, op: libc::c_int) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::fd::AsRawFd;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
+    if unsafe { libc::flock(f.as_raw_fd(), op) } != 0 {
+        let e = std::io::Error::last_os_error();
+        return if e.kind() == std::io::ErrorKind::WouldBlock { Ok(None) } else { Err(e) };
+    }
+    Ok(Some(f))
 }
 
 #[macro_export]
@@ -230,29 +171,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn durations() {
-        assert_eq!(parse_duration("5m").unwrap(), Some(Duration::from_secs(300)));
-        assert_eq!(parse_duration("2h30m").unwrap(), Some(Duration::from_secs(9000)));
-        assert_eq!(parse_duration("500ms").unwrap(), Some(Duration::from_millis(500)));
-        assert_eq!(parse_duration("90").unwrap(), Some(Duration::from_secs(90)));
-        assert_eq!(parse_duration("1d").unwrap(), Some(Duration::from_secs(86400)));
-        assert_eq!(parse_duration("").unwrap(), None);
-        assert_eq!(parse_duration("off").unwrap(), None);
-        assert!(parse_duration("5x").is_err());
-        assert!(parse_duration("m").is_err());
-        assert_eq!(format_duration(Duration::from_secs(3725)), "1h2m5s");
-        assert_eq!(format_duration(Duration::from_secs(60)), "1m");
-    }
-
-    #[test]
     fn clocks() {
         assert_eq!(parse_clock("05:00").unwrap(), (5, 0));
         assert!(parse_clock("25:00").is_err());
-        let now = unix_now();
+        let now = unix_secs();
         let five = next_clock(now, (5, 0));
         assert!(five > now && five <= now + 86400);
-        let (_, _, _, h, m, ..) = local(five);
-        assert_eq!((h, m), (5, 0));
+        let t = local(five as i64);
+        assert_eq!((t.hour, t.minute), (5, 0));
         // At 05:00 local time, whatever the time zone and the hour the test runs.
         assert!(in_window(five, "04:00-06:00").unwrap());
         assert!(!in_window(five, "05:01-06:00").unwrap());
@@ -260,6 +186,19 @@ mod tests {
         assert!(in_window(five, "23:00-05:30").unwrap(), "windows wrap past midnight");
         assert!(!in_window(five, "23:00-04:30").unwrap());
         assert!(in_window(five, "x").is_err());
+    }
+
+    #[test]
+    fn locks() {
+        let dir = std::env::temp_dir().join(format!("csrs-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("x.lock");
+        let held = lock_file(&p, libc::LOCK_EX | libc::LOCK_NB).unwrap();
+        assert!(held.is_some());
+        assert!(lock_file(&p, libc::LOCK_EX | libc::LOCK_NB).unwrap().is_none(), "held by the first");
+        drop(held);
+        assert!(lock_file(&p, libc::LOCK_SH | libc::LOCK_NB).unwrap().is_some());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -340,7 +340,7 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
         "plugins" => cmd_plugins(args),
         "perms" => cmd_perms(args),
         "help" => cmd_help(slot),
-        "selftest" => cmd_selftest(),
+        "selftest" => selftest().0,
         "server" => crate::link::command(),
         "restart" => {
             let (when, rest) = match args.first().and_then(|a| csrs_ipc::When::parse(a)) {
@@ -398,11 +398,8 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
 }
 
 /// `cr_selftest`'s text (also the supervisor's check after updates).
-pub fn selftest_text() -> String {
-    cmd_selftest()
-}
-
-fn cmd_selftest() -> String {
+/// `cr_selftest`: the report, and how many checks failed.
+pub fn selftest() -> (String, u32) {
     let mut out = String::from("[csrs] self-test:");
     let mut ok = 0;
     let mut fail = 0;
@@ -446,7 +443,7 @@ fn cmd_selftest() -> String {
     let posted = crate::ffi::post_usermessage("TextMsg", &crate::host::encode_text_msg(3, "csrs selftest"), 0);
     check("usermessage TextMsg (no recipients)", posted, String::new());
     out.push_str(&format!("\n  {ok} passed, {fail} failed"));
-    out
+    (out, fail)
 }
 
 fn cmd_help(slot: i32) -> String {

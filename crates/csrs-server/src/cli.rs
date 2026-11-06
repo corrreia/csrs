@@ -1,9 +1,9 @@
 //! `csrs server ...`: the supervisor's command line. Most commands talk to the
-//! running supervisor over its control socket (`run/supervisor.sock`); `init`,
+//! running supervisor over its control socket (`run/<name>.ctl`); `init`,
 //! `install`, `run`, `systemd`, `config` and `check` work without one.
 
 use std::io::BufRead;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -20,8 +20,9 @@ usage: csrs server [--home <dir>] [--instance <name>] <command>
 setting up
   init [--game <CS2 install>] [--import <old addons/csrs>]
                           make a server home (default ~/csrs, or $CSRS_HOME)
-  install [--package <dir|.tar.gz>] [--validate] [--rust] [--no-game]
+  install [--package <dir|.tar.gz>] [--validate] [--rust] [--no-game] [--force]
                           SteamCMD, CS2, Metamod, MultiAddonManager and csrs
+                          (--force: even while the supervisor runs)
   systemd [--user <name>] print a systemd unit that runs the supervisor
   config                  every setting in effect, and where it comes from
   instances               the servers of this home and their state
@@ -59,18 +60,23 @@ problems
   hold <id> <reason> | release <id>
   extensions              managed extensions and their state";
 
-struct Args {
-    positional: Vec<String>,
-    flags: Vec<String>,
-    values: Vec<(String, String)>,
+/// Command-line arguments: `--name value` for the names in `with_values`,
+/// other `--name` / `-x` as flags, the rest positional; after `--`, `rest`.
+pub struct Args {
+    pub positional: Vec<String>,
+    pub flags: Vec<String>,
+    pub values: Vec<(String, String)>,
+    pub rest: Vec<String>,
 }
 
 impl Args {
-    fn parse(args: &[String], with_values: &[&str]) -> Args {
-        let mut a = Args { positional: Vec::new(), flags: Vec::new(), values: Vec::new() };
+    pub fn parse(args: &[String], with_values: &[&str]) -> Args {
+        let mut a = Args { positional: Vec::new(), flags: Vec::new(), values: Vec::new(), rest: Vec::new() };
         let mut it = args.iter();
         while let Some(x) = it.next() {
-            if let Some(name) = x.strip_prefix("--").or_else(|| x.strip_prefix('-').filter(|n| n.len() == 1)) {
+            if x == "--" {
+                a.rest = it.by_ref().cloned().collect();
+            } else if let Some(name) = x.strip_prefix("--").or_else(|| x.strip_prefix('-').filter(|n| n.len() == 1)) {
                 if with_values.contains(&name) {
                     a.values.push((name.to_string(), it.next().cloned().unwrap_or_default()));
                 } else {
@@ -82,10 +88,10 @@ impl Args {
         }
         a
     }
-    fn flag(&self, n: &str) -> bool {
+    pub fn flag(&self, n: &str) -> bool {
         self.flags.iter().any(|f| f == n)
     }
-    fn value(&self, n: &str) -> Option<&str> {
+    pub fn value(&self, n: &str) -> Option<&str> {
         self.values.iter().rev().find(|(k, _)| k == n).map(|(_, v)| v.as_str())
     }
 }
@@ -121,7 +127,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             home_dir = Some(args.remove(i));
         }
     }
-    let mut instance: Option<String> = std::env::var("CSRS_INSTANCE").ok().filter(|s| !s.is_empty());
+    let mut instance: Option<String> = std::env::var(csrs_ipc::ENV_INSTANCE).ok().filter(|s| !s.is_empty());
     if let Some(i) = args.iter().position(|a| a == "--instance" || a == "-i") {
         args.remove(i);
         if i < args.len() {
@@ -232,7 +238,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let v = call(&load(&root, inst)?, "GET", "/api/supervisor/crashes", None)?;
             print_list(&v["crashes"], |c| {
                 let plugin = c["plugin"].as_str().filter(|p| !p.is_empty()).map(|p| format!(", plugin '{p}'")).unwrap_or_default();
-                format!("{}  {} {}{plugin}, after {}  {}", crate::util::timestamp(c["time"].as_u64().unwrap_or(0)), c["kind"].as_str().unwrap_or(""), c["signal"].as_str().unwrap_or(""), crate::util::format_duration(std::time::Duration::from_secs(c["uptime"].as_u64().unwrap_or(0))), c["report"].as_str().unwrap_or(""))
+                format!("{}  {} {}{plugin}, after {}  {}", crate::util::timestamp(c["time"].as_u64().unwrap_or(0)), c["kind"].as_str().unwrap_or(""), c["signal"].as_str().unwrap_or(""), csrs_util::duration::compact(std::time::Duration::from_secs(c["uptime"].as_u64().unwrap_or(0))), c["report"].as_str().unwrap_or(""))
             }, "no crashes recorded");
             print_list(&v["quarantined"], |q| format!("quarantined: {} ({})", q["plugin"].as_str().unwrap_or(""), q["reason"].as_str().unwrap_or("")), "");
             if v["safe_mode"] == true {
@@ -246,7 +252,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         "extensions" => {
             let v = call(&load(&root, inst)?, "GET", "/api/supervisor/extensions", None)?;
             print_list(&v["extensions"], |e| {
-                let state = if e["running"] == true { format!("running (pid {}, up {})", e["pid"], crate::util::format_duration(std::time::Duration::from_secs(e["uptime"].as_u64().unwrap_or(0)))) } else { format!("NOT running: {}", e["error"].as_str().filter(|s| !s.is_empty()).or(e["last_exit"].as_str()).unwrap_or("")) };
+                let state = if e["running"] == true { format!("running (pid {}, up {})", e["pid"], csrs_util::duration::compact(std::time::Duration::from_secs(e["uptime"].as_u64().unwrap_or(0)))) } else { format!("NOT running: {}", e["error"].as_str().filter(|s| !s.is_empty()).or(e["last_exit"].as_str()).unwrap_or("")) };
                 format!("{}  {state}  restarts {}", e["name"].as_str().unwrap_or(""), e["restarts"])
             }, "no extensions configured ([extensions.<name>] in csrs.toml)");
             Ok(())
@@ -286,7 +292,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let home = load(&root, inst)?;
             let n: usize = a.value("n").and_then(|n| n.parse().ok()).unwrap_or(100);
             if a.flag("supervisor") {
-                let f = home.logs().join(format!("supervisor-{}.log", crate::util::today()));
+                let f = home.logs().join(format!("supervisor-{}.log", csrs_util::time::local_now().compact_date()));
                 let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
                 let lines: Vec<&str> = text.lines().collect();
                 for l in &lines[lines.len().saturating_sub(n)..] {
@@ -311,12 +317,12 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let home = load(&root, inst)?;
             let types = a.value("types").unwrap_or("");
             let n: usize = a.value("n").and_then(|n| n.parse().ok()).unwrap_or(30);
-            let v = call(&home, "GET", &format!("/api/events/recent?n={n}&types={}", crate::http::encode(types)), None)?;
+            let v = call(&home, "GET", &format!("/api/events/recent?n={n}&types={}", csrs_ipc::url::encode(types)), None)?;
             for e in v["events"].as_array().into_iter().flatten() {
                 println!("{}", event_line(e));
             }
             if a.flag("f") || a.flag("follow") {
-                unix_stream(&home.control_socket(), &format!("/api/events?types={}", crate::http::encode(types)), |_, d| {
+                unix_stream(&home.control_socket(), &format!("/api/events?types={}", csrs_ipc::url::encode(types)), |_, d| {
                     if let Ok(e) = serde_json::from_str::<Value>(d) {
                         println!("{}", event_line(&e));
                     }
@@ -483,7 +489,7 @@ fn check(root: &Path, inst: Option<&str>) -> Result<(), String> {
     }
     if pv.is_some() {
         let gi = std::fs::read_to_string(home.csgo().join("gameinfo.gi")).unwrap_or_default();
-        if gi.contains("csgo/addons/metamod") {
+        if gi.contains(crate::game::METAMOD_LINE) {
             ok.push("gameinfo.gi has the Metamod line".into());
         } else {
             ok.push("gameinfo.gi lacks the Metamod line (it is added at every start)".into());
@@ -523,24 +529,19 @@ fn check(root: &Path, inst: Option<&str>) -> Result<(), String> {
             problems.push(format!("extension '{name}': {prog} not found"));
         }
     }
-    if which_cargo(&home).is_none() {
+    if csrs_build::cargo::find(&home.cfg.plugins.cargo).is_none() {
         ok.push("no Rust toolchain: only prebuilt .so plugins can be used (csrs server install --rust)".into());
     }
     for l in &ok {
         println!("ok   {l}");
     }
+    for l in home.cfg.ignored() {
+        println!("note {l}");
+    }
     for p in &problems {
         println!("FAIL {p}");
     }
     if problems.is_empty() { Ok(()) } else { Err(format!("{} problem(s)", problems.len())) }
-}
-
-fn which_cargo(home: &Home) -> Option<PathBuf> {
-    if !home.cfg.plugins.cargo.is_empty() {
-        return Some(PathBuf::from(&home.cfg.plugins.cargo)).filter(|p| p.exists());
-    }
-    let h = std::env::var("HOME").ok()?;
-    Some(Path::new(&h).join(".cargo/bin/cargo")).filter(|p| p.exists()).or_else(|| crate::supervisor::which("cargo").then(|| PathBuf::from("cargo")))
 }
 
 fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), String> {
@@ -576,7 +577,7 @@ fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), Strin
     } else if crate::packages::csrs_current(&home).is_none() {
         // A package next to this binary (a release tarball: csrs + package/).
         let exe = std::env::current_exe().ok();
-        let beside = exe.as_ref().and_then(|e| e.parent()).map(|d| d.join("package")).filter(|p| p.join("addons/csrs").is_dir());
+        let beside = exe.as_ref().and_then(|e| e.parent()).map(|d| d.join("package")).filter(|p| csrs_ipc::layout::package::core(p).is_dir());
         match beside {
             Some(p) => {
                 let (v, _) = crate::packages::install_csrs(&home, &p)?;
@@ -590,7 +591,7 @@ fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), Strin
         println!("gameinfo.gi: added the Metamod line");
     }
     crate::game::write_addons_cfg(&home)?;
-    if a.flag("rust") && which_cargo(&home).is_none() {
+    if a.flag("rust") && csrs_build::cargo::find(&home.cfg.plugins.cargo).is_none() {
         println!("installing Rust (rustup, minimal profile) for building plugins...");
         let script = home.root.join(".rustup-init.sh");
         crate::steam::download("https://sh.rustup.rs", &script)?;
@@ -607,7 +608,7 @@ fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), Strin
 /// `instance add`: another server of this home (from the same CS2 install).
 fn instance_add(root: &Path, name: &str, port: Option<&str>, api: Option<&str>) -> Result<(), String> {
     let home = load(root, None)?;
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || name.is_empty() {
+    if !crate::config::valid_name(name) {
         return Err(format!("'{name}': letters, digits, - and _ only"));
     }
     if home.cfg.instance_names().iter().any(|n| n == name) {
@@ -619,12 +620,12 @@ fn instance_add(root: &Path, name: &str, port: Option<&str>, api: Option<&str>) 
         None => home.cfg.server.port + n,
     };
     let api = api.map(str::to_string).unwrap_or_else(|| {
-        let base: std::net::SocketAddr = home.cfg.api.bind.parse().unwrap_or_else(|_| "127.0.0.1:27080".parse().unwrap());
+        let base: std::net::SocketAddr = home.cfg.api.bind.parse().or_else(|_| crate::config::Api::default().bind.parse()).unwrap_or_else(|_| ([127, 0, 0, 1], 27080).into());
         format!("{}:{}", base.ip(), base.port() + n)
     });
     let mut text = std::fs::read_to_string(&home.config_file).unwrap_or_default();
     text += &format!("\n# Another server from the same CS2 install (only what differs from above).\n[instances.{name}.server]\nport = {port}\n\n[instances.{name}.api]\nbind = \"{api}\"\n");
-    crate::util::write_atomic(&home.config_file, text.as_bytes()).map_err(|e| e.to_string())?;
+    csrs_util::fs::write_atomic(&home.config_file, text.as_bytes()).map_err(|e| e.to_string())?;
     let h = Home::load_instance(root, Some(name))?;
     h.make_dirs().map_err(|e| e.to_string())?;
     let cfg = h.cfg_dir().join("server.cfg");

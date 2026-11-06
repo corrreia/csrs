@@ -66,6 +66,11 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     Some(Stamp { modified_ns, len: m.len() })
 }
 
+/// Where `program` is on `$PATH`, if it is.
+pub fn which(program: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(program)).find(|p| p.is_file()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +112,12 @@ mod tests {
         assert_eq!(std::fs::read(&aside).unwrap(), b"{bad");
         assert!(aside.file_name().unwrap().to_string_lossy().starts_with("store.json.corrupt-"));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn programs_on_the_path() {
+        assert!(which("sh").is_some_and(|p| p.is_absolute()));
+        assert_eq!(which("csrs-no-such-program"), None);
     }
 
     #[test]

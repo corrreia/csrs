@@ -29,11 +29,10 @@ impl Console {
         Console { dir, inner: Mutex::new(Inner { lines: VecDeque::new(), next: 1, day: String::new(), file: None }), cond: Condvar::new() }
     }
 
-    /// Adds a line; returns its number.
     pub fn push(&self, raw: &str) -> u64 {
         let line = crate::util::strip_ansi(raw);
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let today = crate::util::today();
+        let today = csrs_util::time::local_now().compact_date();
         if g.day != today || g.file.is_none() {
             g.file = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join(format!("console-{today}.log"))).ok();
             g.day = today;
@@ -86,7 +85,7 @@ mod tests {
         assert_eq!(c.since(a, Duration::ZERO).iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), vec!["hello", "world"]);
         assert_eq!(c.tail(1), vec!["world"]);
         assert!(c.since(c.next(), Duration::from_millis(20)).is_empty());
-        let text = std::fs::read_to_string(dir.join(format!("console-{}.log", crate::util::today()))).unwrap();
+        let text = std::fs::read_to_string(dir.join(format!("console-{}.log", csrs_util::time::local_now().compact_date()))).unwrap();
         assert_eq!(text, "hello\nworld\n");
         std::fs::remove_dir_all(&dir).ok();
     }

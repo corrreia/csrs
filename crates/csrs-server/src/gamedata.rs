@@ -7,14 +7,19 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use csrs_gamedata::{PreparedFile, Source};
 
 use crate::home::Home;
 
+/// One preparation at a time (before a start, after a plugin's gamedata
+/// changed, the recheck): each compares the file before and after.
+static PREPARING: Mutex<()> = Mutex::new(());
+
 /// Every gamedata file: the package's and each plugin's.
 pub fn files(home: &Home) -> Vec<PathBuf> {
-    let mut v = vec![home.csrs_current().join("addons/csrs/gamedata/gamedata.json")];
+    let mut v = vec![csrs_ipc::layout::package::gamedata(&home.csrs_current())];
     if let Ok(rd) = std::fs::read_dir(home.plugins()) {
         let mut more: Vec<PathBuf> = rd.flatten().map(|e| e.path().join("gamedata.json")).filter(|p| p.is_file()).collect();
         more.sort();
@@ -23,8 +28,14 @@ pub fn files(home: &Home) -> Vec<PathBuf> {
     v.into_iter().filter(|p| p.is_file()).collect()
 }
 
-/// Checks and prepares; returns (report lines, problems).
+/// Checks and prepares; returns (report lines, problems). Runs on job
+/// threads: it scans the game's libraries and may download the feeds.
 pub fn prepare(home: &Home) -> (Vec<String>, u32) {
+    let _one = PREPARING.lock().unwrap_or_else(|p| p.into_inner());
+    prepare_now(home)
+}
+
+fn prepare_now(home: &Home) -> (Vec<String>, u32) {
     let files = files(home);
     if files.is_empty() {
         return (vec!["gamedata: no gamedata files (is a csrs package installed?)".into()], 1);
@@ -50,12 +61,13 @@ pub fn has_missing(home: &Home) -> bool {
     PreparedFile::load(&home.cache().join(csrs_gamedata::PREPARED_FILE)).is_some_and(|p| p.files.values().any(|f| f.signatures.values().any(|s| s.source == Source::Missing)))
 }
 
-/// Prepares again; returns the files (`core` or a plugin's folder name) that
+/// Prepares again; returns the files (`csrs_gamedata::CORE_LABEL` or a plugin's folder name) that
 /// got fixes they didn't have, and the report lines.
 pub fn recheck(home: &Home) -> (Vec<String>, Vec<String>) {
+    let _one = PREPARING.lock().unwrap_or_else(|p| p.into_inner());
     let path = home.cache().join(csrs_gamedata::PREPARED_FILE);
     let before = PreparedFile::load(&path);
-    let (lines, _) = prepare(home);
+    let (lines, _) = prepare_now(home);
     (newly_fixed(before.as_ref(), PreparedFile::load(&path).as_ref()), lines)
 }
 

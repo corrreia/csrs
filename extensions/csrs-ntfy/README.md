@@ -28,7 +28,9 @@ config = { topic = "ntfy-topic" }
 | `token` | `""` | name of a secret file with an access token (for protected topics) |
 | `click` | `""` | URL opened when the notification is tapped |
 | `skip_fresh_starts` | `true` | no notification for a plain first start |
-| `types` | crashes, hangs, starts, `csrs.not_loaded`, quarantines, restarts, updates, upgrades | event types (globs) |
 
+The events it gets by default: crashes, hangs, starts, `server.not_started`,
+`csrs.not_loaded`, quarantines, restarts, updates, upgrades; `events` in its
+`[extensions.<name>]` entry chooses others.
 Priority follows severity: crash, freeze, failed update = 5 (urgent);
 warnings = 4; back up / updated = 3; everything else = 2.

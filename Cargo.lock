@@ -88,6 +88,7 @@ name = "csrs-build"
 version = "0.1.0"
 dependencies = [
  "csrs-abi",
+ "csrs-util",
  "semver",
  "toml",
 ]
@@ -111,6 +112,7 @@ dependencies = [
  "csrs-gamedata",
  "csrs-ipc",
  "csrs-perms",
+ "csrs-util",
  "libc",
  "rmp-serde",
  "semver",
@@ -134,6 +136,7 @@ name = "csrs-ext"
 version = "0.1.0"
 dependencies = [
  "csrs-ipc",
+ "csrs-util",
  "serde",
  "serde_json",
  "ureq",
@@ -143,6 +146,7 @@ dependencies = [
 name = "csrs-gamedata"
 version = "0.1.0"
 dependencies = [
+ "csrs-util",
  "serde",
  "serde_json",
  "ureq",
@@ -211,6 +215,7 @@ dependencies = [
  "csrs-build",
  "csrs-gamedata",
  "csrs-ipc",
+ "csrs-util",
  "libc",
  "serde",
  "serde_json",

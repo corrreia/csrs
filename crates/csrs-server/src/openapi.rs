@@ -5,63 +5,35 @@
 
 use serde_json::{Map, Value, json};
 
-/// (method, path, scope, summary, description, request body properties, query parameters)
-type Route = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static [(&'static str, &'static str, &'static str)], &'static [(&'static str, &'static str, &'static str)]);
-
-/// Every supervisor route. Properties and parameters: (name, JSON type, description).
-const ROUTES: &[Route] = &[
-    ("get", "/api/supervisor", "status", "Status", "State, map, players, frame time, versions, holds, planned restart, plugins, last crash.", &[], &[]),
-    ("post", "/api/supervisor/start", "admin", "Start the game", "Starts a stopped server (it stays started across supervisor restarts).", &[], &[]),
-    ("post", "/api/supervisor/stop", "admin", "Stop the game", "Graceful stop; the server stays stopped until started again.", &[("reason", "string", "why (logged)")], &[]),
-    ("post", "/api/supervisor/restart", "restart", "Plan a restart", "Players are warned at each `[restart] notice` step.", &[("when", "string", "now | empty | free (default now)"), ("in", "string", "at the latest after this long, e.g. \"5m\""), ("reason", "string", "what players are told")], &[]),
-    ("post", "/api/supervisor/cancel", "restart", "Cancel the planned restart or update", "", &[], &[]),
-    ("post", "/api/supervisor/update", "admin", "Update CS2", "Updates now (stopping the server), or with `check` only asks Steam.", &[("check", "boolean", "only check")], &[]),
-    ("post", "/api/supervisor/upgrade", "admin", "Install a csrs package", "The server restarts with it per `when` (default: `[updates.csrs] policy`).", &[("from", "string", "a package folder or .tar.gz on the server"), ("when", "string", "now | empty | free")], &[]),
-    ("post", "/api/supervisor/rollback", "admin", "Back to the previous csrs version", "", &[], &[]),
-    ("post", "/api/supervisor/reload", "admin", "Restart the supervisor itself", "The game keeps running.", &[], &[]),
-    ("post", "/api/supervisor/backup", "admin", "Back up now", "Stores, configs, permissions, cfg files.", &[], &[]),
-    ("post", "/api/supervisor/hold", "hold", "Hold planned restarts", "Restarts wait (up to `[restart] max_hold`) until released.", &[("id", "string", "the hold's name"), ("reason", "string", "shown in the status")], &[]),
-    ("post", "/api/supervisor/release", "hold", "Release a hold", "", &[("id", "string", "the hold's name")], &[]),
-    ("post", "/api/supervisor/exec", "console", "Run console lines", "Returns what the game printed during `wait` seconds, or until a line containing `until`.", &[("lines", "array", "console lines"), ("wait", "number", "seconds (default 1.5)"), ("until", "string", "stop waiting at a line containing this")], &[]),
-    ("get", "/api/supervisor/console", "console", "The console, live", "Server-sent events, one `line` event per console line.", &[], &[("since", "integer", "line number to start from (default: new lines only)")]),
-    ("get", "/api/supervisor/logs", "status", "The console's last lines", "", &[], &[("n", "integer", "how many (default 200)")]),
-    ("get", "/api/supervisor/crashes", "status", "Crash history", "Crashes, quarantined plugins, whether the next start is safe mode or vanilla.", &[], &[]),
-    ("post", "/api/supervisor/crashes/clear", "admin", "Forget the crash history", "The next start is a normal one (not safe mode or vanilla).", &[], &[]),
-    ("post", "/api/supervisor/quarantine/release", "admin", "Release a quarantined plugin", "", &[("plugin", "string", "the plugin's name")], &[]),
-    ("get", "/api/supervisor/plugins", "status", "Plugin builds", "Every plugin's build state and errors, and its state in the game (`game`, `game_reason`).", &[], &[]),
-    ("post", "/api/supervisor/plugins/build", "admin", "Build a plugin again", "Then the game loads it.", &[("key", "string", "the plugin's name")], &[]),
-    ("get", "/api/supervisor/extensions", "status", "Extensions", "Managed extensions and their state.", &[], &[]),
-    ("get", "/api/supervisor/config", "admin", "The configuration", "Every setting in effect, as TOML (`# default` marks unset ones).", &[], &[]),
-    ("get", "/api/events", "events", "Events, live", "Server-sent events, from after `since`; each `data` is an event object.", &[], &[("since", "integer", "the last sequence number seen (default: new events only)"), ("types", "string", "comma separated globs, e.g. server.*,update.*")]),
-    ("get", "/api/events/last", "events", "The last event's number", "", &[], &[]),
-    ("get", "/api/events/recent", "events", "Recent events", "", &[], &[("n", "integer", "how many (default 50)"), ("types", "string", "comma separated globs")]),
-];
+use crate::routes::{ROUTES, Route};
 
 fn operation(r: &Route) -> Value {
-    let (method, path, scope, summary, description, props, params) = *r;
-    let tag = if path.starts_with("/api/events") { "Events" } else { "Supervisor" };
-    let stream = path == "/api/events" || path == "/api/supervisor/console";
+    let method = r.method.to_ascii_lowercase();
+    let tag = if r.path.starts_with(csrs_ipc::api::EVENTS) { "Events" } else { "Supervisor" };
+    let scopes = r.scopes.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(" or ");
     let mut op = json!({
-        "operationId": format!("supervisor_{}{}", method, path.trim_start_matches("/api").replace(['/', '-'], "_")),
+        "operationId": format!("supervisor_{method}{}", r.path.trim_start_matches("/api").replace(['/', '-'], "_")),
         "tags": [tag],
-        "summary": summary,
-        "description": format!("{description}{}Needs the `{scope}` scope (the admin token, or an extension token that has it).", if description.is_empty() { "" } else { "\n\n" }),
-        "responses": if stream {
+        "summary": r.summary,
+        "description": format!("{}{}Needs the {scopes} scope (the admin token, or an extension token that has it).", r.description, if r.description.is_empty() { "" } else { "\n\n" }),
+        "responses": if r.stream {
             json!({"200": {"description": "A stream of server-sent events", "content": {"text/event-stream": {"schema": {"type": "string"}}}}})
-        } else if path == "/api/supervisor/config" {
+        } else if r.path == "/api/supervisor/config" {
             json!({"200": {"description": "csrs.toml as in effect", "content": {"text/plain": {"schema": {"type": "string"}}}}})
         } else {
             json!({
                 "200": {"description": "Done", "content": {"application/json": {"schema": {"type": "object"}}}},
+                "400": {"description": "A value or the body isn't valid"},
                 "403": {"description": "The token doesn't have the scope"},
             })
         },
     });
-    if !params.is_empty() {
-        op["parameters"] = params.iter().map(|(n, t, d)| json!({"name": n, "in": "query", "required": false, "description": d, "schema": {"type": t}})).collect();
+    if !r.query.is_empty() {
+        op["parameters"] = r.query.iter().map(|(n, t, d)| json!({"name": n, "in": "query", "required": false, "description": d, "schema": {"type": t}})).collect();
     }
-    if !props.is_empty() {
-        let properties: Map<String, Value> = props
+    if !r.body.is_empty() {
+        let properties: Map<String, Value> = r
+            .body
             .iter()
             .map(|(n, t, d)| {
                 let schema = if *t == "array" { json!({"type": "array", "items": {"type": "string"}, "description": d}) } else { json!({"type": t, "description": d}) };
@@ -77,8 +49,8 @@ fn operation(r: &Route) -> Value {
 pub fn paths() -> Map<String, Value> {
     let mut out = Map::new();
     for r in ROUTES {
-        let entry = out.entry(r.1.to_string()).or_insert_with(|| json!({}));
-        entry[r.0] = operation(r);
+        let entry = out.entry(r.path.to_string()).or_insert_with(|| json!({}));
+        entry[r.method.to_ascii_lowercase()] = operation(r);
     }
     out
 }

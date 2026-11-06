@@ -12,19 +12,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use csrs_build::package::{self, SourceKind};
-use csrs_ipc::ToCore;
+use csrs_build::package;
+use csrs_build::plugin::{self, SourceKind};
+use csrs_ipc::{BuildState, ToCore};
 use serde_json::{Value, json};
 
+use crate::config::{Choice, Priority};
 use crate::supervisor::Shared;
 use crate::util::log;
-
-/// Messages for the core, produced by the builder.
-pub struct Done {
-    pub messages: Vec<ToCore>,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Good {
@@ -36,18 +33,18 @@ struct Good {
 struct State {
     /// What the core should have loaded.
     good: HashMap<String, Good>,
-    /// key → "building" | "failed: ..." | "ok"
-    status: HashMap<String, String>,
+    /// key → "building" | "failed" | "ok"
+    status: HashMap<String, &'static str>,
     errors: HashMap<String, String>,
     building: Option<String>,
 }
 
 /// Called with a summary when a "build everything" request finished.
-type Done2 = Box<dyn FnOnce(String) + Send>;
+type AllBuilt = Box<dyn FnOnce(String) + Send>;
 
 enum Cmd {
     /// Build everything that changed, then call back.
-    All(Done2),
+    All(AllBuilt),
     Build(String),
 }
 
@@ -68,7 +65,7 @@ impl Builder {
         // rebuilt (`start_with_last_builds`) loads them right away.
         {
             let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
-            for (key, (path, _)) in discover(&home.plugins()) {
+            for (key, (path, _)) in plugin::discover(&home.plugins()) {
                 if let Some(lib) = last_build(&home, &key) {
                     s.good.entry(key).or_insert(Good { lib, source: path });
                 }
@@ -79,11 +76,9 @@ impl Builder {
         self.out = Some(orx);
     }
 
-    /// Messages the builder produced since the last tick.
-    pub fn tick(&mut self) -> Option<Done> {
-        let rx = self.out.as_ref()?;
-        let messages: Vec<ToCore> = rx.try_iter().collect();
-        if messages.is_empty() { None } else { Some(Done { messages }) }
+    /// Messages for the core the builder produced since the last tick.
+    pub fn tick(&mut self) -> Vec<ToCore> {
+        self.out.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default()
     }
 
     /// Loads for everything that built, for a core that just (re)connected.
@@ -91,10 +86,10 @@ impl Builder {
         let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut v: Vec<ToCore> = s.good.iter().map(|(k, g)| ToCore::Load { key: k.clone(), lib: g.lib.display().to_string(), source: g.source.display().to_string(), reload: false }).collect();
         for (k, e) in &s.errors {
-            v.push(ToCore::Build { key: k.clone(), state: "failed".into(), error: e.clone() });
+            v.push(ToCore::Build { key: k.clone(), state: BuildState::Failed, error: e.clone() });
         }
         if let Some(k) = &s.building {
-            v.push(ToCore::Build { key: k.clone(), state: "building".into(), error: String::new() });
+            v.push(ToCore::Build { key: k.clone(), state: BuildState::Building, error: String::new() });
         }
         v
     }
@@ -126,14 +121,10 @@ impl Builder {
     }
 }
 
+/// Changes when anything the build reads changes (not what the server writes at runtime).
 fn fingerprint(path: &Path, kind: SourceKind) -> u128 {
     fn stamp(p: &Path) -> u128 {
-        std::fs::metadata(p)
-            .map(|m| {
-                let t = m.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-                t ^ (m.len() as u128) << 64
-            })
-            .unwrap_or(0)
+        csrs_util::fs::stamp(p).map(|s| s.modified_ns ^ (s.len as u128) << 64).unwrap_or(0)
     }
     fn walk(dir: &Path, top: bool, acc: &mut u128) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -142,11 +133,10 @@ fn fingerprint(path: &Path, kind: SourceKind) -> u128 {
         for p in entries {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if p.is_dir() {
-                // Runtime-owned folders never trigger a rebuild.
-                if !(top && matches!(name, "data" | "lang" | "target" | "cfg")) && !name.starts_with('.') {
+                if plugin::is_source_dir(name, top) {
                     walk(&p, false, acc);
                 }
-            } else if name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" || name.ends_with(".so") || (top && name == "gamedata.json") {
+            } else if plugin::is_build_input(name, top) {
                 *acc = acc.wrapping_mul(31).wrapping_add(stamp(&p));
             }
         }
@@ -161,21 +151,6 @@ fn fingerprint(path: &Path, kind: SourceKind) -> u128 {
     }
 }
 
-pub use csrs_build::package::discover;
-
-fn find_cargo(configured: &str) -> PathBuf {
-    if !configured.is_empty() {
-        return PathBuf::from(configured);
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let p = Path::new(&home).join(".cargo/bin/cargo");
-        if p.exists() {
-            return p;
-        }
-    }
-    PathBuf::from("cargo")
-}
-
 /// The SDK plugins are built against, as a copy named by a hash of its
 /// contents (`cache/sdk/<hash>/`). A new csrs package whose SDK didn't change
 /// keeps the same path, so cargo reuses everything it compiled before;
@@ -183,7 +158,7 @@ fn find_cargo(configured: &str) -> PathBuf {
 /// upgrade. The hash is worked out once per package folder.
 fn stable_sdk(home: &crate::home::Home) -> Result<PathBuf, String> {
     static DONE: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
-    let sdk = home.csrs_current().join("addons/csrs/sdk");
+    let sdk = csrs_ipc::layout::package::sdk(&home.csrs_current());
     if !sdk.is_dir() {
         return Err(format!("the csrs SDK isn't installed ({}): install a csrs package first", sdk.display()));
     }
@@ -200,7 +175,7 @@ fn stable_sdk(home: &crate::home::Home) -> Result<PathBuf, String> {
     if !to.is_dir() {
         let tmp = root.join(format!(".{hash:016x}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        copy_tree(&real, &tmp).map_err(|e| format!("copying the SDK: {e}"))?;
+        crate::util::copy_dir(&real, &tmp).map_err(|e| format!("copying the SDK: {e}"))?;
         std::fs::rename(&tmp, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         // Older copies are no use once nothing points at them (the target dir keeps what it compiled).
         for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
@@ -213,53 +188,43 @@ fn stable_sdk(home: &crate::home::Home) -> Result<PathBuf, String> {
     Ok(to)
 }
 
-/// FNV-1a over every file's relative path and contents, in a stable order.
+/// A hash over every file's relative path and contents, in a stable order.
 fn tree_hash(dir: &Path) -> u64 {
-    fn walk(base: &Path, dir: &Path, h: &mut u64) {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<u8>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         entries.sort();
         for p in entries {
             if p.is_dir() {
-                walk(base, &p, h);
+                walk(base, &p, out);
             } else if let Ok(bytes) = std::fs::read(&p) {
-                let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().into_owned();
-                for b in rel.bytes().chain([0]).chain(bytes.iter().copied()).chain([0]) {
-                    *h ^= b as u64;
-                    *h = h.wrapping_mul(0x100_0000_01b3);
-                }
+                out.extend(p.strip_prefix(base).unwrap_or(&p).to_string_lossy().bytes());
+                out.push(0);
+                out.extend(bytes);
+                out.push(0);
             }
         }
     }
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    walk(dir, dir, &mut h);
-    h
+    let mut all = Vec::new();
+    walk(dir, dir, &mut all);
+    package::fnv1a(all)
 }
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)?.flatten() {
-        let (src, dst) = (e.path(), to.join(e.file_name()));
-        if src.is_dir() { copy_tree(&src, &dst)? } else { std::fs::copy(&src, &dst).map(|_| ())? }
-    }
-    Ok(())
-}
-
-/// A cargo command for plugin builds, at `[plugins] priority`.
-fn cargo_command(home: &crate::home::Home) -> (Command, PathBuf) {
+/// `cargo <sub>` for plugin builds, at `[plugins] priority`.
+fn cargo_command(home: &crate::home::Home, sub: &str, manifest: &Path, target_dir: &Path) -> (Command, PathBuf) {
     let cfg = &home.cfg.plugins;
-    let cargo_bin = find_cargo(&cfg.cargo);
-    let mut cargo = Command::new(&cargo_bin);
-    let prio = cfg.priority.clone();
+    let cargo_bin = csrs_build::cargo::program(&cfg.cargo);
+    let mut cargo = csrs_build::cargo::command(&cargo_bin, sub, manifest, target_dir);
+    let prio = Priority::of(&cfg.priority);
     unsafe {
         use std::os::unix::process::CommandExt;
         cargo.pre_exec(move || {
-            match prio.as_str() {
-                "normal" => {}
-                "low" => {
+            match prio {
+                Priority::Normal => {}
+                Priority::Low => {
                     libc::setpriority(libc::PRIO_PROCESS, 0, 10);
                 }
-                _ => {
+                Priority::Idle => {
                     // Builds use every core for a minute; the game must never wait for them.
                     libc::setpriority(libc::PRIO_PROCESS, 0, 19);
                     let param = libc::sched_param { sched_priority: 0 };
@@ -269,7 +234,6 @@ fn cargo_command(home: &crate::home::Home) -> (Command, PathBuf) {
             Ok(())
         });
     }
-    cargo.env("CARGO_TERM_COLOR", "never").env("RUSTFLAGS", package::RUSTFLAGS);
     (cargo, cargo_bin)
 }
 
@@ -317,7 +281,7 @@ pub fn build_many(home: &crate::home::Home, todo: &[Item], all: &[Item]) -> Vec<
     for (key, path, kind) in todo {
         match kind {
             SourceKind::So => out.push((key.clone(), Ok(path.clone()))),
-            SourceKind::FolderSo => out.push((key.clone(), package::folder_library(path, key).ok_or_else(|| format!("{}: no {key}.so", path.display())))),
+            SourceKind::FolderSo => out.push((key.clone(), plugin::folder_library(path, key).ok_or_else(|| format!("{}: no {key}.so", path.display())))),
             _ if package::plugin_lock(path, *kind).is_some() => solo.push((key.clone(), path.clone(), *kind)),
             _ => shared.push((key.clone(), path.clone(), *kind)),
         }
@@ -374,15 +338,15 @@ fn build_workspace(home: &crate::home::Home, todo: &[Item], members: &[Item], sd
     if wanted.is_empty() {
         return out;
     }
-    let (mut cargo, cargo_bin) = cargo_command(home);
-    cargo.arg("build").arg("--release").arg("--keep-going").arg("--manifest-path").arg(&manifest).arg("--target-dir").arg(&target_dir).arg("--message-format=json-diagnostic-short");
+    let (mut cargo, cargo_bin) = cargo_command(home, "build", &manifest, &target_dir);
+    cargo.arg("--release").arg("--keep-going").arg("--message-format=json-diagnostic-short");
     for (key, ..) in &wanted {
         cargo.arg("-p").arg(package::crate_name(key));
     }
     let output = match cargo.output() {
         Ok(o) => o,
         Err(e) => {
-            let msg = format!("could not run {} ({e}); install Rust (csrs server install --rust) or set [plugins] cargo", cargo_bin.display());
+            let msg = csrs_build::cargo::not_runnable(&cargo_bin, &e);
             out.extend(wanted.iter().map(|(k, ..)| (k.clone(), Err(msg.clone()))));
             return out;
         }
@@ -421,7 +385,7 @@ fn build_workspace(home: &crate::home::Home, todo: &[Item], members: &[Item], sd
                 Some(e) => e.iter().rev().take(40).rev().cloned().collect::<Vec<_>>().join("\n"),
                 // Not this plugin's own code: a dependency or cargo itself.
                 None if !shared_errors.is_empty() => shared_errors.iter().rev().take(40).rev().cloned().collect::<Vec<_>>().join("\n"),
-                None => stderr.lines().filter(|l| !l.trim_start().starts_with("Compiling") && !l.trim_start().starts_with("Updating") && !l.trim_start().starts_with("Locking")).rev().take(40).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"),
+                None => csrs_build::cargo::errors(&stderr, 40),
             }),
         };
         out.push((key.clone(), r));
@@ -437,15 +401,15 @@ fn build_solo(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKi
     let dir = cache.join("solo").join(key);
     let opts = package::Options { strip: home.cfg.plugins.strip, testing: false, workspace: false };
     let (manifest, lib_file) = package::write_package(key, source, kind, sdk, &dir, &opts)?;
-    let mut locked = package::use_lock(source, kind, &dir);
+    let mut locked = package::use_lock(source, kind, &dir)?;
     let output = loop {
-        let (mut cargo, cargo_bin) = cargo_command(home);
-        cargo.arg("build").arg("--release").arg("--manifest-path").arg(&manifest).arg("--target-dir").arg(&target_dir).arg("--message-format=short");
+        let (mut cargo, cargo_bin) = cargo_command(home, "build", &manifest, &target_dir);
+        cargo.arg("--release").arg("--message-format=short");
         if locked {
             cargo.arg("--locked");
         }
-        let output = cargo.output().map_err(|e| format!("could not run {} ({e}); install Rust (csrs server install --rust) or set [plugins] cargo", cargo_bin.display()))?;
-        if locked && !output.status.success() && package::lock_outdated(&String::from_utf8_lossy(&output.stderr)) {
+        let output = cargo.output().map_err(|e| csrs_build::cargo::not_runnable(&cargo_bin, &e))?;
+        if locked && !output.status.success() && csrs_build::cargo::lock_outdated(&String::from_utf8_lossy(&output.stderr)) {
             log("warn", &format!("plugin '{key}': its Cargo.lock doesn't fit its Cargo.toml or this csrs SDK any more; building with the newest compatible versions instead"));
             locked = false;
             continue;
@@ -453,9 +417,7 @@ fn build_solo(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKi
         break output;
     };
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim_start().starts_with("Compiling") && !l.trim_start().starts_with("Updating") && !l.trim_start().starts_with("Locking")).collect();
-        return Err(lines.iter().rev().take(40).rev().cloned().collect::<Vec<_>>().join("\n"));
+        return Err(csrs_build::cargo::errors(&String::from_utf8_lossy(&output.stderr), 40));
     }
     keep_built(home, key, &target_dir.join("release").join(&lib_file))
 }
@@ -467,7 +429,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
     let mut settling: HashMap<String, u128> = HashMap::new();
     let mut forced: HashSet<String> = HashSet::new();
     let mut first = true;
-    let mut waiters: Vec<Done2> = Vec::new();
+    let mut waiters: Vec<AllBuilt> = Vec::new();
     loop {
         let mut all_now = false;
         match cmds.recv_timeout(Duration::from_secs(1)) {
@@ -484,7 +446,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
         if !watch && !first && !all_now && forced.is_empty() {
             continue;
         }
-        let found = discover(&plugins);
+        let found = plugin::discover(&plugins);
         let mut todo = Vec::new();
         for (key, (path, kind)) in &found {
             let fp = fingerprint(path, *kind);
@@ -501,7 +463,6 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
             seen.insert(key.clone(), (path.clone(), *kind, fp));
             todo.push((key.clone(), path.clone(), *kind));
         }
-        // Gone from plugins/.
         let gone: Vec<String> = seen.keys().filter(|k| !found.contains_key(*k)).cloned().collect();
         for k in gone {
             seen.remove(&k);
@@ -520,8 +481,8 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
             let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
             s.building = compiled.first().map(|(k, ..)| k.clone());
             for (key, ..) in &compiled {
-                s.status.insert(key.clone(), "building".into());
-                let _ = out.send(ToCore::Build { key: key.clone(), state: "building".into(), error: String::new() });
+                s.status.insert(key.clone(), "building");
+                let _ = out.send(ToCore::Build { key: key.clone(), state: BuildState::Building, error: String::new() });
             }
             drop(s);
             let names: Vec<&str> = compiled.iter().map(|(k, ..)| k.as_str()).collect();
@@ -537,7 +498,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
         // fixes from the feeds) before the plugins load and read it.
         if results.iter().any(|(_, r)| r.is_ok()) && crate::gamedata::stale(&home) {
             let (lines, missing) = crate::gamedata::prepare(&home);
-            log(if missing > 0 { "warning" } else { "info" }, &format!("gamedata checked again (a file changed):\n{}", lines.join("\n")));
+            log(if missing > 0 { "warn" } else { "info" }, &format!("gamedata checked again (a file changed):\n{}", lines.join("\n")));
         }
         let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
         s.building = None;
@@ -546,7 +507,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
             match r {
                 Ok(lib) => {
                     s.good.insert(key.clone(), Good { lib: lib.clone(), source: path.clone() });
-                    s.status.insert(key.clone(), "ok".into());
+                    s.status.insert(key.clone(), "ok");
                     s.errors.remove(&key);
                     summary.push(format!("{key} ok"));
                     // After the first pass something changed or an admin asked: reload
@@ -555,10 +516,10 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
                 }
                 Err(e) => {
                     log("error", &format!("plugin '{key}' failed to build:\n{e}"));
-                    s.status.insert(key.clone(), "failed".into());
+                    s.status.insert(key.clone(), "failed");
                     s.errors.insert(key.clone(), e.clone());
                     summary.push(format!("{key} FAILED"));
-                    let _ = out.send(ToCore::Build { key: key.clone(), state: "failed".into(), error: e });
+                    let _ = out.send(ToCore::Build { key: key.clone(), state: BuildState::Failed, error: e });
                 }
             }
         }
@@ -586,7 +547,6 @@ mod tests {
         std::fs::create_dir_all(dir.join("a/data")).unwrap();
         std::fs::write(dir.join("a/data/x.json"), "{}").unwrap();
         assert_eq!(f1, fingerprint(&dir.join("a"), SourceKind::Folder), "data/ doesn't trigger a rebuild");
-        std::thread::sleep(Duration::from_millis(10));
         std::fs::write(dir.join("a/plugin.rs"), "x").unwrap();
         assert_ne!(f1, fingerprint(&dir.join("a"), SourceKind::Folder));
         std::fs::remove_dir_all(&dir).ok();

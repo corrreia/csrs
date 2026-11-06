@@ -207,7 +207,7 @@ fn lifecycle() {
     assert_ne!(v2["pid"], v["pid"]);
 
     // The console log has everything.
-    let log = std::fs::read_to_string(home.logs().join(format!("console-{}.log", csrs_server::util::today()))).unwrap();
+    let log = std::fs::read_to_string(home.logs().join(format!("console-{}.log", csrs_util::time::local_now().compact_date()))).unwrap();
     assert!(log.contains("fakegame: starting on de_dust2") && log.contains("> status"), "{log}");
 
     // Shutdown: SIGTERM stops the game, then the supervisor.

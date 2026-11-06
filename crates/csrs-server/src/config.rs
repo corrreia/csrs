@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use csrs_ipc::When;
 use serde::{Deserialize, Serialize};
 
-use crate::util::{parse_clock, parse_duration};
+use crate::util::parse_clock;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -149,37 +150,48 @@ impl Default for Watchdog {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
-pub struct Rule {
+pub struct QuarantineRule {
     pub enabled: bool,
     pub crashes: u32,
-    /// Look at this many of the last crashes (quarantine only).
+    /// Look at this many of the last crashes.
     pub of_last: u32,
     pub within: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct SafeModeRule {
+    pub enabled: bool,
+    pub crashes: u32,
+    pub within: String,
+    /// Not used: files written when both rules had one shape still load ([`Config::ignored`]).
+    #[serde(skip_serializing)]
+    pub of_last: Option<toml::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Crashes {
     /// The same plugin named in `crashes` of the last `of_last` crashes within `within` → it isn't loaded again.
-    pub quarantine: Rule,
+    pub quarantine: QuarantineRule,
     /// Crashes this soon after a csrs upgrade → back to the previous version ("" = never).
     pub rollback_after_upgrade: String,
     /// `crashes` within `within`, no plugin named → start with no plugins.
-    pub safe_mode: Rule,
+    pub safe_mode: SafeModeRule,
     /// Still crashing in safe mode → start CS2 without csrs and Metamod.
     pub vanilla_fallback: bool,
     /// Counters reset after this long without a crash.
     pub reset_after: String,
-    /// Crash reports kept.
+    /// Crash and hang reports kept (and crashes in the history).
     pub keep_reports: usize,
 }
 
 impl Default for Crashes {
     fn default() -> Self {
         Crashes {
-            quarantine: Rule { enabled: true, crashes: 2, of_last: 3, within: "1h".into() },
+            quarantine: QuarantineRule { enabled: true, crashes: 2, of_last: 3, within: "1h".into() },
             rollback_after_upgrade: "1h".into(),
-            safe_mode: Rule { enabled: true, crashes: 3, of_last: 0, within: "10m".into() },
+            safe_mode: SafeModeRule { enabled: true, crashes: 3, within: "10m".into(), of_last: None },
             vanilla_fallback: true,
             reset_after: "1h".into(),
             keep_reports: 50,
@@ -220,9 +232,10 @@ impl Default for Restart {
     }
 }
 
+/// `[updates.cs2]`: CS2 updates from Steam.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct UpdatePolicy {
+pub struct Cs2Updates {
     /// How often to ask Steam.
     pub check_every: String,
     /// when_empty | asap | when_free | window | manual
@@ -235,23 +248,62 @@ pub struct UpdatePolicy {
     pub validate: bool,
     /// csrs doesn't load after the update: vanilla (keep CS2 running) | stop
     pub if_csrs_broken: String,
-    /// `[updates.csrs]` only: a release manifest (`{"version", "url", "sha256"}`)
-    /// to install new csrs versions from ("" = none: `csrs server upgrade` only).
-    pub channel: String,
+    /// Not used for CS2: files written when both sections had one shape still load ([`Config::ignored`]).
+    #[serde(skip_serializing)]
+    pub channel: Option<toml::Value>,
 }
 
-impl Default for UpdatePolicy {
+impl Cs2Updates {
+    pub fn policy(&self) -> Policy {
+        Policy::of(&self.policy)
+    }
+}
+
+impl CsrsUpdates {
+    pub fn policy(&self) -> Policy {
+        Policy::of(&self.policy)
+    }
+}
+
+impl Default for Cs2Updates {
     fn default() -> Self {
-        UpdatePolicy { check_every: "5m".into(), policy: "when_empty".into(), window: String::new(), max_wait: "2h".into(), validate: false, if_csrs_broken: "vanilla".into(), channel: String::new() }
+        Cs2Updates { check_every: "5m".into(), policy: "when_empty".into(), window: String::new(), max_wait: "2h".into(), validate: false, if_csrs_broken: "vanilla".into(), channel: None }
+    }
+}
+
+/// `[updates.csrs]`: new csrs packages (`csrs server upgrade`, the release channel).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CsrsUpdates {
+    /// How often to look at `channel`.
+    pub check_every: String,
+    /// when_empty | asap | when_free | manual (applied when the restart happens)
+    pub policy: String,
+    /// Then restart anyway, with notices ("" = wait forever).
+    pub max_wait: String,
+    /// A release manifest (`{"version", "url", "sha256"}`) to install new
+    /// csrs versions from ("" = none: `csrs server upgrade` only).
+    pub channel: String,
+    /// Not used for csrs: files written when both sections had one shape still load ([`Config::ignored`]).
+    #[serde(skip_serializing)]
+    pub window: Option<toml::Value>,
+    #[serde(skip_serializing)]
+    pub validate: Option<toml::Value>,
+    #[serde(skip_serializing)]
+    pub if_csrs_broken: Option<toml::Value>,
+}
+
+impl Default for CsrsUpdates {
+    fn default() -> Self {
+        CsrsUpdates { check_every: "5m".into(), policy: "when_empty".into(), max_wait: "2h".into(), channel: String::new(), window: None, validate: None, if_csrs_broken: None }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Updates {
-    pub cs2: UpdatePolicy,
-    /// For `csrs server upgrade` (applied when the restart happens).
-    pub csrs: UpdatePolicy,
+    pub cs2: Cs2Updates,
+    pub csrs: CsrsUpdates,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -351,7 +403,7 @@ pub struct Gamedata {
 
 impl Default for Gamedata {
     fn default() -> Self {
-        Gamedata { feed: "https://gamedata.cssharp.dev/latest.json".into(), recheck: "30m".into() }
+        Gamedata { feed: csrs_gamedata::DEFAULT_FEED.into(), recheck: "30m".into() }
     }
 }
 
@@ -393,8 +445,10 @@ pub struct Extension {
     pub run: String,
     /// Event types it receives (globs: "server.*").
     pub events: Vec<String>,
-    /// What its token may do: events, status, actions, actions:<plugin>.*, hold, restart, console.
+    /// What its token may do: the scopes of `crate::routes::SCOPES` (`actions:<plugin>.*` for one plugin's actions).
     pub allow: Vec<String>,
+    /// A first run gets every event the supervisor keeps, not only new ones.
+    pub from_start: bool,
     /// Passed to it as JSON.
     pub config: toml::Table,
     /// Extra environment.
@@ -403,25 +457,112 @@ pub struct Extension {
 
 impl Default for Extension {
     fn default() -> Self {
-        Extension { enabled: true, run: String::new(), events: Vec::new(), allow: Vec::new(), config: toml::Table::new(), env: BTreeMap::new() }
+        Extension { enabled: true, run: String::new(), events: Vec::new(), allow: Vec::new(), from_start: false, config: toml::Table::new(), env: BTreeMap::new() }
     }
 }
 
-/// `[updates.*] policy` as a restart condition (window and manual wait for an empty server).
-pub fn policy_when(policy: &str) -> csrs_ipc::When {
-    match policy {
-        "asap" => csrs_ipc::When::Now,
-        "when_free" => csrs_ipc::When::Free,
-        _ => csrs_ipc::When::Empty,
+/// An instance name: letters, digits, `-` and `_`.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A duration setting: `"5m"`, `"15s"`, `"2h30m"`, `"500ms"`, a bare number
+/// of seconds; `""`, `"off"` and `"never"` turn it off (`None`).
+pub fn parse_duration(s: &str) -> Result<Option<Duration>, String> {
+    let t = s.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("off") || t.eq_ignore_ascii_case("never") {
+        return Ok(None);
+    }
+    csrs_util::duration::parse(t, csrs_util::duration::SECOND).map(Some)
+}
+
+/// A duration setting [`Config::problems`] already accepted (`None`: off).
+pub fn duration(s: &str) -> Option<Duration> {
+    parse_duration(s).ok().flatten()
+}
+
+/// A setting with a fixed set of values: its names, and the value of a name
+/// [`Config::problems`] accepted.
+pub trait Choice: Sized + Copy + 'static {
+    const NAMES: &'static [(&'static str, Self)];
+    fn parse(s: &str) -> Option<Self> {
+        Self::NAMES.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+    /// For a value that was validated: the first choice if it somehow isn't one.
+    fn of(s: &str) -> Self {
+        Self::parse(s).unwrap_or(Self::NAMES[0].1)
+    }
+    fn list() -> String {
+        Self::NAMES.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
     }
 }
 
-/// The duration of a key that `check` already validated (bad values fall back to `default`).
-pub fn dur(s: &str, default: Duration) -> Option<Duration> {
-    parse_duration(s).unwrap_or(Some(default))
+/// `[updates.*] policy`: when an update (or upgrade) is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    WhenEmpty,
+    Asap,
+    WhenFree,
+    /// Within `window`.
+    Window,
+    /// Only when asked.
+    Manual,
 }
 
-pub const SCOPES: &[&str] = &["events", "status", "actions", "hold", "restart", "console", "admin"];
+impl Choice for Policy {
+    const NAMES: &'static [(&'static str, Policy)] = &[("when_empty", Policy::WhenEmpty), ("asap", Policy::Asap), ("when_free", Policy::WhenFree), ("window", Policy::Window), ("manual", Policy::Manual)];
+}
+
+impl Policy {
+    /// As a restart condition (window and manual wait for an empty server).
+    pub fn when(self) -> When {
+        match self {
+            Policy::Asap => When::Now,
+            Policy::WhenFree => When::Free,
+            Policy::WhenEmpty | Policy::Window | Policy::Manual => When::Empty,
+        }
+    }
+}
+
+/// `[updates.cs2] if_csrs_broken`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfBroken {
+    /// Keep CS2 running without csrs.
+    Vanilla,
+    Stop,
+}
+
+impl Choice for IfBroken {
+    const NAMES: &'static [(&'static str, IfBroken)] = &[("vanilla", IfBroken::Vanilla), ("stop", IfBroken::Stop)];
+}
+
+/// `[watchdog] hang_dump`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HangDump {
+    /// gdb if installed, then the crash handler.
+    Auto,
+    Gdb,
+    /// The crash handler only (SIGABRT to the stuck thread).
+    Signal,
+    /// Just kill it.
+    Off,
+}
+
+impl Choice for HangDump {
+    const NAMES: &'static [(&'static str, HangDump)] = &[("auto", HangDump::Auto), ("gdb", HangDump::Gdb), ("signal", HangDump::Signal), ("off", HangDump::Off)];
+}
+
+/// `[plugins] priority`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    Idle,
+    Low,
+    Normal,
+}
+
+impl Choice for Priority {
+    const NAMES: &'static [(&'static str, Priority)] = &[("idle", Priority::Idle), ("low", Priority::Low), ("normal", Priority::Normal)];
+}
 
 /// `over` on top of `base`, table by table.
 fn merge(base: &mut toml::Table, over: &toml::Table) {
@@ -496,46 +637,43 @@ impl Config {
         for n in &self.restart.notice {
             d("restart.notice", n);
         }
-        for (name, u) in [("updates.cs2", &self.updates.cs2), ("updates.csrs", &self.updates.csrs)] {
-            d(&format!("{name}.check_every"), &u.check_every);
-            d(&format!("{name}.max_wait"), &u.max_wait);
-        }
+        d("updates.cs2.check_every", &self.updates.cs2.check_every);
+        d("updates.cs2.max_wait", &self.updates.cs2.max_wait);
+        d("updates.csrs.check_every", &self.updates.csrs.check_every);
+        d("updates.csrs.max_wait", &self.updates.csrs.max_wait);
         d("plugins.timeout", &self.plugins.timeout);
         d("gamedata.recheck", &self.gamedata.recheck);
         for s in &self.restart.schedule {
             d("restart.schedule.max_wait", &s.max_wait);
         }
-        if !matches!(w.hang_dump.as_str(), "auto" | "gdb" | "signal" | "off") {
-            out.push(format!("watchdog.hang_dump: '{}' (auto, gdb, signal or off)", w.hang_dump));
+        fn choice<T: Choice>(out: &mut Vec<String>, key: &str, v: &str) {
+            if T::parse(v).is_none() {
+                out.push(format!("{key}: '{v}' ({})", T::list()));
+            }
         }
+        choice::<HangDump>(&mut out, "watchdog.hang_dump", &w.hang_dump);
         for s in &self.restart.schedule {
             if let Err(e) = parse_clock(&s.at) {
                 out.push(format!("restart.schedule.at: {e}"));
             }
-            if csrs_ipc::When::parse(&s.when).is_none() {
+            if When::parse(&s.when).is_none() {
                 out.push(format!("restart.schedule.when: '{}' (now, empty or free)", s.when));
             }
         }
-        for (name, u) in [("updates.cs2", &self.updates.cs2), ("updates.csrs", &self.updates.csrs)] {
-            if !matches!(u.policy.as_str(), "when_empty" | "asap" | "when_free" | "window" | "manual") {
-                out.push(format!("{name}.policy: '{}' (when_empty, asap, when_free, window or manual)", u.policy));
-            }
-            if u.policy == "window"
-                && let Err(e) = crate::util::in_window(0, &u.window)
-            {
-                out.push(format!("{name}.window: {e}"));
-            }
-            if !matches!(u.if_csrs_broken.as_str(), "vanilla" | "stop") {
-                out.push(format!("{name}.if_csrs_broken: '{}' (vanilla or stop)", u.if_csrs_broken));
-            }
+        let cs2 = &self.updates.cs2;
+        choice::<Policy>(&mut out, "updates.cs2.policy", &cs2.policy);
+        if Policy::parse(&cs2.policy) == Some(Policy::Window)
+            && let Err(e) = crate::util::in_window(0, &cs2.window)
+        {
+            out.push(format!("updates.cs2.window: {e}"));
         }
-        if !matches!(self.plugins.priority.as_str(), "idle" | "low" | "normal") {
-            out.push(format!("plugins.priority: '{}' (idle, low or normal)", self.plugins.priority));
-        }
+        choice::<IfBroken>(&mut out, "updates.cs2.if_csrs_broken", &cs2.if_csrs_broken);
+        choice::<Policy>(&mut out, "updates.csrs.policy", &self.updates.csrs.policy);
+        choice::<Priority>(&mut out, "plugins.priority", &self.plugins.priority);
         if let Err(e) = parse_clock(&self.backups.daily) {
             out.push(format!("backups.daily: {e}"));
         }
-        if self.server.name.is_empty() || !self.server.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if !valid_name(&self.server.name) {
             out.push(format!("server.name: '{}' (letters, digits, - and _)", self.server.name));
         }
         if !self.api.bind.is_empty() && self.api.bind.parse::<std::net::SocketAddr>().is_err() {
@@ -547,21 +685,44 @@ impl Config {
             }
             for a in &e.allow {
                 let base = a.split(':').next().unwrap_or("");
-                if !SCOPES.contains(&base) {
-                    out.push(format!("extensions.{name}.allow: unknown scope '{a}' ({})", SCOPES.join(", ")));
+                if !crate::routes::SCOPES.contains(&base) {
+                    out.push(format!("extensions.{name}.allow: unknown scope '{a}' ({})", crate::routes::SCOPES.join(", ")));
                 }
             }
         }
         out
     }
 
+    /// Keys a file may set that nothing reads (kept so files written for
+    /// earlier versions still load): notes for `csrs server check` and the log.
+    pub fn ignored(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut note = |set: bool, key: &str, why: &str| {
+            if set {
+                out.push(format!("{key} is not used: {why}"));
+            }
+        };
+        note(self.updates.cs2.channel.is_some(), "updates.cs2.channel", "the release channel is [updates.csrs] channel");
+        let c = &self.updates.csrs;
+        note(c.window.is_some(), "updates.csrs.window", "csrs upgrades have no window");
+        note(c.validate.is_some(), "updates.csrs.validate", "it is a SteamCMD option ([updates.cs2])");
+        note(c.if_csrs_broken.is_some(), "updates.csrs.if_csrs_broken", "it is [updates.cs2] if_csrs_broken");
+        note(self.crashes.safe_mode.of_last.is_some(), "crashes.safe_mode.of_last", "only quarantine looks at the last crashes");
+        for (name, e) in &self.extensions {
+            for key in ["types", "from_start"] {
+                note(e.config.contains_key(key), &format!("extensions.{name}.config.{key}"), "set it in [extensions.<name>] itself (events, from_start)");
+            }
+        }
+        out
+    }
+
     pub fn watchdog_backoff(&self) -> Vec<Duration> {
-        let v: Vec<Duration> = self.watchdog.backoff.iter().filter_map(|b| parse_duration(b).ok().flatten()).collect();
+        let v: Vec<Duration> = self.watchdog.backoff.iter().filter_map(|b| duration(b)).collect();
         if v.is_empty() { vec![Duration::from_secs(5)] } else { v }
     }
 
     pub fn notice_steps(&self) -> Vec<Duration> {
-        let mut v: Vec<Duration> = self.restart.notice.iter().filter_map(|b| parse_duration(b).ok().flatten()).collect();
+        let mut v: Vec<Duration> = self.restart.notice.iter().filter_map(|b| duration(b)).collect();
         v.sort();
         v.reverse();
         v
@@ -650,6 +811,31 @@ mod tests {
         let c: Config = toml::from_str("[updates.cs2]\npolicy = \"later\"\n[watchdog]\nhang = \"5x\"\n[restart]\nschedule = [{ at = \"26:00\" }]").unwrap();
         let p = c.problems().join("\n");
         assert!(p.contains("updates.cs2.policy") && p.contains("watchdog.hang") && p.contains("restart.schedule.at"), "{p}");
+    }
+
+    /// Files written when [updates.cs2] and [updates.csrs] (and the two crash
+    /// rules) had one shape still load; what they set there is only noted.
+    #[test]
+    fn keys_of_the_old_shared_shape_still_load() {
+        let c: Config = toml::from_str("[updates.cs2]\nchannel = \"\"\n[updates.csrs]\nwindow = \"\"\nvalidate = false\nif_csrs_broken = \"vanilla\"\n[crashes.safe_mode]\nof_last = 0\n").unwrap();
+        assert!(c.problems().is_empty(), "{:?}", c.problems());
+        assert_eq!(c.ignored().len(), 5, "{:?}", c.ignored());
+        assert!(!explain(&c, Path::new("/nonexistent")).contains("of_last = 0\n\n"), "not listed as settings");
+        assert!(Config::default().ignored().is_empty());
+    }
+
+    #[test]
+    fn durations_turn_off_alike() {
+        assert_eq!(parse_duration("5m").unwrap(), Some(Duration::from_secs(300)));
+        assert_eq!(parse_duration("2h30m").unwrap(), Some(Duration::from_secs(9000)));
+        assert_eq!(parse_duration("500ms").unwrap(), Some(Duration::from_millis(500)));
+        assert_eq!(parse_duration("90").unwrap(), Some(Duration::from_secs(90)));
+        for off in ["", "off", "never", " OFF "] {
+            assert_eq!(parse_duration(off).unwrap(), None, "{off:?}");
+        }
+        assert!(parse_duration("5x").is_err() && parse_duration("m").is_err());
+        assert_eq!(Policy::of("asap").when(), When::Now);
+        assert_eq!(Policy::of("window").when(), When::Empty);
     }
 
     #[test]

@@ -37,6 +37,10 @@ pub const DEFAULT_FEED: &str = "https://gamedata.cssharp.dev/latest.json";
 /// File name of what [`prepare`] writes (in the data root's `cache/`).
 pub const PREPARED_FILE: &str = "gamedata.prepared.json";
 
+/// The label of the core's own gamedata file in a [`PreparedFile`]; a
+/// plugin's file has the plugin's folder name.
+pub const CORE_LABEL: &str = "core";
+
 /// A signature: the library it lives in and its Linux pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
@@ -53,24 +57,23 @@ pub struct GamedataFile {
     pub signatures: BTreeMap<String, Signature>,
 }
 
+/// `{ "linux": ..., "windows": ... }`; only the Linux value is read.
 #[derive(Deserialize, Default)]
 pub(crate) struct PlatformValue<T> {
     pub linux: Option<T>,
-    #[allow(dead_code)]
-    pub windows: Option<T>,
 }
 
+/// A signature entry; `library` may be left out (in our files it then means `server`).
 #[derive(Deserialize)]
 pub(crate) struct SignatureEntry {
-    #[serde(default = "default_library")]
-    pub library: String,
+    #[serde(default)]
+    pub library: Option<String>,
     #[serde(flatten)]
     pub pattern: PlatformValue<String>,
 }
 
-fn default_library() -> String {
-    "server".into()
-}
+/// The library of a signature entry of our own files that names none.
+const DEFAULT_LIBRARY: &str = "server";
 
 /// An offset: `{ "linux": 1, "windows": 2 }`, or a plain number (plugins' files).
 #[derive(Deserialize)]
@@ -115,7 +118,7 @@ impl GamedataFile {
                 .signatures
                 .into_iter()
                 .filter_map(|(k, v)| match v {
-                    RawSignature::Entry(e) => e.pattern.linux.map(|pattern| (k, Signature { library: e.library, pattern })),
+                    RawSignature::Entry(e) => e.pattern.linux.map(|pattern| (k, Signature { library: e.library.unwrap_or_else(|| DEFAULT_LIBRARY.into()), pattern })),
                     RawSignature::Other(_) => None,
                 })
                 .collect(),
@@ -162,11 +165,6 @@ pub fn build_id(game: &Path) -> String {
         .ok()
         .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("PatchVersion=").map(|v| format!("patch {}", v.trim()))))
         .unwrap_or_else(|| "?".into())
-}
-
-/// Unix time in seconds.
-pub(crate) fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 #[cfg(test)]

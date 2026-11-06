@@ -5,17 +5,19 @@
 //!     csrs check [path]            the manifest, capabilities the code seems to need, and a compile check
 //!     csrs test [path] [-- args]   the plugin's tests against a fake server (csrs::testing)
 //!     csrs build [path] [--strip] [--out <dir>]
-//!                                  a compiled plugin to share, ready for addons/csrs/plugins/
+//!                                  a compiled plugin to share, ready for a server's plugins/
 //!
 //! Plugins are built exactly the way a server builds them (the same generated
-//! package, the same flags; see `csrs_build::package`), in a shared cache
+//! package, the same flags; see `csrs_build::package` and `csrs_build::cargo`), in a shared cache
 //! (`$CSRS_CACHE`, default `~/.cache/csrs`) so the SDK compiles once.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use csrs_build::manifest::Manifest;
-use csrs_build::package::{self, Options, SourceKind};
+use csrs_build::package::{self, Options};
+use csrs_build::plugin::{self, SourceKind};
+use csrs_server::cli::Args;
 
 mod scan;
 
@@ -67,42 +69,6 @@ fn main() -> ExitCode {
 // Arguments and the plugin being worked on
 // ---------------------------------------------------------------------------
 
-struct Args {
-    positional: Vec<String>,
-    flags: Vec<String>,
-    values: Vec<(String, String)>,
-    /// After `--`: passed to cargo.
-    rest: Vec<String>,
-}
-
-fn parse(args: &[String], with_values: &[&str]) -> Args {
-    let mut a = Args { positional: Vec::new(), flags: Vec::new(), values: Vec::new(), rest: Vec::new() };
-    let mut it = args.iter();
-    while let Some(x) = it.next() {
-        if x == "--" {
-            a.rest = it.by_ref().cloned().collect();
-        } else if let Some(name) = x.strip_prefix("--") {
-            if with_values.contains(&name) {
-                a.values.push((name.to_string(), it.next().cloned().unwrap_or_default()));
-            } else {
-                a.flags.push(name.to_string());
-            }
-        } else {
-            a.positional.push(x.clone());
-        }
-    }
-    a
-}
-
-impl Args {
-    fn flag(&self, name: &str) -> bool {
-        self.flags.iter().any(|f| f == name)
-    }
-    fn value(&self, name: &str) -> Option<&str> {
-        self.values.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
-    }
-}
-
 struct Plugin {
     key: String,
     path: PathBuf,
@@ -112,8 +78,8 @@ struct Plugin {
 fn plugin_at(arg: Option<&String>) -> Result<Plugin, String> {
     let path = PathBuf::from(arg.map(String::as_str).unwrap_or("."));
     let path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
-    let key = package::plugin_key(&path).ok_or("can't tell the plugin's name from its path")?;
-    match package::source_kind(&path, &key) {
+    let key = plugin::plugin_key(&path).ok_or("can't tell the plugin's name from its path")?;
+    match plugin::source_kind(&path, &key) {
         Some(kind @ (SourceKind::Folder | SourceKind::SingleFile)) => Ok(Plugin { key, path, kind }),
         Some(_) => Err(format!("{} is a prebuilt plugin: there is nothing to build", path.display())),
         None => Err(format!("{} is not a plugin (a folder with plugin.rs, lib.rs or src/lib.rs, or a .rs file)", path.display())),
@@ -142,40 +108,25 @@ fn cache_dir() -> PathBuf {
     base.unwrap_or_else(std::env::temp_dir).join("csrs")
 }
 
-fn cargo() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME") {
-        let p = Path::new(&home).join(".cargo/bin/cargo");
-        if p.exists() {
-            return p;
-        }
-    }
-    PathBuf::from("cargo")
-}
-
 /// Generates the plugin's package (as a server would) and returns its Cargo.toml and library file name.
 fn prepare(p: &Plugin, a: &Args, opts: &Options) -> Result<(PathBuf, String), String> {
     let sdk = sdk_dir(a)?;
     // One package folder per plugin path, so two plugins with the same name don't collide.
-    let tag = format!("{}-{:x}", p.key, fnv(p.path.to_string_lossy().as_bytes()));
+    let tag = format!("{}-{:x}", p.key, package::fnv1a(p.path.to_string_lossy().bytes()));
     package::write_package(&p.key, &p.path, p.kind, &sdk, &cache_dir().join("pkg").join(tag), opts)
 }
 
-fn fnv(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(0x811c9dc5u32, |h, b| (h ^ *b as u32).wrapping_mul(0x01000193))
-}
-
 fn run_cargo(sub: &str, manifest: &Path, extra: &[&str], rest: &[String], env: &[(&str, &std::ffi::OsStr)]) -> Result<(), String> {
-    let mut cmd = Command::new(cargo());
-    cmd.arg(sub).arg("--manifest-path").arg(manifest).arg("--target-dir").arg(cache_dir().join("target")).args(extra);
+    let cargo = csrs_build::cargo::program("");
+    let mut cmd = csrs_build::cargo::command(&cargo, sub, manifest, &cache_dir().join("target"));
+    cmd.args(extra);
     if !rest.is_empty() {
         cmd.arg("--").args(rest);
     }
-    // The same flags for every command, so they share compiled dependencies.
-    cmd.env("RUSTFLAGS", package::RUSTFLAGS);
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let status = cmd.status().map_err(|e| format!("could not run cargo ({e}); install Rust with rustup"))?;
+    let status = cmd.status().map_err(|e| csrs_build::cargo::not_runnable(&cargo, &e))?;
     if status.success() { Ok(()) } else { Err(format!("cargo {sub} failed")) }
 }
 
@@ -184,7 +135,12 @@ fn run_cargo(sub: &str, manifest: &Path, extra: &[&str], rest: &[String], env: &
 // ---------------------------------------------------------------------------
 
 fn new(args: &[String]) -> Result<(), String> {
-    let a = parse(args, &[]);
+    new_in(Path::new("."), args)
+}
+
+/// `csrs new` in the folder `base`.
+fn new_in(base: &Path, args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args, &[]);
     let name = a.positional.first().ok_or("usage: csrs new <name> [--file]")?;
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') {
         return Err("a plugin name is lowercase letters, digits, - and _ (it is also its id on servers)".into());
@@ -195,7 +151,7 @@ fn new(args: &[String]) -> Result<(), String> {
     let manifest = fill(include_str!("../templates/Cargo.toml.tpl"));
     let code = fill(include_str!("../templates/plugin.rs.tpl"));
     if a.flag("file") {
-        let file = PathBuf::from(format!("{name}.rs"));
+        let file = base.join(format!("{name}.rs"));
         if file.exists() {
             return Err(format!("{} already exists", file.display()));
         }
@@ -210,7 +166,7 @@ fn new(args: &[String]) -> Result<(), String> {
         println!("created {}\n  next: csrs test {0}", file.display());
         return Ok(());
     }
-    let dir = PathBuf::from(name);
+    let dir = base.join(name);
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
@@ -233,9 +189,9 @@ fn new(args: &[String]) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn check(args: &[String]) -> Result<(), String> {
-    let a = parse(args, &["sdk"]);
+    let a = Args::parse(args, &["sdk"]);
     let p = plugin_at(a.positional.first())?;
-    let text = package::plugin_manifest_text(&p.path, p.kind)?;
+    let text = plugin::plugin_manifest_text(&p.path, p.kind)?;
     let m = Manifest::parse(&p.key, &text).map_err(|e| format!("manifest: {e}"))?;
     println!("{} {}", p.key, if m.version.is_empty() { "(no version)" } else { &m.version });
     let mut problems = 0;
@@ -281,7 +237,7 @@ fn check(args: &[String]) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn test(args: &[String]) -> Result<(), String> {
-    let a = parse(args, &["sdk"]);
+    let a = Args::parse(args, &["sdk"]);
     let p = plugin_at(a.positional.first())?;
     let (manifest, _) = prepare(&p, &a, &Options { testing: true, ..Options::default() })?;
     // lang/ and other files are read from the plugin's own folder.
@@ -293,20 +249,12 @@ fn test(args: &[String]) -> Result<(), String> {
 // build
 // ---------------------------------------------------------------------------
 
-/// Files of a folder plugin that are not shipped in a build: code, build
-/// products and what the server creates at runtime.
-fn shipped(name: &str, is_dir: bool) -> bool {
-    let skip_dir = ["target", "src", "data", ".git"];
-    let skip_file = ["Cargo.toml", "Cargo.lock", "config.toml"];
-    if is_dir { !skip_dir.contains(&name) && !name.starts_with('.') } else { !name.ends_with(".rs") && !name.ends_with(".so") && !skip_file.contains(&name) && !name.starts_with('.') }
-}
-
 fn copy_assets(from: &Path, to: &Path) -> Result<usize, String> {
     let mut n = 0;
     for e in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let path = e.path();
-        if !shipped(&name, path.is_dir()) {
+        if !plugin::shipped(&name, path.is_dir()) {
             continue;
         }
         if path.is_dir() {
@@ -334,14 +282,14 @@ fn glibc_minor(lib: &[u8]) -> Option<u32> {
 }
 
 fn build(args: &[String]) -> Result<(), String> {
-    let a = parse(args, &["sdk", "out"]);
+    let a = Args::parse(args, &["sdk", "out"]);
     let p = plugin_at(a.positional.first())?;
-    let text = package::plugin_manifest_text(&p.path, p.kind)?;
+    let text = plugin::plugin_manifest_text(&p.path, p.kind)?;
     let m = Manifest::parse(&p.key, &text).map_err(|e| format!("manifest: {e}"))?;
     let (manifest, lib_file) = prepare(&p, &a, &Options { strip: a.flag("strip"), testing: false, workspace: false })?;
     let pkg_dir = manifest.parent().unwrap_or(Path::new(".")).to_path_buf();
     // Build with the plugin's Cargo.lock if it has one (`--update` refreshes it).
-    let locked = !a.flag("update") && package::use_lock(&p.path, p.kind, &pkg_dir);
+    let locked = !a.flag("update") && package::use_lock(&p.path, p.kind, &pkg_dir)?;
     if a.flag("update") {
         let _ = std::fs::remove_file(pkg_dir.join("Cargo.lock"));
     }
@@ -386,7 +334,7 @@ fn build(args: &[String]) -> Result<(), String> {
     if !a.flag("strip") {
         println!("  has debug info (readable crash backtraces); --strip makes it about 7x smaller");
     }
-    println!("  install: copy {} into the server's addons/csrs/plugins/", shipped_at.display());
+    println!("  install: copy {} into the server's instances/<name>/plugins/", shipped_at.display());
     Ok(())
 }
 
@@ -397,7 +345,7 @@ mod tests {
     #[test]
     fn args() {
         let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        let a = parse(&v("plugins/x --strip --out d -- --nocapture"), &["out"]);
+        let a = Args::parse(&v("plugins/x --strip --out d -- --nocapture"), &["out"]);
         assert_eq!(a.positional, ["plugins/x"]);
         assert!(a.flag("strip"));
         assert_eq!(a.value("out"), Some("d"));
@@ -411,14 +359,20 @@ mod tests {
     }
 
     #[test]
-    fn shipping() {
-        assert!(shipped("lang", true) && shipped("gamedata.json", false) && shipped("cfg", true));
-        assert!(!shipped("plugin.rs", false) && !shipped("data", true) && !shipped("config.toml", false) && !shipped("target", true));
-    }
-
-    #[test]
     fn templates_fill() {
         assert!(include_str!("../templates/plugin.rs.tpl").contains("{{name}}.use"));
-        assert!(!include_str!("../templates/Cargo.toml.tpl").contains("{{name}}") || true);
+    }
+
+    /// `csrs new --file` writes the ```cargo block the server reads back.
+    #[test]
+    fn a_new_single_file_plugin_has_a_readable_manifest() {
+        let dir = std::env::temp_dir().join(format!("csrs-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hello-x.rs");
+        new_in(&dir, &["hello-x".into(), "--file".into()]).unwrap();
+        let block = plugin::manifest_block(&std::fs::read_to_string(&file).unwrap()).unwrap().expect("a ```cargo block");
+        assert!(Manifest::parse("hello-x", &block).unwrap().declared);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

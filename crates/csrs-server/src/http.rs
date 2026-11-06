@@ -1,5 +1,5 @@
-//! A small HTTP/1.1 server for the API, on TCP (`[api] bind`) and on the
-//! control socket (`run/supervisor.sock`, trusted: file permissions decide).
+//! The API's HTTP (`csrs_ipc::http`), on TCP (`[api] bind`) and on the
+//! control socket (`run/<name>.ctl`, trusted: file permissions decide).
 //!
 //! Who may do what:
 //! - the control socket: everything;
@@ -13,24 +13,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 
 use serde_json::{Value, json};
 
-pub struct Request {
-    pub method: String,
-    pub path: String,
-    pub query: Vec<(String, String)>,
-    pub body: String,
-    pub token: Option<String>,
-    pub origin: Option<String>,
-    pub host: Option<String>,
-}
-
-impl Request {
-    pub fn q(&self, key: &str) -> Option<&str> {
-        self.query.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
-    }
-    pub fn json(&self) -> Value {
-        if self.body.trim().is_empty() { json!({}) } else { serde_json::from_str(&self.body).unwrap_or(Value::Null) }
-    }
-}
+pub use csrs_ipc::http::{Request, is_loopback};
 
 /// What a caller may do.
 #[derive(Clone, Debug, Default)]
@@ -73,28 +56,10 @@ pub fn err(status: u16, msg: impl Into<String>) -> Reply {
     Reply::Json(status, json!({"ok": false, "message": msg.into()}))
 }
 
-fn reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        202 => "Accepted",
-        204 => "No Content",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        409 => "Conflict",
-        422 => "Unprocessable Entity",
-        503 => "Service Unavailable",
-        504 => "Gateway Timeout",
-        _ => "Error",
-    }
-}
-
 /// Serves one connection (one request; `Connection: close`).
 pub fn serve<S: Read + Write>(stream: S, cors: bool, route: impl FnOnce(Option<Request>) -> Reply) {
     let mut reader = BufReader::new(stream);
-    let req = read_request(&mut reader);
+    let req = csrs_ipc::http::read_request(&mut reader, csrs_ipc::http::MAX_BODY);
     let mut out = reader.into_inner();
     let cors_h = if cors { "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\n" } else { "" };
     if req.as_ref().is_some_and(|r| r.method == "OPTIONS") {
@@ -103,15 +68,14 @@ pub fn serve<S: Read + Write>(stream: S, cors: bool, route: impl FnOnce(Option<R
     }
     match route(req) {
         Reply::Json(status, v) => {
-            let body = v.to_string();
             let retry = if status == 503 { "Retry-After: 10\r\n" } else { "" };
-            let _ = write!(out, "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{retry}{cors_h}Connection: close\r\n\r\n{body}", reason(status), body.len());
+            let _ = csrs_ipc::http::respond(&mut out, status, "application/json", &format!("{retry}{cors_h}"), v.to_string().as_bytes());
         }
         Reply::Text(status, body) => {
-            let _ = write!(out, "HTTP/1.1 {status} {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n{cors_h}Connection: close\r\n\r\n{body}", reason(status), body.len());
+            let _ = csrs_ipc::http::respond(&mut out, status, "text/plain; charset=utf-8", cors_h, body.as_bytes());
         }
         Reply::Stream(f) => {
-            if write!(out, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{cors_h}Connection: close\r\n\r\n").is_ok() && out.flush().is_ok() {
+            if csrs_ipc::http::respond_stream(&mut out, cors_h).is_ok() {
                 f(&mut out);
             }
         }
@@ -119,90 +83,9 @@ pub fn serve<S: Read + Write>(stream: S, cors: bool, route: impl FnOnce(Option<R
     let _ = out.flush();
 }
 
-fn read_request<R: Read>(r: &mut BufReader<R>) -> Option<Request> {
-    let mut line = String::new();
-    r.read_line(&mut line).ok()?;
-    let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_ascii_uppercase();
-    let target = parts.next()?.to_string();
-    let (mut length, mut token, mut origin, mut host) = (0usize, None, None, None);
-    loop {
-        let mut h = String::new();
-        if r.read_line(&mut h).ok()? == 0 {
-            break;
-        }
-        let h = h.trim_end();
-        if h.is_empty() {
-            break;
-        }
-        let Some((k, v)) = h.split_once(':') else { continue };
-        let v = v.trim();
-        match k.trim().to_ascii_lowercase().as_str() {
-            "content-length" => length = v.parse().ok()?,
-            "authorization" => token = Some(v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).unwrap_or(v).trim().to_string()),
-            "origin" => origin = Some(v.to_string()),
-            "host" => host = Some(v.to_string()),
-            _ => {}
-        }
-    }
-    if length > 4 << 20 {
-        return None;
-    }
-    let mut body = vec![0u8; length];
-    r.read_exact(&mut body).ok()?;
-    let (path, q) = target.split_once('?').unwrap_or((&target, ""));
-    let query = q
-        .split('&')
-        .filter(|kv| !kv.is_empty())
-        .map(|kv| {
-            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-            (decode(k), decode(v))
-        })
-        .collect();
-    Some(Request { method, path: decode(path), query, body: String::from_utf8_lossy(&body).into_owned(), token, origin, host })
-}
-
-/// Percent-decoding (`+` as space).
-pub fn decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'%' if i + 3 <= b.len() => match std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                Some(v) => {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
-                None => out.push(b'%'),
-            },
-            b'+' => out.push(b' '),
-            c => out.push(c),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-pub fn encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~*,".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
-        .collect()
-}
-
 // ---------------------------------------------------------------------------
 // Auth (the rules the in-game API had)
 // ---------------------------------------------------------------------------
-
-/// Is the listen address only reachable from this machine?
-pub fn is_loopback(bind: &str) -> bool {
-    if let Ok(addr) = bind.parse::<std::net::SocketAddr>() {
-        return addr.ip().is_loopback();
-    }
-    let host = bind.rsplit_once(':').map(|(h, _)| h).unwrap_or(bind);
-    host.eq_ignore_ascii_case("localhost")
-}
 
 /// May the API listen on `bind` with this admin token?
 pub fn check_bind(bind: &str, token: &str) -> Result<(), String> {
@@ -219,10 +102,7 @@ pub fn check_bind(bind: &str, token: &str) -> Result<(), String> {
 }
 
 /// Without a token, refuse what a web page could send. `None` = allowed.
-pub fn browser_guard(token_set: bool, origin: Option<&str>, host: Option<&str>) -> Option<&'static str> {
-    if token_set {
-        return None;
-    }
+pub fn browser_guard(origin: Option<&str>, host: Option<&str>) -> Option<&'static str> {
     if origin.is_some() {
         return Some("requests from web browsers need a token (set [api] token in csrs.toml)");
     }
@@ -236,35 +116,12 @@ pub fn browser_guard(token_set: bool, origin: Option<&str>, host: Option<&str>) 
     None
 }
 
-/// Constant-time comparison.
-pub fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-/// A random token (32 hex characters) from the kernel.
-pub fn random_token() -> String {
+/// A random token (32 hex characters) from the kernel. No token rather than
+/// a guessable one: an error if the kernel's randomness can't be read.
+pub fn random_token() -> std::io::Result<String> {
     let mut b = [0u8; 16];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut b);
-    }
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// Writes one server-sent event. Errors mean the client went away.
-pub fn sse(w: &mut dyn Write, id: Option<u64>, event: &str, data: &str) -> std::io::Result<()> {
-    let mut s = String::new();
-    if let Some(id) = id {
-        s += &format!("id: {id}\n");
-    }
-    if !event.is_empty() {
-        s += &format!("event: {event}\n");
-    }
-    for l in data.split('\n') {
-        s += &format!("data: {l}\n");
-    }
-    s.push('\n');
-    w.write_all(s.as_bytes())?;
-    w.flush()
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// A client for the control socket (the `csrs server` commands).
@@ -286,32 +143,23 @@ pub fn unix_stream(sock: &std::path::Path, path: &str, mut f: impl FnMut(&str, &
     write!(s, "GET {path} HTTP/1.1\r\nHost: csrs\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
     let mut r = BufReader::new(s);
     let mut line = String::new();
-    // Headers.
+    // The status line and headers.
     loop {
         line.clear();
         if r.read_line(&mut line).map_err(|e| e.to_string())? == 0 || line.trim().is_empty() {
             break;
         }
     }
-    let (mut event, mut data) = (String::new(), Vec::<String>::new());
-    loop {
-        line.clear();
-        if r.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            return Ok(());
-        }
-        let l = line.trim_end_matches(['\r', '\n']);
-        if l.is_empty() {
-            if !data.is_empty() && !f(&event, &data.join("\n")) {
-                return Ok(());
-            }
-            event.clear();
-            data.clear();
-        } else if let Some(v) = l.strip_prefix("event:") {
-            event = v.trim().to_string();
-        } else if let Some(v) = l.strip_prefix("data:") {
-            data.push(v.strip_prefix(' ').unwrap_or(v).to_string());
+    let mut parser = csrs_ipc::sse::SseParser::default();
+    for line in r.lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        if let Some(m) = parser.line(&line)
+            && !f(m.event.as_deref().unwrap_or(""), &m.data)
+        {
+            break;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -329,11 +177,10 @@ mod tests {
 
     #[test]
     fn browsers_need_a_token() {
-        assert!(browser_guard(false, None, Some("127.0.0.1:27080")).is_none());
-        assert!(browser_guard(false, Some("https://evil.example"), Some("127.0.0.1:27080")).is_some());
-        assert!(browser_guard(false, None, Some("evil.example:27080")).is_some(), "DNS rebinding");
-        assert!(browser_guard(false, None, Some("[::1]:27080")).is_none());
-        assert!(browser_guard(true, Some("https://panel.example"), Some("panel.example")).is_none());
+        assert!(browser_guard(None, Some("127.0.0.1:27080")).is_none());
+        assert!(browser_guard(Some("https://evil.example"), Some("127.0.0.1:27080")).is_some());
+        assert!(browser_guard(None, Some("evil.example:27080")).is_some(), "DNS rebinding");
+        assert!(browser_guard(None, Some("[::1]:27080")).is_none());
     }
 
     #[test]
@@ -342,18 +189,7 @@ mod tests {
         assert!(ext.may("events") && !ext.may("restart"));
         assert!(ext.may_action("match") && !ext.may_action("admin"));
         assert!(Caller::admin("x").may("restart") && Caller::admin("x").may_action("anything"));
-        assert!(same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab"));
-        assert_eq!(random_token().len(), 32);
-    }
-
-    #[test]
-    fn request_and_reply() {
-        let raw = b"POST /api/x%5Fy?since=3&types=server.*,update.* HTTP/1.1\r\nHost: localhost:27080\r\nAuthorization: Bearer tok\r\nContent-Length: 2\r\n\r\n{}";
-        let mut r = BufReader::new(&raw[..]);
-        let req = read_request(&mut r).unwrap();
-        assert_eq!((req.method.as_str(), req.path.as_str(), req.q("since"), req.token.as_deref()), ("POST", "/api/x_y", Some("3"), Some("tok")));
-        assert_eq!(req.q("types"), Some("server.*,update.*"));
-        assert_eq!(encode("a b/c"), "a%20b%2Fc");
+        assert_eq!(random_token().unwrap().len(), 32);
     }
 
     #[test]
@@ -369,11 +205,11 @@ mod tests {
                     let req = req.unwrap();
                     if req.path == "/stream" {
                         Reply::Stream(Box::new(|w| {
-                            let _ = sse(w, Some(1), "x", "one");
-                            let _ = sse(w, Some(2), "y", "two\nlines");
+                            let _ = csrs_ipc::sse::write(w, Some(1), "x", "one");
+                            let _ = csrs_ipc::sse::write(w, Some(2), "y", "two\nlines");
                         }))
                     } else {
-                        Reply::Json(200, json!({"path": req.path, "body": req.json()}))
+                        Reply::Json(200, json!({"path": req.path, "body": serde_json::from_slice::<Value>(&req.body).unwrap()}))
                     }
                 });
             }
