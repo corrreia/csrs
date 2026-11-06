@@ -28,85 +28,17 @@
 //! Restarts and holds need the `server` capability, publishing events the
 //! `events` capability (`[package.metadata.csrs] capabilities`).
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
+use csrs_abi::server::ServerRequest;
 use csrs_abi::*;
 
 use crate::{Error, host, private};
 
-/// When a requested restart should happen.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum When {
-    /// Now (players still get the notices).
-    Now,
-    /// When no human players are on.
-    #[default]
-    Empty,
-    /// When nothing holds it (no plugin or extension said "not now").
-    Free,
-}
-
-/// Why this server process was started.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(tag = "reason", rename_all = "snake_case")]
-pub enum StartReason {
-    /// First start (or the supervisor itself was started).
-    #[default]
-    Fresh,
-    /// A planned restart (admin, schedule, plugin, extension).
-    Planned { why: String },
-    /// The previous process crashed.
-    Crash {
-        /// Path of the crash report, if the core wrote one.
-        report: String,
-        /// The plugin whose code was running, if any.
-        plugin: String,
-        /// "SIGSEGV", "exit code 1", ...
-        signal: String,
-    },
-    /// The previous process stopped running frames and was killed.
-    Hang { report: String, plugin: String },
-    /// CS2 was updated.
-    Update { from: String, to: String },
-    /// A csrs, Metamod or MultiAddonManager package changed.
-    Upgrade { package: String, from: String, to: String },
-}
-
-/// [`Server::start`].
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(default)]
-pub struct StartInfo {
-    #[serde(flatten)]
-    pub reason: StartReason,
-    /// The map that was running before.
-    pub previous_map: String,
-    /// How long the previous process ran, in seconds (0 = unknown).
-    pub previous_uptime: u64,
-    /// Started without plugins after repeated crashes (plugins never see this
-    /// as true while running, but it is part of the record).
-    pub safe_mode: bool,
-}
+pub use csrs_abi::server::{NoticeCancelled, StartInfo, StartReason, When};
 
 /// What `#[on_restart_notice]` receives before a planned restart or stop.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(default)]
-pub struct RestartNotice {
-    /// "restart", "update", "upgrade" or "stop".
-    pub kind: String,
-    /// Unix time (seconds) it happens; 0 = when the server is empty / free.
-    pub at: u64,
-    pub reason: String,
-    /// Seconds left when this notice was sent (0 = waiting for empty / free).
-    pub seconds: u64,
-}
-
-/// What `#[on_notice_cancelled]` receives: a pending restart was called off.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(default)]
-pub struct NoticeCancelled {
-    pub reason: String,
-}
+pub type RestartNotice = csrs_abi::server::Notice;
 
 /// A request reached the supervisor, or will when the link to it is back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,11 +80,11 @@ fn result(code: i32) -> Result<Sent, ServerError> {
     }
 }
 
-/// One `HostApi::server` call: JSON in, (code, JSON out).
-fn call(op: u32, payload: &serde_json::Value) -> (i32, Vec<u8>) {
-    let body = if payload.is_null() { Vec::new() } else { serde_json::to_vec(payload).unwrap_or_default() };
+/// One `HostApi::server` call: (code, JSON out).
+fn call(request: &ServerRequest) -> (i32, Vec<u8>) {
+    let body = request.payload();
     let mut out: Vec<u8> = Vec::new();
-    let code = unsafe { (host().server)(private::plugin_id(), op, Bytes::new(&body), private::sink_vec, &mut out as *mut Vec<u8> as *mut std::ffi::c_void) };
+    let code = unsafe { (host().server)(private::plugin_id(), request.op(), Bytes::new(&body), private::sink_vec, &mut out as *mut Vec<u8> as *mut std::ffi::c_void) };
     (code, out)
 }
 
@@ -165,17 +97,22 @@ impl Server {
     }
 
     /// Why this server process started (fresh, a planned restart, a crash...).
+    /// A start this SDK can't read (a newer supervisor's reason) shows as
+    /// `Fresh`, and the reason is logged.
     pub fn start(&self) -> StartInfo {
-        let (code, out) = call(SERVER_START, &serde_json::Value::Null);
+        let (code, out) = call(&ServerRequest::Start);
         if code != SERVER_OK {
             return StartInfo::default();
         }
-        serde_json::from_slice(&out).unwrap_or_default()
+        serde_json::from_slice(&out).unwrap_or_else(|e| {
+            crate::warn!("why the server started is unknown to this SDK ({e}): {}", String::from_utf8_lossy(&out));
+            StartInfo::default()
+        })
     }
 
     /// Asks the supervisor to restart the server. Players get the usual notices.
     pub fn restart(&self, when: When, reason: impl AsRef<str>) -> Result<Sent, ServerError> {
-        result(call(SERVER_RESTART, &serde_json::json!({"when": when, "reason": reason.as_ref()})).0)
+        result(call(&ServerRequest::Restart { when, reason: reason.as_ref().into() }).0)
     }
 
     /// Delays planned restarts (updates, schedules) until [`Server::release`],
@@ -183,16 +120,16 @@ impl Server {
     /// timers: they survive hot reloads and end when the plugin is unloaded.
     /// Holding the same `id` again replaces its reason.
     pub fn hold(&self, id: impl AsRef<str>, reason: impl AsRef<str>) -> Result<Sent, ServerError> {
-        result(call(SERVER_HOLD, &serde_json::json!({"id": id.as_ref(), "reason": reason.as_ref()})).0)
+        result(call(&ServerRequest::Hold { id: id.as_ref().into(), reason: reason.as_ref().into() }).0)
     }
 
     pub fn release(&self, id: impl AsRef<str>) -> Result<Sent, ServerError> {
-        result(call(SERVER_RELEASE, &serde_json::json!({"id": id.as_ref()})).0)
+        result(call(&ServerRequest::Release { id: id.as_ref().into() }).0)
     }
 
     /// The supervisor's status (state, versions, holds, planned restart...), as JSON.
     pub fn status(&self) -> Option<serde_json::Value> {
-        let (code, out) = call(SERVER_STATUS, &serde_json::Value::Null);
+        let (code, out) = call(&ServerRequest::Status);
         if code != SERVER_OK {
             return None;
         }
@@ -212,7 +149,7 @@ impl Events {
     /// `match.ended`) with `body` as its JSON data.
     pub fn publish(&self, kind: impl AsRef<str>, body: &impl Serialize) -> Result<Sent, Error> {
         let body = serde_json::to_value(body).map_err(|e| Error::msg(format!("event body: {e}")))?;
-        result(call(SERVER_PUBLISH, &serde_json::json!({"kind": kind.as_ref(), "body": body})).0).map_err(|e| Error::msg(e.to_string()))
+        result(call(&ServerRequest::Publish { kind: kind.as_ref().into(), body }).0).map_err(|e| Error::msg(e.to_string()))
     }
 }
 

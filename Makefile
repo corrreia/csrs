@@ -98,7 +98,7 @@ $(BIN)/csrs.so: $(OBJS) rust shim/exports.map
 		-static-libstdc++ -static-libgcc -Wl,--version-script=shim/exports.map \
 		-Wl,-z,defs -Wl,--as-needed
 
-SDK_CRATES := csrs csrs-abi csrs-macros csrs-util
+SDK_CRATES := csrs csrs-abi csrs-macros csrs-util csrs-perms
 
 # The package layout the supervisor reads is stated in crates/csrs-ipc/src/layout.rs
 # (`package`): keep the two in step.

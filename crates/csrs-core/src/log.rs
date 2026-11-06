@@ -3,8 +3,6 @@
 use std::io::Write;
 use std::sync::Mutex;
 
-use crate::ffi;
-
 static FILE: Mutex<Option<(String, std::fs::File)>> = Mutex::new(None);
 static DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
@@ -13,32 +11,27 @@ pub fn init(dir: std::path::PathBuf) {
     *DIR.lock().unwrap() = Some(dir);
 }
 
-pub(crate) fn today() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&secs, &mut tm) };
-    format!("{:04}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
-}
-
 fn timestamp() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&secs, &mut tm) };
-    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+    csrs_util::time::local_now().time()
 }
 
-fn write_file(line: &str) {
-    let Some(dir) = DIR.lock().unwrap().clone() else { return };
-    let day = today();
-    let mut guard = FILE.lock().unwrap();
+/// Appends to today's log file; false if there is no log folder (before
+/// startup, and in unit tests).
+fn write_file(line: &str) -> bool {
+    let Some(dir) = DIR.lock().unwrap_or_else(|p| p.into_inner()).clone() else { return false };
+    let now = csrs_util::time::local_now();
+    let day = now.compact_date();
+    let mut guard = FILE.lock().unwrap_or_else(|p| p.into_inner());
     if guard.as_ref().is_none_or(|(d, _)| *d != day)
         && let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(format!("csrs-{day}.log")))
     {
         *guard = Some((day, f));
     }
     if let Some((_, f)) = guard.as_mut() {
-        let _ = writeln!(f, "{} {}", timestamp(), line);
+        // Nowhere to report a failed log write.
+        let _ = writeln!(f, "{} {}", now.time(), line);
     }
+    true
 }
 
 /// Logs a line. Console output only happens on the game thread (the engine
@@ -46,21 +39,25 @@ fn write_file(line: &str) {
 /// output for the next frame.
 pub fn line(level: &str, source: &str, msg: &str) {
     let text = if level.is_empty() { format!("[{source}] {msg}") } else { format!("[{source}] {level}: {msg}") };
-    // Unit tests have no game console.
-    #[cfg(test)]
-    {
+    if !write_file(&text) {
         eprintln!("{text}");
-        return;
     }
-    #[allow(unreachable_code)]
-    write_file(&text);
     crate::crash::remember(&format!("{} {text}", timestamp()));
+    console(text);
+}
+
+#[cfg(not(test))]
+fn console(text: String) {
     if crate::is_game_thread() {
-        ffi::con_print(&format!("{text}\n"));
+        crate::ffi::con_print(&format!("{text}\n"));
     } else {
-        crate::state::PENDING_CONSOLE.lock().unwrap().push(text);
+        crate::state::PENDING_CONSOLE.lock().unwrap_or_else(|p| p.into_inner()).push(text);
     }
 }
+
+/// Unit tests don't link the shim (there is no game console): `line` printed it already.
+#[cfg(test)]
+fn console(_text: String) {}
 
 pub fn info(msg: &str) {
     line("", "csrs", msg);
@@ -72,8 +69,12 @@ pub fn error(msg: &str) {
     line("error", "csrs", msg);
 }
 
-/// Reports host work on the game thread that takes a large part of a tick
-/// (15.6 ms): `let _t = log::Timed::new("hub: open");`.
+/// Host work on the game thread slower than this is reported (`Timed`): a
+/// tick is 15.6 ms and plugin handlers get theirs too (`dispatch`).
+const SLOW_HOST_MS: f64 = 8.0;
+
+/// Reports host work on the game thread that takes a large part of a tick:
+/// `let _t = log::Timed::new("hub: open");`.
 pub struct Timed {
     what: &'static str,
     started: std::time::Instant,
@@ -88,7 +89,7 @@ impl Timed {
 impl Drop for Timed {
     fn drop(&mut self) {
         let ms = self.started.elapsed().as_secs_f64() * 1000.0;
-        if ms >= 8.0 {
+        if ms >= SLOW_HOST_MS {
             warn(&format!("slow: {} took {ms:.1} ms", self.what));
         }
     }

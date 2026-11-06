@@ -70,6 +70,10 @@ pub static HANDLERS: [HandlerReg];
 #[linkme::distributed_slice]
 pub static PERMISSION_LISTS: [&'static [PermReg]];
 
+/// The plugin's Cargo.toml (`plugin!`); `csrs::testing` reads its capabilities.
+#[linkme::distributed_slice]
+pub static MANIFESTS: [&'static str];
+
 /// Every `#[derive(Config)]` type of the plugin: loaded when the plugin loads.
 #[linkme::distributed_slice]
 pub static CONFIGS: [crate::config::ConfigReg];
@@ -82,13 +86,13 @@ unsafe extern "C" fn settings_export(call: *mut RawCall) -> i32 {
 #[linkme::distributed_slice(HANDLERS)]
 static SETTINGS_EXPORT_REG: HandlerReg = HandlerReg {
     kind: HandlerKind::Export,
-    name: abi::manifest::SETTINGS_EXPORT,
+    name: abi::settings::SETTINGS_EXPORT,
     permission: "",
     usage: "",
     description: "",
     func: settings_export,
     min_args: 0,
-    who: 0,
+    who: WHO_ANY,
 };
 
 unsafe extern "C" fn config_init(call: *mut RawCall) -> i32 {
@@ -109,7 +113,7 @@ static CONFIG_INIT_REG: HandlerReg = HandlerReg {
     description: "",
     func: config_init,
     min_args: 0,
-    who: 0,
+    who: WHO_ANY,
 };
 
 /// Every `#[action]` / `#[view]` of the plugin.
@@ -153,7 +157,7 @@ static ACTIONS_EXPORT_REG: HandlerReg = HandlerReg {
     description: "",
     func: actions_export,
     min_args: 0,
-    who: 0,
+    who: WHO_ANY,
 };
 
 #[linkme::distributed_slice(HANDLERS)]
@@ -165,7 +169,7 @@ static RUN_EXPORT_REG: HandlerReg = HandlerReg {
     description: "",
     func: run_export,
     min_args: 0,
-    who: 0,
+    who: WHO_ANY,
 };
 
 struct Descriptor(PluginDescriptor);
@@ -223,6 +227,8 @@ pub unsafe fn entry(host: *const HostApi, id: u32, info: &'static PluginInfo) ->
 // Handler plumbing
 // ---------------------------------------------------------------------------
 
+/// The text `RawCall::error` points at after a handler failed. It stays valid
+/// until the plugin's next failing handler; the host copies it at once.
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 
 /// Converts handler return values into a result code (`HOOK_*`) or an error.
@@ -394,7 +400,7 @@ pub unsafe extern "C" fn sink_vec(ud: *mut c_void, data: Bytes) {
 pub fn read_string(f: impl FnOnce(Sink, *mut c_void)) -> String {
     let mut v: Vec<u8> = Vec::new();
     f(sink_vec, &mut v as *mut Vec<u8> as *mut c_void);
-    String::from_utf8(v).unwrap_or_default()
+    String::from_utf8(v).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// What `csrs_plugin_build` returns (see `csrs_abi::manifest::BUILD_SYMBOL`).

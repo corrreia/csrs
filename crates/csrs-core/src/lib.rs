@@ -36,9 +36,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use csrs_abi::HandlerKind;
+use csrs_abi::{HandlerKind, RawCall};
 
-use crate::state::{CORE, Config, Core, Paths, PlayerInfo, Stores, with_core};
+use crate::state::{CORE, Config, Core, MAX_PLAYERS, Paths, PlayerInfo, Stores, with_core};
 
 /// No thread-locals here: this must keep working after `tls::release()`.
 pub fn is_game_thread() -> bool {
@@ -109,37 +109,53 @@ fn data_root(install: &std::path::Path) -> PathBuf {
     std::env::var_os(csrs_ipc::ENV_DATA).map(PathBuf::from).unwrap_or_else(|| install.to_path_buf())
 }
 
-fn init(late: bool) -> Result<(), String> {
+/// Writes a starting file unless there is one.
+fn write_default(path: &std::path::Path, text: &str) {
+    if !path.exists()
+        && let Err(e) = csrs_util::fs::write_atomic(path, text.as_bytes())
+    {
+        log::error(&format!("{}: {e}", path.display()));
+    }
+}
+
+/// permissions.toml, or why it can't be read (then it must not be written over).
+fn load_permissions(path: &std::path::Path) -> (csrs_perms::Data, Option<String>) {
+    match csrs_perms::Data::load(path) {
+        Ok(d) => (d, None),
+        Err(e) => {
+            log::error(&format!("permissions.toml: {e}; starting with no permissions, and the file is not written until it reads again (fix it, then cr_perms reload)"));
+            (csrs_perms::Data::default(), Some(e.to_string()))
+        }
+    }
+}
+
+fn init(late: bool) {
     tls::set_game_thread();
     let install = root_dir();
     let paths = Paths::new(install.clone(), data_root(&install));
-    for d in [&paths.plugins, &paths.configs, &paths.data, &paths.cache, &paths.logs, &paths.configs.join("plugins")] {
-        let _ = std::fs::create_dir_all(d);
-    }
     log::init(paths.logs.clone());
+    for d in [&paths.plugins, &paths.configs, &paths.data, &paths.cache, &paths.logs, &paths.configs.join("plugins")] {
+        if let Err(e) = std::fs::create_dir_all(d) {
+            log::error(&format!("{}: {e}", d.display()));
+        }
+    }
     crash::install(&paths.logs, crash::header(&paths.root));
     crash::announce(&paths.logs);
     // After a crash or a killed process, copies of plugin libraries stay behind.
     plugins::clean_loaded(&paths.cache.join("loaded"));
-    let _ = host::PATHS.set(paths.clone());
+    state::set_paths(paths.clone());
 
     let core_toml = paths.configs.join("core.toml");
-    if !core_toml.exists() {
-        let _ = std::fs::write(&core_toml, DEFAULT_CORE);
-    }
+    write_default(&core_toml, DEFAULT_CORE);
     let config: Config = std::fs::read_to_string(&core_toml)
+        .map_err(|e| log::error(&format!("core.toml: {e}")))
         .ok()
         .and_then(|t| toml::from_str(&t).map_err(|e| log::error(&format!("core.toml: {e}"))).ok())
         .unwrap_or_default();
 
     let perms_path = paths.permissions();
-    if !perms_path.exists() {
-        let _ = std::fs::write(&perms_path, DEFAULT_PERMISSIONS);
-    }
-    let perms_data = csrs_perms::Data::load(&perms_path).unwrap_or_else(|e| {
-        log::error(&format!("permissions.toml: {e}; starting with no permissions"));
-        csrs_perms::Data::default()
-    });
+    write_default(&perms_path, DEFAULT_PERMISSIONS);
+    let (perms_data, perms_unreadable) = load_permissions(&perms_path);
 
     let mut gamedata = gamedata::load_for_startup(&paths, &config);
     let cs2_build = gamedata::cs2_build(&paths.root);
@@ -181,19 +197,18 @@ fn init(late: bool) -> Result<(), String> {
         log::warn("loaded late (server already running): game events become available after the next map change");
     }
 
-    *state::STORES.lock().unwrap() = Some(Stores { data_dir: paths.data.clone(), ..Default::default() });
+    *state::STORES.lock().unwrap() = Some(Stores::new(paths.clone()));
     *state::PLUGIN_KEYS.lock().unwrap() = Some(Default::default());
-    *state::PLUGIN_DIRS.lock().unwrap() = Some(Default::default());
 
     let perms_mtime = std::fs::metadata(&perms_path).and_then(|m| m.modified()).ok();
     let mut core = Core {
-        paths,
         config,
         gamedata,
         plugin_gamedata: Default::default(),
         perms: csrs_perms::PermissionEngine::new(perms_data),
         perms_mtime,
-        players: vec![None; state::MAX_PLAYERS],
+        perms_unreadable,
+        players: vec![None; MAX_PLAYERS],
         plugins: Default::default(),
         commands: Default::default(),
         command_alternates: Default::default(),
@@ -211,8 +226,8 @@ fn init(late: bool) -> Result<(), String> {
         output_targets: Vec::new(),
         convars: Default::default(),
         saved_convars: Default::default(),
-        menus: (0..state::MAX_PLAYERS).map(|_| None).collect(),
-        authorized: vec![false; state::MAX_PLAYERS],
+        menus: (0..MAX_PLAYERS).map(|_| None).collect(),
+        authorized: vec![false; MAX_PLAYERS],
         damage_hooked: false,
         transmit_hooked: false,
         output_hooked: false,
@@ -231,7 +246,6 @@ fn init(late: bool) -> Result<(), String> {
     log::info(&format!("csrs {} loaded (ABI {})", env!("CARGO_PKG_VERSION"), csrs_abi::ABI_VERSION));
     // Plugins come from the supervisor once the link is up.
     link::init(cs2_build);
-    Ok(())
 }
 
 /// On a late load, rebuilds the player table from existing controllers
@@ -246,7 +260,7 @@ fn populate_players(core: &mut Core) {
         return;
     };
     let mut n = 0;
-    for slot in 0..state::MAX_PLAYERS as i32 {
+    for slot in 0..MAX_PLAYERS as i32 {
         let ent = unsafe { ffi::shim_entity_by_index(slot + 1) };
         if ent.is_null() {
             continue;
@@ -275,19 +289,13 @@ fn populate_players(core: &mut Core) {
 // Entry points called by the shim
 // ---------------------------------------------------------------------------
 
+/// `error`/`maxlen`: where Metamod takes a reason for refusing to load; csrs
+/// always loads (what fails is logged and turned off).
 #[unsafe(no_mangle)]
-pub extern "C" fn rs_on_load(late: bool, error: *mut c_char, maxlen: usize) -> bool {
-    guard("load", false, || match init(late) {
-        Ok(()) => true,
-        Err(e) => {
-            let bytes = e.as_bytes();
-            let n = bytes.len().min(maxlen.saturating_sub(1));
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), error as *mut u8, n);
-                *error.add(n) = 0;
-            }
-            false
-        }
+pub extern "C" fn rs_on_load(late: bool, _error: *mut c_char, _maxlen: usize) -> bool {
+    guard("load", false, || {
+        init(late);
+        true
     })
 }
 
@@ -324,12 +332,9 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
         for line in pending {
             ffi::con_print(&format!("{line}\n"));
         }
-        let commands: Vec<(i32, String)> = std::mem::take(&mut *state::PENDING_COMMANDS.lock().unwrap_or_else(|p| p.into_inner()));
-        for (slot, line) in commands {
-            commands::run_line(slot, &line);
-        }
 
         let (do_scan, do_flush, perms_changed) = with_core(|c| {
+            let permissions = state::paths().permissions();
             c.frame += 1;
             let now = Instant::now();
             let scan = now.duration_since(c.last_scan) >= Duration::from_secs(1);
@@ -341,7 +346,7 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
                 c.last_flush = now;
             }
             let perms_changed = scan && c.config.auto_reload && {
-                let m = std::fs::metadata(c.paths.permissions()).and_then(|m| m.modified()).ok();
+                let m = std::fs::metadata(&permissions).and_then(|m| m.modified()).ok();
                 m.is_some() && m != c.perms_mtime
             };
             (scan, flush, perms_changed)
@@ -350,13 +355,18 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
 
         if perms_changed {
             with_core(|c| {
-                c.perms_mtime = std::fs::metadata(c.paths.permissions()).and_then(|m| m.modified()).ok();
-                match csrs_perms::Data::load(&c.paths.permissions()) {
+                let path = state::paths().permissions();
+                c.perms_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                match csrs_perms::Data::load(&path) {
                     Ok(d) => {
                         c.perms.replace_data(d);
+                        c.perms_unreadable = None;
                         log::info("permissions.toml changed, reloaded");
                     }
-                    Err(e) => log::error(&format!("permissions.toml: {e} (keeping previous permissions)")),
+                    Err(e) => {
+                        log::error(&format!("permissions.toml: {e} (keeping the previous permissions; the file is not written until it reads again)"));
+                        c.perms_unreadable = Some(e.to_string());
+                    }
                 }
             });
         }
@@ -366,21 +376,19 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
         if do_scan {
             poll_authorized();
             with_core(|c| {
-                let m = std::fs::metadata(c.paths.configs.join("command_overrides.toml")).and_then(|m| m.modified()).ok();
+                let m = std::fs::metadata(state::paths().configs.join("command_overrides.toml")).and_then(|m| m.modified()).ok();
                 if c.config.auto_reload && m.is_some() && m != c.overrides_mtime {
                     commands::load_overrides(c);
                     log::info("command_overrides.toml changed, reloaded");
                 }
             });
-        }
-        // About once a second: settings set from cfg files / the console, edited config.toml.
-        if with_core(|c| c.frame % 64 == 0).unwrap_or(false) {
+            // Settings set from cfg files / the console, edited config.toml.
             settings::watch();
         }
         dispatch::run_scheduled();
         menus::tick();
         ui::tick();
-        dispatch::broadcast(HandlerKind::Tick, || dispatch::raw_call(HandlerKind::Tick), "on_tick");
+        dispatch::broadcast(HandlerKind::Tick, || RawCall::new(HandlerKind::Tick), "on_tick");
     })
 }
 
@@ -391,7 +399,7 @@ pub extern "C" fn rs_on_level_init(map: *const c_char) {
         log::info(&format!("map start: {map}"));
         link::on_level_init(&map);
         ui::on_map_start();
-        dispatch::broadcast(HandlerKind::MapStart, || dispatch::raw_call(HandlerKind::MapStart), "on_map_start");
+        dispatch::broadcast(HandlerKind::MapStart, || RawCall::new(HandlerKind::MapStart), "on_map_start");
     })
 }
 
@@ -399,7 +407,7 @@ pub extern "C" fn rs_on_level_init(map: *const c_char) {
 fn poll_authorized() {
     let newly: Vec<i32> = with_core(|c| {
         let mut out = Vec::new();
-        for slot in 0..state::MAX_PLAYERS {
+        for slot in 0..MAX_PLAYERS {
             let Some(p) = &c.players[slot] else { continue };
             if p.bot || c.authorized[slot] {
                 continue;
@@ -415,7 +423,7 @@ fn poll_authorized() {
     for slot in newly {
         let targets = with_core(|c| c.kind_targets.get(&(HandlerKind::PlayerAuthorized as u32)).cloned()).flatten().unwrap_or_default();
         for t in targets {
-            let mut call = plugins::raw_call_for_player(HandlerKind::PlayerAuthorized, slot);
+            let mut call = dispatch::player_call(HandlerKind::PlayerAuthorized, slot);
             dispatch::invoke(&t, &mut call, "on_player_authorized");
         }
     }
@@ -425,7 +433,7 @@ fn poll_authorized() {
 pub extern "C" fn rs_on_level_shutdown() {
     guard("level shutdown", (), || {
         with_core(|c| c.timers.retain(|t| t.flags & csrs_abi::TIMER_STOP_ON_MAP_CHANGE == 0));
-        dispatch::broadcast(HandlerKind::MapEnd, || dispatch::raw_call(HandlerKind::MapEnd), "on_map_end");
+        dispatch::broadcast(HandlerKind::MapEnd, || RawCall::new(HandlerKind::MapEnd), "on_map_end");
         link::on_level_shutdown();
     })
 }
@@ -473,7 +481,7 @@ pub extern "C" fn rs_on_client_put_in_server(slot: i32, name: *const c_char, xui
         }
         host::hud_reset_slot(slot);
         ui::reset_slot(slot);
-        dispatch::broadcast(HandlerKind::PlayerConnect, || plugins::raw_call_for_player(HandlerKind::PlayerConnect, slot), "on_player_connect");
+        dispatch::broadcast(HandlerKind::PlayerConnect, || dispatch::player_call(HandlerKind::PlayerConnect, slot), "on_player_connect");
     })
 }
 
@@ -485,7 +493,7 @@ pub extern "C" fn rs_on_client_disconnect(slot: i32, _reason: i32) {
         {
             link::event(csrs_ipc::event::kind::PLAYER_DISCONNECTED, &csrs_ipc::event::Player { name: p.name, steamid: p.steamid.to_string(), slot });
         }
-        dispatch::broadcast(HandlerKind::PlayerDisconnect, || plugins::raw_call_for_player(HandlerKind::PlayerDisconnect, slot), "on_player_disconnect");
+        dispatch::broadcast(HandlerKind::PlayerDisconnect, || dispatch::player_call(HandlerKind::PlayerDisconnect, slot), "on_player_disconnect");
         ui::reset_slot(slot);
         unsafe { ffi::shim_voice_reset(slot) };
         with_core(|c| {
@@ -523,13 +531,14 @@ pub extern "C" fn rs_on_entity(kind: i32, entity: *mut c_void) {
         let kind = match kind {
             1 => HandlerKind::EntityCreated,
             2 => HandlerKind::EntitySpawned,
-            _ => HandlerKind::EntityDeleted,
+            3 => HandlerKind::EntityDeleted,
+            _ => return,
         };
         let Some(targets) = with_core(|c| c.kind_targets.get(&(kind as u32)).cloned()).flatten() else { return };
         for t in targets {
-            let mut call = dispatch::raw_call(kind);
+            let mut call = RawCall::new(kind);
             call.entity = entity;
-            dispatch::invoke(&t, &mut call, state::handler_kind_name(kind));
+            dispatch::invoke(&t, &mut call, kind.name());
         }
     })
 }
@@ -543,7 +552,7 @@ pub extern "C" fn rs_on_take_damage(victim: *mut c_void, info: *mut c_void) -> b
         dispatch::run_interceptors(
             &targets,
             || {
-                let mut call = dispatch::raw_call(HandlerKind::TakeDamage);
+                let mut call = RawCall::new(HandlerKind::TakeDamage);
                 call.entity = victim;
                 call.extra = info;
                 call
@@ -577,7 +586,7 @@ pub extern "C" fn rs_on_entity_output(output: *const c_char, caller: *mut c_void
         dispatch::run_interceptors(
             &targets,
             || {
-                let mut call = dispatch::raw_call(HandlerKind::EntityOutput);
+                let mut call = RawCall::new(HandlerKind::EntityOutput);
                 call.entity = caller;
                 call.extra = activator;
                 call.delay = delay;
@@ -589,67 +598,11 @@ pub extern "C" fn rs_on_entity_output(output: *const c_char, caller: *mut c_void
     })
 }
 
-/// `CS_UM_CustomHudClicked`.
-const CUSTOM_HUD_CLICKED: i32 = 390;
-
 /// Console testing: the client's `CustomHudClicked` for `button` on the kit's
 /// entity, through the same entry point as a real click.
 pub fn simulate_hud_click(slot: i32, button: &str) -> bool {
-    fn varint(out: &mut Vec<u8>, mut v: u64) {
-        while v >= 0x80 {
-            out.push((v as u8 & 0x7f) | 0x80);
-            v >>= 7;
-        }
-        out.push(v as u8);
-    }
-    let mut msg = Vec::new();
-    if let Some(h) = ui::entity_packed() {
-        msg.push(1 << 3);
-        varint(&mut msg, h.into());
-    }
-    msg.push(2 << 3 | 2);
-    varint(&mut msg, button.len() as u64);
-    msg.extend_from_slice(button.as_bytes());
-    rs_on_client_usermessage(slot, CUSTOM_HUD_CLICKED, msg.as_ptr().cast(), msg.len() as u32)
-}
-
-/// `CCSUsrMsg_CustomHudClicked { optional uint32 custom_hud_layout = 1; optional string button_id = 2; }`
-fn decode_hud_click(mut b: &[u8]) -> Option<(Option<u32>, String)> {
-    fn varint(b: &mut &[u8]) -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..64).step_by(7) {
-            let (&x, rest) = b.split_first()?;
-            *b = rest;
-            v |= u64::from(x & 0x7f) << shift;
-            if x & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
-    }
-    let (mut handle, mut button) = (None, String::new());
-    while !b.is_empty() {
-        let key = varint(&mut b)?;
-        match (key >> 3, key & 7) {
-            (1, 0) => handle = Some(varint(&mut b)? as u32),
-            (2, 2) => {
-                let n = varint(&mut b)? as usize;
-                button = String::from_utf8_lossy(b.get(..n)?).into_owned();
-                b = &b[n..];
-            }
-            (_, 0) => {
-                varint(&mut b)?;
-            }
-            (_, 2) => {
-                let n = varint(&mut b)? as usize;
-                b = b.get(n..)?;
-            }
-            (_, 5) => b = b.get(4..)?,
-            (_, 1) => b = b.get(8..)?,
-            _ => return None,
-        }
-    }
-    Some((handle.filter(|h| *h != 0xFF_FFFF), button))
+    let msg = csrs_abi::hud::encode_click(ui::entity_packed(), button);
+    rs_on_client_usermessage(slot, csrs_abi::hud::CLICK_MESSAGE, msg.as_ptr().cast(), msg.len() as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -657,8 +610,8 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
     guard("client usermessage", false, || {
         let bytes: &[u8] = if data.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(data as *const u8, size as usize) } };
         // The UI kit's clicks first: they don't depend on any plugin listening.
-        if kind == CUSTOM_HUD_CLICKED
-            && let Some((layout, button)) = decode_hud_click(bytes)
+        if kind == csrs_abi::hud::CLICK_MESSAGE
+            && let Some((layout, button)) = csrs_abi::hud::decode_click(bytes)
             && ui::is_ours(slot, layout)
         {
             // Handled next frame (see `state::later`): a click opening a big page can't kick.
@@ -667,23 +620,25 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
             });
             return true;
         }
-        let Some(targets) = with_core(|c| c.kind_targets.get(&(HandlerKind::ClientUserMessage as u32)).cloned()).flatten() else {
-            return false;
-        };
         let name = kind.to_string();
         let matching: Vec<state::Target> = with_core(|c| {
+            if !c.kind_targets.contains_key(&(HandlerKind::ClientUserMessage as u32)) {
+                return Vec::new();
+            }
             c.plugins
                 .loaded
                 .iter()
-                .flat_map(|p| p.handlers.iter().filter(|h| h.kind == HandlerKind::ClientUserMessage && (h.name == "*" || h.name == name)).map(move |h| (p.id, h.func)))
-                .filter_map(|(id, func)| targets.iter().find(|t| t.plugin == id && t.func as usize == func as usize).cloned())
+                .flat_map(|p| p.handlers.iter().filter(|h| h.kind == HandlerKind::ClientUserMessage && (h.name == "*" || h.name == name)).map(move |h| state::Target::of(p, h.func)))
                 .collect()
         })
         .unwrap_or_default();
+        if matching.is_empty() {
+            return false;
+        }
         dispatch::run_interceptors(
             &matching,
             || {
-                let mut call = plugins::raw_call_for_player(HandlerKind::ClientUserMessage, slot);
+                let mut call = dispatch::player_call(HandlerKind::ClientUserMessage, slot);
                 call.caller_slot = slot;
                 call.payload = csrs_abi::Bytes::new(bytes);
                 call.event_name = csrs_abi::Str::new(&name);
@@ -700,7 +655,7 @@ pub extern "C" fn rs_on_check_transmit(slots: *const i32, bitvecs: *const *mut c
         let Some(targets) = with_core(|c| c.kind_targets.get(&(HandlerKind::CheckTransmit as u32)).cloned()).flatten() else { return };
         let list = csrs_abi::TransmitList { count: count.max(0) as usize, slots, bitvecs: bitvecs as *const *mut u32 };
         for t in targets {
-            let mut call = dispatch::raw_call(HandlerKind::CheckTransmit);
+            let mut call = RawCall::new(HandlerKind::CheckTransmit);
             call.extra = &list as *const _ as *mut c_void;
             dispatch::invoke(&t, &mut call, "check_transmit");
         }
@@ -713,4 +668,15 @@ pub extern "C" fn rs_on_game_event(name: *const c_char, event: *mut c_void) {
         let name = unsafe { ffi::from_cstr(name) }.into_owned();
         events::on_game_event(&name, event);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_starting_core_toml_holds_the_defaults() {
+        let file: Config = toml::from_str(DEFAULT_CORE).unwrap();
+        assert_eq!(format!("{file:?}"), format!("{:?}", Config::default()));
+    }
 }

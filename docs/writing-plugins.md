@@ -59,6 +59,15 @@ mod tests {
 }
 ```
 
+It follows the server's rules: permissions go through the server's permission
+engine (`op` grants `*`, `grant`/`deny` set one node, the plugin's
+`permissions!` defaults apply), refused commands get the server's messages, the
+capabilities in the plugin's Cargo.toml are enforced (an undeclared call is
+refused and shows in `t.logs()`), a kick disconnects the player once the
+handler is over, per-player data is cleared on disconnect, and requests to the
+supervisor are checked as on a server. `t.key()` is the plugin's id
+(`ctx.key()` in the plugin).
+
 Entities, pawns, teams and anything read from game memory are not simulated
 (they come back empty), nor the HUD, sounds or voice: keep that code thin and
 test the logic around it. `examples/plugins/econ` and the template have tests.
@@ -161,7 +170,7 @@ remap any command's permission node in `configs/command_overrides.toml`.
 | API | Lifetime |
 |---|---|
 | `ctx.kv()` | memory; survives hot reloads, cleared on server restart |
-| `ctx.store()` | disk (`data/<plugin>/store.json`); survives restarts |
+| `ctx.store()` | disk (`store.json` in the plugin's data folder: `plugins/<plugin>/data/`, or `data/<plugin>/` for a single file); survives restarts |
 | `player.data()` | per player; cleared on disconnect |
 | `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below) |
 | `ctx.files()` | the plugin's own files in its data folder (see below) |

@@ -41,10 +41,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
 
-use csrs_abi::manifest::{SECRET_MARK, SettingSpec, looks_secret, setting_convar};
-use csrs_abi::{CONVAR_BOOL, CONVAR_FLOAT, CONVAR_INT, CONVAR_STRING};
+use csrs_abi::settings::{SECRET_MARK, SettingSpec, comment_of, console_text, from_console, kind_of, looks_secret, same, setting_convar};
+use csrs_util::fs::{Stamp, stamp};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -71,7 +70,7 @@ pub struct FieldInfo {
     label = "add `csrs::Config` to its derives: #[derive(Serialize, Deserialize, csrs::Config)]"
 )]
 pub trait Config: Serialize + DeserializeOwned + Default + 'static {
-    /// Its fields.
+    /// One entry per field, filled in by `#[derive(Config)]`.
     fn fields() -> &'static [FieldInfo] {
         &[]
     }
@@ -82,7 +81,7 @@ pub trait Config: Serialize + DeserializeOwned + Default + 'static {
 }
 
 struct Cached {
-    stamp: (SystemTime, u64),
+    stamp: Stamp,
     text: String,
 }
 
@@ -91,10 +90,10 @@ static FILES: Mutex<Option<HashMap<PathBuf, Cached>>> = Mutex::new(None);
 /// The settings of an unchanged file, parsed (defaults filled in), by (path, type):
 /// plugins read their config often (in menus, per item), and parsing it each
 /// time cost milliseconds on the game thread.
-static PARSED: Mutex<Option<HashMap<(PathBuf, &'static str), ((SystemTime, u64), toml::Table)>>> = Mutex::new(None);
+static PARSED: Mutex<Option<HashMap<(PathBuf, &'static str), (Stamp, toml::Table)>>> = Mutex::new(None);
 /// The same with the console variables applied, for the tick they were read in:
 /// a menu reads the settings of every plugin many times in one tick.
-type Current = HashMap<(PathBuf, &'static str), ((SystemTime, u64), i32, toml::Table)>;
+type Current = HashMap<(PathBuf, &'static str), (Stamp, i32, toml::Table)>;
 static CURRENT: Mutex<Option<Current>> = Mutex::new(None);
 /// Each settings type's console-variable settings (they never change).
 static SPECS: Mutex<Option<HashMap<&'static str, Vec<SettingSpec>>>> = Mutex::new(None);
@@ -102,11 +101,6 @@ static SPECS: Mutex<Option<HashMap<&'static str, Vec<SettingSpec>>>> = Mutex::ne
 /// A console variable was set from this plugin: the next read looks again.
 pub(crate) fn convars_changed() {
     *CURRENT.lock().unwrap_or_else(|p| p.into_inner()) = None;
-}
-
-fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len()))
 }
 
 /// The file's text, and its previous text if it changed since the last read.
@@ -125,15 +119,15 @@ fn read(path: &Path) -> Option<(String, Option<String>)> {
 }
 
 fn write(path: &Path, text: &str) -> Result<()> {
-    crate::files::write_atomic(path, text.as_bytes()).map_err(|e| Error(format!("{}: {e}", path.display())))?;
+    csrs_util::fs::write_atomic(path, text.as_bytes()).map_err(|e| Error(format!("{}: {e}", path.display())))?;
     if let Some(now) = stamp(path) {
         FILES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(path.to_path_buf(), Cached { stamp: now, text: text.to_string() });
     }
     Ok(())
 }
 
-/// Forgets what was read (a fresh load; used by `csrs::testing`).
-#[allow(dead_code)]
+/// Forgets what was read: the fake server starts each test like a fresh load.
+#[cfg(feature = "testing")]
 pub(crate) fn reset() {
     *FILES.lock().unwrap_or_else(|p| p.into_inner()) = None;
     *PARSED.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -194,14 +188,6 @@ fn later_tables_commented(doc: &toml_edit::DocumentMut, key: &str) -> bool {
     doc.get(key).and_then(|i| i.as_array_of_tables()).is_some_and(|a| a.iter().skip(1).any(|t| t.decor().prefix().and_then(|p| p.as_str()).is_some_and(|p| p.contains('#'))))
 }
 
-fn comment_of(doc: &toml_edit::DocumentMut, key: &str) -> Option<String> {
-    let text = |d: &toml_edit::Decor| d.prefix().and_then(|p| p.as_str()).filter(|p| p.contains('#')).map(str::to_string);
-    doc.key(key)
-        .and_then(|k| text(k.leaf_decor()))
-        .or_else(|| doc.get(key).and_then(|i| i.as_table()).and_then(|t| text(t.decor())))
-        .or_else(|| doc.get(key).and_then(|i| i.as_array_of_tables()).and_then(|a| a.get(0)).and_then(|t| text(t.decor())))
-}
-
 /// A fresh file for `T::default()`, with comments.
 pub(crate) fn generate<T: Config>() -> Result<String> {
     let text = toml::to_string_pretty(&T::default())?;
@@ -221,17 +207,6 @@ pub(crate) fn generate<T: Config>() -> Result<String> {
     );
     out.push_str(&doc.to_string());
     Ok(out)
-}
-
-/// The kind of console variable for a value, when the field's type didn't say.
-fn kind_of(v: &toml::Value) -> Option<u32> {
-    Some(match v {
-        toml::Value::Boolean(_) => CONVAR_BOOL,
-        toml::Value::Integer(_) => CONVAR_INT,
-        toml::Value::Float(_) => CONVAR_FLOAT,
-        toml::Value::String(_) => CONVAR_STRING,
-        _ => return None,
-    })
 }
 
 /// The settings of `T` that are console variables (secrets included, marked).
@@ -263,44 +238,6 @@ fn specs_of<T: Config>() -> Vec<SettingSpec> {
         .collect()
 }
 
-/// A console variable's text as the value a setting has in the file.
-fn parse_like(like: &toml::Value, text: &str) -> Option<toml::Value> {
-    let t = text.trim();
-    Some(match like {
-        toml::Value::Boolean(_) => toml::Value::Boolean(match t {
-            "1" | "true" | "True" | "TRUE" => true,
-            "0" | "false" | "False" | "FALSE" | "" => false,
-            _ => return None,
-        }),
-        toml::Value::Integer(_) => toml::Value::Integer(t.parse::<i64>().ok().or_else(|| t.parse::<f64>().ok().filter(|f| f.fract() == 0.0).map(|f| f as i64))?),
-        toml::Value::Float(_) => toml::Value::Float(t.parse().ok()?),
-        _ => toml::Value::String(text.to_string()),
-    })
-}
-
-/// A value as console text.
-fn as_text(v: &toml::Value) -> String {
-    match v {
-        toml::Value::Boolean(b) => (if *b { "1" } else { "0" }).into(),
-        toml::Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
-/// Plugin id from its config path: `plugins/<id>/config.toml` or `configs/plugins/<id>.toml`.
-fn plugin_key(path: &Path) -> String {
-    let id = if path.file_name().is_some_and(|n| n == "config.toml") { path.parent().and_then(|p| p.file_name()) } else { path.file_stem() };
-    id.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-fn same(a: &toml::Value, b: &toml::Value) -> bool {
-    match (a, b) {
-        // Console floats are 32-bit.
-        (toml::Value::Float(x), toml::Value::Float(y)) => (x - y).abs() <= 1e-6 * x.abs().max(1.0),
-        _ => a == b,
-    }
-}
-
 pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
     // The file hasn't changed since it was parsed: only the console variables can differ.
     let key = (path.to_path_buf(), std::any::type_name::<T>());
@@ -312,7 +249,7 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
             let current = match current {
                 Some(c) => c,
                 None => {
-                    let c = with_convars::<T>(ctx, &plugin_key(path), full);
+                    let c = with_convars::<T>(ctx, &ctx.key(), full);
                     CURRENT.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key, (now, tick, c.clone()));
                     c
                 }
@@ -370,15 +307,15 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
         write(path, &doc.to_string())?;
     }
 
-    let plugin = plugin_key(path);
-    // The file was edited since the last read: the edited settings apply now (the
-    // core does the same within a second; this way a read in between sees them).
+    let plugin = ctx.key();
+    // The file was edited since the last read: the edited settings apply now.
+    // The core notices the edit within a second; a read before that sees it too.
     if let Some(old) = before.and_then(|t| toml::from_str::<toml::Table>(&t).ok()) {
         for spec in specs::<T>().into_iter().filter(|s| !s.secret) {
             if let Some(v) = table.get(&spec.key)
                 && old.get(&spec.key).is_none_or(|o| !same(o, v))
             {
-                ctx.set_convar(&setting_convar(&plugin, &spec.key), as_text(v));
+                ctx.set_convar(&setting_convar(&plugin, &spec.key), console_text(v).unwrap_or_default());
             }
         }
     }
@@ -386,7 +323,6 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
     if let Some(now) = stamp(path) {
         PARSED.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key, (now, full.clone()));
     }
-    let _ = value;
     with_convars::<T>(ctx, &plugin, full).try_into().map_err(|e| Error(format!("{}: {e}", path.display())))
 }
 
@@ -394,7 +330,7 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
 fn with_convars<T: Config>(ctx: &Ctx, plugin: &str, mut full: toml::Table) -> toml::Table {
     for spec in specs::<T>().into_iter().filter(|s| !s.secret) {
         let Some(file_value) = full.get(&spec.key).cloned() else { continue };
-        if let Some(current) = ctx.convar(&setting_convar(plugin, &spec.key)).and_then(|t| parse_like(&file_value, &t))
+        if let Some(current) = ctx.convar(&setting_convar(plugin, &spec.key)).and_then(|t| from_console(&file_value, &t))
             && !same(&current, &file_value)
         {
             full.insert(spec.key.clone(), current);
@@ -432,6 +368,7 @@ pub(crate) fn all_specs() -> Vec<SettingSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use csrs_abi::{CONVAR_BOOL, CONVAR_FLOAT, CONVAR_STRING};
 
     #[derive(Serialize, serde::Deserialize)]
     #[serde(default)]
@@ -482,20 +419,5 @@ mod tests {
         assert!(get("api_token").unwrap().secret);
         assert!(get("list").is_none(), "lists stay in the file");
         assert_eq!(get("speed").unwrap().help, "How fast.");
-    }
-
-    #[test]
-    fn console_values() {
-        let b = toml::Value::Boolean(false);
-        assert_eq!(parse_like(&b, "true"), Some(toml::Value::Boolean(true)));
-        assert_eq!(parse_like(&b, "0"), Some(toml::Value::Boolean(false)));
-        assert_eq!(parse_like(&toml::Value::Integer(0), "30"), Some(toml::Value::Integer(30)));
-        assert_eq!(parse_like(&toml::Value::Integer(0), "76561197960287930"), Some(toml::Value::Integer(76561197960287930)));
-        assert_eq!(parse_like(&toml::Value::Integer(0), "x"), None);
-        assert!(same(&toml::Value::Float(0.1), &parse_like(&toml::Value::Float(0.0), "0.100000").unwrap()));
-        assert_eq!(plugin_key(Path::new("/a/plugins/my-plug/config.toml")), "my-plug");
-        assert_eq!(plugin_key(Path::new("/a/configs/plugins/hello.toml")), "hello");
-        assert_eq!(setting_convar("match", "Knife_Round"), "crs_match_knife_round");
-        let _ = CONVAR_INT;
     }
 }

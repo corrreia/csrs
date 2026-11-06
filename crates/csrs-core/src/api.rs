@@ -17,7 +17,7 @@
 //! Replies are JSON: `{"ok": true, "message": "...", "data": ..., "view": ...}`.
 //! Calls run as the server console.
 
-use csrs_abi::actions::{ActionSpec, Outcome, kind};
+use csrs_abi::actions::{ActionSpec, Outcome, SKIPPED_ARG, kind};
 use csrs_ipc::api::core as routes;
 use serde_json::{Value, json};
 
@@ -93,15 +93,15 @@ fn route(req: &Request) -> (u16, String) {
 fn args_from_json(spec: &ActionSpec, v: &Value) -> Vec<String> {
     let text = |x: &Value| match x {
         Value::String(s) => s.clone(),
-        Value::Null => "-".into(),
+        Value::Null => SKIPPED_ARG.into(),
         Value::Array(a) => a.iter().map(|e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string())).collect::<Vec<_>>().join(" "),
         other => other.to_string(),
     };
     if let Some(list) = v.get("args").and_then(Value::as_array) {
         return list.iter().map(text).collect();
     }
-    let mut out: Vec<String> = spec.params.iter().map(|p| v.get(&p.name).map(text).unwrap_or_else(|| "-".into())).collect();
-    while out.last().is_some_and(|a| a == "-") {
+    let mut out: Vec<String> = spec.params.iter().map(|p| v.get(&p.name).map(text).unwrap_or_else(|| SKIPPED_ARG.into())).collect();
+    while out.last().is_some_and(|a| a == SKIPPED_ARG) {
         out.pop();
     }
     out

@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +22,7 @@ pub const DEFAULT_GROUP: &str = "default";
 pub const OP_NODE: &str = "csrs.op";
 
 pub fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    csrs_util::time::unix_secs()
 }
 
 /// Lowercases and validates a node key. Accepts `-` prefix for negation and
@@ -86,6 +85,9 @@ impl Contexts {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
     pub fn with(mut self, key: &str, value: &str) -> Self {
         self.0.insert(key.to_ascii_lowercase(), value.to_ascii_lowercase());
         self
@@ -107,16 +109,12 @@ pub struct Node {
     pub expires: Option<u64>,
 }
 
-impl Contexts {
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
 impl Node {
+    /// `key` may be negated (`-x`): `-x` with `value` true is false; there is
+    /// no double negation (`-x` with `value` false is false too).
     pub fn new(key: &str, value: bool) -> Result<Node, PermError> {
-        let (key, neg) = parse_node(key)?;
-        Ok(Node { key, value: value && neg, context: Contexts::default(), expires: None })
+        let (key, positive) = parse_node(key)?;
+        Ok(Node { key, value: value && positive, context: Contexts::default(), expires: None })
     }
     fn active(&self, ctx: &Contexts, now: u64) -> bool {
         self.expires.is_none_or(|e| e > now) && ctx.satisfies(&self.context)
@@ -171,6 +169,13 @@ impl Holder {
         let before = self.parents.len();
         self.parents.retain(|p| p.group != group);
         before != self.parents.len()
+    }
+    /// Meta keys are case-insensitive (stored lowercase).
+    pub fn set_meta(&mut self, key: &str, value: &str) {
+        self.meta.insert(key.to_ascii_lowercase(), value.to_string());
+    }
+    fn is_empty(&self) -> bool {
+        self.name.is_none() && self.weight == 0 && self.parents.is_empty() && self.permissions.is_empty() && self.meta.is_empty()
     }
 }
 
@@ -276,11 +281,14 @@ pub enum Default {
 }
 
 impl Default {
+    /// `csrs_abi::PermDefault` as a plugin declared it; a value this csrs
+    /// doesn't know is `False` (nobody gets the node by default).
     pub fn from_abi(v: u32) -> Default {
+        use csrs_abi::PermDefault as Abi;
         match v {
-            1 => Default::True,
-            2 => Default::Op,
-            3 => Default::NotOp,
+            x if x == Abi::True as u32 => Default::True,
+            x if x == Abi::Op as u32 => Default::Op,
+            x if x == Abi::NotOp as u32 => Default::NotOp,
             _ => Default::False,
         }
     }
@@ -302,6 +310,28 @@ pub struct Registered {
     pub description: String,
     pub children: Vec<(String, bool)>,
     pub plugin: String,
+}
+
+impl Registered {
+    /// A plugin's declaration: `node` and its `children` (`"a.b,-c.d"`) as
+    /// written. Invalid child nodes are left out and named in `Err` along
+    /// with the rest; an invalid `node` is only an error.
+    pub fn parse(node: &str, default: Default, description: &str, children: &str, plugin: &str) -> Result<Registered, (Option<Registered>, Vec<PermError>)> {
+        let key = match parse_node(node) {
+            Ok((key, true)) => key,
+            Ok((key, false)) => return Err((None, vec![PermError::InvalidNode(format!("-{key}"))])),
+            Err(e) => return Err((None, vec![e])),
+        };
+        let mut errors = Vec::new();
+        let children = children
+            .split(',')
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .filter_map(|c| parse_node(c).map_err(|e| errors.push(e)).ok())
+            .collect();
+        let reg = Registered { key, default, description: description.to_string(), children, plugin: plugin.to_string() };
+        if errors.is_empty() { Ok(reg) } else { Err((Some(reg), errors)) }
+    }
 }
 
 /// Where a check result came from (for verbose output).
@@ -340,16 +370,12 @@ impl Data {
         data.groups = std::mem::take(&mut data.groups).into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
         Ok(data)
     }
-    pub fn to_toml(&self) -> String {
-        toml::to_string_pretty(self).unwrap_or_default()
+    pub fn to_toml(&self) -> Result<String, PermError> {
+        toml::to_string_pretty(self).map_err(|e| PermError::Parse(e.to_string()))
     }
+    /// Written atomically: a crash mid-write leaves the old file.
     pub fn save(&self, path: &Path) -> Result<(), PermError> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| PermError::Io(e.to_string()))?;
-        }
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, self.to_toml()).map_err(|e| PermError::Io(e.to_string()))?;
-        std::fs::rename(&tmp, path).map_err(|e| PermError::Io(e.to_string()))
+        csrs_util::fs::write_atomic(path, self.to_toml()?.as_bytes()).map_err(|e| PermError::Io(e.to_string()))
     }
 }
 
@@ -367,6 +393,10 @@ struct Resolved {
 }
 
 type ResolveCache = HashMap<(Option<u64>, Contexts), (u64, std::sync::Arc<Resolved>)>;
+
+/// Resolved subjects kept at most (players × contexts such as maps add up
+/// over a long uptime); the cache starts over when it is full.
+const CACHE_LIMIT: usize = 1024;
 
 pub struct PermissionEngine {
     data: Data,
@@ -407,7 +437,9 @@ impl PermissionEngine {
         self.cache.lock().unwrap().clear();
     }
 
-    pub fn register(&mut self, reg: Registered) {
+    /// Registers a plugin's node (`Registered::parse` makes one from what the plugin wrote).
+    pub fn register(&mut self, mut reg: Registered) {
+        reg.key = reg.key.trim().to_ascii_lowercase();
         self.registered.insert(reg.key.clone(), reg);
         self.invalidate();
     }
@@ -433,6 +465,32 @@ impl PermissionEngine {
     pub fn group_mut(&mut self, name: &str) -> Result<&mut Holder, PermError> {
         self.invalidate();
         self.data.groups.get_mut(&name.to_ascii_lowercase()).ok_or_else(|| PermError::UnknownGroup(name.to_string()))
+    }
+
+    pub fn has_group(&self, name: &str) -> bool {
+        self.data.groups.contains_key(&name.to_ascii_lowercase())
+    }
+
+    /// Makes `group` a direct parent of a user.
+    pub fn add_user_group(&mut self, steamid: u64, group: &str) -> Result<(), PermError> {
+        if !self.has_group(group) {
+            return Err(PermError::UnknownGroup(group.to_string()));
+        }
+        self.user_mut(steamid).add_parent(group);
+        Ok(())
+    }
+
+    /// Takes `group` away from a user's direct parents (and drops a user left
+    /// with nothing). Returns whether it was one.
+    pub fn remove_user_group(&mut self, steamid: u64, group: &str) -> bool {
+        let id = steamid.to_string();
+        let Some(user) = self.data.users.get_mut(&id) else { return false };
+        let removed = user.remove_parent(group);
+        if user.is_empty() {
+            self.data.users.remove(&id);
+        }
+        self.invalidate();
+        removed
     }
 
     pub fn create_group(&mut self, name: &str) -> Result<(), PermError> {
@@ -489,19 +547,17 @@ impl PermissionEngine {
             return r.clone();
         }
         let r = std::sync::Arc::new(self.compute(subject, ctx, now));
-        self.cache.lock().unwrap().insert(cache_key, (self.generation, r.clone()));
+        let mut cache = self.cache.lock().unwrap();
+        if cache.len() >= CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(cache_key, (self.generation, r.clone()));
         r
     }
 
     fn compute(&self, subject: Option<u64>, ctx: &Contexts, now: u64) -> Resolved {
+        // The result holds until the first node or parent that applies expires.
         let mut valid_until = u64::MAX;
-        let mut track_expiry = |e: Option<u64>| {
-            if let Some(e) = e
-                && e > now
-            {
-                valid_until = valid_until.min(e);
-            }
-        };
 
         // 1. Holder order: user, then groups depth-first pre-order (higher weight first), then `default`.
         let user = subject.and_then(|id| self.data.users.get(&id.to_string()));
@@ -509,18 +565,22 @@ impl PermissionEngine {
         let mut visited: HashSet<&str> = HashSet::new();
         if let Some(u) = user {
             order.push(("", u));
-            for p in &u.parents {
-                track_expiry(p.expires);
-            }
-            self.visit_parents(u, ctx, now, &mut order, &mut visited, 0);
+            self.visit_parents(u, ctx, now, &mut order, &mut visited, &mut valid_until);
         }
         if !visited.contains(DEFAULT_GROUP)
             && let Some((name, g)) = self.data.groups.get_key_value(DEFAULT_GROUP)
         {
             visited.insert(name.as_str());
             order.push((name.as_str(), g));
-            self.visit_parents(g, ctx, now, &mut order, &mut visited, 0);
+            self.visit_parents(g, ctx, now, &mut order, &mut visited, &mut valid_until);
         }
+        let mut track_expiry = |e: Option<u64>| {
+            if let Some(e) = e
+                && e > now
+            {
+                valid_until = valid_until.min(e);
+            }
+        };
 
         // 2+3. Flatten with first-wins; more specific context first, temporary first, false first.
         let mut out = Resolved::default();
@@ -558,6 +618,7 @@ impl PermissionEngine {
         out
     }
 
+    /// `valid_until`: lowered to the expiry of every temporary parent that applies.
     fn visit_parents<'a>(
         &'a self,
         holder: &'a Holder,
@@ -565,23 +626,20 @@ impl PermissionEngine {
         now: u64,
         order: &mut Vec<(&'a str, &'a Holder)>,
         visited: &mut HashSet<&'a str>,
-        depth: usize,
+        valid_until: &mut u64,
     ) {
-        if depth > 64 {
-            return;
+        let active: Vec<&Parent> = holder.parents.iter().filter(|p| p.expires.is_none_or(|e| e > now) && ctx.satisfies(&p.context)).collect();
+        for e in active.iter().filter_map(|p| p.expires) {
+            *valid_until = (*valid_until).min(e);
         }
-        let mut parents: Vec<(&'a str, &'a Holder)> = holder
-            .parents
-            .iter()
-            .filter(|p| p.expires.is_none_or(|e| e > now) && ctx.satisfies(&p.context))
-            .filter_map(|p| self.data.groups.get_key_value(&p.group).map(|(k, g)| (k.as_str(), g)))
-            .collect();
+        let mut parents: Vec<(&'a str, &'a Holder)> = active.iter().filter_map(|p| self.data.groups.get_key_value(&p.group).map(|(k, g)| (k.as_str(), g))).collect();
         // Stable sort keeps declaration order among equal weights.
         parents.sort_by_key(|p| std::cmp::Reverse(p.1.weight));
         for (name, group) in parents {
+            // `visited` also ends inheritance cycles.
             if visited.insert(name) {
                 order.push((name, group));
-                self.visit_parents(group, ctx, now, order, visited, depth + 1);
+                self.visit_parents(group, ctx, now, order, visited, valid_until);
             }
         }
     }
@@ -742,12 +800,59 @@ mod tests {
         e.group_mut("admin").unwrap().set_node(Node::new("*", true).unwrap());
         e.user_mut(ME).add_parent("admin");
         e.user_mut(ME).set_node(Node::new("-x.y", true).unwrap());
-        let text = e.data().to_toml();
+        let text = e.data().to_toml().unwrap();
         let e2 = engine(&text);
         let c = Contexts::new();
         assert!(e2.has(Some(ME), "anything", &c));
         assert!(!e2.has(Some(ME), "x.y", &c));
+    }
+
+    #[test]
+    fn node_validation() {
         assert!(parse_node("bad..node").is_err());
         assert!(parse_node("a.*.b").is_err());
+        assert_eq!(parse_node(" -Slay.Use"), Ok(("slay.use".into(), false)));
+    }
+
+    /// A temporary group-to-group parent stayed in effect from the cache
+    /// after it expired: only the user's own parents' expiries were tracked.
+    #[test]
+    fn inherited_temporary_parents_expire() {
+        let soon = now_unix() + 30;
+        let e = engine(&format!(
+            r#"
+            [groups.vip]
+            permissions = ["fly.use"]
+            [groups.trial]
+            parents = [{{ group = "vip", expires = {soon} }}]
+            [users.76561198000000001]
+            parents = ["trial"]
+            "#
+        ));
+        let c = Contexts::new();
+        assert!(e.has(Some(ME), "fly.use", &c));
+        assert_eq!(e.resolve(Some(ME), &c).valid_until, soon, "recomputed when the inherited parent expires");
+    }
+
+    #[test]
+    fn user_groups_and_registration_are_normalized() {
+        let mut e = engine("[groups.admin]\n[groups.default]\n");
+        assert_eq!(e.add_user_group(ME, "nope"), Err(PermError::UnknownGroup("nope".into())));
+        e.add_user_group(ME, "ADMIN").unwrap();
+        assert!(e.user(ME).is_some_and(|u| u.parents[0].group == "admin"));
+        assert!(e.remove_user_group(ME, "admin"));
+        assert!(e.user(ME).is_none(), "an empty user isn't kept");
+        let (reg, errors) = Registered::parse("Slay.Use", Default::True, "", "Slay.All, bad..x", "slay").unwrap_err();
+        assert_eq!(errors.len(), 1);
+        let reg = reg.unwrap();
+        assert_eq!((reg.key.as_str(), reg.children.as_slice()), ("slay.use", &[("slay.all".to_string(), true)][..]));
+        e.register(reg);
+        assert!(e.has(Some(7), "slay.use", &c()));
+        assert_eq!(Default::from_abi(csrs_abi::PermDefault::NotOp as u32), Default::NotOp);
+        assert_eq!(Default::from_abi(99), Default::False);
+    }
+
+    fn c() -> Contexts {
+        Contexts::new()
     }
 }

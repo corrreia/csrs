@@ -396,7 +396,7 @@ fn handle(m: ToCore) {
             crate::dispatch::broadcast(
                 HandlerKind::RestartNotice,
                 || {
-                    let mut c = crate::dispatch::raw_call(HandlerKind::RestartNotice);
+                    let mut c = csrs_abi::RawCall::new(HandlerKind::RestartNotice);
                     c.payload = csrs_abi::Bytes::new(&payload);
                     c
                 },
@@ -413,7 +413,7 @@ fn handle(m: ToCore) {
             crate::dispatch::broadcast(
                 HandlerKind::NoticeCancelled,
                 || {
-                    let mut c = crate::dispatch::raw_call(HandlerKind::NoticeCancelled);
+                    let mut c = csrs_abi::RawCall::new(HandlerKind::NoticeCancelled);
                     c.payload = csrs_abi::Bytes::new(&payload);
                     c
                 },
@@ -428,7 +428,7 @@ fn handle(m: ToCore) {
         ToCore::Stopping { id, grace_ms } => {
             set_phase(Phase::Stopping);
             log::info(&format!("the supervisor is stopping the server (it quits in {}s at the latest)", grace_ms.div_ceil(1000)));
-            crate::dispatch::broadcast(HandlerKind::ServerStopping, || crate::dispatch::raw_call(HandlerKind::ServerStopping), "on_server_stopping");
+            crate::dispatch::broadcast(HandlerKind::ServerStopping, || csrs_abi::RawCall::new(HandlerKind::ServerStopping), "on_server_stopping");
             crate::state::with_stores(|s| s.flush());
             reply(id, 200, json!({"ok": true}));
         }

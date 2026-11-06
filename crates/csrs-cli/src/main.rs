@@ -86,7 +86,7 @@ fn plugin_at(arg: Option<&String>) -> Result<Plugin, String> {
     }
 }
 
-/// The folder holding the SDK crates (`csrs/`, `csrs-abi/`, `csrs-macros/`, `csrs-util/`).
+/// The folder holding the SDK crates (`csrs/`, `csrs-abi/`, `csrs-macros/`, `csrs-util/`, `csrs-perms/`).
 fn sdk_dir(a: &Args) -> Result<PathBuf, String> {
     let dir = a
         .value("sdk")

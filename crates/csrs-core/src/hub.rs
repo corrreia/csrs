@@ -385,7 +385,7 @@ pub fn config() -> MenuConfig {
     {
         return l.config.clone();
     }
-    let Some(path) = with_core(|c| c.paths.configs.join("menu.toml")) else { return MenuConfig::default() };
+    let path = crate::state::paths().configs.join("menu.toml");
     if !path.exists()
         && let Err(e) = std::fs::write(&path, DEFAULT_FILE)
     {

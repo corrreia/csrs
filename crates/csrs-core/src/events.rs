@@ -1,6 +1,6 @@
 //! Game event listening and dispatch.
 
-use csrs_abi::{HandlerKind, Str};
+use csrs_abi::{HandlerKind, RawCall, Str};
 
 use crate::dispatch;
 use crate::state::{Core, with_core};
@@ -50,7 +50,7 @@ pub fn on_event_pre(name: &str, event: *mut std::ffi::c_void) -> bool {
     dispatch::run_interceptors(
         &targets,
         || {
-            let mut call = dispatch::raw_call(HandlerKind::EventPre);
+            let mut call = RawCall::new(HandlerKind::EventPre);
             call.event = event;
             call.event_name = Str::new(name);
             call
@@ -66,7 +66,7 @@ pub fn on_game_event(name: &str, event: *mut std::ffi::c_void) {
     }
     let targets = with_core(|core| core.events.get(name).cloned()).flatten().unwrap_or_default();
     for t in targets {
-        let mut call = dispatch::raw_call(HandlerKind::Event);
+        let mut call = RawCall::new(HandlerKind::Event);
         call.event = event;
         call.event_name = Str::new(name);
         dispatch::invoke(&t, &mut call, &format!("event '{name}'"));

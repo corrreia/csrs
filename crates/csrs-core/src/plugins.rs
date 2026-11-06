@@ -24,8 +24,9 @@ use std::ffi::{CString, c_void};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use csrs_abi::manifest::{self as mf, DependencyStatus, PluginStatus};
+use csrs_abi::manifest::{self as mf, CAP_HOOKS, DependencyStatus, PluginStatus};
 use csrs_abi::{ABI_VERSION, ENTRY_SYMBOL, EntryFn, HandlerFn, HandlerKind, HostApi, PluginDescriptor, RawCall, Str};
+use csrs_build::plugin::SourceKind;
 
 use crate::dispatch;
 use crate::log;
@@ -71,16 +72,6 @@ pub struct Plugin {
     _api: Option<Box<HostApi>>,
 }
 
-/// Handler kinds that intercept the game (capability `hooks`).
-const HOOK_KINDS: &[HandlerKind] = &[
-    HandlerKind::EventPre,
-    HandlerKind::CommandListener,
-    HandlerKind::TakeDamage,
-    HandlerKind::EntityOutput,
-    HandlerKind::CheckTransmit,
-    HandlerKind::ClientUserMessage,
-];
-
 /// A plugin not loaded because of its dependencies or csrs version.
 pub struct Blocked {
     pub lib: PathBuf,
@@ -96,7 +87,7 @@ impl Plugin {
         self.handlers
             .iter()
             .filter(|h| h.kind == kind)
-            .map(|h| Target { plugin: self.id, plugin_key: self.key.clone(), func: h.func })
+            .map(|h| Target::of(self, h.func))
             .collect()
     }
 }
@@ -110,7 +101,7 @@ pub struct Plugins {
     /// Being built by the supervisor.
     pub compiling: HashSet<String>,
     /// Keys the admin unloaded manually (until the supervisor sends them again).
-    pub suppressed: HashMap<String, u128>,
+    pub suppressed: HashSet<String>,
     /// Plugins the supervisor told us about (built, building or failed).
     pub found: HashSet<String>,
     pub blocked: HashMap<String, Blocked>,
@@ -122,10 +113,7 @@ impl Plugins {
     }
     pub fn handler(&self, key: &str, kind: HandlerKind, name: &str) -> Option<Target> {
         let p = self.get(key)?;
-        p.handlers
-            .iter()
-            .find(|h| h.kind == kind && h.name == name)
-            .map(|h| Target { plugin: p.id, plugin_key: p.key.clone(), func: h.func })
+        p.handlers.iter().find(|h| h.kind == kind && h.name == name).map(|h| Target::of(p, h.func))
     }
     pub fn all_targets(&self, kind: HandlerKind) -> Vec<Target> {
         self.loaded.iter().flat_map(|p| p.targets(kind)).collect()
@@ -182,7 +170,7 @@ pub fn resolve(p: &Plugins, key: &str, m: &Manifest) -> Result<(), Block> {
         // plugins that optionally use each other must not wait forever.
         let pending = p.compiling.contains(&d.id)
             || (dep_waiting && !d.optional)
-            || (p.found.contains(&d.id) && blocked.is_none() && !p.errors.contains_key(&d.id) && !p.suppressed.contains_key(&d.id));
+            || (p.found.contains(&d.id) && blocked.is_none() && !p.errors.contains_key(&d.id) && !p.suppressed.contains(&d.id));
         if pending {
             return Err(Block { reason: format!("waiting for '{}' to load", d.id), waiting: true });
         }
@@ -194,7 +182,7 @@ pub fn resolve(p: &Plugins, key: &str, m: &Manifest) -> Result<(), Block> {
             format!("requires '{id}', which is not loaded: {}", b.reason)
         } else if p.errors.contains_key(id) {
             format!("requires '{id}', which failed to load (see: cr_plugins errors {id})")
-        } else if p.suppressed.contains_key(id) {
+        } else if p.suppressed.contains(id) {
             format!("requires '{id}', which was unloaded (load it with: cr_plugins load {id})")
         } else {
             format!("requires the plugin '{id}' ({}), which is not installed: add it to addons/csrs/plugins/", d.req_text)
@@ -387,7 +375,7 @@ pub fn statuses(p: &Plugins) -> Vec<PluginStatus> {
     }
     for k in &p.found {
         out.entry(k.clone()).or_insert_with(|| {
-            let (state, reason) = if p.suppressed.contains_key(k) { (mf::STATE_UNLOADED, "unloaded by an admin") } else { (mf::STATE_WAITING, "not loaded yet") };
+            let (state, reason) = if p.suppressed.contains(k) { (mf::STATE_UNLOADED, "unloaded by an admin") } else { (mf::STATE_WAITING, "not loaded yet") };
             PluginStatus { key: k.clone(), name: k.clone(), state: state.into(), reason: reason.into(), ..Default::default() }
         });
     }
@@ -502,7 +490,8 @@ fn read_manifest(handle: *mut c_void, key: &str) -> Result<Manifest, String> {
 
 /// Installed as a compiled library rather than source the server builds.
 pub fn is_binary(source: &Path) -> bool {
-    if source.is_dir() { csrs_build::plugin::folder_entry(source).is_none() } else { source.extension().is_some_and(|x| x == "so") }
+    let key = csrs_build::plugin::plugin_key(source).unwrap_or_default();
+    csrs_build::plugin::source_kind(source, &key).is_some_and(SourceKind::is_prebuilt)
 }
 
 fn dlerror() -> String {
@@ -516,7 +505,7 @@ fn open(key: &str, lib: &Path) -> Result<Opened, OpenError> {
     let (loaded_dir, counter, id) = with_core(|core| {
         core.plugins.load_counter += 1;
         core.plugins.next_id += 1;
-        (core.paths.cache.join("loaded"), core.plugins.load_counter, core.plugins.next_id)
+        (state::paths().cache.join("loaded"), core.plugins.load_counter, core.plugins.next_id)
     })
     .ok_or("core not initialized")?;
     std::fs::create_dir_all(&loaded_dir).map_err(|e| e.to_string())?;
@@ -563,8 +552,12 @@ fn build_plugin(key: &str, source: &Path, origin: &Path, o: Opened) -> Plugin {
     let handlers = (0..d.handler_count)
         .filter_map(|i| {
             let h = unsafe { &*d.handlers.add(i) };
+            let Some(kind) = HandlerKind::from_u32(h.kind) else {
+                log::warn(&format!("plugin '{key}': handler '{}' is of a kind this csrs doesn't know ({}; built with a newer SDK?): it never runs", s(h.name), h.kind));
+                return None;
+            };
             Some(Handler {
-                kind: HandlerKind::from_u32(h.kind)?,
+                kind,
                 name: s(h.name),
                 permission: s(h.permission).to_ascii_lowercase(),
                 usage: s(h.usage),
@@ -578,7 +571,7 @@ fn build_plugin(key: &str, source: &Path, origin: &Path, o: Opened) -> Plugin {
     let perms = (0..d.perm_count)
         .map(|i| {
             let p = unsafe { &*d.perms.add(i) };
-            Perm { node: s(p.node).to_ascii_lowercase(), default: p.default, description: s(p.description), children: s(p.children) }
+            Perm { node: s(p.node), default: p.default, description: s(p.description), children: s(p.children) }
         })
         .collect();
     Plugin {
@@ -607,25 +600,11 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
         core.plugins.found.insert(key.to_string());
         core.plugins.suppressed.remove(key);
     });
-    // Folder plugins keep config.toml, data/ and lang/ in their own folder.
-    let folder = if source.is_dir() { Some(source.to_path_buf()) } else { None };
-    {
-        let mut dirs = state::PLUGIN_DIRS.lock().unwrap();
-        let dirs = dirs.get_or_insert_with(HashMap::new);
-        match &folder {
-            Some(f) => {
-                dirs.insert(key.to_string(), f.clone());
-            }
-            None => {
-                dirs.remove(key);
-            }
-        }
-    }
     let opened = match open(key, lib) {
         Ok(o) => o,
         Err(OpenError::Failed(e)) => {
             log::error(&format!("failed to load plugin '{key}': {e}"));
-            crate::link::event(csrs_ipc::event::kind::PLUGIN_FAILED, &csrs_ipc::event::PluginFailed { plugin: key.to_string(), error: e.clone() });
+            report_failed(key, &e);
             with_core(|core| {
                 core.plugins.blocked.remove(key);
                 core.plugins.errors.insert(key.to_string(), e.clone())
@@ -653,13 +632,12 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
         }
     };
     let mut plugin = build_plugin(key, source, lib, opened);
-    // Game hooks need the `hooks` capability.
     let mut refused = Vec::new();
-    if !plugin.manifest.allows("hooks") {
+    if !plugin.manifest.allows(CAP_HOOKS) {
         plugin.handlers.retain(|h| {
-            let hook = HOOK_KINDS.contains(&h.kind);
+            let hook = h.kind.intercepts();
             if hook {
-                refused.push(format!("{} {}", crate::state::handler_kind_name(h.kind), h.name));
+                refused.push(format!("{} {}", h.kind.name(), h.name));
             }
             !hook
         });
@@ -672,7 +650,6 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     }
     let is_reload = reload.is_some();
 
-    // Register.
     let (conflicts, load_targets) = with_core(|core| {
         let conflicts = register(core, &plugin);
         core.plugins.errors.remove(key);
@@ -724,14 +701,14 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     }
 
     for t in load_targets {
-        let mut call = dispatch::raw_call(HandlerKind::Load);
+        let mut call = RawCall::new(HandlerKind::Load);
         call.reload = is_reload;
         // A plugin whose on_load failed (outdated gamedata, a missing file)
         // is half set up: take it out and report it failed, like a bad build.
         if let Err(e) = dispatch::try_invoke(&t, &mut call, "on_load") {
             let e = format!("on_load failed: {e}");
             log::error(&format!("plugin '{key}' unloaded: {e}"));
-            crate::link::event(csrs_ipc::event::kind::PLUGIN_FAILED, &csrs_ipc::event::PluginFailed { plugin: key.to_string(), error: e.clone() });
+            report_failed(key, &e);
             unload_with_dependents(key);
             with_core(|core| core.plugins.errors.insert(key.to_string(), e.clone()));
             retry_blocked();
@@ -746,6 +723,39 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     remember_for_crashes();
     retry_blocked();
     Ok(())
+}
+
+/// Tells the supervisor's extensions a plugin failed to load.
+fn report_failed(key: &str, error: &str) {
+    crate::link::event(csrs_ipc::event::kind::PLUGIN_FAILED, &csrs_ipc::event::PluginFailed { plugin: key.to_string(), error: error.to_string() });
+}
+
+/// `cr_<name>` in the game's console (the handle unregisters it).
+fn register_engine_command(core: &Core, name: &str, help: &str) -> *mut c_void {
+    let full = format!("{}{}", core.config.command_prefix, name);
+    let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring(help));
+    unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) }
+}
+
+impl Handler {
+    fn command(&self, plugin: &Plugin, engine_handle: *mut c_void) -> Command {
+        Command {
+            plugin: Some(plugin.id),
+            plugin_key: plugin.key.clone(),
+            func: Some(self.func),
+            permission: self.permission.clone(),
+            usage: self.usage.clone(),
+            description: self.description.clone(),
+            engine_handle,
+            min_args: self.min_args,
+            who: self.who,
+        }
+    }
+}
+
+/// The console help line of a plugin command.
+fn command_help(plugin_name: &str, c: &Command) -> String {
+    if c.description.is_empty() { format!("[{plugin_name}] {}", c.usage) } else { c.description.clone() }
 }
 
 /// Registers commands, events and permissions of a plugin. Returns warnings.
@@ -764,50 +774,25 @@ fn register(core: &mut Core, plugin: &Plugin) -> Vec<String> {
                     // Shared names (`!r` in kz and surf): the plugin whose game mode is running gets it.
                     let note = format!("plugin '{}' shares the command '{name}' with plugin '{}': the one whose game mode is running gets it", plugin.key, existing.plugin_key);
                     crate::log::info(&note);
-                    core.command_alternates.entry(name).or_default().push(Command {
-                        plugin: Some(plugin.id),
-                        plugin_key: plugin.key.clone(),
-                        func: Some(h.func),
-                        permission: h.permission.clone(),
-                        usage: h.usage.clone(),
-                        description: h.description.clone(),
-                        engine_handle: std::ptr::null_mut(),
-                        min_args: h.min_args,
-                        who: h.who,
-                    });
+                    core.command_alternates.entry(name).or_default().push(h.command(plugin, std::ptr::null_mut()));
                     continue;
                 }
-                let full = format!("{}{}", core.config.command_prefix, name);
-                let help = if h.description.is_empty() { format!("[{}] {}", plugin.name, h.usage) } else { h.description.clone() };
-                let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring(&help));
-                let engine_handle = unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) };
-                core.commands.insert(
-                    name,
-                    Command {
-                        plugin: Some(plugin.id),
-                        plugin_key: plugin.key.clone(),
-                        func: Some(h.func),
-                        permission: h.permission.clone(),
-                        usage: h.usage.clone(),
-                        description: h.description.clone(),
-                        engine_handle,
-                        min_args: h.min_args,
-                        who: h.who,
-                    },
-                );
+                let mut command = h.command(plugin, std::ptr::null_mut());
+                command.engine_handle = register_engine_command(core, &name, &command_help(&plugin.name, &command));
+                core.commands.insert(name, command);
             }
             HandlerKind::Event => {
                 let name = h.name.to_ascii_lowercase();
-                core.events.entry(name.clone()).or_default().push(Target { plugin: plugin.id, plugin_key: plugin.key.clone(), func: h.func });
+                core.events.entry(name.clone()).or_default().push(Target::of(plugin, h.func));
                 crate::events::ensure_listening(core, &name);
             }
             HandlerKind::EventPre => {
                 let name = h.name.to_ascii_lowercase();
-                core.events_pre.entry(name).or_default().push(Target { plugin: plugin.id, plugin_key: plugin.key.clone(), func: h.func });
+                core.events_pre.entry(name).or_default().push(Target::of(plugin, h.func));
             }
             HandlerKind::CommandListener => {
                 let name = h.name.to_ascii_lowercase();
-                core.command_listeners.entry(name).or_default().push(Target { plugin: plugin.id, plugin_key: plugin.key.clone(), func: h.func });
+                core.command_listeners.entry(name).or_default().push(Target::of(plugin, h.func));
             }
             HandlerKind::CheckTransmit if !core.transmit_hooked => {
                 match (core.gamedata.offset("ISource2GameEntities::CheckTransmit"), core.gamedata.offset("CheckTransmitPlayerSlot")) {
@@ -827,20 +812,17 @@ fn register(core: &mut Core, plugin: &Plugin) -> Vec<String> {
         }
     }
     for p in &plugin.perms {
-        let children = p
-            .children
-            .split(',')
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .filter_map(|c| csrs_perms::parse_node(c).ok())
-            .collect();
-        core.perms.register(csrs_perms::Registered {
-            key: p.node.clone(),
-            default: csrs_perms::Default::from_abi(p.default),
-            description: p.description.clone(),
-            children,
-            plugin: plugin.key.clone(),
-        });
+        let reg = match csrs_perms::Registered::parse(&p.node, csrs_perms::Default::from_abi(p.default), &p.description, &p.children, &plugin.key) {
+            Ok(reg) => Some(reg),
+            Err((reg, errors)) => {
+                let errors: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
+                warnings.push(format!("plugin '{}' permission '{}': {}", plugin.key, p.node, errors.join(", ")));
+                reg
+            }
+        };
+        if let Some(reg) = reg {
+            core.perms.register(reg);
+        }
     }
     warnings
 }
@@ -850,12 +832,11 @@ pub fn unload(key: &str, reload: bool) -> bool {
     let unload_targets = with_core(|core| core.plugins.get(key).map(|p| p.targets(HandlerKind::Unload))).flatten();
     let Some(unload_targets) = unload_targets else { return false };
     for t in unload_targets {
-        let mut call = dispatch::raw_call(HandlerKind::Unload);
+        let mut call = RawCall::new(HandlerKind::Unload);
         call.reload = reload;
         dispatch::invoke(&t, &mut call, "on_unload");
     }
 
-    // Remove registrations and take the plugin out.
     let plugin = with_core(|core| {
         let idx = core.plugins.loaded.iter().position(|p| p.key == key)?;
         let plugin = core.plugins.loaded.remove(idx);
@@ -873,10 +854,8 @@ pub fn unload(key: &str, reload: bool) -> bool {
         // A shared name whose first owner left: the next plugin takes it over.
         for name in gone {
             let Some(mut next) = core.command_alternates.get_mut(&name).filter(|a| !a.is_empty()).map(|a| a.remove(0)) else { continue };
-            let full = format!("{}{}", core.config.command_prefix, name);
-            let help = if next.description.is_empty() { next.usage.clone() } else { next.description.clone() };
-            let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring(&help));
-            next.engine_handle = unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) };
+            let owner = core.plugins.get(&next.plugin_key).map(|p| p.name.clone()).unwrap_or_else(|| next.plugin_key.clone());
+            next.engine_handle = register_engine_command(core, &name, &command_help(&owner, &next));
             core.commands.insert(name, next);
         }
         core.command_alternates.retain(|_, a| !a.is_empty());
@@ -919,10 +898,7 @@ pub fn unload(key: &str, reload: bool) -> bool {
     // Stop the plugin's threads, run its TLS destructors, then unmap it.
     unsafe { (plugin.shutdown)() };
     if !reload {
-        state::with_stores(|s| {
-            s.flush();
-            s.persistent.remove(key);
-        });
+        state::with_stores(|s| s.forget(key));
     }
     let rc = unsafe { libc::dlclose(plugin.handle) };
     let still_mapped = is_mapped(&plugin.lib_path);
@@ -960,15 +936,7 @@ fn remember_for_crashes() {
 /// Rebuilds per-kind handler lists used on hot paths.
 fn rebuild_caches(core: &mut Core) {
     core.kind_targets.clear();
-    for kind in [
-        HandlerKind::EntityCreated,
-        HandlerKind::EntitySpawned,
-        HandlerKind::EntityDeleted,
-        HandlerKind::TakeDamage,
-        HandlerKind::PlayerAuthorized,
-        HandlerKind::CheckTransmit,
-        HandlerKind::ClientUserMessage,
-    ] {
+    for &kind in HandlerKind::ALL {
         let targets = core.plugins.all_targets(kind);
         if !targets.is_empty() {
             core.kind_targets.insert(kind as u32, targets);
@@ -978,11 +946,7 @@ fn rebuild_caches(core: &mut Core) {
     for p in &core.plugins.loaded {
         for h in p.handlers.iter().filter(|h| h.kind == HandlerKind::EntityOutput) {
             let (class, output) = h.name.split_once(':').unwrap_or(("*", h.name.as_str()));
-            core.output_targets.push((
-                class.to_ascii_lowercase(),
-                output.to_ascii_lowercase(),
-                Target { plugin: p.id, plugin_key: p.key.clone(), func: h.func },
-            ));
+            core.output_targets.push((class.to_ascii_lowercase(), output.to_ascii_lowercase(), Target::of(p, h.func)));
         }
     }
 }
@@ -1070,20 +1034,9 @@ pub fn reload_all() -> String {
 }
 
 pub fn suppress(key: &str) {
-    with_core(|core| core.plugins.suppressed.insert(key.to_string(), 0));
+    with_core(|core| core.plugins.suppressed.insert(key.to_string()));
 }
 
-impl Drop for Plugins {
-    fn drop(&mut self) {
-        // Libraries are closed in unload_all(); nothing to do here.
-    }
-}
-
-pub fn raw_call_for_player(kind: HandlerKind, slot: i32) -> RawCall {
-    let mut call = dispatch::raw_call(kind);
-    call.player_slot = slot;
-    call
-}
 
 #[cfg(test)]
 mod tests {

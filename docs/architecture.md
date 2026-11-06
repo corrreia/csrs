@@ -298,7 +298,9 @@ crates/csrs-core     the core: plugin manager, commands, events, perms, stores, 
 crates/csrs-ipc      the link: messages, framing, the heartbeat page
 crates/csrs-server   the supervisor (csrs server ...)
 crates/csrs-gamedata gamedata files, patterns, on-disk checks, the CounterStrikeSharp feed
-crates/csrs-abi      the C ABI between core and plugins (+ UI and action wire formats)
+crates/csrs-abi      everything core and plugins agree on: the C ABI, the UI, action, settings and
+                     supervisor (StartInfo, notices, server requests) wire formats, capabilities,
+                     languages, command splitting, HUD clicks
 crates/csrs          the plugin SDK
 crates/csrs-macros   #[action], #[command], #[event], ... proc macros
 crates/csrs-perms    the permission engine

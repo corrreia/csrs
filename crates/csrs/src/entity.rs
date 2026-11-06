@@ -19,11 +19,11 @@ static OFFSETS: Mutex<Option<HashMap<(String, String), i32>>> = Mutex::new(None)
 /// Byte offset of `field` in schema class `class` (base classes are searched).
 pub fn schema_offset(class: &str, field: &str) -> Option<i32> {
     let key = (class.to_string(), field.to_string());
-    if let Some(v) = OFFSETS.lock().unwrap().as_ref().and_then(|m| m.get(&key).copied()) {
+    if let Some(v) = OFFSETS.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&key).copied()) {
         return (v >= 0).then_some(v);
     }
     let v = unsafe { (host().schema_offset)(Str::new(class), Str::new(field)) };
-    OFFSETS.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, v);
+    OFFSETS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key, v);
     (v >= 0).then_some(v)
 }
 
@@ -127,7 +127,9 @@ impl Entity {
     }
     /// Spawns with keyvalues, like a map would (`[("model", "..."), ("targetname", "x")]`).
     pub fn spawn_with(&self, keyvalues: &[(&str, &str)]) -> bool {
-        crate::hud::spawn_kv(self, keyvalues)
+        let pairs: Vec<(&str, &str)> = keyvalues.to_vec();
+        let data = rmp_serde::to_vec(&pairs).expect("pairs of text always encode");
+        unsafe { (host().entity_spawn_kv)(self.as_ptr(), csrs_abi::Bytes::new(&data)) }
     }
     /// Removes the entity (at the end of the frame).
     pub fn remove(&self) -> bool {
@@ -178,10 +180,9 @@ impl Entity {
     /// Follows a `CHandle<T>` field.
     pub fn get_handle(&self, class: &str, field: &str) -> Option<Entity> {
         let h: u32 = self.get(class, field)?;
-        if h == u32::MAX { None } else { Entity::from_handle(h) }
+        if h == csrs_abi::INVALID_ENTITY_HANDLE { None } else { Entity::from_handle(h) }
     }
 
-    /// Reads a pointer field.
     pub fn get_ptr(&self, class: &str, field: &str) -> Option<*mut c_void> {
         let p: *mut c_void = self.get(class, field)?;
         (!p.is_null()).then_some(p)

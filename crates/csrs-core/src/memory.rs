@@ -19,8 +19,6 @@ pub struct Module {
 }
 
 impl Module {
-    /// Finds a loaded module whose path ends with `suffix`
-    /// (e.g. `csgo/bin/linuxsteamrt64/libserver.so`).
     /// Names of all loaded modules (diagnostics).
     pub fn loaded_names() -> Vec<String> {
         unsafe extern "C" fn cb(info: *mut libc::dl_phdr_info, _size: usize, data: *mut c_void) -> c_int {
@@ -35,6 +33,8 @@ impl Module {
         out
     }
 
+    /// Finds a loaded module whose path ends with `suffix`
+    /// (e.g. `csgo/bin/linuxsteamrt64/libserver.so`).
     pub fn find(suffix: &str) -> Option<Module> {
         struct Search<'a> {
             suffix: &'a str,
@@ -144,7 +144,7 @@ impl Module {
     fn find_vtable_inner(&self, class: &str) -> Option<*mut *mut c_void> {
         let mangled = format!("{}{}\0", class.len(), class);
         for name_addr in self.find_bytes(mangled.as_bytes(), None) {
-            // Ensure it's the start of the string (preceded by NUL).
+            // RTTI names are NUL-terminated strings: a match must start one.
             if unsafe { *((name_addr - 1) as *const u8) } != 0 {
                 continue;
             }

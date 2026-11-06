@@ -1,5 +1,4 @@
 //! Declarations of the C++ shim services (see shim/csrs_shim.h).
-#![allow(dead_code)]
 
 use std::ffi::{CStr, CString, c_char, c_void};
 

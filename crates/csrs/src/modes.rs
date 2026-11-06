@@ -38,9 +38,7 @@ use crate::Ctx;
 use csrs_abi::manifest::STATE_LOADED;
 
 /// Export names of the convention.
-pub const ACTIVE: &str = "mode_active";
-pub const BUSY: &str = "mode_busy";
-pub const STOP: &str = "mode_stop";
+pub use csrs_abi::{MODE_ACTIVE_EXPORT as ACTIVE, MODE_BUSY_EXPORT as BUSY, MODE_STOP_EXPORT as STOP};
 
 /// Loaded plugins other than `me` (by key).
 fn others(ctx: &Ctx, me: &str) -> Vec<String> {
@@ -69,6 +67,7 @@ fn ask(query: u32, me: &str) -> Option<String> {
 /// exports are not modes and are left alone.
 pub fn stop_others(ctx: &Ctx, me: &str, reason: &str) {
     for k in others(ctx, me) {
+        // Not a mode (no `mode_stop`) or it failed: either way nothing to undo.
         let _: crate::Result<bool> = ctx.call(&k, STOP, &reason.to_string());
     }
 }

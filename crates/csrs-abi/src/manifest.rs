@@ -29,6 +29,10 @@
 //! mistakes; it is not a sandbox (a native plugin runs inside the server
 //! process and can read or write game memory directly).
 
+use core::ffi::c_void;
+
+use crate::{Bytes, Str};
+
 /// Optional symbol: `extern "C" fn() -> Str` returning the plugin's Cargo.toml.
 pub const MANIFEST_SYMBOL: &[u8] = b"csrs_plugin_manifest\0";
 
@@ -39,26 +43,44 @@ pub const BUILD_SYMBOL: &[u8] = b"csrs_plugin_build\0";
 
 /// Number of functions in a `HostApi` of `size` bytes: grows by one with each
 /// function added, so it tells how recent the SDK a plugin was built with is.
+/// It counts pointer-sized fields after `log`, so every field appended to
+/// `HostApi` must be a function pointer (the ABI only ever appends functions).
 pub const fn api_level(size: usize) -> usize {
     (size - core::mem::offset_of!(crate::HostApi, log)) / core::mem::size_of::<usize>()
 }
+
+pub const CAP_SERVER_COMMANDS: &str = "server_commands";
+pub const CAP_CLIENT_COMMANDS: &str = "client_commands";
+pub const CAP_KICK: &str = "kick";
+pub const CAP_CONVARS: &str = "convars";
+pub const CAP_ENTITIES: &str = "entities";
+pub const CAP_USERMESSAGES: &str = "usermessages";
+pub const CAP_VOICE: &str = "voice";
+pub const CAP_PERMISSIONS: &str = "permissions";
+pub const CAP_HUD: &str = "hud";
+/// Handlers of the kinds that intercept the game (`HandlerKind::intercepts`).
+pub const CAP_HOOKS: &str = "hooks";
+/// `HostApi::server` restarts and holds (`server::ServerRequest::capability`).
+pub const CAP_SERVER: &str = "server";
+/// `HostApi::server` publish.
+pub const CAP_EVENTS: &str = "events";
 
 /// Every capability: (name, what it allows). Anything not listed here is
 /// available to every plugin (chat and HUD text, menus, the UI kit, stores,
 /// timers, events, reading players and entities, calling other plugins...).
 pub const CAPABILITIES: &[(&str, &str)] = &[
-    ("server_commands", "run server console commands, and csrs commands as a player or as the console"),
-    ("client_commands", "run console commands on players' game clients (also used to play sounds to one player)"),
-    ("kick", "disconnect players"),
-    ("convars", "change server convars and send convar values to clients"),
-    ("entities", "create, spawn, remove and rename entities, and send them inputs"),
-    ("usermessages", "send raw usermessages to clients"),
-    ("voice", "change who hears whom in voice chat, mute players"),
-    ("permissions", "change players' permission groups (saved to permissions.toml)"),
-    ("hud", "drive custom_hud_layout panels directly (the UI kit needs nothing)"),
-    ("hooks", "intercept the game: damage, transmit, entity outputs, client usermessages, pre-events and command listeners"),
-    ("server", "ask the supervisor to restart the server, and delay planned restarts (holds)"),
-    ("events", "publish events that the supervisor's extensions receive (Discord, webhooks...)"),
+    (CAP_SERVER_COMMANDS, "run server console commands, and csrs commands as a player or as the console"),
+    (CAP_CLIENT_COMMANDS, "run console commands on players' game clients (also used to play sounds to one player)"),
+    (CAP_KICK, "disconnect players"),
+    (CAP_CONVARS, "change server convars and send convar values to clients"),
+    (CAP_ENTITIES, "create, spawn, remove and rename entities, and send them inputs"),
+    (CAP_USERMESSAGES, "send raw usermessages to clients"),
+    (CAP_VOICE, "change who hears whom in voice chat, mute players"),
+    (CAP_PERMISSIONS, "change players' permission groups (saved to permissions.toml)"),
+    (CAP_HUD, "drive custom_hud_layout panels directly (the UI kit needs nothing)"),
+    (CAP_HOOKS, "intercept the game: damage, transmit, entity outputs, client usermessages, pre-events and command listeners"),
+    (CAP_SERVER, "ask the supervisor to restart the server, and delay planned restarts (holds)"),
+    (CAP_EVENTS, "publish events that the supervisor's extensions receive (Discord, webhooks...)"),
 ];
 
 /// Description of a capability, if it exists.
@@ -66,8 +88,79 @@ pub fn capability(name: &str) -> Option<&'static str> {
     CAPABILITIES.iter().find(|(n, _)| *n == name).map(|(_, d)| *d)
 }
 
+/// Declares which `HostApi` functions each capability gates, once: the list
+/// ([`GATED`]), the table of refusing stubs a host must provide ([`Refusing`];
+/// a missing one doesn't compile) and the swap ([`restrict`]) come from it.
+macro_rules! gated {
+    ($( $cap:ident => [$($func:ident: $ty:ty),* $(,)?], )*) => {
+        /// The `HostApi` functions each capability gates. `hooks` gates handler
+        /// kinds instead (`HandlerKind::intercepts`), `server` and `events`
+        /// operations of `HostApi::server` (`server::ServerRequest::capability`).
+        pub const GATED: &[(&str, &[&str])] = &[$( ($cap, &[$(stringify!($func)),*]) ),*];
+
+        /// A host's stand-ins for the gated functions: they refuse (and say so).
+        pub struct Refusing {
+            $( $( pub $func: $ty, )* )*
+        }
+
+        /// A plugin's host table: every function of a capability the plugin
+        /// may not use (`allows` is false) is replaced by its refusing stub.
+        pub fn restrict(api: &mut crate::HostApi, refusing: &Refusing, allows: impl Fn(&str) -> bool) {
+            $( if !allows($cap) { $( api.$func = refusing.$func; )* } )*
+        }
+    };
+}
+
+gated! {
+    CAP_SERVER_COMMANDS => [
+        server_command: unsafe extern "C" fn(cmd: Str),
+        run_command: unsafe extern "C" fn(slot: i32, line: Str),
+    ],
+    CAP_CLIENT_COMMANDS => [client_command: unsafe extern "C" fn(slot: i32, cmd: Str)],
+    CAP_KICK => [kick: unsafe extern "C" fn(slot: i32, reason: Str)],
+    CAP_CONVARS => [
+        convar_set: unsafe extern "C" fn(name: Str, value: Str) -> bool,
+        convar_replicate: unsafe extern "C" fn(slot: i32, name: Str, value: Str) -> bool,
+    ],
+    CAP_ENTITIES => [
+        entity_create: unsafe extern "C" fn(classname: Str) -> *mut c_void,
+        entity_spawn: unsafe extern "C" fn(entity: *mut c_void) -> bool,
+        entity_spawn_kv: unsafe extern "C" fn(entity: *mut c_void, keys: Bytes) -> bool,
+        entity_remove: unsafe extern "C" fn(entity: *mut c_void) -> bool,
+        entity_accept_input: unsafe extern "C" fn(entity: *mut c_void, input: Str, activator: *mut c_void, caller: *mut c_void, value: Str) -> bool,
+        entity_set_name: unsafe extern "C" fn(entity: *mut c_void, name: Str),
+    ],
+    CAP_USERMESSAGES => [send_usermessage: unsafe extern "C" fn(name: Str, data: Bytes, recipients: u64) -> bool],
+    CAP_VOICE => [
+        voice_set_listen: unsafe extern "C" fn(receiver: i32, sender: i32, mode: u32),
+        voice_set_muted: unsafe extern "C" fn(slot: i32, muted: bool),
+    ],
+    CAP_PERMISSIONS => [perms_set_group: unsafe extern "C" fn(steamid: u64, group: Str, add: bool) -> bool],
+    CAP_HUD => [
+        hud_set_class: unsafe extern "C" fn(layout: *mut c_void, slot: i32, panel: Str, class: Str, status: i32) -> bool,
+        hud_set_text: unsafe extern "C" fn(layout: *mut c_void, slot: i32, panel: Str, var: Str, value: Str, set: bool) -> bool,
+        hud_capture: unsafe extern "C" fn(layout: *mut c_void, slot: i32, set: i32) -> i32,
+        hud_reset: unsafe extern "C" fn(layout: *mut c_void, slot: i32) -> bool,
+    ],
+}
+
 #[cfg(feature = "serde")]
 pub use status::*;
+
+// The settings wire format lived here before it got its own module.
+#[cfg(feature = "serde")]
+pub use crate::settings::{CONFIG_CHANGE_PREFIX, SECRET_MARK, SETTINGS_EXPORT, SettingSpec, looks_secret, setting_convar};
+
+/// The capabilities a plugin's Cargo.toml declares (`[package.metadata.csrs]
+/// capabilities`); `None` without a `[package.metadata.csrs]` table: such a
+/// plugin is not checked (everything allowed).
+#[cfg(feature = "serde")]
+pub fn declared_capabilities(cargo_toml: &str) -> Result<Option<Vec<String>>, String> {
+    let doc: toml::Table = toml::from_str(cargo_toml).map_err(|e| format!("invalid Cargo.toml: {e}"))?;
+    let Some(csrs) = doc.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("csrs")) else { return Ok(None) };
+    let list = csrs.get("capabilities").map(|v| v.as_array().ok_or("metadata.csrs.capabilities must be a list of names")).transpose()?;
+    Ok(Some(list.into_iter().flatten().filter_map(|c| c.as_str()).map(str::to_string).collect()))
+}
 
 #[cfg(feature = "serde")]
 mod status {
@@ -115,40 +208,6 @@ mod status {
         pub optional: bool,
         /// Loaded in a version that matches.
         pub satisfied: bool,
-    }
-
-    /// Export every plugin with settings has (the SDK adds it): reply =
-    /// `Vec<SettingSpec>`, its settings that are console variables.
-    pub const SETTINGS_EXPORT: &str = "__csrs_settings";
-    /// `#[on_config_change]` handlers are named handlers with this prefix; payload =
-    /// `Vec<String>`, the settings that changed.
-    pub const CONFIG_CHANGE_PREFIX: &str = "__csrs_on_config_change";
-    /// Marks a secret setting's comment in config.toml (never a console variable).
-    pub const SECRET_MARK: &str = "Secret: only in this file, never a console variable.";
-
-    /// A plain setting of a plugin (true/false, number, text).
-    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-    #[serde(default)]
-    pub struct SettingSpec {
-        /// Key in config.toml.
-        pub key: String,
-        /// `CONVAR_BOOL` / `_INT` / `_FLOAT` / `_STRING` (64-bit numbers are text).
-        pub kind: u32,
-        /// Kept out of the console (tokens, passwords).
-        pub secret: bool,
-        /// First line of its doc comment.
-        pub help: String,
-    }
-
-    /// Console variable of a plugin setting: `crs_<plugin>_<setting>`.
-    pub fn setting_convar(plugin: &str, key: &str) -> String {
-        format!("crs_{}_{}", plugin.to_ascii_lowercase().replace('-', "_"), key.to_ascii_lowercase().replace('-', "_"))
-    }
-
-    /// Setting names that are secret even when not marked so.
-    pub fn looks_secret(key: &str) -> bool {
-        let k = key.to_ascii_lowercase();
-        ["token", "password", "passwd", "secret", "api_key", "apikey", "private_key", "webhook"].iter().any(|w| k.contains(w))
     }
 
     pub const STATE_LOADED: &str = "loaded";

@@ -57,6 +57,8 @@ version = "0.1.0"
 dependencies = [
  "csrs-abi",
  "csrs-macros",
+ "csrs-perms",
+ "csrs-util",
  "libc",
  "linkme",
  "rmp-serde",
@@ -72,6 +74,8 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -156,7 +160,7 @@ dependencies = [
 name = "csrs-ipc"
 version = "0.1.0"
 dependencies = [
- "csrs",
+ "csrs-abi",
  "libc",
  "serde",
  "serde_json",
@@ -166,6 +170,7 @@ dependencies = [
 name = "csrs-macros"
 version = "0.1.0"
 dependencies = [
+ "csrs-abi",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -194,6 +199,8 @@ dependencies = [
 name = "csrs-perms"
 version = "0.1.0"
 dependencies = [
+ "csrs-abi",
+ "csrs-util",
  "serde",
  "toml",
 ]

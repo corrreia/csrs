@@ -445,8 +445,12 @@ every change is appended to `store.journal` the moment it's made, so a crash
 loses nothing (the journal is replayed at the next load); the full
 `store.json` is written every few seconds to a temporary file, synced to disk
 and renamed over the old one; a `store.json` that can't be read is kept aside
-as `store.json.corrupt-<time>` and the newest backup is used instead of
-starting empty.
+as `store.json.corrupt-<time>` (so is an unreadable `store.journal`) and the
+newest backup is used instead of starting empty; if it can't even be moved,
+the store is used from memory and never written until the file is fixed.
+Failed writes are logged. Likewise a `permissions.toml` that can't be read is
+never written over: `cr_perms` changes aren't saved until it reads again
+(fix it, then `cr_perms reload`).
 
 The supervisor backs up every day at `[backups] daily` (and on
 `csrs server backup`): `instances/main/backups/<YYYYMMDD>/` gets every

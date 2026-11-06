@@ -19,6 +19,7 @@ step() { printf '\n== %s\n' "$*"; }
 step "workspace: build and unit tests"
 "$CARGO" build --workspace --locked
 "$CARGO" test --workspace --locked
+"$CARGO" test -p csrs --features testing --locked
 
 step "plugins: csrs check / csrs test"
 "$CARGO" build -p csrs-cli --locked
