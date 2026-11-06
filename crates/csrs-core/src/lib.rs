@@ -469,7 +469,7 @@ pub extern "C" fn rs_on_client_put_in_server(slot: i32, name: *const c_char, xui
             }
         });
         if xuid != 0 {
-            link::event("player.connected", serde_json::json!({"name": name, "steamid": xuid.to_string(), "slot": slot}));
+            link::event(csrs_ipc::event::kind::PLAYER_CONNECTED, &csrs_ipc::event::Player { name: name.clone(), steamid: xuid.to_string(), slot });
         }
         host::hud_reset_slot(slot);
         ui::reset_slot(slot);
@@ -483,7 +483,7 @@ pub extern "C" fn rs_on_client_disconnect(slot: i32, _reason: i32) {
         if let Some(p) = with_core(|c| c.players.get(slot as usize).cloned().flatten()).flatten()
             && !p.bot
         {
-            link::event("player.disconnected", serde_json::json!({"name": p.name, "steamid": p.steamid.to_string(), "slot": slot}));
+            link::event(csrs_ipc::event::kind::PLAYER_DISCONNECTED, &csrs_ipc::event::Player { name: p.name, steamid: p.steamid.to_string(), slot });
         }
         dispatch::broadcast(HandlerKind::PlayerDisconnect, || plugins::raw_call_for_player(HandlerKind::PlayerDisconnect, slot), "on_player_disconnect");
         menus::close(slot);

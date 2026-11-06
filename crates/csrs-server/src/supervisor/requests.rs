@@ -1,0 +1,214 @@
+//! Requests from the API and the `csrs server` commands.
+
+use std::sync::mpsc::Sender;
+
+use csrs_ipc::event::{self as ev, kind};
+use csrs_ipc::{PluginBrief, StartReason, ToCore, When};
+use serde_json::{Value, json};
+
+use super::planner::PlanKind;
+use super::process::{After, Run};
+use super::updates::Install;
+use super::{Ev, Job, Req, Sup};
+use crate::config::{Choice, Policy, duration};
+use crate::game;
+use crate::info;
+use csrs_util::time::unix_secs as unix_now;
+
+impl Sup {
+    pub(super) fn on_req(&mut self, req: Req, reply: &Sender<(u16, Value)>) -> Option<(u16, Value)> {
+        let ok = |m: String| Some((200, json!({"ok": true, "message": m})));
+        let bad = |s: u16, m: String| Some((s, json!({"ok": false, "message": m})));
+        match req {
+            Req::Status => Some((200, self.status())),
+            Req::Start => {
+                self.saved.edit().stopped = false;
+                match &self.run {
+                    Run::Running(_) => ok("already running".into()),
+                    Run::Busy(w) => bad(409, format!("busy: {w}")),
+                    _ => {
+                        self.start_game(StartReason::Planned { why: "started by an admin".into() });
+                        ok("starting".into())
+                    }
+                }
+            }
+            Req::Stop { reason, by } => {
+                self.saved.edit().stopped = true;
+                self.planned = None;
+                match &self.run {
+                    Run::Running(_) => {
+                        self.begin_stop(&format!("{reason} (by {by})"), After::Nothing);
+                        ok("stopping".into())
+                    }
+                    _ => {
+                        self.run = Run::Stopped(format!("stopped by {by}"));
+                        ok("stopped".into())
+                    }
+                }
+            }
+            Req::Restart { when, reason, by, delay } => {
+                let deadline = delay.map(|d| unix_now() + d.as_secs());
+                let when = if delay.is_some() && when == When::Now { When::Empty } else { when };
+                let reason = if reason.is_empty() { "restart".to_string() } else { reason };
+                self.saved.edit().stopped = false;
+                self.plan(PlanKind::Restart, when, deadline, &reason, &by, StartReason::Planned { why: reason.clone() });
+                ok(format!("restart planned ({})", when.as_str()))
+            }
+            Req::Cancel { by } => match self.planned.take() {
+                Some(p) => {
+                    let kind = p.kind.as_str();
+                    info!("{kind} cancelled by {by}");
+                    self.send(&ToCore::NoticeCancelled { reason: format!("cancelled by {by}") });
+                    self.event(kind::RESTART_CANCELLED, &ev::RestartCancelled { kind: kind.into(), reason: format!("cancelled by {by}") });
+                    ok(format!("{kind} cancelled"))
+                }
+                None => ok("nothing was planned".into()),
+            },
+            Req::Update { check_only } => {
+                if check_only {
+                    // Steam answers in a moment; the main loop doesn't wait for it.
+                    let pv = game::patch_version(&self.home().csgo()).unwrap_or_default();
+                    let app = self.home().cfg.steamcmd.app;
+                    let (tx, reply) = (self.sh.tx.clone(), reply.clone());
+                    std::thread::spawn(move || {
+                        let r = crate::steam::outdated(app, &pv);
+                        let answer = match &r {
+                            Ok(None) => (200, json!({"ok": true, "message": format!("CS2 {pv} is up to date")})),
+                            Ok(Some(to)) => (200, json!({"ok": true, "message": format!("CS2 {pv} is out of date: {to} is out")})),
+                            Err(e) => (502, json!({"ok": false, "message": e})),
+                        };
+                        let _ = reply.send(answer);
+                        let _ = tx.send(Ev::Job(Job::UpdateCheck(r)));
+                    });
+                    return None;
+                }
+                let from = game::patch_version(&self.home().csgo()).unwrap_or_default();
+                self.plan(PlanKind::Update, When::Now, None, "CS2 update (asked by an admin)", "admin", StartReason::Update { from, to: String::new() });
+                ok("updating".into())
+            }
+            Req::Upgrade { from, when, by } => {
+                self.upgrade(Install { from, when, by, reply: Some(reply.clone()), channel: None });
+                None
+            }
+            Req::Rollback { by } => match self.roll_back(&format!("asked by {by}"), false) {
+                Ok((v, from)) => {
+                    self.plan(PlanKind::Upgrade, When::Now, None, &format!("rollback to csrs {v}"), &by, StartReason::Upgrade { package: "csrs".into(), from, to: v.clone() });
+                    ok(format!("rolled back to {v}"))
+                }
+                Err(e) => bad(400, e),
+            },
+            Req::Hold { id, by, reason } => {
+                self.hold(&id, &by, &reason, false);
+                ok("held".into())
+            }
+            Req::Release { id, by } => {
+                self.release(&id, &by);
+                ok("released".into())
+            }
+            Req::Console { lines } => {
+                let seq = self.sh.console.next();
+                let Some(p) = self.proc() else { return bad(503, "the server isn't running".into()) };
+                for l in &lines {
+                    if crate::pty::write_line(&mut p.input, l).is_err() {
+                        return bad(503, "the console is closed".into());
+                    }
+                }
+                for l in &lines {
+                    self.sh.console.push(&format!("> {l}"));
+                }
+                Some((200, json!({"ok": true, "seq": seq})))
+            }
+            Req::Core { method, path, query, body } => {
+                if self.link.is_none() || !matches!(self.run, Run::Running(_)) {
+                    return Some((503, json!({"ok": false, "message": format!("the game server is not running ({})", self.state_text()), "state": self.state_name()})));
+                }
+                let id = self.id();
+                if !self.send(&ToCore::Api { id, method, path, query, body }) {
+                    return bad(503, "the link to the game is down".into());
+                }
+                self.pending.insert(id, reply.clone());
+                None
+            }
+            Req::Crashes => Some((200, json!({"crashes": self.saved.crashes, "quarantined": self.saved.quarantined, "safe_mode": self.saved.safe_mode, "vanilla": self.saved.vanilla}))),
+            Req::ClearCrashes { by } => {
+                let (safe, vanilla) = (self.saved.safe_mode, self.saved.vanilla);
+                let s = self.saved.edit();
+                s.crashes.clear();
+                s.safe_mode = false;
+                s.vanilla = false;
+                info!("crash history cleared by {by}");
+                let running_reduced = matches!(&self.run, Run::Running(p) if p.game.safe_mode || p.game.vanilla);
+                ok(format!(
+                    "crash history cleared{}",
+                    if running_reduced { "; the server runs in safe mode / vanilla until its next restart (csrs server restart)" } else if safe || vanilla { "; the next start is a normal one" } else { "" }
+                ))
+            }
+            Req::Unquarantine { plugin, by } => match self.unquarantine(&plugin, &by) {
+                Ok(()) => ok(format!("'{plugin}' released; it loads again")),
+                Err(e) => bad(404, e),
+            },
+            Req::Extensions => Some((200, self.ext.status())),
+            Req::Builds => {
+                // A good build isn't a running plugin: add what the game says.
+                let mut v = self.builds.status();
+                let game: Vec<PluginBrief> = self.proc().map(|p| p.game.plugins.clone()).unwrap_or_default();
+                for p in v["plugins"].as_array_mut().into_iter().flatten() {
+                    if let Some(g) = game.iter().find(|g| p["key"] == g.key.as_str()) {
+                        p["game"] = json!(g.state.as_str());
+                        p["game_reason"] = json!(g.reason);
+                    }
+                }
+                Some((200, v))
+            }
+            Req::Build { key } => {
+                self.builds.request(&key);
+                ok(format!("building '{key}'"))
+            }
+            Req::Backup => {
+                self.backup();
+                ok("backing up".into())
+            }
+            Req::PeerUpdate { by, from } => {
+                if self.planned.as_ref().is_some_and(|p| p.kind == PlanKind::Update) || matches!(self.run, Run::Busy(_)) {
+                    return ok("already updating".into());
+                }
+                if !matches!(self.run, Run::Running(_)) {
+                    return ok("not running".into());
+                }
+                let u = self.home().cfg.updates.cs2.clone();
+                let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
+                let when = Policy::of(&u.policy).when();
+                self.plan(PlanKind::Update, when, deadline, &format!("CS2 update (instance {by} updates the install)"), &by, StartReason::Update { from, to: String::new() });
+                ok("stopping for the update".into())
+            }
+            Req::PeerUpgraded { by, from, to } => {
+                if !matches!(self.run, Run::Running(_)) {
+                    return ok("not running: the next start uses it".into());
+                }
+                let u = self.home().cfg.updates.csrs.clone();
+                let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
+                let when = Policy::of(&u.policy).when();
+                self.plan(PlanKind::Upgrade, when, deadline, &format!("csrs {from} -> {to} (installed by instance {by})"), &by, StartReason::Upgrade { package: "csrs".into(), from, to });
+                ok("restarting with it".into())
+            }
+            Req::Reexec { by } => {
+                info!("{by} asked for a supervisor reload");
+                // The exec ends this process image: the answer goes out first.
+                self.reexec_soon(None);
+                ok("reloading the supervisor; the game keeps running".into())
+            }
+        }
+    }
+
+    /// Lets a quarantined plugin load again.
+    pub(super) fn unquarantine(&mut self, plugin: &str, by: &str) -> Result<(), String> {
+        if !self.saved.quarantined.iter().any(|q| q.plugin == plugin) {
+            return Err(format!("'{plugin}' is not quarantined"));
+        }
+        self.saved.edit().quarantined.retain(|q| q.plugin != plugin);
+        info!("plugin '{plugin}' released from quarantine by {by}");
+        let q = self.saved.quarantined.clone();
+        self.send(&ToCore::Quarantined { quarantined: q });
+        Ok(())
+    }
+}

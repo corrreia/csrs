@@ -6,29 +6,31 @@
 //! extension can't take the supervisor down.
 //!
 //! ```no_run
-//! let client = csrs_ext::Client::from_env().unwrap();
-//! let err = client.run(&["server.*", "update.*"], |event| {
-//!     csrs_ext::log(&format!("{} {}", event.kind, event.body));
+//! #[derive(serde::Deserialize, Default)]
+//! #[serde(default)]
+//! struct Config { greeting: String }
+//!
+//! let (client, cfg): (csrs_ext::Client, Config) = csrs_ext::start();
+//! csrs_ext::stop(client.run(&["server.*", "update.*"], |event| {
+//!     csrs_ext::log(&format!("{} {} {}", cfg.greeting, event.kind, event.body));
 //!     Ok(())
-//! });
-//! csrs_ext::log(&format!("stopped: {err}"));
+//! }));
 //! ```
 //!
 //! **Managed** extensions are started by the supervisor (`[extensions.<name>]`
-//! in csrs.toml), which sets the environment [`Client::from_env`] reads:
-//! `CSRS_API`, `CSRS_TOKEN`, `CSRS_EXT_NAME`, `CSRS_EXT_CONFIG` (the `config`
-//! table, as JSON), `CSRS_EXT_STATE` (a folder of its own), `CSRS_SECRETS`
-//! and `CSRS_INSTANCE`. **External** ones set `CSRS_API` and `CSRS_TOKEN`
-//! themselves.
+//! in csrs.toml), which sets the environment [`Client::from_env`] reads
+//! ([`csrs_ipc::event::env`]): the API's address, the extension's token, its
+//! name, its `config` table (as JSON), its `events`, a state folder of its
+//! own, the secrets folder and the instance. **External** ones set
+//! `CSRS_API` and `CSRS_TOKEN` themselves.
 //!
 //! Delivery is at least once: [`Client::run`] stores the last handled event's
 //! number in the state folder and continues from there after any disconnect
 //! or restart, so a handler may see an event twice but never misses one the
 //! supervisor still has.
 
-mod glob;
 pub mod http;
-mod sse;
+pub mod server;
 pub mod summary;
 pub mod time;
 
@@ -37,12 +39,21 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use csrs_ipc::event::env;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use csrs_ipc::api;
+pub use csrs_ipc::event::{self, Event, TypeFilter};
+pub use csrs_ipc::sse::{SseMessage, SseParser};
 pub use glob::{glob_match, matches_any};
-pub use sse::{SseMessage, SseParser};
+
+/// Event type globs (`server.*`, `*.ended`): the matching the supervisor
+/// filters the stream with.
+pub mod glob {
+    pub use csrs_ipc::glob::{glob_match, matches_any};
+}
 
 /// An error from the client: a message for people.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,74 +79,46 @@ impl From<&str> for Error {
     }
 }
 
+/// Set for an extension started by hand: its log lines carry its name. The
+/// supervisor puts the name on the lines of the extensions it runs itself.
 static NAME: OnceLock<String> = OnceLock::new();
 
-/// One line on stderr, prefixed with the extension's name (the supervisor keeps it in its log).
+/// One line on stderr (the supervisor keeps it in its log, under the extension's name).
 pub fn log(msg: &str) {
-    let name = NAME.get().map(String::as_str).unwrap_or("csrs-ext");
-    eprintln!("[{name}] {msg}");
+    match NAME.get() {
+        Some(name) => eprintln!("[{name}] {msg}"),
+        None => eprintln!("{msg}"),
+    }
 }
 
-/// One event from the supervisor.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Event {
-    /// Position in the event log (grows by one per event).
-    pub seq: u64,
-    /// When it happened, Unix time in milliseconds.
-    pub time: u64,
-    /// `server.crashed`, `update.finished`, `match.ended`, ...
-    #[serde(rename = "type")]
-    pub kind: String,
-    /// The server instance it is about.
-    pub instance: String,
-    pub body: Value,
+/// What every extension's `main` starts with: the client the supervisor set
+/// up ([`Client::from_env`]) and the `config` table as `T`. A problem with
+/// either is logged and ends the program with status 2: restarting it won't
+/// help until the setup is fixed.
+pub fn start<T: DeserializeOwned>() -> (Client, T) {
+    let client = Client::from_env().or_exit();
+    let config = client.config().or_exit();
+    (client, config)
 }
 
-impl Event {
-    /// A field of the body.
-    pub fn field(&self, name: &str) -> Option<&Value> {
-        self.body.get(name)
-    }
-    /// A text field of the body, if present and not empty. Numbers and booleans are not text.
-    pub fn text(&self, name: &str) -> Option<&str> {
-        self.field(name).and_then(Value::as_str).filter(|s| !s.is_empty())
-    }
-    /// A field shown as text whatever its type ("" if missing).
-    pub fn show(&self, name: &str) -> String {
-        match self.field(name) {
-            None | Some(Value::Null) => String::new(),
-            Some(Value::String(s)) => s.clone(),
-            Some(v) => v.to_string(),
-        }
-    }
-    pub fn flag(&self, name: &str) -> Option<bool> {
-        self.field(name).and_then(Value::as_bool)
-    }
-    pub fn number(&self, name: &str) -> Option<u64> {
-        self.field(name).and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
-    }
-    /// `body.plugin`, unless it says no plugin was involved.
-    pub fn plugin(&self) -> Option<&str> {
-        self.text("plugin").filter(|p| !p.starts_with("none") && *p != "?")
-    }
-    pub fn reason(&self) -> Option<&str> {
-        self.text("reason")
-    }
-    pub fn map(&self) -> Option<&str> {
-        self.text("map")
-    }
-    /// `body.report`: the path of a crash or update report.
-    pub fn report(&self) -> Option<&str> {
-        self.text("report")
-    }
-    /// `body.ok`.
-    pub fn ok(&self) -> Option<bool> {
-        self.flag("ok")
-    }
-    /// The first part of the type: `server`, `update`, or the plugin that published it.
-    pub fn namespace(&self) -> &str {
-        self.kind.split('.').next().unwrap_or("")
+/// Logs why the extension stops and exits with status 1; the supervisor
+/// starts it again after a while.
+pub fn stop(err: Error) -> ! {
+    log(&format!("stopped: {err}"));
+    std::process::exit(1)
+}
+
+/// Ends the program (status 2) on a setup error, logging it.
+pub trait OrExit<T> {
+    fn or_exit(self) -> T;
+}
+
+impl<T> OrExit<T> for Result<T, Error> {
+    fn or_exit(self) -> T {
+        self.unwrap_or_else(|e| {
+            log(&e.0);
+            std::process::exit(2)
+        })
     }
 }
 
@@ -149,8 +132,10 @@ pub struct Client {
     config: Value,
     state: Option<PathBuf>,
     secrets: Option<PathBuf>,
-    /// `events` from csrs.toml (`CSRS_EXT_EVENTS`): what the admin wants this extension to get.
-    events: Vec<String>,
+    /// `events` from csrs.toml: what the admin wants this extension to get.
+    events: TypeFilter,
+    /// `from_start` from csrs.toml: a first run starts from the oldest event kept.
+    from_start: bool,
     agent: ureq::Agent,
 }
 
@@ -189,27 +174,12 @@ enum StreamEnd {
     Fatal(String),
 }
 
-fn agent(timeout: Option<Duration>) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(timeout)
-        .http_status_as_error(false)
-        .build()
-        .into()
-}
+/// Where [`Client::run`] keeps the last handled event's number (state folder).
+const SEQ_FILE: &str = "seq";
 
-/// Percent-encodes a query value (globs keep `*`, lists keep `,`).
-fn encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~*,".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
+/// How long one API call may take: the longest (`exec`) waits up to
+/// [`csrs_ipc::api::MAX_EXEC_WAIT`] for console output.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(csrs_ipc::api::MAX_EXEC_WAIT.as_secs() + 10);
 
 impl Client {
     /// A client for `api` (e.g. `http://127.0.0.1:27080`) with a token ("" = none).
@@ -222,25 +192,33 @@ impl Client {
             config: Value::Object(Default::default()),
             state: None,
             secrets: None,
-            events: Vec::new(),
-            agent: agent(Some(Duration::from_secs(20))),
+            events: TypeFilter::default(),
+            from_start: false,
+            agent: ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_global(Some(CALL_TIMEOUT)).http_status_as_error(false).build().into(),
         }
     }
 
     /// The client the supervisor set up (managed), or `CSRS_API`/`CSRS_TOKEN` (external).
     pub fn from_env() -> Result<Client, Error> {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-        let api = var("CSRS_API").ok_or("CSRS_API is not set (the supervisor sets it for managed extensions; set it to the API's address otherwise)")?;
-        let mut c = Client::new(&api, &var("CSRS_TOKEN").unwrap_or_default());
-        c.name = var("CSRS_EXT_NAME").unwrap_or_else(|| std::env::args().next().and_then(|a| Path::new(&a).file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "extension".into()));
-        let _ = NAME.set(c.name.clone());
-        c.instance = var("CSRS_INSTANCE").unwrap_or_default();
-        if let Some(cfg) = var("CSRS_EXT_CONFIG") {
-            c.config = serde_json::from_str(&cfg).map_err(|e| Error(format!("CSRS_EXT_CONFIG is not JSON: {e}")))?;
+        let api = var(env::API).ok_or("CSRS_API is not set (the supervisor sets it for managed extensions; set it to the API's address otherwise)")?;
+        let mut c = Client::new(&api, &var(env::TOKEN).unwrap_or_default());
+        c.name = match var(env::NAME) {
+            Some(n) => n,
+            None => {
+                let n = std::env::args().next().and_then(|a| Path::new(&a).file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "extension".into());
+                let _ = NAME.set(n.clone());
+                n
+            }
+        };
+        c.instance = var(env::INSTANCE).unwrap_or_default();
+        if let Some(cfg) = var(env::CONFIG) {
+            c.config = serde_json::from_str(&cfg).map_err(|e| Error(format!("{}: not JSON: {e}", env::CONFIG)))?;
         }
-        c.state = var("CSRS_EXT_STATE").map(PathBuf::from);
-        c.secrets = var("CSRS_SECRETS").map(PathBuf::from);
-        c.events = var("CSRS_EXT_EVENTS").map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+        c.state = var(env::STATE).map(PathBuf::from);
+        c.secrets = var(env::SECRETS).map(PathBuf::from);
+        c.events = TypeFilter::parse(&var(env::EVENTS).unwrap_or_default());
+        c.from_start = var(env::FROM_START).is_some();
         Ok(c)
     }
 
@@ -262,6 +240,13 @@ impl Client {
         self
     }
 
+    /// A first run handles every event the supervisor still keeps, instead
+    /// of starting from now (instead of `from_start` in csrs.toml).
+    pub fn from_start(mut self, yes: bool) -> Client {
+        self.from_start = yes;
+        self
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -270,6 +255,14 @@ impl Client {
     }
     pub fn api(&self) -> &str {
         &self.api
+    }
+    /// The extension's token, for programs that pass API requests on (a web panel).
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+    /// The `Authorization` header value for the API, if there is a token.
+    pub fn auth(&self) -> Option<String> {
+        (!self.token.is_empty()).then(|| format!("Bearer {}", self.token))
     }
 
     /// The `config` table, as JSON.
@@ -285,8 +278,13 @@ impl Client {
 
     /// The secret named by config key `key`: the file `$CSRS_SECRETS/<config[key]>`, trimmed.
     pub fn secret(&self, key: &str) -> Result<String, Error> {
-        let file = self.config.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| Error(format!("config: `{key}` is missing (the name of a file in the secrets folder)")))?;
-        self.secret_file(file).map_err(|e| Error(format!("config `{key}`: {e}")))
+        self.optional_secret(key)?.ok_or_else(|| Error(format!("config: `{key}` is missing (the name of a file in the secrets folder)")))
+    }
+
+    /// Like [`secret`](Self::secret), for a key that may be left out (`None` then).
+    pub fn optional_secret(&self, key: &str) -> Result<Option<String>, Error> {
+        let Some(file) = self.config.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) else { return Ok(None) };
+        self.secret_file(file).map(Some).map_err(|e| Error(format!("config `{key}`: {e}")))
     }
 
     /// The secret in file `name` of the secrets folder, trimmed.
@@ -307,16 +305,14 @@ impl Client {
     /// The extension's own folder (created on first use), if it has one.
     pub fn state_dir(&self) -> Option<&Path> {
         let d = self.state.as_deref()?;
-        let _ = std::fs::create_dir_all(d);
+        if let Err(e) = std::fs::create_dir_all(d) {
+            log(&format!("state folder {}: {e}", d.display()));
+        }
         Some(d)
     }
 
     fn url(&self, path: &str) -> String {
         if path.starts_with('/') { format!("{}{path}", self.api) } else { format!("{}/{path}", self.api) }
-    }
-
-    fn auth(&self) -> Option<String> {
-        (!self.token.is_empty()).then(|| format!("Bearer {}", self.token))
     }
 
     fn answer(path: &str, resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Error> {
@@ -351,53 +347,67 @@ impl Client {
         Self::answer(path, req.send(&bytes[..]))
     }
 
-    /// The supervisor's status (`GET /api/supervisor`).
+    /// The supervisor's status.
     pub fn status(&self) -> Result<Value, Error> {
-        self.get("/api/supervisor")
+        self.get(csrs_ipc::api::STATUS)
     }
 
     /// Delays planned restarts until [`release`](Self::release) (at most the
     /// supervisor's `max_hold`). Needs the `hold` scope.
     pub fn hold(&self, id: &str, reason: &str) -> Result<(), Error> {
-        self.post("/api/supervisor/hold", &serde_json::json!({"id": id, "reason": reason})).map(drop)
+        self.post(csrs_ipc::api::HOLD, &serde_json::json!({"id": id, "reason": reason})).map(drop)
     }
 
     pub fn release(&self, id: &str) -> Result<(), Error> {
-        self.post("/api/supervisor/release", &serde_json::json!({"id": id})).map(drop)
+        self.post(csrs_ipc::api::RELEASE, &serde_json::json!({"id": id})).map(drop)
     }
 
-    /// The newest event's number (`GET /api/events/last`).
+    /// The newest event's number.
     pub fn last_seq(&self) -> Result<u64, Error> {
-        let mut req = self.agent.get(self.url("/api/events/last"));
-        if let Some(a) = self.auth() {
-            req = req.header("Authorization", a);
-        }
-        let mut resp = req.call().map_err(|e| Error(format!("/api/events/last: {e}")))?;
-        let status = resp.status().as_u16();
-        let header = resp.headers().get("x-csrs-last-seq").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
-        if !(200..300).contains(&status) {
-            return Err(Error(format!("/api/events/last: HTTP {status}: {}", text.trim())));
-        }
-        if let Some(n) = header {
-            return Ok(n);
-        }
-        serde_json::from_str::<Value>(&text).ok().and_then(|v| v.get("seq").and_then(Value::as_u64)).ok_or_else(|| Error("/api/events/last: no seq in the answer".into()))
+        let path = csrs_ipc::api::EVENTS_LAST;
+        self.get(path)?.get("seq").and_then(Value::as_u64).ok_or_else(|| Error(format!("{path}: no seq in the answer")))
     }
 
-    fn seq_file(&self) -> Option<PathBuf> {
-        self.state_dir().map(|d| d.join("seq"))
+    /// A JSON file of the state folder as `T`: the default when there is
+    /// none (or no state folder). A file that can't be read is set aside
+    /// (`<name>.corrupt-<time>`, logged), never silently replaced.
+    pub fn load_state<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+        let Some(path) = self.state_dir().map(|d| d.join(name)) else { return T::default() };
+        let bytes = match csrs_util::fs::read_existing(&path) {
+            Ok(Some(b)) => b,
+            Ok(None) => return T::default(),
+            Err(e) => {
+                log(&format!("{}: {e}", path.display()));
+                return T::default();
+            }
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                match csrs_util::fs::set_aside(&path, "corrupt") {
+                    Ok(to) => log(&format!("{}: {e}; moved to {}", path.display(), to.display())),
+                    Err(e2) => log(&format!("{}: {e}, and it can't be moved away: {e2}", path.display())),
+                }
+                T::default()
+            }
+        }
     }
 
+    /// Writes a JSON file of the state folder atomically (nothing without a state folder).
+    pub fn save_state<T: Serialize>(&self, name: &str, value: &T) -> Result<(), Error> {
+        let Some(path) = self.state_dir().map(|d| d.join(name)) else { return Ok(()) };
+        let text = serde_json::to_string_pretty(value).map_err(|e| Error(format!("{}: {e}", path.display())))?;
+        csrs_util::fs::write_atomic(&path, format!("{text}\n").as_bytes()).map_err(|e| Error(format!("{}: {e}", path.display())))
+    }
+
+    /// The last handled event's number.
     fn load_seq(&self) -> Option<u64> {
-        std::fs::read_to_string(self.seq_file()?).ok()?.trim().parse().ok()
+        self.load_state(SEQ_FILE)
     }
 
     fn save_seq(&self, seq: u64) {
-        let Some(path) = self.seq_file() else { return };
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, format!("{seq}\n")).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        if let Err(e) = self.save_state(SEQ_FILE, &seq) {
+            log(&format!("{e} (events after {seq} may be handled again)"));
         }
     }
 
@@ -406,28 +416,27 @@ impl Client {
     /// failing handler a few times and then skips that event. Returns only
     /// for errors reconnecting can't fix (bad token, bad configuration).
     ///
-    /// What the admin chose wins over `types`: the config key `types` (a
-    /// list), else the extension's `events` in csrs.toml; `from_start
-    /// = true` makes a first run start from the oldest event the supervisor
-    /// keeps instead of from now.
+    /// The admin's `events` for this extension in csrs.toml win over `types`;
+    /// with `from_start = true` there a first run starts from the oldest event
+    /// the supervisor keeps instead of from now.
     pub fn run<F: FnMut(&Event) -> Result<(), String>>(&self, types: &[&str], mut handler: F) -> Error {
         self.run_with(types, &mut handler, &RunOptions::default())
     }
 
     /// [`run`](Self::run) with other delays and limits.
     pub fn run_with<F: FnMut(&Event) -> Result<(), String>>(&self, types: &[&str], handler: &mut F, opts: &RunOptions) -> Error {
-        let types: Vec<String> = match self.config.get("types").and_then(Value::as_array) {
-            Some(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-            None if !self.events.is_empty() => self.events.clone(),
-            None => types.iter().map(|s| s.to_string()).collect(),
-        };
-        let from_start = self.config.get("from_start").and_then(Value::as_bool).unwrap_or(false);
+        let types = if self.events.is_all() { TypeFilter::new(types) } else { self.events.clone() };
+        for key in ["types", "from_start"] {
+            if self.config.get(key).is_some() {
+                log(&format!("config: `{key}` is not read any more: set `{}` in [extensions.<name>] of csrs.toml", if key == "types" { "events" } else { key }));
+            }
+        }
         let delay = |list: &[Duration], i: usize| list.get(i.min(list.len().saturating_sub(1))).copied().unwrap_or(Duration::from_secs(1));
         let mut connections = 0usize;
         let mut failures = 0usize;
         let mut last = match self.load_seq() {
             Some(s) => s,
-            None if from_start => 0,
+            None if self.from_start => 0,
             None => loop {
                 // Start from now: older events happened before this extension existed.
                 match self.last_seq() {
@@ -469,11 +478,11 @@ impl Client {
         }
     }
 
-    fn stream<F: FnMut(&Event) -> Result<(), String>>(&self, since: u64, types: &[String], handler: &mut F, opts: &RunOptions, last: &mut u64) -> StreamEnd {
-        let mut url = format!("{}/api/events?since={since}", self.api);
-        if !types.is_empty() {
+    fn stream<F: FnMut(&Event) -> Result<(), String>>(&self, since: u64, types: &TypeFilter, handler: &mut F, opts: &RunOptions, last: &mut u64) -> StreamEnd {
+        let mut url = format!("{}{}?since={since}", self.api, csrs_ipc::api::EVENTS);
+        if !types.is_all() {
             url.push_str("&types=");
-            url.push_str(&encode(&types.join(",")));
+            url.push_str(&csrs_ipc::url::encode(&types.to_list()));
         }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(10)))
@@ -491,12 +500,11 @@ impl Client {
             Err(e) => return StreamEnd::Retry(e.to_string()),
         };
         let status = resp.status().as_u16();
-        if status == 401 || status == 403 {
-            let text = resp.body_mut().read_to_string().unwrap_or_default();
-            return StreamEnd::Fatal(format!("the supervisor refused the token (HTTP {status}): {}", text.trim()));
-        }
         if !(200..300).contains(&status) {
-            let text = resp.body_mut().read_to_string().unwrap_or_default();
+            let text = resp.body_mut().read_to_string().unwrap_or_else(|e| format!("(the answer couldn't be read: {e})"));
+            if status == 401 || status == 403 {
+                return StreamEnd::Fatal(format!("the supervisor refused the token (HTTP {status}): {}", text.trim()));
+            }
             return StreamEnd::Retry(format!("HTTP {status}: {}", text.trim()));
         }
         let reader = std::io::BufReader::new(resp.into_body().into_reader());
@@ -505,8 +513,9 @@ impl Client {
         for line in reader.lines() {
             let line = match line {
                 Ok(l) => l,
-                // A timeout here is the lifetime ending: a normal reconnect.
-                Err(_) => break,
+                // The stream's lifetime ran out: a normal reconnect.
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => break,
+                Err(e) => return StreamEnd::Retry(e.to_string()),
             };
             got_any = true;
             let Some(msg) = parser.line(&line) else { continue };
@@ -517,7 +526,7 @@ impl Client {
             if ev.seq != 0 && ev.seq <= *last {
                 continue; // already handled (the supervisor resent it)
             }
-            if types.is_empty() || matches_any(types, &ev.kind) {
+            if types.matches(&ev.kind) {
                 self.deliver(&ev, handler, opts);
             }
             if ev.seq != 0 {
@@ -550,6 +559,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -639,7 +649,7 @@ mod tests {
         let stream = event_line(1, "server.crashed", "{}") + &event_line(2, "server.started", "{}");
         let (api, _) = fake(vec![stream], 0);
         let state = temp("retry");
-        let client = Client::new(&api, "tok").with_state_dir(&state).with_config(serde_json::json!({"from_start": true}));
+        let client = Client::new(&api, "tok").with_state_dir(&state).from_start(true);
         let mut calls = Vec::new();
         client.run_with(&[], &mut |e: &Event| {
             calls.push(e.seq);
@@ -677,7 +687,7 @@ mod tests {
     #[test]
     fn a_wrong_token_stops_it() {
         let (api, _) = fake(vec![], 0);
-        let client = Client::new(&api, "wrong").with_config(serde_json::json!({"from_start": true}));
+        let client = Client::new(&api, "wrong").from_start(true);
         let err = client.run_with(&[], &mut |_: &Event| Ok(()), &quick(5));
         assert!(err.0.contains("refused the token"), "{err}");
     }
@@ -699,19 +709,26 @@ mod tests {
         }
         let cfg: Cfg = c.config().unwrap();
         assert_eq!((cfg.n, cfg.other.as_str()), (3, ""));
+        assert_eq!(c.optional_secret("token").unwrap(), None, "left out");
+        assert_eq!(c.optional_secret("webhook").unwrap().as_deref(), Some("https://example.invalid/hook"));
+        assert!(c.optional_secret("bad").is_err(), "given but wrong");
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A position file that can't be read is kept aside for a person to look
+    /// at, not silently dropped (and overwritten with "now").
     #[test]
-    fn event_accessors() {
-        let e: Event = serde_json::from_str(r#"{"seq":3,"time":5,"type":"server.crashed","instance":"main","body":{"plugin":"none (the core)","signal":"SIGSEGV","uptime":61.5,"ok":false}}"#).unwrap();
-        assert_eq!(e.plugin(), None);
-        assert_eq!(e.text("signal"), Some("SIGSEGV"));
-        assert_eq!(e.number("uptime"), Some(61));
-        assert_eq!(e.ok(), Some(false));
-        assert_eq!(e.show("uptime"), "61.5");
-        assert_eq!(e.show("nothing"), "");
-        assert_eq!(e.namespace(), "server");
-        assert_eq!(encode("server.*,match ended"), "server.*,match%20ended");
+    fn a_corrupt_position_is_set_aside() {
+        let (api, _) = fake(vec![], 3);
+        let state = temp("corrupt");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("seq"), "garbage").unwrap();
+        let client = Client::new(&api, "tok").with_state_dir(&state);
+        client.run_with(&[], &mut |_: &Event| Ok(()), &quick(1));
+        let aside: Vec<String> = std::fs::read_dir(&state).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("seq.corrupt-")).collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(std::fs::read_to_string(state.join(&aside[0])).unwrap(), "garbage");
+        std::fs::remove_dir_all(&state).ok();
     }
+
 }

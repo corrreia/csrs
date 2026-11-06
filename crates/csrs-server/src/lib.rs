@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod backups;
+pub mod bundle;
 pub mod builds;
 pub mod cli;
 pub mod config;
@@ -21,13 +22,14 @@ pub mod http;
 pub mod openapi;
 pub mod packages;
 pub mod pty;
+pub mod routes;
 pub mod steam;
 pub mod supervisor;
 #[macro_use]
 pub mod util;
 
 use std::os::unix::net::UnixListener;
-use std::sync::{Arc, Mutex, mpsc::channel};
+use std::sync::{Arc, mpsc::channel};
 
 use home::Home;
 use supervisor::{Ev, Shared, Sup};
@@ -36,44 +38,14 @@ use supervisor::{Ev, Shared, Sup};
 fn lock(home: &Home) -> Result<std::fs::File, String> {
     use std::os::fd::AsRawFd;
     let path = home.pid_file();
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    let Some(f) = util::lock_file(&path, libc::LOCK_EX | libc::LOCK_NB).map_err(|e| format!("{}: {e}", path.display()))? else {
         let pid = std::fs::read_to_string(&path).unwrap_or_default();
         return Err(format!("a supervisor is already running for {} (pid {})", home.root.display(), pid.trim()));
-    }
+    };
     unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
     let _ = f.set_len(0);
     let _ = std::fs::write(&path, format!("{}\n", std::process::id()));
     Ok(f)
-}
-
-/// The bundle's supervisor: a csrs package carries the `csrs` binary it was
-/// built with, and the supervisor runs that one (systemd only launches it).
-pub fn bundle_binary(home: &Home) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let b = home.csrs_current().join("csrs");
-    let m = std::fs::metadata(&b).ok()?;
-    (m.is_file() && m.permissions().mode() & 0o111 != 0).then(|| std::fs::canonicalize(&b).unwrap_or(b))
-}
-
-/// Runs the package's supervisor instead of this binary, if they differ.
-fn trampoline(home: &Home) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
-    if std::env::var_os("CSRS_TRAMPOLINED").is_some() {
-        unsafe { std::env::remove_var("CSRS_TRAMPOLINED") };
-        return Ok(());
-    }
-    if std::env::var_os("CSRS_NO_BUNDLE").is_some() {
-        return Ok(());
-    }
-    let Some(b) = bundle_binary(home) else { return Ok(()) };
-    if std::fs::canonicalize("/proc/self/exe").ok().as_deref() == Some(b.as_path()) {
-        return Ok(());
-    }
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    eprintln!("csrs: running the csrs package's supervisor ({})", b.display());
-    let err = std::process::Command::new(&b).args(&args).env("CSRS_TRAMPOLINED", "1").exec();
-    Err(format!("exec {}: {err}", b.display()))
 }
 
 fn bind_unix(path: &std::path::Path) -> Result<UnixListener, String> {
@@ -93,7 +65,7 @@ pub fn run(home: Home) -> Result<(), String> {
         return Err(format!("{} has problems:\n  {}", home.config_file.display(), problems.join("\n  ")));
     }
     home.make_dirs().map_err(|e| e.to_string())?;
-    trampoline(&home)?;
+    bundle::trampoline(&home)?;
     for s in [home.control_socket(), home.link_socket()] {
         // sockaddr_un holds 108 bytes.
         if s.as_os_str().len() > 100 {
@@ -104,21 +76,16 @@ pub fn run(home: Home) -> Result<(), String> {
     util::log_init(&home.logs());
     util::prune_dated(&home.logs(), "console-", ".log", home.cfg.logs.keep_days);
     util::prune_dated(&home.logs(), "supervisor-", ".log", home.cfg.logs.keep_days);
+    for note in home.cfg.ignored() {
+        warn!("csrs.toml: {note}");
+    }
 
     let admin_token = home.secret(&home.cfg.api.token).unwrap_or_default();
     if !home.cfg.api.token.is_empty() && admin_token.is_empty() {
         warn!("[api] token names '{}' but secrets/{} doesn't exist or is empty: no admin token", home.cfg.api.token, home.cfg.api.token);
     }
     let (tx, rx) = channel();
-    let sh = Arc::new(Shared {
-        console: console::Console::new(home.logs()),
-        events: events::Events::open(home.events_dir(), home.name(), home.cfg.logs.events_keep_days),
-        tx: Mutex::new(tx.clone()),
-        tokens: Mutex::new(Vec::new()),
-        admin_token: admin_token.clone(),
-        openapi_core: Mutex::new(None),
-        home: home.clone(),
-    });
+    let sh = Arc::new(Shared::new(home.clone(), tx.clone(), admin_token.clone()));
 
     // The control socket: `csrs server ...` (trusted: only this user can open it).
     let control = bind_unix(&home.control_socket())?;
@@ -200,7 +167,7 @@ pub fn run(home: Home) -> Result<(), String> {
                 use std::io::BufRead;
                 for line in std::io::stdin().lock().lines().map_while(Result::ok) {
                     if !line.trim().is_empty() {
-                        shc.ask(supervisor::Req::Console { lines: vec![line], by: "stdin".into() }, std::time::Duration::from_secs(5));
+                        shc.ask(supervisor::Req::Console { lines: vec![line] }, std::time::Duration::from_secs(5));
                     }
                 }
             })
@@ -208,8 +175,8 @@ pub fn run(home: Home) -> Result<(), String> {
     }
     let mut sup = Sup::new(sh.clone(), rx);
     // `csrs server reload`: a previous supervisor process handed the game over.
-    if let Some(path) = std::env::var_os("CSRS_HANDOFF") {
-        unsafe { std::env::remove_var("CSRS_HANDOFF") };
+    if let Some(path) = std::env::var_os(bundle::ENV_HANDOFF) {
+        unsafe { std::env::remove_var(bundle::ENV_HANDOFF) };
         if let Err(e) = sup.adopt(std::path::Path::new(&path)) {
             error!("couldn't take over the running game: {e}");
         }

@@ -15,7 +15,7 @@ pub fn newest_store(key: &str) -> Option<(String, HashMap<String, Vec<u8>>)> {
     let mut days: Vec<PathBuf> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     days.sort();
     days.into_iter().rev().find_map(|d| {
-        let text = std::fs::read_to_string(d.join(format!("{key}.store.json"))).ok()?;
+        let text = std::fs::read_to_string(d.join(csrs_ipc::layout::backup::store(key))).ok()?;
         let map = crate::state::parse_store(&text)?;
         Some((d.file_name()?.to_string_lossy().into_owned(), map))
     })

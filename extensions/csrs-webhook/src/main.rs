@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use csrs_ext::summary::{self, describe};
-use csrs_ext::{Client, Event, http::Http, log};
+use csrs_ext::{Client, Error, Event, OrExit, http::Http, log};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -41,25 +41,8 @@ impl Default for Config {
             header_secrets: BTreeMap::new(),
             template: String::new(),
             content_type: "application/json".into(),
-            timeout: 15,
+            timeout: csrs_ext::http::DEFAULT_TIMEOUT.as_secs(),
         }
-    }
-}
-
-/// A body path (`body.a.b`) in the event.
-fn lookup<'a>(e: &'a Event, path: &str) -> Option<&'a Value> {
-    let mut v = &e.body;
-    for part in path.split('.') {
-        v = v.get(part)?;
-    }
-    Some(v)
-}
-
-fn raw(v: Option<&Value>) -> String {
-    match v {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
     }
 }
 
@@ -82,7 +65,7 @@ fn render(template: &str, e: &Event) -> String {
             "severity" => s.severity.as_str().to_string(),
             "message" => summary::plain_text(&s),
             "body" => e.body.to_string(),
-            other => raw(lookup(e, other.strip_prefix("body.")?)),
+            other => csrs_ext::event::show(e.lookup(other.strip_prefix("body.")?)),
         })
     };
     let mut out = String::new();
@@ -109,7 +92,7 @@ fn render(template: &str, e: &Event) -> String {
         let filled = match name.strip_prefix("json:") {
             Some(inner) => match inner {
                 "body" => Some(e.body.to_string()),
-                n if n.starts_with("body.") => Some(lookup(e, &n[5..]).cloned().unwrap_or(Value::Null).to_string()),
+                n if n.starts_with("body.") => Some(e.lookup(&n[5..]).cloned().unwrap_or(Value::Null).to_string()),
                 n => value(n).map(|v| Value::String(v).to_string()),
             },
             None => value(name),
@@ -124,7 +107,6 @@ fn render(template: &str, e: &Event) -> String {
     out
 }
 
-/// The default body: the event plus its summary.
 fn default_body(e: &Event) -> Value {
     let s = describe(e);
     let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
@@ -133,46 +115,20 @@ fn default_body(e: &Event) -> Value {
 }
 
 fn main() {
-    let client = match Client::from_env() {
-        Ok(c) => c,
-        Err(e) => {
-            log(&e.0);
-            std::process::exit(2);
-        }
-    };
-    let cfg: Config = client.config().unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
-    let url = if !cfg.url_value.is_empty() {
-        cfg.url_value.clone()
-    } else {
-        client.secret("url").unwrap_or_else(|e| {
-            log(&format!("{e} (or set `url_value`)"));
-            std::process::exit(2);
-        })
-    };
+    let (client, cfg): (Client, Config) = csrs_ext::start();
+    let url = if !cfg.url_value.is_empty() { cfg.url_value.clone() } else { client.secret("url").map_err(|e| Error(format!("{e} (or set `url_value`)"))).or_exit() };
     let mut headers: Vec<(String, String)> = cfg.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     for (name, secret_key) in &cfg.header_secrets {
-        match client.secret_file(secret_key) {
-            Ok(v) => headers.push((name.clone(), v)),
-            Err(e) => {
-                log(&format!("header {name}: {e}"));
-                std::process::exit(2);
-            }
-        }
+        headers.push((name.clone(), client.secret_file(secret_key).map_err(|e| Error(format!("header {name}: {e}"))).or_exit()));
     }
     let http = Http::new(std::time::Duration::from_secs(cfg.timeout.max(1)));
     log("sending events");
-    let err = client.run(&["*"], |e| {
+    csrs_ext::stop(client.run(&["*"], |e| {
         let (content_type, body) = if cfg.template.is_empty() { ("application/json".to_string(), default_body(e).to_string()) } else { (cfg.content_type.clone(), render(&cfg.template, e)) };
         let mut h = vec![("Content-Type".to_string(), content_type)];
         h.extend(headers.iter().cloned());
-        let r = csrs_ext::http::with_retries(4, || http.send(&cfg.method, &url, &h, body.as_bytes()))?;
-        if r.ok() { Ok(()) } else { Err(format!("HTTP {}: {}", r.status, summary::truncate(r.body.trim(), 200))) }
-    });
-    log(&format!("stopped: {err}"));
-    std::process::exit(1);
+        csrs_ext::http::with_retries(4, || http.send(&cfg.method, &url, &h, body.as_bytes()))?.into_result("the endpoint").map(drop)
+    }))
 }
 
 #[cfg(test)]

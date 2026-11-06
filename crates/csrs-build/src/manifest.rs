@@ -37,7 +37,8 @@ pub struct Manifest {
     pub build: Build,
 }
 
-/// What `csrs_plugin_build` reports.
+/// What `csrs_plugin_build` reports: `sdk=<version>`, `api=<level>` and
+/// `rustc=<version>` lines ([`Build::text`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Build {
     pub sdk: String,
@@ -46,7 +47,12 @@ pub struct Build {
 }
 
 impl Build {
-    /// Parses the `key=value` lines of `csrs_abi::manifest::BUILD_SYMBOL`.
+    /// The text a plugin's `csrs_abi::manifest::BUILD_SYMBOL` returns.
+    pub fn text(&self) -> String {
+        format!("sdk={}\napi={}\nrustc={}\n", self.sdk, self.api, self.rustc)
+    }
+
+    /// Reads [`Build::text`]; unknown lines are skipped.
     pub fn parse(text: &str) -> Build {
         let mut b = Build::default();
         for line in text.lines() {
@@ -146,7 +152,7 @@ impl Manifest {
         Ok(m)
     }
 
-    /// May this plugin use `capability`?
+    /// May this plugin use `capability`? A plugin without a csrs manifest may use everything.
     pub fn allows(&self, capability: &str) -> bool {
         !self.declared || self.capabilities.iter().any(|c| c == capability)
     }
@@ -209,9 +215,10 @@ any = { optional = false }
         let b = Build::parse(&format!("sdk=0.1.0\napi={host}\nrustc=rustc 1.98.1 (abc 2026-09-01)\n"));
         assert_eq!((b.sdk.as_str(), b.api), ("0.1.0", host));
         assert_eq!(b.describe(), format!("SDK 0.1.0 (API {host}), rustc 1.98.1"));
-        let old = Build { api: host - 1, ..b };
+        let old = Build { api: host - 1, ..b.clone() };
         assert!(old.describe().contains("older than this server's"), "{}", old.describe());
         assert!(Build::parse("").describe().contains("unknown"));
+        assert_eq!(Build::parse(&b.text()), b);
     }
 
     #[test]

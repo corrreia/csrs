@@ -3,15 +3,14 @@
 //! scopes in their `allow`. They read the event log and call the API; a
 //! broken one can't take the supervisor down.
 //!
-//! Environment given to each: `CSRS_API`, `CSRS_TOKEN`, `CSRS_EXT_NAME`,
-//! `CSRS_EXT_CONFIG` (its `config` table as JSON), `CSRS_EXT_EVENTS` (its
-//! `events` globs, comma separated), `CSRS_EXT_STATE` (a folder it owns),
-//! `CSRS_SECRETS`, `CSRS_INSTANCE`.
+//! The environment each gets is `csrs_ipc::event::env`. Its stderr lines go
+//! to the supervisor's log under its name.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use csrs_ipc::event::{TypeFilter, env};
 use serde_json::{Value, json};
 
 use crate::config::Extension;
@@ -55,7 +54,14 @@ impl Manager {
             if !cfg.enabled {
                 continue;
             }
-            let token = crate::http::random_token();
+            let token = match crate::http::random_token() {
+                Ok(t) => t,
+                Err(e) => {
+                    log("error", &format!("extension '{name}': no token for it ({e}: /dev/urandom); not started"));
+                    exts.push(Ext { name: name.clone(), cfg: cfg.clone(), token: String::new(), child: None, started: None, next_start: None, failures: 0, last_exit: String::new(), error: format!("no token: {e}") });
+                    continue;
+                }
+            };
             let mut scopes = cfg.allow.clone();
             if !cfg.events.is_empty() && !scopes.iter().any(|s| s == "events") {
                 scopes.push("events".into());
@@ -84,6 +90,9 @@ impl Manager {
         let api = self.api.clone();
         let e = &mut self.exts[i];
         e.next_start = None;
+        if e.token.is_empty() {
+            return;
+        }
         let mut words = e.cfg.run.split_whitespace();
         let Some(prog) = words.next() else { return };
         let prog = crate::config::resolve(&sh.home.root, prog);
@@ -93,18 +102,21 @@ impl Manager {
         let mut cmd = Command::new(&prog);
         cmd.args(words)
             .current_dir(&state)
-            .env("CSRS_API", &api)
-            .env("CSRS_TOKEN", &e.token)
-            .env("CSRS_EXT_NAME", &e.name)
-            .env("CSRS_EXT_CONFIG", config.to_string())
-            .env("CSRS_EXT_EVENTS", e.cfg.events.join(","))
-            .env("CSRS_EXT_STATE", &state)
-            .env("CSRS_SECRETS", &sh.home.secrets)
-            .env("CSRS_INSTANCE", sh.home.name())
+            .env(env::API, &api)
+            .env(env::TOKEN, &e.token)
+            .env(env::NAME, &e.name)
+            .env(env::CONFIG, config.to_string())
+            .env(env::EVENTS, TypeFilter::new(&e.cfg.events).to_list())
+            .env(env::STATE, &state)
+            .env(env::SECRETS, &sh.home.secrets)
+            .env(env::INSTANCE, sh.home.name())
             .envs(&e.cfg.env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if e.cfg.from_start {
+            cmd.env(env::FROM_START, "1");
+        }
         match cmd.spawn() {
             Ok(mut child) => {
                 log("info", &format!("extension '{}' started (pid {})", e.name, child.id()));

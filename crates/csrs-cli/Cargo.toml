@@ -11,6 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 csrs-build = { path = "../csrs-build" }
-csrs-abi = { path = "../csrs-abi" }
 csrs-server = { path = "../csrs-server" }
 libc = "0.2"
+
+[dev-dependencies]
+# scan.rs's test: its capability names are the ABI's.
+csrs-abi = { path = "../csrs-abi" }

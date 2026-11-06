@@ -232,11 +232,12 @@ $("c-form").onsubmit = async (e) => {
 
 // Events.
 const evbox = $("events");
-const tone = (k) => /crashed|hung|not_loaded|rolled_back|failed/.test(k) ? "bad" : /quarantined|restart\.|update\.available|upgrade\.available/.test(k) ? "warn" : /started|finished/.test(k) ? "ok" : "";
+// The panel adds each event's severity (as the notifiers rate it).
+const tone = (severity) => ({critical: "bad", warning: "warn", ok: "ok"})[severity] || "";
 function showEvent(e) {
   const t = new Date(e.time).toLocaleTimeString();
   const body = JSON.stringify(e.body);
-  append(evbox, `<div class="ev"><span class="t">${t}</span><span class="k ${tone(e.type)}">${esc(e.type)}</span><span class="muted">${esc(body.length > 160 ? body.slice(0, 160) + "…" : body)}</span></div>`, 400);
+  append(evbox, `<div class="ev"><span class="t">${t}</span><span class="k ${tone(e.severity)}">${esc(e.type)}</span><span class="muted">${esc(body.length > 160 ? body.slice(0, 160) + "…" : body)}</span></div>`, 400);
 }
 (async () => {
   const v = await api("GET", "/api/events/recent?n=60");

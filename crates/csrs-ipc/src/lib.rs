@@ -11,10 +11,20 @@
 //!
 //! The core never blocks the game thread on any of this: the socket is
 //! handled by background threads, the page is one atomic store per frame.
+//!
+//! It also holds what the supervisor shares with the other programs around
+//! it: the files both sides know ([`layout`]), the extension protocol
+//! ([`event`], [`sse`], [`api`]) and the small HTTP they speak ([`http`]).
 
+pub mod api;
 pub mod beat;
+pub mod event;
 mod frame;
 pub mod glob;
+pub mod http;
+pub mod layout;
+pub mod sse;
+pub mod url;
 
 pub use beat::{Beat, BeatPage, Phase};
 pub use frame::{read_frame, write_frame};
@@ -25,10 +35,14 @@ use serde_json::Value;
 /// Bumped on incompatible changes to the messages.
 pub const PROTOCOL: u32 = 1;
 
-/// Environment variables the supervisor gives the game.
+/// Environment variables the supervisor gives the game (extensions get
+/// [`event::env`]).
 pub const ENV_LINK: &str = "CSRS_LINK";
 pub const ENV_BEAT: &str = "CSRS_BEAT";
+/// The instance folder ([`layout::Instance`]).
 pub const ENV_DATA: &str = "CSRS_DATA";
+/// The instance's name: given to extensions, and read by `csrs server`
+/// (which instance to talk to). The game gets it in [`ToCore::Welcome`].
 pub const ENV_INSTANCE: &str = "CSRS_INSTANCE";
 /// Set (to anything) when the supervisor starts the game in safe mode: no plugins.
 pub const ENV_SAFE_MODE: &str = "CSRS_SAFE_MODE";
@@ -127,14 +141,94 @@ pub struct Notice {
     pub seconds: u64,
 }
 
+/// A plugin's state in the game (the core's `csrs_abi::manifest::STATE_*`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginState {
+    Loaded,
+    Compiling,
+    /// Waiting for a plugin it depends on.
+    Waiting,
+    /// Not loaded on purpose (quarantined, safe mode, a missing dependency...).
+    Blocked,
+    #[default]
+    Error,
+    Unloaded,
+    /// A state this side doesn't know (a core of another version).
+    #[serde(other)]
+    Unknown,
+}
+
+impl PluginState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PluginState::Loaded => "loaded",
+            PluginState::Compiling => "compiling",
+            PluginState::Waiting => "waiting",
+            PluginState::Blocked => "blocked",
+            PluginState::Error => "error",
+            PluginState::Unloaded => "unloaded",
+            PluginState::Unknown => "unknown",
+        }
+    }
+    pub fn parse(s: &str) -> PluginState {
+        serde_json::from_value(Value::String(s.to_string())).unwrap_or(PluginState::Unknown)
+    }
+}
+
 /// A plugin's state, as the supervisor learns it.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
 pub struct PluginBrief {
     pub key: String,
-    pub state: String,
+    pub state: PluginState,
     pub reason: String,
     pub version: String,
+}
+
+/// A plugin build's progress, for the core to show (`cr_plugins`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildState {
+    Building,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the supervisor asks the core to check after an update or upgrade.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    /// The core's self-test (schema fields, gamedata, the entity system...).
+    Selftest,
+    /// Every signature resolved in the running game.
+    Gamedata,
+    /// Every plugin loaded.
+    Plugins,
+    #[serde(other)]
+    Unknown,
+}
+
+impl Check {
+    pub const ALL: [Check; 3] = [Check::Selftest, Check::Gamedata, Check::Plugins];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Check::Selftest => "selftest",
+            Check::Gamedata => "gamedata",
+            Check::Plugins => "plugins",
+            Check::Unknown => "unknown",
+        }
+    }
+}
+
+/// The body of the core's reply to [`ToCore::Check`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct CheckReport {
+    pub ok: bool,
+    /// What the check found, for the report.
+    pub text: String,
 }
 
 /// Core → supervisor.
@@ -145,7 +239,7 @@ pub enum FromCore {
     Hello {
         protocol: u32,
         pid: u32,
-        /// Kernel thread id of the game thread (for hang dumps).
+        /// Kernel thread id of the game thread (for hang dumps; also on the heartbeat page).
         game_tid: u32,
         csrs: String,
         abi: u32,
@@ -188,9 +282,10 @@ pub enum ToCore {
     NoticeCancelled { reason: String },
     /// An HTTP API request for the core's routes (`/api/<plugin>/...`).
     Api { id: u64, method: String, path: String, query: Vec<(String, String)>, body: String },
-    /// `selftest`, `plugins`, `gamedata`, `status`.
-    Check { id: u64, what: String },
+    /// Answered with a [`CheckReport`].
+    Check { id: u64, what: Check },
     /// The server is about to stop: run `#[on_server_stopping]`, flush stores, reply.
+    /// After `grace_ms` the supervisor sends `quit` to the console.
     Stopping { id: u64, grace_ms: u64 },
     /// Load (or hot-reload) a plugin the supervisor built; `reload`: even the
     /// same build that is already loaded (its gamedata got fixes).
@@ -204,7 +299,7 @@ pub enum ToCore {
     /// The plugin's source is gone: unload it.
     Unload { key: String },
     /// A build started or failed (shown by `cr_plugins`).
-    Build { key: String, state: String, error: String },
+    Build { key: String, state: BuildState, error: String },
     /// The quarantine list changed.
     Quarantined { quarantined: Vec<Quarantine> },
     /// Current supervisor status (for `cr_server`), as JSON.
@@ -228,6 +323,21 @@ mod tests {
         assert!(j.contains("\"reason\":\"crash\""), "{j}");
         assert_eq!(serde_json::from_str::<ToCore>(&j).unwrap(), w);
         assert_eq!(serde_json::from_str::<StartInfo>(r#"{"reason":"fresh"}"#).unwrap(), StartInfo::default());
+    }
+
+    #[test]
+    fn typed_fields_keep_their_spelling() {
+        let b = ToCore::Build { key: "k".into(), state: BuildState::Failed, error: String::new() };
+        assert!(serde_json::to_string(&b).unwrap().contains("\"state\":\"failed\""));
+        let c = ToCore::Check { id: 1, what: Check::Selftest };
+        assert!(serde_json::to_string(&c).unwrap().contains("\"what\":\"selftest\""));
+        assert_eq!(serde_json::from_str::<ToCore>(r#"{"type":"check","id":1,"what":"status"}"#).unwrap(), ToCore::Check { id: 1, what: Check::Unknown });
+        for s in [PluginState::Loaded, PluginState::Compiling, PluginState::Waiting, PluginState::Blocked, PluginState::Error, PluginState::Unloaded] {
+            assert_eq!(serde_json::to_value(s).unwrap(), s.as_str());
+            assert_eq!(PluginState::parse(s.as_str()), s);
+        }
+        assert_eq!(PluginState::parse("sleeping"), PluginState::Unknown);
+        assert_eq!(Check::ALL.map(Check::as_str), ["selftest", "gamedata", "plugins"]);
     }
 
     #[test]

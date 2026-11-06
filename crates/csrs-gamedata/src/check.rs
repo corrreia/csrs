@@ -165,17 +165,12 @@ impl PreparedFile {
     pub fn load(path: &Path) -> Option<PreparedFile> {
         serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
     }
-
-    /// The prepared file, only if it was made for `build`.
-    pub fn for_build(path: &Path, build: &str) -> Option<PreparedFile> {
-        Self::load(path).filter(|p| p.build == build)
-    }
 }
 
 /// `core` for `.../gamedata/gamedata.json`, else the folder holding the file (the plugin).
 fn label(path: &Path) -> String {
     let dir = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if dir == "gamedata" || dir.is_empty() { "core".into() } else { dir }
+    if dir == "gamedata" || dir.is_empty() { crate::CORE_LABEL.into() } else { dir }
 }
 
 /// Opens each library once.
@@ -414,7 +409,7 @@ fn prepare_with(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, bu
     let file = PreparedFile {
         build: build.to_string(),
         feed: feed_url.to_string(),
-        created: crate::unix_now(),
+        created: csrs_util::time::unix_secs(),
         files: results
             .iter()
             .filter(|r| r.error.is_none())
@@ -442,15 +437,10 @@ fn prepare_with(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, bu
     Prepared { build: build.to_string(), feed: feed_url.to_string(), feed_errors, report: Report { files: results, lines, problems }, found, fixed, missing: problems, write_error }
 }
 
-/// Writes through a temporary file, so the core never reads half a file.
+/// Writes atomically, so the core never reads half a file.
 fn write(path: &Path, file: &PreparedFile) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
     let text = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    csrs_util::fs::write_atomic(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -528,8 +518,7 @@ mod tests {
         let p = prepare(&g.root, &[core, plugin], "", &cache, "123");
         assert_eq!((p.found, p.fixed, p.missing), (1, 0, 2), "{}", p.text());
         assert!(p.write_error.is_none());
-        let file = PreparedFile::for_build(&cache, "123").unwrap();
-        assert!(PreparedFile::for_build(&cache, "124").is_none());
+        let file = PreparedFile::load(&cache).filter(|p| p.build == "123").unwrap();
         let core = &file.files["core"].signatures;
         assert_eq!(core["Good"].source, Source::File);
         assert_eq!(core["Gone"].source, Source::Missing);
@@ -584,7 +573,7 @@ mod tests {
         let p = prepare_with(&g.root, &[core, plugin], "global", &cache, "1", fetch);
         assert_eq!(*fetched.borrow(), ["up", "global"], "'down' isn't needed once 'up' fixed it");
         assert_eq!((p.fixed, p.missing), (1, 1), "{}", p.text());
-        let file = PreparedFile::for_build(&cache, "1").unwrap();
+        let file = PreparedFile::load(&cache).filter(|p| p.build == "1").unwrap();
         let inv = &file.files["inv"].signatures["Gone"];
         assert_eq!((inv.source, inv.from.as_str(), inv.pattern.as_str()), (Source::Feed, "up", "55 48 89 E5 41 57"));
         assert_eq!(file.files["core"].signatures["Gone"].source, Source::Missing, "the core's file doesn't list 'up'");

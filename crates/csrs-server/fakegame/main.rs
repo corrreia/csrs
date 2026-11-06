@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use csrs_ipc::{BeatPage, FromCore, Phase, PluginBrief, ToCore, When};
+use csrs_ipc::{BeatPage, CheckReport, FromCore, Phase, PluginBrief, PluginState, ToCore, When};
 use serde_json::json;
 
 fn main() {
@@ -44,7 +44,6 @@ fn main() {
         if let Some(b) = &beat {
             let tid = unsafe { libc::syscall(libc::SYS_gettid) } as u32;
             b.beat().set_ids(std::process::id(), tid);
-            b.beat().set_map(&map);
             b.beat().set_phase(Phase::Running);
         }
         let path = std::env::var(csrs_ipc::ENV_LINK).unwrap();
@@ -52,8 +51,8 @@ fn main() {
         let reader = s.try_clone().unwrap();
         *link.lock().unwrap() = Some(s);
         let tid = unsafe { libc::syscall(libc::SYS_gettid) } as u32;
-        send(FromCore::Hello { protocol: csrs_ipc::PROTOCOL, pid: std::process::id(), game_tid: tid, csrs: "0.0.0-fake".into(), abi: 2, cs2_build: "fake".into() });
-        send(FromCore::Plugins { ready: true, plugins: vec![PluginBrief { key: "fake".into(), state: "loaded".into(), ..Default::default() }] });
+        send(FromCore::Hello { protocol: csrs_ipc::PROTOCOL, pid: std::process::id(), game_tid: tid, csrs: "0.0.0-fake".into(), abi: csrs_abi::ABI_VERSION, cs2_build: "fake".into() });
+        send(FromCore::Plugins { ready: true, plugins: vec![PluginBrief { key: "fake".into(), state: PluginState::Loaded, ..Default::default() }] });
         send(FromCore::State { map: map.clone(), humans: 0, bots: 0 });
         let send2 = send.clone();
         std::thread::spawn(move || {
@@ -69,7 +68,7 @@ fn main() {
                         send2(FromCore::Reply { id, status: 200, body: json!({"ok": true}) });
                     }
                     ToCore::Api { id, method, path, .. } => send2(FromCore::Reply { id, status: 200, body: json!({"ok": true, "echo": format!("{method} {path}")}) }),
-                    ToCore::Check { id, what } => send2(FromCore::Reply { id, status: 200, body: json!({"ok": true, "text": format!("{what}: fine")}) }),
+                    ToCore::Check { id, what } => send2(FromCore::Reply { id, status: 200, body: csrs_ipc::event::body(&CheckReport { ok: true, text: format!("{}: fine", what.as_str()) }) }),
                     ToCore::Load { key, .. } => println!("fakegame: load {key}"),
                     other => println!("fakegame: {other:?}"),
                 }
@@ -104,11 +103,13 @@ fn main() {
             }
             "quit" => println!("fakegame: ignoring quit"),
             "crash" => {
-                let plugin = w.next().unwrap_or("none (the core, the game, or a plugin's own thread)");
+                let plugin = w.next().unwrap_or(csrs_ipc::layout::crash::NO_PLUGIN);
                 if let Ok(data) = std::env::var(csrs_ipc::ENV_DATA) {
-                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-                    let _ = std::fs::create_dir_all(format!("{data}/logs"));
-                    let _ = std::fs::write(format!("{data}/logs/crash-{t}.txt"), format!("csrs crash report\n\nsignal:  SIGSEGV (invalid memory access)\nplugin running on this thread: {plugin}\n\nbacktrace:\n"));
+                    use csrs_ipc::layout::{Instance, crash};
+                    let logs = Instance::new(data).logs();
+                    let _ = std::fs::create_dir_all(&logs);
+                    let report = format!("{}\n\n{}  SIGSEGV (invalid memory access)\n{} {plugin}\n\n{}\n", crash::TITLE, crash::SIGNAL, crash::PLUGIN, crash::BACKTRACE);
+                    let _ = std::fs::write(logs.join(crash::file_name(csrs_util::time::unix_secs())), report);
                 }
                 println!("[csrs] CRASH: SIGSEGV");
                 std::process::abort();

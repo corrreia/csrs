@@ -12,19 +12,8 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+pub use csrs_ipc::event::{Event, TypeFilter};
 use serde_json::Value;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Event {
-    pub seq: u64,
-    /// Unix milliseconds.
-    pub time: u64,
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub instance: String,
-    pub body: Value,
-}
 
 struct Inner {
     events: VecDeque<Event>,
@@ -39,11 +28,6 @@ pub struct Events {
     keep_days: u64,
     inner: Mutex<Inner>,
     cond: Condvar,
-}
-
-/// Does `kind` match one of the globs (`server.*`, `*.ended`, `*`, `match.ended`)? No globs = everything.
-pub fn matches(globs: &[String], kind: &str) -> bool {
-    globs.is_empty() || csrs_ipc::glob::matches_any(globs, kind)
 }
 
 impl Events {
@@ -68,14 +52,14 @@ impl Events {
 
     pub fn publish(&self, kind: &str, body: Value) -> Event {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let e = Event { seq: g.next, time: crate::util::unix_ms(), kind: kind.to_string(), instance: self.instance.clone(), body };
+        let e = Event { seq: g.next, time: csrs_util::time::unix_ms(), kind: kind.to_string(), instance: self.instance.clone(), body };
         g.next += 1;
-        let today = crate::util::today();
+        let today = csrs_util::time::local_now().compact_date();
         if g.day != today || g.file.is_none() {
             g.file = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join(format!("events-{today}.jsonl"))).ok();
             if !g.day.is_empty() {
                 crate::util::prune_dated(&self.dir, "events-", ".jsonl", self.keep_days);
-                let cutoff = crate::util::unix_ms().saturating_sub(self.keep_days * 86_400_000);
+                let cutoff = csrs_util::time::unix_ms().saturating_sub(self.keep_days * 86_400_000);
                 while g.events.front().is_some_and(|e| e.time < cutoff) {
                     g.events.pop_front();
                 }
@@ -98,9 +82,9 @@ impl Events {
         self.inner.lock().unwrap_or_else(|p| p.into_inner()).next - 1
     }
 
-    /// Events with seq > `after` matching `globs` (waits up to `wait` if there
+    /// Events with seq > `after` of the `types` (waits up to `wait` if there
     /// are none yet), and the sequence number scanned up to: continue from it.
-    pub fn after(&self, after: u64, globs: &[String], wait: Duration, max: usize) -> (Vec<Event>, u64) {
+    pub fn after(&self, after: u64, types: &TypeFilter, wait: Duration, max: usize) -> (Vec<Event>, u64) {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if g.next <= after + 1 && !wait.is_zero() {
             g = self.cond.wait_timeout_while(g, wait, |i| i.next <= after + 1).map(|(g, _)| g).unwrap_or_else(|p| p.into_inner().0);
@@ -112,17 +96,17 @@ impl Events {
                 upto = e.seq - 1;
                 break;
             }
-            if matches(globs, &e.kind) {
+            if types.matches(&e.kind) {
                 out.push(e.clone());
             }
         }
         (out, upto)
     }
 
-    /// The newest `n` events matching `globs`, oldest first.
-    pub fn recent(&self, globs: &[String], n: usize) -> Vec<Event> {
+    /// The newest `n` events of the `types`, oldest first.
+    pub fn recent(&self, types: &TypeFilter, n: usize) -> Vec<Event> {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let mut v: Vec<Event> = g.events.iter().rev().filter(|e| matches(globs, &e.kind)).take(n).cloned().collect();
+        let mut v: Vec<Event> = g.events.iter().rev().filter(|e| types.matches(&e.kind)).take(n).cloned().collect();
         v.reverse();
         v
     }
@@ -142,30 +126,19 @@ mod tests {
         ev.publish("server.started", json!({"map": "de_dust2"}));
         ev.publish("player.connected", json!({"name": "a"}));
         ev.publish("server.crashed", json!({"plugin": "x"}));
-        let (matched, upto) = ev.after(0, &["server.*".into()], Duration::ZERO, 100);
+        let all = TypeFilter::default();
+        let (matched, upto) = ev.after(0, &TypeFilter::parse("server.*"), Duration::ZERO, 100);
         assert_eq!((matched.len(), upto), (2, 3), "two match; scanned up to the newest, so a filtered stream doesn't rescan");
-        assert_eq!(ev.after(0, &[], Duration::ZERO, 1).1, 1, "stopped early: continue after the first");
-        assert_eq!(ev.after(1, &[], Duration::ZERO, 100).0.len(), 2);
+        assert_eq!(ev.after(0, &all, Duration::ZERO, 1).1, 1, "stopped early: continue after the first");
+        assert_eq!(ev.after(1, &all, Duration::ZERO, 100).0.len(), 2);
         drop(ev);
         let ev = Events::open(dir.clone(), "main", 7);
         assert_eq!(ev.last(), 3, "numbering continues after a restart");
         let e = ev.publish("x", json!(null));
         assert_eq!(e.seq, 4);
-        assert_eq!(ev.recent(&[], 2).iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3, 4]);
+        assert_eq!(ev.recent(&all, 2).iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3, 4]);
         // Waiting for a new one.
-        assert!(ev.after(4, &[], Duration::from_millis(20), 10).0.is_empty());
+        assert!(ev.after(4, &all, Duration::from_millis(20), 10).0.is_empty());
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn globs() {
-        assert!(matches(&[], "a.b"));
-        assert!(matches(&["server.*".into()], "server.crashed"));
-        assert!(!matches(&["server.*".into()], "update.available"));
-        assert!(matches(&["match.ended".into(), "*".into()], "anything"));
-        // The same globs extensions use (csrs-ext): a leading or inner * too.
-        assert!(matches(&["*.ended".into()], "match.ended"));
-        assert!(matches(&["s?rver.*".into()], "server.hung"));
-        assert!(!matches(&["*.ended".into()], "match.started"));
     }
 }

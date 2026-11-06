@@ -1,6 +1,7 @@
 //! Crash reports: when the server process dies on a fatal signal (a crash in
 //! a plugin, the core or the game), `logs/crash-<unix time>.txt` gets what is
-//! needed to find the cause:
+//! needed to find the cause (the format the supervisor reads back is
+//! `csrs_ipc::layout::crash`):
 //!
 //! - the signal and the faulting address;
 //! - the plugin whose code was running on that thread (if any);
@@ -18,6 +19,8 @@
 use std::ffi::{c_int, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use csrs_ipc::layout::crash;
 
 const SIGNALS: [c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
 const LOG_LINES: usize = 100;
@@ -43,7 +46,7 @@ pub fn install(logs: &std::path::Path, header: String) {
     if INSTALLED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let prefix = logs.join("crash-");
+    let prefix = logs.join(crash::PREFIX);
     let bytes = prefix.to_string_lossy().into_owned().into_bytes();
     unsafe {
         let n = bytes.len().min(480);
@@ -161,7 +164,7 @@ unsafe fn report(sig: c_int, info: *mut libc::siginfo_t) {
     path[..n].copy_from_slice(&src[..n]);
     let now = unsafe { libc::time(std::ptr::null_mut()) } as u64;
     let mut dbuf = [0u8; 20];
-    for b in digits(now, &mut dbuf).iter().chain(b".txt") {
+    for b in digits(now, &mut dbuf).iter().chain(crash::SUFFIX.as_bytes()) {
         path[n] = *b;
         n += 1;
     }
@@ -186,21 +189,29 @@ unsafe fn report(sig: c_int, info: *mut libc::siginfo_t) {
         return;
     }
 
-    put(fd, b"csrs crash report\n\n");
+    put(fd, crash::TITLE.as_bytes());
+    put(fd, b"\n\n");
     if let Ok(h) = HEADER.try_lock() {
         put(fd, h.as_bytes());
         put(fd, b"\n");
     }
-    put(fd, b"signal:  ");
+    put(fd, crash::SIGNAL.as_bytes());
+    put(fd, b"  ");
     put(fd, signal_name(sig));
-    put(fd, b"\naddress: ");
+    put(fd, b"\n");
+    put(fd, crash::ADDRESS.as_bytes());
+    put(fd, b" ");
     hex(fd, if info.is_null() { 0 } else { unsafe { (*info).si_addr() as usize } });
-    put(fd, b"\nplugin running on this thread: ");
+    put(fd, b"\n");
+    put(fd, crash::PLUGIN.as_bytes());
+    put(fd, b" ");
     match running_plugin() {
         Some(key) => put(fd, key.as_bytes()),
-        None => put(fd, b"none (the core, the game, or a plugin's own thread)"),
+        None => put(fd, crash::NO_PLUGIN.as_bytes()),
     }
-    put(fd, b"\n\nbacktrace (plugin libraries are cache/loaded/<plugin>-<stamp>-<n>.so):\n");
+    put(fd, b"\n\n");
+    put(fd, crash::BACKTRACE.as_bytes());
+    put(fd, b"\n");
     let mut frames = [std::ptr::null_mut::<c_void>(); 64];
     let count = unsafe { backtrace(frames.as_mut_ptr(), 64) };
     unsafe { backtrace_symbols_fd(frames.as_ptr(), count, fd) };
@@ -249,7 +260,7 @@ pub fn announce(logs: &std::path::Path) {
 /// The newest `max` reports: (path, summary line).
 pub fn reports(logs: &std::path::Path, max: usize) -> Vec<(std::path::PathBuf, String)> {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(logs)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("crash-") && n.ends_with(".txt"))).collect())
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).and_then(crash::time_of).is_some()).collect())
         .unwrap_or_default();
     files.sort();
     files.reverse();
@@ -257,10 +268,9 @@ pub fn reports(logs: &std::path::Path, max: usize) -> Vec<(std::path::PathBuf, S
         .into_iter()
         .take(max)
         .map(|p| {
-            let text = std::fs::read_to_string(&p).unwrap_or_default();
-            let field = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)).map(str::trim).unwrap_or("?").to_string();
-            let summary = format!("{} (plugin: {})", field("signal:"), field("plugin running on this thread:"));
-            (p, summary)
+            let report = crash::parse(&std::fs::read_to_string(&p).unwrap_or_default());
+            let or = |s: String, none: &str| if s.is_empty() { none.to_string() } else { s };
+            (p, format!("{} (plugin: {})", or(report.signal, "?"), or(report.plugin, "none")))
         })
         .collect()
 }

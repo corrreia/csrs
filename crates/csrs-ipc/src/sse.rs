@@ -1,6 +1,33 @@
-//! Server-sent events, line by line.
+//! Server-sent events (`text/event-stream`): the API streams the event log
+//! and the console this way. [`write`] is the server's side, [`SseParser`]
+//! the clients'.
 
-use crate::Event;
+use std::io::Write;
+
+use crate::event::Event;
+
+/// Writes one message. An error means the client went away.
+pub fn write(w: &mut dyn Write, id: Option<u64>, event: &str, data: &str) -> std::io::Result<()> {
+    let mut s = String::new();
+    if let Some(id) = id {
+        s += &format!("id: {id}\n");
+    }
+    if !event.is_empty() {
+        s += &format!("event: {event}\n");
+    }
+    for l in data.split('\n') {
+        s += &format!("data: {l}\n");
+    }
+    s.push('\n');
+    w.write_all(s.as_bytes())?;
+    w.flush()
+}
+
+/// A comment line that keeps an idle stream (and the proxies on its way) open.
+pub fn keepalive(w: &mut dyn Write) -> std::io::Result<()> {
+    w.write_all(b": keepalive\n\n")?;
+    w.flush()
+}
 
 /// One message of the stream.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -90,6 +117,15 @@ mod tests {
         assert!(parse(": a\n\n: b\n\n").is_empty());
         // An event line without data is not dispatched.
         assert!(parse("event: x\n\n").is_empty());
+    }
+
+    #[test]
+    fn what_is_written_reads_back() {
+        let mut out = Vec::new();
+        write(&mut out, Some(7), "line", "two\nlines").unwrap();
+        keepalive(&mut out).unwrap();
+        let m = parse(&String::from_utf8(out).unwrap());
+        assert_eq!(m, vec![SseMessage { id: Some("7".into()), event: Some("line".into()), data: "two\nlines".into() }]);
     }
 
     #[test]

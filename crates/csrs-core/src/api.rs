@@ -18,6 +18,7 @@
 //! Calls run as the server console.
 
 use csrs_abi::actions::{ActionSpec, Outcome, kind};
+use csrs_ipc::api::core as routes;
 use serde_json::{Value, json};
 
 use crate::actions;
@@ -43,9 +44,9 @@ fn route(req: &Request) -> (u16, String) {
     let segs: Vec<&str> = req.path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     match (req.method.as_str(), segs.as_slice()) {
         ("GET", ["api"]) => (200, index().to_string()),
-        ("GET", ["api", "openapi.json"]) => (200, openapi().to_string()),
-        ("GET", ["api", "server"]) => (200, server().to_string()),
-        ("GET", ["api", "plugins"]) => (200, json!({"plugins": crate::plugins::status_all()}).to_string()),
+        ("GET", ["api", routes::OPENAPI]) => (200, openapi().to_string()),
+        ("GET", ["api", routes::SERVER]) => (200, server().to_string()),
+        ("GET", ["api", routes::PLUGINS]) => (200, json!({"plugins": crate::plugins::status_all()}).to_string()),
         ("GET", ["api", plugin]) => {
             if !actions::plugin_keys().iter().any(|k| k == plugin) {
                 return not_found(&format!("plugin '{plugin}'"));
@@ -78,8 +79,10 @@ fn route(req: &Request) -> (u16, String) {
                 crate::modes::approve(-1, plugin, action);
             }
             let out = actions::run(plugin, action, args, -1, csrs_abi::actions::SURFACE_API);
-            let conflict = !out.ok && out.json.contains("\"conflict\"");
-            (if out.ok { 200 } else if conflict { 409 } else { 422 }, outcome_json(&out).to_string())
+            let reply = outcome_json(&out);
+            // Another game mode is running (`data.conflict`: which); `"replace": true` stops it.
+            let conflict = !out.ok && reply["data"].get("conflict").is_some();
+            (if out.ok { 200 } else if conflict { 409 } else { 422 }, reply.to_string())
         }
         (_, ["api", ..]) => (405, json!({"ok": false, "message": "use GET or POST"}).to_string()),
         _ => not_found("route"),

@@ -6,14 +6,16 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use csrs_ext::{Client, Event, log};
+use csrs_ext::event::kind;
+use csrs_ext::server::{Request, respond};
+use csrs_ext::{Client, Event, OrExit, log, summary};
 use serde::Deserialize;
 use serde_json::Value;
+
+const TYPES: &[&str] = &[kind::SERVER_CRASHED, kind::SERVER_HUNG, kind::SERVER_STARTED, kind::UPDATE_FINISHED];
 
 #[derive(Deserialize, Debug)]
 #[serde(default)]
@@ -44,11 +46,11 @@ struct Metrics {
 impl Metrics {
     fn on_event(&mut self, e: &Event) {
         match e.kind.as_str() {
-            "server.crashed" => self.crashes += 1,
-            "server.hung" => self.hangs += 1,
-            "server.started" if !matches!(e.reason(), None | Some("fresh")) => self.restarts += 1,
-            "update.finished" if e.ok() == Some(false) => self.updates_failed += 1,
-            "update.finished" => self.updates_ok += 1,
+            kind::SERVER_CRASHED => self.crashes += 1,
+            kind::SERVER_HUNG => self.hangs += 1,
+            kind::SERVER_STARTED if !summary::routine_start(e) => self.restarts += 1,
+            kind::UPDATE_FINISHED if e.ok() == Some(false) => self.updates_failed += 1,
+            kind::UPDATE_FINISHED => self.updates_ok += 1,
             _ => {}
         }
     }
@@ -63,7 +65,6 @@ fn num(v: Option<&Value>) -> Option<f64> {
     v.and_then(Value::as_f64)
 }
 
-/// The `/metrics` text.
 fn render(m: &Metrics) -> String {
     let st = m.status.as_ref();
     let instance = st.and_then(|s| s.get("instance")).and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(&m.instance);
@@ -117,65 +118,40 @@ fn render(m: &Metrics) -> String {
     out
 }
 
-fn serve(conn: TcpStream, metrics: &Mutex<Metrics>) {
-    let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut reader = BufReader::new(match conn.try_clone() {
-        Ok(c) => c,
-        Err(_) => return,
-    });
-    let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
-        return;
-    }
-    // Skip the headers.
-    loop {
-        let mut h = String::new();
-        match reader.read_line(&mut h) {
-            Ok(0) | Err(_) => break,
-            Ok(_) if h.trim().is_empty() => break,
-            _ => {}
-        }
-    }
-    let path = line.split_whitespace().nth(1).unwrap_or("/");
-    let (status, ctype, body) = match path.split('?').next().unwrap_or("/") {
-        "/metrics" => ("200 OK", "text/plain; version=0.0.4", render(&metrics.lock().unwrap())),
-        "/" => ("200 OK", "text/html", "<a href=\"/metrics\">metrics</a>\n".to_string()),
-        _ => ("404 Not Found", "text/plain", "not found\n".to_string()),
+/// A thread that panicked holding the metrics left them as they were: go on with them.
+fn lock(m: &Mutex<Metrics>) -> MutexGuard<'_, Metrics> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn answer(req: &Request, metrics: &Mutex<Metrics>, out: &mut dyn std::io::Write) {
+    let (status, ctype, body) = match req.path.as_str() {
+        "/metrics" => (200, "text/plain; version=0.0.4", render(&lock(metrics))),
+        "/" => (200, "text/html", "<a href=\"/metrics\">metrics</a>\n".to_string()),
+        _ => (404, "text/plain", "not found\n".to_string()),
     };
-    let mut conn = conn;
-    let _ = write!(conn, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let _ = respond(out, status, ctype, "", body.as_bytes());
 }
 
 fn main() {
-    let client = Client::from_env().unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
-    let cfg: Config = client.config().unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
+    let (client, cfg): (Client, Config) = csrs_ext::start();
     let metrics = Arc::new(Mutex::new(Metrics { instance: client.instance().to_string(), ..Default::default() }));
-    let listener = TcpListener::bind(&cfg.bind).unwrap_or_else(|e| {
-        log(&format!("can't listen on {}: {e}", cfg.bind));
-        std::process::exit(2);
-    });
+    let listener = csrs_ext::server::listen(&cfg.bind).or_exit();
     log(&format!("serving http://{}/metrics", cfg.bind));
 
     {
         let (client, metrics) = (client.clone(), metrics.clone());
         let every = Duration::from_secs(cfg.interval.max(1));
         std::thread::spawn(move || {
-            let mut failing = false;
+            let mut failing: Option<String> = None;
             loop {
                 let st = client.status();
-                if let Err(e) = &st
-                    && !failing
-                {
-                    log(&format!("status: {e}"));
+                match (&st, &failing) {
+                    (Err(e), last) if last.as_deref() != Some(e.0.as_str()) => log(&format!("status: {e}")),
+                    (Ok(_), Some(_)) => log("status: the supervisor answers again"),
+                    _ => {}
                 }
-                failing = st.is_err();
-                metrics.lock().unwrap().status = st.ok();
+                failing = st.as_ref().err().map(|e| e.0.clone());
+                lock(&metrics).status = st.ok();
                 std::thread::sleep(every);
             }
         });
@@ -183,18 +159,13 @@ fn main() {
     {
         let (client, metrics) = (client.clone(), metrics.clone());
         std::thread::spawn(move || {
-            let err = client.run(&["server.crashed", "server.hung", "server.started", "update.finished"], |e| {
-                metrics.lock().unwrap().on_event(e);
+            csrs_ext::stop(client.run(TYPES, |e| {
+                lock(&metrics).on_event(e);
                 Ok(())
-            });
-            log(&format!("event stream stopped: {err}"));
-            std::process::exit(1);
+            }))
         });
     }
-    for conn in listener.incoming().flatten() {
-        let metrics = metrics.clone();
-        std::thread::spawn(move || serve(conn, &metrics));
-    }
+    csrs_ext::server::serve(listener, 0, move |req, conn| answer(&req, &metrics, conn))
 }
 
 #[cfg(test)]
@@ -240,17 +211,13 @@ mod tests {
 
     #[test]
     fn http_endpoint() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        use std::io::Write;
+        let listener = csrs_ext::server::listen("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let metrics = Arc::new(Mutex::new(Metrics::default()));
-        let m2 = metrics.clone();
-        std::thread::spawn(move || {
-            for c in listener.incoming().flatten() {
-                serve(c, &m2);
-            }
-        });
+        std::thread::spawn(move || csrs_ext::server::serve(listener, 0, move |req, conn| answer(&req, &metrics, conn)));
         let get = |path: &str| {
-            let mut s = TcpStream::connect(addr).unwrap();
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
             write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
             let mut out = String::new();
             std::io::Read::read_to_string(&mut s, &mut out).unwrap();

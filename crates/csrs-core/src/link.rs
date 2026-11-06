@@ -20,7 +20,9 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use csrs_abi::HandlerKind;
-use csrs_ipc::{BeatPage, FromCore, Notice, Phase, PluginBrief, Quarantine, StartInfo, ToCore, When};
+use csrs_ipc::event::{self as ev, kind};
+use csrs_ipc::{BeatPage, BuildState, Check, CheckReport, FromCore, Notice, Phase, PluginBrief, PluginState, Quarantine, StartInfo, ToCore, When};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::log;
@@ -53,8 +55,8 @@ struct State {
     notice: Option<Notice>,
     /// Holds this server's plugins have (sent again to a new supervisor).
     holds: Vec<(String, String, String)>,
-    /// Plugin libraries loaded: key → (path, size, mtime), so the same build isn't loaded twice.
-    loaded: std::collections::HashMap<String, (String, u64, u64)>,
+    /// Plugin libraries loaded: key → (path, stamp), so the same build isn't loaded twice.
+    loaded: std::collections::HashMap<String, (String, Option<csrs_util::fs::Stamp>)>,
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -204,8 +206,9 @@ pub fn send(msg: FromCore) -> bool {
     linked()
 }
 
-pub fn event(kind: &str, body: Value) {
-    send(FromCore::Event { kind: kind.into(), body });
+/// Publishes one of csrs's events (`csrs_ipc::event`).
+pub fn event(kind: &str, body: &impl Serialize) {
+    send(FromCore::Event { kind: kind.into(), body: ev::body(body) });
 }
 
 fn reply(id: u64, status: u16, body: Value) {
@@ -284,17 +287,9 @@ fn report_state() {
     }
     let changed = with_state(|s| {
         let now = (map.clone(), humans, bots);
-        if s.last_state != now {
-            if s.last_state.0 != map && !map.is_empty()
-                && let Some(b) = BEAT.get()
-            {
-                b.beat().set_map(&map);
-            }
-            s.last_state = now;
-            true
-        } else {
-            false
-        }
+        let changed = s.last_state != now;
+        s.last_state = now;
+        changed
     });
     if changed {
         send(FromCore::State { map, humans, bots });
@@ -302,7 +297,7 @@ fn report_state() {
 }
 
 fn briefs() -> Vec<PluginBrief> {
-    let mut v: Vec<PluginBrief> = crate::plugins::status_all().into_iter().map(|p| PluginBrief { key: p.key, state: p.state, reason: p.reason, version: p.version }).collect();
+    let mut v: Vec<PluginBrief> = crate::plugins::status_all().into_iter().map(|p| PluginBrief { key: p.key, state: PluginState::parse(&p.state), reason: p.reason, version: p.version }).collect();
     v.sort_by(|a, b| a.key.cmp(&b.key));
     v
 }
@@ -321,7 +316,7 @@ fn report_plugins() {
     // Loads still queued (one runs per frame) count too: a plugin not handled
     // yet isn't in the list, and "ready" with half of them hides failures.
     let queued = IN.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|m| matches!(m, ToCore::Load { .. }));
-    let busy = queued || list.iter().any(|p| p.state == csrs_abi::manifest::STATE_COMPILING || p.state == csrs_abi::manifest::STATE_WAITING);
+    let busy = queued || list.iter().any(|p| matches!(p.state, PluginState::Compiling | PluginState::Waiting));
     let send_it = with_state(|s| {
         if !s.ready_sent {
             // The supervisor sends every plugin right after the welcome; once
@@ -345,11 +340,8 @@ fn report_plugins() {
 }
 
 pub fn on_level_init(map: &str) {
-    if let Some(b) = BEAT.get() {
-        b.beat().set_map(map);
-    }
     with_state(|s| s.first_frame_done = false);
-    event("map.started", json!({"map": map}));
+    event(kind::MAP_STARTED, &ev::MapStarted { map: map.to_string() });
 }
 
 pub fn on_level_shutdown() {
@@ -432,13 +424,10 @@ fn handle(m: ToCore) {
             let (status, text) = crate::api::handle(&method, &path, query, body);
             reply(id, status, serde_json::from_str(&text).unwrap_or(Value::String(text)));
         }
-        ToCore::Check { id, what } => {
-            let (ok, text) = check(&what);
-            reply(id, 200, json!({"ok": ok, "text": text}));
-        }
-        ToCore::Stopping { id, grace_ms: _ } => {
+        ToCore::Check { id, what } => reply(id, 200, ev::body(&check(what))),
+        ToCore::Stopping { id, grace_ms } => {
             set_phase(Phase::Stopping);
-            log::info("the supervisor is stopping the server");
+            log::info(&format!("the supervisor is stopping the server (it quits in {}s at the latest)", grace_ms.div_ceil(1000)));
             crate::dispatch::broadcast(HandlerKind::ServerStopping, || crate::dispatch::raw_call(HandlerKind::ServerStopping), "on_server_stopping");
             crate::state::with_stores(|s| s.flush());
             reply(id, 200, json!({"ok": true}));
@@ -454,13 +443,13 @@ fn handle(m: ToCore) {
             }
             crate::plugins::building(&key, false);
             // The same build again (a supervisor that restarted sends everything): nothing to do.
-            let (size, mtime) = stamp(&lib);
+            let stamp = csrs_util::fs::stamp(std::path::Path::new(&lib));
             let loaded = with_core(|c| c.plugins.get(&key).is_some()).unwrap_or(false);
-            if loaded && !reload && with_state(|s| s.loaded.get(&key) == Some(&(lib.clone(), size, mtime))) {
+            if loaded && !reload && with_state(|s| s.loaded.get(&key) == Some(&(lib.clone(), stamp))) {
                 return;
             }
             if crate::plugins::load(&key, std::path::Path::new(&lib), std::path::Path::new(&source)).is_ok() {
-                with_state(|s| s.loaded.insert(key.clone(), (lib, size, mtime)));
+                with_state(|s| s.loaded.insert(key.clone(), (lib, stamp)));
             }
             crate::plugins::retry_blocked();
         }
@@ -468,17 +457,17 @@ fn handle(m: ToCore) {
             log::info(&format!("plugin '{key}' was removed from plugins/, unloading"));
             crate::plugins::forget(&key);
         }
-        ToCore::Build { key, state, error } => match state.as_str() {
-            "building" => {
+        ToCore::Build { key, state, error } => match state {
+            BuildState::Building => {
                 log::info(&format!("plugin '{key}' is being built by the supervisor..."));
                 crate::plugins::building(&key, true);
             }
-            "failed" => {
+            BuildState::Failed => {
                 log::error(&format!("plugin '{key}' failed to build:\n{error}"));
                 crate::plugins::building(&key, false);
                 crate::plugins::failed(&key, &error);
             }
-            _ => {}
+            BuildState::Unknown => {}
         },
         ToCore::Quarantined { quarantined } => {
             let before: Vec<String> = with_state(|s| std::mem::replace(&mut s.quarantined, quarantined.clone()).into_iter().map(|q| q.plugin).collect());
@@ -539,23 +528,20 @@ fn tell_players(n: &Notice) {
 }
 
 /// The checks the supervisor runs after an update or upgrade.
-fn check(what: &str) -> (bool, String) {
+fn check(what: Check) -> CheckReport {
     match what {
-        "selftest" => {
-            let text = crate::commands::selftest_text();
-            (text.contains(" 0 failed"), text)
+        Check::Selftest => {
+            let (text, failed) = crate::commands::selftest();
+            CheckReport { ok: failed == 0, text }
         }
-        "gamedata" => {
-            let text = crate::gamedata::command(&[]);
-            (!text.contains("MISSING"), text)
-        }
-        "plugins" => {
+        Check::Gamedata => crate::gamedata::check(),
+        Check::Plugins => {
             let list = briefs();
-            let bad: Vec<String> = list.iter().filter(|p| p.state != csrs_abi::manifest::STATE_LOADED).map(|p| format!("{}: {} {}", p.key, p.state, p.reason)).collect();
+            let bad: Vec<String> = list.iter().filter(|p| p.state != PluginState::Loaded).map(|p| format!("{}: {} {}", p.key, p.state.as_str(), p.reason)).collect();
             let text = if bad.is_empty() { format!("all {} loaded", list.len()) } else { bad.join("\n") };
-            (bad.is_empty(), text)
+            CheckReport { ok: bad.is_empty(), text }
         }
-        other => (false, format!("unknown check '{other}'")),
+        Check::Unknown => CheckReport { ok: false, text: "a check this csrs doesn't know (update csrs and the supervisor together)".into() },
     }
 }
 
@@ -587,12 +573,6 @@ pub fn plugin_gone(key: &str) {
         release(&id, key);
     }
     with_state(|s| s.loaded.remove(key));
-}
-
-fn stamp(path: &str) -> (u64, u64) {
-    std::fs::metadata(path)
-        .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0)))
-        .unwrap_or_default()
 }
 
 /// `cr_server`: the supervisor's view.
