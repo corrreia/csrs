@@ -915,11 +915,7 @@ pub fn unload(key: &str, reload: bool) -> bool {
     let Some(plugin) = plugin else { return false };
 
     crate::actions::drop_plugin(key);
-    crate::hub::forget_shown();
-    if !reload {
-        crate::menus::close_for_plugin(key);
-        crate::ui::drop_plugin(key);
-    }
+    crate::ui::forget_plugin(key, reload);
     // Stop the plugin's threads, run its TLS destructors, then unmap it.
     unsafe { (plugin.shutdown)() };
     if !reload {

@@ -381,7 +381,7 @@ Overlay::new().place(Place::TopRight).width(Width::Small).panel().team(Side::T)
 ```
 
 To look at a screen without the game, add it to `preview_states` in
-`crates/csrs-core/src/blocks.rs` and run
+`crates/csrs-core/src/ui/render/preview.rs` (the core's renderer draws it) and run
 `CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs-core preview_states`,
 then `python3 tools/panorama/preview.py addon --state build/preview/blocks/*.json --assets build/preview/assets -o build/preview/blocks.html`.
 Any window a test builds can join them: write its spec as

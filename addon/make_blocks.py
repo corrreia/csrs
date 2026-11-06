@@ -40,20 +40,13 @@ row): one class more than the kinds, themes and accents, and later in the
 file, so a utility always wins over the kit's own look.
 """
 
-BLOCK_ROWS, BLOCK_COLS = 10, 6
-# The overlays (ui::Overlay): blocks outside the window, anywhere on screen.
-# Three at once (container id, prefix of its rows, cells and texts), each
-# owned by one plugin's overlay.
-OVERLAY_ROWS, OVERLAY_COLS = 6, 6
-OVERLAY_POOLS = [("ov", "o"), ("ov1", "p"), ("ov2", "q")]
-OVERLAY_PLACES = "tl t tr l c r bl b br".split()
-OVERLAY_WIDTHS = {"s": 320, "m": 480, "l": 720, "xl": 960}
-FLOW_UNITS = 60  # w-1/2 = fw-30, w-1/3 = fw-20, w-1/5 = fw-12, w-1/12 = fw-5
+from vocab import POOLS, VOCAB, glow, keyed, lbl
 
-KINDS = "button card tile text heading stat bar dial image chip spacer divider".split()
-CELL_TONES = "primary danger good bad warn info muted t ct".split()
-STATES = "on active disabled inert has-img has-title has-sub has-badge".split()
-BAR_STEPS = 20
+# The overlays (ui::Overlay): blocks outside the window, anywhere on screen,
+# each owned by one plugin's overlay. Their widths in px.
+OVERLAY_WIDTHS = keyed("overlay widths", {"s": 320, "m": 480, "l": 720, "xl": 960}, VOCAB["overlay_widths"])
+FLOW_UNITS = VOCAB["block_flow_units"]  # w-1/2 = fw-30, w-1/3 = fw-20, w-1/5 = fw-12, w-1/12 = fw-5
+BAR_STEPS = VOCAB["bar_steps"]
 
 # Tailwind's palette (v3).
 PALETTE = {
@@ -119,10 +112,6 @@ def colours(themes):
     return out, variant, alpha
 
 
-def lbl(var, cls):
-    return f'<Label class="{cls}" text="{{s:{var}}}" />'
-
-
 def pool(p, rows, cols):
     """Rows `<p>r<r>` of cells `<p><r>_<c>`, texts `<p>t / <p>s / <p>b<r>_<c>`."""
     o = []
@@ -139,31 +128,30 @@ def pool(p, rows, cols):
 
 def xml():
     """The pool, inside the window (after its paragraph)."""
-    return ['<Panel id="w_blocks" class="ui-blocks">'] + pool("b", BLOCK_ROWS, BLOCK_COLS) + ['</Panel>']
+    cid, p = VOCAB["window_block_pool"]
+    return [f'<Panel id="{cid}" class="ui-blocks">'] + pool(p, POOLS["block_rows"], POOLS["block_cols"]) + ['</Panel>']
 
 
 def overlay_xml():
     """The overlays' pools, on their own, outside the window."""
     o = []
-    for cid, p in OVERLAY_POOLS:
-        o += [f'<Panel id="{cid}" class="ui-blocks ui-ov" hittest="false">'] + pool(p, OVERLAY_ROWS, OVERLAY_COLS) + ['</Panel>']
+    for cid, p in VOCAB["overlay_pools"]:
+        o += [f'<Panel id="{cid}" class="ui-blocks ui-ov" hittest="false">'] + pool(p, POOLS["overlay_rows"], POOLS["overlay_cols"]) + ['</Panel>']
     return o
-
-
-def glow(col):
-    return f"gradient( linear, 0% 100%, 0% 0%, from( {col}59 ), to( {col}00 ) )"
 
 
 def look(accents, themes, tone_tiles):
     """The kinds' colours per accent and per side, the cells' tones, the overlay's places."""
     css = []
+    primary, danger = VOCAB["styles"]
     # The overlay: where it sits (clear of the radar, scores, kill feed and
     # weapon list), how wide, and a window's surface when asked (`ov-panel`).
-    places = {"tl": ("left", "top", "300px 0px 0px 24px"), "t": ("center", "top", "110px 0px 0px 0px"),
-              "tr": ("right", "top", "260px 24px 0px 0px"), "l": ("left", "center", "0px 0px 0px 24px"),
-              "c": ("center", "center", "0px"), "r": ("right", "center", "0px 24px 0px 0px"),
-              "bl": ("left", "bottom", "0px 0px 260px 24px"), "b": ("center", "bottom", "0px 0px 150px 0px"),
-              "br": ("right", "bottom", "0px 24px 260px 0px")}
+    places = keyed("overlay places", {
+        "tl": ("left", "top", "300px 0px 0px 24px"), "t": ("center", "top", "110px 0px 0px 0px"),
+        "tr": ("right", "top", "260px 24px 0px 0px"), "l": ("left", "center", "0px 0px 0px 24px"),
+        "c": ("center", "center", "0px"), "r": ("right", "center", "0px 24px 0px 0px"),
+        "bl": ("left", "bottom", "0px 0px 260px 24px"), "b": ("center", "bottom", "0px 0px 150px 0px"),
+        "br": ("right", "bottom", "0px 24px 260px 0px")}, VOCAB["overlay_places"])
     for k, (h, v, m) in places.items():
         css.append(f".ui-ov.ov-{k} {{ horizontal-align: {h}; vertical-align: {v}; margin: {m}; }}")
     for k, px in OVERLAY_WIDTHS.items():
@@ -184,7 +172,7 @@ def look(accents, themes, tone_tiles):
             f"{a} .bk-dial-fill {{ background-color: {col}; }}",
             f"{a} .bk-check {{ background-color: {col}; }}",
             f"{a} .bk-glow {{ background-color: {glow(col)}; }}",
-            f"{a} .bk.tone-primary {{ background-color: {col}55; border-color: {col}; }}",
+            f"{a} .bk.tone-{primary} {{ background-color: {col}55; border-color: {col}; }}",
         ]
     css.append("")
     for name, th in themes.items():
@@ -199,7 +187,7 @@ def look(accents, themes, tone_tiles):
             f"{x} .bk-dial-fill {{ background-color: {m}; }}",
             f"{x} .bk-check {{ background-color: {m}; }}",
             f"{x} .bk-glow {{ background-color: {glow(m)}; }}",
-            f"{x} .bk.tone-primary {{ background-color: {m}55; border-color: {m}; }}",
+            f"{x} .bk.tone-{primary} {{ background-color: {m}55; border-color: {m}; }}",
             f"{x} .bk-title {{ color: {th['light']}; }}",
             f"{x} .bk-sub {{ color: {th['muted']}; }}",
             f"{x} .k-heading .bk-title {{ color: {m}; }}",
@@ -209,7 +197,7 @@ def look(accents, themes, tone_tiles):
     css.append("")
     # Tones: colours by meaning (the sides' too); `primary` is the accent's.
     tiles = dict(tone_tiles)
-    tiles["danger"] = tiles["bad"]
+    tiles[danger] = tiles["bad"]
     for name, (col, bg) in tiles.items():
         t = f".bk.tone-{name}"
         css += [

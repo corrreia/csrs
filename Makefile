@@ -26,13 +26,15 @@ DEPLOY_USER ?= cs2server
 DEPLOY_HOME ?= /home/cs2server/csrs
 DEPLOY_UNIT ?= csrs-main
 WHEN ?= now
-VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)+$(shell git rev-parse --short HEAD 2>/dev/null || echo dev)$(shell git diff --quiet HEAD 2>/dev/null || echo .dirty)
+CRATE_VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+VERSION := $(CRATE_VERSION)+$(shell git rev-parse --short HEAD 2>/dev/null || echo dev)$(shell git diff --quiet HEAD 2>/dev/null || echo .dirty)
 
 DEFINES := -DMETA_IS_SOURCE2 -DSE_CS2=25 -DSOURCE_ENGINE=25 -DGAME_DLL -DRAD_TELEMETRY_DISABLED \
 	-D_LINUX -DLINUX -DPOSIX -DGNUC -DCOMPILER_GCC -DPLATFORM_64BITS -DX64BITS -D_FILE_OFFSET_BITS=64 \
 	-D_GLIBCXX_USE_CXX11_ABI=0 -DHAVE_STDINT_H -DNDEBUG \
 	-Dstricmp=strcasecmp -D_stricmp=strcasecmp -D_strnicmp=strncasecmp -Dstrnicmp=strncasecmp \
-	-D_snprintf=snprintf -D_vsnprintf=vsnprintf -D_alloca=alloca -Dstrcmpi=strcasecmp
+	-D_snprintf=snprintf -D_vsnprintf=vsnprintf -D_alloca=alloca -Dstrcmpi=strcasecmp \
+	-DCSRS_VERSION='"$(CRATE_VERSION)"'
 
 INCLUDES := -Ishim -I$(OUT)/proto -I$(SDK) -I$(SDK)/thirdparty/protobuf-3.21.8/src -I$(SDK)/public -I$(SDK)/public/engine \
 	-I$(SDK)/public/mathlib -I$(SDK)/public/tier0 -I$(SDK)/public/tier1 -I$(SDK)/public/entity2 \

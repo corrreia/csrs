@@ -52,6 +52,8 @@ Pictures are the game's own renders: every weapon, knife, grenade and glove
 | | |
 |---|---|
 | `panorama/styles/custom_game/csrs_brand.css` | a server's own rules, loaded after everything (empty in csrs's copy) |
+| `vocab.json` | the kit's vocabulary: pool sizes, accents, tones, themes, picture lists. Written from `crates/csrs-abi/src/ui.rs` (`CSRS_WRITE_VOCAB=1 cargo test -p csrs-abi --features serde vocab_file`): change it there, then run `make_layout.py` |
+| `vocab.py` | reads `vocab.json` for the two generators, with their shared helpers |
 | `make_blocks.py` | the blocks' and the overlay's pools, the kinds' colours per accent and side, and the utility classes (used by `make_layout.py`, which also writes `ui_classes.txt`) |
 | `make_layout.py` | generates `panorama/layout/custom_game/csrs_ui.xml` and `csrs_ui_gen.css` (icons, accents, bar steps). Edit this, not the generated files |
 | `panorama/styles/custom_game/csrs_ui.css` | the look |
@@ -60,7 +62,8 @@ Pictures are the game's own renders: every weapon, knife, grenade and glove
 | `build_id.txt` | the build code of the generated files; the layout carries it, and `!uiversion` shows it on screen next to the code the server expects, to tell which copy of the addon a player's game has |
 
 Checks before building: `csrs-core`'s tests fail if the layout loses an id or
-variable the core draws, and [PanoramaHUD-Skills](https://github.com/Next-il/PanoramaHUD-Skills)'
+variable the core draws, `tools/ci.sh` fails if running `make_layout.py`
+changes the committed generated files, and [PanoramaHUD-Skills](https://github.com/Next-il/PanoramaHUD-Skills)'
 `validate.py` catches CSS that Panorama would silently drop.
 
 ## Your own pictures
@@ -83,7 +86,7 @@ What this kind of HUD shows, as tried in the game (2026-09-30, with test layouts
 | Content | Works? |
 |---|---|
 | A picture shipped in the addon (compiled by our build) | **yes** (also in kit tiles, filling or shown whole) |
-| A video the game itself ships: `background-image: url("file://{resources}/videos/linemap.webm")` | **yes**, only the game's own files. The kit has a class for ten short loops (`Image::video("speed_lines")`: `linemap`, `speed_lines`, `blue`, `red`, `purple`, `pink_ct`, `pink_t`, `digital_glitch`, `bonus`, `premier_loop`; the list is `GAME_VIDEOS` in `make_layout.py`); seen playing in a kit tile too |
+| A video the game itself ships: `background-image: url("file://{resources}/videos/linemap.webm")` | **yes**, only the game's own files. The kit has a class for ten short loops (`Image::video("speed_lines")`: `linemap`, `speed_lines`, `blue`, `red`, `purple`, `pink_ct`, `pink_t`, `digital_glitch`, `bonus`, `premier_loop`; the list is `GAME_VIDEOS` in `crates/csrs-abi/src/ui.rs`); seen playing in a kit tile too |
 | A video shipped in the addon | no (the game plays its videos from loose files, not from an addon) |
 | A picture by web address in a stylesheet, `url("https://...")` | no |
 | A picture by web address in an `<Image src="https://...">` tag | no |
@@ -122,7 +125,7 @@ something, know what it does there:
 
 ```sh
 # what a player's screen shows right now (any slot, bots included)
-tools/console.sh "cr_hudread panorama/layout/custom_game/csrs_ui.xml 3" > build/preview/states/hub.txt
+csrs server exec "cr_hudread panorama/layout/custom_game/csrs_ui.xml 3" > build/preview/states/hub.txt
 python3 tools/panorama/preview.py addon --state build/preview/states/*.txt --assets build/preview/assets
 ```
 

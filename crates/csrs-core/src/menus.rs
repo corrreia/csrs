@@ -5,54 +5,23 @@
 
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
-
+use csrs_abi::ui::{ChatMenu, ChatMenuItem, MENU_CENTER, MENU_CHAT, MENU_CONSOLE};
 use csrs_abi::{DEST_CHAT, DEST_CONSOLE};
 
 use crate::dispatch;
-use crate::state::with_core;
-
-#[allow(dead_code)]
-pub const STYLE_CHAT: u8 = 0;
-pub const STYLE_CENTER: u8 = 1;
-pub const STYLE_CONSOLE: u8 = 2;
+use crate::state::{self, with_core};
 
 const PER_PAGE: usize = 7;
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct MenuItem {
-    pub label: String,
-    pub handler: String,
-    #[serde(default)]
-    pub payload: Vec<u8>,
-    #[serde(default)]
-    pub disabled: bool,
-    /// Plugin whose handler runs (host-built menus mixing plugins, e.g. the hub).
-    #[serde(default)]
-    pub plugin: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct MenuSpec {
-    pub title: String,
-    #[serde(default)]
-    pub style: u8,
-    #[serde(default = "yes")]
-    pub exit: bool,
-    #[serde(default)]
-    pub items: Vec<MenuItem>,
-    /// Seconds before the menu closes by itself (0 = never).
-    #[serde(default)]
-    pub timeout: f32,
-}
-
-fn yes() -> bool {
-    true
-}
+/// Runs a pick in a menu the host built: (slot, who the item is for, the item).
+pub type Pick = fn(i32, &str, &ChatMenuItem);
 
 pub struct OpenMenu {
     pub plugin_key: String,
-    pub spec: MenuSpec,
+    pub spec: ChatMenu,
+    /// A menu the host built from several plugins' items: who each item is for
+    /// (by index) and what runs a pick. None: `plugin_key`'s handlers.
+    pub host: Option<(Vec<String>, Pick)>,
     pub page: usize,
     pub opened: Instant,
     pub last_render: Instant,
@@ -64,15 +33,28 @@ impl OpenMenu {
     }
 }
 
-pub fn open(slot: i32, plugin_key: String, spec: MenuSpec) -> bool {
-    if !(0..64).contains(&slot) {
+/// Opens a plugin's menu for a player (not a bot). False if it can't be shown.
+pub fn open(slot: i32, plugin_key: String, spec: ChatMenu) -> bool {
+    show(slot, OpenMenu { plugin_key, spec, host: None, page: 0, opened: Instant::now(), last_render: Instant::now() })
+}
+
+/// Opens a chat menu the host built: `items` (who each is for, the item), a
+/// pick run by `pick`.
+pub fn open_for(slot: i32, title: String, items: Vec<(String, ChatMenuItem)>, pick: Pick) -> bool {
+    let (owners, items): (Vec<String>, Vec<ChatMenuItem>) = items.into_iter().unzip();
+    let spec = ChatMenu { title, style: MENU_CHAT, items, ..Default::default() };
+    show(slot, OpenMenu { plugin_key: crate::ui::HOST.into(), spec, host: Some((owners, pick)), page: 0, opened: Instant::now(), last_render: Instant::now() })
+}
+
+fn show(slot: i32, menu: OpenMenu) -> bool {
+    if !(0..state::MAX_PLAYERS as i32).contains(&slot) {
         return false;
     }
     let ok = with_core(|c| {
         if c.player(slot).is_none_or(|p| p.bot) {
             return false;
         }
-        c.menus[slot as usize] = Some(OpenMenu { plugin_key, spec, page: 0, opened: Instant::now(), last_render: Instant::now() });
+        c.menus[slot as usize] = Some(menu);
         true
     })
     .unwrap_or(false);
@@ -83,68 +65,84 @@ pub fn open(slot: i32, plugin_key: String, spec: MenuSpec) -> bool {
 }
 
 pub fn close(slot: i32) {
-    let style = with_core(|c| c.menus.get_mut(slot as usize).and_then(|m| m.take()).map(|m| m.spec.style)).flatten();
-    if style == Some(STYLE_CENTER) {
+    if forget_slot(slot) == Some(MENU_CENTER) {
         crate::host::center_html(slot, " ", 1);
     }
+}
+
+/// Drops the player's menu without a word (they left). Its style, if one was open.
+pub fn forget_slot(slot: i32) -> Option<u8> {
+    with_core(|c| c.menus.get_mut(slot as usize).and_then(|m| m.take()).map(|m| m.spec.style)).flatten()
 }
 
 pub fn is_open(slot: i32) -> bool {
     with_core(|c| c.menus.get(slot as usize).is_some_and(|m| m.is_some())).unwrap_or(false)
 }
 
-fn lines(m: &OpenMenu) -> Vec<(String, bool)> {
+/// The lines of the menu's page: (key, label, can be picked).
+fn lines(m: &OpenMenu, l: &crate::lang::Lang) -> Vec<(u32, String, bool)> {
     let start = m.page * PER_PAGE;
     let mut out = Vec::new();
     for (i, item) in m.spec.items.iter().enumerate().skip(start).take(PER_PAGE) {
-        out.push((format!("{}. {}", i - start + 1, item.label), !item.disabled));
+        out.push(((i - start + 1) as u32, item.label.clone(), !item.disabled));
     }
     if m.page > 0 {
-        out.push(("8. Back".into(), true));
+        out.push((KEY_BACK, l.t("menu_back"), true));
     }
     if m.page + 1 < m.pages() {
-        out.push(("9. Next".into(), true));
+        out.push((KEY_NEXT, l.t("menu_next"), true));
     }
     if m.spec.exit {
-        out.push(("0. Exit".into(), true));
+        out.push((KEY_EXIT, l.t("menu_exit"), true));
     }
     out
 }
+
+const KEY_BACK: u32 = 8;
+const KEY_NEXT: u32 = 9;
+const KEY_EXIT: u32 = 0;
+
+// Chat colour codes (the SDK's `colors` names them).
+const CHAT_GREEN: char = '\x04';
+const CHAT_DEFAULT: char = '\x01';
+const CHAT_GREY: char = '\x08';
 
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 pub fn render(slot: i32) {
+    let l = crate::lang::of(slot);
     let Some((style, title, page, pages, rows)) = with_core(|c| {
         let m = c.menus.get_mut(slot as usize)?.as_mut()?;
         m.last_render = Instant::now();
-        Some((m.spec.style, m.spec.title.clone(), m.page, m.pages(), lines(m)))
+        Some((m.spec.style, m.spec.title.clone(), m.page, m.pages(), lines(m, &l)))
     })
     .flatten() else {
         return;
     };
     let title = if pages > 1 { format!("{title} ({}/{pages})", page + 1) } else { title };
     match style {
-        STYLE_CENTER => {
+        MENU_CENTER => {
             let mut html = format!("<font color='#ffcc44'>{}</font>", html_escape(&title));
-            for (row, enabled) in rows {
+            for (key, label, enabled) in rows {
                 let color = if enabled { "#ffffff" } else { "#777777" };
-                html.push_str(&format!("<br><font color='{color}'>{}</font>", html_escape(&row)));
+                html.push_str(&format!("<br><font color='{color}'>{}</font>", html_escape(&format!("{key}. {label}"))));
             }
             crate::host::center_html(slot, &html, 3);
         }
-        STYLE_CONSOLE => {
+        MENU_CONSOLE => {
+            let prefix = with_core(|c| c.config.command_prefix.clone()).unwrap_or_default();
             crate::host::print_to(slot, DEST_CONSOLE, &format!("--- {title} ---"));
-            for (row, _) in rows {
-                crate::host::print_to(slot, DEST_CONSOLE, &format!("  {row}   (cr_{})", &row[..1]));
+            for (key, label, _) in rows {
+                crate::host::print_to(slot, DEST_CONSOLE, &format!("  {key}. {label}   ({prefix}{key})"));
             }
         }
         _ => {
-            crate::host::print_to(slot, DEST_CHAT, &format!(" \x04{title}"));
-            for (row, enabled) in rows {
-                let color = if enabled { "\x01" } else { "\x08" };
-                crate::host::print_to(slot, DEST_CHAT, &format!(" {color}!{}", row.replacen(". ", " ", 1)));
+            crate::host::print_to(slot, DEST_CHAT, &format!(" {CHAT_GREEN}{title}"));
+            for (key, label, enabled) in rows {
+                let color = if enabled { CHAT_DEFAULT } else { CHAT_GREY };
+                crate::host::print_to(slot, DEST_CHAT, &format!(" {color}!{key} {label}"));
             }
         }
     }
@@ -156,25 +154,31 @@ pub fn select(slot: i32, n: u32) -> bool {
         None,
         Render,
         Close,
-        Choose(String, String, Vec<u8>),
+        Choose(String, ChatMenuItem, Option<Pick>),
     }
     let Some(action) = with_core(|c| {
         let entry = c.menus.get_mut(slot as usize)?;
         let m = entry.as_mut()?;
         let action = match n {
-            0 if m.spec.exit => Action::Close,
-            8 if m.page > 0 => {
+            KEY_EXIT if m.spec.exit => Action::Close,
+            KEY_BACK if m.page > 0 => {
                 m.page -= 1;
                 Action::Render
             }
-            9 if m.page + 1 < m.pages() => {
+            KEY_NEXT if m.page + 1 < m.pages() => {
                 m.page += 1;
                 Action::Render
             }
-            1..=7 => match m.spec.items.get(m.page * PER_PAGE + n as usize - 1) {
-                Some(item) if !item.disabled => Action::Choose(item.plugin.clone().unwrap_or_else(|| m.plugin_key.clone()), item.handler.clone(), item.payload.clone()),
-                _ => Action::None,
-            },
+            1..=7 => {
+                let i = m.page * PER_PAGE + n as usize - 1;
+                match m.spec.items.get(i) {
+                    Some(item) if !item.disabled => match &m.host {
+                        Some((owners, pick)) => Action::Choose(owners.get(i).cloned().unwrap_or_default(), item.clone(), Some(*pick)),
+                        None => Action::Choose(m.plugin_key.clone(), item.clone(), None),
+                    },
+                    _ => Action::None,
+                }
+            }
             _ => Action::None,
         };
         if matches!(action, Action::Choose(..)) {
@@ -189,15 +193,13 @@ pub fn select(slot: i32, n: u32) -> bool {
         Action::None => {}
         Action::Render => render(slot),
         Action::Close => close(slot),
-        Action::Choose(key, handler, payload) => {
+        Action::Choose(owner, item, pick) => {
             if with_core(|c| c.menus[slot as usize].is_none()).unwrap_or(true) {
                 crate::host::center_html(slot, " ", 1);
             }
-            if key == crate::hub::HOST {
-                // A tile of the `!menu` chat fallback that the host runs itself.
-                crate::hub::chat_pick(slot, &handler, &payload);
-            } else {
-                dispatch::run_named_for(&key, &handler, &payload, slot);
+            match pick {
+                Some(pick) => pick(slot, &owner, &item),
+                None => dispatch::run_named_for(&owner, &item.handler, &item.payload, slot),
             }
         }
     }
@@ -214,7 +216,7 @@ pub fn tick() {
             let Some(m) = m else { continue };
             if m.spec.timeout > 0.0 && now.duration_since(m.opened) >= Duration::from_secs_f32(m.spec.timeout) {
                 expired.push(slot as i32);
-            } else if m.spec.style == STYLE_CENTER && now.duration_since(m.last_render) >= Duration::from_millis(1500) {
+            } else if m.spec.style == MENU_CENTER && now.duration_since(m.last_render) >= Duration::from_millis(1500) {
                 rerender.push(slot as i32);
             }
         }

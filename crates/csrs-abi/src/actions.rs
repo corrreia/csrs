@@ -30,6 +30,10 @@ pub const SPECS_COMPLETE: &str = "*";
 /// pick tiles; it asks on every draw). SDKs before it answer `[]`.
 pub const SPECS_BRIEF: &str = "-";
 
+/// An argument left out on purpose (an optional parameter the player skipped,
+/// a JSON `null`): the parameter takes its default.
+pub const SKIPPED_ARG: &str = "-";
+
 /// What decides who sees an action and where, nothing else (`SPECS_BRIEF`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

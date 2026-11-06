@@ -486,9 +486,7 @@ pub extern "C" fn rs_on_client_disconnect(slot: i32, _reason: i32) {
             link::event("player.disconnected", serde_json::json!({"name": p.name, "steamid": p.steamid.to_string(), "slot": slot}));
         }
         dispatch::broadcast(HandlerKind::PlayerDisconnect, || plugins::raw_call_for_player(HandlerKind::PlayerDisconnect, slot), "on_player_disconnect");
-        menus::close(slot);
         ui::reset_slot(slot);
-        flow::reset(slot);
         unsafe { ffi::shim_voice_reset(slot) };
         with_core(|c| {
             if let Some(p) = c.players.get_mut(slot as usize) {

@@ -29,7 +29,7 @@ lost in a crash, and keeps running while the game is down.
 | a game hook, a vtable call or a signature | `shim/` (+ `gamedata/gamedata.json`), surfaced to the core through `csrs_shim.h` / `ffi.rs` |
 | something plugins call | `crates/csrs-abi` (`HostApi`, a function **appended last**), `crates/csrs-core/src/host.rs` (`h_*`), the SDK wrapper in `crates/csrs`, the fake in `crates/csrs/src/testing.rs` (`t_*`) |
 | a new handler kind or attribute | `HandlerKind` in csrs-abi, the macro in `crates/csrs-macros`, its dispatch in the core |
-| the menu, generated forms, the UI kit | `crates/csrs-core/src/{hub,flow,ui,actions}.rs`; the wire format in `csrs-abi/src/ui.rs`; client side in `addon/` |
+| the menu, generated forms, the UI kit | `crates/csrs-core/src/{hub,flow,actions}.rs`, `ui.rs` (entry points) and `ui/render.rs` (drawing); the wire format and the kit's vocabulary (pools, accents, tones, pictures) in `csrs-abi/src/ui.rs`, written to `addon/vocab.json` for the addon's generators; client side in `addon/` |
 | plugin loading, hot reload, dependencies, capabilities | `crates/csrs-core/src/plugins.rs`; manifests in `crates/csrs-build` |
 | permissions | `crates/csrs-perms` (pure Rust) |
 | process control, crashes, restarts, updates, builds, backups, API, events, extensions | `crates/csrs-server` (one main-loop thread owns `Sup`, everything else sends it events) |

@@ -18,11 +18,11 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use csrs_abi::actions::{kind, ActionSpec, Outcome, View};
+use csrs_abi::actions::{kind, ActionSpec, Outcome, View, SKIPPED_ARG};
 use csrs_abi::ui::*;
 
-use crate::actions;
-use crate::hub::host_action;
+use crate::actions::{self, chat_usage, Gate};
+use crate::hub::{self, show_page, HostAction};
 use crate::lang::{self, Lang};
 use crate::state::with_core;
 use crate::ui;
@@ -42,6 +42,16 @@ enum Home {
     View { plugin: String, action: String, args: Vec<String> },
     Players,
     Player { target: i32 },
+}
+
+impl Home {
+    /// The plugin the page is about.
+    fn plugin(&self) -> Option<&str> {
+        match self {
+            Home::Plugin { plugin } | Home::Group { plugin, .. } | Home::View { plugin, .. } => Some(plugin),
+            _ => None,
+        }
+    }
 }
 
 struct Form {
@@ -87,24 +97,24 @@ fn crumb(l: &Lang, parts: &[&str]) -> String {
     v.join(" › ")
 }
 
-fn chat_usage(spec: &ActionSpec) -> String {
-    let trigger = with_core(|c| c.config.chat_trigger.clone()).unwrap_or_else(|| "!".into());
-    format!("{trigger}{}", spec.usage())
-}
-
 /// A spec's group name as shown (translated by the plugin, else derived).
 fn title_of(spec: &ActionSpec) -> String {
     if spec.group.is_empty() {
         String::new()
     } else if spec.group_title.is_empty() {
-        actions::group_label(&spec.group)
+        actions::label(&spec.group)
     } else {
         spec.group_title.clone()
     }
 }
 
 fn frame(title: &str, subtitle: String) -> Window {
-    Window { title: title.into(), subtitle, accent: "teal".into(), width: "l".into(), back: Some(host_action("back", &())), ..Default::default() }
+    hub::frame(title.into(), subtitle, Some(HostAction::Back))
+}
+
+/// The style of the button that runs it.
+fn run_style(spec: &ActionSpec) -> &'static str {
+    if spec.danger { STYLE_DANGER } else { STYLE_PRIMARY }
 }
 
 fn tone_of(spec: &ActionSpec) -> String {
@@ -120,11 +130,7 @@ fn paged<T>(v: &[T], page: usize, per: usize) -> (&[T], usize, usize) {
 }
 
 fn pager(page: usize, pages: usize) -> Option<Pager> {
-    (pages > 1).then(|| Pager {
-        label: format!("{} / {pages}", page + 1),
-        prev: (page > 0).then(|| host_action("fpage", &(page - 1))),
-        next: (page + 1 < pages).then(|| host_action("fpage", &(page + 1))),
-    })
+    hub::pager(page, pages, HostAction::FormPage)
 }
 
 /// An action as a row: title, summary and the chat command that does the same.
@@ -135,18 +141,13 @@ fn action_row(plugin: &str, s: &ActionSpec, args: Vec<String>) -> Row {
         meta: chat_usage(s),
         icon: s.image.clone(),
         tone: tone_of(s),
-        // "act" asks for what is missing first (a view with everything it needs opens at once).
-        action: Some(host_action("act", &(plugin.to_string(), s.name.clone(), args))),
+        // `Act` asks for what is missing first (a view with everything it needs opens at once).
+        action: Some(HostAction::Act { plugin: plugin.into(), action: s.name.clone(), args }.action()),
         ..Default::default()
     }
 }
 
-/// True if the action is about a player: its first parameter picks one, and
-/// has to (an optional one, like "whose balance", defaults to the caller).
-pub fn takes_player(spec: &ActionSpec) -> bool {
-    spec.takes_player()
-}
-
+/// Who is on the server: (slot, name, bot, SteamID).
 fn online() -> Vec<(i32, String, bool, u64)> {
     with_core(|c| c.players.iter().enumerate().filter_map(|(i, p)| p.as_ref().map(|p| (i as i32, p.name.clone(), p.bot, p.steamid))).collect()).unwrap_or_default()
 }
@@ -172,11 +173,10 @@ fn goto(slot: i32, home: Home) {
     show(slot);
 }
 
-/// Draws the current page of the trail.
 fn show(slot: i32) {
     let (home, page) = top(slot);
     match home {
-        Home::Hub => crate::hub::open(slot, None, None),
+        Home::Hub => hub::open(slot, None, None),
         Home::Closed => ui::close_host_window(slot),
         Home::Commands => draw_commands(slot, page),
         Home::Plugin { plugin } => draw_plugin(slot, &plugin, page),
@@ -200,11 +200,26 @@ pub fn is_at_hub(slot: i32) -> bool {
     with(|s| !s.forms.contains_key(&slot) && s.trail.get(&slot).and_then(|t| t.last()).is_none_or(|(h, _)| *h == Home::Hub))
 }
 
-/// Forget a player's pages (disconnect, map change, window closed).
-pub fn reset(slot: i32) {
+/// Forget a player's pages (they left, or closed the menu).
+pub fn forget_slot(slot: i32) {
     with(|s| {
         s.forms.remove(&slot);
         s.trail.remove(&slot);
+    });
+}
+
+/// New map: every window is gone, and with it everyone's pages.
+pub fn on_map_start() {
+    with(|s| *s = State::default());
+}
+
+/// A plugin was unloaded for good: its forms and pages end.
+pub fn forget_plugin(plugin: &str) {
+    with(|s| {
+        s.forms.retain(|_, f| f.plugin != plugin);
+        for t in s.trail.values_mut() {
+            t.retain(|(h, _)| h.plugin() != Some(plugin));
+        }
     });
 }
 
@@ -221,7 +236,7 @@ fn draw_group(slot: i32, plugin: &str, group: &str, page: usize) {
     let specs: Vec<ActionSpec> = actions::visible(plugin, slot, "ui").into_iter().filter(|s| s.group == group).collect();
     let l = lang::of(slot);
     let name = plugin_name(plugin);
-    let label = specs.first().map(title_of).unwrap_or_else(|| actions::group_label(group));
+    let label = specs.first().map(title_of).unwrap_or_else(|| actions::label(group));
     let mut w = frame(&label, crumb(&l, &[&name, &label]));
     let (rows, page, pages) = paged(&specs, page, ROWS_PER_PAGE);
     w.rows = rows.iter().map(|s| action_row(plugin, s, Vec::new())).collect();
@@ -230,7 +245,7 @@ fn draw_group(slot: i32, plugin: &str, group: &str, page: usize) {
     }
     w.pager = pager(page, pages);
     w.footer = l.t("also_commands");
-    ui::show_host_window(slot, w);
+    show_page(slot, w);
 }
 
 /// Every plugin with something this player may run.
@@ -242,14 +257,14 @@ fn draw_commands(slot: i32, page: usize) {
         actions::plugin_keys().into_iter().map(|k| (k.clone(), actions::visible(&k, slot, "ui").len())).filter(|(_, n)| *n > 0).collect();
     let (rows, page, pages) = paged(&plugins, page, ROWS_PER_PAGE);
     for (key, n) in rows {
-        w.rows.push(Row { title: plugin_name(key), sub: l.count(*n), icon: "i-info".into(), action: Some(host_action("plugin", key)), ..Default::default() });
+        w.rows.push(Row { title: plugin_name(key), sub: l.count(*n), icon: "i-info".into(), action: Some(HostAction::Plugin(key.clone()).action()), ..Default::default() });
     }
     if plugins.is_empty() {
         w.text = l.t("nothing");
     }
     w.pager = pager(page, pages);
     w.footer = l.t("also_commands");
-    ui::show_host_window(slot, w);
+    show_page(slot, w);
 }
 
 /// One plugin's groups, then its ungrouped actions.
@@ -264,7 +279,7 @@ fn draw_plugin(slot: i32, plugin: &str, page: usize) {
         if !groups.contains(&s.group.as_str()) {
             groups.push(&s.group);
             let n = specs.iter().filter(|x| x.group == s.group).count();
-            all.push(Row { title: title_of(s), sub: l.count(n), icon: s.image.clone(), action: Some(host_action("group", &(plugin.to_string(), s.group.clone()))), ..Default::default() });
+            all.push(Row { title: title_of(s), sub: l.count(n), icon: s.image.clone(), action: Some(HostAction::Group { plugin: plugin.into(), group: s.group.clone() }.action()), ..Default::default() });
         }
     }
     all.extend(specs.iter().filter(|s| s.group.is_empty()).map(|s| action_row(plugin, s, Vec::new())));
@@ -274,7 +289,7 @@ fn draw_plugin(slot: i32, plugin: &str, page: usize) {
         w.text = l.t("nothing");
     }
     w.pager = pager(page, pages);
-    ui::show_host_window(slot, w);
+    show_page(slot, w);
 }
 
 /// Who is on the server: pick one to see what you can do to them.
@@ -290,12 +305,12 @@ fn draw_players(slot: i32, page: usize) {
             sub: if *bot { l.t("bot") } else { sid.to_string() },
             meta: format!("#{i}"),
             icon: "i-player".into(),
-            action: Some(host_action("player", i)),
+            action: Some(HostAction::Player(*i).action()),
             ..Default::default()
         });
     }
     w.pager = pager(page, pages);
-    ui::show_host_window(slot, w);
+    show_page(slot, w);
 }
 
 /// Everything the viewer may do to one player, from every plugin.
@@ -305,12 +320,12 @@ fn draw_player(slot: i32, target: i32, page: usize) {
     let Some((_, name, bot, sid)) = online().into_iter().find(|(i, ..)| *i == target) else {
         let mut w = frame(&players, crumb(&l, &[&players]));
         w.text = l.t("left");
-        return ui::show_host_window(slot, w);
+        return show_page(slot, w);
     };
     let mut w = frame(&name, crumb(&l, &[&players, &name]));
     let mut all: Vec<Row> = Vec::new();
     for plugin in actions::plugin_keys() {
-        for s in actions::visible(&plugin, slot, "ui").iter().filter(|s| takes_player(s)) {
+        for s in actions::visible(&plugin, slot, "ui").iter().filter(|s| s.takes_player()) {
             let by_steamid = s.params[0].kind == kind::STEAMID;
             // Bots have no SteamID to ban or look up.
             if by_steamid && bot {
@@ -329,7 +344,7 @@ fn draw_player(slot: i32, target: i32, page: usize) {
     }
     w.pager = pager(page, pages);
     w.footer = if bot { l.t("bot") } else { sid.to_string() };
-    ui::show_host_window(slot, w);
+    show_page(slot, w);
 }
 
 /// Runs a view and shows its rows.
@@ -348,18 +363,18 @@ fn draw_view(slot: i32, plugin: &str, action: &str, args: Vec<String>, page: usi
     let mut w = frame(&title, crumb(&l, &[&name, &group, &spec.title]));
     draw_rows(&mut w, &l, plugin, &view, page);
     if !out.message.is_empty() {
-        let msg = strip_colors(&out.message);
+        let msg = actions::strip_colors(&out.message);
         w.text = if w.text.is_empty() { msg } else { format!("{msg}\n\n{}", w.text) };
     }
     w.footer = chat_usage(&spec);
-    ui::show_host_window(slot, w);
+    show_page(slot, w);
 }
 
 fn draw_rows(w: &mut Window, l: &Lang, plugin: &str, view: &View, page: usize) {
     w.text = view.text.clone();
     let (rows, page, pages) = paged(&view.rows, page, ROWS_PER_PAGE);
     for r in rows {
-        let link = |l: &csrs_abi::actions::RowLink| host_action("act", &(plugin.to_string(), l.action.clone(), l.args.clone()));
+        let link = |l: &csrs_abi::actions::RowLink| HostAction::Act { plugin: plugin.into(), action: l.action.clone(), args: l.args.clone() }.action();
         w.rows.push(Row {
             title: r.title.clone(),
             sub: r.sub.clone(),
@@ -395,7 +410,7 @@ pub fn start(slot: i32, plugin: &str, action: &str, args: Vec<String>) {
     if spec.is_view() && args.len() >= required {
         return open_view(slot, plugin, action, args);
     }
-    let shown = args.iter().map(|a| display(slot, a)).collect();
+    let shown = args.iter().map(|a| display(a)).collect();
     let fixed = args.len();
     with(|s| {
         s.forms.insert(slot, Form { plugin: plugin.into(), spec, args, shown, fixed, page: 0, typing: false, picks: Vec::new(), typing_for: None });
@@ -413,8 +428,7 @@ pub fn start_from_command(slot: i32, plugin: &str, action: &str, args: Vec<Strin
 }
 
 /// A value as people read it (`#3` -> the player's name).
-fn display(slot: i32, value: &str) -> String {
-    let _ = slot;
+fn display(value: &str) -> String {
     if let Some(n) = value.strip_prefix('#').and_then(|s| s.parse::<usize>().ok()) {
         return with_core(|c| c.players.get(n).and_then(|p| p.as_ref().map(|p| p.name.clone()))).flatten().unwrap_or_else(|| value.to_string());
     }
@@ -438,11 +452,11 @@ fn step(slot: i32) {
         if !spec.confirm.is_empty() {
             let mut w = frame(&spec.title, crumbs);
             w.text = actions::fill(&spec.confirm, &spec, &shown);
-            let ok = Cell { label: spec.title.clone(), style: if spec.danger { "danger".into() } else { "primary".into() }, action: Some(host_action("confirm", &())), ..Default::default() };
-            let no = Cell { label: l.t("cancel"), action: Some(host_action("cancel", &())), ..Default::default() };
+            let ok = Cell { label: spec.title.clone(), style: run_style(&spec).into(), action: Some(HostAction::Confirm.action()), ..Default::default() };
+            let no = Cell { label: l.t("cancel"), action: Some(HostAction::Cancel.action()), ..Default::default() };
             w.grid.push(GridRow { title: String::new(), cells: vec![ok, no], style: GRID_DUO.into() });
             w.footer = chat_usage(&spec);
-            ui::show_host_window(slot, w);
+            show_page(slot, w);
             return;
         }
         return run(slot);
@@ -455,17 +469,14 @@ fn step(slot: i32) {
     let mut w = frame(&spec.title, crumbs);
     w.text = if p.description.is_empty() { p.title.clone() } else { format!("{} — {}", p.title, p.description) };
     w.footer = chat_usage(&spec);
-    let pick = |value: &str, label: &str| host_action("pick", &(value.to_string(), label.to_string()));
-    let skip = p.optional.then(|| Cell { label: l.t("skip"), action: Some(host_action("skip", &())), ..Default::default() });
+    let pick = |value: &str, label: &str| HostAction::Pick { value: value.into(), label: label.into() }.action();
+    let skip = p.optional.then(|| Cell { label: l.t("skip"), action: Some(HostAction::Skip.action()), ..Default::default() });
     match p.kind.as_str() {
         kind::PLAYER | kind::PLAYERS | kind::STEAMID => {
-            let players = with_core(|c| {
-                c.players.iter().enumerate().filter_map(|(i, p)| p.as_ref().map(|p| (i, p.name.clone(), p.bot, p.steamid))).collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-            let players: Vec<_> = players.into_iter().filter(|(_, _, bot, _)| p.kind != kind::STEAMID || !bot).collect();
+            let players: Vec<_> = online().into_iter().filter(|(_, _, bot, _)| p.kind != kind::STEAMID || !bot).collect();
             if p.kind == kind::PLAYERS {
-                for (v, name) in [("@all", l.t("everyone")), ("@ct", "CT".to_string()), ("@t", "T".to_string()), ("@humans", l.t("humans")), ("@bots", l.t("bots"))] {
+                // The selectors `Ctx::targets` reads in the SDK.
+                for (v, name) in [("@all", l.t("everyone")), ("@ct", l.t("team_ct")), ("@t", l.t("team_t")), ("@humans", l.t("humans")), ("@bots", l.t("bots"))] {
                     w.chips.push(Tab { label: name.clone(), active: false, action: Some(pick(v, &name)) });
                 }
             }
@@ -487,7 +498,7 @@ fn step(slot: i32) {
             w.pager = pager(page, pages);
             let mut cells = Vec::new();
             if p.kind == kind::STEAMID {
-                cells.push(Cell { label: l.t("type_steamid"), action: Some(host_action("type", &())), ..Default::default() });
+                cells.push(Cell { label: l.t("type_steamid"), action: Some(HostAction::Type.action()), ..Default::default() });
             }
             cells.extend(skip);
             if !cells.is_empty() {
@@ -513,7 +524,7 @@ fn step(slot: i32) {
                     w.tiles.push(Tile { title: label(c), image: c.image.clone(), action: Some(pick(&c.value, &label(c))), ..Default::default() });
                 }
                 // Weapon pictures read best as cards.
-                if tiles.iter().all(|c| c.image.starts_with("w-")) {
+                if tiles.iter().all(|c| c.image.starts_with(PICTURE_WEAPON)) {
                     w.tile_style = TILE_CARDS.into();
                 }
                 w.pager = pager(page, pages);
@@ -526,7 +537,7 @@ fn step(slot: i32) {
             }
             let mut cells = Vec::new();
             if p.choices.is_empty() {
-                cells.push(Cell { label: l.t("type_chat"), action: Some(host_action("type", &())), ..Default::default() });
+                cells.push(Cell { label: l.t("type_chat"), action: Some(HostAction::Type.action()), ..Default::default() });
             }
             cells.extend(skip);
             if !cells.is_empty() {
@@ -537,7 +548,7 @@ fn step(slot: i32) {
             }
         }
     }
-    ui::show_host_window(slot, w);
+    show_page(slot, w);
 }
 
 /// True if a parameter can be chosen with a few buttons (no list, no pictures).
@@ -611,10 +622,10 @@ fn draw_inline(slot: i32, l: &Lang, spec: &ActionSpec, idx: usize, crumbs: Strin
                 .iter()
                 .map(|(value, label)| {
                     if value.is_empty() {
-                        Cell { label: typed.clone().unwrap_or_else(|| label.clone()), active: typed.is_some(), action: Some(host_action("ftype", &i)), ..Default::default() }
+                        Cell { label: typed.clone().unwrap_or_else(|| label.clone()), active: typed.is_some(), action: Some(HostAction::FormType(i).action()), ..Default::default() }
                     } else {
                         let active = chosen.as_ref().is_some_and(|(v, _)| v.eq_ignore_ascii_case(value));
-                        Cell { label: label.clone(), active, action: Some(host_action("fpick", &(i, value.clone(), label.clone()))), ..Default::default() }
+                        Cell { label: label.clone(), active, action: Some(HostAction::FormPick { index: i, value: value.clone(), label: label.clone() }.action()), ..Default::default() }
                     }
                 })
                 .collect();
@@ -622,18 +633,12 @@ fn draw_inline(slot: i32, l: &Lang, spec: &ActionSpec, idx: usize, crumbs: Strin
         }
     }
     let ready = rest.iter().zip(&picks).all(|(p, pick)| p.optional || pick.is_some());
-    let go = Cell {
-        label: spec.title.clone(),
-        style: if spec.danger { "danger".into() } else { "primary".into() },
-        disabled: !ready,
-        action: Some(host_action("confirm", &())),
-        ..Default::default()
-    };
-    let no = Cell { label: l.t("cancel"), action: Some(host_action("cancel", &())), ..Default::default() };
+    let go = Cell { label: spec.title.clone(), style: run_style(spec).into(), disabled: !ready, action: Some(HostAction::Confirm.action()), ..Default::default() };
+    let no = Cell { label: l.t("cancel"), action: Some(HostAction::Cancel.action()), ..Default::default() };
     // A blank heading sets the buttons that act apart from the choices.
     w.grid.push(GridRow { title: " ".into(), cells: vec![go, no], style: GRID_DUO.into() });
     w.footer = chat_usage(spec);
-    ui::show_host_window(slot, w);
+    show_page(slot, w);
 }
 
 /// Moves the one-screen choices into the arguments. False if a required one is missing.
@@ -648,7 +653,7 @@ fn commit_picks(slot: i32) -> bool {
             return false;
         }
         for pick in std::mem::take(&mut f.picks) {
-            let (value, label) = pick.unwrap_or_else(|| ("-".into(), String::new()));
+            let (value, label) = pick.unwrap_or_else(|| (SKIPPED_ARG.into(), String::new()));
             f.args.push(value);
             f.shown.push(label);
         }
@@ -659,15 +664,15 @@ fn commit_picks(slot: i32) -> bool {
 /// "Practice is running. Stop it and start the 5v5 match?" when `spec` starts
 /// a game mode while another one runs (`modes`). True if it was shown.
 fn replace_page(slot: i32, plugin: &str, spec: &ActionSpec) -> bool {
-    let actions::Gate::Ask(other) = actions::gate(plugin, spec, slot) else { return false };
+    let Gate::Ask(other) = actions::gate::gate(plugin, spec, slot) else { return false };
     let l = lang::of(slot);
     let mode = crate::modes::title(&other);
     let mut w = frame(&l.f("mode_replace_title", &[("mode", &mode)]), crumb(&l, &[&plugin_name(plugin), &title_of(spec), &spec.title]));
     w.text = l.f("mode_replace_text", &[("mode", &mode), ("this", &crate::modes::title(plugin))]);
-    let ok = Cell { label: l.f("mode_replace_button", &[("mode", &mode)]), style: "primary".into(), action: Some(host_action("replace", &())), ..Default::default() };
-    let no = Cell { label: l.t("cancel"), action: Some(host_action("cancel", &())), ..Default::default() };
+    let ok = Cell { label: l.f("mode_replace_button", &[("mode", &mode)]), style: STYLE_PRIMARY.into(), action: Some(HostAction::Replace.action()), ..Default::default() };
+    let no = Cell { label: l.t("cancel"), action: Some(HostAction::Cancel.action()), ..Default::default() };
     w.grid.push(GridRow { title: String::new(), cells: vec![ok, no], style: GRID_DUO.into() });
-    ui::show_host_window(slot, w);
+    show_page(slot, w);
     true
 }
 
@@ -682,12 +687,12 @@ fn run(slot: i32) {
     }
     let Some(f) = with(|s| s.forms.remove(&slot)) else { return };
     if f.spec.is_view() {
-        let args: Vec<String> = f.args.iter().map(|a| if a == "-" { String::new() } else { a.clone() }).collect();
+        let args: Vec<String> = f.args.iter().map(|a| if a == SKIPPED_ARG { String::new() } else { a.clone() }).collect();
         return open_view(slot, &f.plugin, &f.spec.name, args);
     }
     // A window the action opens (a plugin's own menu) is one opened from the
     // hub: it gets the hub's frame and a back arrow to it.
-    ui::set_from_hub(slot, Some(f.plugin.clone()));
+    hub::set_launched(slot, Some(f.plugin.clone()));
     let out = actions::run(&f.plugin, &f.spec.name, f.args.clone(), slot, "ui");
     show_outcome(slot, &f.plugin, &f.spec, &out);
 }
@@ -697,24 +702,24 @@ fn show_outcome(slot: i32, plugin: &str, spec: &ActionSpec, out: &Outcome) {
     if let Some(view) = &out.view {
         let mut w = frame(&spec.title, crumb(&l, &[&plugin_name(plugin), &title_of(spec), &spec.title]));
         draw_rows(&mut w, &l, plugin, view, 0);
-        ui::show_host_window(slot, w);
+        show_page(slot, w);
         return;
     }
     // The action opened its own window (`!guns`): leave it up, and say
     // nothing unless the action did.
     if out.ok && ui::plugin_window_open(slot, plugin) {
         if !out.message.is_empty() {
-            ui::host_toast(slot, &spec.title, &strip_colors(&out.message), "good");
+            ui::host_toast(slot, &spec.title, &actions::strip_colors(&out.message), "good");
         }
-        reset(slot);
+        forget_slot(slot);
         return;
     }
-    ui::set_from_hub(slot, None);
-    let msg = if out.message.is_empty() { l.t(if out.ok { "done" } else { "failed" }) } else { strip_colors(&out.message) };
+    hub::set_launched(slot, None);
+    let msg = if out.message.is_empty() { l.t(if out.ok { "done" } else { "failed" }) } else { actions::strip_colors(&out.message) };
     ui::host_toast(slot, &spec.title, &msg, if out.ok { "good" } else { "bad" });
     if out.ok && (out.close || spec.close) {
         ui::close_host_window(slot);
-        reset(slot);
+        forget_slot(slot);
         return;
     }
     show(slot);
@@ -724,92 +729,61 @@ fn show_outcome(slot: i32, plugin: &str, spec: &ActionSpec, out: &Outcome) {
 // Input
 // ---------------------------------------------------------------------------
 
-/// `@csrs:` actions of the generated UI. Returns false for names it doesn't know.
-pub fn click(slot: i32, name: &str, payload: &[u8]) -> bool {
-    match name {
-        "commands" => goto(slot, Home::Commands),
-        "plugin" => {
-            if let Ok(plugin) = rmp_serde::from_slice::<String>(payload) {
-                goto(slot, Home::Plugin { plugin });
-            }
-        }
-        "players" => goto(slot, Home::Players),
-        "player" => {
-            if let Ok(target) = rmp_serde::from_slice::<i32>(payload) {
-                goto(slot, Home::Player { target });
-            }
-        }
-        "group" => {
-            if let Ok((plugin, group)) = rmp_serde::from_slice::<(String, String)>(payload) {
-                open_group(slot, &plugin, &group);
-            }
-        }
-        "act" => {
-            if let Ok((plugin, action, args)) = rmp_serde::from_slice::<(String, String, Vec<String>)>(payload) {
-                start(slot, &plugin, &action, args);
-            }
-        }
-        "view" => {
-            if let Ok((plugin, action, args)) = rmp_serde::from_slice::<(String, String, Vec<String>)>(payload) {
-                open_view(slot, &plugin, &action, args);
-            }
-        }
-        "pick" => {
-            if let Ok((value, label)) = rmp_serde::from_slice::<(String, String)>(payload) {
-                push(slot, value, label);
-            }
-        }
-        "skip" => push(slot, "-".into(), String::new()),
-        "fpick" => {
-            if let Ok((i, value, label)) = rmp_serde::from_slice::<(usize, String, String)>(payload) {
-                with(|s| {
-                    if let Some(pick) = s.forms.get_mut(&slot).and_then(|f| f.picks.get_mut(i)) {
-                        // Clicking the chosen one again takes it back.
-                        *pick = if pick.as_ref().is_some_and(|(v, _)| *v == value) { None } else { Some((value, label)) };
-                    }
-                });
-                step(slot);
-            }
-        }
-        "ftype" => {
-            if let Ok(i) = rmp_serde::from_slice::<usize>(payload) {
-                let title = with(|s| {
-                    let f = s.forms.get_mut(&slot)?;
-                    let title = f.spec.params.get(f.args.len() + i)?.title.clone();
-                    f.typing = true;
-                    f.typing_for = Some(i);
-                    Some(title)
-                });
-                if let Some(title) = title {
-                    let l = lang::of(slot);
-                    ui::host_toast(slot, &l.t("type_toast"), &l.f("type_toast_text", &[("title", &title)]), "info");
-                    ui::close_host_window(slot);
+/// `@csrs:` buttons of the generated pages. Returns false for the others.
+pub fn click(slot: i32, a: &HostAction) -> bool {
+    match a.clone() {
+        HostAction::Commands => goto(slot, Home::Commands),
+        HostAction::Plugin(plugin) => goto(slot, Home::Plugin { plugin }),
+        HostAction::Players => goto(slot, Home::Players),
+        HostAction::Player(target) => goto(slot, Home::Player { target }),
+        HostAction::Group { plugin, group } => open_group(slot, &plugin, &group),
+        HostAction::Act { plugin, action, args } => start(slot, &plugin, &action, args),
+        HostAction::Pick { value, label } => push(slot, value, label),
+        HostAction::Skip => push(slot, SKIPPED_ARG.into(), String::new()),
+        HostAction::FormPick { index, value, label } => {
+            with(|s| {
+                if let Some(pick) = s.forms.get_mut(&slot).and_then(|f| f.picks.get_mut(index)) {
+                    // Clicking the chosen one again takes it back.
+                    *pick = if pick.as_ref().is_some_and(|(v, _)| *v == value) { None } else { Some((value, label)) };
                 }
+            });
+            step(slot);
+        }
+        HostAction::FormType(index) => {
+            let title = with(|s| {
+                let f = s.forms.get_mut(&slot)?;
+                let title = f.spec.params.get(f.args.len() + index)?.title.clone();
+                f.typing = true;
+                f.typing_for = Some(index);
+                Some(title)
+            });
+            if let Some(title) = title {
+                ask_in_chat(slot, &title);
             }
         }
-        "type" => {
-            let ok = with(|s| s.forms.get_mut(&slot).map(|f| f.typing = true).is_some());
-            if ok {
-                let title = with(|s| s.forms.get(&slot).and_then(|f| f.spec.params.get(f.args.len()).map(|p| p.title.clone()))).unwrap_or_default();
-                let l = lang::of(slot);
-                    ui::host_toast(slot, &l.t("type_toast"), &l.f("type_toast_text", &[("title", &title)]), "info");
-                ui::close_host_window(slot);
+        HostAction::Type => {
+            let title = with(|s| {
+                let f = s.forms.get_mut(&slot)?;
+                f.typing = true;
+                Some(f.spec.params.get(f.args.len()).map(|p| p.title.clone()).unwrap_or_default())
+            });
+            if let Some(title) = title {
+                ask_in_chat(slot, &title);
             }
         }
-        "confirm" => run(slot),
+        HostAction::Confirm => run(slot),
         // "Stop practice and start": agreed, so the action stops the other mode.
-        "replace" => {
+        HostAction::Replace => {
             if let Some((plugin, action)) = with(|s| s.forms.get(&slot).map(|f| (f.plugin.clone(), f.spec.name.clone()))) {
                 crate::modes::approve(slot, &plugin, &action);
                 run(slot);
             }
         }
-        "cancel" => {
+        HostAction::Cancel => {
             with(|s| s.forms.remove(&slot));
             show(slot);
         }
-        "fpage" => {
-            let Ok(page) = rmp_serde::from_slice::<usize>(payload) else { return true };
+        HostAction::FormPage(page) => {
             let in_form = with(|s| s.forms.get_mut(&slot).map(|f| f.page = page).is_some());
             if in_form {
                 step(slot);
@@ -822,14 +796,21 @@ pub fn click(slot: i32, name: &str, payload: &[u8]) -> bool {
                 show(slot);
             }
         }
-        "back" => back(slot),
+        HostAction::Back => back(slot),
         _ => return false,
     }
     true
 }
 
+/// The form waits for a value typed in chat: say so and get the window out of the way.
+fn ask_in_chat(slot: i32, title: &str) {
+    let l = lang::of(slot);
+    ui::host_toast(slot, &l.t("type_toast"), &l.f("type_toast_text", &[("title", title)]), "info");
+    ui::close_host_window(slot);
+}
+
 fn push(slot: i32, value: String, label: String) {
-    let shown = if label.is_empty() { display(slot, &value) } else { label };
+    let shown = if label.is_empty() { display(&value) } else { label };
     let ok = with(|s| {
         s.forms.get_mut(&slot).map(|f| {
             f.args.push(value);
@@ -875,15 +856,14 @@ fn back(slot: i32) {
     }
 }
 
-/// A chat message from `slot`. True if it was the value a form waited for.
 /// A form of `slot`'s is waiting for a value typed in chat.
 pub fn is_typing(slot: i32) -> bool {
     with(|s| s.forms.get(&slot).is_some_and(|f| f.typing))
 }
 
+/// A chat message from `slot`. True if it was the value a form waited for.
 pub fn chat(slot: i32, text: &str) -> bool {
-    let waiting = with(|s| s.forms.get(&slot).is_some_and(|f| f.typing));
-    if !waiting {
+    if !is_typing(slot) {
         return false;
     }
     let text = text.trim().trim_matches('"').trim().to_string();
@@ -944,39 +924,27 @@ mod tests {
         assert!(!inline(&many));
     }
 
+    /// Pages end with the map (every window is gone) and with their plugin.
+    #[test]
+    fn pages_end_with_the_map_and_the_plugin() {
+        with(|s| {
+            s.trail.insert(40, vec![(Home::Hub, 0), (Home::Plugin { plugin: "shop".into() }, 1)]);
+            s.trail.insert(41, vec![(Home::Hub, 0), (Home::Commands, 0)]);
+        });
+        forget_plugin("shop");
+        assert_eq!(with(|s| s.trail[&40].clone()), vec![(Home::Hub, 0)]);
+        assert_eq!(with(|s| s.trail[&41].len()), 2);
+        on_map_start();
+        assert!(with(|s| s.trail.is_empty() && s.forms.is_empty()));
+    }
+
     #[test]
     fn player_actions() {
         use csrs_abi::actions::ParamSpec;
         let spec = |kind: &str, optional: bool| ActionSpec { params: vec![ParamSpec { kind: kind.into(), optional, ..Default::default() }], ..Default::default() };
-        assert!(takes_player(&spec(kind::PLAYERS, false)) && takes_player(&spec(kind::STEAMID, false)));
+        assert!(spec(kind::PLAYERS, false).takes_player() && spec(kind::STEAMID, false).takes_player());
         // "Whose balance" defaults to the caller: not something you do to a player.
-        assert!(!takes_player(&spec(kind::STEAMID, true)));
-        assert!(!takes_player(&spec(kind::TEXT, false)) && !takes_player(&ActionSpec::default()));
-    }
-}
-
-/// Removes `{green}`-style chat colour tags (messages written for chat).
-pub fn strip_colors(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(i) = rest.find('{') {
-        out += &rest[..i];
-        match rest[i..].find('}') {
-            Some(j) if rest[i + 1..i + j].chars().all(|c| c.is_ascii_alphabetic() || c == '_') && j > 1 => rest = &rest[i + j + 1..],
-            _ => {
-                out.push('{');
-                rest = &rest[i + 1..];
-            }
-        }
-    }
-    out + rest
-}
-
-#[cfg(test)]
-mod strip_tests {
-    #[test]
-    fn strips_tags_only() {
-        assert_eq!(super::strip_colors("{green}Kicked{default} bob {x"), "Kicked bob {x");
-        assert_eq!(super::strip_colors("a {1} b"), "a {1} b");
+        assert!(!spec(kind::STEAMID, true).takes_player());
+        assert!(!spec(kind::TEXT, false).takes_player() && !ActionSpec::default().takes_player());
     }
 }

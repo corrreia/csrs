@@ -80,19 +80,24 @@ pub fn one_line(s: &str, room: f32, f: Font) -> Cow<'_, str> {
     Cow::Owned(format!("{}…", cut.trim_end_matches([' ', '·', ',', ':', ';', '-', '—'])))
 }
 
-/// The kit's window widths (`w-s`, the default, `w-l`) less padding and border.
+// The kit's geometry, as csrs_ui.css has it (the test below reads it there).
+/// Window widths in px (`.ui-win`, `.ui-win.w-s`, `.ui-win.w-l`).
+const WINDOW_PX: [(&str, f32); 3] = [("s", 460.0), ("m", 640.0), ("l", 860.0)];
+/// `.ui-win`'s padding left and right, and its border.
+const WINDOW_PADDING_X: f32 = 20.0;
+const WINDOW_BORDER: f32 = 1.0;
+/// `.ui-tile`'s width: a share of the window's inside.
+const TILE_SHARE: f32 = 0.2425;
+
+/// The inside of a window of this width (`Window::width`).
 fn window_inner(width: &str) -> f32 {
-    let outer = match width {
-        "s" => 460.0,
-        "l" => 860.0,
-        _ => 640.0,
-    };
-    outer - 40.0 - 2.0
+    let outer = WINDOW_PX.iter().find(|(w, _)| *w == width).or_else(|| WINDOW_PX.iter().find(|(w, _)| *w == csrs_abi::ui::WINDOW_WIDTH_DEFAULT)).map_or(0.0, |(_, px)| *px);
+    outer - 2.0 * (WINDOW_PADDING_X + WINDOW_BORDER)
 }
 
 /// Room for a tile's caption: a quarter of the window, less border and margins.
 pub fn tile_room(window_width: &str, cards: bool) -> f32 {
-    window_inner(window_width) * 0.2425 - 4.0 - if cards { 20.0 } else { 18.0 }
+    window_inner(window_width) * TILE_SHARE - 4.0 - if cards { 20.0 } else { 18.0 }
 }
 
 /// Room for a caption in one of `columns` board columns.
@@ -104,6 +109,24 @@ pub fn item_room(window_width: &str, columns: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The geometry above is the stylesheet's.
+    #[test]
+    fn geometry_is_the_stylesheets() {
+        let css = include_str!("../../../addon/panorama/styles/custom_game/csrs_ui.css");
+        let rule = |selector: &str| -> &str {
+            let at = css.find(&format!("\n{selector}\n{{")).or_else(|| css.find(&format!("\n{selector} {{"))).unwrap_or_else(|| panic!("no rule {selector}"));
+            let body = &css[at..];
+            &body[body.find('{').unwrap()..body.find('}').unwrap()]
+        };
+        for (w, px) in WINDOW_PX {
+            let selector = if w == csrs_abi::ui::WINDOW_WIDTH_DEFAULT { ".ui-win".to_string() } else { format!(".ui-win.w-{w}") };
+            assert!(rule(&selector).contains(&format!("width: {px}px;")), "{selector} is {px}px wide");
+        }
+        let win = rule(".ui-win");
+        assert!(win.contains(&format!("padding: 18px {WINDOW_PADDING_X}px 14px {WINDOW_PADDING_X}px;")) && win.contains(&format!("border: {WINDOW_BORDER}px solid")), "{win}");
+        assert!(rule(".ui-tile").contains(&format!("width: {}%;", TILE_SHARE * 100.0)));
+    }
 
     #[test]
     fn short_captions_are_left_alone() {

@@ -8,7 +8,9 @@ Writes
   panorama/styles/custom_game/csrs_ui_gen.css    icon classes and accent palettes
 The hand-written look is panorama/styles/custom_game/csrs_ui.css.
 
-The pool sizes and ids are the contract with csrs-core's ui.rs (its tests parse the XML).
+The pool sizes, accents, tones, themes and picture lists come from vocab.json
+(written from crates/csrs-abi/src/ui.rs); the ids are the contract with
+csrs-core's ui renderer (its tests check every id it draws is here).
 Only ever ADD to this file: players keep the published addon until it is republished,
 so renaming an id breaks every server running an older csrs.
 """
@@ -19,61 +21,47 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import make_blocks  # noqa: E402
+from vocab import PICTURE, POOLS, VOCAB, glow, keyed, lbl  # noqa: E402
 
 HERE = pathlib.Path(__file__).parent
 
-TABS, CHIPS, TILES, ROWS, ROW_ACTIONS = 6, 8, 8, 10, 2
-GRID_ROWS, GRID_COLS = 8, 4
-STATUS_SEGS, INFO_LINES, TOASTS, VOTE_OPTS = 4, 8, 4, 5
-SWITCHES, COLUMNS, COLUMN_ITEMS, DUO = 3, 4, 3, 2
-BAR_STEPS = 20  # bars move in 5% steps (classes p0..p20)
+TABS, CHIPS, TILES, ROWS, ROW_ACTIONS = (POOLS[k] for k in ("tabs", "chips", "tiles", "rows", "row_actions"))
+GRID_ROWS, GRID_COLS = POOLS["grid_rows"], POOLS["grid_cols"]
+STATUS_SEGS, INFO_LINES, TOASTS, VOTE_OPTS = (POOLS[k] for k in ("status_segs", "info_lines", "toasts", "prompt_options"))
+SWITCHES, COLUMNS, COLUMN_ITEMS, DUO = (POOLS[k] for k in ("switches", "columns", "column_items", "prompt_duo"))
+TILES_PER_LINE = POOLS["tiles_per_line"]
+BAR_STEPS = VOCAB["bar_steps"]  # bars move in steps (classes p0..p<BAR_STEPS>)
 
-WEAPONS = """ak47 aug awp bayonet bizon c4 cz75a deagle decoy elite famas fiveseven flashbang g3sg1 galilar glock
-healthshot hegrenade hkp2000 incgrenade knife knife_t knife_butterfly knife_canis knife_cord knife_css knife_falchion
-knife_flip knife_gut knife_gypsy_jackknife knife_karambit knife_kukri knife_m9_bayonet knife_outdoor knife_push
-knife_skeleton knife_stiletto knife_survival_bowie knife_tactical knife_twinblade knife_ursus knife_widowmaker m249
-m4a1 m4a1_silencer mac10 mag7 molotov mp5sd mp7 mp9 negev nova p250 p90 revolver sawedoff scar20 sg556 smokegrenade
-ssg08 taser tec9 ump45 usp_silencer xm1014""".split()
-GLOVES = ["ct_gloves", "t_gloves"]
-MAPS = """ar_baggage ar_pool_day ar_shoots ar_shoots_night cs_italy cs_office cs_shelter de_ancient de_ancient_night
-de_anubis de_boulder de_cache de_debris de_dust2 de_eldorado de_fachwerk de_inferno de_mirage de_nuke de_overpass
-de_poseidon de_train de_vertigo random""".split()
+WEAPONS = VOCAB["weapon_pictures"]
+GLOVES = VOCAB["glove_pictures"]
+MAPS = VOCAB["map_pictures"] + [VOCAB["map_picture_placeholder"]]
 # Stock SVG icons (panorama/images/icons/ui/<name>.vsvg), listed in ui_icons.txt.
 UI_ICONS = [l.strip() for l in (HERE / "ui_icons.txt").read_text().splitlines() if l.strip()]
-# Videos the game ships as loose files (panorama/videos/<name>.webm): the only
-# videos this HUD plays. Short loops that work as a moving background.
-GAME_VIDEOS = "linemap speed_lines blue red purple pink_ct pink_t digital_glitch bonus premier_loop".split()
-ACCENTS = {
+GAME_VIDEOS = VOCAB["game_videos"]
+ACCENTS = keyed("accents", {
     "teal": "#5fb8a4", "blue": "#4f9ae6", "orange": "#f08c3a", "red": "#e0524b",
     "purple": "#9b7ae0", "green": "#7cc56a", "gold": "#e3b341", "grey": "#9aa4ae",
-}
+}, VOCAB["accents"])
 
+T, CT = VOCAB["themes"]
 # The sides' emblems, in colour (Image::team, the themes' marks).
-FACTIONS = {"t": "s2r://panorama/images/icons/t_logo.vsvg", "ct": "s2r://panorama/images/icons/ct_logo.vsvg"}
+FACTIONS = {T: "s2r://panorama/images/icons/t_logo.vsvg", CT: "s2r://panorama/images/icons/ct_logo.vsvg"}
 # The sides' looks: colours, the header's rule (T rough and dashed, CT clean),
 # and a faint emblem in the window's corner.
 THEMES = {
-    "t": {"main": "#e3a04a", "light": "#f6ddb0", "muted": "#b49c7c", "top": "#2b1f11", "bottom": "#120d08",
-          "panel": "#2a2016", "hover": "#3c2e1d", "rule": "2px dashed #e3a04a59",
-          "watermark": "s2r://panorama/images/icons/ui/t_logo_1c.vsvg"},
-    "ct": {"main": "#6fa8dc", "light": "#e4f0ff", "muted": "#8ea8c2", "top": "#0f1c2b", "bottom": "#080e16",
-           "panel": "#152232", "hover": "#1f3246", "rule": "1px solid #6fa8dc59",
-           "watermark": "s2r://panorama/images/icons/ui/ct_logo_1c.vsvg"},
+    T: {"main": "#e3a04a", "light": "#f6ddb0", "muted": "#b49c7c", "top": "#2b1f11", "bottom": "#120d08",
+        "panel": "#2a2016", "hover": "#3c2e1d", "rule": "2px dashed #e3a04a59",
+        "watermark": "s2r://panorama/images/icons/ui/t_logo_1c.vsvg"},
+    CT: {"main": "#6fa8dc", "light": "#e4f0ff", "muted": "#8ea8c2", "top": "#0f1c2b", "bottom": "#080e16",
+         "panel": "#152232", "hover": "#1f3246", "rule": "1px solid #6fa8dc59",
+         "watermark": "s2r://panorama/images/icons/ui/ct_logo_1c.vsvg"},
 }
-# Two-option prompt tiles by meaning: (colour, tile background).
-TONE_TILES = {
+# Two-option prompt tiles by meaning, and the sides': (colour, tile background).
+TONE_TILES = keyed("tones", {
     "good": ("#8fd694", "#1e3a24"), "bad": ("#ef7a72", "#3e1e1c"), "warn": ("#f0c05a", "#3a3018"),
     "info": ("#7fd4ff", "#163040"), "muted": ("#9aa4ae", "#1f252c"),
-    "t": ("#e3a04a", "#35260f"), "ct": ("#6fa8dc", "#13263b"),
-}
-
-def glow(col):
-    """The hover glow: the colour rising from the bottom edge."""
-    return f"gradient( linear, 0% 100%, 0% 0%, from( {col}59 ), to( {col}00 ) )"
-
-def lbl(var, cls, id_=None):
-    i = f' id="{id_}"' if id_ else ""
-    return f'<Label{i} class="{cls}" text="{{s:{var}}}" />'
+}, VOCAB["tones"])
+TONE_TILES.update({side: (THEMES[side]["main"], bg) for side, bg in ((T, "#35260f"), (CT, "#13263b"))})
 
 def window():
     o = []
@@ -98,10 +86,10 @@ def window():
     # The blocks (Window::blocks): rows of cells styled by utility classes.
     o += ['\t' + l for l in make_blocks.xml()]
     o.append('\t<Panel id="w_tiles" class="ui-tiles">')
-    for r in range(TILES // 4):
+    for r in range(TILES // TILES_PER_LINE):
         o.append('\t\t<Panel class="ui-tile-row">')
-        for c in range(4):
-            i = r * 4 + c
+        for c in range(TILES_PER_LINE):
+            i = r * TILES_PER_LINE + c
             o.append(f'\t\t\t<Button id="tile{i}" class="ui-tile"><Panel id="tile{i}_img" class="ui-tile-img" />'
                      f'{lbl(f"tgl{i}", "ui-tile-glyph", f"tile{i}_gl")}'
                      f'<Panel class="ui-tile-shade" /><Panel class="ui-glow" />{lbl(f"ti{i}", "ui-tile-title")}{lbl(f"ts{i}", "ui-tile-sub")}'
@@ -209,29 +197,29 @@ XML_PATH = HERE / "panorama/layout/custom_game/csrs_ui.xml"
 css = ["/* Generated by make_layout.py: icon classes, bar steps and accent palettes. */", ""]
 for w in WEAPONS + GLOVES:
     name = w if w in GLOVES else f"weapon_{w}"
-    css.append(f'.ic-w-{w} {{ background-image: url("s2r://panorama/images/econ/weapons/base_weapons/{name}_png.vtex"); }}')
+    css.append(f'.ic-{PICTURE["weapon"]}{w} {{ background-image: url("s2r://panorama/images/econ/weapons/base_weapons/{name}_png.vtex"); }}')
 for m in MAPS:
-    css.append(f'.ic-m-{m} {{ background-image: url("s2r://panorama/images/map_icons/screenshots/1080p/{m}_png.vtex"); }}')
+    css.append(f'.ic-{PICTURE["map"]}{m} {{ background-image: url("s2r://panorama/images/map_icons/screenshots/1080p/{m}_png.vtex"); }}')
 for n in UI_ICONS:
-    css.append(f'.ic-i-{n} {{ background-image: url("s2r://panorama/images/icons/ui/{n}.vsvg"); }}')
+    css.append(f'.ic-{PICTURE["icon"]}{n} {{ background-image: url("s2r://panorama/images/icons/ui/{n}.vsvg"); }}')
 for side, url in FACTIONS.items():
-    css.append(f'.ic-f-{side} {{ background-image: url("{url}"); }}')
+    css.append(f'.ic-{PICTURE["team"]}{side} {{ background-image: url("{url}"); }}')
 for v in GAME_VIDEOS:
-    css.append(f'.ic-v-{v} {{ background-image: url("file://{{resources}}/videos/{v}.webm"); }}')
+    css.append(f'.ic-{PICTURE["video"]}{v} {{ background-image: url("file://{{resources}}/videos/{v}.webm"); }}')
 # The addon's own pictures: panorama/images/custom_game/<name>.png -> class ic-c-<name>
 # (`Image::custom("<name>")` in plugins). The addon build compiles them.
 CUSTOM = sorted((HERE / "panorama/images/custom_game").glob("*.png"))
 for f in CUSTOM:
     if not re.fullmatch(r"[a-z0-9_-]{1,40}", f.stem):
         raise SystemExit(f"{f.name}: image names are lower-case letters, digits, _ and - (at most 40)")
-    css.append(f'.ic-c-{f.stem} {{ background-image: url("s2r://panorama/images/custom_game/{f.stem}_png.vtex"); }}')
+    css.append(f'.ic-{PICTURE["custom"]}{f.stem} {{ background-image: url("s2r://panorama/images/custom_game/{f.stem}_png.vtex"); }}')
     # Filling a tile ("cover") by hand: the tile is 128 high and a quarter of the
     # window wide, so its shape depends on the window's width class. A picture
     # narrower than the tile is scaled to the tile's width instead of its height.
     pw, ph = struct.unpack(">II", f.read_bytes()[16:24])
     for prefix, tile_w in (("", 145.5), (".w-s ", 101.9), (".w-l ", 198.9)):
         size = "auto 100%" if pw / ph >= tile_w / 128 else "100% auto"
-        css.append(f".ui-win{prefix.strip() and '.' + prefix.strip()[1:]} .ui-tile-img.ic-c-{f.stem}:not(.fit) {{ background-size: {size}; }}")
+        css.append(f".ui-win{prefix.strip() and '.' + prefix.strip()[1:]} .ui-tile-img.ic-{PICTURE['custom']}{f.stem}:not(.fit) {{ background-size: {size}; }}")
 css.append("")
 for s in range(BAR_STEPS + 1):
     css.append(f".p{s} {{ clip: rect( 0%, {s * 100 // BAR_STEPS}%, 100%, 0% ); }}")

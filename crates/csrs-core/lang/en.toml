@@ -64,3 +64,17 @@ mode_again = "Run {command} again within 15 seconds to do it."
 mode_again_api = "Send \"replace\": true to do it."
 mode_replaced_by = "{this} is starting"
 mode_stop_failed = "{mode} didn't stop."
+
+# Chat menus (the keys are the numbers).
+menu_back = "Back"
+menu_next = "Next"
+menu_exit = "Exit"
+# Picking players by side, and a command in the chat list of a group.
+team_ct = "CT"
+team_t = "T"
+chat_command = "[csrs] {usage} — {title}"
+# Running an action that can't run.
+action_unknown = "{plugin} has no action '{action}'"
+action_unavailable = "'{action}' is not available here"
+action_denied = "you don't have access to '{action}' (needs {permission})"
+action_failed = "'{action}' failed (see the server log)"

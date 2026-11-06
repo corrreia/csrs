@@ -62,7 +62,6 @@ uint64_t shim_event_get_uint64(void *ev, const char *key);
 float shim_event_get_float(void *ev, const char *key);
 const char *shim_event_get_string(void *ev, const char *key);
 int shim_event_get_player_slot(void *ev, const char *key);
-void *shim_event_get_player_controller(void *ev, const char *key);
 void *shim_event_get_player_pawn(void *ev, const char *key);
 void shim_event_set_int(void *ev, const char *key, int value);
 void shim_event_set_uint64(void *ev, const char *key, uint64_t value);
