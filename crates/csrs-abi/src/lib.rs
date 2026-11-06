@@ -14,7 +14,22 @@ pub mod ui;
 /// Action spec wire format (with the `serde` feature).
 #[cfg(feature = "serde")]
 pub mod actions;
+/// How a command line is split and the texts of refused commands (with the `serde` feature).
+#[cfg(feature = "serde")]
+pub mod command;
+/// Custom HUD clicks: the client's message and its decoding (with the `serde` feature).
+#[cfg(feature = "serde")]
+pub mod hud;
+/// Players' game languages and `{name}` placeholders (with the `serde` feature).
+#[cfg(feature = "serde")]
+pub mod lang;
 pub mod manifest;
+/// The supervisor's types plugins see, and `HostApi::server` requests (with the `serde` feature).
+#[cfg(feature = "serde")]
+pub mod server;
+/// Plugin settings: config.toml values as console variables (with the `serde` feature).
+#[cfg(feature = "serde")]
+pub mod settings;
 
 /// Bumped on any incompatible change. Additive changes to [`HostApi`] only
 /// append fields and keep this value (plugins check `HostApi::size`).
@@ -77,54 +92,105 @@ impl Bytes {
 /// the host calls `sink(ud, data)` zero or one time before returning.
 pub type Sink = unsafe extern "C" fn(ud: *mut c_void, data: Bytes);
 
-#[repr(u32)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum HandlerKind {
+/// Declares [`HandlerKind`] with its numbering and its names in one list, so
+/// [`HandlerKind::from_u32`] and [`HandlerKind::name`] can't miss a kind.
+macro_rules! handler_kinds {
+    ($( $(#[$doc:meta])* $kind:ident = $n:literal, $name:literal; )*) => {
+        #[repr(u32)]
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum HandlerKind {
+            $( $(#[$doc])* $kind = $n, )*
+        }
+
+        impl HandlerKind {
+            /// Every kind this ABI knows, in number order.
+            pub const ALL: &'static [HandlerKind] = &[$( HandlerKind::$kind ),*];
+
+            /// `None` for a kind this ABI doesn't know (a plugin built with a newer SDK).
+            pub fn from_u32(v: u32) -> Option<HandlerKind> {
+                match v {
+                    $( $n => Some(HandlerKind::$kind), )*
+                    _ => None,
+                }
+            }
+
+            /// Its name in logs and messages (`player_connect`).
+            pub fn name(self) -> &'static str {
+                match self {
+                    $( HandlerKind::$kind => $name, )*
+                }
+            }
+        }
+    };
+}
+
+handler_kinds! {
     /// Console/chat command. `name` is the command name without prefix.
-    Command = 1,
+    Command = 1, "command";
     /// Game event. `name` is the event name (e.g. `player_death`).
-    Event = 2,
+    Event = 2, "event";
     /// Named handler, target of `schedule`/`post`. `name` is the handler name.
-    Named = 3,
+    Named = 3, "handler";
     /// Called every server frame.
-    Tick = 4,
+    Tick = 4, "tick";
     /// Called after the plugin is loaded (also after a hot reload).
-    Load = 5,
+    Load = 5, "load";
     /// Called before the plugin is unloaded (also before a hot reload).
-    Unload = 6,
-    PlayerConnect = 7,
-    PlayerDisconnect = 8,
-    MapStart = 9,
-    MapEnd = 10,
+    Unload = 6, "unload";
+    PlayerConnect = 7, "player_connect";
+    PlayerDisconnect = 8, "player_disconnect";
+    MapStart = 9, "map_start";
+    MapEnd = 10, "map_end";
     /// Runs before a game event fires; can modify or block it. `name` = event or "*".
-    EventPre = 11,
+    EventPre = 11, "event_pre";
     /// Runs before any console/chat command (including game commands like
     /// `jointeam`); can block it. `name` = command or "*".
-    CommandListener = 12,
-    EntityCreated = 13,
-    EntitySpawned = 14,
-    EntityDeleted = 15,
+    CommandListener = 12, "command_listener";
+    EntityCreated = 13, "entity_created";
+    EntitySpawned = 14, "entity_spawned";
+    EntityDeleted = 15, "entity_deleted";
     /// A player's Steam identity was validated.
-    PlayerAuthorized = 16,
+    PlayerAuthorized = 16, "player_authorized";
     /// Function callable by other plugins (`ctx.call(plugin, name, req)`).
-    Export = 17,
+    Export = 17, "export";
     /// Before damage is applied; can block it. `entity` = victim, `extra` = CTakeDamageInfo*.
-    TakeDamage = 18,
+    TakeDamage = 18, "take_damage";
     /// Before an entity output fires; can block it. `name` = "classname:Output" (either may be "*").
-    EntityOutput = 19,
+    EntityOutput = 19, "entity_output";
     /// Every tick after the engine decided what each player receives.
     /// `extra` = `*const TransmitList`; clear bits to hide entities.
-    CheckTransmit = 20,
+    CheckTransmit = 20, "check_transmit";
     /// A client sent a usermessage to the server (e.g. custom HUD clicks).
     /// `name` = message type number or "*"; `payload` = protobuf bytes; can block.
-    ClientUserMessage = 21,
-    /// A planned restart or stop is coming. `payload` = JSON `Notice`
-    /// (`{"kind","at","reason","seconds"}`; `kind` "restart", "update", "upgrade" or "stop").
-    RestartNotice = 22,
-    /// A pending restart was called off. `payload` = JSON `{"reason": "..."}`.
-    NoticeCancelled = 23,
+    ClientUserMessage = 21, "client_usermessage";
+    /// A planned restart or stop is coming. `payload` = JSON `server::Notice`.
+    RestartNotice = 22, "restart_notice";
+    /// A pending restart was called off. `payload` = JSON `server::NoticeCancelled`.
+    NoticeCancelled = 23, "notice_cancelled";
     /// The server is about to stop (graceful stop by the supervisor): last chance to save.
-    ServerStopping = 24,
+    ServerStopping = 24, "server_stopping";
+}
+
+impl HandlerKind {
+    /// Kinds that intercept the game; a plugin needs capability
+    /// [`manifest::CAP_HOOKS`] for them to be registered.
+    pub fn intercepts(self) -> bool {
+        matches!(
+            self,
+            HandlerKind::EventPre
+                | HandlerKind::CommandListener
+                | HandlerKind::TakeDamage
+                | HandlerKind::EntityOutput
+                | HandlerKind::CheckTransmit
+                | HandlerKind::ClientUserMessage
+        )
+    }
+
+    /// Kinds that run while nobody is mid-tick (loading, map changes): they
+    /// may take their time.
+    pub fn may_be_slow(self) -> bool {
+        matches!(self, HandlerKind::Load | HandlerKind::Unload | HandlerKind::MapStart | HandlerKind::MapEnd)
+    }
 }
 
 /// Result of a trace (`HostApi::trace`).
@@ -150,38 +216,6 @@ pub struct TransmitList {
     pub slots: *const i32,
     /// Each points at a `CBitVec<16384>` (512 `u32` words) indexed by entity index.
     pub bitvecs: *const *mut u32,
-}
-
-impl HandlerKind {
-    pub fn from_u32(v: u32) -> Option<HandlerKind> {
-        Some(match v {
-            1 => HandlerKind::Command,
-            2 => HandlerKind::Event,
-            3 => HandlerKind::Named,
-            4 => HandlerKind::Tick,
-            5 => HandlerKind::Load,
-            6 => HandlerKind::Unload,
-            7 => HandlerKind::PlayerConnect,
-            8 => HandlerKind::PlayerDisconnect,
-            9 => HandlerKind::MapStart,
-            10 => HandlerKind::MapEnd,
-            11 => HandlerKind::EventPre,
-            12 => HandlerKind::CommandListener,
-            13 => HandlerKind::EntityCreated,
-            14 => HandlerKind::EntitySpawned,
-            15 => HandlerKind::EntityDeleted,
-            16 => HandlerKind::PlayerAuthorized,
-            17 => HandlerKind::Export,
-            18 => HandlerKind::TakeDamage,
-            19 => HandlerKind::EntityOutput,
-            20 => HandlerKind::CheckTransmit,
-            21 => HandlerKind::ClientUserMessage,
-            22 => HandlerKind::RestartNotice,
-            23 => HandlerKind::NoticeCancelled,
-            24 => HandlerKind::ServerStopping,
-            _ => return None,
-        })
-    }
 }
 
 /// Return codes of handler functions.
@@ -236,6 +270,34 @@ pub struct RawCall {
     pub reply_ud: *mut c_void,
 }
 
+impl RawCall {
+    /// A call of `kind` with nothing in it: no caller (the console), no
+    /// player, no event, no payload.
+    pub fn new(kind: HandlerKind) -> RawCall {
+        RawCall {
+            kind: kind as u32,
+            caller_slot: -1,
+            argv: core::ptr::null(),
+            argc: 0,
+            arg_string: Str::EMPTY,
+            from_chat: false,
+            silent: false,
+            event: core::ptr::null_mut(),
+            event_name: Str::EMPTY,
+            payload: Bytes::EMPTY,
+            player_slot: -1,
+            reload: false,
+            error: Str::EMPTY,
+            entity: core::ptr::null_mut(),
+            extra: core::ptr::null_mut(),
+            delay: 0.0,
+            result: HOOK_CONTINUE,
+            reply: None,
+            reply_ud: core::ptr::null_mut(),
+        }
+    }
+}
+
 pub type HandlerFn = unsafe extern "C" fn(call: *mut RawCall) -> i32;
 
 #[repr(C)]
@@ -254,7 +316,7 @@ pub struct HandlerDesc {
     pub who: u32,
 }
 
-/// `HandlerDesc::who` for commands.
+/// `HandlerDesc::who` for commands: anyone, players only, the console only.
 pub const WHO_ANY: u32 = 0;
 pub const WHO_PLAYER: u32 = 1;
 pub const WHO_CONSOLE: u32 = 2;
@@ -296,6 +358,16 @@ pub struct PluginDescriptor {
 
 /// Signature of the exported entry point.
 pub type EntryFn = unsafe extern "C" fn(host: *const HostApi, plugin_id: u32) -> *const PluginDescriptor;
+
+/// Player slots: 0..MAX_PLAYERS. A player's controller is entity `slot + 1`.
+pub const MAX_PLAYERS: usize = 64;
+
+/// What `entity_handle` returns for no entity (and an empty handle field holds).
+pub const INVALID_ENTITY_HANDLE: u32 = u32::MAX;
+
+/// SteamID64 of the first individual account (`[U:1:0]`): a SteamID64 is
+/// this plus the account id.
+pub const STEAMID64_BASE: u64 = 76_561_197_960_265_728;
 
 /// Chat/HUD destinations for `print`.
 pub const DEST_CONSOLE: i32 = 0;
@@ -560,8 +632,9 @@ pub struct HostApi {
     pub plugins_info: unsafe extern "C" fn(sink: Sink, ud: *mut c_void),
 
     // --- the supervisor ---
-    /// `SERVER_*` operation with a JSON payload; results that carry data go
-    /// to `sink` (JSON). Returns `SERVER_OK`, `SERVER_QUEUED`, ...
+    /// `SERVER_*` operation with a JSON payload (`server::ServerRequest`);
+    /// results that carry data go to `sink` (JSON). Returns `SERVER_OK`,
+    /// `SERVER_QUEUED`, ...
     pub server: unsafe extern "C" fn(plugin: u32, op: u32, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32,
     /// True while csrs itself is unloading (the server is shutting down): the
     /// game world may already be torn down.
@@ -571,8 +644,47 @@ pub struct HostApi {
     /// (`MODES_ACTIVE`); nothing if there is none. Answers are cached for the
     /// current tick, so menus asking it in every tile cost one call per plugin.
     pub modes: unsafe extern "C" fn(query: u32, except: Str, sink: Sink, ud: *mut c_void),
+
+    // --- the plugin itself ---
+    /// The plugin's id: its file or folder name in `plugins/`. It names the
+    /// plugin's settings' console variables (`manifest::setting_convar`) and
+    /// the events it publishes.
+    pub plugin_key: unsafe extern "C" fn(plugin: u32, sink: Sink, ud: *mut c_void),
 }
 
 /// `HostApi::modes` queries.
 pub const MODES_BUSY: u32 = 0;
 pub const MODES_ACTIVE: u32 = 1;
+
+/// Exports of a game-mode plugin (`csrs::modes`): payload `()`, reply `bool`.
+/// Is its mode running?
+pub const MODE_ACTIVE_EXPORT: &str = "mode_active";
+/// Is it in the middle of something that must not be interrupted (a match being played)?
+pub const MODE_BUSY_EXPORT: &str = "mode_busy";
+/// Payload: the reason (`String`); reply: whether the mode is off afterwards.
+pub const MODE_STOP_EXPORT: &str = "mode_stop";
+
+#[cfg(all(test, feature = "serde"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handler_kinds_number_and_name_once() {
+        for (i, k) in HandlerKind::ALL.iter().enumerate() {
+            assert_eq!(*k as u32, i as u32 + 1, "numbered in order");
+            assert_eq!(HandlerKind::from_u32(*k as u32), Some(*k));
+            assert!(HandlerKind::ALL[..i].iter().all(|o| o.name() != k.name()), "{} named twice", k.name());
+        }
+        assert_eq!(HandlerKind::from_u32(0), None);
+        assert_eq!(HandlerKind::from_u32(HandlerKind::ALL.len() as u32 + 1), None);
+        assert_eq!(HandlerKind::Named.name(), "handler");
+    }
+
+    #[test]
+    fn gated_functions_are_capabilities() {
+        for (cap, funcs) in manifest::GATED {
+            assert!(manifest::capability(cap).is_some(), "{cap}");
+            assert!(!funcs.is_empty());
+        }
+    }
+}
