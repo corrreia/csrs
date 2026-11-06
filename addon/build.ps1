@@ -48,7 +48,7 @@ foreach ($s in (Get-ChildItem -Path (Join-Path $content "panorama") -Recurse -In
 }
 
 $ok = $true
-foreach ($f in @("panorama\layout\custom_game\csrs_ui.vxml_c", "panorama\styles\custom_game\csrs_ui.vcss_c", "panorama\styles\custom_game\csrs_ui_gen.vcss_c")) {
+foreach ($f in @("panorama\layout\custom_game\csrs_ui.vxml_c", "panorama\styles\custom_game\csrs_ui.vcss_c", "panorama\styles\custom_game\csrs_ui_gen.vcss_c", "panorama\styles\custom_game\csrs_brand.vcss_c")) {
     $p = Join-Path $game $f
     if (Test-Path $p) { Write-Output ("OK      {0} ({1} bytes)" -f $f, (Get-Item $p).Length) }
     else { Write-Output "MISSING $f"; $ok = $false }

@@ -219,7 +219,9 @@ fn hud_clicked(ctx: &mut Ctx, click: HudClick) {
     let _ = ctx;
 }
 
-/// Dumps a custom HUD's networked state: `cr_hudread <layout> [slot]`.
+/// Dumps a custom HUD's networked state: `cr_hudread <layout> [slot]`, as the
+/// HUD dump `tools/panorama/preview.py` reads (the same lines as the uitest
+/// plugin's `cr_uitest_read`).
 #[command("hudread", permission = "demo.hp", usage = "<layout> [slot]", min_args = 1)]
 fn hudread(ctx: &mut Ctx, args: Args) -> CmdResult {
     use csrs::schema::*;
@@ -235,17 +237,22 @@ fn hudread(ctx: &mut Ctx, args: Args) -> CmdResult {
         if s.has_classes().is_empty() && s.dialog_variable_strings().is_empty() {
             continue;
         }
-        ctx.reply(format!("[slot {i}] capture={}", s.input_capture_enabled()));
+        ctx.reply(format!("hud slot {i} begin (slots: {})", e.player_layout_states().iter().count()));
+        ctx.reply(format!("capture = {}", s.input_capture_enabled()));
         let on: Vec<String> = s
             .has_classes()
             .iter()
             .filter(|c| c.class_status().0 == 1)
             .map(|c| format!("#{}.{}", name(&panels, c.panel_id_index()), name(&classes, c.class_name_index())))
             .collect();
-        ctx.reply(format!("  classes on: {}", on.join(" ")));
-        for d in s.dialog_variable_strings().iter().filter(|d| d.is_set()) {
-            ctx.reply(format!("  {} = {:?}", name(&vars, d.dialog_variable_index()), d.value()));
+        // A few per line: console lines are cut when they get long.
+        for chunk in on.chunks(8) {
+            ctx.reply(format!("on: {}", chunk.join(" ")));
         }
+        for d in s.dialog_variable_strings().iter().filter(|d| d.is_set()) {
+            ctx.reply(format!("var {} = {:?}", name(&vars, d.dialog_variable_index()), d.value()));
+        }
+        ctx.reply(format!("hud slot {i} end"));
     }
     Ok(())
 }

@@ -3,6 +3,7 @@
 #   - the workspace builds and its unit tests pass
 #   - every bundled and example plugin passes `csrs check` (manifest, capabilities,
 #     compiles) and its own tests against the fake server (`csrs test`)
+#   - the addon's generated files are current (addon/make_layout.py changes nothing)
 #   - the Python tools' tests (Panorama compiler, gamedata checker, upstream watch,
 #     public check) and the public check itself (no keys, private addresses or
 #     personal paths in the tracked files)
@@ -33,6 +34,12 @@ for p in plugins/* examples/plugins/*; do
     "$CSRS" test "$p" -- --quiet >/dev/null 2>&1 || failed+=("test $p")
   fi
 done
+
+step "addon: the committed generated files are what addon/make_layout.py writes"
+gen=(addon/panorama/layout/custom_game/csrs_ui.xml addon/panorama/styles/custom_game/csrs_ui_gen.css addon/ui_classes.txt addon/build_id.txt)
+before=$(cat "${gen[@]}" | sha1sum)
+python3 addon/make_layout.py
+[ "$(cat "${gen[@]}" | sha1sum)" = "$before" ] || { echo "stale: commit what make_layout.py wrote"; failed+=("addon generated files"); }
 
 step "python tools"
 python3 -m unittest discover -s tools/panorama -p 'test_*.py'

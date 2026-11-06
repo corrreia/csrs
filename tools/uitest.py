@@ -33,6 +33,8 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "panorama"))
+from preview import parse_dump  # noqa: E402
 
 
 def local_mk_host() -> str:
@@ -56,7 +58,9 @@ API = "http://127.0.0.1:27080/api"
 PLUGINS_DIR = INSTANCE + "/plugins"
 CSRS = "runuser -u cs2server -- csrs server --home %s" % CSRS_HOME
 
-TABS, CHIPS, TILES, ROWS, ROW_ACTIONS, GRID_ROWS, GRID_COLS, TOASTS, VOTE_OPTS = 6, 8, 8, 10, 2, 8, 4, 4, 5
+with open(os.path.join(HERE, "..", "addon", "vocab.json")) as f:
+    POOLS = json.load(f)["pools"]
+TABS, CHIPS, TILES, ROWS, GRID_ROWS, GRID_COLS, TOASTS = (POOLS[k] for k in ("tabs", "chips", "tiles", "rows", "grid_rows", "grid_cols", "toasts"))
 
 
 # ---------------------------------------------------------------------------
@@ -162,21 +166,11 @@ class Server:
     def read(self, *before: str) -> State:
         """Runs console commands, then reads the slot's HUD state back."""
         self.steps += 1
-        out = console(*before, "cr_uitest_read %d" % self.slot, until="uitest-read slot %d end" % self.slot)
-        m = re.search(r"uitest-read slot %d begin[^\n]*\n(.*)uitest-read slot %d end" % (self.slot, self.slot), out, re.S)
-        if not m:
+        out = console(*before, "cr_uitest_read %d" % self.slot, until="hud slot %d end" % self.slot)
+        d = parse_dump(out, self.slot)
+        if d is None:
             raise RuntimeError("no answer from cr_uitest_read (is the uitest plugin loaded?)\n" + out[-600:])
-        classes: set[str] = set()
-        texts: dict[str, str] = {}
-        for line in m.group(1).splitlines():
-            line = line.strip()
-            if line.startswith("on: "):
-                classes.update(line[4:].split())
-            else:
-                v = re.match(r'var (\w+) = "(.*)"$', line)
-                if v:
-                    texts[v.group(1)] = v.group(2).encode().decode("unicode_escape").encode("latin1").decode("utf-8", "replace") if "\\" in v.group(2) else v.group(2)
-        return State(classes, texts)
+        return State(set(d["classes"]), d["vars"])
 
     def click(self, *buttons: str) -> State:
         if self.verbose:
@@ -928,12 +922,11 @@ def main() -> int:
     taken = {p["slot"] for p in players}
     # The HUD entity has one state per slot the server can have. Players take the
     # lowest free slot, so the highest one is the least likely to be joined into.
-    out = console("cr_uitest_read 0", until="uitest-read slot 0 end")
-    m = re.search(r"\(slots: (\d+)\)", out)
-    if not m:
+    d = parse_dump(console("cr_uitest_read 0", until="hud slot 0 end"))
+    if d is None:
         print("no answer from cr_uitest_read: is the uitest plugin loaded (examples/plugins/uitest)?")
         return 2
-    count = int(m.group(1))
+    count = d["slots"]
     slot = a.slot if a.slot is not None else next((i for i in range(count - 1, 0, -1) if i not in taken), -1)
     if slot < 0 or slot >= count:
         print("no free player slot to test on (the server has %d)" % count)

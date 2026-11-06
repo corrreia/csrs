@@ -464,7 +464,9 @@ fn uitest_settings(ctx: &mut Ctx) -> CmdResult {
 
 /// `cr_uitest_read <slot>`: what the kit's HUD entity holds for a slot, read
 /// back from the entity itself (the networked state a client would get): the
-/// classes that are on (`#panel.class`) and the texts (`name = "value"`).
+/// classes that are on (`#panel.class`) and the texts (`var name = "value"`),
+/// as the HUD dump `tools/panorama/preview.py` parses (`parse_dump`; the demo
+/// plugin's `cr_hudread` writes the same).
 #[command("uitest_read", usage = "<slot>", who = "console", min_args = 1)]
 fn uitest_read(ctx: &mut Ctx, args: Args) -> CmdResult {
     use csrs::hud::Hud;
@@ -478,7 +480,7 @@ fn uitest_read(ctx: &mut Ctx, args: Args) -> CmdResult {
     let name = |v: &[String], i: u16| v.get(i as usize).cloned().unwrap_or_else(|| format!("?{i}"));
     // The entity has a state per player slot the server can have: a slot past
     // that doesn't exist, and nothing can be drawn for it.
-    ctx.reply(format!("uitest-read slot {slot} begin (slots: {})", e.player_layout_states().iter().count()));
+    ctx.reply(format!("hud slot {slot} begin (slots: {})", e.player_layout_states().iter().count()));
     if let Some(s) = e.player_layout_states().iter().nth(slot) {
         ctx.reply(format!("capture = {}", s.input_capture_enabled()));
         // A few per line: console lines are cut when they get long.
@@ -495,7 +497,7 @@ fn uitest_read(ctx: &mut Ctx, args: Args) -> CmdResult {
             ctx.reply(format!("var {} = {:?}", name(&vars, d.dialog_variable_index()), d.value()));
         }
     }
-    ctx.reply(format!("uitest-read slot {slot} end"));
+    ctx.reply(format!("hud slot {slot} end"));
     Ok(())
 }
 
