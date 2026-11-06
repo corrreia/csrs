@@ -61,7 +61,9 @@ game thread adds one to a frame counter every frame; the supervisor reads it.
 A heartbeat sent from a background thread would keep coming while the game
 thread is stuck; this one can't. The page also carries the game thread's id
 (for hang dumps), the phase (loading, running, changing map, hibernating,
-stopping; the shim hooks `ServerHibernationUpdate`), the map and player counts.
+stopping; the shim hooks `ServerHibernationUpdate`) and the player counts.
+Every field is a single atomic, so a game that dies mid-write can't leave the
+supervisor waiting on it; both sides refuse a page of another version.
 
 | Core → supervisor | When |
 |---|---|
@@ -101,24 +103,34 @@ root. Without `$CSRS_LINK` the core loads no plugins.
 
 The core's paths split in two: the **install root** (`addons/csrs`, a link to
 the package: `bin/`, `gamedata/`, `sdk/`) and the **data root**
-(`$CSRS_DATA`). Package versions sit side by side: `csrs.so` stays pinned in
+(`$CSRS_DATA`). What both sides know about these files (the instance folder,
+where a plugin's store and settings are, backup names, the package layout,
+the crash report format) is stated once, in `csrs_ipc::layout`. Package versions sit side by side: `csrs.so` stays pinned in
 memory while running, so switching `current` never affects the running
 server; the next start loads the new one. Details: [server-admin.md](server-admin.md#the-server-home).
 
 ## The supervisor inside
 
-One thread owns all state (`supervisor::Sup`). Everything else sends it events
-over a channel: the game's output (a thread reads the pty), the game's exit
-(a thread waits on the child), link messages, API and control-socket requests,
-background jobs (update checks, SteamCMD, builds, backups, gdb dumps). Every
-250 ms it does its periodic work: heartbeat and hang checks, the stop
-sequence, planned restarts and notices, schedules, update checks, extensions,
-backups. std threads throughout, no async runtime.
+One thread owns all state (`supervisor::Sup`, split by feature into
+`supervisor/{process,core_link,planner,updates,handoff,requests,status,state}.rs`).
+Everything else sends it events over a channel: the game's output (a thread
+reads the pty), the game's exit (a thread waits on the child), link messages,
+API and control-socket requests, background jobs (update checks, SteamCMD,
+builds, the preflight with its gamedata scan, package installs, backups, gdb
+dumps). The main loop never waits on any of them. Every 250 ms it does its
+periodic work: heartbeat and hang checks, the stop sequence, planned restarts
+and notices, schedules, update checks, extensions, backups. std threads
+throughout, no async runtime.
+
+The API's routes are one table (`routes.rs`: method, path, scopes, handler,
+description): it decides who may call each route and generates the
+supervisor's half of `/api/openapi.json`. Every other `/api/...` path is the
+core's, forwarded over the link.
 
 - **Starting**: `[plugins] build_before_start` builds everything first (the
   supervisor stays responsive meanwhile, state `building`), then the
-  preflight: the package links, the Metamod line in `gameinfo.gi`,
-  MultiAddonManager's cfg, gamedata. The game gets a pty of its own, its own
+  preflight on a job thread: the package links, the Metamod line in
+  `gameinfo.gi`, MultiAddonManager's cfg, gamedata. The game gets a pty of its own, its own
   session, a clean environment (`LD_LIBRARY_PATH`, `$CSRS_*`) and
   `+servercfgfile csrs-<name>/server.cfg`.
 - **Watching**: no `hello` within `startup` → `csrs.not_loaded`; the frame
@@ -261,7 +273,10 @@ own events and those the core forwards. Extensions read it from
 stopped, so nothing is lost when an extension restarts. A managed extension is
 a separate process the supervisor starts with its own token (scoped by
 `allow`), its config as JSON and a state folder; crates/csrs-ext is the client
-library the bundled extensions (`extensions/`) are written with.
+library the bundled extensions (`extensions/`) are written with. The event
+wire format, the types csrs publishes with their bodies, the type filter and
+the environment an extension gets live in `csrs_ipc::event`, so the
+supervisor, the core and the extensions share one definition.
 
 ## The bundle and instances
 

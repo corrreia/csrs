@@ -24,24 +24,27 @@ extensions, never built into the supervisor. The references are
 
 | Primitive | What it is for |
 |---|---|
-| `csrs_ext::Client::from_env()` | connects using what the supervisor passes: the API address, the extension's token (`CSRS_TOKEN`), its name, the instance, its config and its state folder |
-| `client.run(&["server.crashed", "match.*"], \|event\| ..)` | the event loop: server-sent events from `/api/events`, reconnects by itself and continues after the last event handled (kept in the state folder), so every event arrives at least once. Return `Err` to have it retried a few times. The admin's `events = [...]` in csrs.toml wins over the types passed here |
-| `Event` | `kind` (`server.crashed`, `match.ended`...), `seq`, `body`; helpers `text`, `number`, `flag`, `plugin()`, `map()`, `reason()`, `report()`, `namespace()` |
-| `csrs_ext::summary::describe(&event)` | title, text, fields and severity for every event type, so all notifiers say the same thing. Add new event types there, not in each extension |
+| `let (client, cfg): (Client, Config) = csrs_ext::start()` | every `main` starts with it: the client from what the supervisor passes (the API address, the extension's token, its name, the instance, its config and its state folder; `csrs_ipc::event::env`) and the `config` table as your struct; a setup error is logged and exits 2. `csrs_ext::stop(err)` ends it after `run` (exit 1, the supervisor restarts it); `.or_exit()` for other setup steps |
+| `client.run(&["server.crashed", "match.*"], \|event\| ..)` | the event loop: server-sent events from `/api/events`, reconnects by itself and continues after the last event handled (kept in the state folder), so every event arrives at least once. Return `Err` to have it retried a few times. The admin's `events = [...]` in csrs.toml wins over the types passed here; `from_start = true` there starts a first run from the oldest event kept |
+| `Event` | `kind` (`server.crashed`, `match.ended`...), `seq`, `body`; helpers `text`, `number`, `flag`, `lookup("a.b")`, `plugin()`, `map()`, `reason()`, `report()`, `namespace()`; `body_as::<event::ServerCrashed>()` and the other body structs, `event::kind::*` for the types csrs publishes |
+| `csrs_ext::summary::describe(&event)` | title, text, fields and severity for every event type, so all notifiers say the same thing; the only place severity is decided (alert levels, who gets pinged, the panel's colours). Add new event types there, not in each extension. `summary::NOTABLE`: the types notifiers subscribe to by default |
 | `client.config::<T>()` | the `config = {...}` table from csrs.toml as your struct (`#[serde(default)]`, a default for everything) |
-| `client.secret("key")` | a config value that names a file in `secrets/`: tokens, webhook URLs, passwords. Never put secrets in csrs.toml itself |
+| `client.secret("key")` / `optional_secret("key")` | a config value that names a file in `secrets/`: tokens, webhook URLs, passwords. Never put secrets in csrs.toml itself |
+| `client.load_state::<T>(name)` / `save_state` | a JSON file in the state folder, written atomically; one that can't be read is set aside, never overwritten |
+| `csrs_ext::http::Http`, `with_retries`, `Reply::into_result("Service")` | calls to outside services: retries 429/5xx as the service asks (`Retry-After`), within a time budget; a non-2xx answer as an error |
+| `csrs_ext::server::{listen, serve}` | a small HTTP server for extensions that listen (metrics, a panel) |
 | `client.get` / `client.post` / `status` / `hold` / `release` | the API, limited to the token's scopes |
-| `csrs_ext::log` | a line in the supervisor's log under the extension's name |
+| `csrs_ext::log` | a line in the supervisor's log under the extension's name (the supervisor adds the name) |
 | `csrs_ext::glob` | the same glob matching the supervisor uses for event types (it lives in `csrs-ipc`) |
 
 Scopes for `allow`: `events`, `status`, `actions` (or `actions:<plugin>.*`),
 `hold`, `restart`, `console` and `admin`. Ask for the fewest that work.
 
-Event types: the supervisor's `server.*` (`starting`, `started`, `stopped`,
-`crashed`, `hung`, `not_started`), `csrs.not_loaded`, `plugin.quarantined`,
-`restart.*`, `update.*`, `gamedata.fixed`, `upgrade.*`, `backup.created`; from the game
-`player.connected` / `player.disconnected`, `map.started`, `plugin.loaded` /
-`plugin.failed`; and whatever plugins publish as `<plugin>.<kind>`.
+Event types: `csrs_ipc::event::kind` lists every one csrs publishes (the
+supervisor's `server.*`, `csrs.not_loaded`, `plugin.quarantined`,
+`restart.*`, `update.*`, `upgrade.*`, `gamedata.fixed`, `backup.created`;
+from the game `player.*`, `map.started`, `plugin.loaded` / `plugin.failed`)
+with its body struct; plugins publish `<plugin>.<kind>` with bodies of their own.
 
 ## Rules
 
@@ -64,8 +67,9 @@ Event types: the supervisor's `server.*` (`starting`, `started`, `stopped`,
 1. Copy the closest one in `extensions/`: `csrs-webhook` (the smallest),
    `csrs-ntfy`, `csrs-discord`, `csrs-prometheus` (it serves HTTP) or
    `csrs-panel` (a web UI proxying the API).
-2. Add it to the workspace `members` in `Cargo.toml`, write its `README.md`,
-   and add a row to the table in `extensions/README.md`.
+2. Add it to the workspace `members` in `Cargo.toml` with a
+   `[profile.release.package.csrs-<name>]` block like the others, write its
+   `README.md`, and add a row to the table in `extensions/README.md`.
 3. Build it with `cargo build --release -p csrs-<name>` and run its tests with
    `cargo test -p csrs-<name>`.
 4. On the dev server, copy the binary to

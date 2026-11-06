@@ -29,7 +29,6 @@ impl Console {
         Console { dir, inner: Mutex::new(Inner { lines: VecDeque::new(), next: 1, day: String::new(), file: None }), cond: Condvar::new() }
     }
 
-    /// Adds a line; returns its number.
     pub fn push(&self, raw: &str) -> u64 {
         let line = crate::util::strip_ansi(raw);
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());

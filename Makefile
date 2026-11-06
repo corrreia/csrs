@@ -98,6 +98,8 @@ $(BIN)/csrs.so: $(OBJS) rust shim/exports.map
 
 SDK_CRATES := csrs csrs-abi csrs-macros csrs-util
 
+# The package layout the supervisor reads is stated in crates/csrs-ipc/src/layout.rs
+# (`package`): keep the two in step.
 package: $(BIN)/csrs.so cli
 	@mkdir -p $(PKG)/metamod $(PKG)/csrs/gamedata $(PKG)/csrs/sdk $(PKG)/csrs/plugins
 	cp shim/csrs.vdf $(PKG)/metamod/csrs.vdf
@@ -124,7 +126,8 @@ deploy-all: all cli
 	ssh $(DEPLOY_HOST) 'rm -rf /tmp/csrs-deploy && mkdir -p /tmp/csrs-deploy'
 	tar -C $(OUT) -cf - package | ssh $(DEPLOY_HOST) 'tar -C /tmp/csrs-deploy -xf - && chown -R $(DEPLOY_USER): /tmp/csrs-deploy'
 	scp -q target/release/csrs $(DEPLOY_HOST):/tmp/csrs-deploy/csrs
-	ssh $(DEPLOY_HOST) 'systemctl stop $(DEPLOY_UNIT); install -m 755 /tmp/csrs-deploy/csrs /usr/local/bin/csrs && runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) install --no-game --package /tmp/csrs-deploy/package; systemctl start $(DEPLOY_UNIT)'
+	# The supervisor starts again even when the install failed; make fails then.
+	ssh $(DEPLOY_HOST) 'systemctl stop $(DEPLOY_UNIT); install -m 755 /tmp/csrs-deploy/csrs /usr/local/bin/csrs && runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) install --no-game --package /tmp/csrs-deploy/package; s=$$?; systemctl start $(DEPLOY_UNIT); exit $$s'
 
 deploy-supervisor: cli
 	scp -q target/release/csrs $(DEPLOY_HOST):/tmp/csrs.new

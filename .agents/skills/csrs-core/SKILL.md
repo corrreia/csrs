@@ -33,8 +33,9 @@ lost in a crash, and keeps running while the game is down.
 | plugin loading, hot reload, dependencies, capabilities | `crates/csrs-core/src/plugins.rs`; manifests in `crates/csrs-build` |
 | permissions | `crates/csrs-perms` (pure Rust) |
 | process control, crashes, restarts, updates, builds, backups, API, events, extensions | `crates/csrs-server` (one main-loop thread owns `Sup`, everything else sends it events) |
-| a supervisor ↔ core message | `FromCore` / `ToCore` in `crates/csrs-ipc`, handled in `csrs-core/src/link.rs` and `csrs-server/src/supervisor.rs` |
-| an API route | `csrs-server/src/api.rs` + its entry in `openapi.rs` (`ROUTES`); plugin routes come from actions |
+| a supervisor ↔ core message | `FromCore` / `ToCore` in `crates/csrs-ipc`, handled in `csrs-core/src/link.rs` and `csrs-server/src/supervisor/` |
+| a file both sides know, an event type, what extensions get | `crates/csrs-ipc` (`layout`, `event`, `api`) |
+| an API route | its row in `csrs-server/src/routes.rs` (method, path, scopes, handler, description: auth and `/api/openapi.json` come from it) and its handler in `api.rs`; plugin routes come from actions |
 | gamedata checks and the feed | `crates/csrs-gamedata` |
 
 ## Invariants: break one and something breaks in production

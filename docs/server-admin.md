@@ -95,7 +95,13 @@ disposable: `csrs server install` puts it back.
 Every key has a default; an empty file is a working setup. `csrs server config`
 prints all of them, `csrs server check` refuses bad values with the reason
 (unknown keys are refused too, so typos don't go unnoticed). Durations are
-written `"15s"`, `"5m"`, `"2h30m"`, `"1d"`; `""` or `"off"` turns a limit off.
+written `"15s"`, `"5m"`, `"2h30m"`, `"1d"` (a bare number is seconds); `""`,
+`"off"` or `"never"` turns a limit off: `startup` never gives up on csrs,
+`stop_grace` waits for the game to quit by itself, `plugins.timeout` waits for
+every build, `max_wait` waits as long as it takes. Keys an older csrs.toml may
+still set but nothing reads (`[updates.cs2] channel`, `[updates.csrs] window`,
+`validate`, `if_csrs_broken`, `[crashes.safe_mode] of_last`) load fine and
+are noted by `csrs server check` and in the log.
 
 | Section | Keys (default) |
 |---|---|
@@ -103,18 +109,18 @@ written `"15s"`, `"5m"`, `"2h30m"`, `"1d"`; `""` or `"off"` turns a limit off.
 | `[server]` | `name` (`"main"`: the instance, and the `server` permission context), `ip` (`"0.0.0.0"`), `port` (27015), `maxplayers` (16), `map` (`"de_dust2"`: the first start), `restore_map` (true: after a restart, the map that was running), `args` (`[]`: anything else for the command line), `gslt` (`"gslt"`: file in secrets/ with the Game Server Login Token), `web_api_key` (`"webapi"`: file in secrets/, `-authkey` for workshop maps), `env` (`{}`), `no_hibernation` (true: `sv_hibernate_when_empty 0`), `round_backups` (true: `-allow_round_backup_files`, which CS2 needs since 2026-10-14 to write the round backups match's `!restore` uses) |
 | `[addons]` | `client` (`["3810441827"]`, the csrs UI addon: workshop items every player downloads), `server` (`[]`: items the server mounts), `extra` (more lines for MultiAddonManager's cfg) |
 | `[watchdog]` | `startup` (`"3m"`: csrs must connect within this), `hang` (`"15s"`: no frame for this long = hung), `map_change` (`"5m"`: the limit while a map loads), `stop_grace` (`"30s"`: after `quit`, before SIGTERM), `backoff` (`["5s", "15s", "1m", "5m"]`: waits between restarts after crashes), `hang_dump` (`"auto"`: gdb if installed, then the crash handler; `"gdb"`, `"signal"`, `"off"`) |
-| `[crashes]` | `quarantine` (`{ enabled = true, crashes = 2, of_last = 3, within = "1h" }`), `rollback_after_upgrade` (`"1h"`), `safe_mode` (`{ enabled = true, crashes = 3, within = "10m" }`), `vanilla_fallback` (true), `reset_after` (`"1h"`), `keep_reports` (50) |
+| `[crashes]` | `quarantine` (`{ enabled = true, crashes = 2, of_last = 3, within = "1h" }`), `rollback_after_upgrade` (`"1h"`), `safe_mode` (`{ enabled = true, crashes = 3, within = "10m" }`), `vanilla_fallback` (true), `reset_after` (`"1h"`), `keep_reports` (50: crash reports and hang dumps kept, and crashes in the history) |
 | `[restart]` | `schedule` (`[]`, e.g. `[{ at = "05:00", when = "empty", max_wait = "2h" }]`), `max_hold` (`"3h"`: how long holds may delay a restart), `notice` (`["5m", "1m", "30s", "10s"]`: what players are told before a planned restart) |
 | `[updates.cs2]` | `check_every` (`"5m"`), `policy` (`"when_empty"`; `asap`, `when_free`, `window`, `manual`), `window` (`""`, for `policy = "window"`: `"04:00-07:00"`), `max_wait` (`"2h"`), `validate` (false), `if_csrs_broken` (`"vanilla"`: keep CS2 running without csrs; or `"stop"`) |
-| `[updates.csrs]` | `policy` and `max_wait`: when an upgrade restarts the server (`upgrade --when` overrides it); `channel` (`""`): a release manifest to install new versions from (below); `check_every` (`"5m"`) |
+| `[updates.csrs]` | `policy` (`"when_empty"`; `asap`, `when_free`, `manual`) and `max_wait` (`"2h"`): when an upgrade restarts the server (`upgrade --when` overrides it); `channel` (`""`): a release manifest to install new versions from (below); `check_every` (`"5m"`) |
 | `[versions]` | `metamod` (`"2.0.0-git1483"`), `multiaddonmanager` (`"1.7.2"`), `multiaddonmanager_runtime` (`"steamrt3"`), `keep` (3 csrs versions kept) |
 | `[steamcmd]` | `app` (730), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
 | `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token) |
-| `[plugins]` | `watch` (true: rebuild and reload on change), `build_before_start` (true), `cargo` (`""`: ~/.cargo/bin/cargo, then PATH), `strip` (false: no debug info, smaller but backtraces lose file:line), `priority` (`"idle"`; `low`, `normal`: how builds compete with the game for the CPU), `timeout` (`"15m"`) |
+| `[plugins]` | `watch` (true: rebuild and reload on change), `build_before_start` (true), `start_with_last_builds` (true: when every plugin has a build from before, start with those and rebuild behind; each hot-reloads when ready), `cargo` (`""`: ~/.cargo/bin/cargo, then PATH), `strip` (false: no debug info, smaller but backtraces lose file:line), `priority` (`"idle"`; `low`, `normal`: how builds compete with the game for the CPU), `timeout` (`"15m"`) |
 | `[gamedata]` | `feed` (`"https://gamedata.cssharp.dev/latest.json"`; `""` = never; a gamedata file's own `feeds` are tried first), `recheck` (`"30m"`: while signatures are broken, look at the feeds again and reload the plugins that got fixes; csrs's own fixes restart the server when it's empty; `"off"`) |
 | `[backups]` | `enabled` (true), `daily` (`"04:30"`), `keep_days` (7) |
 | `[logs]` | `keep_days` (14), `events_keep_days` (7) |
-| `[extensions.<name>]` | `enabled` (true), `run`, `events`, `allow`, `config`, `env` (below) |
+| `[extensions.<name>]` | `enabled` (true), `run`, `events`, `allow`, `from_start` (false), `config`, `env` (below) |
 | `[instances.<name>]` | another server from the same install: only what differs, e.g. `[instances.retake.server] port = 27016` (below) |
 
 What happens in game stays in the instance's `configs/core.toml`: command
@@ -292,10 +298,13 @@ routes answer in a few milliseconds.
 - **The supervisor**: `GET /api/supervisor` (status), `POST /api/supervisor/`
   `start`, `stop`, `restart` (`{"when", "in", "reason"}`), `cancel`, `update`
   (`{"check": true}`), `upgrade` (`{"from", "when"}`), `rollback`, `backup`,
-  `hold` / `release` (`{"id", "reason"}`), `exec` (`{"lines": [...], "wait", "until"}`),
-  `quarantine/release` (`{"plugin"}`), `plugins/build` (`{"key"}`);
+  `reload`, `hold` / `release` (`{"id", "reason"}`), `exec` (`{"lines": [...], "wait", "until"}`),
+  `quarantine/release` (`{"plugin"}`), `crashes/clear`, `plugins/build` (`{"key"}`),
+  `peer-update` / `peer-upgraded` (between instances of one install);
   `GET /api/supervisor/crashes`, `extensions`, `plugins`, `logs?n=200`,
-  `config`, `console` (server-sent events).
+  `config`, `console` (server-sent events). `GET /api/openapi.json` describes
+  every route with the scope it needs. A body that isn't JSON, or a value that
+  isn't valid (`"when": "emtpy"`, `"in": "soon"`), is refused (400).
 - **Events**: `GET /api/events?since=<seq>&types=server.*,update.*` (server-sent
   events), `/api/events/last`, `/api/events/recent?n=50`.
 
@@ -317,15 +326,16 @@ Everything that happens goes into the event log
 `server.started`, `server.stopped`, `server.crashed`, `server.hung`,
 `server.not_started`, `csrs.not_loaded`, `plugin.quarantined`,
 `restart.scheduled`, `restart.cancelled`, `restart.held`, `update.available`,
-`update.finished`, `gamedata.fixed`, `upgrade.finished`, `upgrade.rolled_back`, `backup.created`,
+`update.finished`, `gamedata.fixed`, `upgrade.available`, `upgrade.finished`,
+`upgrade.rolled_back`, `backup.created`,
 from the game `player.connected`, `player.disconnected`, `map.started`,
 `plugin.loaded`, `plugin.failed`, and what plugins publish as `<plugin>.<kind>`
 (`match.ended`). `csrs server events -f` follows it.
 
 **Extensions** are separate programs that react to events and call the API:
 notifications, alerting, metrics. A broken one can't take the supervisor down.
-csrs ships `csrs-webhook`, `csrs-discord`, `csrs-ntfy`, `csrs-alertmanager` and
-`csrs-prometheus` ([extensions/README.md](../extensions/README.md), each with
+csrs ships `csrs-webhook`, `csrs-discord`, `csrs-ntfy`, `csrs-alertmanager`,
+`csrs-prometheus` and `csrs-panel` ([extensions/README.md](../extensions/README.md), each with
 its own README). Enable one in csrs.toml:
 
 ```toml
@@ -342,9 +352,11 @@ Build the program (`cargo build --release -p csrs-discord`) and copy it to
 supervisor starts it with its token and config, restarts it with a backoff
 when it exits, and shows it in `csrs server extensions`. Scopes for `allow`:
 `events`, `status`, `actions` (or `actions:<plugin>.*`), `hold`, `restart`,
-`console`, `admin`. An extension that remembers where it stopped in the event
-log gets every event once it is back, even the ones from while it was
-restarting. Programs that run elsewhere use an admin token and
+`console`, `admin`. `events` decides which events it gets (globs; it overrides
+what the extension asks for). An extension that remembers where it stopped in
+the event log gets every event once it is back, even the ones from while it
+was restarting; on its very first run it starts from now, or with
+`from_start = true` from the oldest event the supervisor keeps. Programs that run elsewhere use an admin token and
 `GET /api/events` the same way.
 
 ## Plugin management

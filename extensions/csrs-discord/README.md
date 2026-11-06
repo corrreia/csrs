@@ -22,12 +22,15 @@ config = { webhook = "discord", mention = "123456789012345678" }
 |---|---|---|
 | `webhook` | | name of the secret file with the webhook URL (required) |
 | `mention` | `""` | pinged for serious events: a role id, `here`, `everyone`, or a raw mention (`<@user id>`) |
-| `mention_on` | `["server.crashed", "server.hung", "csrs.not_loaded", "upgrade.rolled_back"]` | event types that ping |
+| `mention_on` | the critical events (crashes, hangs, `csrs.not_loaded`, `server.not_started`, rollbacks, failed updates and upgrades) | event types (globs) that ping |
 | `username` | `csrs` | the webhook's display name |
 | `avatar_url` | `""` | |
 | `skip_fresh_starts` | `true` | no "server is up" message after a plain first start (still sent after a crash, update or planned restart) |
-| `types` | crashes, hangs, starts, `csrs.not_loaded`, quarantines, restarts, updates, upgrades, `match.ended` | event types (globs) |
 
+The events it gets by default: crashes, hangs, starts, `server.not_started`,
+`csrs.not_loaded`, quarantines, restarts, updates, upgrades, `match.ended`;
+`events` in its `[extensions.<name>]` entry chooses others.
 Messages are embeds coloured by severity (red: crash, freeze, failed update;
 orange: warnings; green: back up, updated; blue: everything else).
-Discord's rate limits are respected (it waits as long as Discord asks).
+Discord's rate limits are respected: it waits as long as Discord asks (up
+to half a minute; then the event is tried again a little later).
