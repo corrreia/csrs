@@ -46,7 +46,7 @@ pub use csrs_abi::ui::Action;
 /// Most tiles a window shows (more are left out: page them).
 pub use csrs_abi::ui::TILES;
 /// The menu folder for tiles that start a game mode (`MenuEntry::mode`).
-pub const MODES: &str = "modes";
+pub const MODES: &str = FOLDER_MODES;
 use csrs_abi::ui::{self as spec, *};
 use serde::Serialize;
 
@@ -130,7 +130,7 @@ pub fn start_action(p: Player, action: &str, args: &[&str]) -> bool {
 /// A click that opens the page of one of your plugin's action groups
 /// (`#[action(group = "maps")]`): the generated list of what the player may run.
 pub fn open_group(group: &str) -> Action {
-    Action { handler: format!("{CORE_ACTION_PREFIX}group_self"), payload: rmp_serde::to_vec(group).unwrap_or_default() }
+    Action::host(HOST_GROUP_SELF, rmp_serde::to_vec(group).unwrap_or_default())
 }
 
 /// A click that runs one of your plugin's `#[action]`s through the standard UI
@@ -138,12 +138,12 @@ pub fn open_group(group: &str) -> Action {
 /// the result): `ui::run_action("kick", &["#3"])`.
 pub fn run_action(action: &str, args: &[&str]) -> Action {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    Action { handler: format!("{CORE_ACTION_PREFIX}act_self"), payload: rmp_serde::to_vec(&(action, args)).unwrap_or_default() }
+    Action::host(HOST_ACT_SELF, rmp_serde::to_vec(&(action, args)).unwrap_or_default())
 }
 
 /// A click action that goes back to the hub (e.g. for your own back button).
 pub fn hub_action() -> Action {
-    Action { handler: format!("{CORE_ACTION_PREFIX}hub"), payload: rmp_serde::to_vec(&()).unwrap_or_default() }
+    Action::host(HOST_HUB, rmp_serde::to_vec(&()).unwrap_or_default())
 }
 
 // ---------------------------------------------------------------------------
@@ -164,17 +164,11 @@ pub enum Accent {
 }
 
 impl Accent {
+    #[cfg(test)]
+    const ALL: [Accent; ACCENTS.len()] = [Accent::Teal, Accent::Blue, Accent::Orange, Accent::Red, Accent::Purple, Accent::Green, Accent::Gold, Accent::Grey];
+    /// The wire name: the variants are in [`ACCENTS`]' order.
     fn name(self) -> &'static str {
-        match self {
-            Accent::Teal => "teal",
-            Accent::Blue => "blue",
-            Accent::Orange => "orange",
-            Accent::Red => "red",
-            Accent::Purple => "purple",
-            Accent::Green => "green",
-            Accent::Gold => "gold",
-            Accent::Grey => "grey",
-        }
+        ACCENTS[self as usize]
     }
 }
 
@@ -189,14 +183,11 @@ pub enum Tone {
 }
 
 impl Tone {
+    #[cfg(test)]
+    const ALL: [Tone; TONES.len()] = [Tone::Good, Tone::Bad, Tone::Warn, Tone::Info, Tone::Muted];
+    /// The wire name: the variants are in [`TONES`]' order.
     fn name(self) -> &'static str {
-        match self {
-            Tone::Good => "good",
-            Tone::Bad => "bad",
-            Tone::Warn => "warn",
-            Tone::Info => "info",
-            Tone::Muted => "muted",
-        }
+        TONES[self as usize]
     }
 }
 
@@ -207,11 +198,12 @@ fn tone(t: Option<Tone>) -> String {
 /// The wire name of a side's theme ("t", "ct").
 fn theme(side: Side) -> &'static str {
     match side {
-        Side::T => "t",
-        Side::Ct => "ct",
+        Side::T => THEME_T,
+        Side::Ct => THEME_CT,
     }
 }
 
+/// In [`POSITIONS`]' order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Position {
     Left,
@@ -220,12 +212,29 @@ pub enum Position {
     Right,
 }
 
+impl Position {
+    #[cfg(test)]
+    const ALL: [Position; POSITIONS.len()] = [Position::Left, Position::Center, Position::Right];
+    fn name(self) -> &'static str {
+        POSITIONS[self as usize]
+    }
+}
+
+/// In [`WINDOW_WIDTHS`]' order (overlays take the same names, [`OVERLAY_WIDTHS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Width {
     Small,
     #[default]
     Medium,
     Large,
+}
+
+impl Width {
+    #[cfg(test)]
+    const ALL: [Width; WINDOW_WIDTHS.len()] = [Width::Small, Width::Medium, Width::Large];
+    fn name(self) -> &'static str {
+        WINDOW_WIDTHS[self as usize]
+    }
 }
 
 /// Pictures available in the kit: the game's own images, and the ones the
@@ -236,17 +245,17 @@ impl Image {
     /// A weapon render: `"ak47"` or `"weapon_ak47"`, grenades, knives, `"c4"`, `"taser"`,
     /// `"ct_gloves"` / `"t_gloves"`.
     pub fn weapon(name: &str) -> String {
-        format!("w-{}", name.strip_prefix("weapon_").unwrap_or(name))
+        format!("{PICTURE_WEAPON}{}", name.strip_prefix("weapon_").unwrap_or(name))
     }
     /// A map screenshot: `"de_mirage"`, ... (official maps; `"random"` for a placeholder).
     pub fn map(name: &str) -> String {
-        format!("m-{name}")
+        format!("{PICTURE_MAP}{name}")
     }
     /// One of the game's UI icons (`panorama/images/icons/ui/<name>`, list in
     /// `addon/ui_icons.txt`): `"settings"`, `"player"`, `"ban_global"`, `"votekick"`,
     /// `"votechangelevel"`, `"servers"`, `"shield"`, `"trophy"`, `"timer"`, ...
     pub fn icon(name: &str) -> String {
-        format!("i-{name}")
+        format!("{PICTURE_ICON}{name}")
     }
     /// A picture from the server's own addon: `addon/panorama/images/custom_game/<name>.png`
     /// (see addon/README.md). On a tile it fills the tile, cropped like a map screenshot.
@@ -255,25 +264,24 @@ impl Image {
     /// picture is downloaded by every player and held uncompressed in video
     /// memory (width x height x 4 bytes), so keep them few and small.
     pub fn custom(name: &str) -> String {
-        format!("c-{name}")
+        format!("{PICTURE_CUSTOM}{name}")
     }
     /// The same, shown whole above the tile's caption (logos, things with transparency).
     pub fn custom_fit(name: &str) -> String {
-        format!("c-{name}@fit")
+        format!("{PICTURE_CUSTOM}{name}{PICTURE_FIT}")
     }
     /// A side's emblem, in colour (the game's T and CT marks).
     pub fn team(side: Side) -> String {
-        format!("f-{}", theme(side))
+        format!("{PICTURE_TEAM}{}", theme(side))
     }
     /// One of the game's own looping videos as a moving picture: `"linemap"`,
     /// `"speed_lines"`, `"blue"`, `"red"`, `"purple"`, `"pink_ct"`, `"pink_t"`,
-    /// `"digital_glitch"`, `"bonus"`, `"premier_loop"` (the list is in
-    /// addon/make_layout.py). Only the game's files can be played, not your own.
+    /// `"digital_glitch"`, `"bonus"`, `"premier_loop"` ([`GAME_VIDEOS`]). Only the game's files can be played, not your own.
     ///
     /// A video is decoded on every client for as long as it is on screen: use
     /// it in a menu, not in something that stays up during rounds.
     pub fn video(name: &str) -> String {
-        format!("v-{name}")
+        format!("{PICTURE_VIDEO}{name}")
     }
 }
 
@@ -380,10 +388,10 @@ impl Row {
     }
     /// Highlighted with the window's accent.
     pub fn primary_button(self, label: impl Into<String>, a: Action) -> Row {
-        self.styled_button(label, "primary", a)
+        self.styled_button(label, STYLE_PRIMARY, a)
     }
     pub fn danger_button(self, label: impl Into<String>, a: Action) -> Row {
-        self.styled_button(label, "danger", a)
+        self.styled_button(label, STYLE_DANGER, a)
     }
     fn styled_button(mut self, label: impl Into<String>, style: &str, a: Action) -> Row {
         self.0.actions.push(RowAction { label: label.into(), style: style.into(), action: Some(a) });
@@ -409,12 +417,12 @@ impl Cell {
         self
     }
     pub fn danger(mut self) -> Cell {
-        self.0.style = "danger".into();
+        self.0.style = STYLE_DANGER.into();
         self
     }
     /// The button that does it, in the window's colour.
     pub fn primary(mut self) -> Cell {
-        self.0.style = "primary".into();
+        self.0.style = STYLE_PRIMARY.into();
         self
     }
     pub fn on_click(mut self, a: Action) -> Cell {
@@ -581,11 +589,11 @@ impl Block {
     }
     /// The accent's colours: the button that does it.
     pub fn primary(mut self) -> Block {
-        self.0.tone = "primary".into();
+        self.0.tone = STYLE_PRIMARY.into();
         self
     }
     pub fn danger(mut self) -> Block {
-        self.0.tone = "danger".into();
+        self.0.tone = STYLE_DANGER.into();
         self
     }
     /// Colours by meaning (good, bad, warn, info, muted).
@@ -631,21 +639,11 @@ impl Window {
         self
     }
     pub fn position(mut self, p: Position) -> Window {
-        self.0.position = match p {
-            Position::Left => "left",
-            Position::Center => "center",
-            Position::Right => "right",
-        }
-        .into();
+        self.0.position = p.name().into();
         self
     }
     pub fn width(mut self, w: Width) -> Window {
-        self.0.width = match w {
-            Width::Small => "s",
-            Width::Medium => "m",
-            Width::Large => "l",
-        }
-        .into();
+        self.0.width = w.name().into();
         self
     }
     /// A side's look: T (warm sand, the T emblem) or CT (steel blue, the CT
@@ -752,6 +750,7 @@ impl Window {
 
 /// Where an overlay sits on the screen. The corners and edges keep clear of
 /// the game's radar, scores, kill feed and weapon list.
+/// In [`OVERLAY_PLACES`]' order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Place {
     TopLeft,
@@ -791,32 +790,16 @@ impl Overlay {
         Overlay(spec::Overlay { name: name.into(), ..Default::default() })
     }
     pub fn place(mut self, place: Place) -> Overlay {
-        self.0.place = match place {
-            Place::TopLeft => "tl",
-            Place::Top => "t",
-            Place::TopRight => "tr",
-            Place::Left => "l",
-            Place::Center => "c",
-            Place::Right => "r",
-            Place::BottomLeft => "bl",
-            Place::Bottom => "b",
-            Place::BottomRight => "br",
-        }
-        .into();
+        self.0.place = OVERLAY_PLACES[place as usize].into();
         self
     }
     /// 320, 480 (default) or 720 px; [`Overlay::wide`] for 960.
     pub fn width(mut self, w: Width) -> Overlay {
-        self.0.width = match w {
-            Width::Small => "s",
-            Width::Medium => "m",
-            Width::Large => "l",
-        }
-        .into();
+        self.0.width = w.name().into();
         self
     }
     pub fn wide(mut self) -> Overlay {
-        self.0.width = "xl".into();
+        self.0.width = OVERLAY_WIDTHS[3].into();
         self
     }
     /// A window's surface behind the blocks (otherwise only the blocks show).
@@ -1219,6 +1202,39 @@ mod tests {
         assert_eq!((b[1].blocks[2].title.as_str(), b[1].blocks[2].sub.as_str(), b[1].blocks[2].tone.as_str()), ("3", "Wins", "ct"));
         let bytes = rmp_serde::to_vec_named(&w.0).unwrap();
         assert_eq!(rmp_serde::from_slice::<spec::Window>(&bytes).unwrap(), w.0);
+    }
+
+    /// The styles are the kit's vocabulary (csrs-abi), in its order.
+    #[test]
+    fn names_are_the_vocabulary() {
+        assert_eq!(Accent::ALL.map(Accent::name), ACCENTS);
+        assert_eq!(Tone::ALL.map(Tone::name), TONES);
+        assert_eq!(Position::ALL.map(Position::name), POSITIONS);
+        assert_eq!(Width::ALL.map(Width::name), WINDOW_WIDTHS);
+        assert!(Width::ALL.iter().all(|w| OVERLAY_WIDTHS.contains(&w.name())));
+        assert_eq!(Overlay::new().wide().0.width, "xl");
+        assert_eq!([Side::T, Side::Ct].map(theme), THEMES);
+        assert_eq!(Accent::default().name(), ACCENT_DEFAULT);
+        assert_eq!((Position::default().name(), Width::default().name()), (POSITION_DEFAULT, WINDOW_WIDTH_DEFAULT));
+    }
+
+    /// Every weapon of the catalog has a render in the addon, but these.
+    #[test]
+    fn weapon_pictures_exist() {
+        const WITHOUT_PICTURE: [&str; 6] = ["weapon_knifegg", "item_kevlar", "item_assaultsuit", "item_heavyassaultsuit", "item_defuser", "item_cutters"];
+        let (mut checked, mut missing) = (0, Vec::new());
+        for c in crate::weapons::Category::ALL {
+            for w in crate::weapons::of_category(c) {
+                let image = Image::weapon(&crate::weapons::image(w.class));
+                let name = image.strip_prefix(PICTURE_WEAPON).unwrap();
+                if !(WEAPON_PICTURES.contains(&name) || GLOVE_PICTURES.contains(&name) || WITHOUT_PICTURE.contains(&w.class)) {
+                    missing.push(w.class);
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 40, "{checked}");
+        assert!(missing.is_empty(), "no picture for {missing:?}");
     }
 
     #[test]

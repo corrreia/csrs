@@ -42,33 +42,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::Ctx;
 
-/// Maps with a picture in the UI kit (`Image::map(name)`).
-const PICTURES: [&str; 23] = [
-    "ar_baggage",
-    "ar_pool_day",
-    "ar_shoots",
-    "ar_shoots_night",
-    "cs_italy",
-    "cs_office",
-    "cs_shelter",
-    "de_ancient",
-    "de_ancient_night",
-    "de_anubis",
-    "de_boulder",
-    "de_cache",
-    "de_debris",
-    "de_dust2",
-    "de_eldorado",
-    "de_fachwerk",
-    "de_inferno",
-    "de_mirage",
-    "de_nuke",
-    "de_overpass",
-    "de_poseidon",
-    "de_train",
-    "de_vertigo",
-];
-
 /// Name prefixes left out of a title (`de_dust2` -> "Dust2") and tried in
 /// front of a typed name (`mirage` -> `de_mirage`).
 const PREFIXES: [&str; 8] = ["de_", "cs_", "ar_", "dz_", "gd_", "aim_", "awp_", "fy_"];
@@ -207,7 +180,7 @@ pub fn title(id: &str) -> String {
 /// The UI kit picture for a map name, if it has one (`de_mirage`; never for a
 /// Workshop id).
 pub fn picture(name: &str) -> Option<&'static str> {
-    PICTURES.iter().find(|m| m.eq_ignore_ascii_case(name)).copied()
+    csrs_abi::ui::MAP_PICTURES.iter().find(|m| m.eq_ignore_ascii_case(name)).copied()
 }
 
 /// A Workshop id from what someone pasted: the id, or a link with `?id=`
