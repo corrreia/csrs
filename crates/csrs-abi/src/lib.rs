@@ -384,6 +384,8 @@ pub const LOG_DEBUG: u32 = 3;
 
 /// Timer flags for `schedule`.
 pub const TIMER_STOP_ON_MAP_CHANGE: u32 = 1;
+/// Repeating timers run at most this often (seconds).
+pub const TIMER_MIN_INTERVAL: f32 = 0.01;
 
 /// ConVar types for `convar_create`.
 pub const CONVAR_BOOL: u32 = 0;

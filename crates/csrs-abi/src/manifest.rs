@@ -29,6 +29,10 @@
 //! mistakes; it is not a sandbox (a native plugin runs inside the server
 //! process and can read or write game memory directly).
 
+use core::ffi::c_void;
+
+use crate::{Bytes, Str};
+
 /// Optional symbol: `extern "C" fn() -> Str` returning the plugin's Cargo.toml.
 pub const MANIFEST_SYMBOL: &[u8] = b"csrs_plugin_manifest\0";
 
@@ -85,33 +89,59 @@ pub fn capability(name: &str) -> Option<&'static str> {
 }
 
 /// Declares which `HostApi` functions each capability gates, once: the list
-/// ([`GATED`]) and the swap ([`restrict`]) come from it.
+/// ([`GATED`]), the table of refusing stubs a host must provide ([`Refusing`];
+/// a missing one doesn't compile) and the swap ([`restrict`]) come from it.
 macro_rules! gated {
-    ($( $cap:ident => [$($func:ident),* $(,)?], )*) => {
+    ($( $cap:ident => [$($func:ident: $ty:ty),* $(,)?], )*) => {
         /// The `HostApi` functions each capability gates. `hooks` gates handler
         /// kinds instead (`HandlerKind::intercepts`), `server` and `events`
         /// operations of `HostApi::server` (`server::ServerRequest::capability`).
         pub const GATED: &[(&str, &[&str])] = &[$( ($cap, &[$(stringify!($func)),*]) ),*];
 
-        /// A plugin's host table: in `api`, every function of a capability the
-        /// plugin may not use (`allows` is false) is replaced by the one in
-        /// `refusing` (a stub that refuses and says so).
-        pub fn restrict(api: &mut crate::HostApi, refusing: &crate::HostApi, allows: impl Fn(&str) -> bool) {
+        /// A host's stand-ins for the gated functions: they refuse (and say so).
+        pub struct Refusing {
+            $( $( pub $func: $ty, )* )*
+        }
+
+        /// A plugin's host table: every function of a capability the plugin
+        /// may not use (`allows` is false) is replaced by its refusing stub.
+        pub fn restrict(api: &mut crate::HostApi, refusing: &Refusing, allows: impl Fn(&str) -> bool) {
             $( if !allows($cap) { $( api.$func = refusing.$func; )* } )*
         }
     };
 }
 
 gated! {
-    CAP_SERVER_COMMANDS => [server_command, run_command],
-    CAP_CLIENT_COMMANDS => [client_command],
-    CAP_KICK => [kick],
-    CAP_CONVARS => [convar_set, convar_replicate],
-    CAP_ENTITIES => [entity_create, entity_spawn, entity_spawn_kv, entity_remove, entity_accept_input, entity_set_name],
-    CAP_USERMESSAGES => [send_usermessage],
-    CAP_VOICE => [voice_set_listen, voice_set_muted],
-    CAP_PERMISSIONS => [perms_set_group],
-    CAP_HUD => [hud_set_class, hud_set_text, hud_capture, hud_reset],
+    CAP_SERVER_COMMANDS => [
+        server_command: unsafe extern "C" fn(cmd: Str),
+        run_command: unsafe extern "C" fn(slot: i32, line: Str),
+    ],
+    CAP_CLIENT_COMMANDS => [client_command: unsafe extern "C" fn(slot: i32, cmd: Str)],
+    CAP_KICK => [kick: unsafe extern "C" fn(slot: i32, reason: Str)],
+    CAP_CONVARS => [
+        convar_set: unsafe extern "C" fn(name: Str, value: Str) -> bool,
+        convar_replicate: unsafe extern "C" fn(slot: i32, name: Str, value: Str) -> bool,
+    ],
+    CAP_ENTITIES => [
+        entity_create: unsafe extern "C" fn(classname: Str) -> *mut c_void,
+        entity_spawn: unsafe extern "C" fn(entity: *mut c_void) -> bool,
+        entity_spawn_kv: unsafe extern "C" fn(entity: *mut c_void, keys: Bytes) -> bool,
+        entity_remove: unsafe extern "C" fn(entity: *mut c_void) -> bool,
+        entity_accept_input: unsafe extern "C" fn(entity: *mut c_void, input: Str, activator: *mut c_void, caller: *mut c_void, value: Str) -> bool,
+        entity_set_name: unsafe extern "C" fn(entity: *mut c_void, name: Str),
+    ],
+    CAP_USERMESSAGES => [send_usermessage: unsafe extern "C" fn(name: Str, data: Bytes, recipients: u64) -> bool],
+    CAP_VOICE => [
+        voice_set_listen: unsafe extern "C" fn(receiver: i32, sender: i32, mode: u32),
+        voice_set_muted: unsafe extern "C" fn(slot: i32, muted: bool),
+    ],
+    CAP_PERMISSIONS => [perms_set_group: unsafe extern "C" fn(steamid: u64, group: Str, add: bool) -> bool],
+    CAP_HUD => [
+        hud_set_class: unsafe extern "C" fn(layout: *mut c_void, slot: i32, panel: Str, class: Str, status: i32) -> bool,
+        hud_set_text: unsafe extern "C" fn(layout: *mut c_void, slot: i32, panel: Str, var: Str, value: Str, set: bool) -> bool,
+        hud_capture: unsafe extern "C" fn(layout: *mut c_void, slot: i32, set: i32) -> i32,
+        hud_reset: unsafe extern "C" fn(layout: *mut c_void, slot: i32) -> bool,
+    ],
 }
 
 #[cfg(feature = "serde")]

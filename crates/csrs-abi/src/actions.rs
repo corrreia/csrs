@@ -57,6 +57,14 @@ impl From<ActionSpec> for BriefSpec {
 /// Export every plugin has: payload = `RunRequest`, reply = `Outcome`.
 pub const RUN_EXPORT: &str = "__csrs_run";
 
+/// `ActionSpec::kind`: an action, or a read-only view.
+pub const KIND_ACTION: &str = "action";
+pub const KIND_VIEW: &str = "view";
+
+/// An argument left out on purpose (forms and the API fill one in for an
+/// optional parameter the person skipped): the parameter's default applies.
+pub const SKIPPED_ARG: &str = "-";
+
 /// Where an action was invoked from (plugins rarely need it).
 pub const SURFACE_CONSOLE: &str = "console";
 pub const SURFACE_CHAT: &str = "chat";
@@ -165,7 +173,7 @@ impl Default for ActionSpec {
             danger: false,
             aliases: Vec::new(),
             params: Vec::new(),
-            kind: "action".into(),
+            kind: KIND_ACTION.into(),
             hidden: Vec::new(),
             order: 0,
             player_only: false,
@@ -177,7 +185,7 @@ impl Default for ActionSpec {
 
 impl ActionSpec {
     pub fn is_view(&self) -> bool {
-        self.kind == "view"
+        self.kind == KIND_VIEW
     }
     pub fn hidden_on(&self, surface: &str) -> bool {
         self.hidden.iter().any(|h| h == surface)
