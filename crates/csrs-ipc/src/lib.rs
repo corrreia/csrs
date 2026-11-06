@@ -33,75 +33,8 @@ pub const ENV_INSTANCE: &str = "CSRS_INSTANCE";
 /// Set (to anything) when the supervisor starts the game in safe mode: no plugins.
 pub const ENV_SAFE_MODE: &str = "CSRS_SAFE_MODE";
 
-/// When a restart should happen.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum When {
-    /// Now (with the notices still shown if there are players).
-    Now,
-    /// When no human players are on.
-    #[default]
-    Empty,
-    /// When nothing holds it (no plugin or extension said "not now").
-    Free,
-}
-
-impl When {
-    pub fn parse(s: &str) -> Option<When> {
-        Some(match s.trim().to_ascii_lowercase().as_str() {
-            "now" | "asap" => When::Now,
-            "empty" | "when_empty" => When::Empty,
-            "free" | "when_free" => When::Free,
-            _ => return None,
-        })
-    }
-    pub fn as_str(self) -> &'static str {
-        match self {
-            When::Now => "now",
-            When::Empty => "empty",
-            When::Free => "free",
-        }
-    }
-}
-
-/// Why this game process was started.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(tag = "reason", rename_all = "snake_case")]
-pub enum StartReason {
-    /// First start (or after the supervisor was started).
-    #[default]
-    Fresh,
-    /// A planned restart (admin, schedule, plugin, extension).
-    Planned { why: String },
-    /// The previous process crashed.
-    Crash {
-        /// The crash report, if the core wrote one.
-        report: String,
-        /// The plugin whose code was running, if any.
-        plugin: String,
-        /// "SIGSEGV", "exit code 1", ...
-        signal: String,
-    },
-    /// The previous process stopped running frames and was killed.
-    Hang { report: String, plugin: String },
-    /// CS2 was updated.
-    Update { from: String, to: String },
-    /// A csrs, Metamod or MultiAddonManager package changed.
-    Upgrade { package: String, from: String, to: String },
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(default)]
-pub struct StartInfo {
-    #[serde(flatten)]
-    pub reason: StartReason,
-    /// The map that was running before.
-    pub previous_map: String,
-    /// How long the previous process ran, in seconds (0 = unknown).
-    pub previous_uptime: u64,
-    /// Started without plugins after repeated crashes.
-    pub safe_mode: bool,
-}
+// Plugins see these too (the core passes them on), so they live in csrs-abi.
+pub use csrs_abi::server::{Notice, NoticeCancelled, StartInfo, StartReason, When};
 
 /// A plugin the supervisor keeps from loading after it crashed the server.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -112,19 +45,6 @@ pub struct Quarantine {
     pub report: String,
     /// Unix time it was quarantined.
     pub since: u64,
-}
-
-/// What players and plugins are told before a planned restart or stop.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(default)]
-pub struct Notice {
-    /// "restart", "update", "upgrade", "stop".
-    pub kind: String,
-    /// Unix time (seconds) it happens; 0 = when the server is empty / free.
-    pub at: u64,
-    pub reason: String,
-    /// Seconds left when this notice was sent (0 = waiting for empty/free).
-    pub seconds: u64,
 }
 
 /// A plugin's state, as the supervisor learns it.
@@ -228,12 +148,5 @@ mod tests {
         assert!(j.contains("\"reason\":\"crash\""), "{j}");
         assert_eq!(serde_json::from_str::<ToCore>(&j).unwrap(), w);
         assert_eq!(serde_json::from_str::<StartInfo>(r#"{"reason":"fresh"}"#).unwrap(), StartInfo::default());
-    }
-
-    #[test]
-    fn when() {
-        assert_eq!(When::parse("when_empty"), Some(When::Empty));
-        assert_eq!(When::parse("NOW"), Some(When::Now));
-        assert_eq!(When::parse("x"), None);
     }
 }

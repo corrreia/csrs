@@ -71,6 +71,9 @@ name = "csrs-abi"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
+ "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -151,7 +154,7 @@ dependencies = [
 name = "csrs-ipc"
 version = "0.1.0"
 dependencies = [
- "csrs",
+ "csrs-abi",
  "libc",
  "serde",
  "serde_json",
