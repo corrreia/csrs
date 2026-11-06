@@ -96,7 +96,7 @@ $(BIN)/csrs.so: $(OBJS) rust shim/exports.map
 		-static-libstdc++ -static-libgcc -Wl,--version-script=shim/exports.map \
 		-Wl,-z,defs -Wl,--as-needed
 
-SDK_CRATES := csrs csrs-abi csrs-macros csrs-util
+SDK_CRATES := csrs csrs-abi csrs-macros csrs-util csrs-perms
 
 package: $(BIN)/csrs.so cli
 	@mkdir -p $(PKG)/metamod $(PKG)/csrs/gamedata $(PKG)/csrs/sdk $(PKG)/csrs/plugins
