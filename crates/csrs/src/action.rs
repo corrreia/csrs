@@ -272,9 +272,9 @@ impl SteamId {
     pub fn from_text(raw: &str) -> Option<SteamId> {
         let s = raw.trim();
         if let Ok(id) = s.parse::<u64>() {
-            return (id > 76561197960265728).then_some(SteamId(id));
+            return (id > csrs_abi::STEAMID64_BASE).then_some(SteamId(id));
         }
-        let base = 76561197960265728u64;
+        let base = csrs_abi::STEAMID64_BASE;
         let upper = s.to_ascii_uppercase();
         if let Some(rest) = upper.strip_prefix("STEAM_") {
             let parts: Vec<&str> = rest.split(':').collect();
@@ -464,7 +464,7 @@ pub fn split_args(spec: &ActionSpec, args: &[String]) -> Vec<String> {
 #[doc(hidden)]
 pub fn arg<T: Param>(ctx: &Ctx, spec: &ActionSpec, args: &[String], i: usize) -> Result<T, String> {
     let p = &spec.params[i];
-    let raw = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty() && *s != "-");
+    let raw = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty() && *s != wire::SKIPPED_ARG);
     let raw = match (raw, p.default.is_empty()) {
         (Some(r), _) => r.to_string(),
         (None, false) => p.default.clone(),
@@ -567,7 +567,7 @@ pub(crate) fn briefs(ctx: &Ctx) -> Vec<wire::BriefSpec> {
 }
 
 pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
-    let lang = (req.slot >= 0).then(|| Player::from_slot(req.slot).language()).filter(|l| !l.is_empty()).unwrap_or_else(|| "english".into());
+    let lang = (req.slot >= 0).then(|| Player::from_slot(req.slot).language()).filter(|l| !l.is_empty()).unwrap_or_else(|| crate::i18n::DEFAULT_LANGUAGE.into());
     let lang = crate::i18n::Lookup::new(&ctx.plugin_dir().join("lang"), &lang);
     let all = crate::private::ACTIONS.iter();
     match req.action.as_str() {
@@ -601,10 +601,17 @@ pub(crate) fn run(ctx: &mut Ctx, req: RunRequest) -> wire::Outcome {
         return Outcome::err(format!("'{}' can only be used by players", spec.name)).0;
     }
     let args = split_args(&spec, &req.args);
-    SURFACE.with(|s| *s.borrow_mut() = req.surface.clone());
-    let out = (reg.run)(ctx, &args).0;
-    SURFACE.with(|s| s.borrow_mut().clear());
-    out
+    // An action run from inside another gets its own surface; the outer one's
+    // comes back afterwards, even if the inner one panics.
+    struct Restore(String);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = std::mem::take(&mut self.0);
+            SURFACE.with(|s| *s.borrow_mut() = outer);
+        }
+    }
+    let _restore = Restore(SURFACE.with(|s| s.replace(req.surface.clone())));
+    (reg.run)(ctx, &args).0
 }
 
 /// Command-surface wrapper: runs the action with the command's arguments and
@@ -657,32 +664,7 @@ pub fn run_command(ctx: &mut Ctx, name: &str, args: &crate::Args) -> Result<(), 
     Ok(())
 }
 
-/// Splits a command line into words, keeping "quoted text" together.
-pub fn tokenize(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut had = false;
-    for c in line.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                had = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if had || !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-                had = false;
-            }
-            c => cur.push(c),
-        }
-    }
-    if had || !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
+pub use csrs_abi::command::tokenize;
 
 #[cfg(test)]
 mod tests {

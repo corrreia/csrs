@@ -18,40 +18,7 @@ type Table = HashMap<String, String>;
 /// lookups happen for every key of every action each time a menu is drawn.
 static CACHE: Mutex<Option<HashMap<String, Option<Arc<Table>>>>> = Mutex::new(None);
 
-/// Maps CS2 `cl_language` values to ISO codes (files may use either).
-pub fn language_code(cl_language: &str) -> &str {
-    match cl_language {
-        "english" => "en",
-        "portuguese" => "pt",
-        "brazilian" => "pt-br",
-        "german" => "de",
-        "french" => "fr",
-        "spanish" => "es",
-        "latam" => "es-419",
-        "italian" => "it",
-        "russian" => "ru",
-        "polish" => "pl",
-        "turkish" => "tr",
-        "ukrainian" => "uk",
-        "czech" => "cs",
-        "danish" => "da",
-        "dutch" => "nl",
-        "finnish" => "fi",
-        "greek" => "el",
-        "hungarian" => "hu",
-        "japanese" => "ja",
-        "koreana" => "ko",
-        "norwegian" => "no",
-        "romanian" => "ro",
-        "schinese" => "zh-cn",
-        "tchinese" => "zh-tw",
-        "swedish" => "sv",
-        "thai" => "th",
-        "bulgarian" => "bg",
-        "vietnamese" => "vi",
-        other => other,
-    }
-}
+pub use csrs_abi::lang::{DEFAULT_LANGUAGE, language_code};
 
 fn load(dir: &Path, name: &str) -> Option<Table> {
     for ext in ["toml", "json"] {
@@ -78,14 +45,7 @@ fn table(lang_dir: &Path, name: &str) -> Option<Arc<Table>> {
 
 /// The tables to search for a language, most specific first, English last.
 fn tables(lang_dir: &Path, language: &str) -> Vec<Arc<Table>> {
-    let code = language_code(language);
-    let mut names: Vec<&str> = Vec::with_capacity(5);
-    for name in [language, code, code.split('-').next().unwrap_or(code), "en", "english"] {
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    names.into_iter().filter_map(|n| table(lang_dir, n)).collect()
+    csrs_abi::lang::fallbacks(language).into_iter().filter_map(|n| table(lang_dir, n)).collect()
 }
 
 /// Drops cached files so edited translations are picked up.
@@ -114,14 +74,7 @@ impl Lookup {
     }
 }
 
-/// Replaces `{name}` placeholders.
-pub fn format(template: &str, args: &[(&str, &str)]) -> String {
-    let mut out = template.to_string();
-    for (k, v) in args {
-        out = out.replace(&format!("{{{k}}}"), v);
-    }
-    out
-}
+pub use csrs_abi::lang::fill as format;
 
 #[cfg(test)]
 mod tests {

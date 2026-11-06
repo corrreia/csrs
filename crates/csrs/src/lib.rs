@@ -327,12 +327,17 @@ macro_rules! plugin {
             info
         };
 
+        #[doc(hidden)]
+        #[$crate::__private::linkme::distributed_slice($crate::__private::MANIFESTS)]
+        #[linkme(crate = $crate::__private::linkme)]
+        static __CSRS_MANIFEST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+
         /// The plugin's Cargo.toml (`[package.metadata.csrs]`: capabilities,
         /// dependencies), read by the host before the plugin runs.
         #[doc(hidden)]
         #[unsafe(no_mangle)]
         pub extern "C" fn csrs_plugin_manifest() -> $crate::__private::abi::Str {
-            $crate::__private::abi::Str::new(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")))
+            $crate::__private::abi::Str::new(__CSRS_MANIFEST)
         }
 
         /// SDK version and compiler this plugin was built with.
@@ -530,7 +535,7 @@ impl Event {
     /// The player referenced by a player field (e.g. `userid`, `attacker`).
     pub fn player(&self, key: &str) -> Option<Player> {
         let slot = unsafe { (host().event_get_player_slot)(self.ptr, Str::new(key)) };
-        (0..64).contains(&slot).then(|| Player::from_slot(slot)).filter(|p| p.is_connected())
+        (0..MAX_PLAYERS as i32).contains(&slot).then(|| Player::from_slot(slot)).filter(|p| p.is_connected())
     }
 }
 
@@ -771,10 +776,19 @@ pub struct Kv {
     scope: u32,
 }
 
+/// A stored value as `T`: `Ok(None)` if there is none, `Err` if what is
+/// stored isn't a `T` (written by another version of the plugin).
+fn decode_stored<T: DeserializeOwned>(key: &str, bytes: Option<Vec<u8>>) -> Result<Option<T>> {
+    bytes.map(|b| rmp_serde::from_slice(&b).map_err(|e| Error(format!("stored '{key}' is not a {}: {e}", std::any::type_name::<T>())))).transpose()
+}
+
 impl Kv {
+    /// The value, `None` if there is none or it isn't a `T`.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        let bytes = private::read_bytes(|sink, ud| unsafe { (host().store_get)(private::plugin_id(), self.scope, Str::new(key), sink, ud) })?;
-        rmp_serde::from_slice(&bytes).ok()
+        self.read(key).ok().flatten()
+    }
+    fn read<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        decode_stored(key, private::read_bytes(|sink, ud| unsafe { (host().store_get)(private::plugin_id(), self.scope, Str::new(key), sink, ud) }))
     }
     pub fn set<T: Serialize + ?Sized>(&self, key: &str, value: &T) -> Result<()> {
         let bytes = rmp_serde::to_vec_named(value)?;
@@ -784,9 +798,10 @@ impl Kv {
     pub fn remove(&self, key: &str) -> bool {
         unsafe { (host().store_remove)(private::plugin_id(), self.scope, Str::new(key)) }
     }
-    /// Reads, modifies and writes back a value (default if missing).
+    /// Reads, modifies and writes back a value (default if missing). A stored
+    /// value that isn't a `T` is an error and stays as it is.
     pub fn update<T: Serialize + DeserializeOwned + Default>(&self, key: &str, f: impl FnOnce(&mut T)) -> Result<T> {
-        let mut v: T = self.get(key).unwrap_or_default();
+        let mut v: T = self.read(key)?.unwrap_or_default();
         f(&mut v);
         self.set(key, &v)?;
         Ok(v)
@@ -804,17 +819,21 @@ pub struct PlayerData {
 }
 
 impl PlayerData {
+    /// The value, `None` if there is none or it isn't a `T`.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        let bytes = private::read_bytes(|sink, ud| unsafe { (host().player_data_get)(private::plugin_id(), self.slot, Str::new(key), sink, ud) })?;
-        rmp_serde::from_slice(&bytes).ok()
+        self.read(key).ok().flatten()
+    }
+    fn read<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        decode_stored(key, private::read_bytes(|sink, ud| unsafe { (host().player_data_get)(private::plugin_id(), self.slot, Str::new(key), sink, ud) }))
     }
     pub fn set<T: Serialize + ?Sized>(&self, key: &str, value: &T) -> Result<()> {
         let bytes = rmp_serde::to_vec_named(value)?;
         unsafe { (host().player_data_set)(private::plugin_id(), self.slot, Str::new(key), Bytes::new(&bytes)) };
         Ok(())
     }
+    /// Like `Kv::update`.
     pub fn update<T: Serialize + DeserializeOwned + Default>(&self, key: &str, f: impl FnOnce(&mut T)) -> Result<T> {
-        let mut v: T = self.get(key).unwrap_or_default();
+        let mut v: T = self.read(key)?.unwrap_or_default();
         f(&mut v);
         self.set(key, &v)?;
         Ok(v)
@@ -934,7 +953,7 @@ impl<'a> Ctx<'a> {
 
     // --- players ---
     pub fn players(&self) -> impl Iterator<Item = Player> + use<> {
-        (0..64).map(Player::from_slot).filter(|p| p.is_connected())
+        (0..MAX_PLAYERS as i32).map(Player::from_slot).filter(|p| p.is_connected())
     }
     pub fn player(&self, slot: i32) -> Option<Player> {
         let p = Player::from_slot(slot);
@@ -976,7 +995,8 @@ impl<'a> Ctx<'a> {
     pub fn kv(&self) -> Kv {
         Kv { scope: SCOPE_MEMORY }
     }
-    /// Persistent store saved to disk (`data/<plugin>/store.json`).
+    /// Persistent store saved to disk (`store.json` in the plugin's data folder:
+    /// `plugins/<plugin>/data/`, or `data/<plugin>/` for a single-file plugin).
     pub fn store(&self) -> Kv {
         Kv { scope: SCOPE_PERSISTENT }
     }
@@ -992,7 +1012,8 @@ impl<'a> Ctx<'a> {
     pub fn files(&self) -> Files {
         Files::new(self.data_dir())
     }
-    /// Directory for plugin-owned files (`data/<plugin>/`).
+    /// Directory for plugin-owned files (`plugins/<plugin>/data/`, or
+    /// `data/<plugin>/` for a single-file plugin).
     pub fn data_dir(&self) -> std::path::PathBuf {
         private::read_string(|sink, ud| unsafe { (host().data_dir)(private::plugin_id(), sink, ud) }).into()
     }
@@ -1153,10 +1174,15 @@ impl<'a> Ctx<'a> {
     pub fn plugin_dir(&self) -> std::path::PathBuf {
         private::read_string(|sink, ud| unsafe { (host().plugin_dir)(private::plugin_id(), sink, ud) }).into()
     }
+    /// This plugin's id: its file or folder name in `plugins/` (it names the
+    /// plugin's console variables, `crs_<id>_<setting>`, and its events).
+    pub fn key(&self) -> String {
+        private::read_string(|sink, ud| unsafe { (host().plugin_key)(private::plugin_id(), sink, ud) })
+    }
     /// Translated text for a player (or the server language for the console)
     /// from `lang/<language>.toml|json`, with `{name}` args filled in.
     pub fn t(&self, player: Option<Player>, key: &str, args: &[(&str, &str)]) -> String {
-        let lang = player.map(|p| p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| "english".into());
+        let lang = player.map(|p| p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| i18n::DEFAULT_LANGUAGE.into());
         let dir = self.plugin_dir().join("lang");
         let template = i18n::lookup(&dir, &lang, key).unwrap_or_else(|| key.to_string());
         i18n::format(&template, args)
