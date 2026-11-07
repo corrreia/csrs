@@ -498,6 +498,12 @@ pub fn stable_key(p: Player) -> u64 {
     }
 }
 
+/// Whether a [`stable_key`] stands for a slot (a bot, a player without a
+/// SteamID) rather than a SteamID64: nothing to keep about it across visits.
+pub fn is_slot_key(key: u64) -> bool {
+    key > u64::MAX - csrs_abi::MAX_PLAYERS as u64
+}
+
 /// The player's side (spectators: none); [`Player::side`].
 pub fn side_of(p: Player) -> Option<Side> {
     p.side()
@@ -617,6 +623,12 @@ mod tests {
     const R45: Ratio = Ratio::new(4, 5);
     /// Retakes: T defends the planted site, 4:5, scramble after 3 T wins.
     const RETAKES: Rotation = Rotation::new(R45, Side::T).scramble_after(3);
+
+    #[test]
+    fn slot_keys() {
+        assert!(is_slot_key(u64::MAX) && is_slot_key(u64::MAX - 63));
+        assert!(!is_slot_key(u64::MAX - 64) && !is_slot_key(76561198000000000));
+    }
 
     /// Executes: CT defends, 55 % T, scramble after 5 CT wins.
     fn executes() -> Rotation {

@@ -8,14 +8,16 @@ mod model;
 mod natives;
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::Ordering;
 
 use csrs::action::{Link, Outcome, Row as ViewRow, SteamId, View};
 use csrs::prelude::*;
 use csrs::schema::*;
+use csrs::time::unix_now;
+use csrs::weapons;
 
 use model::{Equipped, TEAM_CT, TEAM_T};
-use natives::{FIRST_ITEM_ID, INVENTORIES};
+use natives::{FALLBACK_TEAM, FIRST_ITEM_ID, INVENTORIES};
 
 plugin! { name: "Inventory", author: "csrs (port of Inventory Simulator by Ian Lucas)", description: "Skins from inventory.cstrike.app" }
 
@@ -73,11 +75,9 @@ const KV_INVENTORIES: &str = "inventories";
 const KV_POLL_TIMER: &str = "poll_timer";
 const IN_USE: u64 = 1 << 5;
 
-/// Config cached for hot paths (ticks, hooks); reloaded on plugin load.
-static CONFIG: std::sync::Mutex<Option<Config>> = std::sync::Mutex::new(None);
-
-fn cfg() -> Config {
-    CONFIG.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_default()
+/// The settings; defaults if `config.toml` is broken.
+fn config(ctx: &Ctx) -> Config {
+    ctx.config_or_default()
 }
 
 fn body_hash(body: &str) -> u64 {
@@ -87,46 +87,57 @@ fn body_hash(body: &str) -> u64 {
     h.finish()
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 fn save_inventories(ctx: &Ctx) -> Result<()> {
     let snapshot: HashMap<u64, Equipped> = INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_default();
     ctx.kv().set(KV_INVENTORIES, &snapshot)
 }
 
+/// Where the service has a player's equipped items.
+fn equipped_url(service: &str, steamid: u64) -> String {
+    format!("{}/api/equipped/v5/{steamid}.json", service.trim_end_matches('/'))
+}
+
+/// The body of a GET (blocks: background threads only).
+fn get_text(agent: &ureq::Agent, url: &str) -> std::result::Result<String, String> {
+    agent.get(url).call().map_err(|e| e.to_string()).and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()))
+}
+
 /// Fetches a player's equipped items in the background.
-fn fetch(ctx: &Ctx, player: Player, url: &str, manual: bool) {
+fn fetch(ctx: &Ctx, player: Player, manual: bool) {
     let steamid = player.steamid();
     if steamid == 0 {
         return;
     }
     let poster = ctx.poster();
-    let url = format!("{}/api/equipped/v5/{steamid}.json", url.trim_end_matches('/'));
+    let url = equipped_url(&config(ctx).url, steamid);
     ctx.spawn(move || {
-        let result = ureq::get(&url).call().map_err(|e| e.to_string()).and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()));
-        let _ = match result {
+        let _ = match get_text(&ureq::Agent::new_with_defaults(), &url) {
             Ok(body) => poster.post("inventory_fetched", &(player.slot, steamid, body, manual)),
             Err(e) => poster.post("inventory_failed", &(player.slot, steamid, e, manual)),
         };
     });
 }
 
-#[on_load]
-fn load(ctx: &mut Ctx) -> Result<()> {
-    csrs::colors::set_prefix("{lime}[Inventory]{default}");
-    let cfg: Config = ctx.config()?;
-    *CONFIG.lock().unwrap_or_else(|p| p.into_inner()) = Some(cfg.clone());
-    natives::FALLBACK_TEAM.store(cfg.fallback_team, std::sync::atomic::Ordering::Relaxed);
-    // One polling timer (timers survive hot reloads, so replace the previous one).
+/// The automatic refresh every `refresh_interval` (timers survive hot
+/// reloads, so the previous one is replaced).
+fn schedule_polling(ctx: &Ctx, cfg: &Config) -> Result<()> {
     if let Some(old) = ctx.kv().get::<TimerId>(KV_POLL_TIMER) {
         ctx.cancel(old);
+        ctx.kv().remove(KV_POLL_TIMER);
     }
     if cfg.refresh_interval > 0 {
         let id = ctx.schedule_every(Duration::from_secs(cfg.refresh_interval), "poll_inventories", &())?;
         ctx.kv().set(KV_POLL_TIMER, &id)?;
     }
+    Ok(())
+}
+
+#[on_load]
+fn load(ctx: &mut Ctx) -> Result<()> {
+    csrs::colors::set_prefix("{lime}[Inventory]{default}");
+    let cfg = config(ctx);
+    FALLBACK_TEAM.store(cfg.fallback_team, Ordering::Relaxed);
+    schedule_polling(ctx, &cfg)?;
     let saved: HashMap<u64, Equipped> = ctx.kv().get(KV_INVENTORIES).unwrap_or_default();
     *INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()) = Some(saved);
     natives::init(ctx)?;
@@ -136,11 +147,18 @@ fn load(ctx: &mut Ctx) -> Result<()> {
         if known {
             natives::send_inventory_update(p);
         } else {
-            fetch(ctx, p, &cfg.url, false);
+            fetch(ctx, p, false);
         }
     }
     info!("inventory ready ({} cached)", INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|m| m.len()).unwrap_or(0));
     Ok(())
+}
+
+#[on_config_change]
+fn settings_changed(ctx: &mut Ctx) -> Result<()> {
+    let cfg = config(ctx);
+    FALLBACK_TEAM.store(cfg.fallback_team, Ordering::Relaxed);
+    schedule_polling(ctx, &cfg)
 }
 
 #[on_unload]
@@ -151,11 +169,9 @@ fn unload(ctx: &mut Ctx) -> Result<()> {
 
 #[on_player_connect]
 fn connected(ctx: &mut Ctx, player: Player) -> Result<()> {
-    if player.is_bot() {
-        return Ok(());
+    if !player.is_bot() {
+        fetch(ctx, player, false);
     }
-    let cfg: Config = ctx.config()?;
-    fetch(ctx, player, &cfg.url, false);
     Ok(())
 }
 
@@ -172,21 +188,28 @@ fn disconnected(ctx: &mut Ctx, player: Player) -> Result<()> {
 #[handler]
 fn inventory_fetched(ctx: &mut Ctx, data: (i32, u64, String, bool)) -> Result<()> {
     let (slot, steamid, body, manual) = data;
-    let equipped: Equipped = serde_json::from_str(&body).map_err(|e| Error::msg(format!("bad inventory for {steamid}: {e}")))?;
+    let equipped: Equipped = match serde_json::from_str(&body) {
+        Ok(e) => e,
+        Err(e) => {
+            failed(ctx, slot, steamid, &format!("bad inventory: {e}"), manual);
+            return Ok(());
+        }
+    };
     let old = INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(steamid, equipped.clone());
     save_inventories(ctx)?;
     let player = Player::from_slot(slot);
     if player.is_connected() && player.steamid() == steamid {
         player.data().set("inv_hash", &body_hash(&body))?;
         natives::send_inventory_update(player);
-        if manual && cfg().apply_immediately {
+        let cfg = config(ctx);
+        if manual && cfg.apply_immediately {
             regive(ctx, player, &equipped, old.as_ref())?;
         }
         let key = if manual { "ws_done" } else { "loaded" };
         if manual && csrs::ui::enabled(player) {
             skins_toast(ctx, player);
         } else {
-            player.print_chat(ctx.t(Some(player), key, &[("url", &cfg().url)]));
+            ctx.tell(player, key, &[("url", &cfg.url)]);
         }
     }
     Ok(())
@@ -199,15 +222,15 @@ fn poll_inventories(ctx: &mut Ctx) {
     if targets.is_empty() {
         return;
     }
-    let base = cfg().url;
+    let service = config(ctx).url;
     let poster = ctx.poster();
     ctx.spawn(move || {
+        let agent = ureq::Agent::new_with_defaults();
         for (slot, steamid) in targets {
             if csrs::shutting_down() {
                 return;
             }
-            let url = format!("{}/api/equipped/v5/{steamid}.json", base.trim_end_matches('/'));
-            if let Ok(body) = ureq::get(&url).call().map_err(|e| e.to_string()).and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string())) {
+            if let Ok(body) = get_text(&agent, &equipped_url(&service, steamid)) {
                 let _ = poster.post("inventory_polled", &(slot, steamid, body));
             }
         }
@@ -223,7 +246,7 @@ fn inventory_polled(ctx: &mut Ctx, data: (i32, u64, String)) -> Result<()> {
     }
     let hash = body_hash(&body);
     if player.data().get::<u64>("inv_hash") == Some(hash) {
-        return Ok(()); // unchanged
+        return Ok(());
     }
     let equipped: Equipped = serde_json::from_str(&body)?;
     let old = INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(steamid, equipped.clone());
@@ -231,13 +254,13 @@ fn inventory_polled(ctx: &mut Ctx, data: (i32, u64, String)) -> Result<()> {
     save_inventories(ctx)?;
     natives::send_inventory_update(player);
     if old.is_some() {
-        if cfg().apply_immediately {
+        if config(ctx).apply_immediately {
             regive(ctx, player, &equipped, old.as_ref())?;
         }
         if csrs::ui::enabled(player) {
             skins_toast(ctx, player);
         } else {
-            player.print_chat(ctx.t(Some(player), "auto_updated", &[]));
+            ctx.tell(player, "auto_updated", &[]);
         }
     }
     Ok(())
@@ -245,7 +268,7 @@ fn inventory_polled(ctx: &mut Ctx, data: (i32, u64, String)) -> Result<()> {
 
 /// "Loadout updated" as a UI kit toast.
 fn skins_toast(ctx: &Ctx, player: Player) {
-    let text = if cfg().apply_immediately { "ui_toast_skins_now" } else { "ui_toast_skins_spawn" };
+    let text = if config(ctx).apply_immediately { "ui_toast_skins_now" } else { "ui_toast_skins_spawn" };
     csrs::ui::Toast::new(ctx.t(Some(player), "ui_toast_skins", &[])).text(ctx.t(Some(player), text, &[])).tone(csrs::ui::Tone::Good).show(player);
 }
 
@@ -261,7 +284,7 @@ fn same(a: Option<&model::Item>, b: Option<&model::Item>) -> bool {
 fn regive(ctx: &Ctx, player: Player, new: &Equipped, old: Option<&Equipped>) -> Result<()> {
     let Some(pawn) = player.pawn().filter(|p| p.is_alive()) else { return Ok(()) };
     let team = player.team() as u8;
-    let fallback = cfg().fallback_team;
+    let fallback = config(ctx).fallback_team;
     if !same(new.agents.get(&team), old.and_then(|o| o.agents.get(&team))) {
         natives::refresh_agent(pawn);
     }
@@ -278,13 +301,10 @@ fn regive(ctx: &Ctx, player: Player, new: &Equipped, old: Option<&Equipped>) -> 
         if econ.original_owner_xuid_low() != steam_low {
             continue;
         }
-        let Some(view) = econ.attribute_manager().and_then(|m| m.item()) else { continue };
-        let def = view.item_definition_index();
-        let Some((name, slot)) = natives::item_definition(def) else { continue };
-        let is_knife = slot == model::SLOT_MELEE;
-        if !(is_knife || (2..=25).contains(&slot)) {
-            continue; // grenades, C4, equipment keep their default look
-        }
+        let Some(def) = weapons::def_of(ent) else { continue };
+        let Some((name, loadout_slot)) = natives::item_definition(def) else { continue };
+        let Some(held) = model::held_in(loadout_slot) else { continue };
+        let is_knife = held == weapons::Slot::Melee;
         let (now, before) = if is_knife {
             (new.knife(team, fallback), old.and_then(|o| o.knife(team, fallback)))
         } else {
@@ -294,9 +314,8 @@ fn regive(ctx: &Ctx, player: Player, new: &Equipped, old: Option<&Equipped>) -> 
             continue;
         }
         let give = if is_knife { "weapon_knife".to_string() } else { name };
-        let slot_cmd = if is_knife { "slot3" } else if slot <= 7 { "slot2" } else { "slot1" };
         let reserve = weapon.reserve_ammo().get(0).unwrap_or(0);
-        targets.push((ent, give, weapon.clip1(), reserve, active == Some(ent.handle()), slot_cmd));
+        targets.push((ent, give, weapon.clip1(), reserve, active == Some(ent.handle()), held.command()));
     }
     for (ent, give, clip, reserve, was_active, slot_cmd) in targets {
         natives::drop_weapon(pawn, ent);
@@ -334,10 +353,11 @@ fn spray_now(ctx: &Ctx, player: Player) -> Result<bool> {
     let Some(item) = graffiti(player.steamid()) else { return Ok(false) };
     let Some(pawn) = player.pawn().filter(|p| p.is_alive()) else { return Ok(false) };
     let Some((end, normal)) = natives::spray_trace(pawn) else { return Ok(false) };
-    let left = pawn
-        .get_ptr("CBasePlayerPawn", "m_pMovementServices")
-        .and_then(|p| unsafe { CCSPlayer_MovementServices::from_ptr(p) })
-        .map(|m| m.left())
+    // Player pawns always carry CCSPlayer_MovementServices.
+    let left = CCSPlayerPawn::try_from(pawn)
+        .ok()
+        .and_then(|p| p.movement_services())
+        .map(|m| unsafe { m.cast::<CCSPlayer_MovementServices>() }.left())
         .unwrap_or_default();
     let decal_ent = ctx.create_entity("player_spray_decal").ok_or("could not create spray")?;
     let decal = unsafe { CPlayerSprayDecal::from_entity(decal_ent) };
@@ -359,20 +379,21 @@ fn spray_now(ctx: &Ctx, player: Player) -> Result<bool> {
     Ok(true)
 }
 
-fn spray_cooldown_left(player: Player) -> u64 {
-    let last: u64 = player.data().get("spray_at").unwrap_or(0);
-    (last + cfg().spray_cooldown).saturating_sub(now())
+fn spray_cooldown_left(cfg: &Config, player: Player) -> u64 {
+    let last: u64 = player.data().get("sprayed_at").unwrap_or(0);
+    (last + cfg.spray_cooldown).saturating_sub(unix_now())
 }
 
 /// Spray your equipped graffiti where you are looking.
-#[action(player_only, image = "i-sticker", order = 2, when = "spray_on")]
+#[action(player_only, image = "i-sticker", order = 2, when = "spraying_enabled")]
 fn spray(ctx: &mut Ctx) -> Outcome {
-    let Some(player) = ctx.caller().player() else { return Outcome::err("players only") };
+    let Some(player) = ctx.caller().player() else { return Outcome::err(ctx.tr("only_players", &[])) };
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(player), key, args);
-    if !cfg().spray_enabled {
+    let cfg = config(ctx);
+    if !cfg.spray_enabled {
         return Outcome::err(t("spray_disabled", &[]));
     }
-    let wait = spray_cooldown_left(player);
+    let wait = spray_cooldown_left(&cfg, player);
     if wait > 0 {
         return Outcome::err(t("spray_cooldown", &[("secs", &wait.to_string())]));
     }
@@ -381,7 +402,7 @@ fn spray(ctx: &mut Ctx) -> Outcome {
     }
     match spray_now(ctx, player) {
         Ok(true) => {
-            let _ = player.data().set("spray_at", &now());
+            let _ = player.data().set("sprayed_at", &unix_now());
             Outcome::ok(t("spray_done", &[]))
         }
         Ok(false) => Outcome::err(t("spray_blocked", &[])),
@@ -392,7 +413,7 @@ fn spray(ctx: &mut Ctx) -> Outcome {
 /// Spray changer: the game's own spray gets the player's website graffiti.
 #[on_entity_created]
 fn entity_created(ctx: &mut Ctx, e: Entity) -> Result<()> {
-    if cfg().spray_changer && e.classname() == "player_spray_decal" {
+    if e.classname() == "player_spray_decal" && config(ctx).spray_changer {
         ctx.post("fix_spray", &e.handle())?;
     }
     Ok(())
@@ -416,15 +437,15 @@ fn fix_spray(ctx: &mut Ctx, handle: u32) {
 /// Spray on use: pressing E while looking at a wall sprays (optional).
 #[on_tick]
 fn tick(ctx: &mut Ctx) -> Result<()> {
-    let c = cfg();
+    let c = config(ctx);
     if !c.spray_on_use || !c.spray_enabled {
         return Ok(());
     }
     for player in ctx.players().filter(|p| !p.is_bot()) {
         let Some(pawn) = player.pawn().filter(|p| p.is_alive()) else { continue };
-        let Some(buttons) = pawn
-            .get_ptr("CBasePlayerPawn", "m_pMovementServices")
-            .and_then(|p| unsafe { CPlayer_MovementServices::from_ptr(p) })
+        let Some(buttons) = CCSPlayerPawn::try_from(pawn)
+            .ok()
+            .and_then(|p| p.movement_services())
             .and_then(|m| m.buttons())
             .and_then(|b| b.button_states().get(0))
         else {
@@ -435,7 +456,7 @@ fn tick(ctx: &mut Ctx) -> Result<()> {
         if pressed != was {
             player.data().set("use_down", &pressed)?;
         }
-        if !pressed || was || spray_cooldown_left(player) > 0 {
+        if !pressed || was || spray_cooldown_left(&c, player) > 0 {
             continue;
         }
         if let Ok(cs) = CCSPlayerPawn::try_from(pawn)
@@ -447,7 +468,7 @@ fn tick(ctx: &mut Ctx) -> Result<()> {
             continue;
         }
         if spray_now(ctx, player)? {
-            player.data().set("spray_at", &now())?;
+            player.data().set("sprayed_at", &unix_now())?;
         }
     }
     Ok(())
@@ -456,28 +477,33 @@ fn tick(ctx: &mut Ctx) -> Result<()> {
 #[handler]
 fn inventory_failed(ctx: &mut Ctx, data: (i32, u64, String, bool)) {
     let (slot, steamid, error, manual) = data;
+    failed(ctx, slot, steamid, &error, manual);
+}
+
+/// A fetch that brought no inventory: logged, and the player hears it if they asked (`!ws`).
+fn failed(ctx: &Ctx, slot: i32, steamid: u64, error: &str, manual: bool) {
     warn!("fetching inventory of {steamid} failed: {error}");
     let player = Player::from_slot(slot);
     if manual && player.is_connected() && player.steamid() == steamid {
-        player.print_chat(ctx.t(Some(player), "fetch_failed", &[("error", &error)]));
+        ctx.tell(player, "fetch_failed", &[("error", error)]);
     }
 }
 
 /// Refresh your skins from the website now.
-#[action(permission = "inventory.ws", player_only, image = "i-refresh", order = 1, when = "ws_on")]
+#[action(permission = "inventory.ws", player_only, image = "i-refresh", order = 1, when = "refresh_enabled")]
 fn ws(ctx: &mut Ctx) -> Outcome {
-    let Some(player) = ctx.caller().player() else { return Outcome::err("players only") };
-    let cfg: Config = ctx.config().unwrap_or_else(|_| cfg());
+    let Some(player) = ctx.caller().player() else { return Outcome::err(ctx.tr("only_players", &[])) };
+    let cfg = config(ctx);
     if !cfg.ws_enabled {
         return Outcome::err(ctx.t(Some(player), "ws_disabled", &[]));
     }
-    let last: u64 = player.data().get("ws_at").unwrap_or(0);
-    let wait = (last + cfg.ws_cooldown).saturating_sub(now());
+    let last: u64 = player.data().get("refreshed_at").unwrap_or(0);
+    let wait = (last + cfg.ws_cooldown).saturating_sub(unix_now());
     if wait > 0 {
         return Outcome::err(ctx.t(Some(player), "ws_cooldown", &[("secs", &wait.to_string())]));
     }
-    let _ = player.data().set("ws_at", &now());
-    fetch(ctx, player, &cfg.url, true);
+    let _ = player.data().set("refreshed_at", &unix_now());
+    fetch(ctx, player, true);
     Outcome::ok(ctx.t(Some(player), "ws_refreshing", &[("url", &cfg.url)]))
 }
 
@@ -493,7 +519,7 @@ fn player_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
         natives::send_inventory_update(player);
     }
     let team = player.team() as u8;
-    let fallback = natives::FALLBACK_TEAM.load(std::sync::atomic::Ordering::Relaxed);
+    let fallback = config(ctx).fallback_team;
     let has_gloves = INVENTORIES
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -531,8 +557,7 @@ fn player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<HookResul
     if attacker == victim || attacker.is_bot() {
         return Ok(HookResult::Continue);
     }
-    let cfg: Config = ctx.config()?;
-    if cfg.stattrak_ignore_bots && victim.is_bot() {
+    if victim.is_bot() && config(ctx).stattrak_ignore_bots {
         return Ok(HookResult::Continue);
     }
     let Some(weapon) = attacker.pawn().and_then(|p| p.active_weapon()) else { return Ok(HookResult::Continue) };
@@ -546,8 +571,7 @@ fn player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<HookResul
     if team != TEAM_T && team != TEAM_CT {
         return Ok(HookResult::Continue);
     }
-    let class = weapon.classname();
-    let is_knife = class.contains("knife") || class.contains("bayonet");
+    let is_knife = weapons::is_knife(&weapon.classname());
     let new_count = {
         let mut guard = INVENTORIES.lock().unwrap_or_else(|p| p.into_inner());
         let Some(item) = guard.as_mut().and_then(|m| m.get_mut(&attacker.steamid())).and_then(|e| e.weapon_mut(team, view.item_definition_index(), is_knife))
@@ -592,8 +616,8 @@ fn names<'a>(items: impl Iterator<Item = &'a model::Item>, max: usize) -> String
     shown
 }
 
-/// Rows describing a loadout, for `wscheck`.
-fn loadout_rows(ctx: &Ctx, player: Option<Player>, e: &Equipped) -> Vec<ViewRow> {
+/// Lines describing a loadout, for `wscheck`.
+fn loadout_lines(ctx: &Ctx, player: Option<Player>, e: &Equipped) -> Vec<String> {
     let t = |key: &str| ctx.t(player, key, &[]);
     let none = t("loadout_none");
     let or_none = |s: String| if s.is_empty() { none.clone() } else { s };
@@ -606,26 +630,23 @@ fn loadout_rows(ctx: &Ctx, player: Option<Player>, e: &Equipped) -> Vec<ViewRow>
             .join(" · ")
     };
     let single = |i: &Option<model::Item>| i.as_ref().map(|i| def_name(i.def)).unwrap_or_default();
-    vec![
-        ViewRow::new(t("loadout_ct")).subtitle(or_none(names(e.ct_weapons.values(), 6))).meta(e.ct_weapons.len().to_string()).image("w-m4a1").field("count", e.ct_weapons.len()),
-        ViewRow::new(t("loadout_t")).subtitle(or_none(names(e.t_weapons.values(), 6))).meta(e.t_weapons.len().to_string()).image("w-ak47").field("count", e.t_weapons.len()),
-        ViewRow::new(t("loadout_knives")).subtitle(or_none(team_items(&e.knives))).meta(e.knives.len().to_string()).image("w-knife").field("count", e.knives.len()),
-        ViewRow::new(t("loadout_gloves")).subtitle(or_none(team_items(&e.gloves))).meta(e.gloves.len().to_string()).image("w-ct_gloves").field("count", e.gloves.len()),
-        ViewRow::new(t("loadout_agents")).subtitle(or_none(team_items(&e.agents))).meta(e.agents.len().to_string()).image("i-player").field("count", e.agents.len()),
-        ViewRow::new(t("loadout_extras"))
-            .subtitle(or_none(
-                // Music kits and graffiti are told apart by other fields than `def`: just say they're there.
-                [(e.music_kit.is_some(), t("loadout_music")), (e.collectible.is_some(), format!("{} {}", t("loadout_pin"), single(&e.collectible))), (e.graffiti.is_some(), t("loadout_graffiti"))]
-                    .into_iter()
-                    .filter_map(|(on, label)| on.then_some(label))
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-            ))
-            .image("i-sticker")
-            .field("music_kit", e.music_kit.is_some())
-            .field("pin", e.collectible.is_some())
-            .field("graffiti", e.graffiti.is_some()),
+    // Music kits and graffiti are told apart by other fields than `def`: just say they're there.
+    let extras = [(e.music_kit.is_some(), t("loadout_music")), (e.collectible.is_some(), format!("{} {}", t("loadout_pin"), single(&e.collectible))), (e.graffiti.is_some(), t("loadout_graffiti"))]
+        .into_iter()
+        .filter_map(|(on, label)| on.then_some(label))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    [
+        (t("loadout_ct"), names(e.ct_weapons.values(), 6)),
+        (t("loadout_t"), names(e.t_weapons.values(), 6)),
+        (t("loadout_knives"), team_items(&e.knives)),
+        (t("loadout_gloves"), team_items(&e.gloves)),
+        (t("loadout_agents"), team_items(&e.agents)),
+        (t("loadout_extras"), extras),
     ]
+    .into_iter()
+    .map(|(title, items)| format!("{title}: {}", or_none(items)))
+    .collect()
 }
 
 /// The player's corner of `!menu`: their loadout, a refresh and the spray.
@@ -643,7 +664,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<csrs::ui::MenuEntry> {
 
 #[view(image = "w-ak47", order = 0)]
 fn loadout(ctx: &mut Ctx) -> View {
-    let c = cfg();
+    let c = config(ctx);
     let player = ctx.caller().player();
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(player, key, args);
     let when = if c.refresh_interval > 0 { t("loadout_when_auto", &[("secs", &c.refresh_interval.to_string())]) } else { t("loadout_when_join", &[]) };
@@ -664,26 +685,32 @@ fn loadout(ctx: &mut Ctx) -> View {
     view
 }
 
-/// Fetch any SteamID's loadout from the website (admin diagnostic).
-///
-/// Blocks for up to 5 seconds: actions answer right away, so the fetch can't
-/// run in the background like the players' own refreshes.
+/// Fetch any SteamID's loadout from the website (admin diagnostic). The
+/// answer comes in chat (the console's in the server log) once the website
+/// replied.
 #[action(permission = "inventory.admin", image = "i-search", order = 10)]
 fn wscheck(ctx: &mut Ctx, steamid: SteamId) -> Outcome {
-    let player = ctx.caller().player();
-    let url = format!("{}/api/equipped/v5/{}.json", cfg().url.trim_end_matches('/'), steamid.0);
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
-    let result = agent
-        .get(&url)
-        .call()
-        .map_err(|e| e.to_string())
-        .and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()))
-        .and_then(|b| serde_json::from_str::<Equipped>(&b).map_err(|e| e.to_string()));
-    match result {
+    let steamid = steamid.0;
+    let url = equipped_url(&config(ctx).url, steamid);
+    let who = ctx.caller().player().map(|p| (p.slot, p.steamid()));
+    let poster = ctx.poster();
+    ctx.spawn(move || {
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
+        let _ = poster.post("check_answered", &(who, steamid, get_text(&agent, &url)));
+    });
+    Outcome::ok(ctx.tr("wscheck_fetching", &[("steamid", &steamid.to_string())]))
+}
+
+/// The website's answer to `wscheck`, to whoever asked (if they're still here).
+#[handler]
+fn check_answered(ctx: &mut Ctx, data: (Option<(i32, u64)>, u64, std::result::Result<String, String>)) {
+    let (who, steamid, body) = data;
+    let asker = who.map(|(slot, sid)| (Player::from_slot(slot), sid)).filter(|(p, sid)| p.is_connected() && p.steamid() == *sid).map(|(p, _)| p);
+    let id = steamid.to_string();
+    let lines = match body.and_then(|b| serde_json::from_str::<Equipped>(&b).map_err(|e| e.to_string())) {
         Ok(e) => {
             info!(
-                "wscheck {}: {} CT weapons, {} T weapons, {} knives, {} gloves, {} agents, music kit={}, pin={}",
-                steamid.0,
+                "wscheck {steamid}: {} CT weapons, {} T weapons, {} knives, {} gloves, {} agents, music kit={}, pin={}",
                 e.ct_weapons.len(),
                 e.t_weapons.len(),
                 e.knives.len(),
@@ -692,23 +719,29 @@ fn wscheck(ctx: &mut Ctx, steamid: SteamId) -> Outcome {
                 e.music_kit.is_some(),
                 e.collectible.is_some()
             );
-            let title = ctx.t(player, "wscheck_title", &[("steamid", &steamid.0.to_string())]);
-            Outcome::from(View::new(title).rows(loadout_rows(ctx, player, &e))).data(&e)
+            let mut lines = vec![ctx.t(asker, "wscheck_title", &[("steamid", &id)])];
+            lines.extend(loadout_lines(ctx, asker, &e));
+            lines
         }
         Err(err) => {
-            warn!("wscheck {} failed: {err}", steamid.0);
-            Outcome::err(ctx.t(player, "wscheck_failed", &[("steamid", &steamid.0.to_string()), ("error", &err)]))
+            warn!("wscheck {steamid} failed: {err}");
+            vec![ctx.t(asker, "wscheck_failed", &[("steamid", &id), ("error", &err)])]
+        }
+    };
+    if let Some(p) = asker {
+        for line in lines {
+            p.print_chat(line);
         }
     }
 }
 
 /// Refresh/Spray only appear in the menu and API when switched on in config.
-fn ws_on(_: &Ctx) -> bool {
-    cfg().ws_enabled
+fn refresh_enabled(ctx: &Ctx) -> bool {
+    config(ctx).ws_enabled
 }
 
-fn spray_on(_: &Ctx) -> bool {
-    cfg().spray_enabled
+fn spraying_enabled(ctx: &Ctx) -> bool {
+    config(ctx).spray_enabled
 }
 
 #[cfg(test)]
@@ -718,6 +751,22 @@ mod tests {
     use csrs::testing::TestServer;
 
     use super::{Equipped, INVENTORIES, model};
+
+    #[test]
+    fn translations() {
+        let t = TestServer::start();
+        csrs::testing::lang::check(&t, &[include_str!("plugin.rs")], &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wscheck_", "only_"]);
+    }
+
+    /// Settings changed while running apply at once: the refresh timer follows `refresh_interval`.
+    #[test]
+    fn settings_apply_without_a_reload() {
+        let t = TestServer::start();
+        let timer = |t: &TestServer| t.run(|ctx| ctx.kv().get::<csrs::TimerId>(super::KV_POLL_TIMER));
+        assert!(timer(&t).is_some(), "polls by default");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "refresh_interval"), "0"); // csrs-check: ignore
+        assert!(timer(&t).is_none(), "{:?}", timer(&t));
+    }
 
     #[test]
     fn own_loadout_says_whether_skins_arrived_not_what_they_are() {

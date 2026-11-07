@@ -12,12 +12,10 @@
 //! Stateless: each player's view (tab, page, filter) lives in their player data;
 //! the HUD is redrawn from the game state on every click and once a second.
 
-use std::collections::BTreeMap;
-
 use csrs::action::Outcome;
 use csrs::grenades::GrenadeKind;
+use csrs::modes;
 use csrs::prelude::*;
-use csrs::schema::MoveType_t;
 use csrs::ui::{self, Accent, Cell, MenuEntry, Position, Row, Status, Toast, Tone, Window, act};
 
 use crate::nades::Lineup;
@@ -26,8 +24,8 @@ use crate::{extras, history, nades, tools, util};
 
 /// Lineups/throws per page (the kit shows up to 10 rows).
 pub const ROWS: usize = 10;
-const K_VIEW: &str = "ui_view";
-const K_TICK: &str = "ui_tick_timer";
+const K_VIEW: &str = "window_view";
+const K_TICK: &str = "redraw_timer";
 
 const FILTERS: [(&str, Option<GrenadeKind>); 6] = [
     ("ui_filter_all", None),
@@ -146,7 +144,7 @@ fn t(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) -> String {
 }
 
 fn click(a: UiAct) -> ui::Action {
-    act("practice_ui", &a)
+    act("window_click", &a)
 }
 
 /// A click that runs action `name` in place.
@@ -160,7 +158,7 @@ fn title(ctx: &Ctx, p: Player, name: &str) -> String {
 }
 
 fn shown(ctx: &Ctx) -> bool {
-    util::config(ctx).ui_enabled && util::active(ctx) && !util::dryrun(ctx)
+    util::config(ctx).ui_enabled && modes::is_on(ctx) && !util::dryrun(ctx)
 }
 
 /// Redraws one player's status strip and (if open) window.
@@ -225,7 +223,7 @@ fn open(ctx: &Ctx, p: Player, tab: Option<Tab>) {
 /// (noclip, god mode, no flash) or a running stopwatch. Otherwise there is none.
 fn status(ctx: &Ctx, p: Player) -> Option<Status> {
     let flags: Vec<String> = ["noclip", "god", "noflash"].iter().filter(|k| toggle_on(ctx, p, k)).map(|k| title(ctx, p, k)).collect();
-    let watch = stopwatch(ctx, p).unwrap_or_default();
+    let watch = tools::stopwatch(ctx, p).unwrap_or_default();
     if flags.is_empty() && watch.is_empty() {
         return None;
     }
@@ -343,25 +341,16 @@ fn throws_page(ctx: &Ctx, p: Player, mut w: Window, h: &history::History) -> Win
     w.grid("", nav).footer(t(ctx, p, "ui_throws_hint", &[]))
 }
 
-fn flag(p: Player, key: &str) -> bool {
-    p.data().get::<bool>(key).unwrap_or(false)
-}
-
-fn stopwatch(ctx: &Ctx, p: Player) -> Option<String> {
-    let all: BTreeMap<i32, tools::Stopwatch> = ctx.kv().get(tools::K_WATCHES).unwrap_or_default();
-    all.get(&p.slot).map(tools::elapsed)
-}
-
 fn toggle_on(ctx: &Ctx, p: Player, key: &str) -> bool {
     match key {
-        "noclip" => util::live_pawn(p).is_some_and(|pawn| pawn.move_type() == MoveType_t::MOVETYPE_NOCLIP),
-        "god" => flag(p, tools::K_GOD),
-        "noflash" => flag(p, extras::K_NOFLASH),
-        "impacts" => ctx.convar_as::<i32>("sv_showimpacts").unwrap_or(0) != 0,
-        "traj" => ctx.convar_as::<i32>("sv_grenade_trajectory_prac_pipreview").unwrap_or(0) != 0,
-        "solid" => ctx.convar_as::<i32>("mp_solid_teammates").unwrap_or(1) == 2,
-        "spawns" => !ctx.kv().get::<Vec<u32>>(tools::K_BEAMS).unwrap_or_default().is_empty(),
-        "timer" => stopwatch(ctx, p).is_some(),
+        "noclip" => tools::noclip_on(p),
+        "god" => tools::god_on(p),
+        "noflash" => extras::noflash_on(p),
+        "impacts" => extras::impacts_on(ctx),
+        "traj" => extras::trajectory_on(ctx),
+        "solid" => extras::ghosts_on(ctx),
+        "spawns" => tools::spawns_shown(ctx),
+        "timer" => tools::stopwatch(ctx, p).is_some(),
         _ => false,
     }
 }
@@ -392,7 +381,7 @@ pub fn start(ctx: &Ctx) {
     if !util::config(ctx).ui_enabled || ctx.kv().get::<TimerId>(K_TICK).is_some() {
         return;
     }
-    if let Ok(id) = ctx.schedule_every(Duration::from_secs(1), "ui_tick", &()) {
+    if let Ok(id) = ctx.schedule_every(Duration::from_secs(1), "redraw_tick", &()) {
         let _ = ctx.kv().set(K_TICK, &id);
     }
     render_all(ctx);
@@ -414,8 +403,8 @@ pub fn stop(ctx: &Ctx) {
 }
 
 #[handler]
-fn ui_tick(ctx: &mut Ctx) {
-    if !util::active(ctx) {
+fn redraw_tick(ctx: &mut Ctx) {
+    if !modes::is_on(ctx) {
         stop(ctx);
         return;
     }
@@ -423,7 +412,7 @@ fn ui_tick(ctx: &mut Ctx) {
 }
 
 #[handler]
-fn ui_refresh(ctx: &mut Ctx, slot: i32) {
+fn redraw_player(ctx: &mut Ctx, slot: i32) {
     render(ctx, Player::from_slot(slot));
 }
 
@@ -431,7 +420,7 @@ fn ui_refresh(ctx: &mut Ctx, slot: i32) {
 fn ui_player_connect(ctx: &mut Ctx, p: Player) -> Result<()> {
     p.data().set(K_VIEW, &View::default())?;
     // The client may apply the layout after its first state arrives: draw again shortly.
-    ctx.schedule_in(Duration::from_secs(2), "ui_refresh", &p.slot)?;
+    ctx.schedule_in(Duration::from_secs(2), "redraw_player", &p.slot)?;
     Ok(())
 }
 
@@ -443,9 +432,7 @@ fn ui_player_connect(ctx: &mut Ctx, p: Player) -> Result<()> {
 /// same argument parsing, permission node and function), but in place: the
 /// generated flow (`ui::run_action`) would show its result by going back to the
 /// hub, which would close this window.
-pub fn run_here(ctx: &mut Ctx, p: Player, name: &str, args: &[String]) -> Outcome {
-    // Same parsing, defaults and permission check as every other surface.
-    let _ = p;
+pub fn run_here(ctx: &mut Ctx, name: &str, args: &[String]) -> Outcome {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     csrs::action::run_action(ctx, name, &args)
 }
@@ -478,11 +465,11 @@ fn pracmenu(ctx: &mut Ctx) -> Result<String> {
 #[menu_entries]
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let title = t(ctx, p, "ui_hub_practice", &[]);
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         // A game mode, for whoever may start it (the `prac` action's permission);
         // not while another mode can't be interrupted (a match being played).
         // Lit for someone alone on the server.
-        if csrs::modes::busy(ctx, "practice").is_some() {
+        if modes::busy(ctx, &ctx.key()).is_some() {
             return Vec::new();
         }
         let alone = ctx.players().filter(|q| !q.is_bot()).count() == 1;
@@ -495,7 +482,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     }
     // Drawn every time the menu opens: no counting lineups from disk here.
     vec![
-        MenuEntry::new(title, act("practice_window", &()))
+        MenuEntry::new(title, act("open_window", &()))
             .id("practice")
             .subtitle(t(ctx, p, "ui_hub_practice_on", &[]))
             .weapon("smokegrenade")
@@ -507,9 +494,9 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 
 /// The hub tile: the window where the player left it (in the hub's frame, with a back arrow).
 #[handler]
-fn practice_window(ctx: &mut Ctx) {
+fn open_window(ctx: &mut Ctx) {
     let Some(p) = ctx.caller().player() else { return };
-    if util::active(ctx) {
+    if modes::is_on(ctx) && p.has_permission("practice.use") {
         open(ctx, p, None);
     }
 }
@@ -536,10 +523,10 @@ fn cmd_ui_debug(ctx: &mut Ctx, args: Args) -> CmdResult {
 }
 
 #[handler]
-fn practice_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
+fn window_click(ctx: &mut Ctx, a: UiAct) -> Result<()> {
     let Some(p) = ctx.caller().player() else { return Ok(()) };
     let mut v = view(p);
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         v.open = false;
         save_view(p, &v);
         ui::close(p);
@@ -557,7 +544,7 @@ fn practice_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
         }
         UiAct::Page(n) => v.page = n,
         UiAct::Run(name, args) => {
-            let out = run_here(ctx, p, &name, &args);
+            let out = run_here(ctx, &name, &args);
             if !out.message().is_empty() {
                 let tone = if out.is_ok() { Tone::Good } else { Tone::Bad };
                 Toast::new(title(ctx, p, &name)).text(colors::strip(out.message())).tone(tone).show(p);
@@ -575,7 +562,7 @@ fn practice_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
     }
     render(ctx, p);
     // Some effects show up a frame later (team changes, entities): redraw again then.
-    ctx.schedule_in(Duration::from_millis(200), "ui_refresh", &p.slot)?;
+    ctx.schedule_in(Duration::from_millis(200), "redraw_player", &p.slot)?;
     Ok(())
 }
 

@@ -52,11 +52,12 @@ mode** folder of `!menu`. It exports `mode_active`, `mode_busy` and
 `mode_stop`, and `!arena` is a mode action: when another mode is running, the
 core asks before stopping it, and refuses while that mode is busy (a match
 being played). It starts by itself on maps whose name starts with `am_`
-(`autostart`, `autostart_prefixes`), ending idle modes, never a busy one. On a
+(`autostart`, `autostart_prefixes`; Workshop maps by their file name), ending idle modes, never a busy one. On a
 map without arenas, it turns itself off.
 
-Entering runs `cfg/arena.cfg` and leaving runs `cfg/arena_exit.cfg`. Edit them
-to match your server.
+Entering runs `cfg/arena.cfg` and leaving runs `cfg/arena_exit.cfg`, which
+sets back everything the enter file changes, to the competitive values every
+bundled mode's exit file uses. Edit them to match your server.
 
 ## Commands (actions)
 
@@ -150,7 +151,9 @@ yet. Run `!arenareset` to start everyone again.
 - `actions.rs`: preferences, leaderboard, admin tools
 - From the SDK: `csrs::spawns` (map spawns, clustering, the per-map spawn
   file, teleport), `csrs::weapons` (weapon catalog, loadouts), `csrs::cfgfile`
-  (the enter / exit cfg files), `csrs::modes`
+  (the enter / exit cfg files), `csrs::modes`, `csrs::gamerules` (warmup,
+  ending a round), `csrs::teams::stable_key` (players and bots in the ladder),
+  `csrs::rng` (round types)
 
 Requires the `ranks` plugin (`[package.metadata.csrs.dependencies] ranks = "*"`).
 

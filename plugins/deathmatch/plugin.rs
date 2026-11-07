@@ -16,21 +16,25 @@
 //! exports `mode_active`, `mode_busy` and `mode_stop`, so the core asks before
 //! replacing another running mode and refuses while one is busy (a match).
 //!
-//! Weapons, spawn points and cfg files come from the SDK (`csrs::weapons`,
-//! `csrs::spawns`, `csrs::cfgfile`); `stats` (session K/D, streaks) is ours.
+//! Weapons, spawn points, respawns and spawn protection, session stats and
+//! cfg files come from the SDK (`csrs::weapons`, `csrs::spawns`,
+//! `csrs::respawn`, `csrs::stats`, `csrs::cfgfile`).
 
-use csrs::action::{Link, Row as ViewRow, View};
+use csrs::action::{Row as ViewRow, View};
 use csrs::cfgfile;
+use csrs::modes::{self, MapStart};
 use csrs::prelude::*;
+use csrs::respawn;
 use csrs::rng::Rng;
 use csrs::schema::{CBaseModelEntity, Color};
 use csrs::spawns::{self, PickRule, Spot};
+use csrs::stats::{self, Session};
+use csrs::teams::stable_key;
 use csrs::weapons::{self, Prefs, Refill};
 
 mod config;
 mod editor;
 mod rules;
-mod stats;
 mod ui;
 
 use config::Settings;
@@ -64,38 +68,28 @@ mod builtin {
     pub const RANDOM: &str = include_str!("cfg/presets/random.cfg");
 }
 
-const K_ACTIVE: &str = "active";
 const K_MODE: &str = "mode";
 const K_PRESET: &str = "preset";
 const K_STATS: &str = "stats";
 const K_TICK: &str = "tick_timer";
 const K_TICKS: &str = "ticks";
-const K_ROT_MIN: &str = "rotation_minutes";
-const K_ROT_AT: &str = "rotation_at";
-const K_ROT_WARNED: &str = "rotation_warned";
-pub const K_CUSTOM: &str = "custom_spawns";
+const K_ROT_MIN: &str = "rot_minutes";
+const K_ROT_AT: &str = "rot_at";
+const K_ROT_WARNED: &str = "rot_warned";
 const K_MAP_SPAWNS: &str = "map_spawns";
+/// Player data: counts the player's spawns, so timers of an earlier life do nothing.
 const P_LIFE: &str = "dm.life";
-const P_PROT: &str = "dm.protected";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Settings, or the defaults if config.toml is broken.
 pub fn settings(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("deathmatch: bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
-}
-
-pub fn active(ctx: &Ctx) -> bool {
-    ctx.kv().get::<bool>(K_ACTIVE).unwrap_or(false)
+    ctx.config_or_default()
 }
 
 pub fn inactive(ctx: &Ctx) -> bool {
-    !active(ctx)
+    !modes::is_on(ctx)
 }
 
 pub fn mode(ctx: &Ctx) -> Mode {
@@ -104,34 +98,6 @@ pub fn mode(ctx: &Ctx) -> Mode {
 
 pub fn preset(ctx: &Ctx) -> Preset {
     ctx.kv().get(K_PRESET).unwrap_or_default()
-}
-
-/// Text in the caller's language.
-pub fn tr(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(ctx.caller().player(), key, args)
-}
-
-/// A chat line to one human.
-pub fn tell(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) {
-    if p.is_connected() && !p.is_bot() {
-        p.print_chat(ctx.t(Some(p), key, args));
-    }
-}
-
-/// A chat line to every human but `except`, with arguments made per player
-/// (translated names).
-pub fn announce_with(ctx: &Ctx, except: Option<Player>, key: &str, args: impl Fn(Player) -> Vec<(&'static str, String)>) {
-    for p in ctx.players().filter(|p| !p.is_bot() && Some(*p) != except) {
-        let a = args(p);
-        let refs: Vec<(&str, &str)> = a.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        p.print_chat(ctx.t(Some(p), key, &refs));
-    }
-}
-
-pub fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        p.print_chat(ctx.t(Some(p), key, args));
-    }
 }
 
 /// A preset's name in `p`'s language.
@@ -143,22 +109,12 @@ pub fn mode_name(ctx: &Ctx, p: Option<Player>, mode: Mode) -> String {
     ctx.t(p, &mode.key(), &[])
 }
 
-/// This plugin's key (its folder name).
-pub fn own_key(ctx: &Ctx) -> String {
-    ctx.plugin_dir().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "deathmatch".into())
-}
-
-fn playing(team: Team) -> bool {
-    matches!(team, Team::CounterTerrorist | Team::Terrorist)
-}
-
 fn life(p: Player) -> u32 {
     p.data().get::<u32>(P_LIFE).unwrap_or(0)
 }
 
-/// Fails with "deathmatch is off" unless it is on.
 pub fn require_active(ctx: &Ctx) -> std::result::Result<(), String> {
-    if active(ctx) { Ok(()) } else { Err(tr(ctx, "not_active", &[])) }
+    if modes::is_on(ctx) { Ok(()) } else { Err(ctx.tr("not_active", &[])) }
 }
 
 // ---------------------------------------------------------------------------
@@ -171,18 +127,16 @@ fn loaded(ctx: &mut Ctx) {
     let _ = settings(ctx);
     // The custom spawn cache survives hot reloads: read the files again.
     editor::forget(ctx);
-    if active(ctx) {
+    if modes::is_on(ctx) {
         start_tick(ctx);
     }
 }
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    // Really unloaded: don't leave the server in deathmatch. Not at shutdown
-    // (the game is going away; touching it crashes).
-    if !ctx.is_reload() && !ctx.is_shutdown() && active(ctx) {
+    if modes::unloading_while_on(ctx) {
         leave(ctx);
-        announce(ctx, "dm_off_unload", &[]);
+        ctx.announce("dm_off_unload", &[]);
     }
 }
 
@@ -190,7 +144,7 @@ fn start_tick(ctx: &Ctx) {
     if ctx.kv().get::<TimerId>(K_TICK).is_some() {
         return;
     }
-    if let Ok(id) = ctx.schedule_every(Duration::from_secs(1), "dm_tick", &()) {
+    if let Ok(id) = ctx.schedule_every(Duration::from_secs(1), "clock_tick", &()) {
         let _ = ctx.kv().set(K_TICK, &id);
     }
 }
@@ -205,18 +159,18 @@ fn stop_tick(ctx: &Ctx) {
 /// Runs the configs and resets what a fresh deathmatch needs.
 fn enter(ctx: &Ctx) -> Result<()> {
     let s = settings(ctx);
-    ctx.kv().set(K_ACTIVE, &true)?;
+    modes::set_on(ctx, true)?;
     let mode = Mode::parse(&s.default_mode).unwrap_or_default();
     let preset = Preset::parse(&s.default_preset).unwrap_or_default();
     ctx.kv().set(K_MODE, &mode)?;
     ctx.kv().set(K_PRESET, &preset)?;
     ctx.kv().set(K_ROT_MIN, &s.rotation_minutes)?;
     if s.reset_stats_on_start {
-        stats::Session::default().save(ctx, K_STATS);
+        Session::default().save(ctx, K_STATS);
     }
     apply_all(ctx, &s);
     start_tick(ctx);
-    ui::start(ctx);
+    ui::render_all(ctx);
     Ok(())
 }
 
@@ -227,7 +181,7 @@ fn apply_all(ctx: &Ctx, s: &Settings) {
     apply_preset_cfg(ctx, s, preset(ctx));
     reset_rotation(ctx);
     ctx.kv().remove(K_MAP_SPAWNS);
-    editor::cache_custom(ctx);
+    editor::reload(ctx);
 }
 
 fn apply_mode(ctx: &Ctx, s: &Settings, m: Mode) {
@@ -271,10 +225,10 @@ pub fn upcoming(ctx: &Ctx) -> Preset {
 
 /// Leaves deathmatch. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return false;
     }
-    let _ = ctx.kv().set(K_ACTIVE, &false);
+    let _ = modes::set_on(ctx, false);
     stop_tick(ctx);
     editor::MARKERS.hide(ctx);
     for p in ctx.players() {
@@ -292,9 +246,9 @@ fn set_preset(ctx: &Ctx, p: Preset) {
     let _ = ctx.kv().set(K_PRESET, &p);
     apply_preset_cfg(ctx, &s, p);
     reset_rotation(ctx);
-    announce_with(ctx, None, "preset_now", |q| vec![("preset", preset_name(ctx, Some(q), p))]);
+    ctx.announce_with(None, |q| ctx.t(Some(q), "preset_now", &[("preset", &preset_name(ctx, Some(q), p))]));
     if s.rearm_on_preset_change {
-        for q in ctx.players().filter(|q| q.is_alive() && playing(q.team())) {
+        for q in ctx.players().filter(|q| q.is_alive() && q.team().is_playing()) {
             equip(ctx, q, &s);
         }
     }
@@ -309,84 +263,85 @@ fn set_preset(ctx: &Ctx, p: Preset) {
 /// core asks before stopping another running mode and refuses during a match.
 #[action(mode, group = "dm", permission = "deathmatch.toggle", image = "i-deathmatch", order = 1, title = "Start deathmatch", confirm = "Start deathmatch for everyone?", when = "crate::inactive")]
 fn dm(ctx: &mut Ctx) -> Result<String> {
-    if active(ctx) {
-        return Err(tr(ctx, "already_active", &[]).into());
+    if modes::is_on(ctx) {
+        return Err(ctx.tr("already_active", &[]).into());
     }
     enter(ctx)?;
     let by = ctx.caller().name();
-    announce_with(ctx, ctx.caller().player(), "dm_on", |p| vec![("name", by.clone()), ("mode", mode_name(ctx, Some(p), mode(ctx))), ("preset", preset_name(ctx, Some(p), preset(ctx)))]);
-    let me = ctx.caller().player();
-    Ok(ctx.t(me, "dm_on", &[("name", &by), ("mode", &mode_name(ctx, me, mode(ctx))), ("preset", &preset_name(ctx, me, preset(ctx)))]))
+    let line = |p: Option<Player>| ctx.t(p, "dm_on", &[("name", &by), ("mode", &mode_name(ctx, p, mode(ctx))), ("preset", &preset_name(ctx, p, preset(ctx)))]);
+    ctx.announce_with(ctx.caller().player(), |p| line(Some(p)));
+    Ok(line(ctx.caller().player()))
 }
 
 /// End deathmatch and restore the normal server settings.
-#[action(group = "dm", permission = "deathmatch.toggle", image = "i-exit", order = 2, danger, title = "Stop deathmatch", confirm = "Turn deathmatch off for everyone?", when = "crate::active")]
+#[action(group = "dm", permission = "deathmatch.toggle", image = "i-exit", order = 2, danger, title = "Stop deathmatch", confirm = "Turn deathmatch off for everyone?", when = "csrs::modes::is_on")]
 fn dmstop(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {
-        return Err(tr(ctx, "not_active", &[]).into());
+        return Err(ctx.tr("not_active", &[]).into());
     }
     let by = ctx.caller().name();
-    announce_with(ctx, ctx.caller().player(), "dm_off", |_| vec![("name", by.clone())]);
-    Ok(tr(ctx, "dm_off", &[("name", &by)]))
+    ctx.announce_except(ctx.caller().player(), "dm_off", &[("name", &by)]);
+    Ok(ctx.tr("dm_off", &[("name", &by)]))
 }
 
 /// Free for all (everyone is an enemy) or team deathmatch.
-#[action(group = "dm", permission = "deathmatch.toggle", image = "i-settings", order = 3, title = "Mode", when = "crate::active")]
+#[action(group = "dm", permission = "deathmatch.toggle", image = "i-settings", order = 3, title = "Mode", when = "csrs::modes::is_on")]
 fn dmmode(ctx: &mut Ctx, #[param(title = "Mode", choices = "ffa,team")] mode: String) -> Result<String> {
     require_active(ctx)?;
-    let m = Mode::parse(&mode).ok_or_else(|| tr(ctx, "mode_unknown", &[("mode", &mode)]))?;
+    let m = Mode::parse(&mode).ok_or_else(|| ctx.tr("mode_unknown", &[("mode", &mode)]))?;
     ctx.kv().set(K_MODE, &m)?;
     apply_mode(ctx, &settings(ctx), m);
-    announce_with(ctx, ctx.caller().player(), "mode_now", |p| vec![("mode", mode_name(ctx, Some(p), m))]);
+    let line = |p: Option<Player>| ctx.t(p, "mode_now", &[("mode", &mode_name(ctx, p, m))]);
+    ctx.announce_with(ctx.caller().player(), |p| line(Some(p)));
     ui::render_all(ctx);
-    Ok(tr(ctx, "mode_now", &[("mode", &mode_name(ctx, ctx.caller().player(), m))]))
+    Ok(line(ctx.caller().player()))
 }
 
 /// Switch the weapon preset now: normal, headshots only, pistols, rifles or random weapons.
-#[action(group = "dm", permission = "deathmatch.toggle", image = "i-kill_headshot", order = 4, title = "Preset", when = "crate::active")]
+#[action(group = "dm", permission = "deathmatch.toggle", image = "i-kill_headshot", order = 4, title = "Preset", when = "csrs::modes::is_on")]
 fn dmpreset(ctx: &mut Ctx, #[param(title = "Preset", choices = "normal,headshot,pistols,rifles,random")] preset: String) -> Result<String> {
     require_active(ctx)?;
-    let p = Preset::parse(&preset).ok_or_else(|| tr(ctx, "preset_unknown", &[("preset", &preset)]))?;
+    let p = Preset::parse(&preset).ok_or_else(|| ctx.tr("preset_unknown", &[("preset", &preset)]))?;
     set_preset(ctx, p);
-    Ok(tr(ctx, "preset_now", &[("preset", &preset_name(ctx, ctx.caller().player(), p))]))
+    Ok(ctx.tr("preset_now", &[("preset", &preset_name(ctx, ctx.caller().player(), p))]))
 }
 
 /// Go to the next preset of the rotation now.
-#[action(group = "dm", permission = "deathmatch.toggle", image = "i-refresh", order = 5, title = "Next preset", when = "crate::active")]
+#[action(group = "dm", permission = "deathmatch.toggle", image = "i-refresh", order = 5, title = "Next preset", when = "csrs::modes::is_on")]
 fn dmnext(ctx: &mut Ctx) -> Result<String> {
     require_active(ctx)?;
     let p = upcoming(ctx);
     set_preset(ctx, p);
-    Ok(tr(ctx, "preset_now", &[("preset", &preset_name(ctx, ctx.caller().player(), p))]))
+    Ok(ctx.tr("preset_now", &[("preset", &preset_name(ctx, ctx.caller().player(), p))]))
 }
 
 /// Change presets every N minutes (0 = no rotation) until deathmatch ends.
-#[action(group = "dm", permission = "deathmatch.toggle", image = "i-random", order = 6, title = "Rotation", when = "crate::active")]
+#[action(group = "dm", permission = "deathmatch.toggle", image = "i-random", order = 6, title = "Rotation", when = "csrs::modes::is_on")]
 fn dmrotation(ctx: &mut Ctx, #[param(title = "Minutes (0 = off)", presets = "0,5,10,15,30", min = 0, max = 600)] minutes: u32) -> Result<String> {
     require_active(ctx)?;
     ctx.kv().set(K_ROT_MIN, &minutes)?;
     reset_rotation(ctx);
     ui::render_all(ctx);
     if minutes == 0 {
-        return Ok(tr(ctx, "rotation_off", &[]));
+        return Ok(ctx.tr("rotation_off", &[]));
     }
-    Ok(tr(ctx, "rotation_on", &[("minutes", &minutes.to_string())]))
+    Ok(ctx.tr("rotation_on", &[("minutes", &minutes.to_string())]))
 }
 
 /// Reset the session scoreboard.
-#[action(group = "dm", permission = "deathmatch.toggle", image = "i-remove", order = 7, title = "Reset scoreboard", confirm = "Reset everyone's deathmatch stats?", danger, when = "crate::active")]
+#[action(group = "dm", permission = "deathmatch.toggle", image = "i-remove", order = 7, title = "Reset scoreboard", confirm = "Reset everyone's deathmatch stats?", danger, when = "csrs::modes::is_on")]
 fn dmreset(ctx: &mut Ctx) -> Result<String> {
-    stats::Session::default().save(ctx, K_STATS);
+    Session::default().save(ctx, K_STATS);
     ui::render_all(ctx);
     let by = ctx.caller().name();
-    announce_with(ctx, ctx.caller().player(), "stats_reset", |_| vec![("name", by.clone())]);
-    Ok(tr(ctx, "stats_reset", &[("name", &by)]))
+    ctx.announce_except(ctx.caller().player(), "stats_reset", &[("name", &by)]);
+    Ok(ctx.tr("stats_reset", &[("name", &by)]))
 }
 
 /// Choose your primary and secondary weapon.
-#[action(group = "player", permission = "deathmatch.use", image = "i-crosshair", order = 10, player_only, title = "Weapons", aliases = "weapons,dmguns,dmweapons", when = "crate::active")]
+#[action(group = "player", permission = "deathmatch.use", image = "i-crosshair", order = 10, player_only, title = "Weapons", aliases = "weapons,dmguns,dmweapons", when = "csrs::modes::is_on")]
 fn guns(ctx: &mut Ctx) -> Result<String> {
-    let p = ctx.caller().player().ok_or_else(|| tr(ctx, "only_players", &[]))?;
+    let p = ctx.caller().player().ok_or_else(|| ctx.tr("only_players", &[]))?;
     require_active(ctx)?;
     ui::open_weapons(ctx, p);
     Ok(String::new())
@@ -396,7 +351,7 @@ fn guns(ctx: &mut Ctx) -> Result<String> {
 #[view(group = "player", permission = "deathmatch.use", image = "i-stats", order = 11, title = "Scoreboard")]
 fn dmstats(ctx: &mut Ctx) -> View {
     let who = ctx.caller().player();
-    let session = stats::Session::load(ctx, K_STATS);
+    let session = Session::load(ctx, K_STATS);
     let rows = session.top(usize::MAX).into_iter().enumerate().map(|(i, (_, s))| {
         ViewRow::new(format!("{}. {}", i + 1, s.name)).subtitle(ctx.t(
             who,
@@ -414,13 +369,13 @@ fn dmstats(ctx: &mut Ctx) -> View {
 /// `mode_active(()) -> bool`: is deathmatch on?
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 /// `mode_busy(()) -> bool`: true only while running with `busy_while_running`.
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(active(ctx) && settings(ctx).busy_while_running)
+    Ok(modes::is_on(ctx) && settings(ctx).busy_while_running)
 }
 
 /// `mode_stop(reason) -> bool`: another mode is starting. Ends deathmatch;
@@ -433,7 +388,7 @@ fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
 /// Ends deathmatch for another mode, telling everyone why. True: it is off.
 fn stop_for(ctx: &Ctx, reason: &str) -> bool {
     if leave(ctx) {
-        announce(ctx, "dm_off_reason", &[("reason", reason.trim())]);
+        ctx.announce("dm_off_reason", &[("reason", reason.trim())]);
     }
     true
 }
@@ -443,8 +398,8 @@ fn stop_for(ctx: &Ctx, reason: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 #[handler]
-fn dm_tick(ctx: &mut Ctx) -> Result<()> {
-    if !active(ctx) {
+fn clock_tick(ctx: &mut Ctx) -> Result<()> {
+    if !modes::is_on(ctx) {
         stop_tick(ctx);
         return Ok(());
     }
@@ -456,7 +411,8 @@ fn dm_tick(ctx: &mut Ctx) -> Result<()> {
         } else if s.rotation_warning_secs > 0 && left <= s.rotation_warning_secs as u64 && !ctx.kv().get::<bool>(K_ROT_WARNED).unwrap_or(false) {
             ctx.kv().set(K_ROT_WARNED, &true)?;
             let next = upcoming(ctx);
-            announce_with(ctx, None, "rotation_warning", |p| vec![("preset", preset_name(ctx, Some(p), next)), ("secs", left.to_string())]);
+            let secs = left.to_string();
+            ctx.announce_with(None, |p| ctx.t(Some(p), "rotation_warning", &[("preset", &preset_name(ctx, Some(p), next)), ("secs", &secs)]));
         }
     }
     if n as u64 % s.info_refresh_secs.max(1) as u64 == 0 {
@@ -476,6 +432,18 @@ struct MapSpawns {
     dm: Vec<Spot>,
     ct: Vec<Spot>,
     t: Vec<Spot>,
+}
+
+impl MapSpawns {
+    /// Both teams' spawns.
+    fn any_team(&self) -> Vec<Spot> {
+        self.ct.iter().chain(&self.t).cloned().collect()
+    }
+
+    /// The deathmatch spawns, else both teams'.
+    fn dm_or_teams(&self) -> Vec<Spot> {
+        if self.dm.is_empty() { self.any_team() } else { self.dm.clone() }
+    }
 }
 
 fn map_spawns(ctx: &Ctx) -> MapSpawns {
@@ -503,7 +471,7 @@ fn candidates(ctx: &Ctx, s: &Settings, team: Team) -> Vec<Spot> {
         if mode(ctx) == Mode::Team && s.team_mode_own_spawns {
             if team == Team::CounterTerrorist { m.ct.clone() } else { m.t.clone() }
         } else {
-            m.ct.iter().chain(m.t.iter()).cloned().collect()
+            m.any_team()
         }
     };
     match s.spawn_source.trim().to_ascii_lowercase().as_str() {
@@ -533,7 +501,7 @@ fn place(ctx: &Ctx, s: &Settings, p: Player) {
     }
     let mut enemies = Vec::new();
     let mut everyone = Vec::new();
-    for q in ctx.players().filter(|q| *q != p && q.is_alive() && playing(q.team())) {
+    for q in ctx.players().filter(|q| *q != p && q.is_alive() && q.team().is_playing()) {
         let Some(pos) = q.pawn().and_then(|pw| pw.origin()) else { continue };
         everyone.push(pos);
         if is_enemy(ctx, p, q) {
@@ -558,26 +526,26 @@ pub fn equip(ctx: &Ctx, p: Player, s: &Settings) {
 
 #[event]
 fn on_player_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let Some(p) = ev.userid() else { return Ok(()) };
-    if !playing(p.team()) {
+    if !p.team().is_playing() {
         return Ok(());
     }
     let n = life(p) + 1;
     p.data().set(P_LIFE, &n)?;
     let s = settings(ctx);
-    ctx.schedule_in(Duration::from_millis(s.spawn_setup_delay_ms), "dm_setup", &(p.slot, n))?;
+    ctx.schedule_in(Duration::from_millis(s.spawn_setup_delay_ms), "set_up_spawned", &(p.slot, n))?;
     Ok(())
 }
 
 /// Shortly after the game spawned someone: spot, health, weapons, protection.
 #[handler]
-fn dm_setup(ctx: &mut Ctx, data: (i32, u32)) -> Result<()> {
+fn set_up_spawned(ctx: &mut Ctx, data: (i32, u32)) -> Result<()> {
     let (slot, n) = data;
     let p = Player::from_slot(slot);
-    if !active(ctx) || !p.is_connected() || life(p) != n || !p.is_alive() {
+    if !modes::is_on(ctx) || !p.is_connected() || life(p) != n || !p.is_alive() {
         return Ok(());
     }
     let s = settings(ctx);
@@ -587,9 +555,9 @@ fn dm_setup(ctx: &mut Ctx, data: (i32, u32)) -> Result<()> {
     weapons::set_health(p, s.start_hp);
     equip(ctx, p, &s);
     if s.protection_secs > 0.0 {
-        p.data().set(P_PROT, &n)?;
+        respawn::protect(ctx, p, s.protection_secs);
         tint(p, s.tint());
-        ctx.schedule_in(Duration::from_secs_f32(s.protection_secs), "dm_unprotect", &(slot, n))?;
+        ctx.schedule_in(Duration::from_secs_f32(s.protection_secs), "protection_over", &(slot, n))?;
     }
     if !p.is_bot() && preset(ctx).choice() {
         let prefs = Prefs::load(ctx, NS, p);
@@ -608,41 +576,35 @@ fn tint(p: Player, rgb: Option<(u8, u8, u8)>) {
     }
 }
 
-pub fn protected(p: Player) -> bool {
-    p.data().get::<u32>(P_PROT).unwrap_or(0) != 0
-}
-
-/// Ends spawn protection (and its tint) if it is on.
+/// Ends spawn protection and its tint.
 fn end_protection(ctx: &Ctx, p: Player) {
-    if !protected(p) {
-        return;
-    }
-    let _ = p.data().set(P_PROT, &0u32);
+    respawn::unprotect(p);
     if settings(ctx).tint().is_some() {
         tint(p, Some((255, 255, 255)));
     }
 }
 
+/// The protection of life `n` ran out (unless it ended already).
 #[handler]
-fn dm_unprotect(ctx: &mut Ctx, data: (i32, u32)) {
+fn protection_over(ctx: &mut Ctx, data: (i32, u32)) {
     let p = Player::from_slot(data.0);
-    if p.data().get::<u32>(P_PROT) == Some(data.1) {
+    if p.is_connected() && life(p) == data.1 {
         end_protection(ctx, p);
     }
 }
 
 #[on_take_damage]
 fn on_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
-    if !active(ctx) || dmg.victim.classname() != "player" {
+    if !modes::is_on(ctx) || dmg.victim.classname() != "player" {
         return HookResult::Continue;
     }
     let victim = dmg.victim_player();
-    if victim.is_some_and(protected) {
+    if victim.is_some_and(|v| respawn::protected(ctx, v)) {
         return HookResult::Handled;
     }
     if let Some(a) = dmg.attacker_player()
         && Some(a) != victim
-        && protected(a)
+        && respawn::protected(ctx, a)
         && settings(ctx).protection_cancel_on_attack
     {
         end_protection(ctx, a);
@@ -652,11 +614,11 @@ fn on_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
 
 #[event]
 fn on_weapon_fire(ctx: &mut Ctx, ev: events::EventWeaponFire) {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return;
     }
     if let Some(p) = ev.userid()
-        && protected(p)
+        && respawn::protected(ctx, p)
         && settings(ctx).protection_cancel_on_attack
     {
         end_protection(ctx, p);
@@ -669,36 +631,36 @@ fn on_weapon_fire(ctx: &mut Ctx, ev: events::EventWeaponFire) {
 
 #[event]
 fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<()> {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let s = settings(ctx);
     let victim = ev.userid();
     let attacker = ev.attacker();
     let headshot = ev.headshot();
-    let mut session = stats::Session::load(ctx, K_STATS);
-    let ended = victim.map(|v| session.death(stats::key(v), &v.name())).unwrap_or(0);
+    let mut session = Session::load(ctx, K_STATS);
+    let ended = victim.map(|v| session.death(stable_key(v), &v.name())).unwrap_or(0);
     let killer = attacker.filter(|a| victim.is_some_and(|v| is_enemy(ctx, *a, v)));
     if let Some(a) = killer {
-        let streak = session.kill(stats::key(a), &a.name(), headshot);
+        let streak = session.kill(stable_key(a), &a.name(), headshot);
         if stats::milestone(streak, &s.streak_announce, s.streak_repeat_every) {
-            announce(ctx, "streak", &[("name", &a.name()), ("count", &streak.to_string())]);
+            ctx.announce("streak", &[("name", &a.name()), ("count", &streak.to_string())]);
         }
-        reward(ctx, &s, a, headshot);
+        reward(&s, a, headshot);
     }
     if let Some(v) = victim
         && s.streak_end_announce_min > 0
         && ended >= s.streak_end_announce_min
     {
         match killer {
-            Some(a) => announce(ctx, "streak_ended", &[("victim", &v.name()), ("count", &ended.to_string()), ("attacker", &a.name())]),
-            None => announce(ctx, "streak_ended_self", &[("victim", &v.name()), ("count", &ended.to_string())]),
+            Some(a) => ctx.announce("streak_ended", &[("victim", &v.name()), ("count", &ended.to_string()), ("attacker", &a.name())]),
+            None => ctx.announce("streak_ended_self", &[("victim", &v.name()), ("count", &ended.to_string())]),
         }
     }
     session.save(ctx, K_STATS);
     if let Some(v) = victim {
-        let _ = v.data().set(P_PROT, &0u32);
-        ctx.schedule_in(Duration::from_secs_f32(s.respawn_delay_secs.max(0.0)), "dm_respawn", &(v.slot, life(v)))?;
+        respawn::unprotect(v);
+        ctx.schedule_in(Duration::from_secs_f32(s.respawn_delay_secs.max(0.0)), "bring_back", &(v.slot, life(v)))?;
         ui::render(ctx, v);
     }
     if let Some(a) = killer {
@@ -708,8 +670,7 @@ fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<()> {
 }
 
 /// Health, armour and ammo for a kill.
-fn reward(ctx: &Ctx, s: &Settings, a: Player, headshot: bool) {
-    let _ = ctx;
+fn reward(s: &Settings, a: Player, headshot: bool) {
     let Some(pawn) = a.pawn().filter(|pw| pw.is_alive()) else { return };
     let (hp, armor) = rules::kill_reward(s, pawn.health(), pawn.armor(), headshot);
     if hp != pawn.health() {
@@ -724,26 +685,24 @@ fn reward(ctx: &Ctx, s: &Settings, a: Player, headshot: bool) {
     }
 }
 
+/// Respawns a player who is still dead in the life they died in.
 #[handler]
-fn dm_respawn(ctx: &mut Ctx, data: (i32, u32)) {
+fn bring_back(ctx: &mut Ctx, data: (i32, u32)) {
     let p = Player::from_slot(data.0);
-    if !active(ctx) || !p.is_connected() || life(p) != data.1 || p.is_alive() || !playing(p.team()) {
-        return;
-    }
-    if let Some(c) = p.controller() {
-        c.respawn();
+    if modes::is_on(ctx) && p.is_connected() && life(p) == data.1 {
+        respawn::respawn(p);
     }
 }
 
 /// Someone joined a team: in the game soon, not at the next round.
 #[event]
 fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) -> Result<()> {
-    if !active(ctx) || ev.disconnect() || !matches!(ev.team(), 2 | 3) {
+    if !modes::is_on(ctx) || ev.disconnect() || !Team::from_num(ev.team() as u8).is_playing() {
         return Ok(());
     }
     let Some(p) = ev.userid() else { return Ok(()) };
     let delay = settings(ctx).respawn_delay_secs.max(0.5);
-    ctx.schedule_in(Duration::from_secs_f32(delay), "dm_respawn", &(p.slot, life(p)))?;
+    ctx.schedule_in(Duration::from_secs_f32(delay), "bring_back", &(p.slot, life(p)))?;
     Ok(())
 }
 
@@ -754,32 +713,21 @@ fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) -> Result<()> {
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) -> Result<()> {
     ctx.kv().remove(K_MAP_SPAWNS);
-    ctx.kv().remove(editor::MARKERS.key);
-    ctx.kv().remove(K_CUSTOM);
-    if active(ctx) {
-        if settings(ctx).keep_on_map_change {
-            // After the map's own configs have run.
-            ctx.schedule_in(Duration::from_secs(3), "dm_reapply", &())?;
-        } else {
-            leave(ctx);
-        }
+    editor::map_changed(ctx);
+    if modes::map_started(ctx, settings(ctx).keep_on_map_change, "reapply")? == MapStart::Leave {
+        leave(ctx);
     }
     Ok(())
 }
 
 #[handler]
-fn dm_reapply(ctx: &mut Ctx) {
-    if active(ctx) {
+fn reapply(ctx: &mut Ctx) {
+    if modes::reapplying(ctx) {
         apply_all(ctx, &settings(ctx));
         start_tick(ctx);
-        ui::start(ctx);
-        announce(ctx, "dm_still_on", &[]);
+        ui::render_all(ctx);
+        ctx.announce("dm_still_on", &[]);
     }
-}
-
-/// A view row linking to an action (used by the spawn list).
-pub fn link_row(title: String, subtitle: String, links: Vec<Link>) -> ViewRow {
-    links.into_iter().fold(ViewRow::new(title).subtitle(subtitle), |r, l| r.link(l))
 }
 
 #[cfg(test)]

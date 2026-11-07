@@ -1,20 +1,43 @@
-//! Session player stats, self-contained (no dependence on the rest of the
-//! plugin) so it can move into a shared library plugin: deathmatch, gungame,
-//! arena and ranks all count kills, deaths, headshots and streaks.
+//! Kills, deaths, headshots and streaks for a session (a deathmatch, a game
+//! of GunGame...), and the numbers shown from them, computed one way for every
+//! plugin: [`hs_percent`] (rounded) and [`kd`].
 //!
-//! - [`Session`]: stats per player key since the session started, kept in
-//!   kv (survives hot reloads): [`Session::load`], [`Session::save`].
-//! - [`Session::kill`] / [`Session::death`]: record one, returning the
-//!   streak reached / ended.
-//! - [`Session::top`] / [`Session::rank`]: the leaderboard.
+//! - [`Session`]: each player's [`Stats`] by [`crate::teams::stable_key`],
+//!   kept in the plugin's kv (it survives hot reloads): [`Session::load`],
+//!   [`Session::save`]; [`Session::kill`] / [`Session::death`] return the
+//!   streak reached / ended; [`Session::top`] / [`Session::rank`] are the
+//!   leaderboard.
 //! - [`milestone`]: whether a streak is worth announcing.
-//! - [`key`]: a stable key per player (SteamID, or the slot for bots).
+//!
+//! ```ignore
+//! let mut s = stats::Session::load(ctx, "stats");
+//! let streak = s.kill(teams::stable_key(killer), &killer.name(), ev.headshot());
+//! s.death(teams::stable_key(victim), &victim.name());
+//! s.save(ctx, "stats");
+//! ```
 
 use std::collections::BTreeMap;
 
-use csrs::prelude::*;
+use serde::{Deserialize, Serialize};
 
-/// One player's numbers.
+use crate::Ctx;
+
+/// Share of kills that were headshots, 0-100, rounded to the nearest (0 without kills).
+pub fn hs_percent(headshots: u32, kills: u32) -> u32 {
+    if kills == 0 { 0 } else { ((u64::from(headshots) * 100 + u64::from(kills) / 2) / u64::from(kills)) as u32 }
+}
+
+/// Kills per death (the kills when there are no deaths).
+pub fn kd(kills: u32, deaths: u32) -> f64 {
+    f64::from(kills) / f64::from(deaths.max(1))
+}
+
+/// [`kd`] with two decimals ("1.50").
+pub fn kd_text(kills: u32, deaths: u32) -> String {
+    format!("{:.2}", kd(kills, deaths))
+}
+
+/// One player's numbers this session.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Stats {
@@ -27,37 +50,33 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// Headshot percentage of kills (0 without kills).
     pub fn hs_percent(&self) -> u32 {
-        if self.kills == 0 { 0 } else { (self.headshots * 100 + self.kills / 2) / self.kills }
+        hs_percent(self.headshots, self.kills)
     }
-    /// Kills per death, two decimals ("1.50"; kills when no deaths).
+
+    /// [`kd_text`].
     pub fn kd(&self) -> String {
-        format!("{:.2}", self.kills as f32 / self.deaths.max(1) as f32)
+        kd_text(self.kills, self.deaths)
     }
 }
 
-/// Everyone's stats this session.
+/// Everyone's stats this session, by player key.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
     pub players: BTreeMap<u64, Stats>,
 }
 
-/// A stable key: the SteamID64, or one per slot for bots and unvalidated players.
-pub fn key(p: Player) -> u64 {
-    match p.steamid() {
-        0 => u64::MAX - p.slot as u64,
-        s => s,
-    }
-}
-
 impl Session {
+    /// The session kept under `kv_key` (empty if there is none).
     pub fn load(ctx: &Ctx, kv_key: &str) -> Session {
         ctx.kv().get(kv_key).unwrap_or_default()
     }
+
     pub fn save(&self, ctx: &Ctx, kv_key: &str) {
-        let _ = ctx.kv().set(kv_key, self);
+        if let Err(e) = ctx.kv().set(kv_key, self) {
+            crate::warn!("stats not kept: {}", e.message());
+        }
     }
 
     fn entry(&mut self, who: u64, name: &str) -> &mut Stats {
@@ -136,6 +155,20 @@ mod tests {
         assert_eq!(a.hs_percent(), 25);
         assert_eq!(a.kd(), "4.00");
         assert_eq!(Stats::default().hs_percent(), 0);
+    }
+
+    /// One rounding rule: to the nearest whole percent.
+    #[test]
+    fn percentages_round() {
+        assert_eq!(hs_percent(1, 3), 33);
+        assert_eq!(hs_percent(2, 3), 67);
+        assert_eq!(hs_percent(1, 8), 13);
+        assert_eq!(hs_percent(5, 5), 100);
+        assert_eq!(hs_percent(3, 0), 0);
+        assert_eq!(kd_text(3, 2), "1.50");
+        assert_eq!(kd_text(3, 0), "3.00");
+        assert_eq!(kd(u32::MAX, 1), f64::from(u32::MAX));
+        assert_eq!(hs_percent(u32::MAX, u32::MAX), 100, "no overflow");
     }
 
     #[test]

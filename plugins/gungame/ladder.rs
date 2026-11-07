@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use csrs::Team;
 use csrs::weapons::{self, Category, is_grenade, is_knife};
 
 /// One rung of the ladder: the weapon and the kills it takes to move on.
@@ -39,6 +40,13 @@ pub const ARMSRACE: &[&str] = &[
 pub const PISTOLS: &[&str] = &["glock", "usp_silencer", "p250", "cz75a", "fiveseven", "tec9", "elite", "revolver", "deagle", "hegrenade", "knife"];
 /// A quick game (and a way to try the mode out).
 pub const SHORT: &[&str] = &["ak47", "m4a1", "awp", "deagle", "hegrenade", "knife"];
+
+/// The preset a name means (any case; "arms_race" is "armsrace"), None for an unknown name.
+pub fn preset_named(name: &str) -> Option<&'static str> {
+    let name = name.trim().to_ascii_lowercase();
+    let name = if name == "arms_race" { "armsrace" } else { name.as_str() };
+    PRESETS.iter().copied().find(|p| *p == name)
+}
 
 /// A preset's weapons; `None` for "custom" and unknown names.
 pub fn preset(name: &str) -> Option<&'static [&'static str]> {
@@ -121,17 +129,13 @@ pub enum Kill {
     Teamkill,
 }
 
-/// Team numbers as the game has them.
-pub const TEAM_T: u8 = 2;
-pub const TEAM_CT: u8 = 3;
-
 /// Classifies a death: no attacker or the victim themselves is a suicide; a
 /// teammate (T or CT, outside free-for-all) a teamkill.
-pub fn classify(attacker: Option<i32>, victim: i32, attacker_team: u8, victim_team: u8, ffa: bool, weapon: &str) -> Kill {
+pub fn classify(attacker: Option<i32>, victim: i32, attacker_team: Team, victim_team: Team, ffa: bool, weapon: &str) -> Kill {
     match attacker {
         None => Kill::Suicide,
         Some(a) if a == victim => Kill::Suicide,
-        Some(_) if !ffa && attacker_team == victim_team && matches!(attacker_team, TEAM_T | TEAM_CT) => Kill::Teamkill,
+        Some(_) if !ffa && attacker_team == victim_team && attacker_team.is_playing() => Kill::Teamkill,
         Some(_) => Kill::Enemy { knife: is_knife(weapon) },
     }
 }
@@ -310,13 +314,13 @@ mod tests {
 
     #[test]
     fn classification() {
-        assert_eq!(classify(None, 1, 0, TEAM_T, true, "world"), Kill::Suicide);
-        assert_eq!(classify(Some(1), 1, TEAM_T, TEAM_T, false, "hegrenade"), Kill::Suicide);
-        assert_eq!(classify(Some(2), 1, TEAM_T, TEAM_T, false, "ak47"), Kill::Teamkill);
-        assert_eq!(classify(Some(2), 1, TEAM_T, TEAM_T, true, "ak47"), Kill::Enemy { knife: false });
-        assert_eq!(classify(Some(2), 1, TEAM_CT, TEAM_T, false, "knife_t"), Kill::Enemy { knife: true });
+        assert_eq!(classify(None, 1, Team::None, Team::Terrorist, true, "world"), Kill::Suicide);
+        assert_eq!(classify(Some(1), 1, Team::Terrorist, Team::Terrorist, false, "hegrenade"), Kill::Suicide);
+        assert_eq!(classify(Some(2), 1, Team::Terrorist, Team::Terrorist, false, "ak47"), Kill::Teamkill);
+        assert_eq!(classify(Some(2), 1, Team::Terrorist, Team::Terrorist, true, "ak47"), Kill::Enemy { knife: false });
+        assert_eq!(classify(Some(2), 1, Team::CounterTerrorist, Team::Terrorist, false, "knife_t"), Kill::Enemy { knife: true });
         // Unassigned (tests, spectators): not a teamkill.
-        assert_eq!(classify(Some(2), 1, 0, 0, false, "ak47"), Kill::Enemy { knife: false });
+        assert_eq!(classify(Some(2), 1, Team::None, Team::None, false, "ak47"), Kill::Enemy { knife: false });
     }
 
     #[test]

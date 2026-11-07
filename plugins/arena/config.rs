@@ -126,19 +126,17 @@ impl Settings {
         })
         .unwrap_or(Armor::None)
     }
-    /// Whether a map is an arena map (for autostart).
+    /// Whether a map is an arena map (for autostart), by its file name
+    /// (a Workshop map's `workshop/<id>/am_x` too).
     pub fn is_arena_map(&self, map: &str) -> bool {
-        let map = map.to_ascii_lowercase();
+        let map = map.rsplit(['/', '\\']).next().unwrap_or(map).to_ascii_lowercase();
         self.autostart_prefixes.iter().map(|p| p.trim().to_ascii_lowercase()).any(|p| !p.is_empty() && map.starts_with(&p))
     }
 }
 
 /// The settings, or the defaults if config.toml is broken.
 pub fn get(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("arena: bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
+    ctx.config_or_default()
 }
 
 #[cfg(test)]
@@ -152,6 +150,7 @@ mod tests {
         assert!(!s.default_types().contains(&RoundType::Knife));
         assert_eq!(s.fallback_type(), RoundType::Rifle);
         assert!(s.is_arena_map("am_grass2") && s.is_arena_map("AM_Dust") && !s.is_arena_map("de_dust2"));
+        assert!(s.is_arena_map("workshop/3070253400/am_redline") && !s.is_arena_map("am/de_dust2"));
         assert!(!s.bots_for_odd());
         assert_eq!(s.armor_for(RoundType::Awp), Armor::Helmet);
         use csrs::weapons::{category, Category};

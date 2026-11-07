@@ -4,6 +4,8 @@
 pub use csrs_util::time::CalendarTime as LocalTime;
 /// Now, in seconds since the Unix epoch.
 pub use csrs_util::time::unix_secs as unix_now;
+/// Now, in milliseconds since the Unix epoch.
+pub use csrs_util::time::unix_ms;
 
 /// Current local time of the server.
 pub fn now() -> LocalTime {

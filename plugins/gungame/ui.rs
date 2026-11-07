@@ -103,7 +103,7 @@ fn gg_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let g = game::load(ctx);
     if !g.active {
         // No start tile while another mode can't be stopped (a match being played).
-        if csrs::modes::busy(ctx, crate::KEY).is_some() {
+        if csrs::modes::busy(ctx, &ctx.key()).is_some() {
             return vec![admin];
         }
         let start = MenuEntry::action(t("ui_hub_start", &[]), "gungame").id("gungame").subtitle(t("ui_hub_start_sub", &[])).icon("armsrace").mode().order(12);
