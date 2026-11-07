@@ -110,8 +110,18 @@ impl DatedFiles {
     }
     /// Deletes the ones in `dir` last written more than `keep_days` ago.
     pub fn prune(&self, dir: &Path, keep_days: u64) {
+        self.prune_files(self.all(dir), keep_days);
+    }
+    /// [`prune`](Self::prune), but the newest file stays however old: what
+    /// continues from it (the event numbering) survives a long stop.
+    pub fn prune_keeping_newest(&self, dir: &Path, keep_days: u64) {
+        let mut files = self.all(dir);
+        files.pop();
+        self.prune_files(files, keep_days);
+    }
+    fn prune_files(&self, files: Vec<PathBuf>, keep_days: u64) {
         let cutoff = unix_secs().saturating_sub(keep_days * 86400);
-        for f in self.all(dir) {
+        for f in files {
             let old = std::fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).is_some_and(|d| d.as_secs() < cutoff);
             if old {
                 let _ = std::fs::remove_file(f);

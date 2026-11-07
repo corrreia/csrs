@@ -4,7 +4,8 @@
 //! restarting at the same moment.
 //!
 //! Stored as `events/events-YYYYMMDD.jsonl` (one JSON object per line), kept
-//! `logs.events_keep_days` days, and in memory for streaming.
+//! `logs.events_keep_days` days (the newest file stays however old, so the
+//! numbering continues after a long stop), and in memory for streaming.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -35,7 +36,7 @@ pub struct Events {
 impl Events {
     pub fn open(dir: PathBuf, instance: &str, keep_days: u64) -> Events {
         let _ = std::fs::create_dir_all(&dir);
-        EVENT_LOG.prune(&dir, keep_days);
+        EVENT_LOG.prune_keeping_newest(&dir, keep_days);
         let mut events = VecDeque::new();
         for f in EVENT_LOG.all(&dir) {
             for line in std::fs::read_to_string(&f).unwrap_or_default().lines() {
@@ -53,14 +54,15 @@ impl Events {
         let e = Event { seq: g.next, time: csrs_util::time::unix_ms(), kind: kind.to_string(), instance: self.instance.clone(), body };
         g.next += 1;
         let today = csrs_util::time::local_now().compact_date();
+        let mut prune = false;
         if g.day != today || g.file.is_none() {
             g.file = std::fs::OpenOptions::new().create(true).append(true).open(EVENT_LOG.of(&self.dir, &today)).ok();
             if !g.day.is_empty() {
-                EVENT_LOG.prune(&self.dir, self.keep_days);
                 let cutoff = csrs_util::time::unix_ms().saturating_sub(self.keep_days * 86_400_000);
                 while g.events.front().is_some_and(|e| e.time < cutoff) {
                     g.events.pop_front();
                 }
+                prune = true;
             }
             g.day = today;
         }
@@ -68,6 +70,10 @@ impl Events {
             && let Ok(line) = serde_json::to_string(&e)
         {
             let _ = writeln!(f, "{line}");
+        }
+        if prune {
+            // After the write, so the newest file (kept) holds this number.
+            EVENT_LOG.prune_keeping_newest(&self.dir, self.keep_days);
         }
         g.events.push_back(e.clone());
         drop(g);
@@ -137,5 +143,24 @@ mod tests {
         // Waiting for a new one.
         assert!(ev.after(4, &all, Duration::from_millis(20), 10).0.is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn numbering_continues_after_a_stop_longer_than_the_kept_days() {
+        for keep_days in [7, 0] {
+            let dir = crate::home::temp_dir("events-stop");
+            let ev = Events::open(dir.clone(), "main", keep_days);
+            for _ in 0..3 {
+                ev.publish("x", json!(null));
+            }
+            drop(ev);
+            let old = std::time::SystemTime::now() - Duration::from_secs(30 * 86400);
+            for f in EVENT_LOG.all(&dir) {
+                std::fs::OpenOptions::new().append(true).open(f).unwrap().set_modified(old).unwrap();
+            }
+            let ev = Events::open(dir.clone(), "main", keep_days);
+            assert_eq!(ev.publish("x", json!(null)).seq, 4, "extensions resume after their stored number (keep_days {keep_days})");
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 }
