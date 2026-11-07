@@ -176,9 +176,6 @@ trait Canvas {
     fn class_count(&self) -> Option<usize>;
 }
 
-/// `shim_hud_count`'s `which` for class names (csrs_shim.h).
-const HUD_COUNT_CLASSES: i32 = 1;
-
 /// One player's state on a HUD entity.
 struct Hud {
     e: *mut c_void,
@@ -198,7 +195,7 @@ impl Canvas for Hud {
         unsafe { ffi::shim_hud_capture(self.e, self.slot, on as i32) };
     }
     fn class_count(&self) -> Option<usize> {
-        usize::try_from(unsafe { ffi::shim_hud_count(self.e, HUD_COUNT_CLASSES) }).ok()
+        usize::try_from(unsafe { ffi::shim_hud_count(self.e, ffi::HUD_COUNT_CLASSES) }).ok()
     }
 }
 

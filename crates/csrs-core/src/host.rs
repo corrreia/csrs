@@ -474,7 +474,7 @@ unsafe extern "C" fn h_convar_create(plugin: u32, name: Str, help: Str, default:
 /// Makes plugin `key`'s console variable `name`; after a hot reload it gets
 /// back the value it had (`plugins::unload` keeps it in `saved_convars`).
 pub(crate) fn create_convar(c: &mut state::Core, key: &str, name: &str, help: &str, default: &str, kind: u32, flags: u64) -> bool {
-    let (n, h, d) = (ffi::cstring(name), ffi::cstring(help), ffi::cstring(default));
+    let (n, h, d) = (ffi::cstring(name), ffi::cstring(help), ffi::cstring(&shim_default(kind, default)));
     let handle = unsafe { ffi::shim_convar_create(n.as_ptr(), h.as_ptr(), flags, kind as i32, d.as_ptr()) };
     if handle.is_null() {
         return false;
@@ -484,6 +484,12 @@ pub(crate) fn create_convar(c: &mut state::Core, key: &str, name: &str, help: &s
     }
     c.convars.insert(name.to_string(), state::PluginConVar { plugin_key: key.to_string(), handle });
     true
+}
+
+/// A default as `shim_convar_create` reads it: a bool's is "1" or "0" (the
+/// shim checks for "1"), whichever spelling the console accepts was given.
+fn shim_default(kind: u32, default: &str) -> String {
+    if kind == CONVAR_BOOL { csrs_abi::settings::normalize(kind, default) } else { default.to_string() }
 }
 
 unsafe extern "C" fn h_convar_replicate(slot: i32, name: Str, value: Str) -> bool {
@@ -1110,6 +1116,17 @@ mod tests {
         assert_eq!(super::gate_of("convar_set"), CAP_CONVARS);
         assert_eq!(super::gate_of("hud_reset"), CAP_HUD);
         assert_eq!(super::gate_of("print"), "", "not gated");
+    }
+
+    /// The shim took only "1" and "true" for a true bool default.
+    #[test]
+    fn bool_defaults_reach_the_shim_as_one_or_zero() {
+        use csrs_abi::{CONVAR_BOOL, CONVAR_INT};
+        for t in ["1", "true", "True", "TRUE"] {
+            assert_eq!(super::shim_default(CONVAR_BOOL, t), "1", "{t}");
+        }
+        assert_eq!(super::shim_default(CONVAR_BOOL, "false"), "0");
+        assert_eq!(super::shim_default(CONVAR_INT, "20"), "20");
     }
 
     #[test]

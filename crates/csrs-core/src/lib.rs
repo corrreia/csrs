@@ -461,9 +461,9 @@ pub extern "C" fn rs_on_event_pre(name: *const c_char, event: *mut c_void) -> bo
 pub extern "C" fn rs_on_entity(kind: i32, entity: *mut c_void) {
     guard("entity listener", (), || {
         let kind = match kind {
-            1 => HandlerKind::EntityCreated,
-            2 => HandlerKind::EntitySpawned,
-            3 => HandlerKind::EntityDeleted,
+            ffi::ENTITY_CREATED => HandlerKind::EntityCreated,
+            ffi::ENTITY_SPAWNED => HandlerKind::EntitySpawned,
+            ffi::ENTITY_DELETED => HandlerKind::EntityDeleted,
             _ => return,
         };
         dispatch::broadcast(kind, |c| c.entity = entity);
