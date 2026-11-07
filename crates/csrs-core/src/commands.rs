@@ -14,25 +14,35 @@ use crate::dispatch;
 use crate::plugins;
 use crate::state::{Command, Config, Core, paths, with_core};
 
-pub const BUILTINS: &[(&str, &str, &str)] = &[
-    ("plugins", "csrs.plugins", "list | info <name> | load <name> | unload <name> | reload [name] | errors [name] | release <name>"),
-    ("perms", "csrs.perms", "user <target> info|check|set|unset|parent ... | group <name> ... | groups | tree [prefix] | reload | verbose on|off"),
-    ("help", "", "list the commands you can use"),
-    ("selftest", "csrs.selftest", "check gamedata, schema and engine access (run after CS2 updates)"),
-    ("hud", "", "turn the on-screen UI (windows, status, toasts) off or on for you"),
-    ("menu", "", "open or close the menu (bind a key to it); console: <slot> lists its tiles, <slot> time [runs] times collecting them"),
-    ("uiversion", "", "show which copy of the UI addon your game has, and which one the server expects"),
-    ("uiclick", "csrs.debug", "<slot> <button id>: simulate a UI kit click (testing)"),
-    ("crashes", "csrs.plugins", "the last crash reports (logs/crash-*.txt)"),
-    ("gamedata", "csrs.selftest", "[update]: signatures and where fixes came from; update = check the gamedata feed now"),
-    ("restart", "csrs.server.restart", "[now|empty|free] [reason]: ask the supervisor to restart the server (default: when it is empty)"),
-    ("server", "csrs.server.status", "the supervisor's view: how the server started, planned restarts, holds, quarantined plugins"),
-    ("settings", "csrs.settings", "[plugin] [save|reset]: plugin settings (crs_<plugin>_<setting>); save writes the current values to config.toml"),
+/// csrs's own commands: name, permission node, arguments, what it does.
+pub const BUILTINS: &[(&str, &str, &str, &str)] = &[
+    ("plugins", "csrs.plugins", "list | info <name> | load <name> | unload <name> | reload [name] | errors [name] | release <name>", ""),
+    ("perms", "csrs.perms", "user <target> info|check|set|unset|parent ... | group <name> ... | groups | tree [prefix] | reload | verbose on|off", ""),
+    ("help", "", "", "list the commands you can use"),
+    ("selftest", "csrs.selftest", "", "check gamedata, schema and engine access (run after CS2 updates)"),
+    ("hud", "", "", "turn the on-screen UI (windows, status, toasts) off or on for you"),
+    ("menu", "", "", "open or close the menu (bind a key to it); console: <slot> lists its tiles, <slot> time [runs] times collecting them"),
+    ("uiversion", "", "", "show which copy of the UI addon your game has, and which one the server expects"),
+    ("uiclick", "csrs.debug", "<slot> <button id>", "simulate a UI kit click (testing)"),
+    ("crashes", "csrs.plugins", "", "the last crash reports (logs/crash-*.txt)"),
+    ("gamedata", "csrs.selftest", "[update]", "signatures and where fixes came from; update = check the gamedata feed now"),
+    ("restart", "csrs.server.restart", "[now|empty|free] [reason]", "ask the supervisor to restart the server (default: when it is empty)"),
+    ("server", "csrs.server.status", "", "the supervisor's view: how the server started, planned restarts, holds, quarantined plugins"),
+    ("settings", "csrs.settings", "[plugin] [save|reset]", "plugin settings (crs_<plugin>_<setting>); save writes the current values to config.toml"),
 ];
 
-/// The usage text of built-in command `name`.
+/// The arguments of built-in command `name`.
 fn usage_of(name: &str) -> &'static str {
-    BUILTINS.iter().find(|(n, _, _)| *n == name).map(|(_, _, usage)| *usage).unwrap_or_default()
+    BUILTINS.iter().find(|(n, ..)| *n == name).map(|(_, _, args, _)| *args).unwrap_or_default()
+}
+
+/// A built-in command's line in `help` and the console: `<arguments>: <what it does>`.
+fn builtin_summary(args: &str, about: &str) -> String {
+    match (args.is_empty(), about.is_empty()) {
+        (_, true) => args.to_string(),
+        (true, _) => about.to_string(),
+        _ => format!("{args}: {about}"),
+    }
 }
 
 /// Menu keys: `!1`..`!9`, `!0` in chat and `cr_1`..`cr_0` in the console (bindable).
@@ -49,9 +59,10 @@ pub fn register_builtins(core: &mut Core) {
         let handle = register_engine_command(&core.config, key, "[csrs] menu selection");
         core.commands.insert(key.to_string(), Command::host("", "", "menu selection", handle));
     }
-    for (name, perm, usage) in BUILTINS {
+    for (name, perm, args, about) in BUILTINS {
+        let usage = builtin_summary(args, about);
         let handle = register_engine_command(&core.config, name, &format!("[csrs] {usage}"));
-        core.commands.insert(name.to_string(), Command::host(perm, usage, "", handle));
+        core.commands.insert(name.to_string(), Command::host(perm, &usage, "", handle));
     }
 }
 
@@ -312,10 +323,10 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
         }
         "settings" => crate::settings::command(args),
         "gamedata" => crate::gamedata::command(args),
-        "crashes" => crate::crash::command(&paths().logs),
+        "crashes" => crate::crash::command(&paths().instance.logs()),
         "uiclick" if slot < 0 => match (args.first().and_then(|s| s.parse::<i32>().ok()), args.get(1)) {
             (Some(s), Some(b)) => format!("[csrs] click {b} on slot {s}: {}", if crate::simulate_hud_click(s, b) { "routed" } else { "not ours" }),
-            _ => "[csrs] usage: uiclick <slot> <button id>".into(),
+            _ => format!("[csrs] usage: uiclick {}", usage_of("uiclick")),
         },
         "menu" if slot >= 0 => {
             crate::hub::toggle(slot);
@@ -542,7 +553,7 @@ fn node_from_args(node: &str, opts: &[&str]) -> Result<Node, String> {
     Node::parse(node, value, context, expires).map_err(|e| e.to_string())
 }
 
-/// Parses trailing `key=value` contexts and `--temp <seconds>`.
+/// Parses trailing `key=value` contexts and `--temp <duration>`.
 fn parse_node_options(args: &[&str]) -> Result<(Contexts, Option<u64>), String> {
     let mut ctx = Contexts::new();
     let mut expires = None;
@@ -748,6 +759,15 @@ fn cmd_perms(args: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_summaries_join_arguments_and_description() {
+        let summary = |name: &str| BUILTINS.iter().find(|(n, ..)| *n == name).map(|(_, _, args, about)| builtin_summary(args, about)).unwrap();
+        assert_eq!(summary("uiclick"), "<slot> <button id>: simulate a UI kit click (testing)");
+        assert_eq!(summary("help"), "list the commands you can use");
+        assert!(summary("plugins").starts_with("list | info <name>"));
+        assert_eq!(usage_of("uiclick"), "<slot> <button id>");
+    }
 
     #[test]
     fn temporary_nodes_take_durations() {

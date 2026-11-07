@@ -1,6 +1,6 @@
 # The host's own words: the !menu hub and the generated pages behind it.
 # To change them or add a language, put a file with the same keys in
-# addons/csrs/configs/lang/<language>.toml (pt.toml, de.toml, ... or the
+# configs/lang/<language>.toml in the instance folder (pt.toml, de.toml, ... or the
 # game's name for it: portuguese.toml). Missing keys fall back to English.
 menu = "Menu"
 section_play = "Play"

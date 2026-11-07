@@ -51,7 +51,7 @@ pub fn load_for_startup(paths: &Paths) -> GameData {
         GameData::default()
     });
     let build = &paths.cs2_build;
-    let prepared = paths.cache.join(PREPARED_FILE);
+    let prepared = paths.instance.cache().join(PREPARED_FILE);
     let fixed = gamedata.apply_prepared(&prepared, build, CORE_LABEL);
     if fixed > 0 {
         crate::log::info(&format!("gamedata: {fixed} signature(s) fixed for CS2 build {build} (prepared by the supervisor from the feed)"));
@@ -73,7 +73,7 @@ pub fn for_plugin<'a>(core: &'a mut Core, key: &str) -> Option<&'a mut GameData>
             GameData::default()
         });
         let paths = crate::state::paths();
-        let fixed = gd.apply_prepared(&paths.cache.join(PREPARED_FILE), &paths.cs2_build, key);
+        let fixed = gd.apply_prepared(&paths.instance.cache().join(PREPARED_FILE), &paths.cs2_build, key);
         if fixed > 0 {
             crate::log::info(&format!("plugin '{key}' gamedata: {fixed} signature(s) fixed for this CS2 build (prepared by the supervisor)"));
         }

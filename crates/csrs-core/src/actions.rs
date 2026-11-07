@@ -137,21 +137,11 @@ pub fn chat_usage(spec: &ActionSpec) -> String {
     crate::state::chat_command(&spec.usage())
 }
 
-/// An id as a name: `map_vote` -> "Map vote" (groups, sections, folders).
-pub fn label(id: &str) -> String {
-    let s = id.replace(['_', '-'], " ");
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-}
-
 /// Fills `{param}` placeholders of a confirmation with the chosen values.
 pub fn fill(template: &str, spec: &ActionSpec, shown: &[String]) -> String {
-    let mut out = template.to_string();
-    for (i, p) in spec.params.iter().enumerate() {
-        let v = shown.get(i).map(String::as_str).filter(|v| !v.is_empty()).unwrap_or("-");
-        out = out.replace(&format!("{{{}}}", p.name), v);
-    }
-    out
+    let args: Vec<(&str, &str)> =
+        spec.params.iter().enumerate().map(|(i, p)| (p.name.as_str(), shown.get(i).map(String::as_str).filter(|v| !v.is_empty()).unwrap_or("-"))).collect();
+    csrs_abi::lang::fill(template, &args)
 }
 
 #[cfg(test)]
@@ -166,7 +156,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(fill("Kick {target} ({reason})?", &spec, &["Bob".into()]), "Kick Bob (-)?");
-        assert_eq!(label("map_vote"), "Map vote");
     }
 
     /// A plugin that failed one request is asked properly again later, not

@@ -36,6 +36,9 @@ pub const EVENTS: &str = "/api/events";
 /// `{"seq": <the newest event's number>}`.
 pub const EVENTS_LAST: &str = "/api/events/last";
 pub const EVENTS_RECENT: &str = "/api/events/recent";
+/// The supervisor answers everything under these itself (`/api/<root>` and
+/// `/api/<root>/...`): no plugin can be named after one.
+pub const SUPERVISOR_ROOTS: &[&str] = &[STATUS, EVENTS];
 /// The live streams: proxies must pass them through as they come.
 pub const STREAMS: &[&str] = &[EVENTS, CONSOLE];
 /// How long `POST /api/supervisor/exec` waits for console output without a `wait`.

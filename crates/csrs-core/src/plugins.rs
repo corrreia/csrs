@@ -192,6 +192,8 @@ pub fn reserved(key: &str) -> Option<&'static str> {
         Some("the name of the core's gamedata")
     } else if csrs_ipc::api::core::ROUTES.contains(&key.as_str()) {
         Some("one of the core's API routes")
+    } else if csrs_ipc::api::SUPERVISOR_ROOTS.iter().any(|r| r.strip_prefix("/api/") == Some(key.as_str())) {
+        Some("one of the supervisor's API routes")
     } else if csrs_ipc::event::kind::ALL.iter().any(|k| k.split_once('.').is_some_and(|(ns, _)| ns == key)) {
         Some("a namespace of csrs's own events")
     } else {
@@ -1212,7 +1214,7 @@ mod tests {
     #[test]
     fn reserved_names_are_refused() {
         let p = Plugins::default();
-        for key in ["csrs", "core", "plugins", "openapi.json", "server", "player", "plugin", "map", "Update"] {
+        for key in ["csrs", "core", "plugins", "openapi.json", "server", "supervisor", "events", "Events", "player", "plugin", "map", "Update"] {
             let (reason, waiting) = check(&p, key, "").unwrap_err();
             assert!(reason.contains("rename") && !waiting, "{key}: {reason}");
         }

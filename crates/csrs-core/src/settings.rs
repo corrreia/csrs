@@ -34,7 +34,6 @@ pub struct Var {
     pub last: String,
 }
 
-/// A plugin's settings.
 pub struct PluginSettings {
     /// Its config.toml.
     pub file: Watched,
@@ -138,8 +137,8 @@ fn register(core: &mut Core, key: &str, file: PathBuf, specs: Option<Vec<Setting
 
 /// At server start: every installed plugin's settings, from the files.
 pub fn preload(core: &mut Core) {
-    let plugins = csrs_build::plugin::discover(&paths().plugins).unwrap_or_else(|e| {
-        crate::log::error(&format!("settings: {}: {e} (no settings console variables before the plugins load)", paths().plugins.display()));
+    let plugins = csrs_build::plugin::discover(&paths().instance.plugins()).unwrap_or_else(|e| {
+        crate::log::error(&format!("settings: {}: {e} (no settings console variables before the plugins load)", paths().instance.plugins().display()));
         Default::default()
     });
     let mut n = 0;

@@ -1313,7 +1313,7 @@ impl<'a> Ctx<'a> {
     /// from `lang/<language>.toml|json`, with `{name}` args filled in.
     pub fn t(&self, player: Option<Player>, key: &str, args: &[(&str, &str)]) -> String {
         let lang = player.map(|p| p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| i18n::DEFAULT_LANGUAGE.into());
-        let dir = self.plugin_dir().join("lang");
+        let dir = self.plugin_dir().join(manifest::folder::LANG);
         let template = i18n::lookup(&dir, &lang, key).unwrap_or_else(|| key.to_string());
         i18n::format(&template, args)
     }

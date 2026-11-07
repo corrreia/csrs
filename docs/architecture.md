@@ -69,7 +69,7 @@ supervisor waiting on it; both sides refuse a page of another version.
 | Core → supervisor | When |
 |---|---|
 | `hello` | connected: pid, game thread id, csrs and ABI version, CS2 build |
-| `plugins` | the first plugin loads finished (`ready`), and on every change |
+| `plugins` | the first plugin loads finished (the first one means the game is ready; its `ready` field is always true), and on every change |
 | `state` | map or players changed (where the supervisor takes the player counts from) |
 | `event` | core events and what plugins publish |
 | `hold` / `release` | a plugin delays planned restarts |
@@ -214,7 +214,8 @@ the supervisor sends load { key, lib, source }
   an admin); `cr_plugins` and `/api/plugins` show it.
 - A plugin can't be called by a name csrs uses where plugin names go:
   `csrs`, `core` (the core's gamedata), the core's API routes (`server`,
-  `plugins`, `openapi.json`) and the namespaces of csrs's events (`server`,
+  `plugins`, `openapi.json`), the supervisor's (`supervisor`, `events`) and
+  the namespaces of csrs's events (`server`,
   `player`, `plugin`, `map`, `update`...). Such a plugin is blocked, with the
   reason.
 - A button a plugin draws may run the host's `@csrs:` actions only for that

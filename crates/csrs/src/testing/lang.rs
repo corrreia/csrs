@@ -35,7 +35,7 @@ impl Lang {
     /// # Panics
     /// Without an English file, or with a file that isn't a flat table of texts.
     pub fn of(t: &TestServer) -> Lang {
-        Lang::read(&t.run(|ctx| ctx.plugin_dir()).join("lang"))
+        Lang::read(&t.run(|ctx| ctx.plugin_dir()).join(csrs_abi::manifest::folder::LANG))
     }
 
     /// Reads the `*.toml` and `*.json` files of a folder, as `csrs::i18n`

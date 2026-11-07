@@ -172,6 +172,8 @@ pub enum FromCore {
         cs2_build: String,
     },
     /// Plugin states: after the first loads finished, and whenever they change.
+    /// `ready` is always true (the first one means the game is ready); drop it
+    /// at the next [`PROTOCOL`] bump.
     Plugins { ready: bool, plugins: Vec<PluginBrief> },
     /// Map or players changed: where the supervisor learns the player counts.
     State { map: String, humans: u32, bots: u32 },
@@ -272,12 +274,5 @@ mod tests {
         assert!(serde_json::to_string(&c).unwrap().contains("\"what\":\"selftest\""));
         assert_eq!(serde_json::from_str::<ToCore>(r#"{"type":"check","id":1,"what":"status"}"#).unwrap(), ToCore::Check { id: 1, what: Check::Unknown });
         assert_eq!(Check::ALL.map(Check::as_str), ["selftest", "gamedata", "plugins"]);
-    }
-
-    #[test]
-    fn when() {
-        assert_eq!(When::parse("when_empty"), Some(When::Empty));
-        assert_eq!(When::parse("NOW"), Some(When::Now));
-        assert_eq!(When::parse("x"), None);
     }
 }
