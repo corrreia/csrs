@@ -35,7 +35,7 @@ lost in a crash, and keeps running while the game is down.
 | process control, crashes, restarts, updates, builds, backups, API, events, extensions | `crates/csrs-server` (one main-loop thread owns `Sup`, everything else sends it events) |
 | a supervisor ↔ core message | `FromCore` / `ToCore` in `crates/csrs-ipc`, handled in `csrs-core/src/link.rs` and `csrs-server/src/supervisor/` |
 | a file both sides know, an event type, the supervisor's status, what extensions get | `crates/csrs-ipc` (`layout`, `event`, `status`, `api`) |
-| an API route | its row in `csrs-server/src/routes.rs` (method, path, scopes, handler, description: auth and `/api/openapi.json` come from it) and its handler in `api.rs`; plugin routes come from actions |
+| an API route | its path in `csrs_ipc::api` (the CLI, other instances and extensions call it by that name), its row in `csrs-server/src/routes.rs` (method, path, scopes, handler, description: auth and `/api/openapi.json` come from it) and its handler in `api.rs`; plugin routes come from actions |
 | gamedata checks and the feed | `crates/csrs-gamedata` |
 
 ## Invariants: break one and something breaks in production

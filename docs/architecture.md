@@ -123,7 +123,8 @@ and notices, schedules, update checks, extensions, backups. std threads
 throughout, no async runtime.
 
 The API's routes are one table (`routes.rs`: method, path, scopes, handler,
-description): it decides who may call each route and generates the
+description; the paths and scopes are named in `csrs_ipc::api` for everything
+that calls them): it decides who may call each route and generates the
 supervisor's half of `/api/openapi.json`. Every other `/api/...` path is the
 core's, forwarded over the link.
 
