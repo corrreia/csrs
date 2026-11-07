@@ -220,6 +220,23 @@ pub struct Command {
     pub who: u32,
 }
 
+impl Command {
+    /// One of csrs's own commands (handled in `commands::builtin`).
+    pub fn host(permission: &str, usage: &str, description: &str, engine_handle: *mut c_void) -> Command {
+        Command {
+            plugin: None,
+            plugin_key: HOST.into(),
+            func: None,
+            permission: permission.into(),
+            usage: usage.into(),
+            description: description.into(),
+            engine_handle,
+            min_args: 0,
+            who: csrs_abi::WHO_ANY,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Target {
     pub plugin: u32,

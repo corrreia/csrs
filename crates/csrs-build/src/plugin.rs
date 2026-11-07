@@ -33,6 +33,9 @@ impl SourceKind {
 /// stores, `lang/` texts, `cfg/` files).
 pub const RUNTIME_DIRS: &[&str] = &["target", "data", "lang", "cfg"];
 
+/// A folder plugin's own gamedata (signatures and offsets), at the top of its folder.
+pub const GAMEDATA: &str = "gamedata.json";
+
 /// Entry source file of a folder plugin.
 pub fn folder_entry(dir: &Path) -> Option<PathBuf> {
     ["src/lib.rs", "plugin.rs", "lib.rs"].iter().map(|f| dir.join(f)).find(|p| p.is_file())
@@ -102,7 +105,7 @@ pub fn plugin_key(path: &Path) -> Option<String> {
 /// Does a change to this file (named `name`, `top`: at the top of the
 /// plugin's folder) mean the plugin must be built again?
 pub fn is_build_input(name: &str, top: bool) -> bool {
-    name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" || name.ends_with(".so") || (top && name == "gamedata.json")
+    name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" || name.ends_with(".so") || (top && name == GAMEDATA)
 }
 
 /// May the folder `name` (`top`: at the top of the plugin's folder) hold sources?

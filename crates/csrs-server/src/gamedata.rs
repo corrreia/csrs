@@ -21,7 +21,7 @@ static PREPARING: Mutex<()> = Mutex::new(());
 pub fn files(home: &Home) -> Vec<PathBuf> {
     let mut v = vec![csrs_ipc::layout::package::gamedata(&home.csrs_current())];
     if let Ok(rd) = std::fs::read_dir(home.plugins()) {
-        let mut more: Vec<PathBuf> = rd.flatten().map(|e| e.path().join("gamedata.json")).filter(|p| p.is_file()).collect();
+        let mut more: Vec<PathBuf> = rd.flatten().map(|e| e.path().join(csrs_build::plugin::GAMEDATA)).filter(|p| p.is_file()).collect();
         more.sort();
         v.extend(more);
     }

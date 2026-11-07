@@ -753,13 +753,6 @@ fn report_failed(key: &str, error: &str) {
     crate::link::event(csrs_ipc::event::kind::PLUGIN_FAILED, &csrs_ipc::event::PluginFailed { plugin: key.to_string(), error: error.to_string() });
 }
 
-/// `cr_<name>` in the game's console (the handle unregisters it).
-fn register_engine_command(core: &Core, name: &str, help: &str) -> *mut c_void {
-    let full = format!("{}{}", core.config.command_prefix, name);
-    let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring(help));
-    unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) }
-}
-
 impl Handler {
     fn command(&self, plugin: &Plugin, engine_handle: *mut c_void) -> Command {
         Command {
@@ -801,7 +794,7 @@ fn register(core: &mut Core, plugin: &Plugin) -> Vec<String> {
                     continue;
                 }
                 let mut command = h.command(plugin, std::ptr::null_mut());
-                command.engine_handle = register_engine_command(core, &name, &command_help(&plugin.name, &command));
+                command.engine_handle = crate::commands::register_engine_command(&core.config, &name, &command_help(&plugin.name, &command));
                 core.commands.insert(name, command);
             }
             HandlerKind::Event => {
@@ -945,7 +938,7 @@ fn drop_commands(core: &mut Core, id: u32) {
     for name in gone {
         let Some(mut next) = core.command_alternates.get_mut(&name).filter(|a| !a.is_empty()).map(|a| a.remove(0)) else { continue };
         let owner = core.plugins.get(&next.plugin_key).map(|p| p.name.clone()).unwrap_or_else(|| next.plugin_key.clone());
-        next.engine_handle = register_engine_command(core, &name, &command_help(&owner, &next));
+        next.engine_handle = crate::commands::register_engine_command(&core.config, &name, &command_help(&owner, &next));
         core.commands.insert(name, next);
     }
     core.command_alternates.retain(|_, a| !a.is_empty());

@@ -7,12 +7,12 @@
 
 use csrs_abi::actions::{SURFACE_CHAT, SURFACE_CONSOLE};
 use csrs_abi::command::tokenize;
-use csrs_abi::{DEST_CHAT, HandlerKind, RawCall, STEAMID64_BASE, Str, WHO_ANY};
+use csrs_abi::{DEST_CHAT, HandlerKind, RawCall, STEAMID64_BASE, Str};
 use csrs_perms::{Contexts, Node};
 
 use crate::dispatch;
 use crate::plugins;
-use crate::state::{Command, Core, paths, with_core};
+use crate::state::{Command, Config, Core, paths, with_core};
 
 pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("plugins", "csrs.plugins", "list | info <name> | load <name> | unload <name> | reload [name] | errors [name] | release <name>"),
@@ -33,44 +33,20 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
 /// Menu keys: `!1`..`!9`, `!0` in chat and `cr_1`..`cr_0` in the console (bindable).
 pub const MENU_KEYS: &[&str] = &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
+/// `cr_<name>` in the game's console (the handle unregisters it).
+pub fn register_engine_command(config: &Config, name: &str, help: &str) -> *mut std::ffi::c_void {
+    let (cn, ch) = (crate::ffi::cstring(&config.console_command(name)), crate::ffi::cstring(help));
+    unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) }
+}
+
 pub fn register_builtins(core: &mut Core) {
     for key in MENU_KEYS {
-        let full = format!("{}{}", core.config.command_prefix, key);
-        let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring("[csrs] menu selection"));
-        let handle = unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) };
-        core.commands.insert(
-            key.to_string(),
-            Command {
-                plugin: None,
-                plugin_key: crate::state::HOST.into(),
-                func: None,
-                permission: String::new(),
-                usage: String::new(),
-                description: "menu selection".into(),
-                engine_handle: handle,
-                min_args: 0,
-                who: WHO_ANY,
-            },
-        );
+        let handle = register_engine_command(&core.config, key, "[csrs] menu selection");
+        core.commands.insert(key.to_string(), Command::host("", "", "menu selection", handle));
     }
     for (name, perm, usage) in BUILTINS {
-        let full = format!("{}{}", core.config.command_prefix, name);
-        let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring(&format!("[csrs] {usage}")));
-        let handle = unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) };
-        core.commands.insert(
-            name.to_string(),
-            Command {
-                plugin: None,
-                plugin_key: crate::state::HOST.into(),
-                func: None,
-                permission: perm.to_string(),
-                usage: usage.to_string(),
-                description: String::new(),
-                engine_handle: handle,
-                min_args: 0,
-                who: WHO_ANY,
-            },
-        );
+        let handle = register_engine_command(&core.config, name, &format!("[csrs] {usage}"));
+        core.commands.insert(name.to_string(), Command::host(perm, usage, "", handle));
     }
 }
 
