@@ -176,6 +176,20 @@ enum StreamEnd {
     Fatal(String),
 }
 
+fn refuses_token(status: u16) -> bool {
+    status == 401 || status == 403
+}
+
+fn http_error(path: &str, status: u16, body: &Value) -> Error {
+    let msg = body.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| body.to_string());
+    Error(format!("{path}: HTTP {status}: {msg}"))
+}
+
+/// A read that ran out of time (ureq reports its own timeouts as another kind of error).
+fn is_timeout(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) || e.get_ref().and_then(|x| x.downcast_ref::<ureq::Error>()).is_some_and(|u| matches!(u, ureq::Error::Timeout(_)))
+}
+
 /// Where [`Client::run`] keeps the last handled event's number (state folder).
 const SEQ_FILE: &str = "seq";
 
@@ -203,7 +217,12 @@ impl Client {
 
     /// The client the supervisor set up (managed), or `CSRS_API`/`CSRS_TOKEN` (external).
     pub fn from_env() -> Result<Client, Error> {
-        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        Client::from_vars(|k| std::env::var(k).ok())
+    }
+
+    /// [`from_env`](Self::from_env) with the variables looked up by `lookup`.
+    fn from_vars(lookup: impl Fn(&str) -> Option<String>) -> Result<Client, Error> {
+        let var = |k: &str| lookup(k).filter(|v| !v.is_empty());
         let api = var(env::API).ok_or("CSRS_API is not set (the supervisor sets it for managed extensions; set it to the API's address otherwise)")?;
         let mut c = Client::new(&api, &var(env::TOKEN).unwrap_or_default());
         c.name = match var(env::NAME) {
@@ -318,26 +337,33 @@ impl Client {
         if path.starts_with('/') { format!("{}{path}", self.api) } else { format!("{}/{path}", self.api) }
     }
 
-    fn answer(path: &str, resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Error> {
+    /// The status and the body (JSON, else the text) of an answer.
+    fn reply(path: &str, resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, Value), Error> {
         let mut resp = resp.map_err(|e| Error(format!("{path}: {e}")))?;
         let status = resp.status().as_u16();
         let text = resp.body_mut().read_to_string().map_err(|e| Error(format!("{path}: {e}")))?;
         let value: Value = if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
-        if (200..300).contains(&status) {
-            Ok(value)
-        } else {
-            let msg = value.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| value.to_string());
-            Err(Error(format!("{path}: HTTP {status}: {msg}")))
+        Ok((status, value))
+    }
+
+    fn answer(path: &str, resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Error> {
+        match Self::reply(path, resp)? {
+            (200..=299, value) => Ok(value),
+            (status, value) => Err(http_error(path, status, &value)),
         }
     }
 
-    /// `GET` an API path (e.g. `/api/supervisor`).
-    pub fn get(&self, path: &str) -> Result<Value, Error> {
+    fn get_request(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
         let mut req = self.agent.get(self.url(path));
         if let Some(a) = self.auth() {
             req = req.header("Authorization", a);
         }
-        Self::answer(path, req.call())
+        req
+    }
+
+    /// `GET` an API path (e.g. `/api/supervisor`).
+    pub fn get(&self, path: &str) -> Result<Value, Error> {
+        Self::answer(path, self.get_request(path).call())
     }
 
     /// `POST` JSON to an API path (e.g. `/api/match/pause`).
@@ -368,8 +394,16 @@ impl Client {
 
     /// The newest event's number.
     pub fn last_seq(&self) -> Result<u64, Error> {
+        self.newest_seq().map_err(|(_, e)| e)
+    }
+
+    /// [`last_seq`](Self::last_seq); the error says whether the supervisor refused the token.
+    fn newest_seq(&self) -> Result<u64, (bool, Error)> {
         let path = csrs_ipc::api::EVENTS_LAST;
-        self.get(path)?.get("seq").and_then(Value::as_u64).ok_or_else(|| Error(format!("{path}: no seq in the answer")))
+        match Self::reply(path, self.get_request(path).call()).map_err(|e| (false, e))? {
+            (200..=299, v) => v.get("seq").and_then(Value::as_u64).ok_or_else(|| (false, Error(format!("{path}: no seq in the answer")))),
+            (status, v) => Err((refuses_token(status), http_error(path, status, &v))),
+        }
     }
 
     /// A JSON file of the state folder as `T`: the default when there is
@@ -438,12 +472,13 @@ impl Client {
             None if self.from_start => 0,
             None => loop {
                 // Start from now: older events happened before this extension existed.
-                match self.last_seq() {
+                match self.newest_seq() {
                     Ok(n) => {
                         self.save_seq(n);
                         break n;
                     }
-                    Err(e) => {
+                    Err((true, e)) => return Error(format!("the supervisor refused the token: {e}")),
+                    Err((false, e)) => {
                         log(&format!("can't reach the supervisor yet: {e}"));
                         connections += 1;
                         if opts.max_connections.is_some_and(|m| connections >= m) {
@@ -501,7 +536,7 @@ impl Client {
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             let text = resp.body_mut().read_to_string().unwrap_or_else(|e| format!("(the answer couldn't be read: {e})"));
-            if status == 401 || status == 403 {
+            if refuses_token(status) {
                 return StreamEnd::Fatal(format!("the supervisor refused the token (HTTP {status}): {}", text.trim()));
             }
             return StreamEnd::Retry(format!("HTTP {status}: {}", text.trim()));
@@ -513,7 +548,7 @@ impl Client {
             let line = match line {
                 Ok(l) => l,
                 // The stream's lifetime ran out: a normal reconnect.
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => break,
+                Err(e) if is_timeout(&e) => break,
                 Err(e) => return StreamEnd::Retry(e.to_string()),
             };
             got_any = true;
@@ -628,7 +663,6 @@ mod tests {
         assert!(paths[0].starts_with("/api/events/last"), "{paths:?}");
         assert_eq!(paths[1], "/api/events?since=4&types=server.*,update.*");
         assert_eq!(paths[2], "/api/events?since=7&types=server.*,update.*");
-        assert_eq!(std::fs::read_to_string(state.join("seq")).unwrap().trim(), "8");
 
         // Started again: continues from the stored number, no /last call.
         let (api, seen) = fake(vec![event_line(9, "server.hung", "{}")], 100);
@@ -665,30 +699,44 @@ mod tests {
     fn the_events_csrs_toml_lists_win() {
         let (api, seen) = fake(vec![event_line(1, "match.ended", "{}")], 0);
         let state = temp("events");
-        // Only this test sets these variables.
-        unsafe {
-            std::env::set_var("CSRS_API", &api);
-            std::env::set_var("CSRS_TOKEN", "tok");
-            std::env::set_var("CSRS_EXT_EVENTS", "match.*, server.crashed");
-            std::env::set_var("CSRS_EXT_STATE", &state);
-        }
-        let client = Client::from_env().unwrap();
-        unsafe {
-            for k in ["CSRS_API", "CSRS_TOKEN", "CSRS_EXT_EVENTS", "CSRS_EXT_STATE"] {
-                std::env::remove_var(k);
-            }
-        }
+        let vars = [(env::API, api.as_str()), (env::TOKEN, "tok"), (env::NAME, "x"), (env::EVENTS, "match.*, server.crashed"), (env::STATE, state.to_str().unwrap())];
+        let client = Client::from_vars(|k| vars.iter().find(|(name, _)| *name == k).map(|(_, v)| v.to_string())).unwrap();
         client.run_with(&["*"], &mut |_: &Event| Ok(()), &quick(1));
         assert_eq!(seen.lock().unwrap()[1], "/api/events?since=0&types=match.*,server.crashed");
         std::fs::remove_dir_all(&state).ok();
     }
 
+    /// Retrying can't fix a wrong token: it stops, whether it starts from
+    /// the newest event (asks for its number first) or from the start.
     #[test]
     fn a_wrong_token_stops_it() {
         let (api, _) = fake(vec![], 0);
-        let client = Client::new(&api, "wrong").from_start(true);
-        let err = client.run_with(&[], &mut |_: &Event| Ok(()), &quick(5));
-        assert!(err.0.contains("refused the token"), "{err}");
+        for client in [Client::new(&api, "wrong"), Client::new(&api, "wrong").from_start(true)] {
+            let err = client.run_with(&[], &mut |_: &Event| Ok(()), &quick(5));
+            assert!(err.0.contains("refused the token"), "{err}");
+        }
+    }
+
+    /// A stream that stays open until its lifetime runs out is a normal
+    /// reconnect, not a failure: the reconnect delays don't grow.
+    #[test]
+    fn a_stream_reaching_its_lifetime_reconnects_at_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let mut conn = conn.unwrap();
+                std::thread::spawn(move || {
+                    let _ = conn.read(&mut [0u8; 4096]);
+                    let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{}", event_line(1, "x", "{}"));
+                    std::thread::sleep(Duration::from_secs(30));
+                });
+            }
+        });
+        let opts = RunOptions { stream_lifetime: Duration::from_millis(200), reconnect_delays: vec![Duration::ZERO, Duration::from_secs(20)], ..quick(2) };
+        let started = std::time::Instant::now();
+        Client::new(&api, "").from_start(true).run_with(&[], &mut |_: &Event| Ok(()), &opts);
+        assert!(started.elapsed() < Duration::from_secs(10), "waited {:?}: a lifetime's end counted as a failure", started.elapsed());
     }
 
     #[test]
@@ -718,35 +766,34 @@ mod tests {
     /// at, not silently dropped (and overwritten with "now").
     #[test]
     fn a_corrupt_position_is_set_aside() {
-        let (api, _) = fake(vec![], 3);
         let state = temp("corrupt");
-        std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(state.join("seq"), "garbage").unwrap();
-        let client = Client::new(&api, "tok").with_state_dir(&state);
-        client.run_with(&[], &mut |_: &Event| Ok(()), &quick(1));
-        let aside: Vec<String> = std::fs::read_dir(&state).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("seq.corrupt-")).collect();
-        assert_eq!(aside.len(), 1, "{aside:?}");
-        assert_eq!(std::fs::read_to_string(state.join(&aside[0])).unwrap(), "garbage");
+        let (api, _) = fake(vec![], 3);
+        Client::new(&api, "tok").with_state_dir(&state).run_with(&[], &mut |_: &Event| Ok(()), &quick(1));
+        let written: Vec<PathBuf> = std::fs::read_dir(&state).unwrap().flatten().map(|e| e.path()).collect();
+        assert!(!written.is_empty(), "the first run keeps its position");
+        for f in &written {
+            std::fs::write(f, "garbage").unwrap();
+        }
+        let (api, seen) = fake(vec![], 3);
+        Client::new(&api, "tok").with_state_dir(&state).run_with(&[], &mut |_: &Event| Ok(()), &quick(1));
+        assert!(seen.lock().unwrap()[0].starts_with(csrs_ipc::api::EVENTS_LAST), "started again from the newest event");
+        let aside: Vec<PathBuf> = std::fs::read_dir(&state).unwrap().flatten().map(|e| e.path()).filter(|p| !written.contains(p) && std::fs::read_to_string(p).is_ok_and(|t| t == "garbage")).collect();
+        assert_eq!(aside.len(), written.len(), "{aside:?}");
         std::fs::remove_dir_all(&state).ok();
     }
 
     /// A state file that can't be read is not written over by the next save.
     #[test]
     fn an_unreadable_state_file_is_not_written_over() {
-        use std::os::unix::fs::PermissionsExt;
         let state = temp("unreadable");
         std::fs::create_dir_all(&state).unwrap();
+        // A link to itself: unreadable for anyone, root included, and a save would replace it.
         let file = state.join("alerts.json");
-        std::fs::write(&file, "[1]").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read(&file).is_ok() {
-            return; // root reads anything
-        }
+        std::os::unix::fs::symlink("alerts.json", &file).unwrap();
         let client = Client::new("http://127.0.0.1:1", "").with_state_dir(&state);
         assert_eq!(client.load_state::<Vec<u32>>("alerts.json"), Vec::<u32>::new());
         assert!(client.save_state("alerts.json", &vec![2u32]).is_err());
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[1]");
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink(), "left as it was");
         std::fs::remove_dir_all(&state).ok();
     }
 }

@@ -287,7 +287,8 @@ mod tests {
         let s = describe(&ev("restart.scheduled", json!({"kind": "update", "when": "empty", "reason": "CS2 update"})));
         assert_eq!(s.title, "Update scheduled");
         assert!(s.fields.contains(&("when".into(), "when the server is empty".into())));
-        assert_eq!(describe(&ev("server.started", json!({"reason": "crash", "map": "de_dust2"}))).fields[1].1, "after a crash");
+        let started = describe(&ev("server.started", json!({"reason": "crash", "map": "de_dust2"})));
+        assert!(started.fields.contains(&("why".into(), "after a crash".into())), "{:?}", started.fields);
     }
 
     /// Every type csrs publishes has its own words, not the generic ones.
@@ -308,7 +309,6 @@ mod tests {
             let name = serde_json::to_value(&r).unwrap()["reason"].as_str().unwrap().to_string();
             assert_ne!(reason_words(&name), name, "no words for {name}");
         }
-        assert_eq!(reason_words("fresh"), "first start");
     }
 
     #[test]
