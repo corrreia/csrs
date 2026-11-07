@@ -107,37 +107,49 @@ pub(crate) fn title(ctx: &Ctx, key: &str) -> String {
     ctx.plugins().into_iter().find(|p| p.key == key).map(|p| p.name).filter(|n| !n.is_empty()).unwrap_or_else(|| key.to_string())
 }
 
+/// The display name of the other plugin whose game mode is running, if any.
+pub fn active_title(ctx: &Ctx) -> Option<String> {
+    active(ctx).map(|k| title(ctx, &k))
+}
+
 /// Ends every other running mode that isn't busy (`mode_stop`), telling them
 /// this plugin's mode is starting (csrs's words, in English: the reason each
 /// mode announces). Plugins without `mode_active` are not modes and are left
-/// alone.
-pub fn stop_others(ctx: &Ctx) {
+/// alone. Returns the keys of the modes that are still running (they refused
+/// or couldn't be asked).
+pub fn stop_others(ctx: &Ctx) -> Vec<String> {
     let me = crate::private::plugin_key();
     let reason = crate::i18n::format(
         &crate::i18n::builtin(crate::i18n::DEFAULT_LANGUAGE, "mode_replaced_by").unwrap_or_default(),
         &[("this", &title(ctx, &me))],
     );
     let others = ctx.plugins().into_iter().filter(|p| p.state == STATE_LOADED && p.key != me).map(|p| p.key);
+    let mut still_running = Vec::new();
     for k in others {
         if !ctx.call::<(), bool>(&k, ACTIVE, &()).unwrap_or(false) {
             continue;
         }
         match ctx.call::<String, bool>(&k, STOP, &reason) {
-            Ok(true) => {}
+            Ok(true) => continue,
             Ok(false) => crate::info!("{k} did not stop its mode"),
             Err(e) => crate::warn!("asking {k} to stop its mode: {}", e.message()),
         }
+        still_running.push(k);
     }
+    still_running
 }
 
 /// This plugin's mode is starting: refuses with the busy plugin's key if
-/// another mode can't be interrupted, otherwise ends the others.
+/// another mode can't be interrupted, otherwise ends the others (and refuses
+/// with the first one that still didn't stop).
 pub fn take_over(ctx: &Ctx) -> Result<(), String> {
     if let Some(k) = busy(ctx) {
         return Err(k);
     }
-    stop_others(ctx);
-    Ok(())
+    match stop_others(ctx).into_iter().next() {
+        Some(k) => Err(k),
+        None => Ok(()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -148,6 +160,9 @@ pub fn take_over(ctx: &Ctx) -> Result<(), String> {
 pub const ACTIVE_KEY: &str = "active";
 /// Where the pending timer after a map start ([`map_started`], [`map_ready`]) is kept.
 const REAPPLY_KEY: &str = "mode_reapply_timer";
+/// Set while the mode was turned on since the last [`map_ready`]: [`on_map`]
+/// then has nothing left to decide on this map.
+const STARTED_KEY: &str = "mode_started_this_map";
 
 /// How long after a map starts a running mode applies its settings again:
 /// the map's own configs (`gamemode_*.cfg`, the map's cfg) run first and
@@ -161,8 +176,11 @@ pub fn is_on(ctx: &Ctx) -> bool {
 
 /// Turns this plugin's mode on or off (off also drops a pending re-apply).
 pub fn set_on(ctx: &Ctx, on: bool) -> crate::Result<()> {
-    if !on {
+    if on {
+        ctx.kv().set(STARTED_KEY, &true)?;
+    } else {
         cancel_reapply(ctx);
+        ctx.kv().remove(STARTED_KEY);
     }
     ctx.kv().set(ACTIVE_KEY, &on)
 }
@@ -198,6 +216,7 @@ pub fn map_started(ctx: &Ctx, keep: bool, reapply: &str) -> crate::Result<MapSta
 /// later, once the map's own configs have run, where it calls [`on_map`].
 /// The timer goes with the map, and a new map replaces it.
 pub fn map_ready(ctx: &Ctx, delay: Duration, handler: &str) -> crate::Result<()> {
+    ctx.kv().remove(STARTED_KEY);
     ctx.keep_timer(REAPPLY_KEY, ctx.schedule_in_map(delay, handler, &())).map(|_| ())
 }
 
@@ -216,9 +235,13 @@ pub enum OnMap {
 /// In the [`map_ready`] handler: what to do on this map. `its_map`: one of
 /// the mode's maps; `auto_start`: it starts by itself there (unless another
 /// mode is busy: [`take_over`]); `keep_elsewhere`: a running mode stays on
-/// other maps.
+/// other maps. A mode turned on since [`map_ready`] (someone started it
+/// meanwhile) is left as it is.
 pub fn on_map(ctx: &Ctx, its_map: bool, auto_start: bool, keep_elsewhere: bool) -> OnMap {
     ctx.kv().remove(REAPPLY_KEY);
+    if is_on(ctx) && ctx.kv().get::<bool>(STARTED_KEY).unwrap_or(false) {
+        return OnMap::Nothing;
+    }
     match decide(is_on(ctx), its_map, auto_start, keep_elsewhere) {
         OnMap::Start => match take_over(ctx) {
             Ok(()) => OnMap::Start,
@@ -301,5 +324,42 @@ mod tests {
         assert_eq!(decide(true, true, true, false), OnMap::Reapply);
         assert_eq!(decide(true, false, true, false), OnMap::Leave);
         assert_eq!(decide(true, false, false, true), OnMap::Reapply);
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod lifecycle_tests {
+    use super::*;
+    use crate::testing::TestServer;
+
+    /// A mode that says it didn't stop is reported, and a take-over refused.
+    #[test]
+    fn stop_others_reports_modes_still_running() {
+        let t = TestServer::start();
+        t.mock_export("practice", ACTIVE, |_: ()| true);
+        t.mock_export("practice", BUSY, |_: ()| false);
+        t.mock_export("practice", STOP, |_: String| false);
+        t.mock_export("dm", ACTIVE, |_: ()| true);
+        t.mock_export("dm", STOP, |_: String| true);
+        assert_eq!(t.run(|ctx| stop_others(ctx)), vec!["practice".to_string()]);
+        assert_eq!(t.run(|ctx| take_over(ctx)), Err("practice".into()));
+    }
+
+    /// Turned on between the map start and the map-ready decision (an admin
+    /// started it): the decision leaves it as it is, on this map only.
+    #[test]
+    fn on_map_keeps_a_mode_started_since_map_ready() {
+        let t = TestServer::start();
+        let decided = t.run(|ctx| {
+            map_ready(ctx, Duration::from_secs(5), "ready").unwrap();
+            set_on(ctx, true).unwrap();
+            on_map(ctx, false, true, false)
+        });
+        assert_eq!(decided, OnMap::Nothing);
+        let next_map = t.run(|ctx| {
+            map_ready(ctx, Duration::from_secs(5), "ready").unwrap();
+            on_map(ctx, false, true, false)
+        });
+        assert_eq!(next_map, OnMap::Leave);
     }
 }

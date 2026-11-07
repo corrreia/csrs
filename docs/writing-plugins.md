@@ -569,8 +569,9 @@ tile there. That keeps it small however many plugins are loaded.
   usual `mode_stop` (stays on while busy, otherwise leaves and tells everyone
   why). `csrs::modes::take_over(ctx)` is for starts that aren't an action (a
   mode starting by itself on its maps: the stopped modes hear "<Mode> is
-  starting" as their reason), `csrs::modes::active(ctx)` tells which other mode
-  runs. A `.mode()` tile is left out of the menu while another mode is busy
+  starting" as their reason; it refuses with the key of a mode that is busy or
+  didn't stop), `csrs::modes::active(ctx)` / `active_title(ctx)` tell which
+  other mode runs. A `.mode()` tile is left out of the menu while another mode is busy
   (starting would be refused).
 - **Commands a mode shares with others.** Several plugins may have the same
   command name (`!r` in kz and surf, `!guns` in deathmatch and retakes): it
@@ -741,7 +742,7 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 
 | Module | For |
 |---|---|
-| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active`; the lifecycle every mode follows: the `active` flag (`is_on`, `set_on`, `require_on` for its commands), `map_started` (a running mode applies its settings again `REAPPLY_DELAY` after the map's own configs, or leaves), for a mode that starts on its maps `map_ready(ctx, delay, "handler")` then `on_map(..)` in that handler (start, re-apply, leave or nothing; a new map replaces the pending decision), and `unloading_while_on` |
+| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active`; the lifecycle every mode follows: the `active` flag (`is_on`, `set_on`, `require_on` for its commands), `map_started` (a running mode applies its settings again `REAPPLY_DELAY` after the map's own configs, or leaves), for a mode that starts on its maps `map_ready(ctx, delay, "handler")` then `on_map(..)` in that handler (start, re-apply, leave or nothing; a new map replaces the pending decision, and a mode someone turned on meanwhile is left as it is), and `unloading_while_on` |
 | `csrs::gamerules` | the running map's game rules (`game_rules`: warmup, freeze time, phases, rounds played, the planted bomb), `in_warmup`, `round_end` reasons and `phase` numbers |
 | `csrs::pawns` | a player's body: the player behind a trigger's activator, a live pawn's position, angles and velocity (`Spot`), teleports, ground / noclip / move types, the player a spectator watches |
 | `csrs::mapfile` | per-map files admins make in game (`<folder>/<map>.toml`): one writer (the newest save wins, a value that can't be written never replaces the file), and `MapData`: the admins' file over the one the plugin ships, cached and read again when either changes, `reset` back to the shipped one |
