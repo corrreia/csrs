@@ -296,6 +296,13 @@ impl Sup {
             return;
         }
 
+        // Safe mode or vanilla ran long enough without crashing: try normal at the next start.
+        if (p.game.safe_mode || p.game.vanilla) && (self.saved.safe_mode || self.saved.vanilla) && reset_after.is_some_and(|r| p.started.elapsed() > r) {
+            let s = self.saved.edit();
+            s.safe_mode = false;
+            s.vanilla = false;
+            info!("ran without crashing in safe mode / vanilla: the next start is a normal one");
+        }
         if p.game.vanilla {
             return;
         }
@@ -310,13 +317,6 @@ impl Sup {
                 Phase::Hibernating | Phase::Stopping => None,
             };
             hung = limit.is_some_and(|l| p.last_change.elapsed() > l);
-        }
-        // Safe mode or vanilla ran long enough without crashing: try normal at the next start.
-        if (p.game.safe_mode || self.saved.vanilla) && reset_after.is_some_and(|r| p.started.elapsed() > r) && (self.saved.safe_mode || self.saved.vanilla) {
-            let s = self.saved.edit();
-            s.safe_mode = false;
-            s.vanilla = false;
-            info!("ran without crashing in safe mode / vanilla: the next start is a normal one");
         }
         if not_loaded {
             self.on_not_loaded();
@@ -576,6 +576,20 @@ pub fn not_loaded_reason(lines: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A vanilla fallback that ran `[crashes] reset_after` without crashing
+    /// gives the next start back to csrs, like safe mode does.
+    #[test]
+    fn vanilla_resets_after_running_long_enough() {
+        let mut sup = Sup::for_tests("vanilla-reset");
+        sup.saved.edit().vanilla = true;
+        let game = GameInfo { vanilla: true, ..GameInfo::default() };
+        let started = Instant::now() - Duration::from_secs(2 * 3600);
+        sup.run = Run::Running(Box::new(Proc::new(game, File::open("/dev/null").unwrap(), started, None, Phase::Running)));
+        sup.watch_process();
+        assert!(!sup.saved.vanilla && !sup.saved.safe_mode, "the next start is a normal one");
+        std::fs::remove_dir_all(&sup.home().root).ok();
+    }
 
     #[test]
     fn not_loaded_reasons() {
