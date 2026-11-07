@@ -498,7 +498,7 @@ pub extern "C" fn rs_on_entity_output(output: *const c_char, caller: *mut c_void
         let targets: Vec<state::Target> = with_core(|c| {
             c.output_targets
                 .iter()
-                .filter(|(cl, out, _)| (cl == "*" || *cl == class) && (out == "*" || *out == output))
+                .filter(|(cl, out, _)| (cl == csrs_abi::ANY_NAME || *cl == class) && (out == csrs_abi::ANY_NAME || *out == output))
                 .map(|(_, _, t)| t.clone())
                 .collect()
         })
@@ -552,7 +552,7 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
             c.plugins
                 .loaded
                 .iter()
-                .flat_map(|p| p.handlers.iter().filter(|h| h.kind == HandlerKind::ClientUserMessage && (h.name == "*" || h.name == name)).map(move |h| state::Target::of(p, h.func)))
+                .flat_map(|p| p.handlers.iter().filter(|h| h.kind == HandlerKind::ClientUserMessage && (h.name == csrs_abi::ANY_NAME || h.name == name)).map(move |h| state::Target::of(p, h.func)))
                 .collect()
         })
         .unwrap_or_default();

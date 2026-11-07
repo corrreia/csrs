@@ -127,6 +127,13 @@ macro_rules! handler_kinds {
     };
 }
 
+/// A handler's name that matches every name: every event of `#[event_pre]`,
+/// every command of `#[command_listener]`, every message type of
+/// `#[on_client_usermessage]`, either part of `#[entity_output]` (not game
+/// events after they fired). Pre-hooks and command listeners of the exact name
+/// run before the wildcard ones.
+pub const ANY_NAME: &str = "*";
+
 handler_kinds! {
     /// Console/chat command. `name` is the command name without prefix.
     Command = 1, "command";
@@ -144,10 +151,10 @@ handler_kinds! {
     PlayerDisconnect = 8, "player_disconnect";
     MapStart = 9, "map_start";
     MapEnd = 10, "map_end";
-    /// Runs before a game event fires; can modify or block it. `name` = event or "*".
+    /// Runs before a game event fires; can modify or block it. `name` = event or [`ANY_NAME`].
     EventPre = 11, "event_pre";
     /// Runs before any console/chat command (including game commands like
-    /// `jointeam`); can block it. `name` = command or "*".
+    /// `jointeam`); can block it. `name` = command or [`ANY_NAME`].
     CommandListener = 12, "command_listener";
     EntityCreated = 13, "entity_created";
     EntitySpawned = 14, "entity_spawned";
@@ -158,13 +165,13 @@ handler_kinds! {
     Export = 17, "export";
     /// Before damage is applied; can block it. `entity` = victim, `extra` = CTakeDamageInfo*.
     TakeDamage = 18, "take_damage";
-    /// Before an entity output fires; can block it. `name` = "classname:Output" (either may be "*").
+    /// Before an entity output fires; can block it. `name` = "classname:Output" (either may be [`ANY_NAME`]).
     EntityOutput = 19, "entity_output";
     /// Every tick after the engine decided what each player receives.
     /// `extra` = `*const TransmitList`; clear bits to hide entities.
     CheckTransmit = 20, "check_transmit";
     /// A client sent a usermessage to the server (e.g. custom HUD clicks).
-    /// `name` = message type number or "*"; `payload` = protobuf bytes; can block.
+    /// `name` = message type number or [`ANY_NAME`]; `payload` = protobuf bytes; can block.
     ClientUserMessage = 21, "client_usermessage";
     /// A planned restart or stop is coming. `payload` = JSON `server::Notice`.
     RestartNotice = 22, "restart_notice";
