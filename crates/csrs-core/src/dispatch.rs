@@ -59,9 +59,15 @@ pub fn try_invoke(target: &Target, call: &mut RawCall, what: &str) -> Result<(),
     Err(unsafe { call.error.as_str() }.to_string())
 }
 
+/// Every loaded plugin's handlers of `kind`, in load order (from the
+/// per-kind cache rebuilt on every load and unload).
+pub fn targets(kind: HandlerKind) -> Vec<Target> {
+    with_core(|c| c.kind_targets.get(&(kind as u32)).cloned()).flatten().unwrap_or_default()
+}
+
+/// Calls every handler of `kind`.
 pub fn broadcast(kind: HandlerKind, mut make: impl FnMut() -> RawCall, what: &str) {
-    let targets = with_core(|c| c.plugins.all_targets(kind)).unwrap_or_default();
-    for t in targets {
+    for t in targets(kind) {
         let mut call = make();
         invoke(&t, &mut call, what);
     }

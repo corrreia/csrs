@@ -358,8 +358,7 @@ fn poll_authorized() {
     })
     .unwrap_or_default();
     for slot in newly {
-        let targets = with_core(|c| c.kind_targets.get(&(HandlerKind::PlayerAuthorized as u32)).cloned()).flatten().unwrap_or_default();
-        for t in targets {
+        for t in dispatch::targets(HandlerKind::PlayerAuthorized) {
             let mut call = dispatch::player_call(HandlerKind::PlayerAuthorized, slot);
             dispatch::invoke(&t, &mut call, "on_player_authorized");
         }
@@ -471,8 +470,7 @@ pub extern "C" fn rs_on_entity(kind: i32, entity: *mut c_void) {
             3 => HandlerKind::EntityDeleted,
             _ => return,
         };
-        let Some(targets) = with_core(|c| c.kind_targets.get(&(kind as u32)).cloned()).flatten() else { return };
-        for t in targets {
+        for t in dispatch::targets(kind) {
             let mut call = RawCall::new(kind);
             call.entity = entity;
             dispatch::invoke(&t, &mut call, kind.name());
@@ -483,11 +481,8 @@ pub extern "C" fn rs_on_entity(kind: i32, entity: *mut c_void) {
 #[unsafe(no_mangle)]
 pub extern "C" fn rs_on_take_damage(victim: *mut c_void, info: *mut c_void) -> bool {
     guard("take damage", false, || {
-        let Some(targets) = with_core(|c| c.kind_targets.get(&(HandlerKind::TakeDamage as u32)).cloned()).flatten() else {
-            return false;
-        };
         dispatch::run_interceptors(
-            &targets,
+            &dispatch::targets(HandlerKind::TakeDamage),
             || {
                 let mut call = RawCall::new(HandlerKind::TakeDamage);
                 call.entity = victim;
@@ -589,7 +584,10 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
 #[unsafe(no_mangle)]
 pub extern "C" fn rs_on_check_transmit(slots: *const i32, bitvecs: *const *mut c_void, count: i32) {
     guard("check transmit", (), || {
-        let Some(targets) = with_core(|c| c.kind_targets.get(&(HandlerKind::CheckTransmit as u32)).cloned()).flatten() else { return };
+        let targets = dispatch::targets(HandlerKind::CheckTransmit);
+        if targets.is_empty() {
+            return;
+        }
         let list = csrs_abi::TransmitList { count: count.max(0) as usize, slots, bitvecs: bitvecs as *const *mut u32 };
         for t in targets {
             let mut call = RawCall::new(HandlerKind::CheckTransmit);
