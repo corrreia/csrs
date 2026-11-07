@@ -7,7 +7,7 @@
 use csrs::action::{Choice, Link, Row, SteamId, View};
 use csrs::prelude::*;
 use csrs::schema::MoveType_t;
-use csrs::timer::game::{self as pawns, Spot};
+use csrs::pawns::{self, Spot};
 use csrs::timer::records::{self, Time};
 use csrs::timer::{Aabb, Track, ZoneKind, course};
 use csrs::ui::Tone;

@@ -38,10 +38,11 @@ mod ui;
 mod util;
 
 use csrs::cfgfile;
-use csrs::modes::{self, OnMap};
+use csrs::modes::{self, Hints, OnMap};
 use csrs::schema::DamageTypes_t;
 use csrs::timer::ZoneEvent;
-use csrs::timer::game as pawns;
+use csrs::pawns;
+use csrs::timer::game::output_zone;
 
 
 plugin! {
@@ -57,9 +58,13 @@ permissions! {
     "kz.records.admin" => { default: op, description: "Remove a player's times on a map" },
 }
 
-const K_HINT_TIMER: &str = "tips_timer";
-const K_HINT_N: &str = "tips_n";
-const HINTS: &[&str] = &["hint_1", "hint_2", "hint_3", "hint_4", "hint_5"];
+const HINTS: Hints = Hints {
+    keys: &["hint_1", "hint_2", "hint_3", "hint_4", "hint_5"],
+    min_every_secs: 30,
+    handler: "kz_hint",
+    timer_key: "tips_timer",
+    turn_key: "tips_n",
+};
 const HELP: &[&str] = &["help_1", "help_2", "help_3", "help_4"];
 
 #[on_load]
@@ -84,33 +89,24 @@ fn unloading(ctx: &mut Ctx) {
 // ---------------------------------------------------------------------------
 
 fn enter(ctx: &Ctx) -> Result<()> {
-    util::set_active(ctx, true);
+    modes::turn_on(ctx);
     let cfg = config::get(ctx);
     cfgfile::exec(ctx, &cfg.enter_cfg, include_str!("cfg/kz.cfg"));
     for p in ctx.players() {
         player::reset(p);
     }
-    restart_hints(ctx, cfg.hint_interval_secs)?;
+    HINTS.start(ctx, cfg.hint_interval_secs.into())?;
     // Pawns respawn after the cfg's restart: noblock them then.
     ctx.schedule_in(Duration::from_millis(1500), "kz_noblock_all", &())?;
     Ok(())
 }
 
-fn restart_hints(ctx: &Ctx, every_secs: u32) -> Result<()> {
-    ctx.cancel_kept_timer(K_HINT_TIMER);
-    if every_secs > 0 {
-        ctx.keep_timer(K_HINT_TIMER, ctx.schedule_every(Duration::from_secs(every_secs.max(30) as u64), "kz_hint", &()))?;
-    }
-    Ok(())
-}
-
 /// Leaves KZ mode. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !modes::is_on(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
     }
-    util::set_active(ctx, false);
-    ctx.cancel_kept_timer(K_HINT_TIMER);
+    HINTS.stop(ctx);
     for p in ctx.players() {
         if let Some(pawn) = pawns::live_pawn(p)
             && pawn.move_type() != csrs::schema::MoveType_t::MOVETYPE_WALK
@@ -161,13 +157,7 @@ fn kzoff(ctx: &mut Ctx) -> Result<String> {
 
 #[handler]
 fn kz_hint(ctx: &mut Ctx) -> Result<()> {
-    if !modes::is_on(ctx) {
-        ctx.cancel_kept_timer(K_HINT_TIMER);
-        return Ok(());
-    }
-    let n = ctx.kv().incr(K_HINT_N)?;
-    ctx.announce(HINTS[(n as usize) % HINTS.len()], &[]);
-    Ok(())
+    HINTS.show_next(ctx)
 }
 
 #[handler]
@@ -225,7 +215,6 @@ fn kz_map_check(ctx: &mut Ctx) -> Result<()> {
 // Exports: the game-mode convention (csrs::modes)
 // ---------------------------------------------------------------------------
 
-/// Is KZ mode on?
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
     Ok(modes::is_on(ctx))
@@ -260,7 +249,7 @@ fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 /// A timer button pressed or trigger touched: the zone event it is.
 fn entity_zone(ctx: &Ctx, out: &Output, event: fn(csrs::timer::ZoneKind) -> ZoneEvent) {
     if modes::is_on(ctx)
-        && let Some((p, kind)) = pawns::output_zone(out, |name| game::entity_kind(ctx, name))
+        && let Some((p, kind)) = output_zone(out, |name| game::entity_kind(ctx, name))
     {
         game::zone_event(ctx, p, event(kind));
     }
@@ -406,7 +395,7 @@ mod tests {
     use csrs::testing::TestServer;
     use csrs::timer::ZoneEvent;
 
-    use csrs::modes::{self, OnMap};
+    use csrs::modes;
 
     #[test]
     fn translations() {
@@ -422,25 +411,13 @@ mod tests {
         ];
         csrs::testing::lang::check(&t, &sources, &["msg_", "err_", "ui_", "hud_", "hub_", "view_", "jump_", "hint_", "help_"]);
         let lang = csrs::testing::lang::Lang::of(&t);
-        assert!(lang.missing(super::HELP.iter().chain(super::HINTS).copied()).is_empty());
+        assert!(lang.missing(super::HELP.iter().chain(super::HINTS.keys).copied()).is_empty());
     }
 
     /// Everything the enter cfg sets, the exit cfg sets back (bots aren't added back).
     #[test]
     fn exit_cfg_undoes_enter_cfg() {
         assert_eq!(csrs::cfgfile::not_restored(&[include_str!("cfg/kz.cfg")], include_str!("cfg/kz_exit.cfg"), &["bot_quota"]), Vec::<String>::new());
-    }
-
-    #[test]
-    fn map_changes() {
-        // (active, climb map, auto_start, stop_on_other_maps), as kz_map_check asks.
-        let on_map = |active, climb, auto_start, stop: bool| modes::decide(active, climb, auto_start, !stop);
-        assert_eq!(on_map(false, true, true, true), OnMap::Start);
-        assert_eq!(on_map(false, true, false, true), OnMap::Nothing);
-        assert_eq!(on_map(false, false, true, true), OnMap::Nothing);
-        assert_eq!(on_map(true, true, true, true), OnMap::Reapply);
-        assert_eq!(on_map(true, false, true, true), OnMap::Leave);
-        assert_eq!(on_map(true, false, true, false), OnMap::Reapply);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use csrs::prelude::*;
 use csrs::schema::{CCSPlayerPawn, MoveType_t};
 use csrs::timer::course::{self, Course, CourseCache};
-use csrs::timer::game::{self as pawns, Spot};
+use csrs::pawns::{self, Spot};
 use csrs::timer::jumps::{Jump, JumpKind, Params};
 use csrs::timer::records::Submitted;
 use csrs::timer::zones::{NamePatterns, Track, ZoneKind};
@@ -296,7 +296,7 @@ pub fn tick_player(ctx: &Ctx, p: Player, pawn: CCSPlayerPawn, cfg: &Settings, no
     if pawns::is_noclip(pawn) && player::running(p).is_some() {
         stop_timer(ctx, p, Some("msg_stopped_noclip"));
     }
-    if let Some(s) = pawns::sample(pawn, now) {
+    if let Some(s) = timer::game::sample(pawn, now) {
         let params = Params { min_jump_speed: 100.0, bhop_ticks: cfg.bhop_ticks as i64, offset: cfg.jump_distance_offset };
         out.jump = tr.jumps.sample(s, params);
         out.zones = course(ctx, |c| c.box_events(p.slot, Some(s.pos)));
