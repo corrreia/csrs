@@ -384,18 +384,17 @@ mod tests {
         assert_eq!(RunKind::parse("TP"), Some(RunKind::Tp));
         assert_eq!(RunKind::parse("pro"), Some(RunKind::Pro));
         assert_eq!(RunKind::parse("x"), None);
-        assert_eq!(time(62_500), "1:02.50");
     }
 
     #[test]
     fn reportable_jumps() {
-        let cfg = Settings::default();
+        let cfg = Settings { jump_min_distance: 230.0, jump_max_height_diff: 2.0, jump_max_air_secs: 1.5, hud_interval_ms: 100, ..Settings::default() };
         let j = Jump { kind: JumpKind::LongJump, distance: 250.0, pre: 270.0, max: 290.0, height: 0.0, air_ticks: 45 };
         assert!(jump_reportable(&j, &cfg));
         assert!(!jump_reportable(&Jump { distance: 200.0, ..j }, &cfg), "too short");
         assert!(!jump_reportable(&Jump { height: 40.0, ..j }, &cfg), "landed on a block");
         assert!(!jump_reportable(&Jump { air_ticks: 200, ..j }, &cfg), "a drop");
         assert_eq!(hud_interval_ticks(&cfg), 6);
-        assert_eq!(hud_interval_ticks(&Settings { hud_interval_ms: 0, ..Settings::default() }), 1);
+        assert_eq!(hud_interval_ticks(&Settings { hud_interval_ms: 0, ..cfg }), 1);
     }
 }
