@@ -76,9 +76,9 @@ pub fn register_builtins(core: &mut Core) {
 /// Loads `configs/command_overrides.toml`: `[commands] slay = "admin.slay"` replaces
 /// the node a command requires (`""` = everyone).
 pub fn load_overrides(core: &mut Core) {
-    let path = paths().core_config(csrs_ipc::layout::COMMAND_OVERRIDES);
+    let path = core.overrides_file.path().to_path_buf();
     crate::write_default(&path, "# Override the permission node a command requires (\"\" = everyone).\n[commands]\n# slay = \"admin.slay\"\n");
-    core.overrides_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    core.overrides_file.seen();
     #[derive(serde::Deserialize, Default)]
     struct File {
         #[serde(default)]
@@ -87,6 +87,14 @@ pub fn load_overrides(core: &mut Core) {
     match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| toml::from_str::<File>(&t).map_err(|e| e.to_string())) {
         Ok(f) => core.command_overrides = f.commands.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v.to_ascii_lowercase())).collect(),
         Err(e) => crate::log::error(&format!("command_overrides.toml: {e}")),
+    }
+}
+
+/// Every second: an edited command_overrides.toml applies.
+pub fn watch_overrides(core: &mut Core) {
+    if core.config.auto_reload && core.overrides_file.changed() {
+        load_overrides(core);
+        crate::log::info("command_overrides.toml changed, reloaded");
     }
 }
 
@@ -564,21 +572,9 @@ fn parse_node_options(args: &[String]) -> Result<(Contexts, Option<u64>), String
     Ok((ctx, expires))
 }
 
-/// Writes the permission engine's data to permissions.toml, unless the file
-/// couldn't be read (it may hold edits the engine doesn't have).
-pub fn save_perms(c: &mut Core) -> Result<(), String> {
-    let path = paths().permissions();
-    if let Some(e) = &c.perms_unreadable {
-        return Err(format!("permissions.toml was not saved: it couldn't be read ({e}); fix it, then {}", c.config.console_command("perms reload")));
-    }
-    c.perms.data().save(&path).map_err(|e| format!("failed to save permissions: {e}"))?;
-    c.perms_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    Ok(())
-}
-
-/// `save_perms` as the end of a `cr_perms` reply.
+/// `perms::save` as the end of a `cr_perms` reply.
 fn saved(c: &mut Core) -> String {
-    match save_perms(c) {
+    match crate::perms::save(c) {
         Ok(()) => String::new(),
         Err(e) => format!("\n[csrs] {e}"),
     }
@@ -608,17 +604,9 @@ fn cmd_perms(args: &[String]) -> String {
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     with_core(|c| -> String {
         match a.as_slice() {
-            ["reload"] => match csrs_perms::Data::load(&paths().permissions()) {
-                Ok(d) => {
-                    c.perms.replace_data(d);
-                    c.perms_unreadable = None;
-                    "[csrs] permissions reloaded".into()
-                }
-                Err(e) => {
-                    let out = format!("[csrs] {e}");
-                    c.perms_unreadable = Some(e.to_string());
-                    out
-                }
+            ["reload"] => match crate::perms::reload(c) {
+                Ok(()) => "[csrs] permissions reloaded".into(),
+                Err(e) => format!("[csrs] {e}"),
             },
             ["verbose", v] => {
                 c.config.verbose_permissions = *v == "on";

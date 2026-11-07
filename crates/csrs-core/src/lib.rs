@@ -25,6 +25,7 @@ pub(crate) use csrs_build::manifest;
 mod memory;
 mod menus;
 mod modes;
+mod perms;
 mod plugins;
 mod settings;
 mod state;
@@ -66,28 +67,6 @@ fn root_dir() -> PathBuf {
     csrs_ipc::layout::package::core_of_library(&so).map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
 }
 
-const DEFAULT_PERMISSIONS: &str = r#"# csrs permissions (LuckPerms-style). Edited by `cr_perms` and reloaded on change.
-#
-# Nodes are dotted (plugin.category.action). "plugin.*" and "*" are wildcards,
-# "-node" negates, and exact nodes beat wildcards. Users inherit groups; groups
-# inherit groups (higher weight wins). Entries can be tables for contexts and
-# expiry: { key = "fun.fly", context = { map = "de_dust2" }, expires = 1790000000 }
-
-[groups.default]
-weight = 0
-permissions = []
-
-[groups.admin]
-weight = 100
-permissions = ["*"]
-meta = { immunity = "100" }
-
-# [users.76561198000000000]
-# name = "someone"
-# parents = ["admin"]
-# permissions = ["-slay.all"]
-"#;
-
 const DEFAULT_CORE: &str = r#"# csrs core settings (in game). The server itself (API, plugin builds,
 # updates, restarts) is set up in the supervisor's csrs.toml.
 command_prefix = "cr_"        # console commands: cr_<name>
@@ -117,20 +96,6 @@ fn write_default(path: &std::path::Path, text: &str) {
     }
 }
 
-/// permissions.toml, or why it can't be read (then it must not be written over).
-fn load_permissions(path: &std::path::Path, config: &Config) -> (csrs_perms::Data, Option<String>) {
-    match csrs_perms::Data::load(path) {
-        Ok(d) => (d, None),
-        Err(e) => {
-            log::error(&format!(
-                "permissions.toml: {e}; starting with no permissions, and the file is not written until it reads again (fix it, then {})",
-                config.console_command("perms reload")
-            ));
-            (csrs_perms::Data::default(), Some(e.to_string()))
-        }
-    }
-}
-
 fn init(late: bool) {
     tls::set_game_thread();
     let install = root_dir();
@@ -155,9 +120,7 @@ fn init(late: bool) {
         .and_then(|t| toml::from_str(&t).map_err(|e| log::error(&format!("core.toml: {e}"))).ok())
         .unwrap_or_default();
 
-    let perms_path = paths.permissions();
-    write_default(&perms_path, DEFAULT_PERMISSIONS);
-    let (perms_data, perms_unreadable) = load_permissions(&perms_path, &config);
+    let (perms, perms_file, perms_unreadable) = perms::load(&config);
 
     let mut gamedata = gamedata::load_for_startup(&paths);
     let cs2_build = gamedata::cs2_build(&paths.root);
@@ -202,13 +165,12 @@ fn init(late: bool) {
     *state::STORES.lock().unwrap() = Some(Stores::new(paths.clone()));
     *state::PLUGIN_KEYS.lock().unwrap() = Some(Default::default());
 
-    let perms_mtime = std::fs::metadata(&perms_path).and_then(|m| m.modified()).ok();
     let mut core = Core {
         config,
         gamedata,
         plugin_gamedata: Default::default(),
-        perms: csrs_perms::PermissionEngine::new(perms_data),
-        perms_mtime,
+        perms,
+        perms_file,
         perms_unreadable,
         players: vec![None; MAX_PLAYERS],
         plugins: Default::default(),
@@ -234,7 +196,7 @@ fn init(late: bool) {
         transmit_hooked: false,
         output_hooked: false,
         command_overrides: Default::default(),
-        overrides_mtime: None,
+        overrides_file: csrs_util::fs::Watched::new(paths.core_config(csrs_ipc::layout::COMMAND_OVERRIDES)),
         settings: Default::default(),
     };
     commands::register_builtins(&mut core);
@@ -331,8 +293,7 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
         link::frame();
         state::run_later();
 
-        let (do_scan, do_flush, perms_changed) = with_core(|c| {
-            let permissions = state::paths().permissions();
+        let (do_scan, do_flush) = with_core(|c| {
             c.frame += 1;
             let now = Instant::now();
             let scan = now.duration_since(c.last_scan) >= Duration::from_secs(1);
@@ -343,43 +304,21 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
             if flush {
                 c.last_flush = now;
             }
-            let perms_changed = scan && c.config.auto_reload && {
-                let m = std::fs::metadata(&permissions).and_then(|m| m.modified()).ok();
-                m.is_some() && m != c.perms_mtime
-            };
-            (scan, flush, perms_changed)
+            (scan, flush)
         })
         .unwrap_or_default();
 
-        if perms_changed {
-            with_core(|c| {
-                let path = state::paths().permissions();
-                c.perms_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-                match csrs_perms::Data::load(&path) {
-                    Ok(d) => {
-                        c.perms.replace_data(d);
-                        c.perms_unreadable = None;
-                        log::info("permissions.toml changed, reloaded");
-                    }
-                    Err(e) => {
-                        log::error(&format!("permissions.toml: {e} (keeping the previous permissions; the file is not written until it reads again)"));
-                        c.perms_unreadable = Some(e.to_string());
-                    }
-                }
-            });
-        }
         if do_flush {
             state::with_stores(|s| s.flush());
         }
         if do_scan {
             poll_authorized();
+            // Edited files: permissions.toml, command_overrides.toml, menu.toml.
             with_core(|c| {
-                let m = std::fs::metadata(state::paths().core_config(csrs_ipc::layout::COMMAND_OVERRIDES)).and_then(|m| m.modified()).ok();
-                if c.config.auto_reload && m.is_some() && m != c.overrides_mtime {
-                    commands::load_overrides(c);
-                    log::info("command_overrides.toml changed, reloaded");
-                }
+                perms::watch(c);
+                commands::watch_overrides(c);
             });
+            hub::watch();
             // Settings set from cfg files / the console, edited config.toml.
             settings::watch();
         }

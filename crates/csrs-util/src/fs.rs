@@ -99,6 +99,40 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     Some(Stamp { modified_ns, len: m.len() })
 }
 
+/// A file looked at again now and then: has it been written since the last look?
+#[derive(Debug, Clone)]
+pub struct Watched {
+    path: PathBuf,
+    stamp: Option<Stamp>,
+}
+
+impl Watched {
+    /// Watches `path` from the version there now.
+    pub fn new(path: PathBuf) -> Watched {
+        let stamp = stamp(&path);
+        Watched { path, stamp }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Written (or created) since the last look; a file that went away is no change.
+    pub fn changed(&mut self) -> bool {
+        let now = stamp(&self.path);
+        let changed = now.is_some() && now != self.stamp;
+        if changed {
+            self.stamp = now;
+        }
+        changed
+    }
+
+    /// The version there now is known (read or written just now): no change to report.
+    pub fn seen(&mut self) {
+        self.stamp = stamp(&self.path);
+    }
+}
+
 /// Where `program` is on `$PATH`, if it is.
 pub fn which(program: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(program)).find(|p| p.is_file()))
@@ -164,6 +198,23 @@ mod tests {
         std::fs::create_dir_all(&p).unwrap();
         assert!(matches!(load_or_set_aside(&p, parse), Load::Blocked(_)));
         assert!(p.is_dir());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn watched_files_report_writes_once() {
+        let d = dir("watch");
+        let p = d.join("w.toml");
+        let mut w = Watched::new(p.clone());
+        assert!(!w.changed(), "not there");
+        write_atomic(&p, b"a").unwrap();
+        assert!(w.changed(), "created");
+        assert!(!w.changed(), "reported once");
+        write_atomic(&p, b"ab").unwrap();
+        w.seen();
+        assert!(!w.changed(), "our own write");
+        std::fs::remove_file(&p).unwrap();
+        assert!(!w.changed(), "gone");
         let _ = std::fs::remove_dir_all(d);
     }
 

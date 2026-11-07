@@ -254,7 +254,7 @@ pub struct Core {
     /// Plugins' own `gamedata.json`, loaded on first use (`gamedata::for_plugin`).
     pub plugin_gamedata: HashMap<String, GameData>,
     pub perms: PermissionEngine,
-    pub perms_mtime: Option<std::time::SystemTime>,
+    pub perms_file: csrs_util::fs::Watched,
     /// Why permissions.toml couldn't be read (at start or on the last reload):
     /// it may hold edits the engine doesn't have, so it isn't written over
     /// until it reads again.
@@ -290,7 +290,7 @@ pub struct Core {
     pub output_hooked: bool,
     /// command name → permission node overriding the plugin's (configs/command_overrides.toml).
     pub command_overrides: HashMap<String, String>,
-    pub overrides_mtime: Option<std::time::SystemTime>,
+    pub overrides_file: csrs_util::fs::Watched,
     /// Plugin settings that are console variables (crate::settings), by plugin.
     pub settings: HashMap<String, crate::settings::PluginSettings>,
 }

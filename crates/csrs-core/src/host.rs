@@ -738,7 +738,7 @@ unsafe extern "C" fn h_perms_set_group(steamid: u64, group: Str, add: bool) -> b
             return false;
         }
         let changed = if add { c.perms.add_user_group(steamid, group).is_ok() } else { c.perms.remove_user_group(steamid, group) };
-        if changed && let Err(e) = crate::commands::save_perms(c) {
+        if changed && let Err(e) = crate::perms::save(c) {
             crate::log::warn(&e);
         }
         changed

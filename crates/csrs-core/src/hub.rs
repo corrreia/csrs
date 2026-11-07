@@ -12,10 +12,11 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use csrs_abi::actions::BriefSpec;
 use csrs_abi::ui::*;
+use csrs_util::fs::Watched;
 use serde::de::DeserializeOwned;
 
 use crate::state::with_core;
@@ -385,44 +386,38 @@ title = "Admin"
 # hidden = false
 "#;
 
-struct Loaded {
-    config: MenuConfig,
-    mtime: Option<SystemTime>,
-    checked: Instant,
-}
+static CONFIG: Mutex<Option<(MenuConfig, Watched)>> = Mutex::new(None);
 
-static CONFIG: Mutex<Option<Loaded>> = Mutex::new(None);
-
-/// The owner's menu settings, re-read when the file changes (checked at most once a second).
-pub fn config() -> MenuConfig {
-    let mut g = CONFIG.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(l) = g.as_ref()
-        && l.checked.elapsed().as_millis() < 1000
-    {
-        return l.config.clone();
-    }
-    let path = crate::state::paths().core_config(csrs_ipc::layout::MENU_TOML);
-    if !path.exists()
-        && let Err(e) = std::fs::write(&path, DEFAULT_FILE)
-    {
-        crate::log::error(&format!("{}: {e}", path.display()));
-    }
-    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    if let Some(l) = g.as_mut()
-        && l.mtime == mtime
-    {
-        l.checked = Instant::now();
-        return l.config.clone();
-    }
-    let config = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| MenuConfig::parse(&t)) {
+fn read_config(path: &std::path::Path) -> MenuConfig {
+    match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| MenuConfig::parse(&t)) {
         Ok(c) => c,
         Err(e) => {
             crate::log::error(&format!("menu.toml: {e} (using the default menu)"));
             MenuConfig::default()
         }
-    };
-    *g = Some(Loaded { config: config.clone(), mtime, checked: Instant::now() });
-    config
+    }
+}
+
+/// The owner's menu settings (menu.toml, written on first use).
+pub fn config() -> MenuConfig {
+    let mut g = CONFIG.lock().unwrap_or_else(|p| p.into_inner());
+    let (config, _) = g.get_or_insert_with(|| {
+        let path = crate::state::paths().core_config(csrs_ipc::layout::MENU_TOML);
+        crate::write_default(&path, DEFAULT_FILE);
+        let file = Watched::new(path);
+        (read_config(file.path()), file)
+    });
+    config.clone()
+}
+
+/// Every second: an edited menu.toml applies the next time a menu opens.
+pub fn watch() {
+    let mut g = CONFIG.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((config, file)) = g.as_mut()
+        && file.changed()
+    {
+        *config = read_config(file.path());
+    }
 }
 
 // ---------------------------------------------------------------------------
