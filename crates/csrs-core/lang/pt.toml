@@ -53,11 +53,8 @@ restart_cancelled = "O reinício planeado foi cancelado ({reason})."
 minutes = "{n} min"
 seconds = "{n} s"
 mode_replace_title = "Parar {mode}?"
-mode_replace_text = "{mode} está a decorrer. Parar e mudar para {this}?"
 mode_replace_button = "Parar {mode} e mudar"
-mode_again = "Volta a usar {command} nos próximos {seconds} segundos para o fazer."
 mode_again_api = "Envia \"replace\": true para o fazer."
-mode_stop_failed = "{mode} não parou."
 
 # Menus de chat (as teclas são os números).
 menu_back = "Voltar"

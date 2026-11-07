@@ -64,8 +64,9 @@ mod tests {
 
 It follows the server's rules: permissions go through the server's permission
 engine (`op` grants `*`, `grant`/`deny` set one node, the plugin's
-`permissions!` defaults apply), refused commands get the server's messages (in
-the player's language, in chat when typed in chat), the
+`permissions!` defaults apply), refused and failed commands get the server's messages (in
+the player's language, in chat when typed in chat; a mode's command typed
+while another mode runs is refused or asked once, as on a server), the
 capabilities in the plugin's Cargo.toml are enforced (an undeclared call is
 refused and shows in `t.logs()`), a kick disconnects the player once the
 handler is over, per-player data is cleared on disconnect, and requests to the

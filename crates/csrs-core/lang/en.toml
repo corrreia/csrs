@@ -57,11 +57,8 @@ restart_cancelled = "The planned restart was called off ({reason})."
 minutes = "{n} min"
 seconds = "{n} s"
 mode_replace_title = "Stop {mode}?"
-mode_replace_text = "{mode} is running. Stop it and switch to {this}?"
 mode_replace_button = "Stop {mode} and switch"
-mode_again = "Run {command} again within {seconds} seconds to do it."
 mode_again_api = "Send \"replace\": true to do it."
-mode_stop_failed = "{mode} didn't stop."
 
 # Chat menus (the keys are the numbers).
 menu_back = "Back"
