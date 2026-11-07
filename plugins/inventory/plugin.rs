@@ -126,16 +126,11 @@ fn fetch(ctx: &Ctx, player: Player, manual: bool) {
     });
 }
 
-/// The automatic refresh every `refresh_interval` (timers survive hot
-/// reloads, so the previous one is replaced).
+/// The automatic refresh every `refresh_interval` (replacing the previous one).
 fn schedule_polling(ctx: &Ctx, cfg: &Config) -> Result<()> {
-    if let Some(old) = ctx.kv().get::<TimerId>(KV_POLL_TIMER) {
-        ctx.cancel(old);
-        ctx.kv().remove(KV_POLL_TIMER);
-    }
+    ctx.cancel_kept_timer(KV_POLL_TIMER);
     if cfg.refresh_interval > 0 {
-        let id = ctx.schedule_every(Duration::from_secs(cfg.refresh_interval), "poll_inventories", &())?;
-        ctx.kv().set(KV_POLL_TIMER, &id)?;
+        ctx.keep_timer(KV_POLL_TIMER, ctx.schedule_every(Duration::from_secs(cfg.refresh_interval), "poll_inventories", &()))?;
     }
     Ok(())
 }
@@ -782,7 +777,7 @@ mod tests {
         let t = TestServer::start();
         let timer = |t: &TestServer| t.run(|ctx| ctx.kv().get::<csrs::TimerId>(super::KV_POLL_TIMER));
         assert!(timer(&t).is_some(), "polls by default");
-        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "refresh_interval"), "0"); // csrs-check: ignore
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "refresh_interval"), "0");
         assert!(timer(&t).is_none(), "{:?}", timer(&t));
     }
 
