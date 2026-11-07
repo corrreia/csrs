@@ -131,11 +131,11 @@ impl Link {
         Link(wire::RowLink { label: label.into(), action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), style: String::new() })
     }
     pub fn primary(mut self) -> Link {
-        self.0.style = "primary".into();
+        self.0.style = csrs_abi::ui::STYLE_PRIMARY.into();
         self
     }
     pub fn danger(mut self) -> Link {
-        self.0.style = "danger".into();
+        self.0.style = csrs_abi::ui::STYLE_DANGER.into();
         self
     }
 }
@@ -533,25 +533,40 @@ fn translated(ctx: &Ctx, lang: &crate::i18n::Lookup, reg: &ActionReg, complete: 
     if lang.is_empty() {
         return spec;
     }
-    let t = |key: String, fallback: &mut String| {
+    texts(&mut spec, |key, text, _| {
         if let Some(v) = lang.get(&key) {
-            *fallback = v;
+            *text = v;
         }
-    };
+    });
+    spec
+}
+
+/// Each translatable text of `spec` with its key in the plugin's `lang/`
+/// files, and whether every language must have it (`testing::lang::check`;
+/// the labels of choices and presets are optional).
+pub(crate) fn texts(spec: &mut ActionSpec, mut text: impl FnMut(String, &mut String, bool)) {
     let name = spec.name.clone();
-    t(format!("action.{name}"), &mut spec.title);
-    t(format!("action.{name}.summary"), &mut spec.summary);
-    t(format!("action.{name}.confirm"), &mut spec.confirm);
+    text(title_key(&name), &mut spec.title, true);
+    text(format!("action.{name}.summary"), &mut spec.summary, true);
+    let confirms = !spec.confirm.is_empty();
+    text(confirm_key(&name), &mut spec.confirm, confirms);
     if !spec.group.is_empty() {
-        t(format!("group.{}", spec.group), &mut spec.group_title);
+        text(format!("group.{}", spec.group), &mut spec.group_title, true);
     }
     for p in &mut spec.params {
-        t(format!("action.{name}.{}", p.name), &mut p.title);
+        text(format!("action.{name}.{}", p.name), &mut p.title, true);
         for c in p.presets.iter_mut().chain(p.choices.iter_mut()) {
-            t(format!("action.{name}.{}.{}", p.name, c.value), &mut c.label);
+            text(format!("action.{name}.{}.{}", p.name, c.value), &mut c.label, false);
         }
     }
-    spec
+}
+
+fn title_key(action: &str) -> String {
+    format!("action.{action}")
+}
+
+pub(crate) fn confirm_key(action: &str) -> String {
+    format!("action.{action}.confirm")
 }
 
 /// Every action as the menu needs it (`SPECS_BRIEF`): untranslated, a few fields.
@@ -560,8 +575,8 @@ pub(crate) fn briefs(ctx: &Ctx) -> Vec<wire::BriefSpec> {
 }
 
 pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
-    let lang = (req.slot >= 0).then(|| Player::from_slot(req.slot).language()).filter(|l| !l.is_empty()).unwrap_or_else(|| crate::i18n::DEFAULT_LANGUAGE.into());
-    let lang = crate::i18n::Lookup::new(&ctx.plugin_dir().join("lang"), &lang);
+    let reader = (req.slot >= 0).then(|| Player::from_slot(req.slot));
+    let lang = crate::i18n::Lookup::new(&crate::i18n::lang_dir(&ctx.plugin_dir()), &crate::i18n::language_of(reader));
     let all = crate::private::ACTIONS.iter();
     match req.action.as_str() {
         "" => all.map(|r| translated(ctx, &lang, r, false)).collect(),
@@ -628,14 +643,13 @@ pub(crate) fn run_gated(ctx: &mut Ctx, action: &str, args: &[&str], surface: &st
 /// Words csrs says (`csrs_abi::lang::SHARED`), in the caller's language: the
 /// SDK's texts, never a plugin's key of the same name.
 fn csrs_text(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    let language = ctx.caller().player().map(|p| p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| crate::i18n::DEFAULT_LANGUAGE.into());
-    crate::i18n::format(&crate::i18n::builtin(&language, key).unwrap_or_else(|| key.to_string()), args)
+    crate::i18n::builtin_text(&crate::i18n::language_of(ctx.caller().player()), key, args)
 }
 
 /// An action's title for `reader` (a player, or `None`: the console):
 /// `action.<name>` in their language, the attribute's title without one.
 pub fn title(ctx: &Ctx, reader: impl Into<Option<Player>>, action: &str) -> String {
-    let key = format!("action.{action}");
+    let key = title_key(action);
     let title = ctx.t(reader.into(), &key, &[]);
     if title != key {
         return title;

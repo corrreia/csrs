@@ -178,15 +178,16 @@ fn new_in(base: &Path, args: &[String]) -> Result<(), String> {
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
-    std::fs::create_dir_all(dir.join("lang")).map_err(|e| e.to_string())?;
+    let lang = dir.join(csrs_abi::manifest::folder::LANG);
+    std::fs::create_dir_all(&lang).map_err(|e| e.to_string())?;
     let files = [
-        ("Cargo.toml", manifest),
-        ("plugin.rs", code),
-        ("lang/en.toml", fill(include_str!("../templates/en.toml.tpl"))),
-        ("lang/pt.toml", fill(include_str!("../templates/pt.toml.tpl"))),
+        (dir.join("Cargo.toml"), manifest),
+        (dir.join("plugin.rs"), code),
+        (lang.join("en.toml"), fill(include_str!("../templates/en.toml.tpl"))),
+        (lang.join("pt.toml"), fill(include_str!("../templates/pt.toml.tpl"))),
     ];
-    for (f, text) in files {
-        std::fs::write(dir.join(f), text).map_err(|e| e.to_string())?;
+    for (path, text) in files {
+        std::fs::write(path, text).map_err(|e| e.to_string())?;
     }
     println!("created {name}/ (Cargo.toml, plugin.rs, lang/)\n  next: cd {name} && csrs test");
     Ok(())

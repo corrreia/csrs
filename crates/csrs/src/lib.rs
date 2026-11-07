@@ -462,8 +462,7 @@ impl Args {
     }
     /// The SDK's text `key` in the caller's language.
     fn error(&self, key: &str, args: &[(&str, &str)]) -> Error {
-        let language = self.caller.map(|p| p.language()).unwrap_or_default();
-        Error(i18n::format(&i18n::builtin(&language, key).unwrap_or_else(|| key.to_string()), args))
+        Error(i18n::builtin_text(&i18n::language_of(self.caller), key, args))
     }
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.args.iter().map(|s| s.as_str())
@@ -1312,9 +1311,7 @@ impl<'a> Ctx<'a> {
     /// Translated text for a player (English for the console)
     /// from `lang/<language>.toml|json`, with `{name}` args filled in.
     pub fn t(&self, player: Option<Player>, key: &str, args: &[(&str, &str)]) -> String {
-        let lang = player.map(|p| p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| i18n::DEFAULT_LANGUAGE.into());
-        let dir = self.plugin_dir().join("lang");
-        let template = i18n::lookup(&dir, &lang, key).unwrap_or_else(|| key.to_string());
+        let template = i18n::lookup(&i18n::lang_dir(&self.plugin_dir()), &i18n::language_of(player), key).unwrap_or_else(|| key.to_string());
         i18n::format(&template, args)
     }
     /// Sends each player their own translation of `key` in chat.

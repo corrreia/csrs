@@ -408,9 +408,8 @@ impl TestServer {
         match csrs_abi::command::check(slot, allowed, h.permission, h.who, h.min_args, h.usage, tokens.len() - 1) {
             Err(refusal) => {
                 // As the core replies: the shared words in the caller's language, where they typed.
-                let language = player(slot, |p| p.language.clone()).unwrap_or_default();
-                let text = crate::i18n::builtin(&language, refusal.lang_key()).unwrap_or_else(|| refusal.lang_key().to_string());
-                print_to(slot, if from_chat { DEST_CHAT } else { DEST_CONSOLE }, &crate::i18n::format(&text, &refusal.args(&name)));
+                let language = crate::i18n::language_of((slot >= 0).then(|| Player::from_slot(slot)));
+                print_to(slot, if from_chat { DEST_CHAT } else { DEST_CONSOLE }, &crate::i18n::builtin_text(&language, refusal.lang_key(), &refusal.args(&name)));
             }
             Ok(()) => {
                 let mut call = RawCall::new(HandlerKind::Command);

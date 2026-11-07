@@ -35,7 +35,7 @@ impl Lang {
     /// # Panics
     /// Without an English file, or with a file that isn't a flat table of texts.
     pub fn of(t: &TestServer) -> Lang {
-        Lang::read(&t.run(|ctx| ctx.plugin_dir()).join("lang"))
+        Lang::read(&crate::i18n::lang_dir(&t.run(|ctx| ctx.plugin_dir())))
     }
 
     /// Reads the `*.toml` and `*.json` files of a folder, as `csrs::i18n`
@@ -91,24 +91,19 @@ impl Lang {
         let specs = t.run(|ctx| crate::private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).collect::<Vec<_>>());
         let mut out = Vec::new();
         let mut want = BTreeSet::new();
-        for s in specs {
+        for mut s in specs {
+            let confirm = crate::action::confirm_key(&s.name);
             for (name, table) in &self.languages {
-                let Some(text) = table.get(&format!("action.{}.confirm", s.name)) else { continue };
+                let Some(text) = table.get(&confirm) else { continue };
                 for ph in placeholders(text).into_iter().filter(|ph| !s.params.iter().any(|p| &p.name == ph)) {
-                    out.push(format!("{name}: action.{}.confirm uses {{{ph}}}, which is not a parameter", s.name));
+                    out.push(format!("{name}: {confirm} uses {{{ph}}}, which is not a parameter"));
                 }
             }
-            want.insert(format!("action.{}", s.name));
-            want.insert(format!("action.{}.summary", s.name));
-            if !s.group.is_empty() {
-                want.insert(format!("group.{}", s.group));
-            }
-            if !s.confirm.is_empty() {
-                want.insert(format!("action.{}.confirm", s.name));
-            }
-            for p in &s.params {
-                want.insert(format!("action.{}.{}", s.name, p.name));
-            }
+            crate::action::texts(&mut s, |key, _, required| {
+                if required {
+                    want.insert(key);
+                }
+            });
         }
         out.extend(self.missing(want.iter().map(String::as_str)));
         out
@@ -198,6 +193,17 @@ mod tests {
         let lang = Lang::read(&dir);
         let src = r#"ctx.tell(p, "msg_hi", &[]); ctx.tell(p, "msg_gone", &[]); let k = "msg_"; ctx.tr("round_full", &[]); "Msg_Not_A_Key""#;
         assert_eq!(lang.unknown_keys_in(&[src], &["msg_", "round_"]), ["en: missing msg_gone (used in the sources)"], "the SDK's own texts count");
+    }
+
+    /// The keys the check wants for an action are the ones its texts are looked up by.
+    #[test]
+    fn wanted_keys_are_the_translated_ones() {
+        let t = TestServer::start();
+        let p = Lang::read(&lang_dir(&[("en.toml", "x = \"x\"\n")])).action_problems(&t);
+        for key in ["action.test_count_to", "action.test_count_to.summary", "action.test_count_to.n"] {
+            assert!(p.contains(&format!("en: missing {key}")), "{key}: {p:?}");
+        }
+        assert!(!p.iter().any(|x| x.contains("test_count_to.confirm")), "no confirmation asked: {p:?}");
     }
 
     #[test]
