@@ -215,7 +215,7 @@ fn savenade(ctx: &mut Ctx, #[param(title = "Name (one word)")] name: String, #[p
 fn importnade(ctx: &mut Ctx, #[param(title = "Lineup code")] code: Rest) -> Result<String> {
     let who = ctx.caller().player();
     if who.is_some() {
-        util::require_active(ctx)?;
+        csrs::modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     }
     let Some((name, spot)) = parse_code(&code) else {
         return Err(ctx.tr("importnade_usage", &[]).into());
@@ -244,7 +244,7 @@ fn importnade(ctx: &mut Ctx, #[param(title = "Lineup code")] code: Rest) -> Resu
 fn nades(ctx: &mut Ctx, #[param(presets = "smoke,flash,he,molotov,decoy")] filter: Option<Rest>) -> Result<Outcome> {
     let who = ctx.caller().player();
     if who.is_some() {
-        util::require_active(ctx)?;
+        csrs::modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     }
     let map = ctx.map_name();
     let all = load_all(ctx, &map);
@@ -330,7 +330,7 @@ fn chat_menu(ctx: &Ctx, p: Player, map: &str, shown: &[&Lineup]) -> Result<()> {
 #[handler]
 fn pick_lineup(ctx: &mut Ctx, name: String) {
     let Some(p) = ctx.caller().player() else { return };
-    let msg = match util::require_active(ctx).and_then(|_| {
+    let msg = match csrs::modes::require_on(ctx, || ctx.tr("not_active", &[])).and_then(|_| {
         let all = load_all(ctx, &ctx.map_name());
         let l = all.iter().find(|l| l.name == name).ok_or_else(|| ctx.tr("nade_not_found", &[("name", &name)]))?;
         apply(ctx, p, l)
@@ -379,7 +379,7 @@ fn apply(ctx: &Ctx, p: Player, l: &Lineup) -> std::result::Result<String, String
 fn delnade(ctx: &mut Ctx, #[param(presets_from = "deletable_choices")] name: Rest) -> Result<String> {
     let who = ctx.caller().player();
     if who.is_some() {
-        util::require_active(ctx)?;
+        csrs::modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     }
     let name = name.trim();
     let map = ctx.map_name();

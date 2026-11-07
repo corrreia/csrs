@@ -31,12 +31,8 @@ pub fn kind_name(ctx: &Ctx, p: Option<Player>, kind: Option<GrenadeKind>) -> Str
 /// reason they can't (in their language): practice mode is off.
 pub fn practice_player(ctx: &Ctx) -> std::result::Result<Player, String> {
     let p = ctx.caller().player_only();
-    require_active(ctx)?;
+    modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     Ok(p)
-}
-
-pub fn require_active(ctx: &Ctx) -> std::result::Result<(), String> {
-    if modes::is_on(ctx) { Ok(()) } else { Err(ctx.tr("not_active", &[])) }
 }
 
 /// The player's live pawn, or why not (in the caller's language).

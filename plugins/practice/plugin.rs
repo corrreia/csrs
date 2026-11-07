@@ -85,13 +85,9 @@ fn enter(ctx: &Ctx) -> Result<()> {
 }
 
 fn restart_hints(ctx: &Ctx, every_secs: u64) -> Result<()> {
-    if let Some(id) = ctx.kv().get::<TimerId>(K_HINT_TIMER) {
-        ctx.cancel(id);
-        ctx.kv().remove(K_HINT_TIMER);
-    }
+    ctx.cancel_kept_timer(K_HINT_TIMER);
     if every_secs > 0 {
-        let id = ctx.schedule_every(Duration::from_secs(every_secs.max(15)), "show_hint", &())?;
-        ctx.kv().set(K_HINT_TIMER, &id)?;
+        ctx.keep_timer(K_HINT_TIMER, ctx.schedule_every(Duration::from_secs(every_secs.max(15)), "show_hint", &()))?;
     }
     Ok(())
 }
@@ -105,10 +101,7 @@ fn leave(ctx: &Ctx) -> bool {
         error!("practice still reads as on: {}", e.message());
     }
     ctx.kv().remove(util::K_DRYRUN);
-    if let Some(id) = ctx.kv().get::<TimerId>(K_HINT_TIMER) {
-        ctx.cancel(id);
-        ctx.kv().remove(K_HINT_TIMER);
-    }
+    ctx.cancel_kept_timer(K_HINT_TIMER);
     ui::stop(ctx);
     bots::kick_all(ctx);
     tools::stop_watches(ctx, None);
@@ -185,10 +178,7 @@ fn prachelp(ctx: &mut Ctx) -> View {
 #[handler]
 fn show_hint(ctx: &mut Ctx) -> Result<()> {
     if !modes::is_on(ctx) {
-        if let Some(id) = ctx.kv().get::<TimerId>(K_HINT_TIMER) {
-            ctx.cancel(id);
-            ctx.kv().remove(K_HINT_TIMER);
-        }
+        ctx.cancel_kept_timer(K_HINT_TIMER);
         return Ok(());
     }
     if util::dryrun(ctx) {
@@ -213,7 +203,7 @@ const DRYRUN_RESTART_SECS: f32 = 5.0;
 #[action(group = "mode", permission = "practice.toggle", image = "i-competitive", order = 3,
          title = "Dry run", confirm = "Play one competitive round now?")]
 fn dryrun(ctx: &mut Ctx) -> Result<String> {
-    util::require_active(ctx)?;
+    modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     if util::dryrun(ctx) {
         return Err(ctx.tr("dryrun_running", &[]).into());
     }
