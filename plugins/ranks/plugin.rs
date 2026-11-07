@@ -41,21 +41,12 @@ permissions! {
 const K_TIMER: &str = "save_timer";
 
 fn start_timer(ctx: &Ctx) {
-    if let Some(old) = ctx.kv().get::<TimerId>(K_TIMER) {
-        ctx.cancel(old);
-        ctx.kv().remove(K_TIMER);
-    }
+    ctx.cancel_kept_timer(K_TIMER);
     let secs = config::cfg().save_every_secs;
-    if secs == 0 {
-        return;
-    }
-    match ctx.schedule_every(Duration::from_secs(secs as u64), "ranks_flush", &()) {
-        Ok(id) => {
-            if let Err(e) = ctx.kv().set(K_TIMER, &id) {
-                warn!("ranks: save timer: {}", e.message());
-            }
-        }
-        Err(e) => warn!("ranks: save timer: {}", e.message()),
+    if secs > 0
+        && let Err(e) = ctx.keep_timer(K_TIMER, ctx.schedule_every(Duration::from_secs(secs as u64), "ranks_flush", &()))
+    {
+        warn!("ranks: save timer: {}", e.message());
     }
 }
 

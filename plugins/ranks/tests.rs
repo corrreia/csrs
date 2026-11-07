@@ -15,6 +15,11 @@ fn kill(t: &TestServer, attacker: Player, victim: Player, headshot: bool) {
     t.event("player_death", &[("userid", victim.into()), ("attacker", attacker.into()), ("headshot", headshot.into())]);
 }
 
+/// What `!rank` says to `p` (a chat command: hidden in the UI).
+fn rank(t: &TestServer, p: Player) -> String {
+    t.chat(p, "!rank").join("\n")
+}
+
 fn mem(t: &TestServer, p: Player) -> Stats {
     t.run(|ctx| crate::stats::get(ctx, "global", p.steamid())).expect("has stats")
 }
@@ -158,17 +163,16 @@ fn ranks_and_rank_ups() {
     let up = ev.iter().find(|(k, _)| k.ends_with("rank_up")).expect("rank_up published");
     assert_eq!(up.1["rank"], "s2");
     assert_eq!(up.1["steamid"], a.steamid().to_string());
-    let out = t.action(a, "rank", &[]);
-    assert!(out.ok, "{}", out.message);
-    assert!(out.message.contains("Silver II") && out.message.contains("#1 of 2") && out.message.contains("1060"), "{}", out.message);
+    let out = rank(&t, a);
+    assert!(out.contains("Silver II") && out.contains("#1 of 2") && out.contains("1060"), "{out}");
     // Dropping a rank tells the player.
     set(&t, "points_death", "-100");
     kill(&t, b, a, false);
     assert!(t.printed_to(a).iter().any(|l| l.contains("dropped to Silver I")));
     // Portuguese.
     t.set_language(b, "portuguese");
-    let out = t.action(b, "rank", &[]);
-    assert!(out.message.contains("Prata I") && out.message.contains("pontos"), "{}", out.message);
+    let out = rank(&t, b);
+    assert!(out.contains("Prata I") && out.contains("pontos"), "{out}");
 }
 
 #[test]
@@ -177,11 +181,11 @@ fn min_kills_to_be_ranked() {
     let (a, b) = (t.player("Alice"), t.player("Bob"));
     set(&t, "min_kills", "2");
     kill(&t, a, b, false);
-    assert!(t.action(a, "rank", &[]).message.contains("Unranked"));
+    assert!(rank(&t, a).contains("Unranked"));
     kill(&t, a, b, false);
-    let out = t.action(a, "rank", &[]);
-    assert!(out.message.contains("Silver I") && out.message.contains("#1 of 1"), "{}", out.message);
-    assert!(t.action(b, "rank", &[]).message.contains("not ranked yet"));
+    let out = rank(&t, a);
+    assert!(out.contains("Silver I") && out.contains("#1 of 1"), "{out}");
+    assert!(rank(&t, b).contains("not ranked yet"));
 }
 
 #[test]
@@ -294,13 +298,7 @@ fn admin_reset_export_import() {
     let name = file.file_name().unwrap().to_string_lossy().to_string();
     let out = t.action(admin, "ranks_import", &[&name]);
     assert!(out.ok, "{}", out.message);
-    for _ in 0..200 {
-        if mem(&t, a).kills == 2 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        t.tick();
-    }
+    t.wait_for_jobs();
     assert_eq!(mem(&t, a).kills, 2, "imported");
     assert!(t.printed_to(admin).iter().any(|l| l.contains("Imported")));
     // Reset everyone.
@@ -427,16 +425,9 @@ fn admin_reset_scope() {
 
 /// The first export file, once the background thread wrote it.
 fn wait_for_file(t: &TestServer, dir: &std::path::Path) -> std::path::PathBuf {
-    for _ in 0..300 {
-        let found = walk(dir).into_iter().find(|p| p.extension().is_some_and(|e| e == "json") && p.to_string_lossy().contains("exports"));
-        if let Some(f) = found {
-            // Written atomically: once it's there, it's whole.
-            return f;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        t.tick();
-    }
-    panic!("no export file under {}", dir.display());
+    t.wait_for_jobs();
+    let found = walk(dir).into_iter().find(|p| p.extension().is_some_and(|e| e == "json") && p.to_string_lossy().contains("exports"));
+    found.unwrap_or_else(|| panic!("no export file under {}", dir.display()))
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

@@ -793,6 +793,25 @@ impl TestServer {
 
     /// Runs what handlers left for later: posted handlers, then the
     /// disconnects of players they kicked.
+    /// Waits for the plugin's background work (`ctx.spawn`) to finish, then
+    /// runs what it posted back (`ctx.poster().post`): instead of polling for
+    /// its results. A job that panicked fails the test.
+    pub fn wait_for_jobs(&self) {
+        loop {
+            let jobs = std::mem::take(&mut *private::THREADS.lock().unwrap_or_else(|p| p.into_inner()));
+            if jobs.is_empty() {
+                break;
+            }
+            for job in jobs {
+                if let Err(panic) = job.join() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+            self.drain_posts();
+        }
+        self.drain_posts();
+    }
+
     fn drain_posts(&self) {
         for _ in 0..100 {
             let (posts, kicks) = with(|s| (std::mem::take(&mut s.posts), std::mem::take(&mut s.kicks)));
