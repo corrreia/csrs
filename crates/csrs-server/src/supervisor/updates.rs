@@ -324,12 +324,17 @@ impl Sup {
         let start = StartReason::Upgrade { package: "csrs".into(), from: prev, to: v.clone() };
         // The package carries a new supervisor: switch to it first (the game keeps running).
         if crate::bundle::newer(self.home()) && matches!(self.run, Run::Running(_) | Run::Stopped(_) | Run::Waiting { .. }) {
-            // The new supervisor carries the plan on; a stopped server it starts itself.
+            // The new supervisor carries the plan on; a stopped server it starts
+            // itself, unless an admin stopped it.
             let running = matches!(self.run, Run::Running(_));
             if running {
                 let _ = self.plan(NoticeKind::Upgrade, when, deadline, &reason, &job.by, start.clone());
             }
-            answer(&job, 200, format!("csrs {v} installed; the supervisor switches to it, then the server restarts with it ({})", when.as_str()));
+            if running || !self.saved.stopped {
+                answer(&job, 200, format!("csrs {v} installed; the supervisor switches to it, then the server restarts with it ({})", when.as_str()));
+            } else {
+                answer(&job, 200, format!("csrs {v} installed; the supervisor switches to it; the server stays stopped (an admin stopped it) and the next start uses it"));
+            }
             self.reexec_soon(if running { None } else { Some(start) });
             return;
         }
@@ -347,12 +352,12 @@ impl Sup {
                 info!("CS2 updated: {from} -> {to}");
                 self.update_available = None;
                 self.checks = Some(Checks::new(ChecksKind::Update, &from, &to, format!("CS2 update {from} -> {to}")));
-                self.start_game(StartReason::Update { from, to });
+                self.start_unless_stopped(StartReason::Update { from, to });
             }
             Err(e) => {
                 error!("CS2 update failed: {e}");
                 self.event(kind::UPDATE_FINISHED, &ev::Finished { package: None, from, to, ok: false, report: String::new(), error: Some(e) });
-                self.start_game(StartReason::Planned { why: "the CS2 update failed".into() });
+                self.start_unless_stopped(StartReason::Planned { why: "the CS2 update failed".into() });
             }
         }
     }

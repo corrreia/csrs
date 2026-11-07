@@ -321,15 +321,7 @@ impl Sup {
         info!("csrs supervisor {} for instance '{}' in {}", env!("CARGO_PKG_VERSION"), self.home().name(), self.home().root.display());
         self.ext.start_all(&self.sh);
         self.builds.start(self.home().clone());
-        if matches!(self.run, Run::Running(_)) {
-        } else if let Some(r) = self.carried_start.take() {
-            self.start_game(r);
-        } else if self.saved.stopped {
-            self.run = Run::Stopped("stopped by an admin (csrs server start)".into());
-            info!("the server was stopped by an admin before: not starting it (csrs server start)");
-        } else {
-            self.start_game(StartReason::Fresh);
-        }
+        self.first_start();
         loop {
             match self.rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(ev) => self.handle(ev),
@@ -347,6 +339,16 @@ impl Sup {
         self.ext.stop_all();
         self.saved.save();
         info!("supervisor stopped");
+    }
+
+    /// The start with the supervisor: what a previous supervisor process
+    /// carried on, else a fresh one, unless the game runs or an admin stopped it.
+    fn first_start(&mut self) {
+        if matches!(self.run, Run::Running(_)) {
+            return;
+        }
+        let reason = self.carried_start.take().unwrap_or(StartReason::Fresh);
+        self.start_unless_stopped(reason);
     }
 
     fn handle(&mut self, ev: Ev) {
@@ -447,7 +449,10 @@ impl Sup {
             Job::Installed(job, result) => self.on_installed(job, result),
             Job::Prepared { reason, result } => self.on_prepared(reason, result),
             Job::UpdateLockFree(reason) => {
-                if matches!(self.run, Run::Busy(_)) {
+                if !matches!(self.run, Run::Busy(_)) {
+                } else if self.saved.stopped {
+                    self.stay_stopped();
+                } else {
                     self.run = Run::Stopped(String::new());
                     self.start_now(reason);
                 }

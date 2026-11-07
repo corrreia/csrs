@@ -132,6 +132,21 @@ impl Sup {
         self.start_now(reason);
     }
 
+    /// Starts the game unless an admin stopped it (`csrs server stop`): only
+    /// an admin's start or restart starts it again, not a plan or an update.
+    pub(super) fn start_unless_stopped(&mut self, reason: StartReason) {
+        if self.saved.stopped {
+            self.stay_stopped();
+        } else {
+            self.start_game(reason);
+        }
+    }
+
+    pub(super) fn stay_stopped(&mut self) {
+        info!("the server was stopped by an admin: not starting it (csrs server start)");
+        self.run = Run::Stopped("stopped by an admin (csrs server start)".into());
+    }
+
     pub(super) fn start_now(&mut self, reason: StartReason) {
         if matches!(self.run, Run::Running(_) | Run::Preparing) {
             return;

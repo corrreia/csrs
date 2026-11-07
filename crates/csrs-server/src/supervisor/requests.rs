@@ -39,6 +39,8 @@ impl Sup {
                         self.begin_stop(&format!("{reason} (by {by})"), After::Nothing);
                         ok("stopping".into())
                     }
+                    // SteamCMD (or another instance's update) goes on; the server stays stopped after it.
+                    Run::Busy(w) => ok(format!("stays stopped once done ({w})")),
                     _ => {
                         self.run = Run::Stopped(format!("stopped by {by}"));
                         ok("stopped".into())
@@ -213,5 +215,24 @@ impl Sup {
         let q = self.saved.quarantined.clone();
         self.send(&ToCore::Quarantined { quarantined: q });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stop while SteamCMD runs lets it finish; the server stays stopped after it.
+    #[test]
+    fn stop_while_updating_waits_for_the_update() {
+        let mut sup = Sup::for_tests("stop-busy");
+        sup.run = Run::Busy("updating CS2".into());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (status, _) = sup.on_req(Req::Stop { reason: "maintenance".into(), by: "admin".into() }, &tx).unwrap();
+        assert_eq!(status, 200);
+        assert!(matches!(&sup.run, Run::Busy(w) if w == "updating CS2"), "the update goes on");
+        sup.on_update_done(Ok(()), "1".into());
+        assert!(matches!(sup.run, Run::Stopped(_)) && sup.saved.stopped);
+        std::fs::remove_dir_all(&sup.home().root).ok();
     }
 }

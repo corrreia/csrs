@@ -88,7 +88,8 @@ impl Sup {
 
     /// Plans a restart of `kind`: when `when` holds (or at `deadline`), the
     /// server stops and starts again with `start`. A stopped server starts
-    /// (or updates) right away; one busy or starting refuses (the error says why).
+    /// (or updates) right away, unless an admin stopped it: then it stays
+    /// stopped (an update still runs). One busy or starting refuses (the error says why).
     pub(super) fn plan(&mut self, kind: NoticeKind, when: When, deadline: Option<u64>, reason: &str, by: &str, start: StartReason) -> Result<(), String> {
         self.plan_window(kind, when, "", deadline, reason, by, start)
     }
@@ -111,10 +112,11 @@ impl Sup {
                 return Err(why);
             }
             match p.after() {
-                After::Restart(r) => {
-                    self.saved.edit().stopped = false;
-                    self.start_game(r);
+                After::Restart(_) if self.saved.stopped => {
+                    info!("{kind} not done: an admin stopped the server ({reason})", kind = kind.as_str());
+                    return Err("an admin stopped the server: it stays stopped until csrs server start".into());
                 }
+                After::Restart(r) => self.start_game(r),
                 After::Update { from } => self.run_update(from),
                 After::Nothing | After::Exit => {}
             }
@@ -228,6 +230,27 @@ mod tests {
         assert_eq!(update.unwrap_err(), "the update can't be planned now (updating CS2)");
         assert!(restart.is_err());
         assert!(matches!(&sup.run, Run::Busy(w) if w == "updating CS2"));
+        std::fs::remove_dir_all(&sup.home().root).ok();
+    }
+
+    /// A server an admin stopped stays stopped: a scheduled restart, the end
+    /// of a CS2 update and a reloaded supervisor's carried start don't start it.
+    #[test]
+    fn an_admin_stop_holds() {
+        let mut sup = Sup::for_tests("admin-stop");
+        sup.saved.edit().stopped = true;
+        sup.run = Run::Stopped("stopped by admin".into());
+        let planned = sup.plan(NoticeKind::Restart, When::Empty, None, "scheduled restart (04:00)", "schedule", StartReason::Planned { why: "scheduled restart (04:00)".into() });
+        assert!(planned.is_err());
+        assert!(matches!(sup.run, Run::Stopped(_)) && sup.saved.stopped);
+
+        sup.run = Run::Busy("updating CS2".into());
+        sup.on_update_done(Ok(()), "1".into());
+        assert!(matches!(sup.run, Run::Stopped(_)) && sup.saved.stopped, "updated, still stopped");
+
+        sup.carried_start = Some(StartReason::Upgrade { package: "csrs".into(), from: "a".into(), to: "b".into() });
+        sup.first_start();
+        assert!(matches!(sup.run, Run::Stopped(_)) && sup.saved.stopped);
         std::fs::remove_dir_all(&sup.home().root).ok();
     }
 }
