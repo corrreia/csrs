@@ -183,8 +183,8 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
             return false;
         };
         let Some(chat) = parse_chat(arg_string, &public, &silent) else { return false };
-        if let Ok(n) = chat.name.parse::<u32>()
-            && n <= 9
+        if MENU_KEYS.contains(&chat.name.as_str())
+            && let Ok(n) = chat.name.parse::<u32>()
             && crate::menus::is_open(slot)
         {
             crate::state::later(move || {

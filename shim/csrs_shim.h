@@ -48,6 +48,8 @@ void shim_client_console_print(int slot, const char *msg);
 
 float shim_curtime(void);
 int shim_tickcount(void);
+// Player slots the server has; CSRS_MAX_PLAYERS before the game is up.
+enum { CSRS_MAX_PLAYERS = 64 };
 int shim_max_clients(void);
 const char *shim_map_name(void);
 

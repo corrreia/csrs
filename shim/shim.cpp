@@ -503,7 +503,7 @@ int shim_tickcount(void)
 int shim_max_clients(void)
 {
 	CGlobalVars *g = Globals();
-	return g ? g->maxClients : 64;
+	return g ? g->maxClients : CSRS_MAX_PLAYERS;
 }
 
 const char *shim_map_name(void)

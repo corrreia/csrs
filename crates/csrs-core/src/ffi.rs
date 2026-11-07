@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn the_shim_spells_the_shared_values() {
         let header = include_str!("../../../shim/csrs_shim.h");
-        let shared: [(&str, i64); 10] = [
+        let shared: [(&str, i64); 11] = [
             ("CSRS_LISTEN_DEFAULT", csrs_abi::LISTEN_DEFAULT.into()),
             ("CSRS_LISTEN_MUTE", csrs_abi::LISTEN_MUTE.into()),
             ("CSRS_LISTEN_HEAR", csrs_abi::LISTEN_HEAR.into()),
@@ -183,6 +183,7 @@ mod tests {
             ("CSRS_ENTITY_CREATED", super::ENTITY_CREATED.into()),
             ("CSRS_ENTITY_SPAWNED", super::ENTITY_SPAWNED.into()),
             ("CSRS_ENTITY_DELETED", super::ENTITY_DELETED.into()),
+            ("CSRS_MAX_PLAYERS", csrs_abi::MAX_PLAYERS as i64),
         ];
         for (name, value) in shared {
             assert!(header.contains(&format!("{name} = {value}")), "{name} in csrs_shim.h");
