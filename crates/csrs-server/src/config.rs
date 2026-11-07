@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use csrs_ipc::When;
+use csrs_ipc::api::{SCOPE_ACTIONS, SCOPES};
 use serde::{Deserialize, Serialize};
 
 use crate::util::parse_clock;
@@ -456,7 +457,7 @@ pub struct Extension {
     pub run: String,
     /// Event types it receives (globs: "server.*").
     pub events: Vec<String>,
-    /// What its token may do: the scopes of `crate::routes::SCOPES` (`actions:<plugin>.*` for one plugin's actions).
+    /// What its token may do: the scopes of `csrs_ipc::api::SCOPES` (`actions:<plugin>.*` for one plugin's actions).
     pub allow: Vec<String>,
     /// A first run gets every event the supervisor keeps, not only new ones.
     pub from_start: bool,
@@ -680,6 +681,9 @@ impl Config {
         }
         choice::<IfBroken>(&mut out, "updates.cs2.if_csrs_broken", &cs2.if_csrs_broken);
         choice::<Policy>(&mut out, "updates.csrs.policy", &self.updates.csrs.policy);
+        if self.updates.csrs.policy() == Policy::Window {
+            out.push("updates.csrs.policy: 'window' is for CS2 updates (when_empty, asap, when_free or manual)".into());
+        }
         choice::<Priority>(&mut out, "plugins.priority", &self.plugins.priority);
         if let Err(e) = parse_clock(&self.backups.daily) {
             out.push(format!("backups.daily: {e}"));
@@ -695,9 +699,12 @@ impl Config {
                 out.push(format!("extensions.{name}.run: empty"));
             }
             for a in &e.allow {
-                let base = a.split(':').next().unwrap_or("");
-                if !crate::routes::SCOPES.contains(&base) {
-                    out.push(format!("extensions.{name}.allow: unknown scope '{a}' ({})", crate::routes::SCOPES.join(", ")));
+                let known = match a.split_once(':') {
+                    Some((base, _)) => base == SCOPE_ACTIONS,
+                    None => SCOPES.contains(&a.as_str()),
+                };
+                if !known {
+                    out.push(format!("extensions.{name}.allow: unknown scope '{a}' ({}, or {SCOPE_ACTIONS}:<plugin>.*)", SCOPES.join(", ")));
                 }
             }
         }
@@ -886,6 +893,15 @@ mod tests {
         assert_eq!(c.extensions["discord"].config["webhook"].as_str(), Some("discord"));
         let bad: Config = toml::from_str("[extensions.x]\nenabled = true\nrun = \"x\"\nallow = [\"root\"]").unwrap();
         assert!(bad.problems()[0].contains("unknown scope"));
+        // Only `actions` takes a suffix.
+        let suffixed: Config = toml::from_str("[extensions.x]\nenabled = true\nrun = \"x\"\nallow = [\"events:x\"]").unwrap();
+        assert!(suffixed.problems()[0].contains("unknown scope 'events:x'"), "{:?}", suffixed.problems());
+    }
+
+    #[test]
+    fn csrs_upgrades_have_no_window() {
+        let c: Config = toml::from_str("[updates.csrs]\npolicy = \"window\"").unwrap();
+        assert!(c.problems().iter().any(|p| p.starts_with("updates.csrs.policy: 'window'")), "{:?}", c.problems());
     }
 
     #[test]

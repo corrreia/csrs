@@ -10,7 +10,7 @@ use csrs_ipc::NoticeKind;
 use super::process::{After, Run};
 use super::updates::Install;
 use super::{Ev, Job, Req, Sup};
-use crate::config::{Choice, Policy, duration};
+use crate::config::duration;
 use crate::info;
 use csrs_util::time::unix_secs as unix_now;
 
@@ -180,7 +180,7 @@ impl Sup {
                 }
                 let u = self.home().cfg.updates.cs2.clone();
                 let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
-                let when = Policy::of(&u.policy).when();
+                let when = u.policy().when();
                 let _ = self.plan(NoticeKind::Update, when, deadline, &format!("CS2 update (instance {by} updates the install)"), &by, StartReason::Update { from, to: String::new() });
                 ok("stopping for the update".into())
             }
@@ -190,7 +190,7 @@ impl Sup {
                 }
                 let u = self.home().cfg.updates.csrs.clone();
                 let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
-                let when = Policy::of(&u.policy).when();
+                let when = u.policy().when();
                 let _ = self.plan(NoticeKind::Upgrade, when, deadline, &format!("csrs {from} -> {to} (installed by instance {by})"), &by, StartReason::Upgrade { package: "csrs".into(), from, to });
                 ok("restarting with it".into())
             }

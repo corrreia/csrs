@@ -6,6 +6,7 @@ use std::io::BufRead;
 use std::path::Path;
 
 use csrs_ipc::PluginState;
+use csrs_ipc::api as path;
 use csrs_ipc::status::Status;
 use serde_json::{Value, json};
 
@@ -175,8 +176,9 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let home = load(&root, inst)?;
             for name in home.cfg.instance_names() {
                 let h = Home::load_instance(&root, Some(&name))?;
-                let state = match unix_request(&h.control_socket(), "GET", "/api/supervisor", None) {
-                    Ok((_, v)) => format!("{} ({})", v["detail"].as_str().unwrap_or(""), v["map"].as_str().unwrap_or("-")),
+                let state = match unix_request(&h.control_socket(), "GET", path::STATUS, None).map(|(_, v)| serde_json::from_value::<Status>(v)) {
+                    Ok(Ok(st)) => format!("{} ({})", st.detail, st.game.map_or("-".into(), |g| g.map)),
+                    Ok(Err(e)) => format!("the supervisor's status can't be read: {e}"),
                     Err(_) => "supervisor not running".into(),
                 };
                 println!("{name:<12} port {:<6} {}  {state}", h.cfg.server.port, h.instance.display());
@@ -194,7 +196,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         "status" => {
             let a = Args::parse(rest, &[]);
             let home = load(&root, inst)?;
-            let v = call(&home, "GET", "/api/supervisor", None)?;
+            let v = call(&home, "GET", path::STATUS, None)?;
             if a.flag("json") {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             } else {
@@ -203,42 +205,42 @@ pub fn main(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        "start" => say_call(&root, inst, "POST", "/api/supervisor/start", json!({})),
-        "stop" => say_call(&root, inst, "POST", "/api/supervisor/stop", json!({"reason": rest.join(" ")})),
-        "cancel" => say_call(&root, inst, "POST", "/api/supervisor/cancel", json!({})),
+        "start" => say_call(&root, inst, "POST", path::START, json!({})),
+        "stop" => say_call(&root, inst, "POST", path::STOP, json!({"reason": rest.join(" ")})),
+        "cancel" => say_call(&root, inst, "POST", path::CANCEL, json!({})),
         "restart" => {
             let a = Args::parse(rest, &["when", "in"]);
-            say_call(&root, inst, "POST", "/api/supervisor/restart", json!({"when": a.value("when").unwrap_or("now"), "in": a.value("in").unwrap_or(""), "reason": a.positional.join(" ")}))
+            say_call(&root, inst, "POST", path::RESTART, json!({"when": a.value("when").unwrap_or("now"), "in": a.value("in").unwrap_or(""), "reason": a.positional.join(" ")}))
         }
         "update" => {
             let a = Args::parse(rest, &[]);
-            say_call(&root, inst, "POST", "/api/supervisor/update", json!({"check": a.flag("check")}))
+            say_call(&root, inst, "POST", path::UPDATE, json!({"check": a.flag("check")}))
         }
         "upgrade" => {
             let a = Args::parse(rest, &["from", "when"]);
             let from = a.value("from").ok_or("upgrade needs --from <package folder or .tar.gz>")?;
             let from = std::fs::canonicalize(from).map_err(|e| format!("{from}: {e}"))?;
-            say_call(&root, inst, "POST", "/api/supervisor/upgrade", json!({"from": from.display().to_string(), "when": a.value("when").unwrap_or("")}))
+            say_call(&root, inst, "POST", path::UPGRADE, json!({"from": from.display().to_string(), "when": a.value("when").unwrap_or("")}))
         }
-        "rollback" => say_call(&root, inst, "POST", "/api/supervisor/rollback", json!({})),
-        "backup" => say_call(&root, inst, "POST", "/api/supervisor/backup", json!({})),
-        "reload" => say_call(&root, inst, "POST", "/api/supervisor/reload", json!({})),
+        "rollback" => say_call(&root, inst, "POST", path::ROLLBACK, json!({})),
+        "backup" => say_call(&root, inst, "POST", path::BACKUP, json!({})),
+        "reload" => say_call(&root, inst, "POST", path::RELOAD, json!({})),
         "hold" => {
             let id = rest.first().ok_or("hold <id> <reason>")?;
-            say_call(&root, inst, "POST", "/api/supervisor/hold", json!({"id": id, "reason": rest[1..].join(" ")}))
+            say_call(&root, inst, "POST", path::HOLD, json!({"id": id, "reason": rest[1..].join(" ")}))
         }
-        "release" => say_call(&root, inst, "POST", "/api/supervisor/release", json!({"id": rest.first().ok_or("release <id>")?})),
+        "release" => say_call(&root, inst, "POST", path::RELEASE, json!({"id": rest.first().ok_or("release <id>")?})),
         "quarantine" => match rest.first().map(String::as_str) {
-            Some("release") => say_call(&root, inst, "POST", "/api/supervisor/quarantine/release", json!({"plugin": rest.get(1).ok_or("quarantine release <plugin>")?})),
+            Some("release") => say_call(&root, inst, "POST", path::QUARANTINE_RELEASE, json!({"plugin": rest.get(1).ok_or("quarantine release <plugin>")?})),
             _ => {
-                let v = call(&load(&root, inst)?, "GET", "/api/supervisor/crashes", None)?;
+                let v = call(&load(&root, inst)?, "GET", path::CRASHES, None)?;
                 print_list(&v["quarantined"], |q| format!("{}  since {}  ({}; report {})", q["plugin"].as_str().unwrap_or(""), crate::util::timestamp(q["since"].as_u64().unwrap_or(0)), q["reason"].as_str().unwrap_or(""), q["report"].as_str().unwrap_or("")), "no quarantined plugins");
                 Ok(())
             }
         },
-        "crashes" if rest.first().map(String::as_str) == Some("clear") => say_call(&root, inst, "POST", "/api/supervisor/crashes/clear", json!({})),
+        "crashes" if rest.first().map(String::as_str) == Some("clear") => say_call(&root, inst, "POST", path::CRASHES_CLEAR, json!({})),
         "crashes" => {
-            let v = call(&load(&root, inst)?, "GET", "/api/supervisor/crashes", None)?;
+            let v = call(&load(&root, inst)?, "GET", path::CRASHES, None)?;
             print_list(&v["crashes"], |c| {
                 let plugin = c["plugin"].as_str().filter(|p| !p.is_empty()).map(|p| format!(", plugin '{p}'")).unwrap_or_default();
                 format!("{}  {} {}{plugin}, after {}  {}", crate::util::timestamp(c["time"].as_u64().unwrap_or(0)), c["kind"].as_str().unwrap_or(""), c["signal"].as_str().unwrap_or(""), csrs_util::duration::compact(std::time::Duration::from_secs(c["uptime"].as_u64().unwrap_or(0))), c["report"].as_str().unwrap_or(""))
@@ -253,7 +255,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "extensions" => {
-            let v = call(&load(&root, inst)?, "GET", "/api/supervisor/extensions", None)?;
+            let v = call(&load(&root, inst)?, "GET", path::EXTENSIONS, None)?;
             print_list(&v["extensions"], |e| {
                 let state = if e["running"] == true { format!("running (pid {}, up {})", e["pid"], csrs_util::duration::compact(std::time::Duration::from_secs(e["uptime"].as_u64().unwrap_or(0)))) } else { format!("NOT running: {}", e["error"].as_str().filter(|s| !s.is_empty()).or(e["last_exit"].as_str()).unwrap_or("")) };
                 format!("{}  {state}  restarts {}", e["name"].as_str().unwrap_or(""), e["restarts"])
@@ -263,9 +265,9 @@ pub fn main(args: &[String]) -> Result<(), String> {
         "plugins" => {
             let home = load(&root, inst)?;
             if rest.first().map(String::as_str) == Some("build") {
-                return say_call(&root, inst, "POST", "/api/supervisor/plugins/build", json!({"key": rest.get(1).ok_or("plugins build <name>")?}));
+                return say_call(&root, inst, "POST", path::PLUGIN_BUILD, json!({"key": rest.get(1).ok_or("plugins build <name>")?}));
             }
-            let v = call(&home, "GET", "/api/supervisor/plugins", None)?;
+            let v = call(&home, "GET", path::PLUGIN_BUILDS, None)?;
             print_list(&v["plugins"], |p| {
                 let err = p["error"].as_str().map(|e| format!("\n    {}", e.lines().take(6).collect::<Vec<_>>().join("\n    "))).unwrap_or_default();
                 // The build, then what the game made of it (a good build can still fail to load).
@@ -283,8 +285,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
             if a.positional.is_empty() {
                 return Err("exec <console line>...".into());
             }
-            let wait: f64 = a.value("wait").and_then(|w| w.parse().ok()).unwrap_or(1.5);
-            let v = call(&load(&root, inst)?, "POST", "/api/supervisor/exec", Some(json!({"lines": a.positional, "wait": wait, "until": a.value("until")})))?;
+            let wait: f64 = a.value("wait").and_then(|w| w.parse().ok()).unwrap_or(path::DEFAULT_EXEC_WAIT.as_secs_f64());
+            let v = call(&load(&root, inst)?, "POST", path::EXEC, Some(json!({"lines": a.positional, "wait": wait, "until": a.value("until")})))?;
             for l in v["output"].as_array().into_iter().flatten() {
                 println!("{}", l.as_str().unwrap_or(""));
             }
@@ -303,12 +305,12 @@ pub fn main(args: &[String]) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            let v = call(&home, "GET", &format!("/api/supervisor/logs?n={n}"), None)?;
+            let v = call(&home, "GET", &format!("{}?n={n}", path::LOGS), None)?;
             for l in v["lines"].as_array().into_iter().flatten() {
                 println!("{}", l.as_str().unwrap_or(""));
             }
             if a.flag("f") || a.flag("follow") {
-                unix_stream(&home.control_socket(), "/api/supervisor/console", |_, d| {
+                unix_stream(&home.control_socket(), path::CONSOLE, |_, d| {
                     println!("{d}");
                     true
                 })?;
@@ -320,12 +322,12 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let home = load(&root, inst)?;
             let types = a.value("types").unwrap_or("");
             let n: usize = a.value("n").and_then(|n| n.parse().ok()).unwrap_or(30);
-            let v = call(&home, "GET", &format!("/api/events/recent?n={n}&types={}", csrs_ipc::url::encode(types)), None)?;
+            let v = call(&home, "GET", &format!("{}?n={n}&types={}", path::EVENTS_RECENT, csrs_ipc::url::encode(types)), None)?;
             for e in v["events"].as_array().into_iter().flatten() {
                 println!("{}", event_line(e));
             }
             if a.flag("f") || a.flag("follow") {
-                unix_stream(&home.control_socket(), &format!("/api/events?types={}", csrs_ipc::url::encode(types)), |_, d| {
+                unix_stream(&home.control_socket(), &format!("{}?types={}", path::EVENTS, csrs_ipc::url::encode(types)), |_, d| {
                     if let Ok(e) = serde_json::from_str::<Value>(d) {
                         println!("{}", event_line(&e));
                     }
@@ -417,14 +419,14 @@ pub fn status_text(st: &Status) -> String {
 }
 
 fn console(home: &Home) -> Result<(), String> {
-    let v = call(home, "GET", "/api/supervisor/logs?n=40", None)?;
+    let v = call(home, "GET", &format!("{}?n=40", path::LOGS), None)?;
     for l in v["lines"].as_array().into_iter().flatten() {
         println!("{}", l.as_str().unwrap_or(""));
     }
     eprintln!("-- connected to {}'s console; type commands, Ctrl-D leaves --", home.name());
     let sock = home.control_socket();
     std::thread::spawn(move || {
-        let _ = unix_stream(&sock, "/api/supervisor/console", |_, d| {
+        let _ = unix_stream(&sock, path::CONSOLE, |_, d| {
             println!("{d}");
             true
         });
@@ -436,7 +438,7 @@ fn console(home: &Home) -> Result<(), String> {
         if line.trim().is_empty() {
             continue;
         }
-        if let Err(e) = call(home, "POST", "/api/supervisor/exec", Some(json!({"lines": [line], "wait": 0}))) {
+        if let Err(e) = call(home, "POST", path::EXEC, Some(json!({"lines": [line], "wait": 0}))) {
             eprintln!("{e}");
         }
     }
@@ -554,7 +556,7 @@ fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), Strin
     }
     let home = load(root, inst)?;
     home.make_dirs().map_err(|e| e.to_string())?;
-    if unix_request(&home.control_socket(), "GET", "/api/supervisor", None).is_ok() && !a.flag("force") {
+    if unix_request(&home.control_socket(), "GET", path::STATUS, None).is_ok() && !a.flag("force") {
         return Err("the supervisor is running: stop it first (or use `csrs server update` / `upgrade`), or pass --force".into());
     }
     let mut log = |l: &str| println!("{l}");

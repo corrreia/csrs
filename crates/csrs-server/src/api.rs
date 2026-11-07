@@ -105,7 +105,7 @@ pub fn route(sh: &Arc<Shared>, req: Request, who: Caller) -> Reply {
     match (req.method.as_str(), segs.as_slice()) {
         // One description of the whole API: the core's plugin actions and the supervisor's routes.
         ("GET", ["api", csrs_ipc::api::core::OPENAPI]) => {
-            if !who.may("status") && !who.may_action("") {
+            if !who.may("status") && !who.may_all_actions() {
                 return deny(&["status"]);
             }
             let (s, v) = sh.ask(Req::Core { method: "GET".into(), path: req.path.clone(), query: Vec::new(), body: String::new() }, Duration::from_secs(15));
@@ -119,12 +119,12 @@ pub fn route(sh: &Arc<Shared>, req: Request, who: Caller) -> Reply {
         (m @ ("GET" | "POST"), ["api", rest @ ..]) => {
             let plugin = rest.first().filter(|p| !csrs_ipc::api::core::ROUTES.contains(p));
             let allowed = match plugin {
-                None => who.may("status") || who.may_action(""),
+                None => who.may("status") || who.may_all_actions(),
                 Some(p) if m == "GET" => who.may("status") || who.may_action(p),
                 Some(p) => who.may_action(p),
             };
             if !allowed {
-                return deny(&["actions"]);
+                return deny(&[csrs_ipc::api::SCOPE_ACTIONS]);
             }
             let (s, v) = sh.ask(Req::Core { method: m.into(), path: req.path.clone(), query: req.query.clone(), body: req.body_text() }, Duration::from_secs(15));
             if s == 503 && rest.first() == Some(&csrs_ipc::api::core::SERVER) {
@@ -209,7 +209,7 @@ pub fn exec(sh: &Arc<Shared>, c: &Call) -> Reply {
     if lines.is_empty() {
         return err(400, "{\"lines\": [\"status\"]}");
     }
-    let wait = c.body.get("wait").and_then(Value::as_f64).unwrap_or(1.5).clamp(0.0, csrs_ipc::api::MAX_EXEC_WAIT.as_secs_f64());
+    let wait = c.body.get("wait").and_then(Value::as_f64).unwrap_or(csrs_ipc::api::DEFAULT_EXEC_WAIT.as_secs_f64()).clamp(0.0, csrs_ipc::api::MAX_EXEC_WAIT.as_secs_f64());
     run_console(sh, lines, Duration::from_secs_f64(wait), c.body.get("until").and_then(Value::as_str))
 }
 pub fn console(sh: &Arc<Shared>, c: &Call) -> Reply {

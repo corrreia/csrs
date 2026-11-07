@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use csrs_ipc::api;
 use csrs_ipc::event::{self as ev, kind};
 use csrs_ipc::{Check, CheckReport, StartReason, ToCore, When};
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use csrs_ipc::NoticeKind;
 use super::process::Run;
 use csrs_ipc::status::State;
 use super::{Ev, Job, Shared, Sup};
-use crate::config::{Choice, Policy, duration};
+use crate::config::{Policy, duration};
 use crate::home::Home;
 use crate::{error, info, warn};
 use csrs_util::time::unix_secs as unix_now;
@@ -121,7 +122,7 @@ impl Sup {
         let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
         let reason = format!("CS2 update {from} -> {to}");
         let start = StartReason::Update { from, to: String::new() };
-        let _ = match Policy::of(&u.policy) {
+        let _ = match u.policy() {
             Policy::Manual => Ok(()),
             Policy::Asap => self.plan(NoticeKind::Update, When::Now, None, &reason, "steam", start),
             Policy::Window => self.plan_window(NoticeKind::Update, When::Now, &u.window, deadline, &reason, "steam", start),
@@ -315,7 +316,7 @@ impl Sup {
         let (name, from_v, to_v) = (self.home().name().to_string(), prev.clone(), v.clone());
         std::thread::spawn(move || {
             for p in peers {
-                let _ = crate::http::unix_request(&p.control_socket(), "POST", "/api/supervisor/peer-upgraded", Some(&json!({"by": name, "from": from_v, "to": to_v})));
+                tell_peer(&p, api::PEER_UPGRADED, &json!({"by": name, "from": from_v, "to": to_v}));
             }
         });
         let when = job.when;
@@ -365,7 +366,7 @@ impl Sup {
                 let current = crate::packages::csrs_current(self.home()).unwrap_or_default();
                 info!("csrs {v} is out (release channel; running {current})");
                 self.event(kind::UPGRADE_AVAILABLE, &ev::Available { package: Some("csrs".into()), from: current, to: v.clone() });
-                let policy = Policy::of(&self.home().cfg.updates.csrs.policy);
+                let policy = self.home().cfg.updates.csrs.policy();
                 if policy == Policy::Manual {
                     info!("[updates.csrs] policy = manual: install it with `csrs server upgrade --from {}`", file.display());
                     return;
@@ -390,7 +391,7 @@ pub(super) fn update_install(home: &Home, validate: bool, sh: &Shared, from: &st
     };
     let peers = home.peers();
     for p in &peers {
-        let _ = crate::http::unix_request(&p.control_socket(), "POST", "/api/supervisor/peer-update", Some(&json!({"by": home.name(), "from": from})));
+        tell_peer(p, api::PEER_UPDATE, &json!({"by": home.name(), "from": from}));
     }
     // Every other instance on the install must be stopped before files change.
     // `max_wait` off: wait for them as long as it takes.
@@ -399,7 +400,7 @@ pub(super) fn update_install(home: &Home, validate: bool, sh: &Shared, from: &st
     loop {
         let running: Vec<String> = peers
             .iter()
-            .filter(|p| match crate::http::unix_request(&p.control_socket(), "GET", "/api/supervisor", None) {
+            .filter(|p| match crate::http::unix_request(&p.control_socket(), "GET", api::STATUS, None) {
                 Ok((_, v)) => !matches!(serde_json::from_value::<State>(v["state"].clone()), Ok(State::Busy | State::Stopped)),
                 Err(_) => false,
             })
@@ -418,4 +419,14 @@ pub(super) fn update_install(home: &Home, validate: bool, sh: &Shared, from: &st
     crate::steam::app_update(home, validate, &mut |l| {
         sh.console.push(&format!("[steamcmd] {l}"));
     })
+}
+
+/// A request to another instance on the install; one it doesn't take (not
+/// running, an older supervisor) is logged: it won't follow the change by itself.
+fn tell_peer(peer: &Home, path: &str, body: &Value) {
+    match crate::http::unix_request(&peer.control_socket(), "POST", path, Some(body)) {
+        Ok((s, _)) if (200..300).contains(&s) => {}
+        Ok((s, v)) => warn!("instance '{}' refused {path} (HTTP {s}): {}", peer.name(), v["message"].as_str().unwrap_or_default()),
+        Err(e) => warn!("instance '{}' not told ({path}): {e}", peer.name()),
+    }
 }
