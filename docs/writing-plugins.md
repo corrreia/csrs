@@ -73,7 +73,9 @@ handler is over, per-player data is cleared on disconnect, and requests to the
 supervisor are checked as on a server. `t.action(p, ..)` runs an action as
 `p` from the menu (from chat if it is hidden in the UI) with csrs's checks
 (hidden there, the permission, another game mode in the way: mock one with
-`mock_export`), `t.console_action(..)` as the console; `t.wait_for_jobs()`
+`mock_export`), `t.console_action(..)` as the console (a mode's action asks
+once, as `t.console` does); `ctx.call` reaches the plugin's own exports, and
+mocked ones; `t.wait_for_jobs()`
 waits for `ctx.spawn` work and runs what it posted back. `t.key()` is the plugin's id (`ctx.key()` in the plugin; the
 folder's name, which `csrs test` passes in `CSRS_PLUGIN_KEY`);
 `t.set_plugin_dir(dir)` points the plugin's own folder (lang/, bundled files)
