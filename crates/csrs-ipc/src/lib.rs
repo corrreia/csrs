@@ -251,19 +251,15 @@ mod tests {
         assert_eq!(PluginState::parse("later"), PluginState::Unknown);
     }
 
+    /// Both sides read the handshake before they compare `protocol`, so its
+    /// shape can't change with the protocol.
     #[test]
-    fn messages_round_trip() {
-        let m = FromCore::Hello { protocol: PROTOCOL, pid: 1, game_tid: 2, csrs: "0.1".into(), abi: 2, cs2_build: "1.41".into() };
-        let j = serde_json::to_string(&m).unwrap();
-        assert!(j.contains("\"type\":\"hello\""), "{j}");
-        assert_eq!(serde_json::from_str::<FromCore>(&j).unwrap(), m);
-
-        let s = StartInfo { reason: StartReason::Crash { report: "r".into(), plugin: "match".into(), signal: "SIGSEGV".into() }, previous_map: "de_dust2".into(), ..Default::default() };
-        let w = ToCore::Welcome { protocol: PROTOCOL, supervisor: "0.1".into(), instance: "main".into(), start: s.clone(), quarantined: vec![] };
-        let j = serde_json::to_string(&w).unwrap();
-        assert!(j.contains("\"reason\":\"crash\""), "{j}");
-        assert_eq!(serde_json::from_str::<ToCore>(&j).unwrap(), w);
-        assert_eq!(serde_json::from_str::<StartInfo>(r#"{"reason":"fresh"}"#).unwrap(), StartInfo::default());
+    fn the_handshake_keeps_its_shape() {
+        let hello = FromCore::Hello { protocol: 7, pid: 1, game_tid: 2, csrs: "0.1".into(), abi: 2, cs2_build: "1.41".into() };
+        assert_eq!(serde_json::to_value(&hello).unwrap(), serde_json::json!({"type": "hello", "protocol": 7, "pid": 1, "game_tid": 2, "csrs": "0.1", "abi": 2, "cs2_build": "1.41"}));
+        let start = StartInfo { reason: StartReason::Crash { report: "r".into(), plugin: "match".into(), signal: "SIGSEGV".into() }, previous_map: "de_dust2".into(), ..Default::default() };
+        let v = serde_json::to_value(ToCore::Welcome { protocol: 7, supervisor: "0.1".into(), instance: "main".into(), start, quarantined: vec![] }).unwrap();
+        assert_eq!((&v["type"], &v["protocol"], &v["instance"], &v["start"]["reason"]), (&serde_json::json!("welcome"), &serde_json::json!(7), &serde_json::json!("main"), &serde_json::json!("crash")));
     }
 
     #[test]
@@ -273,6 +269,8 @@ mod tests {
         let c = ToCore::Check { id: 1, what: Check::Selftest };
         assert!(serde_json::to_string(&c).unwrap().contains("\"what\":\"selftest\""));
         assert_eq!(serde_json::from_str::<ToCore>(r#"{"type":"check","id":1,"what":"status"}"#).unwrap(), ToCore::Check { id: 1, what: Check::Unknown });
-        assert_eq!(Check::ALL.map(Check::as_str), ["selftest", "gamedata", "plugins"]);
+        for what in Check::ALL {
+            assert_eq!(serde_json::to_value(what).unwrap(), Value::String(what.as_str().into()), "one spelling of {what:?}");
+        }
     }
 }

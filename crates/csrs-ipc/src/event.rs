@@ -386,7 +386,6 @@ mod tests {
     fn filters() {
         assert!(TypeFilter::default().matches("a.b"), "empty = every type");
         let f = TypeFilter::parse("server.*, *.ended ,,");
-        assert_eq!(f.0, ["server.*", "*.ended"]);
         assert_eq!(f.to_list(), "server.*,*.ended");
         assert!(f.matches("server.crashed") && f.matches("match.ended") && !f.matches("update.available"));
         assert_eq!(TypeFilter::parse(&f.to_list()), f);
