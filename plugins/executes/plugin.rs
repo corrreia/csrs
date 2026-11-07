@@ -90,10 +90,6 @@ pub fn fail<T>(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> Result<T> {
 // State
 // ---------------------------------------------------------------------------
 
-pub fn active(ctx: &Ctx) -> bool {
-    modes::is_on(ctx)
-}
-
 /// The map's scenarios (read again when they belong to another map or a file
 /// changed on disk).
 pub fn scenarios(ctx: &Ctx) -> Loaded<MapScenarios> {
@@ -154,7 +150,7 @@ fn enter(ctx: &Ctx) -> Result<()> {
 
 /// Ends executes. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return false;
     }
     if let Err(e) = modes::set_on(ctx, false) {
@@ -167,14 +163,14 @@ fn leave(ctx: &Ctx) -> bool {
 
 /// Executes can't be replaced right now: people are playing it.
 pub fn busy(ctx: &Ctx) -> bool {
-    active(ctx) && config::get(ctx).busy_while_playing && game::humans_playing(ctx) >= 2
+    modes::is_on(ctx) && config::get(ctx).busy_while_playing && game::humans_playing(ctx) >= 2
 }
 
 /// Start executes for everyone (Terrorists execute a site, Counter-Terrorists hold it).
 #[action(mode, group = "admin", permission = "executes.toggle", image = "i-bomb_c4", order = 1, title = "Start executes",
          confirm = "Start executes for everyone?")]
 fn executes(ctx: &mut Ctx) -> Result<String> {
-    if active(ctx) {
+    if modes::is_on(ctx) {
         return fail(ctx, "already_on", &[]);
     }
     enter(ctx)?;
@@ -289,7 +285,7 @@ fn guns_click(ctx: &mut Ctx, c: guns::Click) {
 
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 /// People are playing executes.
@@ -343,11 +339,9 @@ fn reapply(ctx: &mut Ctx) {
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
     let mut v = Vec::new();
-    if !active(ctx) {
-        // A game mode, for whoever may start it; not while another mode is busy (a match being played).
-        if modes::busy(ctx).is_none() {
-            v.push(MenuEntry::action(t("ui_hub_start", &[]), "executes").id("executes").subtitle(t("ui_hub_start_sub", &[])).icon("bomb_c4").mode().order(12));
-        }
+    if !modes::is_on(ctx) {
+        // A game mode, for whoever may start it.
+        v.push(MenuEntry::action(t("ui_hub_start", &[]), "executes").id("executes").subtitle(t("ui_hub_start_sub", &[])).icon("bomb_c4").mode().order(12));
     } else {
         let round = game::round(ctx);
         let ct_side = p.side() == Some(Side::Ct);
@@ -478,7 +472,7 @@ mod tests {
         let bob = t.player("Bob");
         assert!(t.run(|ctx| super::mode_stop(ctx, "practice starting".into()).unwrap()));
         assert!(t.printed_to(bob).iter().any(|l| l.contains("practice starting")), "{:?}", t.printed_to(bob));
-        assert!(!t.run(|ctx| super::active(ctx)));
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
     }
 
     #[test]
@@ -550,17 +544,11 @@ mod tests {
         }
     }
 
-    /// Waits for a background save of `map`'s file to land.
+    /// `map`'s file, once the background saves have landed.
     fn wait_for_file(t: &TestServer, map: &str) -> String {
         let name = csrs::mapfile::file_name(super::SCENARIOS.folder, map);
-        std::iter::repeat_with(|| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            t.run(|ctx| ctx.files().read_string(&name).ok().flatten())
-        })
-        .take(100)
-        .flatten()
-        .next()
-        .unwrap_or_else(|| panic!("{name} was not written"))
+        t.wait_for_jobs();
+        t.run(|ctx| ctx.files().read_string(&name).ok().flatten()).unwrap_or_else(|| panic!("{name} was not written"))
     }
 
     #[test]
@@ -588,13 +576,7 @@ mod tests {
         assert!(v.rows.iter().any(|r| format!("{r:?}").contains("exreset")), "the way back: {:?}", v.rows);
         // Every scenario deleted: the map stays without them.
         t.run(|ctx| super::store(ctx, MapScenarios::default()).unwrap());
-        let name = csrs::mapfile::file_name(super::SCENARIOS.folder, "de_dust2");
-        for _ in 0..100 {
-            if t.run(|ctx| ctx.files().read_string(&name).unwrap()).is_some_and(|f| !f.contains("[[scenario]]")) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        assert!(!wait_for_file(&t, "de_dust2").contains("[[scenario]]"));
         t.change_map("de_dust2");
         assert!(t.run(|ctx| super::scenarios(ctx)).data.scenarios.is_empty(), "the bundled ones don't come back by themselves");
         // The reset brings them back.
