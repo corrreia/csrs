@@ -133,6 +133,11 @@ fn loaded(ctx: &mut Ctx) {
     SCENARIOS.forget(ctx);
 }
 
+#[on_config_change]
+fn config_changed(ctx: &mut Ctx, _changed: Vec<String>) {
+    colors::set_prefix(&config::get(ctx).chat_prefix);
+}
+
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
     if modes::unloading_while_on(ctx) {
@@ -141,20 +146,16 @@ fn unloading(ctx: &mut Ctx) {
     }
 }
 
-fn enter(ctx: &Ctx) -> Result<()> {
-    modes::set_on(ctx, true)?;
+fn enter(ctx: &Ctx) {
+    modes::turn_on(ctx);
     game::start(ctx);
     cfgfile::exec(ctx, &config::get(ctx).enter_cfg, DEFAULT_ENTER);
-    Ok(())
 }
 
 /// Ends executes. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !modes::is_on(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
-    }
-    if let Err(e) = modes::set_on(ctx, false) {
-        error!("executes is off, but the flag wasn't cleared: {}", e.message());
     }
     game::stop(ctx);
     cfgfile::exec(ctx, &config::get(ctx).exit_cfg, DEFAULT_EXIT);
@@ -173,7 +174,7 @@ fn executes(ctx: &mut Ctx) -> Result<String> {
     if modes::is_on(ctx) {
         return fail(ctx, "already_on", &[]);
     }
-    enter(ctx)?;
+    enter(ctx);
     let by = ctx.caller().name();
     ctx.announce("on", &[("name", &by)]);
     warn_without_scenarios(ctx);
@@ -493,14 +494,7 @@ mod tests {
 
     /// The plugin folder's `scenarios/*.toml` (the folder `csrs test` gives the server).
     fn bundled_files(t: &TestServer) -> Vec<String> {
-        let dir = t.run(|ctx| ctx.plugin_dir()).join(super::SCENARIOS.bundled);
-        let mut out: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-            .flatten()
-            .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".toml").map(str::to_string))
-            .collect();
-        out.sort();
-        out
+        super::SCENARIOS.bundled_maps(&t.run(|ctx| ctx.plugin_dir())).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// Every bundled file reads, and every scenario can be played by a full
