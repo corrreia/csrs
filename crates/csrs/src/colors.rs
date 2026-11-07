@@ -62,7 +62,6 @@ pub fn chat_line(text: &str) -> String {
     if prefix.is_empty() { apply(text) } else { apply(&format!("{prefix} {text}")) }
 }
 
-/// Replaces `{color}` tags with colour codes.
 pub fn apply(text: &str) -> String {
     if !text.contains('{') {
         return text.to_string();

@@ -8,8 +8,8 @@
 //! offers exactly the mode's [`Table`] lists of each round type, so what a
 //! player picks is what they get.
 //!
-//! On screen it is a UI kit window in two screens, in the look of the side
-//! being shown (it opens on the player's own side):
+//! On screen it is a UI kit window in the look of the side being shown (it
+//! opens on the player's own side):
 //!
 //! 1. **The loadout**: a column per round type the mode plays (pistol round,
 //!    half buy, full buy) with the pictures of the primary and pistol the
@@ -19,6 +19,9 @@
 //!    with nothing to choose is a plain picture ("always").
 //! 2. **The picker** for one choice: weapon cards (price and type on hover,
 //!    the current one checked) and "Random"; a pick goes back to screen 1.
+//! 3. **The utility** of a round type with money (`Tier::money`): armour, kit,
+//!    Zeus and grenades, bought with what the weapons leave
+//!    ([`alloc::buy`], as the allocator does).
 //!
 //! Players without the kit get chat menus (side → round type → weapon).
 //! `!gun <weapon> [t|ct]` ([`set_by_name`]) works out which choices a weapon
@@ -91,7 +94,6 @@ impl Guns {
         self
     }
 
-    /// Opens on this round type.
     pub fn now(mut self, rt: Option<RoundType>) -> Guns {
         self.now = rt;
         self
@@ -244,7 +246,6 @@ pub fn weapon_title(ctx: &Ctx, p: Player, name: &str) -> String {
     if weapons::is_random(name) { t(ctx, p, "guns_random", &[]) } else { weapons::title(name) }
 }
 
-/// "Pistol round" / "Half buy" / "Full buy".
 /// The weapons a round type's column shows, for its money: the choices, and
 /// for a random one the dearest it can be.
 fn column_weapons(prefs: &Prefs, table: &Table, side: Side, rt: RoundType) -> Vec<String> {
@@ -299,6 +300,7 @@ fn dollars(n: u32) -> String {
     format!("${n}")
 }
 
+/// "Pistol round" / "Half buy" / "Full buy".
 pub fn round_title(ctx: &Ctx, p: Player, rt: RoundType) -> String {
     t(ctx, p, rt.key(), &[])
 }
@@ -390,7 +392,6 @@ pub fn weapon_line(ctx: &Ctx, p: Player, name: &str) -> String {
 // The open menu
 // ---------------------------------------------------------------------------
 
-/// Which page a player has open.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct View {
@@ -950,9 +951,6 @@ pub fn weapon_choices(g: &Guns) -> Vec<Choice> {
     names.into_iter().map(|w| Choice { label: weapons::title(&w), image: weapons::picture(&w), value: weapons::short(&w) }).collect()
 }
 
-/// A one-line summary of a player's guns on a side, for menu tiles: this
-/// round's (or the full buy's) primary and pistol, and the sniper choice
-/// ("AK-47 + Desert Eagle · AWP").
 /// `!zeus [on|off]`: the Zeus on every round type with money, both sides
 /// (no argument: switches it). Bought when the money allows.
 pub fn zeus(ctx: &Ctx, p: Player, g: &Guns, on: Option<bool>) -> Result<String, String> {
@@ -973,6 +971,9 @@ pub fn zeus(ctx: &Ctx, p: Player, g: &Guns, on: Option<bool>) -> Result<String, 
     Ok(t(ctx, p, if on { "guns_zeus_on" } else { "guns_zeus_off" }, &[]))
 }
 
+/// A one-line summary of a player's guns on a side, for menu tiles: this
+/// round's (or the full buy's) primary and pistol, and the sniper choice
+/// ("AK-47 + Desert Eagle · AWP").
 pub fn summary(ctx: &Ctx, p: Player, g: &Guns, side: Side) -> String {
     let prefs = Prefs::load(ctx, &g.namespace, p);
     let mut s = round_summary(ctx, p, &prefs, &g.table, side, first_round(g));

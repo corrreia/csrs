@@ -61,12 +61,10 @@ impl Track {
         if n == 0 { Track::Main } else { Track::Bonus(n) }
     }
 
-    /// The start zone of this track.
     pub fn start(self) -> ZoneKind {
         ZoneKind::Start(self)
     }
 
-    /// The end zone of this track.
     pub fn end(self) -> ZoneKind {
         ZoneKind::End(self)
     }
@@ -254,10 +252,8 @@ pub(crate) mod as_array {
 /// An axis-aligned box in world units.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Aabb {
-    /// Lowest corner.
     #[serde(with = "as_array")]
     pub min: Vector,
-    /// Highest corner.
     #[serde(with = "as_array")]
     pub max: Vector,
 }
@@ -283,7 +279,6 @@ impl Aabb {
         (self.min.x..=self.max.x).contains(&p.x) && (self.min.y..=self.max.y).contains(&p.y) && (self.min.z..=self.max.z).contains(&p.z)
     }
 
-    /// The middle of the box.
     pub fn center(&self) -> Vector {
         Vector::new((self.min.x + self.max.x) / 2.0, (self.min.y + self.max.y) / 2.0, (self.min.z + self.max.z) / 2.0)
     }
@@ -374,16 +369,13 @@ pub struct BoxZone {
     pub kind: String,
     /// Stage, checkpoint or bonus number (0 for the main start and end).
     pub number: u32,
-    /// Lowest corner.
     #[serde(with = "as_array")]
     pub min: Vector,
-    /// Highest corner.
     #[serde(with = "as_array")]
     pub max: Vector,
 }
 
 impl BoxZone {
-    /// A box of `kind`.
     pub fn new(kind: ZoneKind, bx: Aabb) -> BoxZone {
         let (k, n) = kind.parts();
         BoxZone { kind: k.into(), number: n, min: bx.min, max: bx.max }
@@ -394,7 +386,6 @@ impl BoxZone {
         ZoneKind::from_parts(&self.kind, self.number)
     }
 
-    /// Its box.
     pub fn aabb(&self) -> Aabb {
         Aabb::new(self.min, self.max)
     }

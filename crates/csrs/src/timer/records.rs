@@ -107,7 +107,6 @@ pub struct Board {
 }
 
 impl Board {
-    /// The record.
     pub fn record(&self) -> Option<&Time> {
         self.times.first()
     }
@@ -117,7 +116,6 @@ impl Board {
         self.times.iter().position(|t| t.steamid == steamid).map(|i| (i + 1, &self.times[i]))
     }
 
-    /// The `n` fastest.
     pub fn top(&self, n: usize) -> &[Time] {
         &self.times[..n.min(self.times.len())]
     }
@@ -268,7 +266,6 @@ impl Records {
         Records { map: map.into(), boards: HashMap::new() }
     }
 
-    /// The map it is for.
     pub fn map(&self) -> &str {
         &self.map
     }

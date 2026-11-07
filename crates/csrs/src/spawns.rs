@@ -215,7 +215,6 @@ impl Spot {
         self
     }
 
-    /// The direction it faces (degrees).
     pub fn yaw(&self) -> f32 {
         self.ang.y
     }
@@ -408,18 +407,15 @@ impl SpawnFile {
         id
     }
 
-    /// Removes spot `id`.
     pub fn remove(&mut self, id: u32) -> Option<Spot> {
         let i = self.spawns.iter().position(|s| s.id == id)?;
         Some(self.spawns.remove(i))
     }
 
-    /// Spot `id`.
     pub fn get(&self, id: u32) -> Option<&Spot> {
         self.spawns.iter().find(|s| s.id == id)
     }
 
-    /// Spot `id`, to change it.
     pub fn get_mut(&mut self, id: u32) -> Option<&mut Spot> {
         self.spawns.iter_mut().find(|s| s.id == id)
     }
@@ -459,12 +455,10 @@ impl SpawnFile {
         before - self.spawns.len()
     }
 
-    /// How many spots.
     pub fn len(&self) -> usize {
         self.spawns.len()
     }
 
-    /// No spots at all.
     pub fn is_empty(&self) -> bool {
         self.spawns.is_empty()
     }
@@ -732,11 +726,9 @@ pub fn teleport(p: Player, s: &Spot) -> bool {
 /// How a marker looks.
 #[derive(Debug, Clone, Copy)]
 pub struct MarkerStyle {
-    /// Beam colour.
     pub color: Color,
     /// Beam height above the spot (units).
     pub height: f32,
-    /// Beam width.
     pub width: f32,
 }
 
@@ -803,7 +795,6 @@ pub fn hide_markers(handles: &[u32]) -> usize {
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Markers {
-    /// The kv key.
     pub key: &'static str,
 }
 
@@ -813,7 +804,6 @@ impl Markers {
         Markers { key }
     }
 
-    /// Whether some are shown.
     pub fn is_shown(&self, ctx: &Ctx) -> bool {
         ctx.kv().get::<Vec<u32>>(self.key).is_some_and(|h| !h.is_empty())
     }

@@ -353,7 +353,6 @@ impl FromCall for crate::Player {
     }
 }
 
-/// Decodes a `#[handler]` payload.
 pub fn decode_payload<T: serde::de::DeserializeOwned>(call: &RawCall) -> Result<T, Error> {
     let bytes = unsafe { call.payload.as_slice() };
     rmp_serde::from_slice(bytes).map_err(|e| Error::msg(format!("payload decode failed: {e}")))

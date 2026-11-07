@@ -107,7 +107,6 @@ pub fn set_enabled(p: Player, on: bool) {
     crate::private::warn_failed("speedometer", p.data().set(K_ON, &on));
 }
 
-/// The player's numbers.
 pub fn stats(p: Player) -> Stats {
     p.data().get(K_STATS).unwrap_or_default()
 }

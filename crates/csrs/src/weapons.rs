@@ -92,7 +92,6 @@ impl Category {
     pub const PRIMARY: [Category; 4] = [Category::Rifle, Category::Smg, Category::Heavy, Category::Sniper];
     /// Gun categories (the primaries and pistols), in menu order.
     pub const GUNS: [Category; 5] = [Category::Rifle, Category::Smg, Category::Heavy, Category::Sniper, Category::Pistol];
-    /// Every category.
     pub const ALL: [Category; 9] =
         [Category::Pistol, Category::Smg, Category::Rifle, Category::Sniper, Category::Heavy, Category::Grenade, Category::Knife, Category::Gear, Category::Equipment];
 
@@ -217,7 +216,6 @@ impl Weapon {
         self.category.is_primary()
     }
 
-    /// A pistol.
     pub fn is_secondary(&self) -> bool {
         self.category == Category::Pistol
     }
@@ -238,7 +236,6 @@ impl Weapon {
         }
     }
 
-    /// Whether `side` can buy it.
     pub fn buyable_by(&self, side: Side) -> bool {
         self.price.is_some() && self.side.is_none_or(|s| s == side)
     }
@@ -459,7 +456,6 @@ pub fn normalize(name: &str) -> Option<&'static str> {
     find(name).map(|w| w.class)
 }
 
-/// The catalog entry of an item definition index.
 pub fn by_def(def: u16) -> Option<&'static Weapon> {
     WEAPONS.iter().find(|w| w.def == def)
 }
@@ -469,7 +465,6 @@ pub fn of_category(category: Category) -> impl Iterator<Item = &'static Weapon> 
     WEAPONS.iter().filter(move |w| w.category == category)
 }
 
-/// The category of a known name.
 pub fn category(name: &str) -> Option<Category> {
     find(name).map(|w| w.category)
 }
@@ -484,7 +479,6 @@ pub fn is_primary(name: &str) -> bool {
     find(name).is_some_and(|w| w.is_primary())
 }
 
-/// A known pistol.
 pub fn is_secondary(name: &str) -> bool {
     find(name).is_some_and(|w| w.is_secondary())
 }
@@ -950,10 +944,6 @@ fn string_or_nil<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
-/// A player's remembered weapons. A choice is a weapon name or `""` /
-/// [`RANDOM`] (no particular one); a per-side choice overrides the any-side
-/// one. Plugins without sides use `None` as the side.
-///
 /// Buy-menu price in the game's default economy (`weapon_ak47`, `item_kevlar`); 0 for what has none.
 pub fn price(name: &str) -> u32 {
     find(name).and_then(|w| w.price).unwrap_or(0)
@@ -972,6 +962,10 @@ pub struct Utility {
     pub grenades: Vec<String>,
 }
 
+/// A player's remembered weapons. A choice is a weapon name or `""` /
+/// [`RANDOM`] (no particular one); a per-side choice overrides the any-side
+/// one. Plugins without sides use `None` as the side.
+///
 /// Field names keep what deathmatch (`primary`, `secondary`, `auto`), retakes
 /// (`t_primary`..., `awp`) and arena (`rifle`, `pistol`) stored, so their saved
 /// records load.
@@ -1325,7 +1319,6 @@ pub mod alloc {
             })
         }
 
-        /// The round type this slot is for.
         pub fn round(self) -> RoundType {
             match self {
                 GunSlot::PistolRound => RoundType::Pistol,
@@ -1500,7 +1493,6 @@ pub mod alloc {
 
     impl Tier {
 
-        /// One side's weapons.
         pub fn side(&self, side: Side) -> &SideTier {
             match side {
                 Side::T => &self.t,
@@ -1528,7 +1520,6 @@ pub mod alloc {
     }
 
     impl Table {
-        /// The tier of a round type.
         pub fn tier(&self, rt: RoundType) -> &Tier {
             match rt {
                 RoundType::Pistol => &self.pistol,
@@ -1537,7 +1528,6 @@ pub mod alloc {
             }
         }
 
-        /// The grenades a side can get.
         pub fn grenades(&self, side: Side) -> &[String] {
             match side {
                 Side::T => &self.t_grenades,
@@ -1650,7 +1640,7 @@ pub mod alloc {
     }
 
     /// One player to equip: an id of the caller's choosing (returned with the
-    /// loadout), their side and prefs (`prefs.awp`: wants the AWP).
+    /// loadout), their side and prefs (`prefs.sniper_choice()`: the sniper rifle they want).
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Seat {
         pub id: u64,
@@ -1658,12 +1648,6 @@ pub mod alloc {
         pub prefs: Prefs,
     }
 
-    /// Loadouts for everyone on a round of type `rt`: the weapon each player
-    /// chose for this kind of round where the tier's list has it (random from
-    /// the list otherwise), up to `awps` sniper rifles per side for players
-    /// who want one (the AWP or the scout, as they chose), the tier's fixed
-    /// extras plus distinct grenades from the side's pool, kits for
-    /// `kit_percent` % of CTs. Every loadout strips and gives the knife.
     /// The pistols everyone spawns with: they cost nothing.
     fn free(weapon: &str) -> bool {
         ["glock", "hkp2000", "usp_silencer"].iter().any(|w| same(w, weapon))
@@ -1711,6 +1695,12 @@ pub mod alloc {
         Utility { armor: tier.armor, kit, zeus: false, grenades }
     }
 
+    /// Loadouts for everyone on a round of type `rt`: the weapon each player
+    /// chose for this kind of round where the tier's list has it (random from
+    /// the list otherwise), up to `awps` sniper rifles per side for players
+    /// who want one (the AWP or the scout, as they chose), the tier's fixed
+    /// extras plus the utility they chose or [`default_utility`] (bought with
+    /// the round's money when it has some). Every loadout strips and gives the knife.
     pub fn allocate(table: &Table, rt: RoundType, seats: &[Seat], rng: &mut Rng) -> Vec<(u64, Loadout)> {
         let tier = table.tier(rt);
         let snipers = choose_snipers(table, tier, seats, rng);

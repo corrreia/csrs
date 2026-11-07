@@ -40,15 +40,15 @@ the primitives you use. This file is the map and the rules.
 | events and hooks | `#[event]` (typed `events::Event*`), `#[event_pre]`, `#[on_take_damage]`, `#[entity_output]`, `#[on_player_connect]`, `#[on_map_start]`, `#[on_tick]`, `#[on_load]` / `#[on_unload]` (`ctx.is_reload()`). Pre-hooks need the `hooks` capability | "Handlers" |
 | `#[handler]` | named targets for timers, menu or UI clicks and `ctx.post` | "Handlers" |
 | state | `ctx.kv()` (survives reloads), `ctx.store()` (disk, journaled, survives crashes), `player.data()` (until disconnect), `ctx.files()` (own folder, atomic writes) | "State" |
-| settings | `#[derive(Serialize, Deserialize, Config)] #[serde(default)]` struct, doc comment on every field; `ctx.config::<T>()` (cached, cheap); every plain field is also `crs_<plugin>_<field>` for server.cfg; `#[config(secret)]` for tokens; `#[on_config_change]` | "Settings" |
+| settings | `#[derive(Serialize, Deserialize, Config)] #[serde(default)]` struct, doc comment on every field; `ctx.config::<T>()` (cached, cheap), `ctx.config_or_default::<T>()` where defaults will do; every plain field is also `crs_<plugin>_<field>` for server.cfg; `#[config(secret)]` for tokens; `#[on_config_change]` | "Settings" |
 | timers | `ctx.schedule_in` / `schedule_every` with a handler **name** and a payload; they survive reloads | "State" |
 | plugin-to-plugin | `#[export] fn x(ctx, req) -> Result<R>` and `ctx.call::<Req, R>("other", "x", &req)`, which fails quietly when the other plugin is missing. Declare it as an optional dependency | "ConVars and plugin-to-plugin calls" |
-| game modes | `#[action(mode)]`, the `mode_active` / `mode_busy` / `mode_stop` exports, `csrs::modes::take_over` / `active`; `MenuEntry::mode()` | "The `!menu` hub" |
-| shared building blocks | `csrs::{cfgfile, weapons, spawns, teams, timer, grenades, maps, rng}`: use them instead of writing your own; layer plugins `ranks` (stats, ratings) and `rtv` (votes) for shared state | "Shared building blocks" |
-| translations | `lang/en.toml` + `lang/pt.toml`, `ctx.t(Some(p), "key", &[("name", v)])`, colour tags `{green}` | "Menus, translations, colours" |
+| game modes | `#[action(mode)]`, the `mode_active` / `mode_busy` / `mode_stop` exports, `csrs::modes::take_over` / `active`; the lifecycle helpers `modes::{is_on, set_on, map_started, reapplying, unloading_while_on}`; `MenuEntry::mode()` | "The `!menu` hub", "Shared building blocks" |
+| shared building blocks | `csrs::{cfgfile, weapons, spawns, teams, timer, grenades, maps, rng, pawns, gamerules, mapfile, glob}`: use them instead of writing your own; layer plugins `ranks` (stats, ratings) and `rtv` (votes) for shared state | "Shared building blocks" |
+| translations | `lang/en.toml` + `lang/pt.toml`, `ctx.t(Some(p), "key", &[("name", v)])`, `ctx.tr` (the caller's language), `ctx.tell` / `announce` / `announce_except` (humans, each in their language), colour tags `{green}` | "Menus, translations, colours" |
 | the supervisor | `ctx.server().start()` (why this process started, including after a crash), `hold` / `release` (no planned restart mid-match), `restart(When::Empty, ..)`, `#[on_restart_notice]`, `ctx.events().publish(kind, json)` (extensions see `<plugin>.<kind>`) | "The server: restarts, holds, notices, events" |
 | game access | `ctx.players()`, `ctx.targets("@ct")`, `Player`, `Pawn`, `Controller`, entities, `csrs::schema` typed classes (offsets by name at runtime), `entity.script_function("Name")` | "Game access", "Generated classes" |
-| tests | `csrs::testing::TestServer`: players, permissions, actions, chat, events, timers, `mock_export`, server calls. No entities or HUD | "Unit tests against a fake server" |
+| tests | `csrs::testing::TestServer`: players, permissions, actions, chat, events, timers, `mock_export`, server calls. No entities or HUD. `csrs::testing::lang::check` for the translations | "Unit tests against a fake server" |
 
 ## Rules every bundled plugin follows
 
@@ -104,7 +104,9 @@ the primitives you use. This file is the map and the rules.
   projectile's classname. A plugin's very own signature can ship in its own
   `gamedata.json`.
 - **Text** goes in `lang/en.toml` and `lang/pt.toml`, never as literals in the
-  code. Plugins have a test that every key used exists, so keep it passing.
+  code. Plugins test their translations with `csrs::testing::lang::check`
+  (every key used exists, languages agree, actions are translated), so keep
+  it passing.
 - **Saved data survives versions**: use MessagePack with named fields, and put
   `#[serde(default)]` on new fields.
 

@@ -273,7 +273,6 @@ impl TestServer {
         self.connect(name, false)
     }
 
-    /// Connects a bot.
     pub fn bot(&self, name: &str) -> Player {
         self.connect(name, true)
     }

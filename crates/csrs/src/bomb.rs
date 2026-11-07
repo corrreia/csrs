@@ -94,7 +94,6 @@ impl Default for Rules {
 pub struct Situation {
     /// The bomb is ticking and can be defused.
     pub defusable: bool,
-    /// Living Terrorists.
     pub ts_alive: usize,
     /// A grenade or fire that could still kill the defuser.
     pub threat: bool,
@@ -102,9 +101,7 @@ pub struct Situation {
     pub bomb_left: f32,
     /// Seconds the defuse still needs.
     pub defuse_left: f32,
-    /// The defuser has a kit.
     pub has_kit: bool,
-    /// Another living CT has a kit.
     pub teammate_kit: bool,
 }
 
@@ -159,14 +156,12 @@ pub struct Outcome {
 // Game access
 // ---------------------------------------------------------------------------
 
-/// The planted bomb, if there is one.
 pub fn planted(ctx: &Ctx) -> Option<(Entity, CPlantedC4)> {
     let e = ctx.entities_by_class("planted_c4").into_iter().next()?;
     // SAFETY: "planted_c4" entities are CPlantedC4.
     Some((e, unsafe { CPlantedC4::from_entity(e) }))
 }
 
-/// A living player has a defuse kit.
 pub fn has_kit(p: Player) -> bool {
     p.controller().is_some_and(|c| CCSPlayerController::from(c).pawn_has_defuser())
 }
@@ -258,7 +253,6 @@ pub enum SiteRole {
     Retake,
     /// Goes onto the site (executes Terrorists).
     Attack,
-    /// Watching.
     Watch,
 }
 

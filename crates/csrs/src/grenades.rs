@@ -96,7 +96,6 @@ pub use crate::weapons::FIRE;
 /// Everything a "clear the grenades" removes: the projectiles and the fires.
 pub const CLEARABLE: [&str; 6] = [PROJECTILES[0], PROJECTILES[1], PROJECTILES[2], PROJECTILES[3], PROJECTILES[4], FIRE];
 
-/// True for the classname of a grenade projectile.
 pub fn is_projectile(classname: &str) -> bool {
     PROJECTILES.contains(&classname)
 }

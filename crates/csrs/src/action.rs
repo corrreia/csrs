@@ -500,7 +500,6 @@ pub fn surface() -> String {
     SURFACE.with(|s| s.borrow().clone())
 }
 
-/// Builds a parameter spec for the macro.
 #[doc(hidden)]
 pub fn param<T: Param>(name: &str, title: &str, description: &str, default: &str, choices: &str, presets: &str, min: Option<f64>, max: Option<f64>) -> ParamSpec {
     let list = |s: &str| -> Vec<Choice> {
