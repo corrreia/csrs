@@ -37,8 +37,10 @@ a speedometer and jump stats.
 The game-mode convention (`csrs::modes`): exports `mode_active`, `mode_busy`
 and `mode_stop(reason)`, and `!kz` is the mode's start action
 (`#[action(mode)]`): csrs asks before stopping another running mode and
-refuses while one is busy (a match being played). The auto-start on climb
-maps uses `csrs::modes::take_over`. Also exports `is_active(()) -> bool`.
+refuses while one is busy (a match being played). On climb maps it starts
+by itself a few seconds into the map (`map_start_delay_secs`, through
+`csrs::modes::map_ready` and `on_map`), unless another mode is busy or
+someone already started it. Also exports `is_active(()) -> bool`.
 
 ## Commands
 

@@ -233,19 +233,19 @@ fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 }
 
 /// Busy only with `busy_while_running` and someone's timer running.
-#[export]
-fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    let busy = modes::is_on(ctx) && config::get(ctx).busy_while_running && ctx.players().any(|p| player::running(p).is_some());
-    Ok(busy)
+fn busy(ctx: &Ctx) -> bool {
+    modes::is_on(ctx) && config::get(ctx).busy_while_running && ctx.players().any(|p| player::running(p).is_some())
 }
 
-/// Another mode is starting: leave KZ mode. True: it's off now.
+#[export]
+fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(busy(ctx))
+}
+
+/// Another mode is starting: leave KZ mode unless it's busy. True: it's off now.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    if leave(ctx) {
-        ctx.announce("msg_mode_off_reason", &[("reason", reason.trim())]);
-    }
-    Ok(true)
+    Ok(modes::stop(ctx, busy(ctx), |ctx| _ = leave(ctx), "msg_mode_off_reason", &reason))
 }
 
 /// `kz::is_active(()) -> bool`
@@ -391,7 +391,7 @@ fn connected(ctx: &mut Ctx, p: Player) {
 
 #[on_take_damage]
 fn no_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
-    if dmg.victim.classname() != "player" || !modes::is_on(ctx) || !config::get(ctx).block_damage {
+    if !modes::is_on(ctx) || !config::get(ctx).block_damage || dmg.victim_player().is_none() {
         return HookResult::Continue;
     }
     // Other players and falls; the map's own hazards (trigger_hurt resets) still work.
@@ -483,6 +483,37 @@ mod tests {
         let stopped = t.run(|ctx| super::mode_stop(ctx, "test".into()).unwrap());
         assert!(stopped);
         assert!(!t.run(|ctx| modes::is_on(ctx)));
+    }
+
+    /// With `busy_while_running`, a running timer keeps another mode from ending KZ.
+    #[test]
+    fn running_timers_refuse_mode_stop() {
+        use csrs::timer::{Run, Track};
+        let t = TestServer::start();
+        let admin = t.player("Admin");
+        t.op(admin);
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_running"), "1");
+        assert!(t.action(admin, "kz", &[]).ok);
+        t.run(|ctx| {
+            let mut r = Run::default();
+            r.start(Track::Main, super::game::now(ctx));
+            crate::player::set_run(admin, &r);
+        });
+        assert!(!t.run(|ctx| super::mode_stop(ctx, "test".into()).unwrap()), "busy: stays on");
+        assert!(t.run(|ctx| modes::is_on(ctx)));
+    }
+
+    /// Started by an admin during the map's start delay on a non-climb map:
+    /// the map check leaves it on.
+    #[test]
+    fn started_before_the_map_check_stays_on() {
+        let t = TestServer::start();
+        let admin = t.player("Admin");
+        t.op(admin);
+        t.change_map("de_dust2");
+        assert!(t.action(admin, "kz", &[]).ok);
+        t.advance(4.0);
+        assert!(t.run(|ctx| modes::is_on(ctx)), "not undone by the map check");
     }
 
     /// A run finished at the map's end: times, PRO/TP boards, records and the event.
