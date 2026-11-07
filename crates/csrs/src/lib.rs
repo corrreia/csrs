@@ -31,6 +31,7 @@ pub mod entity;
 pub mod hud;
 pub mod events;
 pub mod gamerules;
+pub mod glob;
 pub mod grenades;
 pub mod guns;
 pub mod i18n;

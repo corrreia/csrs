@@ -225,29 +225,11 @@ impl NamePatterns {
     }
 }
 
-/// Matches `name` (lowercase) against `pattern` (`#`: one or more digits,
-/// `*`: any text). `Some(None)`: matched without a number; `Some(Some(n))`:
-/// matched, the first `#` read n; `None`: no match.
+/// Matches `name` against `pattern` ([`crate::glob::capture`]: `#` one or
+/// more digits, `*` any text). `Some(None)`: matched without a number;
+/// `Some(Some(n))`: matched, the first `#` read n; `None`: no match.
 pub fn match_pattern(pattern: &str, name: &str) -> Option<Option<u32>> {
-    glob(pattern.as_bytes(), name.as_bytes())
-}
-
-fn glob(p: &[u8], s: &[u8]) -> Option<Option<u32>> {
-    match p.first() {
-        None => s.is_empty().then_some(None),
-        Some(b'*') => (0..=s.len()).find_map(|i| glob(&p[1..], &s[i..])),
-        Some(b'#') => {
-            let digits = s.iter().take_while(|b| b.is_ascii_digit()).count();
-            // Longest number first: `b#_start` never reads `b12` as 1.
-            (1..=digits).rev().find_map(|k| {
-                // The first `#` gives the number; later ones only have to match.
-                glob(&p[1..], &s[k..])?;
-                let n = std::str::from_utf8(&s[..k]).ok()?.parse::<u32>().ok()?;
-                Some(Some(n))
-            })
-        }
-        Some(c) => (s.first() == Some(c)).then(|| glob(&p[1..], &s[1..])).flatten(),
-    }
+    crate::glob::capture(pattern, name)
 }
 
 // ---------------------------------------------------------------------------
