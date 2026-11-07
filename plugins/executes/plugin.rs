@@ -59,6 +59,7 @@ plugin! {
     name: "Executes",
     author: "csrs",
     description: "Executes: Terrorists execute onto a site with scripted utility while Counter-Terrorists hold it (splewis-style)",
+    chat_prefix: "{gold}[Executes]{default}",
 }
 
 permissions! {
@@ -127,15 +128,8 @@ pub fn scenario_choices(ctx: &Ctx) -> Vec<Choice> {
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    let cfg = config::get(ctx);
-    colors::set_prefix(&cfg.chat_prefix);
     // The cache survives hot reloads: read the files again.
     SCENARIOS.forget(ctx);
-}
-
-#[on_config_change]
-fn config_changed(ctx: &mut Ctx, _changed: Vec<String>) {
-    colors::set_prefix(&config::get(ctx).chat_prefix);
 }
 
 #[on_unload]

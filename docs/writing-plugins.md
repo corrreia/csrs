@@ -280,6 +280,12 @@ fn changed(ctx: &mut Ctx, settings: Vec<String>) { /* re-read what you keep */ }
 - A plugin's very first start has no `config.toml` yet, so `server.cfg` can set
   its settings from the next start on. One settings struct per plugin (a
   second one shares the same file and gets a warning).
+- **Every plugin has a `chat_prefix` setting** (`crs_<plugin>_chat_prefix`),
+  with or without a settings struct: text with colour tags the SDK puts
+  before every chat line the plugin sends, `""` for none. The SDK adds it to
+  `config.toml` and follows its changes; the plugin only states its default,
+  in `plugin! { name: "Retakes", chat_prefix: "{gold}[Retakes]{default}" }`
+  (no prefix when left out). Don't add a field for it.
 
 ### Files
 
@@ -691,7 +697,8 @@ in `lang/<player language>.toml|json` (from their `cl_language`), falling back
 to English, then to the SDK's own texts (the guns menu, round types
 `round_pistol` / `round_force` / `round_full`, action refusals; a plugin's
 files override them). Chat text accepts colour tags: `"{green}+100{default} coins"`
-(see `csrs::colors`).
+(see `csrs::colors`), and chat lines get the plugin's `chat_prefix` setting
+(see Settings).
 
 | Call | Sends |
 |---|---|

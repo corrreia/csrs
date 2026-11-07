@@ -37,6 +37,7 @@ plugin! {
     name: "Rock the vote",
     author: "csrs",
     description: "Rock the vote, nominations and the end-of-map vote: players choose the next map",
+    chat_prefix: "{gold}[RTV]{default}",
 }
 
 permissions! {
@@ -155,7 +156,6 @@ pub fn cfg(ctx: &Ctx) -> Settings {
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    colors::set_prefix("{gold}[RTV]{default}");
     if !ctx.is_reload() {
         flow::loaded_mid_map(ctx);
     }

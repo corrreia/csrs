@@ -37,6 +37,7 @@
 //! - **Secrets** (`#[config(secret)]`, or names like `*token*`, `*password*`)
 //!   stay in the file only.
 //! - Lists and tables stay in the file only.
+//! - Every plugin also has the SDK's `chat_prefix` setting (see `csrs::colors`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -358,11 +359,13 @@ pub(crate) fn load_all(ctx: &Ctx) {
     for r in regs {
         (r.init)(ctx);
     }
+    // After the plugin's own settings: a new config.toml starts with theirs.
+    crate::colors::apply_setting(ctx);
 }
 
 /// Every console-variable setting of the plugin (the `__csrs_settings` export).
 pub(crate) fn all_specs() -> Vec<SettingSpec> {
-    crate::private::CONFIGS.iter().flat_map(|r| (r.specs)()).collect()
+    crate::private::CONFIGS.iter().flat_map(|r| (r.specs)()).chain(specs::<crate::colors::ChatPrefix>()).collect()
 }
 
 #[cfg(test)]

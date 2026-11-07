@@ -33,6 +33,7 @@ plugin! {
     name: "Admin",
     author: "csrs",
     description: "Server administration: players, bans/mutes/gags, maps and map votes, server controls, plugins, permission groups, audit log",
+    chat_prefix: "{red}[Admin]{default}",
 }
 
 permissions! {
@@ -61,7 +62,6 @@ permissions! {
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    colors::set_prefix("{red}[Admin]{default}");
     enforce::start_timers(ctx);
     old_settings(ctx);
 }

@@ -165,6 +165,7 @@ commit, the maps with their spawn counts, and how the format was converted.
 
 | Setting | Default | |
 |---|---|---|
+| `chat_prefix` | `{gold}[Retakes]{default}` | Before the plugin's chat lines (`""`: none). Every plugin has it. |
 | `max_players` | 9 | Players in the game at once |
 | `t_ratio` / `ct_ratio` | 4 / 5 | T:CT ratio |
 | `min_players` | 2 | Players needed before rounds are set up |

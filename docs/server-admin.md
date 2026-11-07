@@ -448,7 +448,9 @@ cr_settings match reset        // back to config.toml's values
 ```
 
 Values set from cfg files or the console last until the server restarts;
-`config.toml` holds the starting values. Details: [writing plugins: settings](writing-plugins.md#settings-configtoml-and-crs_plugin_setting-for-servercfg).
+`config.toml` holds the starting values. Every plugin has a `chat_prefix`
+setting, the text before its chat lines (`crs_retakes_chat_prefix
+"{gold}[Retakes]{default}"`; `""` for none). Details: [writing plugins: settings](writing-plugins.md#settings-configtoml-and-crs_plugin_setting-for-servercfg).
 
 ## Backups and data safety
 

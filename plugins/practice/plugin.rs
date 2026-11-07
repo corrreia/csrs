@@ -32,6 +32,7 @@ plugin! {
     name: "Practice",
     author: "csrs",
     description: "Practice mode: lineups, throw history, bots, noclip, spawns (MatchZy-style)",
+    chat_prefix: "{blue}[Practice]{default}",
 }
 
 permissions! {
@@ -56,7 +57,6 @@ const HELP: &[&str] = &["help_1", "help_2", "help_3", "help_4", "help_5", "help_
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    colors::set_prefix("{blue}[Practice]{default}");
     if modes::is_on(ctx) {
         ui::start(ctx);
     }

@@ -45,6 +45,7 @@ plugin! {
     name: "Retakes",
     author: "csrs",
     description: "Retakes: the bomb is planted, Ts hold the site, CTs retake it",
+    chat_prefix: "{gold}[Retakes]{default}",
 }
 
 permissions! {
@@ -54,15 +55,8 @@ permissions! {
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    let cfg = settings::get(ctx);
     // The spawn cache survives hot reloads: read the files again.
     state::SPAWNS.forget(ctx);
-    colors::set_prefix(&cfg.chat_prefix);
-}
-
-#[on_config_change]
-fn config_changed(ctx: &mut Ctx, _changed: Vec<String>) {
-    colors::set_prefix(&settings::get(ctx).chat_prefix);
 }
 
 #[on_unload]

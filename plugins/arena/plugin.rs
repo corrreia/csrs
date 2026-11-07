@@ -40,6 +40,7 @@ plugin! {
     name: "Arena",
     author: "csrs",
     description: "Multi-1v1 arenas: a ladder of 1v1 fights, round types, ratings",
+    chat_prefix: "{gold}[Arena]{default}",
 }
 
 permissions! {
@@ -50,11 +51,6 @@ permissions! {
 
 const DEFAULT_ENTER: &str = include_str!("cfg/arena.cfg");
 const DEFAULT_EXIT: &str = include_str!("cfg/arena_exit.cfg");
-
-#[on_load]
-fn loaded(_ctx: &mut Ctx) {
-    colors::set_prefix("{gold}[Arena]{default}");
-}
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {

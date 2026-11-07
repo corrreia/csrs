@@ -44,6 +44,7 @@ plugin! {
     name: "Deathmatch",
     author: "csrs",
     description: "Deathmatch: free for all or teams, instant respawns, spawn protection, weapon choice, presets, kill streaks",
+    chat_prefix: "{red}[DM]{default}",
 }
 
 permissions! {
@@ -119,7 +120,6 @@ fn life(p: Player) -> u32 {
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    colors::set_prefix("{red}[DM]{default}");
     // The custom spawn cache survives hot reloads: read the files again.
     editor::forget(ctx);
     if modes::is_on(ctx) {

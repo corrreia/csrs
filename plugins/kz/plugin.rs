@@ -49,6 +49,7 @@ plugin! {
     name: "KZ",
     author: "csrs",
     description: "KZ / climb mode: map timer, checkpoints and teleports, PRO/TP records, jump stats",
+    chat_prefix: "{green}[KZ]{default}",
 }
 
 permissions! {
@@ -69,7 +70,6 @@ const HELP: &[&str] = &["help_1", "help_2", "help_3", "help_4"];
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    colors::set_prefix("{green}[KZ]{default}");
     game::refresh_zones();
     if !ctx.is_reload() {
         schedule_map_check(ctx);

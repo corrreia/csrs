@@ -43,6 +43,7 @@ plugin! {
     name: "Surf",
     author: "csrs",
     description: "Surf mode: surf physics, a run timer with map and admin zones, stages, bonuses, personal bests and map records",
+    chat_prefix: "{blue}[Surf]{default}",
 }
 
 permissions! {
@@ -64,7 +65,6 @@ const K_ZONE_TIMER: &str = "zone_timer";
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) -> Result<()> {
-    colors::set_prefix("{blue}[Surf]{default}");
     world::reset();
     if modes::is_on(ctx) {
         start_timers(ctx);

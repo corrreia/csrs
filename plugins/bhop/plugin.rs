@@ -37,6 +37,7 @@ plugin! {
     name: "Bhop",
     author: "csrs",
     description: "Bunny hop mode: auto bhop, speedometer, speed cap, respawn, no fall damage",
+    chat_prefix: "{lime}[Bhop]{default}",
 }
 
 permissions! {
@@ -104,7 +105,6 @@ fn set_session(ctx: &Ctx, s: &Session) {
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    colors::set_prefix("{lime}[Bhop]{default}");
     if let Some((id, _)) = ctx.kv().get::<(TimerId, u64)>(K_OLD_TIMER) {
         ctx.cancel(id);
         ctx.kv().remove(K_OLD_TIMER);

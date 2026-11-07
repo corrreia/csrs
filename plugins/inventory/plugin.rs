@@ -19,7 +19,7 @@ use csrs::weapons;
 use model::{Equipped, TEAM_CT, TEAM_T};
 use natives::{FALLBACK_TEAM, FIRST_ITEM_ID, INVENTORIES};
 
-plugin! { name: "Inventory", author: "csrs (port of Inventory Simulator by Ian Lucas)", description: "Skins from inventory.cstrike.app" }
+plugin! { name: "Inventory", author: "csrs (port of Inventory Simulator by Ian Lucas)", description: "Skins from inventory.cstrike.app", chat_prefix: "{lime}[Inventory]{default}" }
 
 permissions! {
     "inventory.ws" => { default: true, description: "Refresh your inventory with !ws" },
@@ -136,7 +136,6 @@ fn schedule_polling(ctx: &Ctx, cfg: &Config) -> Result<()> {
 
 #[on_load]
 fn load(ctx: &mut Ctx) -> Result<()> {
-    csrs::colors::set_prefix("{lime}[Inventory]{default}");
     let cfg = config(ctx);
     FALLBACK_TEAM.store(cfg.fallback_team, Ordering::Relaxed);
     schedule_polling(ctx, &cfg)?;
