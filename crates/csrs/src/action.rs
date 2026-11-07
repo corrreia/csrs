@@ -152,14 +152,7 @@ impl Row {
         self
     }
     pub fn tone(mut self, tone: crate::ui::Tone) -> Row {
-        self.0.tone = match tone {
-            crate::ui::Tone::Good => "good",
-            crate::ui::Tone::Bad => "bad",
-            crate::ui::Tone::Warn => "warn",
-            crate::ui::Tone::Info => "info",
-            crate::ui::Tone::Muted => "muted",
-        }
-        .into();
+        self.0.tone = tone.name().into();
         self
     }
     /// What clicking the row does.

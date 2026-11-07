@@ -22,6 +22,7 @@ gated! {
     "Markers::new(" => CAP_ENTITIES, "csrs::spawns::Markers", crate::spawns::Markers::new;
     "grenades::spawn(" => CAP_ENTITIES, "csrs::grenades::spawn (the flashbang fallback)", crate::grenades::spawn;
     "flash_entity(" => CAP_ENTITIES, "csrs::grenades::flash_entity", crate::grenades::flash_entity;
+    "bomb::spawn_planted(" => CAP_ENTITIES, "csrs::bomb::spawn_planted", crate::bomb::spawn_planted;
     ".create_entity(" => CAP_ENTITIES, "ctx.create_entity", |c: &Ctx| c.create_entity("");
     "Entity::create(" => CAP_ENTITIES, "Entity::create", crate::Entity::create;
     ".accept_input(" => CAP_ENTITIES, "Entity::accept_input", crate::Entity::accept_input;

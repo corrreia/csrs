@@ -186,7 +186,7 @@ impl Tone {
     #[cfg(test)]
     const ALL: [Tone; TONES.len()] = [Tone::Good, Tone::Bad, Tone::Warn, Tone::Info, Tone::Muted];
     /// The wire name: the variants are in [`TONES`]' order.
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         TONES[self as usize]
     }
 }

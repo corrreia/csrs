@@ -21,6 +21,9 @@
 //! next frame (`CC4.m_fArmedTime` = now). The game finishes the plant itself:
 //! `bomb_planted`, the HUD and the bomb timer all work as usual.
 //!
+//! **A bomb already down.** [`spawn_planted`] puts a ticking bomb on a site
+//! for rounds that start with it planted (retakes).
+//!
 //! **Site badge.** What a round is about, in the middle of the screen at its
 //! start ([`show_site`]). [`BadgeStyle::Vanilla`] sends the game's own
 //! localized text ([`site_token`]: "Retake Site A!", "Defend Site A!", which
@@ -242,6 +245,40 @@ pub fn instant_plant(ctx: &Ctx, p: Player) -> bool {
         return false;
     }
     c4.set_armed_time(ctx.curtime())
+}
+
+/// The bomb timer when `mp_c4timer` can't be read (the game's default).
+pub const DEFAULT_C4_TIMER: f32 = 40.0;
+
+/// Spawns a ticking `planted_c4` at `pos` on bomb site `site` (0 = A, 1 = B),
+/// as if it had just been planted (`mp_c4timer` seconds to go), and tells the
+/// game rules a bomb is planted: a round that starts with the bomb down. The
+/// game's events for it (`bomb_planted`) don't fire. Needs the `entities`
+/// capability.
+pub fn spawn_planted(ctx: &Ctx, pos: Vector, site: i32) -> bool {
+    let Some(e) = ctx.create_entity("planted_c4") else { return false };
+    // SAFETY: "planted_c4" entities are CPlantedC4.
+    let c4 = unsafe { CPlantedC4::from_entity(e) };
+    c4.set_bomb_site(site);
+    c4.set_bomb_ticking(true);
+    c4.set_cannot_be_defused(false);
+    c4.set_has_exploded(false);
+    c4.set_bomb_defused(false);
+    // Placed before spawning (where it initialises) and again after (the spawn moves it).
+    e.teleport(Some(pos), Some(Vector::default()), Some(Vector::default()));
+    if !e.spawn() {
+        e.remove();
+        return false;
+    }
+    e.teleport(Some(pos), Some(Vector::default()), Some(Vector::default()));
+    let timer = ctx.convar_as::<f32>("mp_c4timer").filter(|t| *t > 0.0).unwrap_or(DEFAULT_C4_TIMER);
+    c4.set_timer_length(timer);
+    c4.set_c4_blow(ctx.curtime() + timer);
+    if let Some(r) = crate::gamerules::game_rules(ctx) {
+        r.set_bomb_planted(true);
+        r.set_bomb_defused(false);
+    }
+    true
 }
 
 /// Who a site badge is for.
