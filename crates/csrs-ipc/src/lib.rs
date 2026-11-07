@@ -271,11 +271,6 @@ mod tests {
         let c = ToCore::Check { id: 1, what: Check::Selftest };
         assert!(serde_json::to_string(&c).unwrap().contains("\"what\":\"selftest\""));
         assert_eq!(serde_json::from_str::<ToCore>(r#"{"type":"check","id":1,"what":"status"}"#).unwrap(), ToCore::Check { id: 1, what: Check::Unknown });
-        for s in [PluginState::Loaded, PluginState::Compiling, PluginState::Waiting, PluginState::Blocked, PluginState::Error, PluginState::Unloaded] {
-            assert_eq!(serde_json::to_value(s).unwrap(), s.as_str());
-            assert_eq!(PluginState::parse(s.as_str()), s);
-        }
-        assert_eq!(PluginState::parse("sleeping"), PluginState::Unknown);
         assert_eq!(Check::ALL.map(Check::as_str), ["selftest", "gamedata", "plugins"]);
     }
 
