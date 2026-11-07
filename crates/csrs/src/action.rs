@@ -813,7 +813,7 @@ mod tests {
         let p = param::<Option<Span>>("length", "", "", "", "", "", None, None);
         assert!(p.optional);
         assert_eq!(p.kind, kind::DURATION);
-        assert_eq!(p.presets.len(), 6);
+        assert!(!p.presets.is_empty() && p.presets.iter().all(|c| Span::parse_text(&c.value).is_some()), "a length offers common lengths it reads: {:?}", p.presets);
         let c = param::<String>("side", "Side", "", "", "ct,t", "", None, None);
         assert_eq!(c.kind, kind::CHOICE);
         assert_eq!(c.choices.len(), 2);
