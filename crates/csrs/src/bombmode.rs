@@ -73,10 +73,7 @@ pub fn setup_delay(ms: u64) -> Duration {
     Duration::from_millis(ms).min(MAX_SETUP_DELAY)
 }
 
-/// The connected player with this key ([`stable_key`]).
-pub fn player(ctx: &Ctx, key: u64) -> Option<Player> {
-    ctx.players().find(|p| stable_key(*p) == key)
-}
+pub use crate::teams::player_by_key as player;
 
 /// How a mode seats its players.
 #[derive(Debug, Clone, PartialEq)]

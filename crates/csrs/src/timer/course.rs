@@ -8,7 +8,8 @@
 //! ([`publish_record`]). The texts and the event body are the plugin's.
 //!
 //! The players' own switch for the mode's HUD (timer and speed) is here too
-//! ([`hud_on`], [`set_hud_on`]): one per player, whichever timed mode runs.
+//! ([`hud_on`], [`set_hud_on`]): one per player and plugin (player data is
+//! each plugin's own).
 //!
 //! ```ignore
 //! static COURSE: CourseCache = CourseCache::new();

@@ -112,6 +112,12 @@ pub fn capability(name: &str) -> Option<&'static str> {
     CAPABILITIES.iter().find(|(n, _)| *n == name).map(|(_, d)| *d)
 }
 
+/// What a host logs (as a warning) when it refuses `function` to a plugin
+/// that did not declare `capability`.
+pub fn refused_text(function: &str, capability: &str) -> String {
+    format!("refused {function}: the plugin did not declare capability '{capability}'; add it to capabilities in [package.metadata.csrs] of its Cargo.toml")
+}
+
 /// Declares which `HostApi` functions each capability gates, once: the list
 /// ([`GATED`]), the table of refusing stubs a host must provide ([`Refusing`];
 /// a missing one doesn't compile) and the swap ([`restrict`]) come from it.

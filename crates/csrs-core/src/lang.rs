@@ -46,7 +46,7 @@ pub fn of(slot: i32) -> Lang {
     // Only a connected person has a language to ask the engine for.
     let human = with_core(|c| c.is_human(slot)).unwrap_or(false);
     let language = if human {
-        let name = ffi::cstring("cl_language");
+        let name = ffi::cstring(csrs_abi::lang::LANGUAGE_CONVAR);
         unsafe { ffi::from_cstr(ffi::shim_client_convar(slot, name.as_ptr())) }.to_ascii_lowercase()
     } else {
         String::new()
@@ -124,14 +124,14 @@ mod tests {
         assert_eq!(for_language("").t("no_such_key"), "no_such_key");
     }
 
-    /// Refused commands were English literals the player saw in chat; the
-    /// test server still says the English, which must stay what en.toml says.
+    /// Refused commands say the shared words (the test server says the same).
     #[test]
-    fn command_refusals_are_the_test_servers_english() {
+    fn command_refusals_have_texts() {
         use csrs_abi::command::Refusal;
         let en = english();
         for r in [Refusal::NoAccess { permission: "a.b" }, Refusal::PlayersOnly, Refusal::ConsoleOnly, Refusal::Usage { usage: "<x>" }] {
-            assert_eq!(en.f(r.lang_key(), &r.args("slay")), r.text("slay"));
+            assert_ne!(en.t(r.lang_key()), r.lang_key());
         }
+        assert_eq!(en.f("command_usage", &Refusal::Usage { usage: "<x>" }.args("slay")), "[csrs] usage: slay <x>");
     }
 }

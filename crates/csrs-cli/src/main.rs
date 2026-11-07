@@ -153,10 +153,9 @@ fn new_in(base: &Path, args: &[String]) -> Result<(), String> {
         return Err("a plugin name is lowercase letters, digits, - and _ (it is also its id on servers)".into());
     }
     let title: String = name.split(['-', '_']).filter(|w| !w.is_empty()).map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ");
-    let ident = name.replace('-', "_");
     let single = a.flag("file");
     let (this, config) = if single { ("this file", "`configs/plugins/{{name}}.toml` on the server") } else { ("this folder", "`config.toml` in the plugin folder") };
-    let fill = |t: &str| t.replace("{{this}}", this).replace("{{config}}", config).replace("{{name}}", name).replace("{{ident}}", &ident).replace("{{title}}", &title);
+    let fill = |t: &str| t.replace("{{this}}", this).replace("{{config}}", config).replace("{{name}}", name).replace("{{title}}", &title);
     let manifest = fill(include_str!("../templates/Cargo.toml.tpl"));
     let code = fill(include_str!("../templates/plugin.rs.tpl"));
     if single {

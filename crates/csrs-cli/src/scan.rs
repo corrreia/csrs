@@ -10,7 +10,7 @@ use csrs_build::plugin::{SourceKind, rust_files};
 /// The SDK's list of calls that need a capability, kept next to them in the
 /// SDK (crates/csrs/src/gated.rs, where each row's function is checked to exist).
 macro_rules! gated {
-    ($($pattern:literal => $cap:ident, $what:literal $(, $item:expr)?;)*) => {
+    ($($pattern:literal => $cap:ident $(($($host:ident),*))?, $what:literal $(, $item:expr)?;)*) => {
         /// (code pattern, capability, what to call it in messages)
         const PATTERNS: &[(&str, &str, &str)] = &[$(($pattern, csrs_abi::manifest::$cap, $what)),*];
     };
@@ -111,6 +111,12 @@ mod tests {
             std::fs::write(&file, code).unwrap();
             let caps: Vec<String> = capabilities(&file, SourceKind::SingleFile).into_iter().map(|(c, _)| c).collect();
             assert_eq!(caps, ["entities"], "{code}");
+        }
+        // SDK functions that reach a gated host function through another SDK call.
+        for (code, cap) in [("fn a(ctx: &Ctx) { bombmode::equip(ctx, &t, rt, &[], &[], \"p\", false, &mut r); }", "client_commands"), ("fn b(ctx: &Ctx) { maps::change_to(ctx, \"de_dust2\"); }", "server_commands"), ("fn c(h: Hud, p: Player) { h.capture(&p, true); }", "hud")] {
+            std::fs::write(&file, code).unwrap();
+            let caps: Vec<String> = capabilities(&file, SourceKind::SingleFile).into_iter().map(|(c, _)| c).collect();
+            assert_eq!(caps, [cap], "{code}");
         }
         let _ = std::fs::remove_dir_all(&dir);
         for (_, cap, _) in PATTERNS {

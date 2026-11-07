@@ -3,6 +3,11 @@
 //! fake server (`csrs::testing`) and the SDK's action commands follow the same
 //! rules.
 
+/// What starts a chat command by default: `!name` shows in chat, `/name` doesn't
+/// (the core's `chat_trigger` and `silent_chat_trigger`).
+pub const DEFAULT_CHAT_TRIGGER: &str = "!";
+pub const DEFAULT_SILENT_CHAT_TRIGGER: &str = "/";
+
 /// Splits a command line into words, keeping "quoted text" together (`""` is
 /// an empty word).
 pub fn tokenize(line: &str) -> Vec<String> {
@@ -48,7 +53,7 @@ pub enum Refusal<'a> {
 }
 
 impl<'a> Refusal<'a> {
-    /// Its text's key in the core's `lang/*.toml`.
+    /// Its text's key in [`crate::lang::SHARED`].
     pub fn lang_key(&self) -> &'static str {
         match self {
             Refusal::NoAccess { .. } => "command_no_access",
@@ -66,18 +71,6 @@ impl<'a> Refusal<'a> {
             _ => ("", ""),
         };
         [("name", name), ("permission", permission), ("usage", usage)]
-    }
-
-    /// What the caller is told about command `name`, in English: the test
-    /// server's words (the core's `lang/en.toml` has the same, tested there).
-    pub fn text(&self, name: &str) -> String {
-        let english = match self {
-            Refusal::NoAccess { .. } => "[csrs] You don't have access to '{name}' (needs {permission}).",
-            Refusal::PlayersOnly => "[csrs] '{name}' can only be used by players.",
-            Refusal::ConsoleOnly => "[csrs] '{name}' can only be used from the server console.",
-            Refusal::Usage { .. } => "[csrs] usage: {name} {usage}",
-        };
-        crate::lang::fill(english, &self.args(name))
     }
 }
 
@@ -119,6 +112,6 @@ mod tests {
         assert_eq!(check(1, true, "", WHO_CONSOLE, 0, "", 0), Err(Refusal::ConsoleOnly));
         assert_eq!(check(1, true, "", WHO_ANY, 1, "<x>", 0), Err(Refusal::Usage { usage: "<x>" }));
         assert_eq!(check(1, true, "", WHO_ANY, 1, "<x>", 1), Ok(()));
-        assert_eq!(Refusal::Usage { usage: "<x>" }.text("slay"), "[csrs] usage: slay <x>");
+        assert_eq!(Refusal::Usage { usage: "<x>" }.args("slay"), [("name", "slay"), ("permission", ""), ("usage", "<x>")]);
     }
 }

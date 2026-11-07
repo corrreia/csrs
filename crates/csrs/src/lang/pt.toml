@@ -1,6 +1,7 @@
 # Os textos do próprio SDK: o menu de armas (csrs::guns), as mudanças de mapa (csrs::maps), os tipos de ronda
 # (weapons::alloc::RoundType::key), o que uma ação diz dos argumentos e as
-# recusas (csrs::action) e os padrões de alvos (Ctx::targets). As palavras que
+# recusas (csrs::action), os argumentos de comandos (csrs::Args) e os padrões
+# de alvos (Ctx::targets). As palavras que
 # o core também diz estão em csrs_abi::lang::SHARED. O lang/pt.toml de um
 # plugin substitui qualquer um destes.
 
@@ -18,6 +19,10 @@ action_arg_number = "'{value}' não é um número"
 action_arg_yes_no = "'{value}' não é sim/não"
 action_arg_duration = "'{value}' não é uma duração (30m, 2h, 7d, perm)"
 action_arg_one_player = "'{value}' corresponde a {n} jogadores; sê mais específico"
+
+# Argumentos de comandos (csrs::Args::req, Args::parse)
+args_missing = "falta o argumento <{what}>"
+args_invalid = "<{what}> inválido: '{value}'"
 action_arg_no_steamid = "{name} não tem SteamID (bot?)"
 
 # Padrões de alvos (Ctx::targets)

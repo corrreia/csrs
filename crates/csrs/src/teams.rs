@@ -37,7 +37,7 @@
 //!     roster.retain(|k| online.contains(k));
 //!     roster.fill(9);
 //!     let seats = roster.seats(
-//!         |k| ctx.players().find(|p| teams::stable_key(*p) == *k).and_then(teams::side_of),
+//!         |k| teams::player_by_key(ctx, *k).and_then(|p| p.side()),
 //!         |k| round_points(ctx, *k),
 //!     );
 //!     let (next, _change) = teams::rotate(&seats, winner, &mut streak, &RULES, false, &mut Rng::from_time());
@@ -504,7 +504,13 @@ pub fn is_slot_key(key: u64) -> bool {
     key > u64::MAX - csrs_abi::MAX_PLAYERS as u64
 }
 
-/// The player's side (spectators: none); [`Player::side`].
+/// The connected player with this [`stable_key`].
+pub fn player_by_key(ctx: &crate::Ctx, key: u64) -> Option<Player> {
+    ctx.players().find(|p| stable_key(*p) == key)
+}
+
+/// The player's side (spectators: none).
+#[deprecated(note = "use Player::side")]
 pub fn side_of(p: Player) -> Option<Side> {
     p.side()
 }
@@ -512,7 +518,7 @@ pub fn side_of(p: Player) -> Option<Side> {
 /// Moves a player to `side`: a switch (no death) from the other side, a join
 /// from spectators. True if they were moved.
 pub fn move_to(p: Player, side: Side) -> bool {
-    match side_of(p) {
+    match p.side() {
         Some(s) if s == side => false,
         Some(_) => p.switch_team(side.team()),
         None => p.controller().is_some_and(|c| c.change_team(side.team())),
@@ -522,7 +528,7 @@ pub fn move_to(p: Player, side: Side) -> bool {
 /// Moves a player on a side to the spectators (killed if alive, like the
 /// game does). True if they were moved.
 pub fn to_spectator(p: Player) -> bool {
-    side_of(p).is_some() && p.controller().is_some_and(|c| c.change_team(Team::Spectator))
+    p.side().is_some() && p.controller().is_some_and(|c| c.change_team(Team::Spectator))
 }
 
 /// One player [`apply`] put on a side.
@@ -556,7 +562,7 @@ pub fn apply<K: Clone + PartialEq>(ctx: &Ctx, teams: &Teams<K>, key_of: impl Fn(
     let mut out = Applied::default();
     for p in ctx.players() {
         let Some(k) = key_of(p) else { continue };
-        let from = side_of(p);
+        let from = p.side();
         match teams.side_of(&k) {
             Some(to) => {
                 if from != Some(to) && move_to(p, to) {

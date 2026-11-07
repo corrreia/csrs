@@ -356,7 +356,11 @@ impl TestServer {
 
     /// Like `command`, typed in chat: `t.chat(p, "!hello world")`.
     pub fn chat(&self, p: Player, text: &str) -> Vec<String> {
-        let line = text.strip_prefix('!').or_else(|| text.strip_prefix('/')).expect("csrs::testing: chat commands start with ! or /");
+        use csrs_abi::command::{DEFAULT_CHAT_TRIGGER, DEFAULT_SILENT_CHAT_TRIGGER};
+        let line = text
+            .strip_prefix(DEFAULT_CHAT_TRIGGER)
+            .or_else(|| text.strip_prefix(DEFAULT_SILENT_CHAT_TRIGGER))
+            .unwrap_or_else(|| panic!("csrs::testing: chat commands start with {DEFAULT_CHAT_TRIGGER} or {DEFAULT_SILENT_CHAT_TRIGGER}"));
         self.run_command(p.slot, line, true)
     }
 
@@ -402,7 +406,12 @@ impl TestServer {
         };
         let allowed = has_permission(slot, h.permission);
         match csrs_abi::command::check(slot, allowed, h.permission, h.who, h.min_args, h.usage, tokens.len() - 1) {
-            Err(refusal) => print_to(slot, DEST_CONSOLE, &refusal.text(&name)),
+            Err(refusal) => {
+                // As the core replies: the shared words in the caller's language, where they typed.
+                let language = player(slot, |p| p.language.clone()).unwrap_or_default();
+                let text = crate::i18n::builtin(&language, refusal.lang_key()).unwrap_or_else(|| refusal.lang_key().to_string());
+                print_to(slot, if from_chat { DEST_CHAT } else { DEST_CONSOLE }, &crate::i18n::format(&text, &refusal.args(&name)));
+            }
             Ok(()) => {
                 let mut call = RawCall::new(HandlerKind::Command);
                 call.caller_slot = slot;
@@ -800,8 +809,6 @@ impl TestServer {
         }
     }
 
-    /// Runs what handlers left for later: posted handlers, then the
-    /// disconnects of players they kicked.
     /// Waits for the plugin's background work (`ctx.spawn`) to finish, then
     /// runs what it posted back (`ctx.poster().post`): instead of polling for
     /// its results. A job that panicked fails the test.
@@ -821,6 +828,8 @@ impl TestServer {
         self.drain_posts();
     }
 
+    /// Runs what handlers left for later: posted handlers, then the
+    /// disconnects of players they kicked.
     fn drain_posts(&self) {
         for _ in 0..100 {
             let (posts, kicks) = with(|s| (std::mem::take(&mut s.posts), std::mem::take(&mut s.kicks)));
@@ -1237,9 +1246,9 @@ unsafe extern "C" fn t_plugin_key(_: u32, sink: Sink, ud: *mut c_void) {
     let k = with(|st| st.key.clone());
     unsafe { give(sink, ud, k.as_bytes()) }
 }
-/// The core's default chat triggers.
 unsafe extern "C" fn t_chat_trigger(silent: bool, sink: Sink, ud: *mut c_void) {
-    unsafe { give(sink, ud, if silent { b"/" } else { b"!" }) }
+    let trigger = if silent { csrs_abi::command::DEFAULT_SILENT_CHAT_TRIGGER } else { csrs_abi::command::DEFAULT_CHAT_TRIGGER };
+    unsafe { give(sink, ud, trigger.as_bytes()) }
 }
 unsafe extern "C" fn t_data_dir(_: u32, sink: Sink, ud: *mut c_void) {
     let p = with(|st| st.temp.join("data"));
@@ -1279,7 +1288,7 @@ unsafe extern "C" fn t_kick(slot: i32, reason: Str) {
     });
 }
 unsafe extern "C" fn t_client_convar(slot: i32, name: Str, sink: Sink, ud: *mut c_void) {
-    if unsafe { s(name) } == "cl_language"
+    if unsafe { s(name) } == csrs_abi::lang::LANGUAGE_CONVAR
         && let Some(l) = player(slot, |p| p.language.clone())
     {
         unsafe { give(sink, ud, l.as_bytes()) }
@@ -1543,7 +1552,7 @@ static TEST_API: HostApi = HostApi {
 
 /// Logs a refused call, once per function.
 fn refused_in(st: &mut State, capability: &str, function: &str) {
-    let line = format!("warning: refused {function}: the plugin did not declare capability '{capability}'; add it to capabilities in [package.metadata.csrs] of its Cargo.toml");
+    let line = format!("warning: {}", csrs_abi::manifest::refused_text(function, capability));
     if !st.logs.contains(&line) {
         eprintln!("[plugin] {line}");
         st.logs.push(line);
@@ -1846,6 +1855,13 @@ mod host_tests {
         Ok(())
     }
 
+    #[crate::command("double")]
+    fn double(ctx: &mut Ctx, args: Args) -> CmdResult {
+        let n: i32 = args.parse(0, "n")?;
+        ctx.reply(format!("{}", n * 2));
+        Ok(())
+    }
+
     #[crate::command("shout")]
     fn shout(ctx: &mut Ctx, _args: Args) -> CmdResult {
         ctx.print_all("hello all");
@@ -1882,6 +1898,47 @@ mod host_tests {
         let b = t.player("Bob");
         t.op(b);
         assert_eq!(t.command(b, "secret x"), ["the secret"]);
+    }
+
+    /// What `Args::req` and `Args::parse` say is in the caller's language.
+    #[test]
+    fn argument_errors_are_in_the_callers_language() {
+        let t = TestServer::start();
+        let a = t.player("Ana");
+        assert_eq!(t.command(a, "double 4"), ["8"]);
+        assert_eq!(t.command(a, "double"), ["error: missing argument <n>"]);
+        t.set_language(a, "portuguese");
+        assert_eq!(t.command(a, "double x"), ["error: <n> inválido: 'x'"]);
+        assert_eq!(t.console("double"), ["error: missing argument <n>"], "the console reads English");
+    }
+
+    /// A click whose payload doesn't encode is logged where it is made.
+    #[test]
+    fn a_click_payload_that_does_not_encode_is_logged() {
+        struct Unencodable;
+        impl Serialize for Unencodable {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("no"))
+            }
+        }
+        let t = TestServer::start();
+        let click = t.run(|_| crate::ui::act("buy", &Unencodable));
+        assert!(click.payload.is_empty());
+        assert!(t.logs().iter().any(|l| l.starts_with("warning:") && l.contains("buy") && l.contains("doesn't encode")), "{:?}", t.logs());
+    }
+
+    /// A refusal is in the caller's language, and in chat when typed in chat.
+    #[test]
+    fn command_refusals_reply_where_and_how_the_core_does() {
+        let t = TestServer::start();
+        let a = t.player("Ana");
+        t.set_language(a, "portuguese");
+        t.take_printed();
+        assert_eq!(t.chat(a, "!secret x"), ["[csrs] Não tens acesso a 'secret' (precisa de test.secret)."]);
+        assert_eq!(t.printed().iter().map(|p| p.dest).collect::<Vec<_>>(), [DEST_CHAT], "typed in chat, answered in chat");
+        t.take_printed();
+        t.command(a, "secret x");
+        assert_eq!(t.printed().iter().map(|p| p.dest).collect::<Vec<_>>(), [DEST_CONSOLE]);
     }
 
     #[test]
@@ -2048,7 +2105,7 @@ mod helper_tests {
         t.run(|ctx| ctx.announce_with(None, |p| if p == ana { String::new() } else { format!("hi {}", p.name()) }));
         assert!(t.printed_to(ana).is_empty(), "an empty line isn't sent");
         assert_eq!(t.printed_to(bob), ["hi Bob"]);
-        assert_eq!(t.run(|ctx| ctx.tr("round_full", &[])), "Full buy", "the console reads the server's language");
+        assert_eq!(t.run(|ctx| ctx.tr("round_full", &[])), "Full buy", "the console reads English");
         t.disconnect(bob);
         t.take_printed();
         t.run(|ctx| ctx.tell(bob, "round_full", &[]));

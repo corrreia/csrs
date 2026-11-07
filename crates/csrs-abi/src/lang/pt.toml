@@ -1,6 +1,11 @@
 # Palavras que o core e o SDK dizem (csrs_abi::lang::SHARED): uma ação recusada
-# antes de correr (csrs_abi::actions::Refused) e um modo de jogo no caminho.
+# antes de correr (csrs_abi::actions::Refused), um modo de jogo no caminho e um
+# comando recusado antes de correr (csrs_abi::command::Refusal).
 action_unavailable = "'{action}' não está disponível aqui"
 action_denied = "não tens acesso a '{action}' (precisa de {permission})"
 mode_busy = "{mode} está a decorrer e não pode ser parado agora."
 mode_replaced_by = "{this} vai começar"
+command_no_access = "[csrs] Não tens acesso a '{name}' (precisa de {permission})."
+command_players_only = "[csrs] '{name}' só pode ser usado por jogadores."
+command_console_only = "[csrs] '{name}' só pode ser usado na consola do servidor."
+command_usage = "[csrs] uso: {name} {usage}"

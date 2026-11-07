@@ -8,7 +8,7 @@ use csrs::modes;
 use csrs::prelude::*;
 use csrs::rng::Rng;
 use csrs::spawns;
-use csrs::teams::{is_slot_key, stable_key};
+use csrs::teams::{is_slot_key, player_by_key, stable_key};
 use csrs::weapons::{self, Category, Loadout};
 
 use crate::arenas;
@@ -76,12 +76,8 @@ fn end_round_in(ctx: &Ctx, delay: f32, round: u32) {
 // Players (by `teams::stable_key`: the SteamID, or one per slot for bots)
 // ---------------------------------------------------------------------------
 
-pub fn player_of(ctx: &Ctx, id: Pid) -> Option<Player> {
-    ctx.players().find(|p| stable_key(*p) == id)
-}
-
 pub fn name_of(ctx: &Ctx, id: Pid) -> String {
-    player_of(ctx, id).map(|p| p.name()).unwrap_or_else(|| "?".into())
+    player_by_key(ctx, id).map(|p| p.name()).unwrap_or_else(|| "?".into())
 }
 
 fn is_queued(p: Player) -> bool {
@@ -229,14 +225,14 @@ pub fn plan_next(ctx: &Ctx, st: &mut State, cfg: &Settings) {
     }
     for f in &st.fights {
         for (id, team) in [(f.a, Team::Terrorist), (f.b, Team::CounterTerrorist)] {
-            if let Some(p) = player_of(ctx, id) {
+            if let Some(p) = player_by_key(ctx, id) {
                 let _ = p.data().set(D_QUEUED, &false);
                 move_to(p, team);
             }
         }
     }
     for id in &st.waiting {
-        if let Some(p) = player_of(ctx, *id) {
+        if let Some(p) = player_by_key(ctx, *id) {
             if p.is_bot() {
                 continue;
             }
@@ -249,7 +245,7 @@ pub fn plan_next(ctx: &Ctx, st: &mut State, cfg: &Settings) {
 
 /// Where a fight's players are, if they are still on the server.
 fn fight_players(ctx: &Ctx, f: &Fight) -> (Option<Player>, Option<Player>) {
-    (player_of(ctx, f.a), player_of(ctx, f.b))
+    (player_by_key(ctx, f.a), player_by_key(ctx, f.b))
 }
 
 // ---------------------------------------------------------------------------
@@ -545,7 +541,7 @@ fn on_round_start(ctx: &mut Ctx, _ev: events::EventRoundStart) {
     }
     check_end(ctx, &mut st, &cfg);
     save(ctx, &st);
-    let waiting: Vec<Player> = st.waiting.iter().filter_map(|id| player_of(ctx, *id)).collect();
+    let waiting: Vec<Player> = st.waiting.iter().filter_map(|id| player_by_key(ctx, *id)).collect();
     show_info_to(ctx, &waiting, &st, &cfg);
 }
 
@@ -584,13 +580,13 @@ fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
     let f = st.fights[i].clone();
     let other = if f.a == id { f.b } else { f.a };
     // Both dead at once (or the survivor already gone): a draw.
-    let winner = player_of(ctx, other).filter(|p| p.is_alive()).map(|_| other);
+    let winner = player_by_key(ctx, other).filter(|p| p.is_alive()).map(|_| other);
     decide(ctx, &mut st, i, winner, true);
     let cfg = config::get(ctx);
     check_end(ctx, &mut st, &cfg);
     save(ctx, &st);
     let f = st.fights[i].clone();
-    let both: Vec<Player> = [player_of(ctx, f.a), player_of(ctx, f.b)].into_iter().flatten().collect();
+    let both: Vec<Player> = [player_by_key(ctx, f.a), player_by_key(ctx, f.b)].into_iter().flatten().collect();
     show_info_to(ctx, &both, &st, &cfg);
 }
 

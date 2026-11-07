@@ -901,11 +901,7 @@ fn refused(capability: &str, function: &'static str) {
         return;
     }
     let who = state::plugin_key(id).unwrap_or_else(|| "a plugin (from one of its own threads)".into());
-    crate::log::line(
-        crate::log::Level::Warning,
-        &who,
-        &format!("refused {function}: the plugin did not declare capability '{capability}'; add it to capabilities in [package.metadata.csrs] of its Cargo.toml"),
-    );
+    crate::log::line(crate::log::Level::Warning, &who, &csrs_abi::manifest::refused_text(function, capability));
 }
 
 /// The capability that gates `HostApi` function `function` (`manifest::GATED`).

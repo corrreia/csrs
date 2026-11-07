@@ -313,13 +313,6 @@ pub fn refresh(ctx: &Ctx, b: &Ballot, card: impl Fn(Player) -> Card) {
     }
 }
 
-/// Shows a vote that just opened to every human ([`Card::show`]).
-pub fn show_all(ctx: &Ctx, b: &Ballot, card: impl Fn(Player) -> Card) {
-    for p in humans(ctx) {
-        card(p).show(ctx, p, b);
-    }
-}
-
 /// Opens a vote for every human: `tell(p)` sends them the plugin's chat lines
 /// about it (who started it, the numbered options), then they get its card.
 pub fn announce_open(ctx: &Ctx, b: &Ballot, tell: impl Fn(Player), card: impl Fn(Player) -> Card) {

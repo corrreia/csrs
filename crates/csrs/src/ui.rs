@@ -28,10 +28,15 @@
 //! fn buy(ctx: &mut Ctx, weapon: String) -> Result<()> { ... }
 //! ```
 //!
-//! Pool sizes (extra items are dropped): 6 tabs, 8 chips, 8 tiles, 10 rows with 2
-//! buttons each, 8 grid rows of 4 cells, 4 columns of 3 pictures, 3 header
-//! switch segments, 4 status segments, 8 info lines, 4 toasts, 5 prompt options;
-//! blocks: 10 rows of 6 in the window, and 3 overlays of 6 rows of 6.
+//! Each pool of the published layout has a fixed size, a const in
+//! [`csrs_abi::ui`] (extra items are dropped): tabs [`TABS`], chips [`CHIPS`],
+//! tiles [`TILES`], rows [`ROWS`] with [`ROW_ACTIONS`] buttons each, grid rows
+//! [`GRID_ROWS`] of [`GRID_COLS`] cells, columns [`COLUMNS`] of
+//! [`COLUMN_ITEMS`] pictures, header switch segments [`SWITCHES`], status
+//! segments [`STATUS_SEGS`], info lines [`INFO_LINES`], toasts [`TOASTS`],
+//! prompt options [`PROMPT_OPTIONS`]; blocks: [`BLOCK_ROWS`] rows of
+//! [`BLOCK_COLS`] in the window, and [`OVERLAY_SLOTS`] overlays of
+//! [`OVERLAY_ROWS`] rows of [`OVERLAY_COLS`].
 //!
 //! A window, banner or prompt can take a side's look with `.team(Side::T)`:
 //! warm sand and the T emblem, or steel blue and the CT one. Weapon pictures
@@ -55,7 +60,16 @@ use crate::{Player, host, private};
 
 /// An action for a click: runs `#[handler] fn <handler>(ctx, payload)`.
 pub fn act<P: Serialize + ?Sized>(handler: &str, payload: &P) -> Action {
-    Action { handler: handler.to_string(), payload: rmp_serde::to_vec(payload).unwrap_or_default() }
+    Action { handler: handler.to_string(), payload: click_payload(handler, payload) }
+}
+
+/// A click's payload. One that doesn't encode is sent empty (the click then
+/// fails), and logged once here, where the cause is.
+fn click_payload<P: Serialize + ?Sized>(handler: &str, payload: &P) -> Vec<u8> {
+    rmp_serde::to_vec(payload).unwrap_or_else(|e| {
+        private::warn_once(&format!("the payload of a click on {handler} doesn't encode: {e}"));
+        Vec::new()
+    })
 }
 
 /// An action whose handler takes no payload (`fn h(ctx: &mut Ctx)`).
@@ -130,7 +144,7 @@ pub fn start_action(p: Player, action: &str, args: &[&str]) -> bool {
 /// A click that opens the page of one of your plugin's action groups
 /// (`#[action(group = "maps")]`): the generated list of what the player may run.
 pub fn open_group(group: &str) -> Action {
-    Action::host(HOST_GROUP_SELF, rmp_serde::to_vec(group).unwrap_or_default())
+    Action::host(HOST_GROUP_SELF, click_payload(HOST_GROUP_SELF, group))
 }
 
 /// A click that runs one of your plugin's `#[action]`s through the standard UI
@@ -138,12 +152,12 @@ pub fn open_group(group: &str) -> Action {
 /// the result): `ui::run_action("kick", &["#3"])`.
 pub fn run_action(action: &str, args: &[&str]) -> Action {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    Action::host(HOST_ACT_SELF, rmp_serde::to_vec(&(action, args)).unwrap_or_default())
+    Action::host(HOST_ACT_SELF, click_payload(HOST_ACT_SELF, &(action, args)))
 }
 
 /// A click action that goes back to the hub (e.g. for your own back button).
 pub fn hub_action() -> Action {
-    Action::host(HOST_HUB, rmp_serde::to_vec(&()).unwrap_or_default())
+    Action::host(HOST_HUB, click_payload(HOST_HUB, &()))
 }
 
 // ---------------------------------------------------------------------------

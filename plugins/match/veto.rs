@@ -6,7 +6,7 @@
 use csrs::action::{Choice, Link, Outcome, Rest, Row, View};
 use csrs::maps;
 use csrs::prelude::*;
-use csrs::teams::stable_key;
+use csrs::teams::{player_by_key, stable_key};
 use csrs::Side;
 
 use crate::logic::{self, Phase};
@@ -427,10 +427,10 @@ fn act(ctx: &Ctx, action: Action) -> Outcome {
             if mine == Some(turn_team) {
                 let key = stable_key(p);
                 // A captain who left can be replaced by any teammate.
-                let captain_here = |c: u64| ctx.players().any(|x| stable_key(x) == c);
+                let captain_here = |c: u64| player_by_key(ctx, c).is_some();
                 match ser.captains[turn_team] {
                     Some(c) if c != key && !admin && captain_here(c) => {
-                        let captain = ctx.players().find(|x| stable_key(*x) == c).map(|x| x.name()).unwrap_or_else(|| "?".into());
+                        let captain = player_by_key(ctx, c).map(|x| x.name()).unwrap_or_else(|| "?".into());
                         return fail(ctx, "veto_not_captain", &[("captain", &captain)]);
                     }
                     Some(c) if c == key || admin => {}
@@ -872,7 +872,7 @@ pub fn status_view(ctx: &Ctx) -> View {
     }
     if ser.stage == Stage::Veto || ser.stage == Stage::Setup {
         let captains: Vec<String> = (0..2)
-            .map(|c| ser.captains[c].and_then(|k| ctx.players().find(|x| stable_key(*x) == k).map(|x| x.name())).unwrap_or_else(|| "-".into()))
+            .map(|c| ser.captains[c].and_then(|k| player_by_key(ctx, k).map(|x| x.name())).unwrap_or_else(|| "-".into()))
             .collect();
         let mut row = Row::new(t("series_captains", &[("c1", &captains[0]), ("c2", &captains[1])])).image(csrs::ui::Image::icon("pro_player"));
         if is_admin(ctx.caller()) {

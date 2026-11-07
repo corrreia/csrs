@@ -391,9 +391,10 @@ pub fn workshop_map(id: &str, publish_data: &str) -> Map {
 fn vpk_map_name(folder: &Path, id: &str) -> Option<String> {
     use std::collections::HashMap;
     use std::sync::Mutex;
-    static SEEN: Mutex<Option<HashMap<PathBuf, (std::time::SystemTime, Option<String>)>>> = Mutex::new(None);
+    use csrs_util::fs::{Stamp, stamp};
+    static SEEN: Mutex<Option<HashMap<PathBuf, (Stamp, Option<String>)>>> = Mutex::new(None);
     let path = [format!("{id}_dir.vpk"), format!("{id}.vpk")].into_iter().map(|f| folder.join(f)).find(|p| p.exists())?;
-    let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+    let stamp = stamp(&path)?;
     let mut g = SEEN.lock().unwrap_or_else(|p| p.into_inner());
     let map = g.get_or_insert_with(HashMap::new);
     if let Some((t, name)) = map.get(&path)
