@@ -1,6 +1,7 @@
 """PNG -> .vtex_c: the PNG reader, the container, and (with samples) Valve's own files."""
 
 import os
+import shutil
 import struct
 import tempfile
 import unittest
@@ -190,6 +191,7 @@ class ContainerTests(unittest.TestCase):
 class AddonTests(unittest.TestCase):
     def addon(self, css, files):
         d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
         os.makedirs(os.path.join(d, "panorama/layout/custom_game"))
         os.makedirs(os.path.join(d, "panorama/styles/custom_game"))
         with open(os.path.join(d, "panorama/layout/custom_game/a.xml"), "w") as f:
