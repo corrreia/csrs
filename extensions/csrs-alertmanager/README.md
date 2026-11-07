@@ -27,8 +27,8 @@ The severity is the event's in `csrs_ext::summary` (what every notifier
 uses). Every alert has the labels `alertname`, `severity`, `service="csrs"`,
 `instance` (the csrs instance) and your `labels`; annotations `summary` and
 `description`. Firing alerts are resent every `resend` seconds; resolved ones
-are sent once with `endsAt` = now. Active alerts are kept in the extension's
-state folder, so restarting it doesn't lose them (a file it can't read is set
+are sent with `endsAt` = now, again with every batch until Alertmanager takes
+them. Active and unsent resolved alerts are kept in the extension's state folder, so restarting it doesn't lose them (a file it can't read is set
 aside, not overwritten).
 
 ## Config

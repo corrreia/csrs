@@ -1,9 +1,9 @@
 //! csrs-alertmanager: Prometheus Alertmanager alerts (the table is in README.md).
 //!
 //! Firing alerts are sent again every `resend` seconds (Alertmanager forgets
-//! alerts that aren't repeated); a resolved one is sent once with `endsAt`
-//! set to now. Active alerts are kept in the state folder, so a restart of
-//! this extension doesn't drop them.
+//! alerts that aren't repeated); a resolved one is sent with `endsAt` set to
+//! now, until Alertmanager takes it. Active and unsent resolved alerts are
+//! kept in the state folder, so a restart of this extension doesn't drop them.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -61,8 +61,11 @@ struct Alert {
 }
 
 #[derive(Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
 struct Alerts {
     active: BTreeMap<String, Alert>,
+    /// Ended alerts not yet taken by Alertmanager (sent with every batch until then).
+    resolved: Vec<Alert>,
 }
 
 const HOUR_MS: u64 = 3_600_000;
@@ -103,33 +106,38 @@ impl Alerts {
             annotations.insert("description".into(), description);
         }
         let key = Self::key(&labels);
+        self.resolved.retain(|a| Self::key(&a.labels) != key);
         let starts_at = self.active.get(&key).map(|a| a.starts_at).unwrap_or(now);
         let alert = Alert { labels, annotations, starts_at, ends_at: lasts.map(|d| now + d) };
         self.active.insert(key, alert.clone());
         alert
     }
 
-    /// Resolves every active alert with this name; returns them (ended now) to send.
-    fn resolve(&mut self, name: &str, now: u64) -> Vec<Alert> {
+    /// Ends every active alert with this name now (they go to `resolved`).
+    fn resolve(&mut self, name: &str, now: u64) {
         let keys: Vec<String> = self.active.iter().filter(|(_, a)| a.labels.get("alertname").map(String::as_str) == Some(name)).map(|(k, _)| k.clone()).collect();
-        keys.into_iter()
-            .filter_map(|k| self.active.remove(&k))
-            .map(|mut a| {
-                a.ends_at = Some(now);
-                a
-            })
-            .collect()
+        for mut a in keys.into_iter().filter_map(|k| self.active.remove(&k)) {
+            a.ends_at = Some(now);
+            self.resolved.push(a);
+        }
     }
 
+    /// The alerts to send for `e`, with every resolved one not yet sent.
     fn on_event(&mut self, cfg: &Config, e: &Event, now: u64) -> Vec<Alert> {
         let l = |name: &str, extra: &[(&str, &str)]| Self::labels(cfg, e, name, extra);
-        match e.kind.as_str() {
+        let mut out = match e.kind.as_str() {
             kind::SERVER_CRASHED => vec![self.fire(l(CRASHED, &[]), e, now, None)],
             kind::SERVER_HUNG => vec![self.fire(l(HUNG, &[]), e, now, None)],
             kind::CSRS_NOT_LOADED => vec![self.fire(l(NOT_LOADED, &[]), e, now, None)],
-            kind::SERVER_STARTED => [CRASHED, HUNG, NOT_LOADED].iter().flat_map(|n| self.resolve(n, now)).collect(),
+            kind::SERVER_STARTED => {
+                [CRASHED, HUNG, NOT_LOADED].iter().for_each(|n| self.resolve(n, now));
+                vec![]
+            }
             kind::UPDATE_FINISHED if e.ok() == Some(false) => vec![self.fire(l(UPDATE_FAILED, &[]), e, now, None)],
-            kind::UPDATE_FINISHED => self.resolve(UPDATE_FAILED, now),
+            kind::UPDATE_FINISHED => {
+                self.resolve(UPDATE_FAILED, now);
+                vec![]
+            }
             kind::PLUGIN_QUARANTINED => {
                 let plugin = e.plugin().unwrap_or("unknown").to_string();
                 vec![self.fire(l(QUARANTINED, &[("plugin", &plugin)]), e, now, Some(cfg.quarantine_hours * HOUR_MS))]
@@ -139,14 +147,29 @@ impl Alerts {
                 vec![self.fire(l(ROLLED_BACK, &[("package", &package)]), e, now, Some(cfg.rollback_hours * HOUR_MS))]
             }
             _ => vec![],
-        }
+        };
+        out.extend(self.resolved.iter().cloned());
+        out
     }
 
-    /// Every active alert (to resend); expired ones are sent a last time and dropped.
+    /// Every active alert (to resend) and every resolved one not yet sent;
+    /// expired ones become resolved.
     fn resend(&mut self, now: u64) -> Vec<Alert> {
-        let out: Vec<Alert> = self.active.values().cloned().collect();
-        self.active.retain(|_, a| a.ends_at.is_none_or(|end| end > now));
-        out
+        let expired: Vec<String> = self.active.iter().filter(|(_, a)| a.ends_at.is_some_and(|end| end <= now)).map(|(k, _)| k.clone()).collect();
+        for k in expired {
+            if let Some(a) = self.active.remove(&k) {
+                self.resolved.push(a);
+            }
+        }
+        self.active.values().chain(&self.resolved).cloned().collect()
+    }
+
+    /// Alertmanager took `batch`: its resolved alerts need no more sending.
+    /// Returns whether that changed anything.
+    fn sent(&mut self, batch: &[Alert]) -> bool {
+        let before = self.resolved.len();
+        self.resolved.retain(|a| !batch.contains(a));
+        self.resolved.len() != before
     }
 }
 
@@ -190,6 +213,16 @@ fn save(client: &Client, alerts: &Alerts) {
     }
 }
 
+/// Sends `batch` and forgets the resolved alerts in it once Alertmanager took them.
+fn send(client: &Client, alerts: &Mutex<Alerts>, sender: &Sender, batch: &[Alert]) -> Result<(), String> {
+    sender.send(batch)?;
+    let mut a = lock(alerts);
+    if a.sent(batch) {
+        save(client, &a);
+    }
+    Ok(())
+}
+
 fn main() {
     let (client, cfg): (Client, Config) = csrs_ext::start();
     let url = Some(cfg.url.trim_end_matches('/')).filter(|u| !u.is_empty()).ok_or_else(|| Error("config: `url` (Alertmanager's address) is missing".into())).or_exit();
@@ -208,7 +241,7 @@ fn main() {
                     save(&client, &a);
                     b
                 };
-                if let Err(e) = sender.send(&batch) {
+                if let Err(e) = send(&client, &alerts, &sender, &batch) {
                     log(&format!("resend: {e}"));
                 }
                 std::thread::sleep(every);
@@ -224,7 +257,7 @@ fn main() {
             save(&client, &a);
             b
         };
-        sender.send(&batch)
+        send(&client, &alerts, &sender, &batch)
     }))
 }
 
@@ -264,6 +297,38 @@ mod tests {
         assert_eq!(j["startsAt"], "1970-01-01T00:00:01.000Z");
         assert_eq!(j["endsAt"], "1970-01-01T00:00:09.000Z");
         assert_eq!(j["generatorURL"], "http://grafana.invalid");
+
+        // Sent with every batch until Alertmanager takes it.
+        assert_eq!(a.resend(10_000), resolved);
+        assert!(a.sent(&resolved));
+        assert!(a.resend(11_000).is_empty());
+    }
+
+    /// The handler is retried when sending fails: the retry still carries the resolution.
+    #[test]
+    fn a_resolution_survives_a_failed_send() {
+        let cfg = Config::default();
+        let mut a = Alerts::default();
+        a.on_event(&cfg, &ev("server.hung", json!({})), 1000);
+        let started = ev("server.started", json!({"reason": "hang"}));
+        let first = a.on_event(&cfg, &started, 2000);
+        assert_eq!(first.len(), 1);
+        let retry = a.on_event(&cfg, &started, 3000);
+        assert_eq!(retry, first, "the same resolution, still ended at 2000");
+        assert!(a.sent(&retry));
+        assert!(a.on_event(&cfg, &started, 4000).is_empty());
+    }
+
+    /// A new firing replaces a resolution of the same alert that was not sent yet.
+    #[test]
+    fn firing_again_drops_the_unsent_resolution() {
+        let cfg = Config::default();
+        let mut a = Alerts::default();
+        a.on_event(&cfg, &ev("server.crashed", json!({})), 1000);
+        a.on_event(&cfg, &ev("server.started", json!({})), 2000);
+        let again = a.on_event(&cfg, &ev("server.crashed", json!({})), 3000);
+        assert_eq!(again.len(), 1);
+        assert_eq!((again[0].starts_at, again[0].ends_at), (3000, None));
     }
 
     #[test]
@@ -271,17 +336,22 @@ mod tests {
         let cfg = Config::default();
         let mut a = Alerts::default();
         assert_eq!(a.on_event(&cfg, &ev("update.finished", json!({"ok": false})), 0)[0].labels["alertname"], "CS2UpdateFailed");
-        assert_eq!(a.on_event(&cfg, &ev("update.finished", json!({"ok": true})), 10).len(), 1, "resolved");
+        let resolved = a.on_event(&cfg, &ev("update.finished", json!({"ok": true})), 10);
+        assert_eq!(resolved.len(), 1, "resolved");
+        a.sent(&resolved);
         let q = a.on_event(&cfg, &ev("plugin.quarantined", json!({"plugin": "inventory"})), 0);
         assert_eq!(q[0].labels["plugin"], "inventory");
         assert_eq!(q[0].labels["severity"], "warning");
         let r = Alerts::default().on_event(&cfg, &ev("upgrade.rolled_back", json!({"package": "csrs"})), 0);
         assert_eq!(r[0].labels["severity"], "critical", "as summary::describe rates it");
         assert_eq!(q[0].ends_at, Some(24 * HOUR_MS));
-        // Still listed until it expires, then sent once more and dropped.
+        // Still listed until it expires, then sent until Alertmanager takes it.
         assert_eq!(a.resend(HOUR_MS).len(), 1);
-        assert_eq!(a.resend(25 * HOUR_MS).len(), 1);
-        assert!(a.active.is_empty());
+        let last = a.resend(25 * HOUR_MS);
+        assert_eq!(last.len(), 1);
+        assert_eq!(a.resend(26 * HOUR_MS), last, "not taken yet");
+        a.sent(&last);
+        assert!(a.resend(27 * HOUR_MS).is_empty());
         assert!(a.on_event(&cfg, &ev("player.connected", json!({})), 0).is_empty());
     }
 
