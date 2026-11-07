@@ -14,7 +14,10 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-id="${WORKSHOP_ID:-3810441827}"
+# The published item is the one servers download (crates/csrs-server/src/config.rs).
+default_id="$(sed -n 's/^pub const UI_WORKSHOP_ID: &str = "\([0-9]*\)";$/\1/p' "$root/crates/csrs-server/src/config.rs")"
+id="${WORKSHOP_ID:-$default_id}"
+[ -n "$id" ] || { echo "no UI_WORKSHOP_ID in crates/csrs-server/src/config.rs (set WORKSHOP_ID)" >&2; exit 1; }
 note="${1:-csrs UI update}"
 vpk="$root/build/csrs_ui/csrs_ui.vpk"
 stage="$root/build/workshop"

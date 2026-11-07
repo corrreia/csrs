@@ -113,9 +113,12 @@ pub struct Addons {
     pub extra: Vec<String>,
 }
 
+/// The csrs UI addon's Workshop item (`tools/workshop_publish.sh` reads it from here).
+pub const UI_WORKSHOP_ID: &str = "3810441827";
+
 impl Default for Addons {
     fn default() -> Self {
-        Addons { client: vec!["3810441827".into()], server: Vec::new(), extra: Vec::new() }
+        Addons { client: vec![UI_WORKSHOP_ID.into()], server: Vec::new(), extra: Vec::new() }
     }
 }
 
