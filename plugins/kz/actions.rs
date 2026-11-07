@@ -357,7 +357,7 @@ fn kzzone(
     #[param(title = "Corner", choices = "1,2")] point: u32,
     #[param(title = "Course", desc = "0 = main course, 1.. = bonus", default = "0", min = 0)] course: u32,
 ) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return Err(ctx.tr("err_only_players", &[]).into()) };
+    let p = ctx.caller().player().ok_or_else(|| Error::msg(""))?;
     let kind = zone_kind(ctx, &zone, course)?;
     let key = zone_key(kind).0;
     let here = pawns::position(p).ok_or_else(|| ctx.tr("err_must_be_alive", &[]))?;

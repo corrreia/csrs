@@ -69,7 +69,8 @@ and `POST /api/kz/<name>` (views: `GET`).
 
 These are the names KZ players know. Other mode plugins (match, practice,
 surf) have some of them too: a shared name goes to the mode that is running,
-so while KZ mode is on `!pause`, `!r` and `!nc` are KZ's. `!kzpb` and
+so while KZ mode is on `!pause`, `!r` and `!nc` are KZ's (and `!noclip`,
+also the fun plugin's admin command, which stays `!setnoclip`). `!kzpb` and
 `!kztop` always reach KZ's records. Bind keys:
 `bind 1 cr_cp; bind 2 cr_tp; bind 3 cr_r`.
 
