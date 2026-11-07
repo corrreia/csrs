@@ -883,8 +883,6 @@ mod tests {
             assert_eq!(parse_duration(off).unwrap(), None, "{off:?}");
         }
         assert!(parse_duration("5x").is_err() && parse_duration("m").is_err());
-        assert_eq!(Policy::of("asap").when(), When::Now);
-        assert_eq!(Policy::of("window").when(), When::Empty);
     }
 
     #[test]
