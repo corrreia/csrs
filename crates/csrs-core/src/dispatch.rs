@@ -113,7 +113,6 @@ pub fn run_interceptors(targets: &[Target], mut make: impl FnMut() -> RawCall, w
     block
 }
 
-/// Runs due timers.
 pub fn run_scheduled() {
     let now = std::time::Instant::now();
     let due: Vec<(String, String, Vec<u8>)> = with_core(|c| {

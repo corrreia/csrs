@@ -1,4 +1,4 @@
-//! Logging to the server console and `addons/csrs/logs/csrs-YYYYMMDD.log`.
+//! Logging to the server console and the instance folder's `logs/csrs-YYYYMMDD.log`.
 
 use std::io::Write;
 use std::sync::Mutex;
@@ -11,16 +11,10 @@ pub fn init(dir: std::path::PathBuf) {
     *DIR.lock().unwrap() = Some(dir);
 }
 
-fn timestamp() -> String {
-    csrs_util::time::local_now().time()
-}
-
-/// Appends to today's log file; false if there is no log folder (before
+/// Appends to the log file of `day`; false if there is no log folder (before
 /// startup, and in unit tests).
-fn write_file(line: &str) -> bool {
+fn write_file(day: String, line: &str) -> bool {
     let Some(dir) = DIR.lock().unwrap_or_else(|p| p.into_inner()).clone() else { return false };
-    let now = csrs_util::time::local_now();
-    let day = now.compact_date();
     let mut guard = FILE.lock().unwrap_or_else(|p| p.into_inner());
     if guard.as_ref().is_none_or(|(d, _)| *d != day)
         && let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(csrs_ipc::layout::core_log::file_name(&day)))
@@ -29,12 +23,11 @@ fn write_file(line: &str) -> bool {
     }
     if let Some((_, f)) = guard.as_mut() {
         // Nowhere to report a failed log write.
-        let _ = writeln!(f, "{} {}", now.time(), line);
+        let _ = writeln!(f, "{line}");
     }
     true
 }
 
-/// How a log line is marked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     Info,
@@ -69,10 +62,12 @@ impl Level {
 /// output for the next frame.
 pub fn line(level: Level, source: &str, msg: &str) {
     let text = if level == Level::Info { format!("[{source}] {msg}") } else { format!("[{source}] {}: {msg}", level.word()) };
-    if !write_file(&text) {
+    let now = csrs_util::time::local_now();
+    let stamped = format!("{} {text}", now.time());
+    if !write_file(now.compact_date(), &stamped) {
         eprintln!("{text}");
     }
-    crate::crash::remember(&format!("{} {text}", timestamp()));
+    crate::crash::remember(&stamped);
     console(text);
 }
 

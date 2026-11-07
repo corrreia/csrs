@@ -34,7 +34,6 @@ pub struct Var {
     pub last: String,
 }
 
-/// A plugin's settings.
 pub struct PluginSettings {
     /// Its config.toml.
     pub file: Watched,
