@@ -809,8 +809,6 @@ impl TestServer {
         }
     }
 
-    /// Runs what handlers left for later: posted handlers, then the
-    /// disconnects of players they kicked.
     /// Waits for the plugin's background work (`ctx.spawn`) to finish, then
     /// runs what it posted back (`ctx.poster().post`): instead of polling for
     /// its results. A job that panicked fails the test.
@@ -830,6 +828,8 @@ impl TestServer {
         self.drain_posts();
     }
 
+    /// Runs what handlers left for later: posted handlers, then the
+    /// disconnects of players they kicked.
     fn drain_posts(&self) {
         for _ in 0..100 {
             let (posts, kicks) = with(|s| (std::mem::take(&mut s.posts), std::mem::take(&mut s.kicks)));
@@ -2105,7 +2105,7 @@ mod helper_tests {
         t.run(|ctx| ctx.announce_with(None, |p| if p == ana { String::new() } else { format!("hi {}", p.name()) }));
         assert!(t.printed_to(ana).is_empty(), "an empty line isn't sent");
         assert_eq!(t.printed_to(bob), ["hi Bob"]);
-        assert_eq!(t.run(|ctx| ctx.tr("round_full", &[])), "Full buy", "the console reads the server's language");
+        assert_eq!(t.run(|ctx| ctx.tr("round_full", &[])), "Full buy", "the console reads English");
         t.disconnect(bob);
         t.take_printed();
         t.run(|ctx| ctx.tell(bob, "round_full", &[]));
