@@ -7,7 +7,7 @@
 
 use csrs_abi::command::tokenize;
 use csrs_abi::{DEST_CHAT, HandlerKind, RawCall, STEAMID64_BASE, Str, WHO_ANY};
-use csrs_perms::{Contexts, Node, parse_node};
+use csrs_perms::{Contexts, Node};
 
 use crate::dispatch;
 use crate::plugins;
@@ -550,7 +550,7 @@ fn parse_node_options(args: &[String]) -> Result<(Contexts, Option<u64>), String
         let a = &args[i];
         if a == "--temp" {
             let secs = args.get(i + 1).and_then(|s| csrs_util::duration::parse(s, csrs_util::duration::SECOND).ok()).ok_or("--temp needs a duration like 3600, 30m, 2h, 7d")?;
-            expires = Some(csrs_perms::now_unix() + secs.as_secs());
+            expires = Some(csrs_util::time::unix_secs() + secs.as_secs());
             i += 2;
             continue;
         }
@@ -594,7 +594,7 @@ fn describe_holder(h: &csrs_perms::Holder) -> String {
     }
     for n in &h.permissions {
         let ctx = if n.context.is_empty() { String::new() } else { format!(" {:?}", n.context.0) };
-        let exp = n.expires.map(|e| format!(" (expires in {}s)", e.saturating_sub(csrs_perms::now_unix()))).unwrap_or_default();
+        let exp = n.expires.map(|e| format!(" (expires in {}s)", e.saturating_sub(csrs_util::time::unix_secs()))).unwrap_or_default();
         out.push_str(&format!("\n  {}{}{ctx}{exp}", if n.value { "" } else { "-" }, n.key));
     }
     for (k, v) in &h.meta {
@@ -668,12 +668,11 @@ fn cmd_perms(args: &[String]) -> String {
                             Ok(x) => x,
                             Err(e) => return format!("[csrs] {e}"),
                         };
-                        let (key, pos) = match parse_node(node) {
-                            Ok(x) => x,
+                        let node = match Node::parse(node, value, context, expires) {
+                            Ok(n) => n,
                             Err(e) => return format!("[csrs] {e}"),
                         };
-                        let node = Node { key: key.clone(), value: value && pos, context, expires };
-                        let v = node.value;
+                        let (key, v) = (node.key.clone(), node.value);
                         c.perms.user_mut(steamid).set_node(node);
                         let name_known = c.players.iter().flatten().find(|p| p.steamid == steamid).map(|p| p.name.clone());
                         if let Some(n) = name_known {
@@ -726,12 +725,11 @@ fn cmd_perms(args: &[String]) -> String {
                             Ok(x) => x,
                             Err(e) => return format!("[csrs] {e}"),
                         };
-                        let (key, pos) = match parse_node(node) {
-                            Ok(x) => x,
+                        let node = match Node::parse(node, value, context, expires) {
+                            Ok(n) => n,
                             Err(e) => return format!("[csrs] {e}"),
                         };
-                        let node = Node { key: key.clone(), value: value && pos, context, expires };
-                        let v = node.value;
+                        let (key, v) = (node.key.clone(), node.value);
                         match c.perms.group_mut(&name) {
                             Ok(g) => g.set_node(node),
                             Err(e) => return format!("[csrs] {e}"),
@@ -793,9 +791,9 @@ mod tests {
     #[test]
     fn temporary_nodes_take_durations() {
         let (_, expires) = parse_node_options(&["--temp".into(), "2h".into()]).unwrap();
-        assert!(expires.unwrap().abs_diff(csrs_perms::now_unix() + 7200) <= 1);
+        assert!(expires.unwrap().abs_diff(csrs_util::time::unix_secs() + 7200) <= 1);
         let (_, expires) = parse_node_options(&["--temp".into(), "90".into()]).unwrap();
-        assert!(expires.unwrap().abs_diff(csrs_perms::now_unix() + 90) <= 1, "a bare number is seconds");
+        assert!(expires.unwrap().abs_diff(csrs_util::time::unix_secs() + 90) <= 1, "a bare number is seconds");
         assert!(parse_node_options(&["--temp".into(), "soon".into()]).is_err());
     }
 

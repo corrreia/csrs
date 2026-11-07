@@ -21,10 +21,6 @@ pub const DEFAULT_GROUP: &str = "default";
 /// Node that makes a player an "operator" for `default = op` permissions.
 pub const OP_NODE: &str = "csrs.op";
 
-pub fn now_unix() -> u64 {
-    csrs_util::time::unix_secs()
-}
-
 /// Lowercases and validates a node key. Accepts `-` prefix for negation and
 /// returns `(key, value)`.
 pub fn parse_node(raw: &str) -> Result<(String, bool), PermError> {
@@ -78,8 +74,16 @@ impl fmt::Display for PermError {
 impl std::error::Error for PermError {}
 
 /// Context the check happens in, e.g. `map=de_dust2`, `server=main`.
+/// Keys and values are lowercase, as written in permissions.toml or live.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "BTreeMap<String, String>")]
 pub struct Contexts(pub BTreeMap<String, String>);
+
+impl From<BTreeMap<String, String>> for Contexts {
+    fn from(map: BTreeMap<String, String>) -> Contexts {
+        map.iter().fold(Contexts::new(), |c, (k, v)| c.with(k, v))
+    }
+}
 
 impl Contexts {
     pub fn new() -> Self {
@@ -112,9 +116,13 @@ pub struct Node {
 impl Node {
     /// `key` may be negated (`-x`): `-x` with `value` true is false; there is
     /// no double negation (`-x` with `value` false is false too).
-    pub fn new(key: &str, value: bool) -> Result<Node, PermError> {
+    pub fn parse(key: &str, value: bool, context: Contexts, expires: Option<u64>) -> Result<Node, PermError> {
         let (key, positive) = parse_node(key)?;
-        Ok(Node { key, value: value && positive, context: Contexts::default(), expires: None })
+        Ok(Node { key, value: value && positive, context, expires })
+    }
+    /// A node without context or expiry ([`Node::parse`]).
+    pub fn new(key: &str, value: bool) -> Result<Node, PermError> {
+        Node::parse(key, value, Contexts::default(), None)
     }
     fn active(&self, ctx: &Contexts, now: u64) -> bool {
         self.expires.is_none_or(|e| e > now) && ctx.satisfies(&self.context)
@@ -222,15 +230,10 @@ mod node_list {
         entries
             .into_iter()
             .map(|e| match e {
-                Entry::Short(s) => {
-                    let (key, value) = parse_node(&s).map_err(serde::de::Error::custom)?;
-                    Ok(Node { key, value, context: Contexts::default(), expires: None })
-                }
-                Entry::Full { key, value, context, expires } => {
-                    let (key, pos) = parse_node(&key).map_err(serde::de::Error::custom)?;
-                    Ok(Node { key, value: value && pos, context, expires })
-                }
-            })
+                Entry::Short(s) => Node::new(&s, true),
+                Entry::Full { key, value, context, expires } => Node::parse(&key, value, context, expires),
+            }
+            .map_err(serde::de::Error::custom))
             .collect()
     }
 }
@@ -426,12 +429,6 @@ impl PermissionEngine {
         self.invalidate();
     }
 
-    /// Mutable access; invalidates caches.
-    pub fn data_mut(&mut self) -> &mut Data {
-        self.invalidate();
-        &mut self.data
-    }
-
     fn invalidate(&mut self) {
         self.generation += 1;
         self.cache.lock().unwrap().clear();
@@ -538,7 +535,7 @@ impl PermissionEngine {
     }
 
     fn resolve(&self, subject: Option<u64>, ctx: &Contexts) -> std::sync::Arc<Resolved> {
-        let now = now_unix();
+        let now = csrs_util::time::unix_secs();
         let cache_key = (subject, ctx.clone());
         if let Some((generation, r)) = self.cache.lock().unwrap().get(&cache_key)
             && *generation == self.generation
@@ -747,8 +744,8 @@ mod tests {
 
     #[test]
     fn contexts_and_expiry() {
-        let past = now_unix() - 10;
-        let future = now_unix() + 1000;
+        let past = csrs_util::time::unix_secs() - 10;
+        let future = csrs_util::time::unix_secs() + 1000;
         let toml = format!(
             r#"
             [users.76561198000000001]
@@ -764,6 +761,23 @@ mod tests {
         assert!(!e.has(Some(ME), "fly", &Contexts::new().with("map", "de_inferno")));
         assert!(!e.has(Some(ME), "old", &Contexts::new()));
         assert!(e.has(Some(ME), "new", &Contexts::new()));
+    }
+
+    /// The live context is lowercased (`Contexts::with`), so a context
+    /// written as `server = "Main"` never matched.
+    #[test]
+    fn contexts_in_the_file_match_whatever_their_case() {
+        let e = engine(
+            r#"
+            [groups.vip]
+            permissions = [{ key = "fly", context = { Server = "Main" } }]
+            [users.76561198000000001]
+            parents = [{ group = "vip", context = { MAP = "De_Dust2" } }]
+            "#,
+        );
+        let live = Contexts::new().with("server", "main").with("map", "de_dust2");
+        assert!(e.has(Some(ME), "fly", &live));
+        assert!(!e.has(Some(ME), "fly", &Contexts::new().with("server", "main").with("map", "de_mirage")));
     }
 
     #[test]
@@ -818,7 +832,7 @@ mod tests {
     /// after it expired: only the user's own parents' expiries were tracked.
     #[test]
     fn inherited_temporary_parents_expire() {
-        let soon = now_unix() + 30;
+        let soon = csrs_util::time::unix_secs() + 30;
         let e = engine(&format!(
             r#"
             [groups.vip]
