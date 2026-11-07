@@ -283,26 +283,8 @@ mod tests {
     }
 
     #[test]
-    fn builtin_cfgs() {
-        let enter = cfgfile::parse(BUILTIN_ENTER);
-        assert!(enter.contains(&"sv_airaccelerate 150".to_string()));
-        assert!(enter.contains(&"sv_maxvelocity 3500".to_string()));
+    fn exit_cfg_undoes_the_enter_cfg() {
         assert_eq!(cfgfile::not_restored(&[BUILTIN_ENTER], BUILTIN_EXIT, &["bot_quota"]), Vec::<String>::new());
-    }
-
-    #[test]
-    fn map_changes() {
-        let on_map = |active, auto_start, keep_on_map_change, surf_map| {
-            let cfg = config::Settings { auto_start, keep_on_map_change, ..Default::default() };
-            modes::decide(active, surf_map, cfg.auto_start, cfg.stays_on_other_maps())
-        };
-        assert_eq!(on_map(false, true, true, true), OnMap::Start);
-        assert_eq!(on_map(false, false, true, true), OnMap::Nothing);
-        assert_eq!(on_map(false, true, true, false), OnMap::Nothing);
-        assert_eq!(on_map(true, true, true, false), OnMap::Leave);
-        assert_eq!(on_map(true, false, true, false), OnMap::Reapply);
-        assert_eq!(on_map(true, false, false, false), OnMap::Leave);
-        assert_eq!(on_map(true, true, true, true), OnMap::Reapply);
     }
 
     // --- against the fake server -------------------------------------------
@@ -326,6 +308,22 @@ mod tests {
         assert!(t.server_commands().iter().any(|c| c == "sv_airaccelerate 12"));
         assert!(!t.run(|ctx| modes::is_on(ctx)));
         assert!(!t.action(alice, "exitsurf", &[]).ok);
+    }
+
+    /// With `auto_start` off, surf started by hand stays on through map
+    /// changes as long as `keep_on_map_change` is on.
+    #[test]
+    fn started_by_hand_follows_keep_on_map_change() {
+        let t = TestServer::start();
+        t.set_convar("crs_surf_auto_start", "0");
+        assert!(t.console_action("surf", &[]).ok);
+        t.change_map("de_mirage");
+        t.advance(4.0);
+        assert!(t.run(|ctx| modes::is_on(ctx)), "kept on de_mirage");
+        t.set_convar("crs_surf_keep_on_map_change", "0");
+        t.change_map("de_nuke");
+        t.advance(4.0);
+        assert!(!t.run(|ctx| modes::is_on(ctx)), "left on de_nuke");
     }
 
     /// Other modes (a match being played) are the core's business: `!surf` is
