@@ -65,11 +65,12 @@ pub fn targets(kind: HandlerKind) -> Vec<Target> {
     with_core(|c| c.kind_targets.get(&(kind as u32)).cloned()).flatten().unwrap_or_default()
 }
 
-/// Calls every handler of `kind`.
-pub fn broadcast(kind: HandlerKind, mut make: impl FnMut() -> RawCall, what: &str) {
+/// Calls every handler of `kind`, each with a fresh call `prepare` fills in.
+pub fn broadcast(kind: HandlerKind, mut prepare: impl FnMut(&mut RawCall)) {
     for t in targets(kind) {
-        let mut call = make();
-        invoke(&t, &mut call, what);
+        let mut call = RawCall::new(kind);
+        prepare(&mut call);
+        invoke(&t, &mut call, kind.name());
     }
 }
 

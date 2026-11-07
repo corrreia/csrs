@@ -403,15 +403,7 @@ fn handle(m: ToCore) {
             tell_players(&notice);
             with_state(|s| s.notice = Some(notice.clone()));
             let payload = serde_json::to_vec(&notice).unwrap_or_default();
-            crate::dispatch::broadcast(
-                HandlerKind::RestartNotice,
-                || {
-                    let mut c = csrs_abi::RawCall::new(HandlerKind::RestartNotice);
-                    c.payload = csrs_abi::Bytes::new(&payload);
-                    c
-                },
-                "on_restart_notice",
-            );
+            crate::dispatch::broadcast(HandlerKind::RestartNotice, |c| c.payload = csrs_abi::Bytes::new(&payload));
         }
         ToCore::NoticeCancelled { reason } => {
             with_state(|s| s.notice = None);
@@ -420,15 +412,7 @@ fn handle(m: ToCore) {
                 chat_notice(slot, &l.f("restart_cancelled", &[("reason", &reason)]));
             }
             let payload = serde_json::to_vec(&csrs_abi::server::NoticeCancelled { reason }).expect("plain struct");
-            crate::dispatch::broadcast(
-                HandlerKind::NoticeCancelled,
-                || {
-                    let mut c = csrs_abi::RawCall::new(HandlerKind::NoticeCancelled);
-                    c.payload = csrs_abi::Bytes::new(&payload);
-                    c
-                },
-                "on_notice_cancelled",
-            );
+            crate::dispatch::broadcast(HandlerKind::NoticeCancelled, |c| c.payload = csrs_abi::Bytes::new(&payload));
         }
         ToCore::Api { id, method, path, query, body } => {
             let (status, text) = crate::api::handle(&method, &path, query, body);
@@ -439,7 +423,7 @@ fn handle(m: ToCore) {
             set_phase(Phase::Stopping);
             let limit = if grace_ms == u64::MAX { String::new() } else { format!(" (it quits in {}s at the latest)", grace_ms.div_ceil(1000)) };
             log::info(&format!("the supervisor is stopping the server{limit}"));
-            crate::dispatch::broadcast(HandlerKind::ServerStopping, || csrs_abi::RawCall::new(HandlerKind::ServerStopping), "on_server_stopping");
+            crate::dispatch::broadcast(HandlerKind::ServerStopping, |_| {});
             crate::state::with_stores(|s| s.flush());
             reply(id, 200, json!({"ok": true}));
         }

@@ -324,7 +324,7 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
         dispatch::run_scheduled();
         menus::tick();
         ui::tick();
-        dispatch::broadcast(HandlerKind::Tick, || RawCall::new(HandlerKind::Tick), "on_tick");
+        dispatch::broadcast(HandlerKind::Tick, |_| {});
     })
 }
 
@@ -335,7 +335,7 @@ pub extern "C" fn rs_on_level_init(map: *const c_char) {
         log::info(&format!("map start: {map}"));
         link::on_level_init(&map);
         ui::on_map_start();
-        dispatch::broadcast(HandlerKind::MapStart, || RawCall::new(HandlerKind::MapStart), "on_map_start");
+        dispatch::broadcast(HandlerKind::MapStart, |_| {});
     })
 }
 
@@ -368,7 +368,7 @@ fn poll_authorized() {
 pub extern "C" fn rs_on_level_shutdown() {
     guard("level shutdown", (), || {
         with_core(|c| c.timers.retain(|t| t.flags & csrs_abi::TIMER_STOP_ON_MAP_CHANGE == 0));
-        dispatch::broadcast(HandlerKind::MapEnd, || RawCall::new(HandlerKind::MapEnd), "on_map_end");
+        dispatch::broadcast(HandlerKind::MapEnd, |_| {});
         link::on_level_shutdown();
     })
 }
@@ -413,7 +413,7 @@ pub extern "C" fn rs_on_client_put_in_server(slot: i32, name: *const c_char, xui
         }
         host::hud_reset_slot(slot);
         ui::reset_slot(slot);
-        dispatch::broadcast(HandlerKind::PlayerConnect, || dispatch::player_call(HandlerKind::PlayerConnect, slot), "on_player_connect");
+        dispatch::broadcast(HandlerKind::PlayerConnect, |c| c.player_slot = slot);
     })
 }
 
@@ -425,7 +425,7 @@ pub extern "C" fn rs_on_client_disconnect(slot: i32, _reason: i32) {
         {
             link::event(csrs_ipc::event::kind::PLAYER_DISCONNECTED, &csrs_ipc::event::Player { name: p.name, steamid: p.steamid.to_string(), slot });
         }
-        dispatch::broadcast(HandlerKind::PlayerDisconnect, || dispatch::player_call(HandlerKind::PlayerDisconnect, slot), "on_player_disconnect");
+        dispatch::broadcast(HandlerKind::PlayerDisconnect, |c| c.player_slot = slot);
         ui::reset_slot(slot);
         unsafe { ffi::shim_voice_reset(slot) };
         with_core(|c| {
@@ -466,11 +466,7 @@ pub extern "C" fn rs_on_entity(kind: i32, entity: *mut c_void) {
             3 => HandlerKind::EntityDeleted,
             _ => return,
         };
-        for t in dispatch::targets(kind) {
-            let mut call = RawCall::new(kind);
-            call.entity = entity;
-            dispatch::invoke(&t, &mut call, kind.name());
-        }
+        dispatch::broadcast(kind, |c| c.entity = entity);
     })
 }
 
