@@ -60,14 +60,12 @@ impl Stats {
         Stats { name: name.into(), points, first_seen: now, last_seen: now, ..Default::default() }
     }
 
-    /// Kills per death (kills when there are no deaths).
     pub fn kd(&self) -> f64 {
-        if self.deaths == 0 { self.kills as f64 } else { self.kills as f64 / self.deaths as f64 }
+        csrs::stats::kd(self.kills, self.deaths)
     }
 
-    /// Share of kills that were headshots, 0-100.
     pub fn hs_percent(&self) -> u32 {
-        if self.kills == 0 { 0 } else { (self.headshots as u64 * 100 / self.kills as u64) as u32 }
+        csrs::stats::hs_percent(self.headshots, self.kills)
     }
 }
 

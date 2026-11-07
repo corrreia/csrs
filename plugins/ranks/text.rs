@@ -40,7 +40,7 @@ pub fn points_line(ctx: &Ctx, p: Player, delta: i64, reason: &str, total: i64) -
 }
 
 pub fn kd(s: &Stats) -> String {
-    format!("{:.2}", s.kd())
+    csrs::stats::kd_text(s.kills, s.deaths)
 }
 
 /// A player's standing in a scope: what !rank says and the exports return.
