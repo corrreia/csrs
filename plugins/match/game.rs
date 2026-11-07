@@ -12,15 +12,16 @@ use csrs::Side;
 use crate::Config;
 use crate::logic;
 
-/// Runs `cfg/<name>.cfg` (`warmup`, `knife`, `live`, `live_wingman`) from the
-/// plugin folder, the built-in copy if it was deleted, then the admins'
-/// `cfg/<name>_override.cfg` (`csrs::cfgfile`).
+/// Runs `cfg/<name>.cfg` (`warmup`, `knife`, `live`, `live_wingman`,
+/// `match_exit`) from the plugin folder, the built-in copy if it was deleted,
+/// then the admins' `cfg/<name>_override.cfg` (`csrs::cfgfile`).
 pub fn exec_cfg(ctx: &Ctx, name: &str) -> usize {
     let builtin = match name {
         "warmup" => include_str!("cfg/warmup.cfg"),
         "knife" => include_str!("cfg/knife.cfg"),
         "live" => include_str!("cfg/live.cfg"),
         "live_wingman" => include_str!("cfg/live_wingman.cfg"),
+        "match_exit" => include_str!("cfg/match_exit.cfg"),
         _ => "",
     };
     csrs::cfgfile::exec(ctx, &format!("cfg/{name}.cfg"), builtin)
@@ -29,11 +30,6 @@ pub fn exec_cfg(ctx: &Ctx, name: &str) -> usize {
 /// Runs the live cfg: `live_wingman` on wingman, `live` otherwise.
 pub fn exec_live_cfg(ctx: &Ctx) -> usize {
     exec_cfg(ctx, if is_wingman(ctx) { "live_wingman" } else { "live" })
-}
-
-/// A convar that is on ("1", "true"...).
-pub fn convar_on(ctx: &Ctx, name: &str) -> bool {
-    ctx.convar_as::<f64>(name).map(|n| n != 0.0).or_else(|| ctx.convar_as::<bool>(name)).unwrap_or(false)
 }
 
 /// Rounds completed so far on this map (0-based index of the current round).
@@ -58,7 +54,7 @@ pub fn timeout_active(ctx: &Ctx) -> bool {
 pub fn swaps(ctx: &Ctx, round: u32) -> u32 {
     let maxrounds = ctx.convar_as::<f64>("mp_maxrounds").unwrap_or(24.0).max(0.0) as u32;
     let ot = ctx.convar_as::<f64>("mp_overtime_maxrounds").unwrap_or(6.0).max(0.0) as u32;
-    let halftime = ctx.convar("mp_halftime").is_none() || convar_on(ctx, "mp_halftime");
+    let halftime = ctx.convar("mp_halftime").is_none() || ctx.convar_on("mp_halftime");
     logic::swaps_before_round(round, maxrounds, ot, halftime)
 }
 
@@ -121,7 +117,7 @@ pub fn start_demo(ctx: &Ctx, cfg: &Config, id: &str, map: &str, team1: &str, tea
     if !cfg.demo_enabled {
         return None;
     }
-    if !convar_on(ctx, "tv_enable") {
+    if !ctx.convar_on("tv_enable") {
         warn!("tv_enable is 0: not recording a demo (set tv_enable 1 before the map loads)");
         return None;
     }
@@ -143,7 +139,7 @@ pub fn start_demo(ctx: &Ctx, cfg: &Config, id: &str, map: &str, team1: &str, tea
 
 /// GOTV broadcast delay in seconds (0 if GOTV is off).
 pub fn tv_delay(ctx: &Ctx) -> u64 {
-    if !convar_on(ctx, "tv_enable") {
+    if !ctx.convar_on("tv_enable") {
         return 0;
     }
     ctx.convar_as::<f64>("tv_delay").unwrap_or(0.0).max(0.0) as u64

@@ -36,14 +36,9 @@ impl Param for Force {
     fn parse(ctx: &Ctx, raw: &str) -> std::result::Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "force" | "admin" => Ok(Force(true)),
-            _ => bool::parse(ctx, raw).map(Force).map_err(|_| format!("'{raw}' is not yes/no (or 'force')")),
+            _ => bool::parse(ctx, raw).map(Force).map_err(|_| ctx.tr("force_bad", &[("value", raw)])),
         }
     }
-}
-
-/// The player running a player-only action.
-fn me(ctx: &Ctx) -> std::result::Result<Player, Outcome> {
-    ctx.caller().player().ok_or_else(|| fail(ctx, "only_players", &[]))
 }
 
 // ---------------------------------------------------------------------------
@@ -66,10 +61,7 @@ fn ready_closed(ctx: &Ctx, s: &MatchState) -> Option<Outcome> {
 /// Mark yourself as ready (also .ready / .r).
 #[action(group = "match", title = "Ready", image = "i-votereadyformatch", player_only, order = 1)]
 fn ready(ctx: &mut Ctx) -> Outcome {
-    let p = match me(ctx) {
-        Ok(p) => p,
-        Err(no) => return no,
-    };
+    let p = ctx.caller().player_only();
     let mut s = load_state(ctx);
     if let Some(no) = ready_closed(ctx, &s) {
         return no;
@@ -95,10 +87,7 @@ fn ready(ctx: &mut Ctx) -> Outcome {
 /// Mark yourself as not ready (also .unready / .ur).
 #[action(group = "match", title = "Not ready", image = "i-votenotreadyformatch", player_only, order = 2)]
 fn unready(ctx: &mut Ctx) -> Outcome {
-    let p = match me(ctx) {
-        Ok(p) => p,
-        Err(no) => return no,
-    };
+    let p = ctx.caller().player_only();
     let mut s = load_state(ctx);
     if let Some(no) = ready_closed(ctx, &s) {
         return no;
@@ -739,7 +728,7 @@ fn settings_view(ctx: &Ctx) -> View {
     let c = config(ctx);
     let admin = is_admin(ctx.caller());
     let timeout = if c.side_choice_timeout_secs == 0 { t("settings_unlimited") } else { format!("{}s", c.side_choice_timeout_secs) };
-    let demo = if c.demo_enabled && !game::convar_on(ctx, "tv_enable") { t("settings_demo_no_tv") } else { on_off(ctx, c.demo_enabled) };
+    let demo = if c.demo_enabled && !ctx.convar_on("tv_enable") { t("settings_demo_no_tv") } else { on_off(ctx, c.demo_enabled) };
     let lines: [(&str, &str, String, Option<&str>); 8] = [
         ("knife", "view_set_knife", on_off(ctx, c.knife_round), Some("setknife")),
         ("players_per_team", "view_set_players", c.players_per_team.to_string(), Some("setplayers")),
@@ -866,26 +855,27 @@ fn veto_board(ctx: &mut Ctx) {
 // MatchZy-style dot commands in chat (".ready", ".pause", ".ban mirage", ...)
 // ---------------------------------------------------------------------------
 
-/// The action a dot command runs: `.r` is `ready`, `.pause admin` (or
-/// `force`) the admin pause. The action's own checks apply (its permission).
-fn dot_action(word: &str, first: Option<&str>) -> Option<&'static str> {
+/// The action a dot command runs and whether the words after it are its
+/// arguments: `.r` is `ready`, `.pause admin` (or `force`) the admin pause,
+/// `.ban mirage` bans mirage. The action's own checks apply (its permission).
+fn dot_action(word: &str, first: Option<&str>) -> Option<(&'static str, bool)> {
     let admin = first.is_some_and(|a| a.eq_ignore_ascii_case("admin") || a.eq_ignore_ascii_case("force"));
     Some(match word {
-        "ready" | "r" | "rdy" => "ready",
-        "unready" | "ur" | "notready" => "unready",
-        "pause" | "p" | "tech" if admin => "forcepause",
-        "pause" | "p" => "pause",
-        "tech" => "tech",
-        "forcepause" | "fp" => "forcepause",
-        "unpause" | "up" if admin => "forceunpause",
-        "unpause" | "up" => "unpause",
-        "forceunpause" | "fup" => "forceunpause",
-        "stay" => "stay",
-        "switch" | "swap" => "switch",
-        "coach" => "coach",
-        "uncoach" => "uncoach",
-        "ban" | "vban" => "vban",
-        "pick" | "vpick" => "vpick",
+        "ready" | "r" | "rdy" => ("ready", false),
+        "unready" | "ur" | "notready" => ("unready", false),
+        "pause" | "p" | "tech" if admin => ("forcepause", false),
+        "pause" | "p" => ("pause", false),
+        "tech" => ("tech", false),
+        "forcepause" | "fp" => ("forcepause", false),
+        "unpause" | "up" if admin => ("forceunpause", false),
+        "unpause" | "up" => ("unpause", false),
+        "forceunpause" | "fup" => ("forceunpause", false),
+        "stay" => ("stay", false),
+        "switch" | "swap" => ("switch", false),
+        "coach" => ("coach", true),
+        "uncoach" => ("uncoach", false),
+        "ban" | "vban" => ("vban", true),
+        "pick" | "vpick" => ("vpick", true),
         _ => return None,
     })
 }
@@ -899,11 +889,10 @@ fn dot_command(ctx: &mut Ctx, args: &Args) {
     let mut words = rest.split_whitespace();
     let Some(word) = words.next().map(str::to_ascii_lowercase) else { return };
     let rest: Vec<&str> = words.collect();
-    let Some(name) = dot_action(&word, rest.first().copied()) else { return };
+    let Some((name, takes_args)) = dot_action(&word, rest.first().copied()) else { return };
     if !config(ctx).dot_commands {
         return;
     }
-    let takes_args = matches!(name, "coach" | "vban" | "vpick");
     let out = {
         let _quiet = Quiet::new();
         action::run_action(ctx, name, if takes_args { &rest } else { &[] })
@@ -943,17 +932,17 @@ mod tests {
 
     #[test]
     fn dot_commands_name_actions() {
-        assert_eq!(dot_action("r", None), Some("ready"));
-        assert_eq!(dot_action("pause", None), Some("pause"));
-        assert_eq!(dot_action("pause", Some("ADMIN")), Some("forcepause"));
-        assert_eq!(dot_action("unpause", Some("force")), Some("forceunpause"));
-        assert_eq!(dot_action("ban", Some("mirage")), Some("vban"));
+        assert_eq!(dot_action("r", None), Some(("ready", false)));
+        assert_eq!(dot_action("pause", None), Some(("pause", false)));
+        assert_eq!(dot_action("pause", Some("ADMIN")), Some(("forcepause", false)));
+        assert_eq!(dot_action("unpause", Some("force")), Some(("forceunpause", false)));
+        assert_eq!(dot_action("ban", Some("mirage")), Some(("vban", true)));
         assert_eq!(dot_action("hello", None), None);
         // Every dot command names one of the plugin's actions.
         let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
         for word in ["ready", "unready", "pause", "tech", "fp", "unpause", "fup", "stay", "switch", "coach", "uncoach", "ban", "pick"] {
             for first in [None, Some("admin")] {
-                let a = dot_action(word, first).unwrap();
+                let (a, _) = dot_action(word, first).unwrap();
                 assert!(names.contains(&a), "{a}");
             }
         }
