@@ -50,6 +50,7 @@ pub mod time;
 pub mod timer;
 pub mod trace;
 pub mod ui;
+pub mod vote;
 pub mod weapons;
 #[cfg(feature = "testing")]
 pub mod testing;

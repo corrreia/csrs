@@ -104,6 +104,16 @@ impl Map {
         crate::ui::Image::map(self.picture.unwrap_or("random"))
     }
 
+    /// Its tile in a grid of maps, titled `title`: its picture, or the
+    /// title's first two letters without one.
+    pub fn tile(&self, title: &str) -> crate::ui::Tile {
+        let tile = crate::ui::Tile::new(title);
+        match self.picture {
+            Some(pic) => tile.map(pic),
+            None => tile.glyph(title.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase()),
+        }
+    }
+
     /// False when the title is only the `"Workshop <id>"` fallback.
     pub fn has_own_title(&self) -> bool {
         !(self.workshop && self.title == title(&self.id))

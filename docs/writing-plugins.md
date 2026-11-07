@@ -727,12 +727,14 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 | `csrs::timer` | timed movement modes: zones from map triggers and buttons or drawn boxes, runs in ticks with stages and checkpoints, records per map, track and style, time formatting, speeds and jump stats |
 | `csrs::grenades` | throwing a grenade from code through the game's projectile factories (signatures in the core's gamedata, checked with every CS2 update), working out a throw from where someone looks, reading a real throw back |
 | `csrs::glob` | name patterns (`*`, `#` numbers, any case) for hidden maps and zone entity names |
-| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures), finding a typed name or Workshop link, the running map, how to change to one, recently played maps |
+| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures), finding a typed name or Workshop link, the running map, how to change to one, recently played maps, a map's grid tile (`Map::tile`) |
 | `csrs::rng` | a seedable random generator, so tests are deterministic |
+| `csrs::vote` | a vote on screen, drawn and counted the same everywhere: a `Ballot` (votes of the humans still connected, game-time clock, the once-a-second tick the plugin names), a `Card` per player (the plugin's texts; the UI kit prompt with live counts and percentages, a chat menu without the kit), `tally` / `percent` and `decide` (ties: runoff, random, first). The server's map vote is rtv's (below); this is how rtv and admin's fallback draw theirs |
 
 State that several plugins share lives in a plugin instead, which the others
 depend on and call: `ranks` (player points, ratings, `duel`, `top`), `rtv`
-(map votes and any other vote: `start_vote`, `start_map_vote`).
+(map votes and any other vote: `start_vote`, `start_map_vote` with your own
+`tag`, `cancel_vote`).
 
 ### The server: restarts, holds, notices, events
 
