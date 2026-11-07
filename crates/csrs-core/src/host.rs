@@ -401,7 +401,7 @@ unsafe extern "C" fn h_post(plugin: u32, handler: Str, payload: Bytes) {
     let Some(pk) = state::plugin_key(plugin) else { return };
     let handler = unsafe { s(handler) }.to_string();
     let payload = unsafe { payload.as_slice() }.to_vec();
-    state::POSTS.lock().unwrap().push((pk, handler, payload));
+    state::later(move || crate::dispatch::run_named(&pk, &handler, &payload));
 }
 
 unsafe extern "C" fn h_config_path(plugin: u32, sink: Sink, ud: *mut c_void) {

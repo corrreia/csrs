@@ -330,10 +330,6 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
     guard("game frame", (), || {
         link::frame();
         state::run_later();
-        let pending: Vec<String> = std::mem::take(&mut *state::PENDING_CONSOLE.lock().unwrap());
-        for line in pending {
-            ffi::con_print(&format!("{line}\n"));
-        }
 
         let (do_scan, do_flush, perms_changed) = with_core(|c| {
             let permissions = state::paths().permissions();

@@ -23,14 +23,14 @@ pub use csrs_abi::MAX_PLAYERS;
 pub const HOST: &str = "csrs";
 
 pub static CORE: Mutex<Option<Core>> = Mutex::new(None);
-/// Console lines logged from other threads, printed on the next frame.
-pub static PENDING_CONSOLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Work a player asked for (their csrs commands, chat-menu picks, UI clicks),
-/// run at the start of the next frame instead of inside the game's processing
-/// of that player's messages: the game kicks a player whose messages take
-/// more than about 240 ms to process (NETWORK_DISCONNECT_OVERFLOW), so a slow
-/// plugin or a cold cache must cost a slow frame at most, never a kick.
+/// Work for the start of the next frame, from any thread: what a player asked
+/// for (their csrs commands, chat-menu picks, UI clicks), plugins' `post`s
+/// and `run_command`s, console lines logged on other threads. A player's
+/// requests don't run inside the game's processing of their messages: the
+/// game kicks a player whose messages take more than about 240 ms to process
+/// (NETWORK_DISCONNECT_OVERFLOW), so a slow plugin or a cold cache must cost a
+/// slow frame at most, never a kick.
 type Later = Box<dyn FnOnce() + Send>;
 static LATER: Mutex<Vec<Later>> = Mutex::new(Vec::new());
 
@@ -45,8 +45,6 @@ pub fn run_later() {
         f();
     }
 }
-/// `post()` queue: (plugin key, handler, payload). Thread-safe.
-pub static POSTS: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
 /// Plugin id → plugin key, for host functions plugins call from their own
 /// threads (logging, stores), which can't take the core lock. Set and cleared
 /// with `Core::plugins` (`plugins::load` / `unload`).

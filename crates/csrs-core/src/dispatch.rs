@@ -3,11 +3,7 @@
 use csrs_abi::{Bytes, HandlerKind, RESULT_OK, RawCall, Str};
 
 use crate::log;
-use crate::state::{self, Target, with_core};
-
-/// A plugin handler slower than this is reported in the log (the host's own
-/// work has a tighter budget, `log::Timed`).
-const SLOW_HANDLER_MS: f64 = 12.0;
+use crate::state::{Target, with_core};
 
 /// A call about player `slot` (connect, disconnect, authorized, client messages).
 pub fn player_call(kind: HandlerKind, slot: i32) -> RawCall {
@@ -54,7 +50,7 @@ pub fn try_invoke(target: &Target, call: &mut RawCall, what: &str) -> Result<(),
     // stalls the server, and ~240 ms inside a client's message gets them kicked.
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let slow_is_fine = HandlerKind::from_u32(call.kind).is_some_and(HandlerKind::may_be_slow);
-    if ms >= SLOW_HANDLER_MS && !slow_is_fine {
+    if ms >= log::SLOW_MS && !slow_is_fine {
         log::line("warning", &target.plugin_key, &format!("slow handler: {what} took {ms:.1} ms"));
     }
     if rc == RESULT_OK {
@@ -110,13 +106,8 @@ pub fn run_interceptors(targets: &[Target], mut make: impl FnMut() -> RawCall, w
     block
 }
 
-/// Runs queued posts and due timers.
+/// Runs due timers.
 pub fn run_scheduled() {
-    let posts: Vec<(String, String, Vec<u8>)> = std::mem::take(&mut *state::POSTS.lock().unwrap());
-    for (key, handler, payload) in posts {
-        run_named(&key, &handler, &payload);
-    }
-
     let now = std::time::Instant::now();
     let due: Vec<(String, String, Vec<u8>)> = with_core(|c| {
         let mut due = Vec::new();
