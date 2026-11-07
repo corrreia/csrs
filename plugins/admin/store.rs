@@ -92,10 +92,14 @@ pub fn load(ctx: &Ctx, kind: Kind) -> Records {
     r
 }
 
-pub fn save(ctx: &Ctx, kind: Kind, records: &Records) {
-    if let Err(e) = ctx.store().set(kind.key(), records) {
-        error!("admin: could not save {}: {}", kind.key(), e.message());
-    }
+/// Changes the stored records of a kind. Records the store can't read (another
+/// version wrote them) stay as they are: an error, logged.
+fn edit<R>(ctx: &Ctx, kind: Kind, f: impl FnOnce(&mut Records) -> R) -> Result<R> {
+    let mut out = None;
+    ctx.store()
+        .update(kind.key(), |all: &mut Records| out = Some(f(all)))
+        .inspect_err(|e| error!("admin: could not save {}: {}", kind.key(), e.message()))?;
+    Ok(out.expect("update runs its closure when it succeeds"))
 }
 
 /// The active record for a SteamID.
@@ -107,18 +111,19 @@ pub fn get(ctx: &Ctx, kind: Kind, sid: u64) -> Option<Record> {
     r.get(&sid).filter(|r| r.active(unix_now())).cloned()
 }
 
-pub fn put(ctx: &Ctx, kind: Kind, sid: u64, rec: Record) {
-    let mut all = load(ctx, kind);
-    all.insert(sid, rec);
-    save(ctx, kind, &all);
+pub fn put(ctx: &Ctx, kind: Kind, sid: u64, rec: Record) -> Result<()> {
+    edit(ctx, kind, |all| {
+        prune(all, unix_now());
+        all.insert(sid, rec);
+    })
 }
 
 /// Removes a record; returns it if there was an active one.
-pub fn take(ctx: &Ctx, kind: Kind, sid: u64) -> Option<Record> {
-    let mut all = load(ctx, kind);
-    let r = all.remove(&sid);
-    save(ctx, kind, &all);
-    r
+pub fn take(ctx: &Ctx, kind: Kind, sid: u64) -> Result<Option<Record>> {
+    edit(ctx, kind, |all| {
+        prune(all, unix_now());
+        all.remove(&sid)
+    })
 }
 
 /// Drops expired records of every kind; returns (kind, steamid) of what expired.
@@ -126,10 +131,10 @@ pub fn expire_all(ctx: &Ctx) -> Vec<(Kind, u64)> {
     let now = unix_now();
     let mut out = Vec::new();
     for kind in Kind::ALL {
-        let mut r: Records = ctx.store().get(kind.key()).unwrap_or_default();
-        let gone = prune(&mut r, now);
-        if !gone.is_empty() {
-            save(ctx, kind, &r);
+        if !ctx.store().get::<Records>(kind.key()).is_some_and(|all| all.values().any(|r| !r.active(now))) {
+            continue;
+        }
+        if let Ok(gone) = edit(ctx, kind, |all| prune(all, now)) {
             out.extend(gone.into_iter().map(|id| (kind, id)));
         }
     }
@@ -237,13 +242,14 @@ impl LogEntry {
                 }
             });
         }
-        let mut log: Vec<LogEntry> = ctx.store().get(K_LOG).unwrap_or_default();
-        log.push(self);
         let keep = cfg.log_size.max(1);
-        if log.len() > keep {
-            log.drain(..log.len() - keep);
-        }
-        if let Err(e) = ctx.store().set(K_LOG, &log) {
+        let saved = ctx.store().update(K_LOG, |log: &mut Vec<LogEntry>| {
+            log.push(self);
+            if log.len() > keep {
+                log.drain(..log.len() - keep);
+            }
+        });
+        if let Err(e) = saved {
             error!("admin: could not save the audit log: {}", e.message());
         }
     }
@@ -295,6 +301,23 @@ mod tests {
         t.player("Bob");
         t.advance(0.5);
         assert_eq!(t.kicked().len(), 2);
+    }
+
+    /// Records another version stored in a shape this one can't read are
+    /// kept: a ban fails rather than replace every ban with one.
+    #[test]
+    fn unreadable_records_are_never_saved_over() {
+        let t = csrs::testing::TestServer::start();
+        let old = |key: &'static str| t.run(move |ctx| ctx.store().get::<String>(key));
+        t.run(|ctx| ctx.store().set(Kind::Ban.key(), "old bans").unwrap());
+        t.run(|ctx| ctx.store().set(K_LOG, "old log").unwrap());
+        let sid = t.player("Bob").steamid();
+        assert!(!t.console_action("ban", &["Bob", "1h", "toxic"]).ok);
+        assert!(t.kicked().is_empty());
+        assert!(!t.console_action("unban", &[&sid.to_string()]).ok);
+        assert!(t.console_action("mute", &["Bob", "1h"]).ok, "the other kinds still work");
+        assert_eq!(old(Kind::Ban.key()).as_deref(), Some("old bans"));
+        assert_eq!(old(K_LOG).as_deref(), Some("old log"), "the audit log too");
     }
 
     #[test]

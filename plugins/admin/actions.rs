@@ -309,7 +309,7 @@ pub fn punish(ctx: &Ctx, kind: Kind, who: Subject, dur: Option<u64>, reason: &st
         created: now,
         expires: dur.map(|d| now.saturating_add(d)),
     };
-    store::put(ctx, kind, sid, rec.clone());
+    store::put(ctx, kind, sid, rec.clone()).map_err(|_| tr(ctx, "failed", &[]))?;
     let mut entry = LogEntry::new(ctx, kind.name()).target_sid(&name, sid).reason(reason).duration(dur);
     if player.is_none() {
         entry = entry.extra("offline");
@@ -337,7 +337,7 @@ pub fn punish(ctx: &Ctx, kind: Kind, who: Subject, dur: Option<u64>, reason: &st
 /// Lifts a ban, mute or gag.
 pub fn lift(ctx: &Ctx, kind: Kind, sid: u64) -> Done {
     need(ctx, if kind == Kind::Ban { "admin.unban" } else { kind.node() })?;
-    let Some(rec) = store::take(ctx, kind, sid) else {
+    let Some(rec) = store::take(ctx, kind, sid).map_err(|_| tr(ctx, "failed", &[]))? else {
         return Err(tr(ctx, &format!("not_{}", kind.name()), &[("id", s(sid.to_string()))]));
     };
     let action = format!("un{}", kind.name());
