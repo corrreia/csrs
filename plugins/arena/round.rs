@@ -673,26 +673,31 @@ mod tests {
 
     #[test]
     fn loadouts_follow_the_round_type() {
-        let cfg = Settings::default();
+        let cfg = Settings {
+            default_rifle: "weapon_famas".into(),
+            default_pistol: "weapon_p250".into(),
+            armor_primary: "kevlar".into(),
+            armor_pistol: "none".into(),
+            ..Settings::default()
+        };
         let mine = Prefs { types: None, rifle: Some("m4a1_silencer".into()), pistol: Some("deagle".into()) };
         let guns = |l: &Loadout| (l.primary.clone(), l.secondary.clone());
         let some = |w: &str| Some(w.to_string());
         let l = loadout_for(&cfg, &mine, RoundType::Rifle);
         assert_eq!(guns(&l), (some("weapon_m4a1_silencer"), some("weapon_deagle")));
         assert!(l.strip && l.knife);
-        assert_eq!(l.armor, weapons::Armor::Helmet);
+        assert_eq!(l.armor, weapons::Armor::Kevlar);
         assert_eq!(guns(&loadout_for(&cfg, &mine, RoundType::Awp)), (some("weapon_awp"), some("weapon_deagle")));
         let pistol = loadout_for(&cfg, &mine, RoundType::Pistol);
         assert_eq!(guns(&pistol), (None, some("weapon_deagle")));
-        assert_eq!(pistol.armor, weapons::Armor::Kevlar);
+        assert_eq!(pistol.armor, weapons::Armor::None);
         let knife = loadout_for(&cfg, &mine, RoundType::Knife);
         assert!(guns(&knife) == (None, None) && knife.knife);
-        let no_pistol = Settings { pistol_with_primary: false, ..Settings::default() };
+        let no_pistol = Settings { pistol_with_primary: false, ..cfg.clone() };
         assert_eq!(guns(&loadout_for(&no_pistol, &mine, RoundType::Rifle)), (some("weapon_m4a1_silencer"), None));
-        // Unknown picks fall back to the server's defaults.
+        // Unknown picks fall back to the server's guns.
         let bad = Prefs { rifle: Some("banana".into()), pistol: Some("knife".into()), ..Prefs::default() };
-        assert_eq!(rifle_of(&cfg, &bad), "weapon_ak47");
-        assert_eq!(pistol_of(&cfg, &bad), "weapon_usp_silencer");
+        assert_eq!(guns(&loadout_for(&cfg, &bad, RoundType::Rifle)), (some("weapon_famas"), some("weapon_p250")));
         assert_eq!(types_of(&cfg, &bad), cfg.default_types());
     }
 
