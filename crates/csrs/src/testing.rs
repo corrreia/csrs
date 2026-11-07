@@ -1855,6 +1855,13 @@ mod host_tests {
         Ok(())
     }
 
+    #[crate::command("double")]
+    fn double(ctx: &mut Ctx, args: Args) -> CmdResult {
+        let n: i32 = args.parse(0, "n")?;
+        ctx.reply(format!("{}", n * 2));
+        Ok(())
+    }
+
     #[crate::command("shout")]
     fn shout(ctx: &mut Ctx, _args: Args) -> CmdResult {
         ctx.print_all("hello all");
@@ -1891,6 +1898,18 @@ mod host_tests {
         let b = t.player("Bob");
         t.op(b);
         assert_eq!(t.command(b, "secret x"), ["the secret"]);
+    }
+
+    /// What `Args::req` and `Args::parse` say is in the caller's language.
+    #[test]
+    fn argument_errors_are_in_the_callers_language() {
+        let t = TestServer::start();
+        let a = t.player("Ana");
+        assert_eq!(t.command(a, "double 4"), ["8"]);
+        assert_eq!(t.command(a, "double"), ["error: missing argument <n>"]);
+        t.set_language(a, "portuguese");
+        assert_eq!(t.command(a, "double x"), ["error: <n> inválido: 'x'"]);
+        assert_eq!(t.console("double"), ["error: missing argument <n>"], "the console reads English");
     }
 
     /// A click whose payload doesn't encode is logged where it is made.

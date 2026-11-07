@@ -279,7 +279,8 @@ impl FromCall for crate::Args {
     fn from_call(call: &RawCall) -> Result<Self, Error> {
         let argv = if call.argv.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(call.argv, call.argc) } };
         let args: Vec<String> = argv.iter().skip(1).map(|s| unsafe { s.as_str() }.to_string()).collect();
-        Ok(crate::Args { args, raw: unsafe { call.arg_string.as_str() }.to_string() })
+        let caller = (call.caller_slot >= 0).then(|| crate::Player::from_slot(call.caller_slot));
+        Ok(crate::Args { args, raw: unsafe { call.arg_string.as_str() }.to_string(), caller })
     }
 }
 

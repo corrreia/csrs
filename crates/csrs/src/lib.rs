@@ -437,6 +437,8 @@ macro_rules! debug { ($($t:tt)*) => { $crate::__log($crate::__private::abi::LOG_
 pub struct Args {
     args: Vec<String>,
     raw: String,
+    /// Who typed it (`None`: the console), for the language of its errors.
+    caller: Option<Player>,
 }
 
 impl Args {
@@ -449,12 +451,19 @@ impl Args {
     pub fn get(&self, i: usize) -> Option<&str> {
         self.args.get(i).map(|s| s.as_str())
     }
-    /// Argument `i`, or an error mentioning `what` for the usage message.
+    /// Argument `i`, or an error mentioning `what` for the usage message (in
+    /// the caller's language).
     pub fn req(&self, i: usize, what: &str) -> Result<&str> {
-        self.get(i).ok_or_else(|| Error(format!("missing argument <{what}>")))
+        self.get(i).ok_or_else(|| self.error("args_missing", &[("what", what)]))
     }
+    /// Argument `i` parsed, or an error mentioning `what` (in the caller's language).
     pub fn parse<T: std::str::FromStr>(&self, i: usize, what: &str) -> Result<T> {
-        self.req(i, what)?.parse::<T>().map_err(|_| Error(format!("invalid <{what}>: '{}'", self.args[i])))
+        self.req(i, what)?.parse::<T>().map_err(|_| self.error("args_invalid", &[("what", what), ("value", &self.args[i])]))
+    }
+    /// The SDK's text `key` in the caller's language.
+    fn error(&self, key: &str, args: &[(&str, &str)]) -> Error {
+        let language = self.caller.map(|p| p.language()).unwrap_or_default();
+        Error(i18n::format(&i18n::builtin(&language, key).unwrap_or_else(|| key.to_string()), args))
     }
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.args.iter().map(|s| s.as_str())
