@@ -2,13 +2,16 @@
 //! its chat-menu fallback, the info panel (preset, your K/D and streak, the
 //! leaderboard, time to the next preset) and the `!menu` tiles.
 
+use csrs::modes;
 use csrs::prelude::*;
+use csrs::respawn;
+use csrs::stats::Session;
+use csrs::teams::stable_key;
 use csrs::ui::{self, Accent, Cell, Info, MenuEntry, Tile, Tone, Toast, Window, act};
-
 use csrs::weapons::{self, Category, Prefs, RANDOM};
 
 use crate::rules::{self, Preset};
-use crate::{K_STATS, NS, preset, preset_name, settings, stats};
+use crate::{K_STATS, NS, preset, preset_name, settings};
 
 /// Picture tiles per page (the kit shows 8).
 const TILES: usize = 8;
@@ -32,7 +35,7 @@ pub struct WView {
     pub page: usize,
 }
 
-/// What a click does (payload of `dm_ui`).
+/// What a click does (payload of `weapons_click`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UiAct {
     Tab(WTab),
@@ -57,7 +60,7 @@ fn t(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) -> String {
 }
 
 fn click(a: UiAct) -> ui::Action {
-    act("dm_ui", &a)
+    act("weapons_click", &a)
 }
 
 fn kit(ctx: &Ctx, p: Player) -> bool {
@@ -104,7 +107,7 @@ pub fn open_weapons(ctx: &Ctx, p: Player) {
 
 fn draw_window(ctx: &Ctx, p: Player, opening: bool) {
     let mut v = view(p);
-    if !v.open || !crate::active(ctx) {
+    if !v.open || !modes::is_on(ctx) {
         return;
     }
     if !opening && !ui::is_open(p) {
@@ -186,17 +189,17 @@ pub(crate) fn choose(ctx: &Ctx, p: Player, primary: bool, name: &str) -> Prefs {
     let mut prefs = Prefs::load(ctx, NS, p);
     prefs.set(None, primary, name);
     prefs.save(ctx, NS, p);
-    if p.is_alive() && crate::protected(p) {
+    if p.is_alive() && respawn::protected(ctx, p) {
         crate::equip(ctx, p, &settings(ctx));
     }
     prefs
 }
 
 #[handler]
-fn dm_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
+fn weapons_click(ctx: &mut Ctx, a: UiAct) -> Result<()> {
     let Some(p) = ctx.caller().player() else { return Ok(()) };
     let mut v = view(p);
-    if !crate::active(ctx) || !p.has_permission("deathmatch.use") {
+    if !modes::is_on(ctx) || !p.has_permission("deathmatch.use") {
         v.open = false;
         save_view(p, &v);
         ui::close(p);
@@ -220,7 +223,7 @@ fn dm_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
         }
         UiAct::Pick(primary, name) => {
             choose(ctx, p, primary, &name);
-            let when = t(ctx, p, if crate::protected(p) { "weapon_now" } else { "weapon_next" }, &[]);
+            let when = t(ctx, p, if respawn::protected(ctx, p) { "weapon_now" } else { "weapon_next" }, &[]);
             Toast::new(weapon_title(ctx, p, &name)).text(when).tone(Tone::Good).show(p);
             // Primary chosen: on to the pistol.
             if primary && v.tab == WTab::Primary {
@@ -240,9 +243,10 @@ fn dm_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
 
 /// The hub's Weapons tile.
 #[handler]
-fn dm_weapons_tile(ctx: &mut Ctx) {
+fn weapons_tile(ctx: &mut Ctx) {
     if let Some(p) = ctx.caller().player()
-        && crate::active(ctx)
+        && modes::is_on(ctx)
+        && p.has_permission("deathmatch.use")
     {
         open_weapons(ctx, p);
     }
@@ -256,7 +260,7 @@ fn chat_menu(ctx: &Ctx, p: Player, primary: bool) {
     let s = settings(ctx);
     let pr = preset(ctx);
     if !pr.choice() {
-        tell_random(ctx, p);
+        ctx.tell(p, "ui_random_preset", &[]);
         return;
     }
     let pool = if primary { pr.primaries(&s) } else { pr.secondaries(&s) };
@@ -271,7 +275,7 @@ fn chat_menu(ctx: &Ctx, p: Player, primary: bool) {
     let mut items = vec![(t(ctx, p, "ui_random", &[]), RANDOM.to_string())];
     items.extend(pool.iter().map(|n| (weapon_title(ctx, p, n), n.clone())));
     for (label, name) in items {
-        match menu.item(label, "dm_menu_pick", &(primary, name)) {
+        match menu.item(label, "menu_pick", &(primary, name)) {
             Ok(m) => menu = m,
             Err(_) => return,
         }
@@ -279,20 +283,16 @@ fn chat_menu(ctx: &Ctx, p: Player, primary: bool) {
     let _ = menu.show(p);
 }
 
-fn tell_random(ctx: &Ctx, p: Player) {
-    crate::tell(ctx, p, "ui_random_preset", &[]);
-}
-
 #[handler]
-fn dm_menu_pick(ctx: &mut Ctx, data: (bool, String)) {
+fn menu_pick(ctx: &mut Ctx, data: (bool, String)) {
     let Some(p) = ctx.caller().player() else { return };
-    if !crate::active(ctx) {
+    if !modes::is_on(ctx) {
         return;
     }
     let (primary, name) = data;
     choose(ctx, p, primary, &name);
-    let key = if crate::protected(p) { "weapon_set_now" } else { "weapon_set_next" };
-    crate::tell(ctx, p, key, &[("weapon", &weapon_title(ctx, p, &name))]);
+    let key = if respawn::protected(ctx, p) { "weapon_set_now" } else { "weapon_set_next" };
+    ctx.tell(p, key, &[("weapon", &weapon_title(ctx, p, &name))]);
     if primary {
         chat_menu(ctx, p, false);
     }
@@ -304,21 +304,21 @@ fn dm_menu_pick(ctx: &mut Ctx, data: (bool, String)) {
 
 fn info(ctx: &Ctx, p: Player) {
     let s = settings(ctx);
-    if !s.info_panel || !kit(ctx, p) || !crate::active(ctx) {
+    if !s.info_panel || !kit(ctx, p) || !modes::is_on(ctx) {
         return;
     }
-    let session = stats::Session::load(ctx, K_STATS);
-    let me = session.get(stats::key(p)).cloned().unwrap_or_default();
+    let session = Session::load(ctx, K_STATS);
+    let mine = stable_key(p);
+    let me = session.get(mine).cloned().unwrap_or_default();
     let pr = preset(ctx);
     let mut i = Info::new(t(ctx, p, "info_title", &[("preset", &preset_name(ctx, Some(p), pr))]))
         .accent(Accent::Red)
         .line(t(ctx, p, "info_mode", &[]), crate::mode_name(ctx, Some(p), crate::mode(ctx)))
-        .line(t(ctx, p, "info_you", &[]), t(ctx, p, "info_kd", &[("rank", &session.rank(stats::key(p)).map(|r| r.to_string()).unwrap_or_else(|| "-".into())), ("kills", &me.kills.to_string()), ("deaths", &me.deaths.to_string()), ("hs", &me.hs_percent().to_string())]))
+        .line(t(ctx, p, "info_you", &[]), t(ctx, p, "info_kd", &[("rank", &session.rank(mine).map(|r| r.to_string()).unwrap_or_else(|| "-".into())), ("kills", &me.kills.to_string()), ("deaths", &me.deaths.to_string()), ("hs", &me.hs_percent().to_string())]))
         .line(t(ctx, p, "info_streak", &[]), t(ctx, p, "info_streak_value", &[("streak", &me.streak.to_string()), ("best", &me.best_streak.to_string())]));
-    if crate::protected(p) {
+    if respawn::protected(ctx, p) {
         i = i.line_tone(t(ctx, p, "info_protected", &[]), t(ctx, p, "info_protected_value", &[]), Some(Tone::Good));
     }
-    let mine = stats::key(p);
     for (n, (k, st)) in session.top(s.info_top).into_iter().enumerate() {
         let tone = (k == mine).then_some(Tone::Info);
         i = i.line_tone(format!("{}. {}", n + 1, st.name), st.kills.to_string(), tone);
@@ -346,11 +346,6 @@ pub fn render_all(ctx: &Ctx) {
     }
 }
 
-/// Deathmatch started (or the map changed): draw everyone's panel.
-pub fn start(ctx: &Ctx) {
-    render_all(ctx);
-}
-
 /// Deathmatch ended: panels and windows away.
 pub fn stop(ctx: &Ctx) {
     for p in ctx.players().filter(|p| !p.is_bot()) {
@@ -370,9 +365,9 @@ pub fn stop(ctx: &Ctx) {
 
 #[menu_entries]
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
-    if !crate::active(ctx) {
+    if !modes::is_on(ctx) {
         // A game mode, not while another can't be interrupted (a match being played).
-        if csrs::modes::busy(ctx, &crate::own_key(ctx)).is_some() {
+        if modes::busy(ctx, &ctx.key()).is_some() {
             return Vec::new();
         }
         return vec![MenuEntry::action(t(ctx, p, "hub_dm", &[]), "dm").id("deathmatch").subtitle(t(ctx, p, "hub_dm_off", &[])).icon("deathmatch").mode().order(20)];
@@ -386,7 +381,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     };
     let mode = crate::mode_name(ctx, Some(p), crate::mode(ctx));
     vec![
-        MenuEntry::new(t(ctx, p, "hub_weapons", &[]), act("dm_weapons_tile", &()))
+        MenuEntry::new(t(ctx, p, "hub_weapons", &[]), act("weapons_tile", &()))
             .id("weapons")
             .subtitle(preset_name(ctx, Some(p), pr))
             .weapon(&pic)

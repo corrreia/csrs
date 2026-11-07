@@ -16,7 +16,8 @@ rotate on a timer, and a session scoreboard with kill streaks.
 - **Respawns**: back in the game `respawn_delay_secs` after dying (the plugin
   respawns the player, and `cfg/dm.cfg` turns on the game's own respawns as
   well). No round end, no money, no buying, no radar (all in `cfg/dm.cfg`;
-  `cfg/dm_exit.cfg` undoes it).
+  `cfg/dm_exit.cfg` sets back everything it and the mode and preset files
+  change, to the competitive values every bundled mode's exit file uses).
 - **Spawn points**: a random one that is not taken, at least
   `spawn_min_enemy_distance` from every enemy and not in an enemy's line of
   sight; if none qualifies, the free one farthest from the enemies. Source
@@ -139,12 +140,14 @@ maps with their counts, the conversion and the source's licence.
 - `editor.rs`: the spawn editor actions, and reading the map's custom spawns
   (data folder first, then the bundled `spawns/`).
 - `spawns/`: the bundled spawn points and their `SOURCES.md`.
-- `stats.rs`: session stats, streaks, leaderboard.
 - From the SDK: `csrs::weapons` (weapon catalog, pools, `Prefs`, `Loadout` +
   `give`, `refill`, `set_health`), `csrs::spawns` (map spawn entities, the
   per-map `SpawnFile`, `pick` away from enemies with `line_of_sight`,
-  `Markers`, `capture` / `teleport`), `csrs::cfgfile` (runs the cfg files,
-  built-in copy if one is deleted), `csrs::rng` and `csrs::modes`.
+  `Markers`, `capture` / `teleport`), `csrs::mapfile` (the data folder's
+  spawn file over the bundled one), `csrs::respawn` (respawns, spawn
+  protection), `csrs::stats` (session stats, streaks, leaderboard),
+  `csrs::cfgfile` (runs the cfg files, built-in copy if one is deleted),
+  `csrs::rng` and `csrs::modes`.
 
 ## Inspired by / credits
 
