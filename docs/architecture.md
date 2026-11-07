@@ -85,7 +85,7 @@ supervisor waiting on it; both sides refuse a page of another version.
 | `stopping` | runs `#[on_server_stopping]`, flushes stores, replies |
 | `load` / `unload` / `build` | loads a built plugin, unloads a deleted one, shows build state |
 | `quarantined` | unloads newly quarantined plugins, asks for released ones |
-| `status` | the supervisor's status, every 5 s (`cr_server`, `ctx.server().status()`) |
+| `status` | the supervisor's status (`csrs_ipc::status::Status`, the JSON of `GET /api/supervisor`), every 5 s (`cr_server`, `ctx.server().status()`) |
 
 The game is started with `$CSRS_DATA` (the instance folder) as the core's data
 root. Without `$CSRS_LINK` the core loads no plugins.
@@ -174,6 +174,12 @@ core's, forwarded over the link.
 - A plugin that uses async gets its own tokio runtime inside the plugin, shut
   down and joined before unload. Results come back with
   `ctx.post("handler", payload)`, queued for the next frame.
+- The core has one queue of work for the start of the next frame
+  (`state::later`): what players ask for (commands, menu picks, UI clicks,
+  so a slow plugin costs a slow frame instead of a kick), plugins' `post`s and
+  `run_command`s, and console lines logged on other threads. Work on the game
+  thread over `log::SLOW_MS` (half a tick) is logged, the host's and plugin
+  handlers' alike.
 
 ### Load, hot reload, unload
 
@@ -185,8 +191,9 @@ the supervisor sends load { key, lib, source }
        └─ any failure: the old version keeps running, the error is reported
     2. old: Unload handlers, shutdown (threads joined), its game-thread TLS
        destructors run
-    3. host: drop old registrations, register the new handler table, timers
-       find their handlers again by name
+    3. host: drop old registrations (`plugins::plugin_gone`, the one place
+       every per-plugin registry lets go), register the new handler table,
+       timers find their handlers again by name
     4. new: Load handlers (with `is_reload()`)
     5. dlclose the old copy; /proc/self/maps tells if it stayed mapped
 ```
@@ -200,6 +207,17 @@ the supervisor sends load { key, lib, source }
 - Dependencies decide load order; a missing or wrong-version required
   dependency keeps a plugin from loading, with the reason; a required plugin
   can't be unloaded by hand.
+- Each plugin the supervisor told about has one state besides the version it
+  runs (`plugins::Lifecycle`: found, compiling, failed, blocked, unloaded by
+  an admin); `cr_plugins` and `/api/plugins` show it.
+- A plugin can't be called by a name csrs uses where plugin names go:
+  `csrs`, `core` (the core's gamedata), the core's API routes (`server`,
+  `plugins`, `openapi.json`) and the namespaces of csrs's events (`server`,
+  `player`, `plugin`, `map`, `update`...). Such a plugin is blocked, with the
+  reason.
+- A button a plugin draws may run the host's `@csrs:` actions only for that
+  plugin (its actions, groups, its tile) or to move around the menu; one that
+  names another plugin's handler or answers the host's own forms is refused.
 
 ### State
 

@@ -30,11 +30,11 @@ lost in a crash, and keeps running while the game is down.
 | something plugins call | `crates/csrs-abi` (`HostApi`, a function **appended last**), `crates/csrs-core/src/host.rs` (`h_*`), the SDK wrapper in `crates/csrs`, the fake in `crates/csrs/src/testing.rs` (`t_*`) |
 | a new handler kind or attribute | `HandlerKind` in csrs-abi, the macro in `crates/csrs-macros`, its dispatch in the core |
 | the menu, generated forms, the UI kit | `crates/csrs-core/src/{hub,flow,actions}.rs`, `ui.rs` (entry points) and `ui/render.rs` (drawing); the wire format and the kit's vocabulary (pools, accents, tones, pictures) in `csrs-abi/src/ui.rs`, written to `addon/vocab.json` for the addon's generators; client side in `addon/` |
-| plugin loading, hot reload, dependencies, capabilities | `crates/csrs-core/src/plugins.rs`; manifests in `crates/csrs-build` |
+| plugin loading, hot reload, dependencies, capabilities | `crates/csrs-core/src/plugins.rs` (one `Lifecycle` per plugin; a new per-plugin registry lets go of a plugin in `plugin_gone`); manifests in `crates/csrs-build`, the build-info text in `csrs_abi::manifest::Build` |
 | permissions | `crates/csrs-perms` (pure Rust) |
 | process control, crashes, restarts, updates, builds, backups, API, events, extensions | `crates/csrs-server` (one main-loop thread owns `Sup`, everything else sends it events) |
 | a supervisor ↔ core message | `FromCore` / `ToCore` in `crates/csrs-ipc`, handled in `csrs-core/src/link.rs` and `csrs-server/src/supervisor/` |
-| a file both sides know, an event type, what extensions get | `crates/csrs-ipc` (`layout`, `event`, `api`) |
+| a file both sides know, an event type, the supervisor's status, what extensions get | `crates/csrs-ipc` (`layout`, `event`, `status`, `api`) |
 | an API route | its row in `csrs-server/src/routes.rs` (method, path, scopes, handler, description: auth and `/api/openapi.json` come from it) and its handler in `api.rs`; plugin routes come from actions |
 | gamedata checks and the feed | `crates/csrs-gamedata` |
 
@@ -42,7 +42,8 @@ lost in a crash, and keeps running while the game is down.
 
 - **The game thread never waits.** A link message out is queued, a message in
   is handled once per frame. Disk, network and builds belong in the
-  supervisor or on a background thread. More than about 240 ms spent on one
+  supervisor or on a background thread; work for the next frame goes through
+  the one queue, `state::later`. More than about 240 ms spent on one
   client's messages kicks that client (`NETWORK_DISCONNECT_OVERFLOW`). Watch
   the `slow:` warnings (`log::Timed`).
 - **The ABI is append-only.** Add `HostApi` functions at the end and keep
