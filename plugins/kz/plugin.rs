@@ -38,6 +38,7 @@ mod ui;
 mod util;
 
 use csrs::cfgfile;
+use csrs::modes::{self, OnMap};
 use csrs::schema::DamageTypes_t;
 use csrs::timer::ZoneEvent;
 use csrs::timer::game as pawns;
@@ -56,12 +57,8 @@ permissions! {
     "kz.records.admin" => { default: op, description: "Remove a player's times on a map" },
 }
 
-/// This plugin's key (its folder name) for `csrs::modes`.
-pub(crate) const ME: &str = "kz";
-
 const K_HINT_TIMER: &str = "tips_timer";
 const K_HINT_N: &str = "tips_n";
-const K_MAP_CHECK: &str = "map_check_timer";
 const HINTS: &[&str] = &["hint_1", "hint_2", "hint_3", "hint_4", "hint_5"];
 const HELP: &[&str] = &["help_1", "help_2", "help_3", "help_4"];
 
@@ -76,7 +73,7 @@ fn loaded(ctx: &mut Ctx) {
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    if csrs::modes::unloading_while_on(ctx) {
+    if modes::unloading_while_on(ctx) {
         leave(ctx);
         ctx.announce("msg_mode_off_unload", &[]);
     }
@@ -100,27 +97,20 @@ fn enter(ctx: &Ctx) -> Result<()> {
 }
 
 fn restart_hints(ctx: &Ctx, every_secs: u32) -> Result<()> {
-    if let Some(id) = ctx.kv().get::<TimerId>(K_HINT_TIMER) {
-        ctx.cancel(id);
-        ctx.kv().remove(K_HINT_TIMER);
-    }
+    ctx.cancel_kept_timer(K_HINT_TIMER);
     if every_secs > 0 {
-        let id = ctx.schedule_every(Duration::from_secs(every_secs.max(30) as u64), "kz_hint", &())?;
-        ctx.kv().set(K_HINT_TIMER, &id)?;
+        ctx.keep_timer(K_HINT_TIMER, ctx.schedule_every(Duration::from_secs(every_secs.max(30) as u64), "kz_hint", &()))?;
     }
     Ok(())
 }
 
 /// Leaves KZ mode. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         return false;
     }
     util::set_active(ctx, false);
-    if let Some(id) = ctx.kv().get::<TimerId>(K_HINT_TIMER) {
-        ctx.cancel(id);
-        ctx.kv().remove(K_HINT_TIMER);
-    }
+    ctx.cancel_kept_timer(K_HINT_TIMER);
     for p in ctx.players() {
         if let Some(pawn) = pawns::live_pawn(p)
             && pawn.move_type() != csrs::schema::MoveType_t::MOVETYPE_WALK
@@ -148,7 +138,7 @@ fn print_help(ctx: &Ctx) {
 /// (Another running game mode: csrs asks before stopping it, and refuses while it's busy.)
 #[action(mode, group = "mode", permission = "kz.toggle", image = "i-exojump", order = 1, title = "Start KZ", confirm = "Start KZ mode for everyone?")]
 fn kz(ctx: &mut Ctx) -> Result<String> {
-    if util::active(ctx) {
+    if modes::is_on(ctx) {
         return Err(ctx.tr("err_already_active", &[]).into());
     }
     enter(ctx)?;
@@ -171,11 +161,8 @@ fn kzoff(ctx: &mut Ctx) -> Result<String> {
 
 #[handler]
 fn kz_hint(ctx: &mut Ctx) -> Result<()> {
-    if !util::active(ctx) {
-        if let Some(id) = ctx.kv().get::<TimerId>(K_HINT_TIMER) {
-            ctx.cancel(id);
-            ctx.kv().remove(K_HINT_TIMER);
-        }
+    if !modes::is_on(ctx) {
+        ctx.cancel_kept_timer(K_HINT_TIMER);
         return Ok(());
     }
     let n = ctx.kv().incr(K_HINT_N)?;
@@ -185,7 +172,7 @@ fn kz_hint(ctx: &mut Ctx) -> Result<()> {
 
 #[handler]
 fn kz_noblock_all(ctx: &mut Ctx) {
-    if util::active(ctx) {
+    if modes::is_on(ctx) {
         for p in ctx.players() {
             game::apply_noblock(ctx, p);
         }
@@ -197,38 +184,9 @@ fn kz_noblock_all(ctx: &mut Ctx) {
 // ---------------------------------------------------------------------------
 
 fn schedule_map_check(ctx: &Ctx) {
-    if let Some(id) = ctx.kv().get::<TimerId>(K_MAP_CHECK) {
-        ctx.cancel(id);
-    }
     let delay = config::get(ctx).map_start_delay_secs.clamp(0.0, 60.0);
-    match ctx.schedule_in(Duration::from_secs_f32(delay), "kz_map_check", &()) {
-        Ok(id) => {
-            if let Err(e) = ctx.kv().set(K_MAP_CHECK, &id) {
-                warn!("kz: map check timer: {}", e.message());
-            }
-        }
-        Err(e) => warn!("kz: map check timer (the map's settings aren't applied): {}", e.message()),
-    }
-}
-
-/// What to do once a map has started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MapAction {
-    Nothing,
-    /// Start KZ mode (a climb map, auto start on).
-    Start,
-    /// KZ stays on: run the enter cfg again (the map's configs may have changed things).
-    Reapply,
-    /// Not a climb map: leave KZ mode.
-    Stop,
-}
-
-pub fn map_action(active: bool, climb_map: bool, auto_start: bool, stop_on_other_maps: bool) -> MapAction {
-    match (active, climb_map) {
-        (true, false) if stop_on_other_maps => MapAction::Stop,
-        (true, _) => MapAction::Reapply,
-        (false, true) if auto_start => MapAction::Start,
-        _ => MapAction::Nothing,
+    if let Err(e) = modes::map_ready(ctx, Duration::from_secs_f32(delay), "kz_map_check") {
+        warn!("kz: map check timer (the map's settings aren't applied): {}", e.message());
     }
 }
 
@@ -243,25 +201,20 @@ fn map_started(ctx: &mut Ctx) {
 
 #[handler]
 fn kz_map_check(ctx: &mut Ctx) -> Result<()> {
-    ctx.kv().remove(K_MAP_CHECK);
     let cfg = config::get(ctx);
     let map = ctx.map_name();
-    match map_action(util::active(ctx), cfg.is_climb_map(&map), cfg.auto_start, cfg.stop_on_other_maps) {
-        MapAction::Nothing => {}
-        // Not an action: end idle modes ourselves, never a busy one (a match being played).
-        MapAction::Start => match csrs::modes::take_over(ctx, ME, "kz starting") {
-            Ok(()) => {
-                enter(ctx)?;
-                ctx.announce("msg_mode_auto", &[("map", &map)]);
-                print_help(ctx);
-            }
-            Err(busy) => info!("kz: not starting on {map}: {} is busy", busy),
-        },
-        MapAction::Reapply => {
+    match modes::on_map(ctx, cfg.is_climb_map(&map), cfg.auto_start, !cfg.stop_on_other_maps) {
+        OnMap::Nothing => {}
+        OnMap::Start => {
+            enter(ctx)?;
+            ctx.announce("msg_mode_auto", &[("map", &map)]);
+            print_help(ctx);
+        }
+        OnMap::Reapply => {
             enter(ctx)?;
             ctx.announce("msg_mode_still_on", &[]);
         }
-        MapAction::Stop => {
+        OnMap::Leave => {
             leave(ctx);
             ctx.announce("msg_mode_off_map", &[("map", &map)]);
         }
@@ -276,13 +229,13 @@ fn kz_map_check(ctx: &mut Ctx) -> Result<()> {
 /// Is KZ mode on?
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(util::active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 /// Busy only with `busy_while_running` and someone's timer running.
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    let busy = util::active(ctx) && config::get(ctx).busy_while_running && ctx.players().any(|p| player::running(p).is_some());
+    let busy = modes::is_on(ctx) && config::get(ctx).busy_while_running && ctx.players().any(|p| player::running(p).is_some());
     Ok(busy)
 }
 
@@ -290,8 +243,7 @@ fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
     if leave(ctx) {
-        let reason = if reason.trim().is_empty() { "-".to_string() } else { reason.trim().to_string() };
-        ctx.announce("msg_mode_off_reason", &[("reason", &reason)]);
+        ctx.announce("msg_mode_off_reason", &[("reason", reason.trim())]);
     }
     Ok(true)
 }
@@ -299,7 +251,7 @@ fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
 /// `kz::is_active(()) -> bool`
 #[export]
 fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(util::active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 // ---------------------------------------------------------------------------
@@ -308,7 +260,7 @@ fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 
 /// A timer button pressed or trigger touched: the zone event it is.
 fn entity_zone(ctx: &Ctx, out: &Output, event: fn(csrs::timer::ZoneKind) -> ZoneEvent) {
-    if util::active(ctx)
+    if modes::is_on(ctx)
         && let Some((p, kind)) = pawns::output_zone(out, |name| game::entity_kind(ctx, name))
     {
         game::zone_event(ctx, p, event(kind));
@@ -339,7 +291,7 @@ fn trigger_left(ctx: &mut Ctx, out: Output) -> HookResult {
 
 #[on_tick]
 fn tick(ctx: &mut Ctx) {
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         return;
     }
     let cfg = config::get(ctx);
@@ -380,7 +332,7 @@ fn tick(ctx: &mut Ctx) {
 
 #[event]
 fn on_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
-    if util::active(ctx)
+    if modes::is_on(ctx)
         && let Some(p) = ev.userid()
     {
         game::stop_timer(ctx, p, Some("msg_stopped_death"));
@@ -391,7 +343,7 @@ fn on_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
 
 #[event]
 fn on_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) {
-    if util::active(ctx)
+    if modes::is_on(ctx)
         && let Some(p) = ev.userid()
     {
         let key = if ev.team() == Team::Spectator as i32 { "msg_stopped_spectate" } else { "msg_stopped_team" };
@@ -401,7 +353,7 @@ fn on_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) {
 
 #[event]
 fn on_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let Some(p) = ev.userid() else { return Ok(()) };
@@ -415,7 +367,7 @@ fn on_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
 
 #[handler]
 fn kz_spawned(ctx: &mut Ctx, slot: i32) {
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         return;
     }
     let p = Player::from_slot(slot);
@@ -439,7 +391,7 @@ fn connected(ctx: &mut Ctx, p: Player) {
 
 #[on_take_damage]
 fn no_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
-    if dmg.victim.classname() != "player" || !util::active(ctx) || !config::get(ctx).block_damage {
+    if dmg.victim.classname() != "player" || !modes::is_on(ctx) || !config::get(ctx).block_damage {
         return HookResult::Continue;
     }
     // Other players and falls; the map's own hazards (trigger_hurt resets) still work.
@@ -455,7 +407,7 @@ mod tests {
     use csrs::testing::TestServer;
     use csrs::timer::ZoneEvent;
 
-    use super::{MapAction, map_action};
+    use csrs::modes::{self, OnMap};
 
     #[test]
     fn translations() {
@@ -474,26 +426,22 @@ mod tests {
         assert!(lang.missing(super::HELP.iter().chain(super::HINTS).copied()).is_empty());
     }
 
-    /// Everything the enter cfg sets, the exit cfg sets back (commands
-    /// without a value aside; bots aren't added back).
+    /// Everything the enter cfg sets, the exit cfg sets back (bots aren't added back).
     #[test]
     fn exit_cfg_undoes_enter_cfg() {
-        let name = |l: &String| l.split_whitespace().next().unwrap_or_default().to_string();
-        let exit: Vec<String> = csrs::cfgfile::parse(include_str!("cfg/kz_exit.cfg")).iter().map(name).collect();
-        for l in csrs::cfgfile::parse(include_str!("cfg/kz.cfg")).iter().filter(|l| l.split_whitespace().count() > 1) {
-            let n = name(l);
-            assert!(n == "bot_quota" || exit.contains(&n), "kz_exit.cfg doesn't reset {n}");
-        }
+        assert_eq!(csrs::cfgfile::not_restored(&[include_str!("cfg/kz.cfg")], include_str!("cfg/kz_exit.cfg"), &["bot_quota"]), Vec::<String>::new());
     }
 
     #[test]
     fn map_changes() {
-        assert_eq!(map_action(false, true, true, true), MapAction::Start);
-        assert_eq!(map_action(false, true, false, true), MapAction::Nothing);
-        assert_eq!(map_action(false, false, true, true), MapAction::Nothing);
-        assert_eq!(map_action(true, true, true, true), MapAction::Reapply);
-        assert_eq!(map_action(true, false, true, true), MapAction::Stop);
-        assert_eq!(map_action(true, false, true, false), MapAction::Reapply);
+        // (active, climb map, auto_start, stop_on_other_maps), as kz_map_check asks.
+        let on_map = |active, climb, auto_start, stop: bool| modes::decide(active, climb, auto_start, !stop);
+        assert_eq!(on_map(false, true, true, true), OnMap::Start);
+        assert_eq!(on_map(false, true, false, true), OnMap::Nothing);
+        assert_eq!(on_map(false, false, true, true), OnMap::Nothing);
+        assert_eq!(on_map(true, true, true, true), OnMap::Reapply);
+        assert_eq!(on_map(true, false, true, true), OnMap::Leave);
+        assert_eq!(on_map(true, false, true, false), OnMap::Reapply);
     }
 
     #[test]
@@ -506,7 +454,7 @@ mod tests {
         let out = t.action(admin, "kz", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "sv_autobunnyhopping 0"), "the enter cfg ran");
-        assert!(t.run(|ctx| super::util::active(ctx)));
+        assert!(t.run(|ctx| modes::is_on(ctx)));
         assert!(!t.action(admin, "kz", &[]).ok, "already on");
         let out = t.action(admin, "kzoff", &[]);
         assert!(out.ok, "{}", out.message);
@@ -520,10 +468,10 @@ mod tests {
         let _p = t.player("Climber");
         t.change_map("kz_grotto");
         t.advance(4.0);
-        assert!(t.run(|ctx| super::util::active(ctx)), "auto start on kz_ maps");
+        assert!(t.run(|ctx| modes::is_on(ctx)), "auto start on kz_ maps");
         t.change_map("de_dust2");
         t.advance(4.0);
-        assert!(!t.run(|ctx| super::util::active(ctx)), "off again on other maps");
+        assert!(!t.run(|ctx| modes::is_on(ctx)), "off again on other maps");
     }
 
     #[test]
@@ -534,7 +482,7 @@ mod tests {
         assert!(t.action(admin, "kz", &[]).ok);
         let stopped = t.run(|ctx| super::mode_stop(ctx, "test".into()).unwrap());
         assert!(stopped);
-        assert!(!t.run(|ctx| super::util::active(ctx)));
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
     }
 
     /// A run finished at the map's end: times, PRO/TP boards, records and the event.
@@ -547,7 +495,7 @@ mod tests {
         t.op(admin);
         t.change_map("kz_test");
         t.advance(4.0);
-        assert!(t.run(|ctx| super::util::active(ctx)));
+        assert!(t.run(|ctx| modes::is_on(ctx)));
         t.take_printed();
         let start = |p: Player, teleports: u32| {
             t.run(|ctx| {

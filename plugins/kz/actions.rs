@@ -48,7 +48,7 @@ fn go_to(p: Player, pawn: csrs::schema::CCSPlayerPawn, to: Spot, remember_undo: 
 // ---------------------------------------------------------------------------
 
 /// Save a checkpoint where you stand.
-#[action(group = "run", permission = "kz.use", image = "i-map_onmap", order = 1, player_only, aliases = "checkpoint", when = "crate::util::active")]
+#[action(group = "run", permission = "kz.use", image = "i-map_onmap", order = 1, player_only, aliases = "checkpoint", when = "csrs::modes::is_on")]
 fn cp(ctx: &mut Ctx) -> Result<String> {
     let p = kz_player(ctx)?;
     let pawn = alive(ctx, p)?;
@@ -72,7 +72,7 @@ fn cp(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Teleport to your current checkpoint (makes the run a TP run).
-#[action(group = "run", permission = "kz.use", image = "i-map_direction_indicator", order = 2, player_only, close, aliases = "gocheck", when = "crate::util::active")]
+#[action(group = "run", permission = "kz.use", image = "i-map_direction_indicator", order = 2, player_only, close, aliases = "gocheck", when = "csrs::modes::is_on")]
 fn tp(ctx: &mut Ctx) -> Result<String> {
     let p = kz_player(ctx)?;
     let pawn = alive(ctx, p)?;
@@ -95,19 +95,19 @@ fn step(ctx: &mut Ctx, forward: bool) -> Result<String> {
 }
 
 /// Teleport to the checkpoint before the current one.
-#[action(group = "run", permission = "kz.use", image = "i-map_direction_indicator", order = 3, player_only, close, aliases = "prevcp", when = "crate::util::active")]
+#[action(group = "run", permission = "kz.use", image = "i-map_direction_indicator", order = 3, player_only, close, aliases = "prevcp", when = "csrs::modes::is_on")]
 fn prev(ctx: &mut Ctx) -> Result<String> {
     step(ctx, false)
 }
 
 /// Teleport to the checkpoint after the current one.
-#[action(group = "run", permission = "kz.use", image = "i-map_direction_indicator", order = 4, player_only, close, aliases = "nextcp", when = "crate::util::active")]
+#[action(group = "run", permission = "kz.use", image = "i-map_direction_indicator", order = 4, player_only, close, aliases = "nextcp", when = "csrs::modes::is_on")]
 fn next(ctx: &mut Ctx) -> Result<String> {
     step(ctx, true)
 }
 
 /// Go back to where you were before your last teleport.
-#[action(group = "run", permission = "kz.use", image = "i-voterestartmatch", order = 5, player_only, close, aliases = "undotp", when = "crate::util::active")]
+#[action(group = "run", permission = "kz.use", image = "i-voterestartmatch", order = 5, player_only, close, aliases = "undotp", when = "csrs::modes::is_on")]
 fn undo(ctx: &mut Ctx) -> Result<String> {
     let p = kz_player(ctx)?;
     let pawn = alive(ctx, p)?;
@@ -124,7 +124,7 @@ fn undo(ctx: &mut Ctx) -> Result<String> {
 // ---------------------------------------------------------------------------
 
 /// Pause your timer (frozen in place), or resume it.
-#[action(group = "run", permission = "kz.use", image = "i-timer", order = 6, player_only, aliases = "resume", when = "crate::util::active")]
+#[action(group = "run", permission = "kz.use", image = "i-timer", order = 6, player_only, aliases = "resume", when = "csrs::modes::is_on")]
 fn pause(ctx: &mut Ctx) -> Result<String> {
     let p = kz_player(ctx)?;
     let pawn = alive(ctx, p)?;
@@ -157,7 +157,7 @@ fn pause(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Back to the start (where you last started), timer off until you start again.
-#[action(group = "run", permission = "kz.use", image = "i-voterestartmatch", order = 7, player_only, aliases = "restart,start", close, when = "crate::util::active")]
+#[action(group = "run", permission = "kz.use", image = "i-voterestartmatch", order = 7, player_only, aliases = "restart,start", close, when = "csrs::modes::is_on")]
 fn r(ctx: &mut Ctx) -> Result<String> {
     let p = kz_player(ctx)?;
     game::stop_timer(ctx, p, None);
@@ -184,7 +184,7 @@ fn r(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Stop your timer.
-#[action(group = "run", permission = "kz.use", image = "i-emptyclock", order = 8, player_only, aliases = "stoptimer", when = "crate::util::active")]
+#[action(group = "run", permission = "kz.use", image = "i-emptyclock", order = 8, player_only, aliases = "stoptimer", when = "csrs::modes::is_on")]
 fn stop(ctx: &mut Ctx) -> Result<String> {
     let p = kz_player(ctx)?;
     if !game::stop_timer(ctx, p, None) {
@@ -194,7 +194,7 @@ fn stop(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Fly through walls (toggle). Stops your timer.
-#[action(group = "run", permission = "kz.use", image = "i-exojump", order = 9, player_only, close, aliases = "noclip", when = "crate::util::active")]
+#[action(group = "run", permission = "kz.use", image = "i-exojump", order = 9, player_only, close, aliases = "noclip", when = "csrs::modes::is_on")]
 fn nc(ctx: &mut Ctx) -> Result<String> {
     let p = kz_player(ctx)?;
     if !config::get(ctx).allow_noclip {
@@ -215,7 +215,7 @@ fn nc(ctx: &mut Ctx) -> Result<String> {
 // ---------------------------------------------------------------------------
 
 /// Show or hide your timer and speed display.
-#[action(group = "me", permission = "kz.use", image = "i-photo_timer", order = 20, player_only, when = "crate::util::active")]
+#[action(group = "me", permission = "kz.use", image = "i-photo_timer", order = 20, player_only, when = "csrs::modes::is_on")]
 fn kzhud(ctx: &mut Ctx) -> Result<String> {
     let p = kz_player(ctx)?;
     let on = !course::hud_on(p);
@@ -227,7 +227,7 @@ fn kzhud(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Turn your jump stats messages on or off.
-#[action(group = "me", permission = "kz.use", image = "i-pet_activity_jump", order = 21, player_only, aliases = "jumpstats", when = "crate::util::active")]
+#[action(group = "me", permission = "kz.use", image = "i-pet_activity_jump", order = 21, player_only, aliases = "jumpstats", when = "csrs::modes::is_on")]
 fn ljstats(ctx: &mut Ctx) -> Result<String> {
     let p = kz_player(ctx)?;
     let mut prefs = player::prefs(p);
@@ -357,7 +357,7 @@ fn kzzone(
     #[param(title = "Corner", choices = "1,2")] point: u32,
     #[param(title = "Course", desc = "0 = main course, 1.. = bonus", default = "0", min = 0)] course: u32,
 ) -> Result<String> {
-    let p = ctx.caller().player().ok_or_else(|| Error::msg(""))?;
+    let p = ctx.caller().player_only();
     let kind = zone_kind(ctx, &zone, course)?;
     let key = zone_key(kind).0;
     let here = pawns::position(p).ok_or_else(|| ctx.tr("err_must_be_alive", &[]))?;
