@@ -22,7 +22,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_void};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use csrs_abi::manifest::{self as mf, CAP_HOOKS, DependencyStatus, PluginStatus};
 use csrs_abi::{ABI_VERSION, ENTRY_SYMBOL, EntryFn, HandlerFn, HandlerKind, HostApi, PluginDescriptor, RawCall, Str};
@@ -540,8 +539,7 @@ fn open(key: &str, lib: &Path) -> Result<Opened, OpenError> {
     .ok_or("core not initialized")?;
     std::fs::create_dir_all(&loaded_dir).map_err(|e| e.to_string())?;
     // Unique name per load: dlopen of a path that is still mapped would return the old copy.
-    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let lib_path = loaded_dir.join(format!("{key}-{stamp}-{counter}.so"));
+    let lib_path = loaded_dir.join(format!("{key}-{}-{counter}.so", csrs_util::time::unix_ms()));
     std::fs::copy(lib, &lib_path).map_err(|e| format!("copy {}: {e}", lib.display()))?;
     let c = CString::new(lib_path.to_string_lossy().as_bytes()).unwrap();
     let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
@@ -978,20 +976,25 @@ fn rebuild_caches(core: &mut Core) {
     }
 }
 
+/// The files mapped into this process (`/proc/self/maps`).
+fn mapped_files() -> HashSet<PathBuf> {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    maps.lines().filter_map(|l| l.find('/').map(|i| l[i..].trim_end_matches(" (deleted)"))).map(PathBuf::from).collect()
+}
+
 pub fn is_mapped(path: &Path) -> bool {
-    let needle = path.to_string_lossy();
-    std::fs::read_to_string("/proc/self/maps").map(|m| m.lines().any(|l| l.ends_with(needle.as_ref()))).unwrap_or(false)
+    mapped_files().contains(path)
 }
 
 /// Deletes the copies of plugin libraries left in cache/loaded by a process
 /// that didn't unload its plugins (a crash, a kill); the ones mapped stay.
 pub fn clean_loaded(loaded_dir: &Path) {
     let Ok(rd) = std::fs::read_dir(loaded_dir) else { return };
-    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    let mapped = mapped_files();
     let (mut n, mut bytes) = (0, 0u64);
     for e in rd.flatten() {
         let p = e.path();
-        if p.extension().is_some_and(|x| x == "so") && !maps.contains(p.to_string_lossy().as_ref()) {
+        if p.extension().is_some_and(|x| x == "so") && !mapped.contains(&p) {
             bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
             if std::fs::remove_file(&p).is_ok() {
                 n += 1;
@@ -1005,18 +1008,7 @@ pub fn clean_loaded(loaded_dir: &Path) {
 
 /// Number of plugin libraries under cache/loaded still mapped into the process.
 pub fn mapped_plugin_libraries(loaded_dir: &Path) -> usize {
-    let needle = loaded_dir.to_string_lossy();
-    std::fs::read_to_string("/proc/self/maps")
-        .map(|m| {
-            let mut set = HashSet::new();
-            for l in m.lines() {
-                if let Some(pos) = l.find(needle.as_ref()) {
-                    set.insert(l[pos..].to_string());
-                }
-            }
-            set.len()
-        })
-        .unwrap_or(0)
+    mapped_files().iter().filter(|p| p.starts_with(loaded_dir)).count()
 }
 
 static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1068,6 +1060,14 @@ pub fn reload_all() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapped_files_are_read_from_proc() {
+        let exe = std::env::current_exe().unwrap().canonicalize().unwrap();
+        assert!(is_mapped(&exe), "the test binary itself");
+        assert!(!is_mapped(Path::new("/no/such/lib.so")));
+        assert!(mapped_plugin_libraries(exe.parent().unwrap()) >= 1, "counted by folder");
+    }
 
     unsafe extern "C" fn nothing() {}
 

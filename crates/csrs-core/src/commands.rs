@@ -228,7 +228,7 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
         primary
     } else {
         let all: Vec<Command> = std::iter::once(primary.clone()).chain(alternates).collect();
-        let is_mode = |c: &Command| with_core(|core| core.plugins.handler(&c.plugin_key, HandlerKind::Export, csrs_abi::MODE_ACTIVE_EXPORT).is_some()).unwrap_or(false);
+        let is_mode = |c: &Command| with_core(|core| crate::modes::is_mode(core, &c.plugin_key)).unwrap_or(false);
         all.iter().find(|c| crate::modes::is_active(&c.plugin_key)).or_else(|| all.iter().find(|c| !is_mode(c))).cloned().unwrap_or(primary)
     };
     let Some((cmd, allowed)) = with_core(|c| {

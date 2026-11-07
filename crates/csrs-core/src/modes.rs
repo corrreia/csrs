@@ -43,9 +43,14 @@ pub fn stop(key: &str, reason: &str) -> bool {
     ask(key, MODE_STOP_EXPORT, &rmp_serde::to_vec_named(reason).expect("text always encodes")).unwrap_or(false)
 }
 
-/// Loaded mode plugins (they export `mode_active`) other than `except`.
+/// Is `key` a mode plugin (it exports `mode_active`)? Call it inside `with_core`.
+pub fn is_mode(c: &crate::state::Core, key: &str) -> bool {
+    c.plugins.handler(key, csrs_abi::HandlerKind::Export, MODE_ACTIVE_EXPORT).is_some()
+}
+
+/// Loaded mode plugins other than `except`.
 fn modes_except(except: &str) -> Vec<String> {
-    with_core(|c| c.plugins.loaded.iter().filter(|p| p.key != except && c.plugins.handler(&p.key, csrs_abi::HandlerKind::Export, MODE_ACTIVE_EXPORT).is_some()).map(|p| p.key.clone()).collect()).unwrap_or_default()
+    with_core(|c| c.plugins.loaded.iter().filter(|p| p.key != except && is_mode(c, &p.key)).map(|p| p.key.clone()).collect()).unwrap_or_default()
 }
 
 /// The running mode of a plugin other than `me`, if any.

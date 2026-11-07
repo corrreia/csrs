@@ -305,9 +305,7 @@ pub fn command(logs: &std::path::Path) -> String {
 /// Identity of a library file (size and modification time), to tell whether a
 /// report's frames still match it.
 fn file_id(path: &std::path::Path) -> Option<String> {
-    let m = std::fs::metadata(path).ok()?;
-    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    Some(format!("{}-{t}", m.len()))
+    csrs_util::fs::stamp(path).map(|s| format!("{}-{}", s.len, s.modified_ns / 1_000_000_000))
 }
 
 /// The csrs.so this code is in.
