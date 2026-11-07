@@ -24,17 +24,22 @@ player's own: they stay through deaths and rounds until changed.
 | `!beacon <players>` | `fun.beacon` | A ring in the player's team colour that grows around their feet, and a beep every `beacon_interval`, so everyone finds them. Again to stop. |
 | `!slap <players> [damage]` | `fun.slap` | A push in a random direction and upward, a sound, and `damage` (default `slap_damage`, 0). Enough damage kills; god mode takes none. |
 | `!freeze <players>` | `fun.freeze` | They can't move (they can still look and shoot). Again to let go. |
-| `!speed <players> <multiplier>` | `fun.speed` | Run speed, between `min_speed` and `max_speed`; 1 is normal. |
+| `!speed <players> <multiplier>` (`!setspeed`) | `fun.speed` | Run speed, between `min_speed` and `max_speed`; 1 is normal. |
 | `!gravity <players> <multiplier>` | `fun.gravity` | Gravity, between `min_gravity` and `max_gravity`; 1 is normal. |
-| `!noclip <players>` | `fun.noclip` | Fly through walls. Again to stop. |
+| `!noclip <players>` (`!setnoclip`) | `fun.noclip` | Fly through walls. Again to stop. |
 | `!god <players>` | `fun.god` | No damage. Again to stop. |
 
 They are in `!menu` under Admin, "Fun commands", and on each player's page
 in the menu's "Players". The toggles switch a group together: on for everyone
 unless they all have it already. These effects end when the player dies and,
-with `round_reset` (on by default), when a round starts. In practice, KZ and
-bhop modes the mode's own `!god`, `!noclip` and `!speed` win while the mode
-runs; the menu still reaches these.
+with `round_reset` (on by default), when a round starts.
+
+`!speed` and `!noclip` are also names of movement modes: bhop's `!speed`
+(the player's speedometer) and kz's `!noclip` (`!nc`). The core gives a name
+several plugins have to the mode that is running, so while bhop or kz runs,
+`!speed` / `!noclip` are theirs; `!setspeed` and `!setnoclip` always reach
+these commands, and so does the menu. Without a running mode, `!speed` is
+this plugin's (bhop players with `speedometer_outside_mode` use `!speedo`).
 
 ## Settings
 
