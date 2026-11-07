@@ -100,7 +100,9 @@ pub const OVERLAY_COLS: usize = 6;
 pub const OVERLAY_PLACES: [&str; 9] = ["tl", "t", "tr", "l", "c", "r", "bl", "b", "br"];
 pub const OVERLAY_PLACE_DEFAULT: &str = "c";
 /// Overlay widths (their sizes are the addon's).
-pub const OVERLAY_WIDTHS: [&str; 4] = ["s", "m", "l", "xl"];
+pub const OVERLAY_WIDTHS: [&str; 4] = ["s", "m", "l", OVERLAY_WIDTH_WIDE];
+/// The widest overlay, wider than any window.
+pub const OVERLAY_WIDTH_WIDE: &str = "xl";
 pub const OVERLAY_WIDTH_DEFAULT: &str = "m";
 /// Flow units in a full row of blocks: a fraction width (`w-1/2`) becomes a
 /// share of these (`fw-30`).

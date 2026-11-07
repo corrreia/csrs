@@ -303,7 +303,7 @@ impl Image {
 // Window
 // ---------------------------------------------------------------------------
 
-/// A tile with a picture (4 per line, 8 in all): maps, weapons, modes.
+/// A tile with a picture ([`TILES_PER_LINE`] per line, [`TILES`] in all): maps, weapons, modes.
 #[derive(Debug, Clone, Default)]
 pub struct Tile(spec::Tile);
 
@@ -355,7 +355,7 @@ impl Tile {
 }
 
 /// A list row: optional picture, title, subtitle, meta text on the right, a click
-/// action and up to two buttons.
+/// action and up to [`ROW_ACTIONS`] buttons.
 #[derive(Debug, Clone, Default)]
 pub struct Row(spec::Row);
 
@@ -445,9 +445,9 @@ impl Cell {
     }
 }
 
-/// A column of the window's board: a heading, up to 3 picture buttons
-/// ([`Tile`]s, shown whole with their caption) and a line at the bottom. Up to
-/// 4 columns side by side: a loadout per round type, a team per column.
+/// A column of the window's board: a heading, up to [`COLUMN_ITEMS`] picture
+/// buttons ([`Tile`]s, shown whole with their caption) and a line at the
+/// bottom. Up to [`COLUMNS`] side by side: a loadout per round type, a team per column.
 #[derive(Debug, Clone, Default)]
 pub struct Column(spec::Column);
 
@@ -507,7 +507,8 @@ impl Column {
 /// `mb-*`, `justify-*` and `items-*`.
 ///
 /// A row is shared by weight: blocks without a width split it equally,
-/// fractions take their part (a lone `w-1/2` is half the row). 10 rows of 6.
+/// fractions take their part (a lone `w-1/2` is half the row). [`BLOCK_ROWS`]
+/// rows of [`BLOCK_COLS`].
 /// Players with an older copy of the addon see the blocks as list rows.
 #[derive(Debug, Clone, Default)]
 pub struct Block(spec::Block);
@@ -674,17 +675,17 @@ impl Window {
         self.0.tile_style = TILE_CARDS.into();
         self
     }
-    /// A segment of the small switch in the header (up to 3: "T" / "CT").
+    /// A segment of the small switch in the header (up to [`SWITCHES`]: "T" / "CT").
     pub fn switch(mut self, label: impl Into<String>, active: bool, a: Action) -> Window {
         self.0.switch.push(spec::Tab { label: label.into(), active, action: Some(a) });
         self
     }
-    /// A column of the board (up to 4, side by side, after the tiles).
+    /// A column of the board (up to [`COLUMNS`], side by side, after the tiles).
     pub fn column(mut self, c: Column) -> Window {
         self.0.columns.push(c.0);
         self
     }
-    /// A row of blocks (up to 6; up to 10 rows), with the row's own utility
+    /// A row of blocks (up to [`BLOCK_COLS`]; up to [`BLOCK_ROWS`] rows), with the row's own utility
     /// classes ("" = none): `gap-4`, `mt-6`, `justify-center`. See [`Block`].
     pub fn blocks(mut self, class: &str, blocks: impl IntoIterator<Item = Block>) -> Window {
         self.0.blocks.push(BlockRow { class: class.trim().into(), blocks: blocks.into_iter().map(|b| b.0).collect() });
@@ -742,7 +743,7 @@ impl Window {
         self.0.rows.extend(rows.into_iter().map(|r| r.0));
         self
     }
-    /// A line of up to 4 buttons, with an optional heading ("" = none).
+    /// A line of up to [`GRID_COLS`] buttons (up to [`GRID_ROWS`] lines), with an optional heading ("" = none).
     pub fn grid(mut self, heading: impl Into<String>, cells: impl IntoIterator<Item = Cell>) -> Window {
         self.0.grid.push(GridRow { title: heading.into(), cells: cells.into_iter().map(|c| c.0).collect(), ..Default::default() });
         self
@@ -789,8 +790,9 @@ pub enum Place {
 }
 
 /// Blocks outside the window, anywhere on screen: a scoreboard, a round
-/// timer, a side menu, a widget that stays up while playing. Up to 6 rows of
-/// 6 [`Block`]s, styled the same way. Three can be up at once for a player,
+/// timer, a side menu, a widget that stays up while playing. Up to
+/// [`OVERLAY_ROWS`] rows of [`OVERLAY_COLS`] [`Block`]s, styled the same way.
+/// [`OVERLAY_SLOTS`] can be up at once for a player,
 /// independent of the window: showing one replaces your overlay of the same
 /// name ([`Overlay::named`]), else takes a free slot, else the one shown the
 /// longest. It needs an addon build that has it (older copies show nothing,
@@ -822,7 +824,7 @@ impl Overlay {
         self
     }
     pub fn wide(mut self) -> Overlay {
-        self.0.width = OVERLAY_WIDTHS[3].into();
+        self.0.width = OVERLAY_WIDTH_WIDE.into();
         self
     }
     /// A window's surface behind the blocks (otherwise only the blocks show).
@@ -874,7 +876,7 @@ pub fn page<T>(items: &[T], page: usize, per_page: usize) -> (&[T], usize, usize
 // Status strip, info panel, toasts, banner, prompt
 // ---------------------------------------------------------------------------
 
-/// The strip at the top of the screen: a badge, up to 4 text segments and a hint.
+/// The strip at the top of the screen: a badge, up to [`STATUS_SEGS`] text segments and a hint.
 #[derive(Debug, Clone, Default)]
 pub struct Status(spec::Status);
 
@@ -917,7 +919,7 @@ impl Info {
     }
     /// Right side of the screen (default: left).
     pub fn right(mut self) -> Info {
-        self.0.position = "right".into();
+        self.0.position = Position::Right.name().into();
         self
     }
     pub fn line(self, key: impl Into<String>, value: impl Into<String>) -> Info {
@@ -937,7 +939,7 @@ impl Info {
     }
 }
 
-/// A notification card (bottom right, up to 4 stacked, gone after `secs`).
+/// A notification card (bottom right, up to [`TOASTS`] stacked, gone after `secs`).
 #[derive(Debug, Clone, Default)]
 pub struct Toast(spec::Toast);
 
@@ -994,7 +996,7 @@ impl Banner {
     }
 }
 
-/// A card with a question and up to 5 options: votes, confirmations, quick choices.
+/// A card with a question and up to [`PROMPT_OPTIONS`] options: votes, confirmations, quick choices.
 #[derive(Debug, Clone, Default)]
 pub struct Prompt(spec::Prompt);
 
@@ -1250,9 +1252,31 @@ mod tests {
         assert_eq!(Width::ALL.map(Width::name), WINDOW_WIDTHS);
         assert!(Width::ALL.iter().all(|w| OVERLAY_WIDTHS.contains(&w.name())));
         assert_eq!(Overlay::new().wide().0.width, "xl");
+        assert_eq!(Info::new("").right().0.position, "right");
         assert_eq!([Side::T, Side::Ct].map(theme), THEMES);
         assert_eq!(Accent::default().name(), ACCENT_DEFAULT);
         assert_eq!((Position::default().name(), Width::default().name()), (POSITION_DEFAULT, WINDOW_WIDTH_DEFAULT));
+    }
+
+    /// Every block constructor makes one of the kit's kinds (the core draws
+    /// an unknown kind as a button), and every kind has one.
+    #[test]
+    fn block_kinds_are_the_vocabulary() {
+        let blocks = [
+            Block::button(""),
+            Block::card(""),
+            Block::tile(""),
+            Block::text(""),
+            Block::heading(""),
+            Block::stat("", ""),
+            Block::bar("", "", 0.0),
+            Block::dial("", "", 0.0),
+            Block::image(String::new()),
+            Block::chip(""),
+            Block::spacer(),
+            Block::divider(),
+        ];
+        assert_eq!(blocks.map(|b| b.0.kind), BLOCK_KINDS.map(String::from));
     }
 
     /// Every weapon of the catalog has a render in the addon, but these.
