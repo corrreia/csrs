@@ -92,6 +92,8 @@ pub struct Paths {
     pub cache: PathBuf,
     pub logs: PathBuf,
     pub backups: PathBuf,
+    /// The CS2 build id (`?` if unknown), read once from the game's files.
+    pub cs2_build: String,
 }
 
 impl Paths {
@@ -106,6 +108,7 @@ impl Paths {
             logs: instance.logs(),
             backups: instance.backups(),
             instance,
+            cs2_build: crate::gamedata::cs2_build(&install),
             root: install,
         }
     }
@@ -202,9 +205,17 @@ pub fn chat_command(name: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct PlayerInfo {
     pub name: String,
+    /// SteamID64; 0 for bots.
     pub steamid: u64,
     pub bot: bool,
     pub in_game: bool,
+}
+
+impl PlayerInfo {
+    /// A player as the engine names them: bots have no SteamID (`xuid` 0).
+    pub fn new(name: String, xuid: u64, in_game: bool) -> PlayerInfo {
+        PlayerInfo { name, steamid: xuid, bot: xuid == 0, in_game }
+    }
 }
 
 #[derive(Clone)]

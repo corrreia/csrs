@@ -318,8 +318,7 @@ fn own_library() -> Option<std::path::PathBuf> {
 }
 
 /// csrs and CS2 versions for the report header.
-pub fn header(root: &std::path::Path) -> String {
-    let build = crate::gamedata::cs2_build(root);
+pub fn header(build: &str) -> String {
     let lib = own_library().and_then(|p| file_id(&p)).unwrap_or_else(|| "?".into());
     format!("csrs {} (ABI {}), CS2 build {build}\ncsrs.so: {lib}", env!("CARGO_PKG_VERSION"), csrs_abi::ABI_VERSION)
 }

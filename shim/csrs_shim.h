@@ -19,7 +19,7 @@ void rs_on_level_init(const char *map);
 void rs_on_level_shutdown(void);
 void rs_on_hibernation(bool hibernating);
 void rs_on_events_ready(void);
-bool rs_on_client_connect(int slot, const char *name, uint64_t xuid, const char *network_id);
+void rs_on_client_connect(int slot, const char *name, uint64_t xuid);
 void rs_on_client_put_in_server(int slot, const char *name, uint64_t xuid);
 void rs_on_client_disconnect(int slot, int reason);
 // Called for every console command dispatch (server console, rcon and clients).

@@ -61,7 +61,8 @@ template <typename F> static uint32_t EngineSlot(F method)
 static ISource2Server *g_server = nullptr;
 static ISource2GameClients *g_gameclients = nullptr;
 static ISource2GameEntities *g_gameEntities = nullptr;
-static int g_transmitSlotOffset = 576;
+// Set from gamedata (shim_hook_check_transmit) before the hook is installed.
+static int g_transmitSlotOffset = -1;
 static IGameEventSystem *g_gameEventSystem = nullptr;
 static INetworkMessages *g_networkMessages = nullptr;
 static void *g_gameResourceService = nullptr;
@@ -413,11 +414,11 @@ KHook::Return<void> CsrsPlugin::Hook_GameFrame(ISource2Server *, bool simulating
 }
 
 KHook::Return<bool> CsrsPlugin::Hook_ClientConnect(ISource2GameClients *, CPlayerSlot slot, const char *pszName, uint64 xuid,
-													 const char *pszNetworkID, bool, CBufferString *)
+													 const char *, bool, CBufferString *)
 {
 	if (!g_alive)
 		return {KHook::Action::Ignore};
-	rs_on_client_connect(slot.Get(), pszName ? pszName : "", xuid, pszNetworkID ? pszNetworkID : "");
+	rs_on_client_connect(slot.Get(), pszName ? pszName : "", xuid);
 	return {KHook::Action::Ignore};
 }
 

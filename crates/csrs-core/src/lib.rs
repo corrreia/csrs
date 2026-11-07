@@ -106,7 +106,7 @@ fn init(late: bool) {
             log::error(&format!("{}: {e}", d.display()));
         }
     }
-    crash::install(&paths.logs, crash::header(&paths.root));
+    crash::install(&paths.logs, crash::header(&paths.cs2_build));
     crash::announce(&paths.logs);
     // After a crash or a killed process, copies of plugin libraries stay behind.
     plugins::clean_loaded(&paths.loaded());
@@ -123,7 +123,6 @@ fn init(late: bool) {
     let (perms, perms_file, perms_unreadable) = perms::load(&config);
 
     let mut gamedata = gamedata::load_for_startup(&paths);
-    let cs2_build = gamedata::cs2_build(&paths.root);
     match gamedata.offset("GameEntitySystem") {
         Some(o) => unsafe { ffi::shim_set_entity_system_offset(o) },
         None => log::warn("gamedata offset GameEntitySystem missing: entity access disabled"),
@@ -209,7 +208,7 @@ fn init(late: bool) {
     *CORE.lock().unwrap() = Some(core);
     log::info(&format!("csrs {} loaded (ABI {})", env!("CARGO_PKG_VERSION"), csrs_abi::ABI_VERSION));
     // Plugins come from the supervisor once the link is up.
-    link::init(cs2_build);
+    link::init(paths.cs2_build.clone());
 }
 
 /// On a late load, rebuilds the player table from existing controllers
@@ -243,7 +242,7 @@ fn populate_players(core: &mut Core) {
         let name_bytes = unsafe { std::slice::from_raw_parts(base.add(name_off as usize), 128) };
         let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(128);
         let name = String::from_utf8_lossy(&name_bytes[..end]).into_owned();
-        core.players[slot as usize] = Some(PlayerInfo { name, steamid, bot: steamid == 0, in_game: true });
+        core.players[slot as usize] = Some(PlayerInfo::new(name, steamid, true));
         n += 1;
     }
     log::info(&format!("late load: found {n} connected player(s)"));
@@ -389,15 +388,14 @@ pub extern "C" fn rs_on_events_ready() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rs_on_client_connect(slot: i32, name: *const c_char, xuid: u64, _network_id: *const c_char) -> bool {
-    guard("client connect", true, || {
+pub extern "C" fn rs_on_client_connect(slot: i32, name: *const c_char, xuid: u64) {
+    guard("client connect", (), || {
         let name = unsafe { ffi::from_cstr(name) }.into_owned();
         with_core(|c| {
             if let Some(p) = c.players.get_mut(slot as usize) {
-                *p = Some(PlayerInfo { name, steamid: xuid, bot: xuid == 0, in_game: false });
+                *p = Some(PlayerInfo::new(name, xuid, false));
             }
         });
-        true
     })
 }
 
@@ -407,9 +405,7 @@ pub extern "C" fn rs_on_client_put_in_server(slot: i32, name: *const c_char, xui
         let name = unsafe { ffi::from_cstr(name) }.into_owned();
         with_core(|c| {
             if let Some(p) = c.players.get_mut(slot as usize) {
-                let bot = xuid == 0;
-                let steamid = if bot { 0 } else { xuid };
-                *p = Some(PlayerInfo { name: name.clone(), steamid, bot, in_game: true });
+                *p = Some(PlayerInfo::new(name.clone(), xuid, true));
             }
         });
         if xuid != 0 {
