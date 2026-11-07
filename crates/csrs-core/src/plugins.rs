@@ -199,8 +199,8 @@ pub fn reserved(key: &str) -> Option<&'static str> {
     }
 }
 
-/// Can plugin `key` with `m` load now? `console`: the console command prefix (for the hints).
-pub fn resolve(p: &Plugins, key: &str, m: &Manifest, console: &str) -> Result<(), Block> {
+/// Can plugin `key` with `m` load now? `config` names the commands in the hints.
+pub fn resolve(p: &Plugins, key: &str, m: &Manifest, config: &state::Config) -> Result<(), Block> {
     if let Some(what) = reserved(key) {
         return Err(block(format!("its name '{key}' is {what}: rename the plugin")));
     }
@@ -231,10 +231,11 @@ pub fn resolve(p: &Plugins, key: &str, m: &Manifest, console: &str) -> Result<()
             continue;
         }
         let id = &d.id;
+        let plugins = config.console_command("plugins");
         return Err(block(match state {
             Some(Lifecycle::Blocked(b)) => format!("requires '{id}', which is not loaded: {}", b.reason),
-            Some(Lifecycle::Failed(_)) => format!("requires '{id}', which failed to load (see: {console}plugins errors {id})"),
-            Some(Lifecycle::Unloaded) => format!("requires '{id}', which was unloaded (load it with: {console}plugins load {id})"),
+            Some(Lifecycle::Failed(_)) => format!("requires '{id}', which failed to load (see: {plugins} errors {id})"),
+            Some(Lifecycle::Unloaded) => format!("requires '{id}', which was unloaded (load it with: {plugins} load {id})"),
             _ => format!("requires the plugin '{id}' ({}), which is not installed: add it to plugins/", d.req_text),
         }));
     }
@@ -258,7 +259,7 @@ pub fn retry_blocked() {
             for k in keys {
                 let outcome = {
                     let b = core.plugins.blocked(&k).unwrap();
-                    resolve(&core.plugins, &k, &b.manifest, &core.config.command_prefix)
+                    resolve(&core.plugins, &k, &b.manifest, &core.config)
                 };
                 let Some(Lifecycle::Blocked(b)) = core.plugins.states.get_mut(&k) else { continue };
                 match outcome {
@@ -571,7 +572,7 @@ fn open(key: &str, lib: &Path) -> Result<Opened, OpenError> {
     };
     // Dependencies are checked before any of the plugin's code runs.
     let manifest = read_manifest(handle, key).inspect_err(|_| close())?;
-    if let Some(Err(b)) = with_core(|core| resolve(&core.plugins, key, &manifest, &core.config.command_prefix)) {
+    if let Some(Err(b)) = with_core(|core| resolve(&core.plugins, key, &manifest, &core.config)) {
         close();
         return Err(OpenError::Blocked(b, manifest));
     }
@@ -1047,12 +1048,12 @@ pub fn unload_all() {
     }
 }
 
-/// `cr_plugins load|reload <name>`: the supervisor builds it again and sends it.
 /// Why plugins can't be (re)built here, if they can't.
 fn unsupervised() -> Result<(), String> {
     if crate::link::supervised() { Ok(()) } else { Err("plugins are loaded by the supervisor (csrs server run)".into()) }
 }
 
+/// `cr_plugins load|reload <name>`: the supervisor builds it again and sends it.
 pub fn reload_key(key: &str) -> Result<String, String> {
     unsupervised()?;
     with_core(|core| {
@@ -1120,7 +1121,7 @@ mod tests {
     }
 
     fn check(p: &Plugins, key: &str, deps: &str) -> Result<(), (String, bool)> {
-        resolve(p, key, &manifest(deps), "cr_").map_err(|b| (b.reason, b.waiting))
+        resolve(p, key, &manifest(deps), &state::Config::default()).map_err(|b| (b.reason, b.waiting))
     }
 
     #[test]
