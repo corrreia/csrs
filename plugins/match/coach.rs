@@ -280,3 +280,33 @@ pub fn restore_visibility(ctx: &Ctx) {
         set_visible(p, true);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use csrs::testing::TestServer;
+
+    /// Every shipped file reads in full (one spot per side).
+    #[test]
+    fn shipped_coach_spots_read() {
+        let dir = TestServer::start().run(|ctx| ctx.plugin_dir()).join("spawns/coach");
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            let spots = crate::logic::parse_coach_spawns(&text);
+            assert_eq!(spots.len(), 2, "{}", e.path().display());
+            assert!(spots.iter().any(|s| s.side == csrs::Side::Ct) && spots.iter().any(|s| s.side == csrs::Side::T), "{}", e.path().display());
+        }
+    }
+
+    /// The admins' file in the data folder wins over the one the plugin ships.
+    #[test]
+    fn admins_coach_spots_win() {
+        let t = TestServer::start();
+        t.change_map("de_dust2");
+        let shipped = t.run(|ctx| super::coach_spawns(ctx));
+        assert!(!shipped.is_empty(), "the plugin ships spots for de_dust2");
+        t.run(|ctx| ctx.files().write("spawns/coach/de_dust2.txt", "t 1 2 3 0 90 0\n").unwrap());
+        let spots = t.run(|ctx| super::coach_spawns(ctx));
+        assert_eq!(spots.len(), 1);
+        assert_eq!(spots[0].pos, [1.0, 2.0, 3.0]);
+    }
+}
