@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use csrs_ipc::api::SCOPE_EVENTS;
 use csrs_ipc::event::{TypeFilter, env};
 use csrs_ipc::status::{self, Extensions};
 use serde_json::json;
@@ -64,8 +65,8 @@ impl Manager {
                 }
             };
             let mut scopes = cfg.allow.clone();
-            if !cfg.events.is_empty() && !scopes.iter().any(|s| s == "events") {
-                scopes.push("events".into());
+            if !cfg.events.is_empty() && !scopes.iter().any(|s| s == SCOPE_EVENTS) {
+                scopes.push(SCOPE_EVENTS.into());
             }
             tokens.push((token.clone(), Caller { name: format!("ext:{name}"), scopes }));
             exts.push(Ext { name: name.clone(), cfg: cfg.clone(), token, child: None, started: None, next_start: Some(Instant::now()), failures: 0, last_exit: String::new(), error: String::new() });

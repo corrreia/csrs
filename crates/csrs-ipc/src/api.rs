@@ -46,8 +46,14 @@ pub const MAX_EXEC_WAIT: std::time::Duration = std::time::Duration::from_secs(30
 
 /// What a token may be allowed (`[extensions.<name>] allow`); `admin` allows
 /// everything. Only `actions` takes a suffix: `actions:<plugin>.<action glob>`.
-pub const SCOPES: &[&str] = &["events", "status", "actions", "hold", "restart", "console", "admin"];
+pub const SCOPES: &[&str] = &[SCOPE_EVENTS, SCOPE_STATUS, SCOPE_ACTIONS, SCOPE_HOLD, SCOPE_RESTART, SCOPE_CONSOLE, SCOPE_ADMIN];
+pub const SCOPE_EVENTS: &str = "events";
+pub const SCOPE_STATUS: &str = "status";
 pub const SCOPE_ACTIONS: &str = "actions";
+pub const SCOPE_HOLD: &str = "hold";
+pub const SCOPE_RESTART: &str = "restart";
+pub const SCOPE_CONSOLE: &str = "console";
+pub const SCOPE_ADMIN: &str = "admin";
 
 /// The core's own routes (`/api/<route>`); every other `/api/<name>/...` is a plugin's.
 pub mod core {
