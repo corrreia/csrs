@@ -895,11 +895,7 @@ fn refused(capability: &str, function: &'static str) {
         return;
     }
     let who = state::plugin_key(id).unwrap_or_else(|| "a plugin (from one of its own threads)".into());
-    crate::log::line(
-        crate::log::Level::Warning,
-        &who,
-        &csrs_abi::manifest::refused_text(function, capability),
-    );
+    crate::log::line(crate::log::Level::Warning, &who, &csrs_abi::manifest::refused_text(function, capability));
 }
 
 macro_rules! deny {
