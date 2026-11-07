@@ -109,7 +109,8 @@ bool shim_hook_check_transmit(int vtable_index, int slot_offset);
 bool shim_hook_take_damage(void *fn);
 bool shim_hook_fire_output(void *fn);
 
-// Voice: mode 0 = default, 1 = mute, 2 = always hear.
+// Voice: whether a receiver hears a sender (= csrs_abi::LISTEN_*).
+enum { CSRS_LISTEN_DEFAULT = 0, CSRS_LISTEN_MUTE = 1, CSRS_LISTEN_HEAR = 2 };
 void shim_voice_set_listen(int receiver, int sender, int mode);
 void shim_voice_set_muted(int sender, bool muted);
 void shim_voice_reset(int slot);

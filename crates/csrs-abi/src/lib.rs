@@ -332,6 +332,11 @@ pub const WHO_ANY: u32 = 0;
 pub const WHO_PLAYER: u32 = 1;
 pub const WHO_CONSOLE: u32 = 2;
 
+/// `HostApi::voice_set_listen` modes (the shim's `CSRS_LISTEN_*`).
+pub const LISTEN_DEFAULT: u32 = 0;
+pub const LISTEN_MUTE: u32 = 1;
+pub const LISTEN_HEAR: u32 = 2;
+
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PermDefault {
@@ -572,7 +577,7 @@ pub struct HostApi {
     pub send_usermessage: unsafe extern "C" fn(name: Str, data: Bytes, recipients: u64) -> bool,
 
     // --- voice ---
-    /// Whether `receiver` hears `sender`: 0 = game default, 1 = never, 2 = always.
+    /// Whether `receiver` hears `sender`: `LISTEN_*`.
     pub voice_set_listen: unsafe extern "C" fn(receiver: i32, sender: i32, mode: u32),
     /// Mutes a player's voice for everyone.
     pub voice_set_muted: unsafe extern "C" fn(slot: i32, muted: bool),

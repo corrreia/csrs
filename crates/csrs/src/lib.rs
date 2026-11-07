@@ -683,9 +683,9 @@ impl Player {
     /// Voice override: whether this player hears `sender`.
     pub fn set_listen(&self, sender: Player, listen: Listen) {
         let mode = match listen {
-            Listen::Default => 0,
-            Listen::Mute => 1,
-            Listen::Hear => 2,
+            Listen::Default => csrs_abi::LISTEN_DEFAULT,
+            Listen::Mute => csrs_abi::LISTEN_MUTE,
+            Listen::Hear => csrs_abi::LISTEN_HEAR,
         };
         unsafe { (host().voice_set_listen)(self.slot, sender.slot, mode) }
     }

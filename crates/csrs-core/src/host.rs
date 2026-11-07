@@ -599,7 +599,7 @@ unsafe extern "C" fn h_send_usermessage(name: Str, data: Bytes, recipients: u64)
 }
 
 unsafe extern "C" fn h_voice_set_listen(receiver: i32, sender: i32, mode: u32) {
-    unsafe { ffi::shim_voice_set_listen(receiver, sender, mode.min(2) as i32) }
+    unsafe { ffi::shim_voice_set_listen(receiver, sender, mode.min(csrs_abi::LISTEN_HEAR) as i32) }
 }
 
 unsafe extern "C" fn h_voice_set_muted(slot: i32, muted: bool) {

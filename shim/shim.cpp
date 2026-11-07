@@ -369,9 +369,9 @@ KHook::Return<bool> CsrsPlugin::Hook_SetClientListening(IVEngineServer2 *self, C
 	if (!g_alive || r < 0 || s < 0 || r >= ABSOLUTE_PLAYER_LIMIT || s >= ABSOLUTE_PLAYER_LIMIT)
 		return {KHook::Action::Ignore};
 	int mode = g_listen[r][s];
-	if (g_voiceMuted[s] || mode == 1)
+	if (g_voiceMuted[s] || mode == CSRS_LISTEN_MUTE)
 		return KHook::Recall(&IVEngineServer2::SetClientListening, KHook::Return<bool>{KHook::Action::Ignore, listen}, self, receiver, sender, false);
-	if (mode == 2)
+	if (mode == CSRS_LISTEN_HEAR)
 		return KHook::Recall(&IVEngineServer2::SetClientListening, KHook::Return<bool>{KHook::Action::Ignore, listen}, self, receiver, sender, true);
 	return {KHook::Action::Ignore};
 }
@@ -854,8 +854,8 @@ void shim_voice_reset(int slot)
 	g_voiceMuted[slot] = false;
 	for (int i = 0; i < ABSOLUTE_PLAYER_LIMIT; i++)
 	{
-		g_listen[slot][i] = 0;
-		g_listen[i][slot] = 0;
+		g_listen[slot][i] = CSRS_LISTEN_DEFAULT;
+		g_listen[i][slot] = CSRS_LISTEN_DEFAULT;
 	}
 }
 

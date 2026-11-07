@@ -158,3 +158,20 @@ pub fn post_usermessage(name: &str, data: &[u8], recipients: u64) -> bool {
     let c = cstring(name);
     unsafe { shim_post_usermessage(c.as_ptr(), data.as_ptr(), data.len(), recipients) }
 }
+
+#[cfg(test)]
+mod tests {
+    /// The shim is C++: what it shares with the ABI and the package layout is
+    /// written there again, so it is checked here.
+    #[test]
+    fn the_shim_spells_the_shared_values() {
+        let header = include_str!("../../../shim/csrs_shim.h");
+        for (name, value) in [("CSRS_LISTEN_DEFAULT", csrs_abi::LISTEN_DEFAULT), ("CSRS_LISTEN_MUTE", csrs_abi::LISTEN_MUTE), ("CSRS_LISTEN_HEAR", csrs_abi::LISTEN_HEAR)] {
+            assert!(header.contains(&format!("{name} = {value}")), "{name} in csrs_shim.h");
+        }
+        use csrs_ipc::layout::package::{CORE, LIBRARY};
+        let vdf = include_str!("../../../shim/csrs.vdf");
+        let library = format!("{CORE}/{}", LIBRARY.strip_suffix(".so").unwrap());
+        assert!(vdf.contains(&format!("\"file\"\t\"{library}\"")), "csrs.vdf loads {library}");
+    }
+}
