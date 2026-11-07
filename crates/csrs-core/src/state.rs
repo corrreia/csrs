@@ -170,8 +170,8 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             command_prefix: "cr_".into(),
-            chat_trigger: "!".into(),
-            silent_chat_trigger: "/".into(),
+            chat_trigger: csrs_abi::command::DEFAULT_CHAT_TRIGGER.into(),
+            silent_chat_trigger: csrs_abi::command::DEFAULT_SILENT_CHAT_TRIGGER.into(),
             auto_reload: true,
             server_name: "main".into(),
             verbose_permissions: false,

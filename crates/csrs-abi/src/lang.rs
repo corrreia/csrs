@@ -6,6 +6,9 @@
 /// this file); each side puts its own table on top.
 pub const SHARED: [(&str, &str); 2] = [("en", include_str!("lang/en.toml")), ("pt", include_str!("lang/pt.toml"))];
 
+/// The client convar that holds a player's game language.
+pub const LANGUAGE_CONVAR: &str = "cl_language";
+
 /// The language when a player's is unknown (and for the console).
 pub const DEFAULT_LANGUAGE: &str = "english";
 

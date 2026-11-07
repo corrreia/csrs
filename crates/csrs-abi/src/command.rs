@@ -3,6 +3,11 @@
 //! fake server (`csrs::testing`) and the SDK's action commands follow the same
 //! rules.
 
+/// What starts a chat command by default: `!name` shows in chat, `/name` doesn't
+/// (the core's `chat_trigger` and `silent_chat_trigger`).
+pub const DEFAULT_CHAT_TRIGGER: &str = "!";
+pub const DEFAULT_SILENT_CHAT_TRIGGER: &str = "/";
+
 /// Splits a command line into words, keeping "quoted text" together (`""` is
 /// an empty word).
 pub fn tokenize(line: &str) -> Vec<String> {

@@ -898,7 +898,7 @@ fn refused(capability: &str, function: &'static str) {
     crate::log::line(
         crate::log::Level::Warning,
         &who,
-        &format!("refused {function}: the plugin did not declare capability '{capability}'; add it to capabilities in [package.metadata.csrs] of its Cargo.toml"),
+        &csrs_abi::manifest::refused_text(function, capability),
     );
 }
 

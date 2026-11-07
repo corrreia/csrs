@@ -659,7 +659,7 @@ impl Player {
     }
     /// The player's game language (`cl_language`, e.g. "english", "brazilian").
     pub fn language(&self) -> String {
-        self.client_convar("cl_language")
+        self.client_convar(csrs_abi::lang::LANGUAGE_CONVAR)
     }
     /// Sets a convar for this player's client only (e.g. `sv_cheats` for noclip UI).
     pub fn replicate_convar(&self, name: &str, value: &str) -> bool {

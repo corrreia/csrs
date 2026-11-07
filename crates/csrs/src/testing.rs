@@ -356,7 +356,11 @@ impl TestServer {
 
     /// Like `command`, typed in chat: `t.chat(p, "!hello world")`.
     pub fn chat(&self, p: Player, text: &str) -> Vec<String> {
-        let line = text.strip_prefix('!').or_else(|| text.strip_prefix('/')).expect("csrs::testing: chat commands start with ! or /");
+        use csrs_abi::command::{DEFAULT_CHAT_TRIGGER, DEFAULT_SILENT_CHAT_TRIGGER};
+        let line = text
+            .strip_prefix(DEFAULT_CHAT_TRIGGER)
+            .or_else(|| text.strip_prefix(DEFAULT_SILENT_CHAT_TRIGGER))
+            .unwrap_or_else(|| panic!("csrs::testing: chat commands start with {DEFAULT_CHAT_TRIGGER} or {DEFAULT_SILENT_CHAT_TRIGGER}"));
         self.run_command(p.slot, line, true)
     }
 
@@ -1242,9 +1246,9 @@ unsafe extern "C" fn t_plugin_key(_: u32, sink: Sink, ud: *mut c_void) {
     let k = with(|st| st.key.clone());
     unsafe { give(sink, ud, k.as_bytes()) }
 }
-/// The core's default chat triggers.
 unsafe extern "C" fn t_chat_trigger(silent: bool, sink: Sink, ud: *mut c_void) {
-    unsafe { give(sink, ud, if silent { b"/" } else { b"!" }) }
+    let trigger = if silent { csrs_abi::command::DEFAULT_SILENT_CHAT_TRIGGER } else { csrs_abi::command::DEFAULT_CHAT_TRIGGER };
+    unsafe { give(sink, ud, trigger.as_bytes()) }
 }
 unsafe extern "C" fn t_data_dir(_: u32, sink: Sink, ud: *mut c_void) {
     let p = with(|st| st.temp.join("data"));
@@ -1284,7 +1288,7 @@ unsafe extern "C" fn t_kick(slot: i32, reason: Str) {
     });
 }
 unsafe extern "C" fn t_client_convar(slot: i32, name: Str, sink: Sink, ud: *mut c_void) {
-    if unsafe { s(name) } == "cl_language"
+    if unsafe { s(name) } == csrs_abi::lang::LANGUAGE_CONVAR
         && let Some(l) = player(slot, |p| p.language.clone())
     {
         unsafe { give(sink, ud, l.as_bytes()) }
@@ -1548,7 +1552,7 @@ static TEST_API: HostApi = HostApi {
 
 /// Logs a refused call, once per function.
 fn refused_in(st: &mut State, capability: &str, function: &str) {
-    let line = format!("warning: refused {function}: the plugin did not declare capability '{capability}'; add it to capabilities in [package.metadata.csrs] of its Cargo.toml");
+    let line = format!("warning: {}", csrs_abi::manifest::refused_text(function, capability));
     if !st.logs.contains(&line) {
         eprintln!("[plugin] {line}");
         st.logs.push(line);
