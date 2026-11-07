@@ -71,9 +71,7 @@ fn admin_expire(ctx: &mut Ctx) {
 /// Starts the expiry timer (once; timers survive hot reloads).
 pub fn start_timers(ctx: &Ctx) {
     const K: &str = "expire_timer";
-    if ctx.kept_timer(K).is_none()
-        && let Err(e) = ctx.keep_timer(K, ctx.schedule_every(Duration::from_secs(15), "admin_expire", &()))
-    {
+    if let Err(e) = ctx.ensure_timer(K, || ctx.schedule_every(Duration::from_secs(15), "admin_expire", &())) {
         warn!("expiry timer: {}", e.message());
     }
 }

@@ -4,7 +4,7 @@
 use csrs::prelude::*;
 
 use csrs::timer::Run;
-use csrs::timer::game::Spot;
+use csrs::pawns::Spot;
 use csrs::timer::jumps::Tracker;
 use csrs::timer::zones::Track;
 

@@ -49,8 +49,12 @@ const DEFAULT_ENTER: &str = include_str!("cfg/bhop.cfg");
 const DEFAULT_EXIT: &str = include_str!("cfg/bhop_exit.cfg");
 
 const K_SESSION: &str = "session";
-/// (timer id, interval in ms) of the speedometer update.
-const K_TIMER: &str = "tick_timer";
+/// The speedometer update's timer, and its interval in ms.
+const K_TIMER: &str = "speedo_timer";
+const K_TIMER_MS: &str = "speedo_timer_ms";
+/// Where builds before `K_TIMER` kept (timer id, interval in ms): a hot
+/// reload from one of them still finds that timer.
+const K_OLD_TIMER: &str = "tick_timer";
 
 /// The mode's switches for this run: start from the settings, changed by
 /// admins with !autobhop, !bhoprespawn, !nofall and !speedcap until it ends.
@@ -101,6 +105,10 @@ fn set_session(ctx: &Ctx, s: &Session) {
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{lime}[Bhop]{default}");
+    if let Some((id, _)) = ctx.kv().get::<(TimerId, u64)>(K_OLD_TIMER) {
+        ctx.cancel(id);
+        ctx.kv().remove(K_OLD_TIMER);
+    }
     ensure_timer(ctx);
 }
 
@@ -119,9 +127,7 @@ fn settings_changed(ctx: &mut Ctx, _changed: Vec<String>) {
 fn enter(ctx: &Ctx) {
     let cfg = config::get(ctx);
     let s = Session::from_settings(&cfg);
-    if let Err(e) = modes::set_on(ctx, true) {
-        warn!("bhop: {}", e.message());
-    }
+    modes::turn_on(ctx);
     csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     set_session(ctx, &s);
     ensure_timer(ctx);
@@ -129,11 +135,8 @@ fn enter(ctx: &Ctx) {
 
 /// Leaves bhop mode (exit cfg). Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !modes::is_on(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
-    }
-    if let Err(e) = modes::set_on(ctx, false) {
-        warn!("bhop: {}", e.message());
     }
     ctx.kv().remove(K_SESSION);
     let cfg = config::get(ctx);
@@ -152,21 +155,17 @@ fn leave(ctx: &Ctx) -> bool {
 fn ensure_timer(ctx: &Ctx) {
     let cfg = config::get(ctx);
     let want = (modes::is_on(ctx) || cfg.speedometer_outside_mode).then(|| cfg.update_interval_ms.max(50));
-    let have: Option<(TimerId, u64)> = ctx.kv().get(K_TIMER);
-    if have.map(|h| h.1) == want {
+    let have = ctx.kept_timer(K_TIMER).and(ctx.kv().get::<u64>(K_TIMER_MS));
+    if have == want {
         return;
     }
-    if let Some((id, _)) = have {
-        ctx.cancel(id);
-        ctx.kv().remove(K_TIMER);
-    }
+    ctx.cancel_kept_timer(K_TIMER);
+    ctx.kv().remove(K_TIMER_MS);
     let Some(ms) = want else { return };
-    match ctx.schedule_every(Duration::from_millis(ms), "bhop_tick", &()) {
-        Ok(id) => {
-            if let Err(e) = ctx.kv().set(K_TIMER, &(id, ms)) {
-                // It couldn't be stopped later: stop it now.
-                ctx.cancel(id);
-                warn!("bhop: speedometer timer: {}", e.message());
+    match ctx.keep_timer(K_TIMER, ctx.schedule_every(Duration::from_millis(ms), "bhop_tick", &())) {
+        Ok(_) => {
+            if let Err(e) = ctx.kv().set(K_TIMER_MS, &ms) {
+                warn!("bhop: speedometer interval: {}", e.message());
             }
         }
         Err(e) => warn!("bhop: speedometer timer: {}", e.message()),
@@ -330,8 +329,7 @@ fn speedcap(ctx: &mut Ctx, #[param(title = "Units per second", presets_from = "c
 #[action(group = "bhop", permission = "bhop.use", image = "i-menu", order = 9, player_only, aliases = "bm",
          hidden = "ui,api", title = "Bhop window")]
 fn bhopmenu(ctx: &mut Ctx) -> Result<String> {
-    let p = ctx.caller().player_only();
-    modes::require_on(ctx, || ctx.tr("err_not_active", &[]))?;
+    let p = modes::player(ctx, || ctx.tr("err_not_active", &[]))?;
     if !ui::has_kit(ctx, p) {
         return Ok(ctx.tr("msg_help", &[]));
     }
@@ -533,6 +531,32 @@ mod tests {
         t.advance(0.5);
         let alice = t.player("Alice");
         assert!(t.action(alice, "speed", &[]).ok);
+    }
+
+    /// The speedometer timer runs at the interval the settings say, and the
+    /// one an older build kept (under another key) is stopped on load.
+    #[test]
+    fn speedometer_timer_follows_the_settings() {
+        let t = TestServer::start();
+        let kept = || t.run(|ctx| (ctx.kept_timer(super::K_TIMER), ctx.kv().get::<u64>(super::K_TIMER_MS)));
+        assert_eq!(kept(), (None, None), "off, and no speedometer outside the mode");
+        t.set_convar("crs_bhop_speedometer_outside_mode", "1");
+        t.advance(0.5);
+        let (first, ms) = kept();
+        assert_eq!(ms, Some(100));
+        t.set_convar("crs_bhop_update_interval_ms", "200");
+        t.advance(0.5);
+        let (second, ms) = kept();
+        assert!(second.is_some() && second != first);
+        assert_eq!(ms, Some(200));
+        let old = t.run(|ctx| {
+            let id = ctx.schedule_every(std::time::Duration::from_secs(1), "bhop_tick", &()).unwrap();
+            ctx.kv().set(super::K_OLD_TIMER, &(id, 100u64)).unwrap();
+            super::loaded(ctx);
+            ctx.kv().get::<(csrs::TimerId, u64)>(super::K_OLD_TIMER)
+        });
+        assert_eq!(old, None);
+        assert_eq!(kept().0, second, "the current one is kept");
     }
 
     #[test]

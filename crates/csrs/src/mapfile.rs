@@ -269,6 +269,15 @@ impl<'a> MapData<'a> {
         }
     }
 
+    /// The maps a plugin folder ships a file for, sorted.
+    pub fn bundled_maps(&self, plugin_dir: &std::path::Path) -> Result<Vec<String>, String> {
+        let dir = plugin_dir.join(self.bundled);
+        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut maps: Vec<String> = entries.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".toml").map(str::to_string)).collect();
+        maps.sort();
+        Ok(maps)
+    }
+
     /// This plugin's bundled data for `map`, None if it ships none.
     pub fn bundled_for<T: MapFile>(&self, ctx: &Ctx, map: &str) -> Result<Option<T>, String> {
         self.bundled_from(&ctx.plugin_dir(), map)
@@ -372,6 +381,19 @@ mod tests {
         let bad = Unwritable { bad: [((1, 2), 3)].into_iter().collect() };
         assert!(save(&files, "zones", "de_x", &bad, "header").is_err());
         assert_eq!(files.read_string("zones/de_x.toml").unwrap().as_deref(), Some("kept = true\n"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bundled_maps_are_the_toml_files() {
+        let dir = std::env::temp_dir().join(format!("csrs-mapfile-bundled-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("spawns")).unwrap();
+        for name in ["de_mirage.toml", "de_dust2.toml", "SOURCES.md"] {
+            std::fs::write(dir.join("spawns").join(name), "").unwrap();
+        }
+        let data = MapData::new("edited", "cache").bundled_in("spawns");
+        assert_eq!(data.bundled_maps(&dir).unwrap(), ["de_dust2", "de_mirage"]);
+        assert!(MapData::new("none", "cache").bundled_maps(&dir).is_err(), "no folder: an error");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -78,7 +78,6 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 /// A refresh pass is running (the next one waits for it).
 static POLLING: AtomicBool = AtomicBool::new(false);
 
-/// The settings; defaults if `config.toml` is broken.
 fn config(ctx: &Ctx) -> Config {
     ctx.config_or_default()
 }

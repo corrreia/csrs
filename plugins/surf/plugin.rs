@@ -92,8 +92,7 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
 }
 
 fn schedule_ready(ctx: &Ctx) -> Result<()> {
-    let secs = config::get(ctx).map_start_delay_secs.clamp(0.0, 60.0);
-    modes::map_ready(ctx, Duration::from_secs_f32(secs), "map_ready")
+    modes::map_ready(ctx, config::get(ctx).map_start_delay_secs, "map_ready")
 }
 
 /// A few seconds into a map (after its own cfgs): start, re-apply or end surf mode.
@@ -140,10 +139,7 @@ fn settings_changed(ctx: &mut Ctx, _changed: Vec<String>) {
 fn start_timers(ctx: &Ctx) {
     let cfg = config::get(ctx);
     for (key, handler, ms) in [(K_HUD_TIMER, "tick_hud", cfg.hud_interval_ms.max(50)), (K_ZONE_TIMER, "tick_zones", cfg.zone_check_ms.max(15))] {
-        if ctx.kept_timer(key).is_some() {
-            continue;
-        }
-        if let Err(e) = ctx.keep_timer(key, ctx.schedule_every(Duration::from_millis(ms), handler, &())) {
+        if let Err(e) = ctx.ensure_timer(key, || ctx.schedule_every(Duration::from_millis(ms), handler, &())) {
             warn!("surf: {handler} timer: {}", e.message());
         }
     }
@@ -157,9 +153,7 @@ fn stop_timers(ctx: &Ctx) {
 
 /// Turns surf on (or re-applies it): cfg, fresh runs, timers, the map's zones.
 fn enter(ctx: &Ctx) {
-    if let Err(e) = modes::set_on(ctx, true) {
-        warn!("surf: {}", e.message());
-    }
+    modes::turn_on(ctx);
     let cfg = config::get(ctx);
     cfgfile::exec(ctx, &cfg.enter_cfg, BUILTIN_ENTER);
     runs::reset_all(ctx);
@@ -174,11 +168,8 @@ fn enter(ctx: &Ctx) {
 
 /// Turns surf off. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !modes::is_on(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
-    }
-    if let Err(e) = modes::set_on(ctx, false) {
-        warn!("surf: {}", e.message());
     }
     stop_timers(ctx);
     hud::clear_all(ctx);

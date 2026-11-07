@@ -9,7 +9,7 @@ use csrs::prelude::*;
 use csrs::schema::CCSPlayerPawn;
 use csrs::ui::{self, Accent, Cell, MenuEntry, Position, Row, Status, Tone, Window, act};
 
-use csrs::timer::game as pawns;
+use csrs::pawns;
 use csrs::timer::{Run, course, speed};
 
 use crate::config::{self, HudStyle, Settings};

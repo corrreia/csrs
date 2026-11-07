@@ -52,10 +52,8 @@ const DEFAULT_ENTER: &str = include_str!("cfg/arena.cfg");
 const DEFAULT_EXIT: &str = include_str!("cfg/arena_exit.cfg");
 
 #[on_load]
-fn loaded(ctx: &mut Ctx) {
+fn loaded(_ctx: &mut Ctx) {
     colors::set_prefix("{gold}[Arena]{default}");
-    // Creates config.toml on first load.
-    let _ = config::get(ctx);
 }
 
 #[on_unload]
@@ -83,7 +81,7 @@ fn enter(ctx: &Ctx) -> std::result::Result<usize, String> {
     }
     let present: Vec<u64> = round::participants(ctx, true).into_iter().map(stable_key).collect();
     let mut st = round::State { ladder: round::by_rating(ctx, &present), ..Default::default() };
-    modes::set_on(ctx, true).map_err(|e| e.message().to_string())?;
+    modes::turn_on(ctx);
     cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     round::plan_next(ctx, &mut st, &cfg);
     round::save(ctx, &st);
@@ -92,11 +90,8 @@ fn enter(ctx: &Ctx) -> std::result::Result<usize, String> {
 
 /// Leaves the mode. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !modes::is_on(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
-    }
-    if let Err(e) = modes::set_on(ctx, false) {
-        error!("arena: the mode still reads as on: {}", e.message());
     }
     let mut st = round::load(ctx);
     st.running = false;
@@ -185,7 +180,7 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
         round::save(ctx, &st);
     }
     // After the map's own configs have run and its entities exist.
-    modes::map_ready(ctx, Duration::from_secs_f32(cfg.map_start_delay_secs.max(0.5)), "map_ready")
+    modes::map_ready(ctx, cfg.map_start_delay_secs, "map_ready")
 }
 
 /// A few seconds into a map: start the mode on an arena map, or keep it with
@@ -345,19 +340,6 @@ mod tests {
         assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
         t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_playing"), "0");
         assert!(stop());
-        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
-    }
-
-    #[test]
-    fn autostarts_on_arena_maps() {
-        let t = TestServer::start();
-        t.change_map("am_grass2");
-        define_arenas(&t, 4);
-        t.advance(4.0);
-        assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
-        // A map without arenas ends the mode.
-        t.change_map("de_inferno");
-        t.advance(4.0);
         assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
     }
 

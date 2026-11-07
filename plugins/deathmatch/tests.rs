@@ -243,17 +243,17 @@ fn weapons_need_deathmatch() {
 
 /// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the server).
 fn bundled_files(t: &TestServer) -> Vec<(String, String)> {
-    let dir = t.run(|ctx| ctx.plugin_dir()).join(crate::editor::BUNDLED_DIR);
-    let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            Some((name.strip_suffix(".toml")?.to_string(), std::fs::read_to_string(e.path()).unwrap()))
+    let dir = t.run(|ctx| ctx.plugin_dir());
+    let settings = crate::config::Settings::default();
+    let data = crate::editor::data(&settings);
+    let maps = data.bundled_maps(&dir).unwrap_or_else(|e| panic!("{e}"));
+    maps.into_iter()
+        .map(|map| {
+            let path = dir.join(csrs::mapfile::file_name(data.bundled, &map));
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            (map, text)
         })
-        .collect();
-    out.sort();
-    out
+        .collect()
 }
 
 #[test]

@@ -27,7 +27,7 @@ const CACHE: &str = "custom_spawns";
 pub const BUNDLED_DIR: &str = "spawns";
 
 /// The admins' files in the data folder (`spawn_dir`) over the bundled ones.
-fn data(s: &Settings) -> MapData<'_> {
+pub(crate) fn data(s: &Settings) -> MapData<'_> {
     MapData::new(&s.spawn_dir, CACHE).bundled_in(BUNDLED_DIR).note(BUNDLED_NOTE)
 }
 

@@ -257,10 +257,12 @@ fn save_state(ctx: &Ctx, s: &MatchState) {
     // Match mode's on/off is `MatchState::open` (the pure match logic and the
     // crash-recovery snapshot need it); `csrs::modes`' flag mirrors it, written
     // only here.
-    if modes::is_on(ctx) != s.open
-        && let Err(e) = modes::set_on(ctx, s.open)
-    {
-        error!("match mode's flag wasn't kept: {}", e.message());
+    if modes::is_on(ctx) != s.open {
+        if s.open {
+            modes::turn_on(ctx);
+        } else {
+            modes::turn_off(ctx);
+        }
     }
     keep_running_match(ctx, s);
 }
@@ -557,6 +559,19 @@ fn stop_recording(ctx: &Ctx) {
     }
 }
 
+/// Stops what a running match has going in the game (the side-choice timer,
+/// a pause, the demo) and resets `s` (the caller saves it).
+fn stop_running_match(ctx: &Ctx, s: &mut MatchState, keep_names: bool) {
+    if let Some(t) = s.side_timer {
+        ctx.cancel(TimerId(t));
+    }
+    if s.is_paused() {
+        ctx.server_command("mp_unpause_match");
+    }
+    stop_recording(ctx);
+    s.reset(keep_names);
+}
+
 // ---------------------------------------------------------------------------
 // Phase transitions
 // ---------------------------------------------------------------------------
@@ -570,18 +585,11 @@ fn enter_warmup_cfg(ctx: &Ctx) {
 /// Back to a fresh warmup (after a match, !endmatch or a map change).
 fn reset_to_warmup(ctx: &Ctx, keep_names: bool) {
     let mut s = load_state(ctx);
-    if let Some(t) = s.side_timer {
-        ctx.cancel(TimerId(t));
-    }
-    if s.is_paused() {
-        ctx.server_command("mp_unpause_match");
-    }
-    stop_recording(ctx);
+    stop_running_match(ctx, &mut s, keep_names);
     coach::restore_visibility(ctx);
     if !veto::load(ctx).active() {
         coach::clear(ctx);
     }
-    s.reset(keep_names);
     // The match is over and so is match mode, unless the series has more maps.
     s.open = veto::load(ctx).stage == series::Stage::Playing;
     save_state(ctx, &s);
@@ -804,6 +812,11 @@ fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
     ctx.keep_timer(INFO_TICK_KEY, ctx.schedule_every(Duration::from_secs(2), "info_tick", &()))?;
     info!("match plugin loaded (state: {})", load_state(ctx).export_name());
     Ok(())
+}
+
+#[on_config_change]
+fn config_changed(ctx: &mut Ctx, _changed: Vec<String>) {
+    colors::set_prefix(&config(ctx).chat_prefix);
 }
 
 /// How long after a map starts a crashed match is recovered: a while after

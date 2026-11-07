@@ -369,10 +369,10 @@ pub fn toast(title: &str, text: &str, p: Player) {
 
 /// Starts the once-a-second redraw (practice start, plugin load while active).
 pub fn start(ctx: &Ctx) {
-    if !util::config(ctx).ui_enabled || ctx.kept_timer(K_TICK).is_some() {
+    if !util::config(ctx).ui_enabled {
         return;
     }
-    if let Err(e) = ctx.keep_timer(K_TICK, ctx.schedule_every(Duration::from_secs(1), "redraw_tick", &())) {
+    if let Err(e) = ctx.ensure_timer(K_TICK, || ctx.schedule_every(Duration::from_secs(1), "redraw_tick", &())) {
         warn!("practice: the window and strip won't refresh: {}", e.message());
     }
     render_all(ctx);

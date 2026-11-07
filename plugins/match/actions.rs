@@ -22,7 +22,7 @@ use crate::logic::{self, MatchRecord, MatchState, Pause, PauseKind, Phase};
 use crate::{
     HISTORY_KEY, OVERRIDES_KEY, Overrides, Quiet, TEAM_NAME_MAX, announce, announced, apply_warmup_names, check_start, choose_side, coach, config, done, echo,
     fail, game, is_admin, load_state, match_scores, pause_kind_name, reset_to_warmup, roster, save_state, series, set_match_open, show_info, start_match,
-    stop_recording, team_index_of, veto,
+    stop_running_match, team_index_of, veto,
 };
 
 /// A yes/no flag that also takes the words MatchZy uses (`!start force`).
@@ -373,14 +373,7 @@ fn restartmatch(ctx: &mut Ctx) -> Outcome {
     let swaps = if s.phase == Phase::Live { game::swaps(ctx, game::rounds_played(ctx)) } else { 0 };
     let t1ct = logic::team1_is_ct(s.team1_starts_ct, swaps);
     let (ct, t) = if t1ct { (s.team1.clone(), s.team2.clone()) } else { (s.team2.clone(), s.team1.clone()) };
-    if let Some(timer) = s.side_timer {
-        ctx.cancel(TimerId(timer));
-    }
-    if s.is_paused() {
-        ctx.server_command("mp_unpause_match");
-    }
-    stop_recording(ctx);
-    s.reset(false);
+    stop_running_match(ctx, &mut s, false);
     s.open = true;
     s.custom_names = [Some(ct), Some(t)];
     save_state(ctx, &s);

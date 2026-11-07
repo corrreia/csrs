@@ -16,8 +16,7 @@ use crate::world;
 
 /// The player running a movement action while surf mode is on.
 fn surfer(ctx: &Ctx) -> std::result::Result<Player, String> {
-    csrs::modes::require_on(ctx, || ctx.tr("err_not_active", &[]))?;
-    Ok(ctx.caller().player_only())
+    csrs::modes::player(ctx, || ctx.tr("err_not_active", &[]))
 }
 
 /// For `when`: checkpoints are switched on.
