@@ -43,11 +43,18 @@ pub fn read_existing(path: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// Moves a file that couldn't be understood out of the way, to
-/// `<name>.<why>-<unix time>` next to it, so the next write can't destroy it.
-/// Returns where it went.
+/// `<name>.<why>-<unix time>` next to it (`-<n>` added if that is taken), so
+/// the next write can't destroy it. Returns where it went.
 pub fn set_aside(path: &Path, why: &str) -> io::Result<PathBuf> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let aside = path.with_file_name(format!("{name}.{why}-{}", crate::time::unix_secs()));
+    let base = format!("{name}.{why}-{}", crate::time::unix_secs());
+    let taken = |p: &Path| !matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound);
+    let mut aside = path.with_file_name(&base);
+    let mut n = 0;
+    while taken(&aside) {
+        n += 1;
+        aside = path.with_file_name(format!("{base}-{n}"));
+    }
     std::fs::rename(path, &aside)?;
     Ok(aside)
 }
@@ -178,6 +185,13 @@ mod tests {
         assert!(!p.exists());
         assert_eq!(std::fs::read(&aside).unwrap(), b"{bad");
         assert!(aside.file_name().unwrap().to_string_lossy().starts_with("store.json.corrupt-"));
+        // Again within the same second: the first copy is kept.
+        write_atomic(&p, b"{worse").unwrap();
+        let again = set_aside(&p, "corrupt").unwrap();
+        write_atomic(&p, b"{worst").unwrap();
+        let third = set_aside(&p, "corrupt").unwrap();
+        let kept: Vec<Vec<u8>> = [&aside, &again, &third].iter().map(|a| std::fs::read(a).unwrap()).collect();
+        assert_eq!(kept, [b"{bad".to_vec(), b"{worse".to_vec(), b"{worst".to_vec()]);
         let _ = std::fs::remove_dir_all(d);
     }
 
