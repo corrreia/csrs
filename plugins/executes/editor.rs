@@ -17,7 +17,8 @@ use csrs::grenades::{self, Flight, GrenadeKind};
 use csrs::prelude::*;
 use csrs::spawns::{self, Spot};
 
-use crate::scenario::{Grenade, MapScenarios, Scenario, Site};
+use crate::scenario::{Grenade, MapScenarios, Scenario};
+use csrs::bomb::Site;
 use csrs::mapfile::{Loaded, Source};
 
 use crate::{SCENARIOS, fail, scenarios, store};
@@ -79,13 +80,6 @@ fn summary(ctx: &Ctx, s: &Scenario) -> String {
     )
 }
 
-fn player(ctx: &Ctx) -> Result<Player> {
-    match ctx.caller().player() {
-        Some(p) => Ok(p),
-        None => fail(ctx, "only_players", &[]),
-    }
-}
-
 fn parse_name(ctx: &Ctx, raw: &str) -> Result<String> {
     let name = raw.trim().trim_matches('"').trim().to_string();
     if name.is_empty() || name.chars().count() > NAME_MAX || name.chars().any(|c| c.is_control()) {
@@ -126,7 +120,7 @@ fn exedit(ctx: &mut Ctx, #[param(title = "Scenario", presets_from = "crate::scen
 /// Add a spawn where you stand (and look) to the scenario you edit.
 #[action(group = "admin", permission = "executes.edit", image = "i-map_t_onmap", order = 12, player_only, title = "Add spawn")]
 fn exspawn(ctx: &mut Ctx, #[param(title = "Team", choices = "t,ct")] team: String) -> Result<String> {
-    let p = player(ctx)?;
+    let p = ctx.caller().player_only();
     let (mut data, i) = editing(ctx)?;
     let Some(spot) = spawns::capture(p) else { return fail(ctx, "must_be_alive", &[]) };
     let s = &mut data.scenarios[i];
@@ -158,7 +152,7 @@ fn exnade(
     #[param(title = "Delay (seconds after the round goes live)", presets = "0,1,2,3,5", min = 0, max = 60)] delay: Option<f32>,
     #[param(title = "Note")] note: Option<Rest>,
 ) -> Result<String> {
-    let p = player(ctx)?;
+    let p = ctx.caller().player_only();
     let (data, i) = editing(ctx)?;
     let armed = Armed { scenario: data.scenarios[i].name.clone(), delay: delay.unwrap_or(0.0), name: note.map(|n| n.trim().to_string()).unwrap_or_default(), at: ctx.curtime() };
     ctx.kv().update(K_ARMED, |m: &mut BTreeMap<i32, Armed>| {
@@ -221,7 +215,7 @@ fn exnadehere(
     #[param(title = "Delay (seconds after the round goes live)", presets = "0,1,2,3,5", min = 0, max = 60)] delay: Option<f32>,
     #[param(title = "Throw (1 = left click, 0.5 = both, 0 = right click)", presets = "1,0.5,0", min = 0, max = 1)] strength: Option<f32>,
 ) -> Result<String> {
-    let p = player(ctx)?;
+    let p = ctx.caller().player_only();
     let Some(kind) = GrenadeKind::parse(&kind) else { return fail(ctx, "bad_kind", &[]) };
     let (mut data, i) = editing(ctx)?;
     let (Some(eye), Some(ang)) = (p.eye_position().filter(|_| p.is_alive()), p.eye_angles()) else { return fail(ctx, "must_be_alive", &[]) };
@@ -378,7 +372,7 @@ fn exshow(ctx: &mut Ctx) -> View {
 /// Go to a spawn or grenade of the scenario you edit.
 #[action(group = "admin", permission = "executes.edit", image = "i-map_direction_indicator", order = 20, player_only, close, title = "Go to")]
 fn exgoto(ctx: &mut Ctx, #[param(title = "What", choices = "t,ct,nade")] what: String, #[param(title = "Number", min = 1)] number: u32) -> Result<String> {
-    let p = player(ctx)?;
+    let p = ctx.caller().player_only();
     let (data, i) = editing(ctx)?;
     let s = &data.scenarios[i];
     let n = number as usize;
@@ -504,7 +498,7 @@ mod tests {
         assert_eq!(v.rows.len(), 1);
         assert_eq!(v.rows[0].title, "B rush");
         let s = t.run(|ctx| crate::scenarios(ctx).data.scenarios[0].clone());
-        assert_eq!((s.weight, s.site, s.disable_other_site), (3, crate::scenario::Site::B, Some(false)));
+        assert_eq!((s.weight, s.site, s.disable_other_site), (3, csrs::bomb::Site::B, Some(false)));
         // The file is written in the background.
         let path = t.temp_dir().join("data");
         let file = std::iter::repeat_with(|| {
