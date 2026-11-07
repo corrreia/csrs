@@ -89,7 +89,8 @@ pub fn human(secs: u64) -> String {
     out
 }
 
-/// `1h2m3s`, `45s`, `500ms`: exact, for settings and logs.
+/// `1h2m3s`, `45s`, `500ms`, for logs: milliseconds under a second, whole
+/// seconds above (1500 ms is `1s`).
 pub fn compact(d: Duration) -> String {
     let s = d.as_secs();
     if s == 0 {

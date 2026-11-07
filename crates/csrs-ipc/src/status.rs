@@ -110,6 +110,8 @@ pub struct Hold {
 #[serde(default)]
 pub struct Planned {
     pub kind: NoticeKind,
+    /// A time a newer supervisor names and this build doesn't know reads as the default.
+    #[serde(deserialize_with = "when_or_default")]
     pub when: When,
     /// `[updates.cs2] window`: only within these hours.
     pub window: String,
@@ -145,6 +147,13 @@ pub enum CrashKind {
     Crash,
     /// It stopped running frames and was killed.
     Hang,
+    /// A kind this build doesn't know (a newer supervisor's).
+    #[serde(other)]
+    Unknown,
+}
+
+fn when_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<When, D::Error> {
+    Ok(When::parse(&String::deserialize(d)?).unwrap_or_default())
 }
 
 /// The running game process.
@@ -208,5 +217,20 @@ mod tests {
         for s in [State::Stopped, State::Building, State::Starting, State::Restarting, State::Busy, State::Stopping, State::Loading, State::Running] {
             assert_eq!(serde_json::to_value(s).unwrap(), json!(s.as_str()));
         }
+    }
+
+    /// One value a newer supervisor adds used to fail the whole status, and
+    /// the core then showed no holds at all.
+    #[test]
+    fn a_newer_supervisors_values_still_decode() {
+        let s: Status = serde_json::from_value(json!({
+            "holds": [{"id": "h", "by": "match", "reason": "live"}],
+            "planned": {"kind": "restart", "when": "tonight"},
+            "last_crash": {"kind": "oom"},
+        }))
+        .unwrap();
+        assert_eq!(s.holds.len(), 1);
+        assert_eq!(s.planned.unwrap().when, When::default());
+        assert_eq!(s.last_crash.unwrap().kind, CrashKind::Unknown);
     }
 }
