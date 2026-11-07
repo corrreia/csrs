@@ -615,7 +615,9 @@ language (keys in `crates/csrs-core/lang/en.toml`).
 For a plugin that ships its own Panorama layout (own addon): `Hud::get(layout)`
 finds or creates its `custom_hud_layout` entity; `set_class` / `set_text` /
 `capture` per player or for everyone; clicks arrive in `#[on_hud_click]`.
-csrs clears a slot's HUD state when a new player takes it.
+csrs clears a slot's HUD state when a new player takes it. `Hud::dump(slot)`
+reads a slot's state back from the entity (what clients get; the format
+`tools/panorama/preview.py` reads).
 
 Related: `Entity::spawn_with(&[("key", "value")])` spawns with keyvalues,
 `player.run_command("noclip")` runs a csrs command as that player (next frame),
