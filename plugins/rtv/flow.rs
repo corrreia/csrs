@@ -11,6 +11,8 @@ use csrs::schema::*;
 use csrs::ui::{self, Accent, Banner};
 
 use csrs::maps::{self, Map, Played};
+use csrs::gamerules;
+use csrs::rng::Rng;
 use crate::vote::{self, Notify, Request, VoteOption, VoteResult};
 use crate::{Settings, cfg, logic};
 
@@ -19,11 +21,10 @@ const K_STATE: &str = "state";
 const K_CHANGING_TO: &str = "changing_to";
 pub const TAG_RTV: &str = "rtv";
 pub const TAG_END: &str = "end";
+/// The tag of a vote another plugin started without naming its own.
 pub const TAG_EXT: &str = "ext";
 /// The `#[handler]` the vote engine reports to.
 const RESULT_HANDLER: &str = "handle_vote_result";
-/// Match plugin states in which a match is being played (match mode picks maps).
-const MATCH_BUSY: [&str; 5] = ["warmup", "knife", "side_choice", "live", "paused"];
 
 /// A player's nomination.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -77,7 +78,9 @@ pub fn state(ctx: &Ctx) -> MapState {
 }
 
 pub fn save(ctx: &Ctx, st: &MapState) {
-    let _ = ctx.kv().set(K_STATE, st);
+    if let Err(e) = ctx.kv().set(K_STATE, st) {
+        warn!("saving the map state: {}", e.message());
+    }
 }
 
 fn edit<R>(ctx: &Ctx, f: impl FnOnce(&mut MapState) -> R) -> R {
@@ -89,20 +92,6 @@ fn edit<R>(ctx: &Ctx, f: impl FnOnce(&mut MapState) -> R) -> R {
 
 pub fn humans(ctx: &Ctx) -> Vec<Player> {
     ctx.players().filter(|p| !p.is_bot()).collect()
-}
-
-/// Tells every human `key` (in their language) in chat.
-pub fn tell_all(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
-    for p in humans(ctx) {
-        p.print_chat(ctx.t(Some(p), key, args));
-    }
-}
-
-/// Tells every human but `except`.
-fn tell_others(ctx: &Ctx, except: Player, key: &str, args: &[(&str, &str)]) {
-    for p in humans(ctx).into_iter().filter(|p| p.slot != except.slot) {
-        p.print_chat(ctx.t(Some(p), key, args));
-    }
 }
 
 /// A refusal: a translation key and its arguments.
@@ -117,31 +106,18 @@ pub fn text(ctx: &Ctx, reader: Option<Player>, r: &Refusal) -> String {
 // The game
 // ---------------------------------------------------------------------------
 
-/// True while the match plugin runs a match (it picks its own maps).
-pub fn match_running(ctx: &Ctx) -> bool {
-    ctx.call::<(), String>("match", "state", &()).is_ok_and(|s| MATCH_BUSY.contains(&s.as_str()))
-}
-
-/// Why the plugin is idle right now (a translation key), if it is.
+/// Why the plugin is idle right now (a translation key), if it is: a game
+/// mode that is busy (a match being played) picks its own maps.
 pub fn blocked(ctx: &Ctx, cfg: &Settings) -> Option<&'static str> {
     if !cfg.enabled {
         Some("err_disabled")
-    } else if cfg.pause_during_match && match_running(ctx) {
+    } else if cfg.pause_during_match && csrs::modes::busy(ctx, &ctx.key()).is_some() {
         Some("err_match")
     } else {
         None
     }
 }
 
-fn rules(ctx: &Ctx) -> Option<CCSGameRules> {
-    let proxy = ctx.entities_by_class("cs_gamerules").into_iter().next()?;
-    // SAFETY: "cs_gamerules" entities are CCSGameRulesProxy.
-    unsafe { CCSGameRulesProxy::from_entity(proxy) }.game_rules()
-}
-
-pub fn in_warmup(ctx: &Ctx) -> bool {
-    rules(ctx).is_some_and(|r| r.warmup_period())
-}
 
 /// The higher of the two teams' scores.
 fn best_score(ctx: &Ctx) -> u32 {
@@ -152,10 +128,6 @@ fn best_score(ctx: &Ctx) -> u32 {
         .map(|e| unsafe { CCSTeam::from_entity(e) }.score().max(0) as u32)
         .max()
         .unwrap_or(0)
-}
-
-fn convar_f(ctx: &Ctx, name: &str) -> Option<f32> {
-    ctx.convar(name)?.trim().parse().ok()
 }
 
 /// Time and rounds left on the map.
@@ -170,14 +142,14 @@ pub struct Clock {
 /// (after warmup; the map start without game rules), `mp_maxrounds` from the
 /// rounds played (and `mp_match_can_clinch`).
 pub fn clock(ctx: &Ctx, st: &MapState) -> Clock {
-    let r = rules(ctx);
+    let r = gamerules::game_rules(ctx);
     let start = r.as_ref().map(|r| r.game_start_time()).filter(|t| *t > 0.0).unwrap_or(st.started);
     let elapsed = (ctx.curtime() - start).max(0.0);
     let played = r.as_ref().map(|r| r.total_rounds_played().max(0) as u32).unwrap_or(st.rounds);
-    let clinch = convar_f(ctx, "mp_match_can_clinch").is_none_or(|v| v != 0.0);
+    let clinch = ctx.convar_as::<f32>("mp_match_can_clinch").is_none_or(|v| v != 0.0);
     Clock {
-        time_left: logic::time_left(convar_f(ctx, "mp_timelimit").unwrap_or(0.0), elapsed),
-        rounds_left: logic::rounds_left(convar_f(ctx, "mp_maxrounds").unwrap_or(0.0) as i32, played, clinch, best_score(ctx)),
+        time_left: logic::time_left(ctx.convar_as::<f32>("mp_timelimit").unwrap_or(0.0), elapsed),
+        rounds_left: logic::rounds_left(ctx.convar_as::<f32>("mp_maxrounds").unwrap_or(0.0) as i32, played, clinch, best_score(ctx)),
         warmup: r.is_some_and(|r| r.warmup_period()),
     }
 }
@@ -258,7 +230,7 @@ pub fn rtv(ctx: &Ctx, p: Player) -> Result<String, String> {
     save(ctx, &st);
     let c = rtv_count(ctx, &cfg, &st, None);
     let (have, need) = (c.have.to_string(), c.need.to_string());
-    tell_others(ctx, p, "rtv_added", &[("name", &p.name()), ("have", &have), ("need", &need)]);
+    ctx.announce_except(p, "rtv_added", &[("name", &p.name()), ("have", &have), ("need", &need)]);
     let msg = ctx.t(Some(p), "ok_rtv", &[("have", &have), ("need", &need)]);
     check_rtv(ctx, None);
     Ok(msg)
@@ -275,7 +247,7 @@ pub fn check_rtv(ctx: &Ctx, leaving: Option<i32>) {
     if c.have == 0 || c.have < c.need {
         return;
     }
-    tell_all(ctx, "rtv_passed", &[("have", &c.have.to_string()), ("need", &c.need.to_string())]);
+    ctx.announce("rtv_passed", &[("have", &c.have.to_string()), ("need", &c.need.to_string())]);
     if let Some(next) = st.next.clone() {
         // The end-of-map vote already picked the next map: go there.
         st.rtv_done = true;
@@ -284,7 +256,7 @@ pub fn check_rtv(ctx: &Ctx, leaving: Option<i32>) {
         return;
     }
     if let Err(e) = start_rtv_vote(ctx, "") {
-        tell_all(ctx, "err_vote_failed", &[("reason", &e)]);
+        ctx.announce("err_vote_failed", &[("reason", &e)]);
         edit(ctx, |st| st.rtv.clear());
     }
 }
@@ -299,7 +271,7 @@ pub fn map_options(ctx: &Ctx, cfg: &Settings, st: &MapState, slots: usize) -> Ve
     let nominated: Vec<String> = st.noms.iter().map(|n| n.id.clone()).collect();
     let ids: Vec<String> = in_pool.iter().map(|m| m.id.clone()).collect();
     let excluded = |id: &str| in_pool.iter().any(|m| m.id == id && maps::played_recently(&recent, &current, n, m));
-    logic::vote_maps(&nominated, &ids, excluded, slots, vote::seed(ctx))
+    logic::vote_maps(&nominated, &ids, excluded, slots, &mut Rng::from_time())
         .into_iter()
         .map(|id| {
             let title = st.noms.iter().find(|n| n.id == id).map(|n| n.title.clone()).unwrap_or_else(|| map_title(ctx, cfg, None, &id));
@@ -369,7 +341,7 @@ fn set_next(ctx: &Ctx, id: &str, title: &str) {
         st.next = Some(Next { id: id.into(), title: title.into() });
         st.match_over && !st.changing
     });
-    tell_all(ctx, "next_set", &[("map", title)]);
+    ctx.announce("next_set", &[("map", title)]);
     if over {
         // The result has already had its hold; still give players a real map-change countdown.
         let cfg = cfg(ctx);
@@ -379,15 +351,15 @@ fn set_next(ctx: &Ctx, id: &str, title: &str) {
 
 /// Adds time or rounds to the map.
 pub fn extend(ctx: &Ctx, cfg: &Settings) {
-    let limit = convar_f(ctx, "mp_timelimit").unwrap_or(0.0);
-    let rounds = convar_f(ctx, "mp_maxrounds").unwrap_or(0.0);
+    let limit = ctx.convar_as::<f32>("mp_timelimit").unwrap_or(0.0);
+    let rounds = ctx.convar_as::<f32>("mp_maxrounds").unwrap_or(0.0);
     if limit > 0.0 && cfg.extend_minutes > 0 {
         ctx.set_convar("mp_timelimit", limit + cfg.extend_minutes as f32);
-        tell_all(ctx, "extended_time", &[("minutes", &cfg.extend_minutes.to_string())]);
+        ctx.announce("extended_time", &[("minutes", &cfg.extend_minutes.to_string())]);
     }
     if rounds > 0.0 && cfg.extend_rounds > 0 {
         ctx.set_convar("mp_maxrounds", rounds as i64 + cfg.extend_rounds as i64);
-        tell_all(ctx, "extended_rounds", &[("rounds", &cfg.extend_rounds.to_string())]);
+        ctx.announce("extended_rounds", &[("rounds", &cfg.extend_rounds.to_string())]);
     }
     edit(ctx, |st| {
         st.extends += 1;
@@ -398,13 +370,13 @@ pub fn extend(ctx: &Ctx, cfg: &Settings) {
 /// Loads `id` now or after the round, as `mode` says ("now" / "round_end";
 /// during warmup always now).
 pub fn apply_change(ctx: &Ctx, cfg: &Settings, id: &str, mode: &str) {
-    if mode.eq_ignore_ascii_case("now") || in_warmup(ctx) {
+    if mode.eq_ignore_ascii_case("now") || gamerules::in_warmup(ctx) {
         change_now(ctx, cfg, id);
         return;
     }
     edit(ctx, |st| st.pending = Some(id.to_string()));
     let title = next_title(ctx, cfg, id);
-    tell_all(ctx, "change_after_round", &[("map", &title)]);
+    ctx.announce("change_after_round", &[("map", &title)]);
 }
 
 fn next_title(ctx: &Ctx, cfg: &Settings, id: &str) -> String {
@@ -427,7 +399,9 @@ fn schedule_change(ctx: &Ctx, cfg: &Settings, id: &str, delay: u32) {
         st.changing = true;
         st.pending = None;
     });
-    let _ = ctx.kv().set(K_CHANGING_TO, &id.to_string());
+    if let Err(e) = ctx.kv().set(K_CHANGING_TO, &id.to_string()) {
+        warn!("remembering the map we change to: {}", e.message());
+    }
     for p in humans(ctx) {
         p.print_chat(ctx.t(Some(p), "changing_map", &[("map", &title), ("secs", &delay.to_string())]));
         if ui::enabled(p) {
@@ -472,7 +446,7 @@ fn handle_vote_result(ctx: &mut Ctx, r: VoteResult) {
                         st.rtv.clear();
                         st.rtv_failed_at = Some(ctx.curtime());
                     });
-                    tell_all(ctx, "rtv_failed", &[]);
+                    ctx.announce("rtv_failed", &[]);
                 }
             }
         }
@@ -487,7 +461,7 @@ fn handle_vote_result(ctx: &mut Ctx, r: VoteResult) {
             let id = map.or_else(|| {
                 // Nobody voted: one of the maps on offer.
                 let ids: Vec<&String> = r.counts.iter().map(|(id, _)| id).filter(|id| *id != vote::KEEP && *id != vote::EXTEND).collect();
-                (!ids.is_empty()).then(|| ids[(vote::seed(ctx) % ids.len() as u64) as usize].clone())
+                Rng::from_time().pick(&ids).map(|id| (*id).clone())
             });
             if let Some(id) = id {
                 let title = map_title(ctx, &cfg, None, &id);
@@ -495,7 +469,8 @@ fn handle_vote_result(ctx: &mut Ctx, r: VoteResult) {
                 set_next(ctx, &id, &title);
             }
         }
-        TAG_EXT => {
+        // Another plugin's vote (`start_map_vote`), with its own tag or TAG_EXT.
+        _ => {
             let then = state(ctx).ext_then;
             let Some(id) = map else { return };
             match then.as_str() {
@@ -511,7 +486,6 @@ fn handle_vote_result(ctx: &mut Ctx, r: VoteResult) {
                 _ => {}
             }
         }
-        _ => {}
     }
 }
 
@@ -606,7 +580,7 @@ pub fn nominate(ctx: &Ctx, p: Player, typed: &str) -> Result<String, String> {
         }
     };
     save(ctx, &st);
-    tell_others(ctx, p, key, &[("name", &p.name()), ("map", &m.title)]);
+    ctx.announce_except(p, key, &[("name", &p.name()), ("map", &m.title)]);
     Ok(ctx.t(Some(p), "ok_nominated", &[("map", &m.title)]))
 }
 
@@ -688,7 +662,7 @@ pub fn match_ended(ctx: &Ctx) {
         return;
     }
     let Some(next) = st.next.clone().map(|n| n.id).or(st.pending.clone()) else { return };
-    let delay = if cfg.end_change_secs > 0 { cfg.end_change_secs } else { (convar_f(ctx, "mp_match_restart_delay").unwrap_or(15.0) - 1.0).max(1.0) as u32 };
+    let delay = if cfg.end_change_secs > 0 { cfg.end_change_secs } else { (ctx.convar_as::<f32>("mp_match_restart_delay").unwrap_or(15.0) - 1.0).max(1.0) as u32 };
     schedule_change(ctx, &cfg, &next, delay);
 }
 
@@ -720,9 +694,19 @@ pub struct MapVoteRequest {
     /// What rtv does with the winner: "now", "round_end", "map_end" (load it when
     /// the match ends) or "" (nothing: the caller acts on the result).
     pub then: String,
-    /// Your export that gets the `VoteResult` (`tag` = "ext").
+    /// Your export that gets the `VoteResult`.
     pub notify_plugin: String,
     pub notify_export: String,
+    /// Your label for the vote: given back in the `VoteResult`, and what
+    /// `cancel_vote` takes to stop this vote and no other ("" = "ext").
+    pub tag: String,
+}
+
+/// The tag of a vote another plugin asked for: its own, unless it is empty or
+/// one rtv uses for its own votes.
+pub fn ext_tag(asked: &str) -> String {
+    let t = asked.trim();
+    if t.is_empty() || t == TAG_RTV || t == TAG_END { TAG_EXT.into() } else { t.into() }
 }
 
 pub fn start_map_vote(ctx: &Ctx, req: MapVoteRequest) -> Result<(), String> {
@@ -745,7 +729,7 @@ pub fn start_map_vote(ctx: &Ctx, req: MapVoteRequest) -> Result<(), String> {
     let notify = Notify { handler: RESULT_HANDLER.into(), plugin: req.notify_plugin.clone(), export: req.notify_export.clone() };
     let title_key = if req.title.is_empty() { "vote_title" } else { "" };
     let before = edit(ctx, |st| std::mem::replace(&mut st.ext_then, req.then.to_ascii_lowercase()));
-    vote::start(ctx, Request { tag: TAG_EXT.into(), title: req.title.clone(), title_key: title_key.into(), options, secs, tie: cfg.tie.clone(), notify, ..Default::default() }).inspect_err(|_| {
+    vote::start(ctx, Request { tag: ext_tag(&req.tag), title: req.title.clone(), title_key: title_key.into(), options, secs, tie: cfg.tie.clone(), notify, ..Default::default() }).inspect_err(|_| {
         edit(ctx, |st| st.ext_then = before);
     })
 }

@@ -12,10 +12,10 @@
 //!   is nearly up (with an "extend" option), and its map loads when the match
 //!   ends, instead of the game's own next map.
 //! - `!nextmap`, `!timeleft`, and a "Vote for a map" tile in the menu's Play section.
-//! - Idle while the match plugin runs a match (it picks maps itself).
+//! - Idle while a game mode is busy (a match being played picks its maps itself).
 //!
-//! The vote itself (`vote.rs`) is a self-contained engine that other plugins
-//! use through exports (`start_vote`, `start_map_vote`, `vote_state`,
+//! The vote itself (`vote.rs`, drawn and counted by `csrs::vote`) is what other
+//! plugins use through exports (`start_vote`, `start_map_vote`, `vote_state`,
 //! `cancel_vote`), so the server has one map vote.
 //!
 //! Developed with inspiration from SourceMod's rockthevote, nominations and
@@ -52,7 +52,7 @@ permissions! {
 pub struct Settings {
     /// Turn the plugin on or off.
     pub enabled: bool,
-    /// Do nothing while the match plugin runs a match (ready-up, knife, live, paused): match mode picks its own maps.
+    /// Do nothing while a game mode is busy (a match being played, a veto...): it picks its own maps.
     pub pause_during_match: bool,
     /// Let players rock the vote (!rtv).
     pub rock_the_vote: bool,
@@ -149,12 +149,8 @@ impl Default for Settings {
     }
 }
 
-/// The settings, or the defaults (with a warning) if the file is broken.
 pub fn cfg(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("rtv: bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
+    ctx.config_or_default()
 }
 
 fn out(r: Result<String, String>) -> Outcome {
@@ -167,7 +163,6 @@ fn out(r: Result<String, String>) -> Outcome {
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{gold}[RTV]{default}");
-    let _ = cfg(ctx);
     if !ctx.is_reload() {
         flow::loaded_mid_map(ctx);
     }
@@ -259,7 +254,7 @@ fn cancelrtv(ctx: &mut Ctx) -> Outcome {
     if !vote::cancel(ctx, None) {
         return out(Err(ctx.t(reader, "vote_none", &[])));
     }
-    flow::tell_all(ctx, "vote_cancelled", &[("name", &ctx.caller().name())]);
+    ctx.announce("vote_cancelled", &[("name", &ctx.caller().name())]);
     out(Ok(ctx.t(reader, "ok_cancelled", &[])))
 }
 
