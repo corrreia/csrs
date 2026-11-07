@@ -228,7 +228,9 @@ fn leave(ctx: &Ctx) -> bool {
     if !modes::is_on(ctx) {
         return false;
     }
-    let _ = modes::set_on(ctx, false);
+    if let Err(e) = modes::set_on(ctx, false) {
+        error!("deathmatch still reads as on: {}", e.message());
+    }
     stop_tick(ctx);
     editor::MARKERS.hide(ctx);
     for p in ctx.players() {
@@ -341,7 +343,7 @@ fn dmreset(ctx: &mut Ctx) -> Result<String> {
 /// Choose your primary and secondary weapon.
 #[action(group = "player", permission = "deathmatch.use", image = "i-crosshair", order = 10, player_only, title = "Weapons", aliases = "weapons,dmguns,dmweapons", when = "csrs::modes::is_on")]
 fn guns(ctx: &mut Ctx) -> Result<String> {
-    let p = ctx.caller().player().ok_or_else(|| ctx.tr("only_players", &[]))?;
+    let p = ctx.caller().player_only();
     require_active(ctx)?;
     ui::open_weapons(ctx, p);
     Ok(String::new())
@@ -375,22 +377,26 @@ fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 /// `mode_busy(()) -> bool`: true only while running with `busy_while_running`.
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(modes::is_on(ctx) && settings(ctx).busy_while_running)
+    Ok(busy(ctx))
 }
 
-/// `mode_stop(reason) -> bool`: another mode is starting. Ends deathmatch;
-/// true (it is off now).
+fn busy(ctx: &Ctx) -> bool {
+    modes::is_on(ctx) && settings(ctx).busy_while_running
+}
+
+/// `mode_stop(reason) -> bool`: another mode is starting. Ends deathmatch
+/// unless it is busy; true if it is off now.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    Ok(stop_for(ctx, &reason))
-}
-
-/// Ends deathmatch for another mode, telling everyone why. True: it is off.
-fn stop_for(ctx: &Ctx, reason: &str) -> bool {
-    if leave(ctx) {
-        ctx.announce("dm_off_reason", &[("reason", reason.trim())]);
-    }
-    true
+    Ok(modes::stop(
+        ctx,
+        busy(ctx),
+        |ctx| {
+            leave(ctx);
+        },
+        "dm_off_reason",
+        &reason,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -595,15 +601,15 @@ fn protection_over(ctx: &mut Ctx, data: (i32, u32)) {
 
 #[on_take_damage]
 fn on_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
-    if !modes::is_on(ctx) || dmg.victim.classname() != "player" {
+    if !modes::is_on(ctx) {
         return HookResult::Continue;
     }
-    let victim = dmg.victim_player();
-    if victim.is_some_and(|v| respawn::protected(ctx, v)) {
+    let Some(victim) = dmg.victim_player() else { return HookResult::Continue };
+    if respawn::protected(ctx, victim) {
         return HookResult::Handled;
     }
     if let Some(a) = dmg.attacker_player()
-        && Some(a) != victim
+        && a != victim
         && respawn::protected(ctx, a)
         && settings(ctx).protection_cancel_on_attack
     {
