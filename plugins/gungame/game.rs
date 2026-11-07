@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn loadouts() {
-        let s = Settings::default();
+        let s = Settings { armor: "helmet".into(), always_knife: true, ..Settings::default() };
         let lad = ladder::parse(&["ak47", "hegrenade", "knife", "knifegg"], 1, 1).0;
         assert_eq!(items_for(&s, &lad[0]), vec!["item_assaultsuit", "weapon_knife", "weapon_ak47"]);
         assert_eq!(items_for(&s, &lad[2]), vec!["item_assaultsuit", "weapon_knife"]);
