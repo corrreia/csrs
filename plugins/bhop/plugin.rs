@@ -412,15 +412,7 @@ fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 /// mode unless it is protected. True if bhop mode is off afterwards.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    if !modes::is_on(ctx) {
-        return Ok(true);
-    }
-    if config::get(ctx).protect_mode {
-        return Ok(false);
-    }
-    leave(ctx);
-    ctx.announce("msg_off_reason", &[("reason", reason.trim())]);
-    Ok(true)
+    Ok(modes::stop(ctx, config::get(ctx).protect_mode, |ctx| _ = leave(ctx), "msg_off_reason", &reason))
 }
 
 #[cfg(test)]
