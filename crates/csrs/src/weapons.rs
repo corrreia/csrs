@@ -57,8 +57,7 @@ use crate::{Ctx, Entity, Player};
 // Sides and categories
 // ---------------------------------------------------------------------------
 
-/// A playing side (`"t"` / `"ct"`): the same type as [`crate::teams::Side`].
-pub use crate::teams::Side;
+pub use crate::side::Side;
 
 /// What kind of weapon or item it is. Serialized lowercase (`"rifle"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -93,7 +92,6 @@ impl Category {
     pub const PRIMARY: [Category; 4] = [Category::Rifle, Category::Smg, Category::Heavy, Category::Sniper];
     /// Gun categories (the primaries and pistols), in menu order.
     pub const GUNS: [Category; 5] = [Category::Rifle, Category::Smg, Category::Heavy, Category::Sniper, Category::Pistol];
-    /// Every category.
     pub const ALL: [Category; 9] =
         [Category::Pistol, Category::Smg, Category::Rifle, Category::Sniper, Category::Heavy, Category::Grenade, Category::Knife, Category::Gear, Category::Equipment];
 
@@ -218,7 +216,6 @@ impl Weapon {
         self.category.is_primary()
     }
 
-    /// A pistol.
     pub fn is_secondary(&self) -> bool {
         self.category == Category::Pistol
     }
@@ -239,7 +236,6 @@ impl Weapon {
         }
     }
 
-    /// Whether `side` can buy it.
     pub fn buyable_by(&self, side: Side) -> bool {
         self.price.is_some() && self.side.is_none_or(|s| s == side)
     }
@@ -460,7 +456,6 @@ pub fn normalize(name: &str) -> Option<&'static str> {
     find(name).map(|w| w.class)
 }
 
-/// The catalog entry of an item definition index.
 pub fn by_def(def: u16) -> Option<&'static Weapon> {
     WEAPONS.iter().find(|w| w.def == def)
 }
@@ -470,7 +465,6 @@ pub fn of_category(category: Category) -> impl Iterator<Item = &'static Weapon> 
     WEAPONS.iter().filter(move |w| w.category == category)
 }
 
-/// The category of a known name.
 pub fn category(name: &str) -> Option<Category> {
     find(name).map(|w| w.category)
 }
@@ -485,7 +479,6 @@ pub fn is_primary(name: &str) -> bool {
     find(name).is_some_and(|w| w.is_primary())
 }
 
-/// A known pistol.
 pub fn is_secondary(name: &str) -> bool {
     find(name).is_some_and(|w| w.is_secondary())
 }
@@ -518,6 +511,12 @@ pub fn image(name: &str) -> String {
     find(name).map(|w| w.short().to_string()).unwrap_or_else(|| short(name))
 }
 
+/// The UI kit's picture of a weapon ([`crate::ui::Image::weapon`] of its
+/// [`image`]): `"ak"` -> `"w-ak47"`.
+pub fn picture(name: &str) -> String {
+    crate::ui::Image::weapon(&image(name))
+}
+
 /// Any knife (`knife`, `knife_t`, `knifegg`, `bayonet`, `knife_karambit`, and
 /// knife names the catalog doesn't know yet).
 pub fn is_knife(name: &str) -> bool {
@@ -528,14 +527,19 @@ pub fn is_knife(name: &str) -> bool {
     n.starts_with("knife") || n.starts_with("bayonet")
 }
 
-/// A thrown grenade (molotov and incendiary included; their fire, `inferno`,
+/// The burning area a molotov or incendiary leaves: its entity class, and
+/// the weapon damage and kill events name.
+pub const FIRE: &str = "inferno";
+
+/// A thrown grenade (molotov and incendiary included; their fire, [`FIRE`],
 /// counts too, as damage and kill events name it).
 pub fn is_grenade(name: &str) -> bool {
-    short(name) == "inferno" || find(name).is_some_and(|w| w.category == Category::Grenade)
+    short(name) == FIRE || find(name).is_some_and(|w| w.category == Category::Grenade)
 }
 
+/// The molotov, the incendiary or their fire.
 fn is_fire(name: &str) -> bool {
-    matches!(short(name).as_str(), "molotov" | "incgrenade" | "inferno")
+    short(name) == FIRE || crate::grenades::GrenadeKind::from_weapon(name) == Some(crate::grenades::GrenadeKind::Molotov)
 }
 
 /// Two names of the same item: any knife matches any knife, the molotov the
@@ -877,6 +881,10 @@ pub fn give(p: Player, l: &Loadout) -> bool {
 /// The item definition index of a weapon entity (see the module docs for why
 /// not its class name).
 pub fn def_of(weapon: Entity) -> Option<u16> {
+    if !weapon.classname().starts_with("weapon_") {
+        return None;
+    }
+    // SAFETY: weapon_* entities are CBasePlayerWeapon, a CEconEntity.
     let econ = unsafe { CEconEntity::from_entity(weapon) };
     econ.attribute_manager().and_then(|m| m.item()).map(|v| v.item_definition_index()).filter(|d| *d != 0)
 }
@@ -936,10 +944,6 @@ fn string_or_nil<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
-/// A player's remembered weapons. A choice is a weapon name or `""` /
-/// [`RANDOM`] (no particular one); a per-side choice overrides the any-side
-/// one. Plugins without sides use `None` as the side.
-///
 /// Buy-menu price in the game's default economy (`weapon_ak47`, `item_kevlar`); 0 for what has none.
 pub fn price(name: &str) -> u32 {
     find(name).and_then(|w| w.price).unwrap_or(0)
@@ -958,6 +962,29 @@ pub struct Utility {
     pub grenades: Vec<String>,
 }
 
+/// The field of [`Prefs`] for a (side, round-type slot), borrowed with `$borrow`.
+macro_rules! slot_field {
+    ($prefs:expr, $side:expr, $slot:expr, $($borrow:tt)+) => {{
+        use alloc::GunSlot::*;
+        match ($side, $slot) {
+            (Side::T, PistolRound) => $($borrow)+ $prefs.pistol_t,
+            (Side::Ct, PistolRound) => $($borrow)+ $prefs.pistol_ct,
+            (Side::T, Force) => $($borrow)+ $prefs.force_t,
+            (Side::Ct, Force) => $($borrow)+ $prefs.force_ct,
+            (Side::T, Full) => $($borrow)+ $prefs.full_t,
+            (Side::Ct, Full) => $($borrow)+ $prefs.full_ct,
+            (Side::T, ForcePistol) => $($borrow)+ $prefs.force_pistol_t,
+            (Side::Ct, ForcePistol) => $($borrow)+ $prefs.force_pistol_ct,
+            (Side::T, FullPistol) => $($borrow)+ $prefs.full_pistol_t,
+            (Side::Ct, FullPistol) => $($borrow)+ $prefs.full_pistol_ct,
+        }
+    }};
+}
+
+/// A player's remembered weapons. A choice is a weapon name or `""` /
+/// [`RANDOM`] (no particular one); a per-side choice overrides the any-side
+/// one. Plugins without sides use `None` as the side.
+///
 /// Field names keep what deathmatch (`primary`, `secondary`, `auto`), retakes
 /// (`t_primary`..., `awp`) and arena (`rifle`, `pistol`) stored, so their saved
 /// records load.
@@ -1148,36 +1175,11 @@ impl Prefs {
 
     /// Sets the weapon of a round-type slot on `side` ([`RANDOM`] or `""`: no preference).
     pub fn set_gun(&mut self, side: Side, slot: alloc::GunSlot, weapon: impl Into<String>) {
-        use alloc::GunSlot::*;
-        let field = match (side, slot) {
-            (Side::T, PistolRound) => &mut self.pistol_t,
-            (Side::Ct, PistolRound) => &mut self.pistol_ct,
-            (Side::T, Force) => &mut self.force_t,
-            (Side::Ct, Force) => &mut self.force_ct,
-            (Side::T, Full) => &mut self.full_t,
-            (Side::Ct, Full) => &mut self.full_ct,
-            (Side::T, ForcePistol) => &mut self.force_pistol_t,
-            (Side::Ct, ForcePistol) => &mut self.force_pistol_ct,
-            (Side::T, FullPistol) => &mut self.full_pistol_t,
-            (Side::Ct, FullPistol) => &mut self.full_pistol_ct,
-        };
-        *field = weapon.into();
+        *slot_field!(self, side, slot, &mut) = weapon.into();
     }
 
     fn slot_field(&self, side: Side, slot: alloc::GunSlot) -> &str {
-        use alloc::GunSlot::*;
-        match (side, slot) {
-            (Side::T, PistolRound) => &self.pistol_t,
-            (Side::Ct, PistolRound) => &self.pistol_ct,
-            (Side::T, Force) => &self.force_t,
-            (Side::Ct, Force) => &self.force_ct,
-            (Side::T, Full) => &self.full_t,
-            (Side::Ct, Full) => &self.full_ct,
-            (Side::T, ForcePistol) => &self.force_pistol_t,
-            (Side::Ct, ForcePistol) => &self.force_pistol_ct,
-            (Side::T, FullPistol) => &self.full_pistol_t,
-            (Side::Ct, FullPistol) => &self.full_pistol_ct,
-        }
+        slot_field!(self, side, slot, &)
     }
 
     /// The sniper rifle wanted (an older record's `awp: true` is the AWP).
@@ -1195,7 +1197,7 @@ impl Prefs {
     }
 
     fn utility_key(side: Side, rt: alloc::RoundType) -> String {
-        format!("{}_{}", if side == Side::T { "t" } else { "ct" }, rt.name())
+        format!("{}_{}", side.short(), rt.name())
     }
 
     /// The utility chosen for a side and round type (`None`: the round's own).
@@ -1225,13 +1227,13 @@ impl Prefs {
             return v;
         }
         let v = if p.is_bot() || p.steamid() == 0 { Prefs::default() } else { Prefs::load_id(ctx, namespace, p.steamid()) };
-        let _ = p.data().set(&cache, &v);
+        crate::private::warn_failed("weapon prefs", p.data().set(&cache, &v));
         v
     }
 
     /// Saves a player's prefs (the player-data cache, and the store unless a bot).
     pub fn save(&self, ctx: &Ctx, namespace: &str, p: Player) {
-        let _ = p.data().set(&Prefs::cache_key(namespace), self);
+        crate::private::warn_failed("weapon prefs", p.data().set(&Prefs::cache_key(namespace), self));
         if !p.is_bot() && p.steamid() != 0 {
             self.save_id(ctx, namespace, p.steamid());
         }
@@ -1311,7 +1313,6 @@ pub mod alloc {
             })
         }
 
-        /// The round type this slot is for.
         pub fn round(self) -> RoundType {
             match self {
                 GunSlot::PistolRound => RoundType::Pistol,
@@ -1486,7 +1487,6 @@ pub mod alloc {
 
     impl Tier {
 
-        /// One side's weapons.
         pub fn side(&self, side: Side) -> &SideTier {
             match side {
                 Side::T => &self.t,
@@ -1514,7 +1514,6 @@ pub mod alloc {
     }
 
     impl Table {
-        /// The tier of a round type.
         pub fn tier(&self, rt: RoundType) -> &Tier {
             match rt {
                 RoundType::Pistol => &self.pistol,
@@ -1523,7 +1522,6 @@ pub mod alloc {
             }
         }
 
-        /// The grenades a side can get.
         pub fn grenades(&self, side: Side) -> &[String] {
             match side {
                 Side::T => &self.t_grenades,
@@ -1636,7 +1634,7 @@ pub mod alloc {
     }
 
     /// One player to equip: an id of the caller's choosing (returned with the
-    /// loadout), their side and prefs (`prefs.awp`: wants the AWP).
+    /// loadout), their side and prefs (`prefs.sniper_choice()`: the sniper rifle they want).
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Seat {
         pub id: u64,
@@ -1644,12 +1642,6 @@ pub mod alloc {
         pub prefs: Prefs,
     }
 
-    /// Loadouts for everyone on a round of type `rt`: the weapon each player
-    /// chose for this kind of round where the tier's list has it (random from
-    /// the list otherwise), up to `awps` sniper rifles per side for players
-    /// who want one (the AWP or the scout, as they chose), the tier's fixed
-    /// extras plus distinct grenades from the side's pool, kits for
-    /// `kit_percent` % of CTs. Every loadout strips and gives the knife.
     /// The pistols everyone spawns with: they cost nothing.
     fn free(weapon: &str) -> bool {
         ["glock", "hkp2000", "usp_silencer"].iter().any(|w| same(w, weapon))
@@ -1679,23 +1671,35 @@ pub mod alloc {
         (Utility { armor, kit, zeus, grenades }, left)
     }
 
-    /// The utility a player who chose none gets: the round's armour and
-    /// kit, `tier.grenades` of the side's grenades at random.
-    fn default_utility(table: &Table, tier: &Tier, side: Side, rng: &mut Rng) -> Utility {
+    /// The utility a player who chose none gets on a round type: the round's
+    /// armour, a kit on CT `kit_percent` of the time, `grenades` of the
+    /// side's grenades at random. Without `rng`, what menus show for it: the
+    /// first grenades of the list, and the kit whenever the round may give one.
+    pub fn default_utility(table: &Table, rt: RoundType, side: Side, rng: Option<&mut Rng>) -> Utility {
+        let tier = table.tier(rt);
         let mut grenades: Vec<String> = table.grenades(side).to_vec();
-        rng.shuffle(&mut grenades);
+        let kit = match rng {
+            Some(rng) => {
+                rng.shuffle(&mut grenades);
+                side == Side::Ct && rng.chance(tier.kit_percent)
+            }
+            None => side == Side::Ct && tier.kit_percent > 0,
+        };
         grenades.truncate(tier.grenades as usize);
-        Utility { armor: tier.armor, kit: side == Side::Ct && rng.chance(tier.kit_percent), zeus: false, grenades }
+        Utility { armor: tier.armor, kit, zeus: false, grenades }
     }
 
+    /// Loadouts for everyone on a round of type `rt`: the weapon each player
+    /// chose for this kind of round where the tier's list has it (random from
+    /// the list otherwise), up to `awps` sniper rifles per side for players
+    /// who want one (the AWP or the scout, as they chose), the tier's fixed
+    /// extras plus the utility they chose or [`default_utility`] (bought with
+    /// the round's money when it has some). Every loadout strips and gives the knife.
     pub fn allocate(table: &Table, rt: RoundType, seats: &[Seat], rng: &mut Rng) -> Vec<(u64, Loadout)> {
         let tier = table.tier(rt);
         let snipers = choose_snipers(table, tier, seats, rng);
-        let (primary_slot, pistol_slot) = match rt {
-            RoundType::Pistol => (None, GunSlot::PistolRound),
-            RoundType::Force => (Some(GunSlot::Force), GunSlot::ForcePistol),
-            RoundType::Full => (Some(GunSlot::Full), GunSlot::FullPistol),
-        };
+        let primary_slot = GunSlot::of(rt, true);
+        let pistol_slot = GunSlot::of(rt, false).expect("every round type has a pistol");
         let mut out: Vec<(u64, Side, Loadout, Vec<String>)> = seats
             .iter()
             .map(|s| {
@@ -1710,7 +1714,7 @@ pub mod alloc {
                 let mut extras = resolve(&st.extras, rng);
                 let mut want = match s.prefs.utility(s.side, rt) {
                     Some(u) if tier.money > 0 => u.clone(),
-                    _ => default_utility(table, tier, s.side, rng),
+                    _ => default_utility(table, rt, s.side, Some(&mut *rng)),
                 };
                 if tier.money > 0 {
                     let weapons: Vec<&str> = primary.iter().chain(secondary.iter()).map(String::as_str).collect();
@@ -1750,28 +1754,39 @@ pub mod alloc {
         out.into_iter().map(|(id, _, l, _)| (id, l)).collect()
     }
 
+    /// What a sniper choice gets with this table: a rifle the table doesn't
+    /// have is none, "either" with only one rifle is that rifle.
+    pub fn effective_sniper(table: &Table, want: SniperPref) -> SniperPref {
+        let (awp, scout) = (!table.awp.is_empty(), !table.scout.is_empty());
+        match want {
+            SniperPref::Awp if !awp => SniperPref::None,
+            SniperPref::Scout if !scout => SniperPref::None,
+            SniperPref::Any if awp && !scout => SniperPref::Awp,
+            SniperPref::Any if scout && !awp => SniperPref::Scout,
+            SniperPref::Any if !awp && !scout => SniperPref::None,
+            other => other,
+        }
+    }
+
     /// Who gets a sniper rifle this round, and which: up to `tier.awps` per
-    /// side among the players who want one, each kept with
-    /// `table.sniper_percent` %. "Either" gets the AWP if there is one.
+    /// side among the players whose [`effective_sniper`] is one, each kept
+    /// with `table.sniper_percent` %. "Either" gets the AWP.
     fn choose_snipers(table: &Table, tier: &Tier, seats: &[Seat], rng: &mut Rng) -> Vec<(u64, String)> {
         let mut out = Vec::new();
-        if tier.awps == 0 || (table.awp.is_empty() && table.scout.is_empty()) {
+        if tier.awps == 0 {
             return out;
         }
         for side in Side::BOTH {
-            let wanting: Vec<(u64, SniperPref)> =
-                seats.iter().filter(|s| s.side == side).map(|s| (s.id, s.prefs.sniper_choice())).filter(|(_, c)| *c != SniperPref::None).collect();
+            let wanting: Vec<(u64, SniperPref)> = seats
+                .iter()
+                .filter(|s| s.side == side)
+                .map(|s| (s.id, effective_sniper(table, s.prefs.sniper_choice())))
+                .filter(|(_, c)| *c != SniperPref::None)
+                .collect();
             for i in choose_awps(wanting.len(), tier.awps as usize, table.sniper_percent, rng) {
                 let (id, choice) = wanting[i];
-                let rifle = match choice {
-                    SniperPref::Scout => &table.scout,
-                    SniperPref::Awp => &table.awp,
-                    _ if !table.awp.is_empty() => &table.awp,
-                    _ => &table.scout,
-                };
-                if !rifle.is_empty() {
-                    out.push((id, rifle.clone()));
-                }
+                let rifle = if choice == SniperPref::Scout { &table.scout } else { &table.awp };
+                out.push((id, rifle.clone()));
             }
         }
         out
@@ -2058,6 +2073,23 @@ pub mod alloc {
             assert_eq!(off.sniper_choice(), SniperPref::None);
         }
 
+        /// Someone who wants a rifle the table doesn't have doesn't take the
+        /// side's only sniper place from someone who can get one.
+        #[test]
+        fn a_missing_rifle_takes_no_sniper_place() {
+            let mut wants_awp = Prefs::default();
+            wants_awp.set_sniper(SniperPref::Awp);
+            let mut wants_scout = Prefs::default();
+            wants_scout.set_sniper(SniperPref::Scout);
+            let seats = [Seat { id: 1, side: Side::T, prefs: wants_awp }, Seat { id: 2, side: Side::T, prefs: wants_scout }];
+            let scouts_only = Table { awp: String::new(), ..table() };
+            for seed in 0..20 {
+                let out = allocate(&scouts_only, RoundType::Full, &seats, &mut Rng::new(seed));
+                let scout = out.iter().find(|(id, _)| *id == 2).unwrap();
+                assert_eq!(scout.1.primary.as_deref(), Some("weapon_ssg08"), "seed {seed}");
+            }
+        }
+
         #[test]
         fn slots_and_pools() {
             let t = table();
@@ -2208,6 +2240,7 @@ mod tests {
         assert_eq!(title("weapon_new_gun"), "new_gun");
         assert_eq!(image("usp"), "usp_silencer");
         assert_eq!(image("weapon_new_gun"), "new_gun");
+        assert_eq!(picture("ak"), "w-ak47");
         assert!(is_known("usp_silencer") && !is_known("ak74"));
         assert!(is_primary("awp") && !is_primary("deagle") && !is_primary("knife") && !is_primary("nonsense"));
         assert!(is_secondary("deagle") && !is_secondary("ak47"));

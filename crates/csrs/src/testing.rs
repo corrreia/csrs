@@ -48,6 +48,8 @@ use serde::de::DeserializeOwned;
 
 pub use csrs_abi::actions::Outcome;
 
+pub mod lang;
+
 use crate::Player;
 use crate::private::{self, HANDLERS, HandlerReg};
 
@@ -194,7 +196,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(g.as_mut().expect("csrs::testing: no TestServer is running"))
 }
 
-const TICK: f64 = 1.0 / 64.0;
+const TICK: f64 = 1.0 / crate::timer::TICK_RATE as f64;
 
 /// The fake server. Dropping it unloads the plugin (runs `#[on_unload]`).
 pub struct TestServer {
@@ -271,7 +273,6 @@ impl TestServer {
         self.connect(name, false)
     }
 
-    /// Connects a bot.
     pub fn bot(&self, name: &str) -> Player {
         self.connect(name, true)
     }
@@ -432,7 +433,8 @@ impl TestServer {
         let mut out = None;
         let code = unsafe {
             private::run_handler(&mut call, |ctx, _| {
-                out = Some(crate::action::run_action(ctx, name, args).0);
+                let surface = if slot >= 0 { csrs_abi::actions::SURFACE_UI } else { csrs_abi::actions::SURFACE_CONSOLE };
+                out = Some(crate::action::run_permitted(ctx, name, args, surface).0);
                 Ok(HOOK_CONTINUE)
             })
         };
@@ -690,6 +692,13 @@ impl TestServer {
     /// Where the plugin's config.toml and data/ go for this test (deleted afterwards).
     pub fn temp_dir(&self) -> PathBuf {
         with(|s| s.temp.clone())
+    }
+
+    /// Points the plugin's own folder (`ctx.plugin_dir()`: `lang/`, bundled
+    /// files) somewhere else, such as a folder of test files.
+    pub fn set_plugin_dir(&self, dir: impl Into<PathBuf>) {
+        let dir = dir.into();
+        with(|s| s.plugin_dir = dir);
     }
 
     /// Path of the plugin's `config.toml` in this test.
@@ -1640,6 +1649,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bad_settings_fall_back_to_the_defaults_once_warned() {
+        let t = TestServer::start();
+        std::fs::write(t.config_path(), "delay = \"soon\"\n").unwrap();
+        for _ in 0..3 {
+            let s: Settings = t.run(|ctx| ctx.config_or_default());
+            assert_eq!(s.delay, 5);
+        }
+        let warned: Vec<String> = t.logs().into_iter().filter(|l| l.contains("bad settings, using the defaults")).collect();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(warned[0].contains(&t.key()), "names the plugin: {warned:?}");
+    }
+
     /// A list of tables' comment was added again on every load: admin's
     /// config.toml grew to 180 KB and every read of it slowed the server.
     #[test]
@@ -1932,5 +1954,169 @@ mod server_tests {
         t.server_stopping();
         assert_eq!(seen(), ["stopping"]);
         assert!(t.holds().is_empty());
+    }
+}
+
+/// The SDK's game helpers against the fake server: messages, settings with
+/// defaults, the mode lifecycle, per-map files.
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+    use crate::mapfile::{MapData, Source};
+    use crate::modes::{self, MapStart};
+    use crate::spawns::{SpawnFile, Spot};
+
+    #[test]
+    fn messages_go_to_humans_in_their_language() {
+        let t = TestServer::start();
+        let (ana, bob, bot) = (t.player("Ana"), t.player("Bob"), t.bot("Bot"));
+        t.set_language(ana, "portuguese");
+        t.take_printed();
+        t.run(|ctx| {
+            ctx.tell(ana, "round_full", &[]);
+            ctx.tell(bot, "round_full", &[]);
+        });
+        assert_eq!(t.printed_to(ana), ["Compra completa"]);
+        assert!(t.printed_to(bot).is_empty(), "bots get nothing");
+        t.take_printed();
+        t.run(|ctx| ctx.announce("round_pistol", &[]));
+        assert_eq!((t.printed_to(ana), t.printed_to(bob)), (vec!["Ronda de pistolas".to_string()], vec!["Pistol round".to_string()]));
+        assert!(t.printed_to(bot).is_empty());
+        t.take_printed();
+        t.run(|ctx| ctx.announce_except(ana, "round_force", &[]));
+        assert!(t.printed_to(ana).is_empty());
+        assert_eq!(t.printed_to(bob), ["Half buy"]);
+        t.take_printed();
+        t.run(|ctx| ctx.announce_with(None, |p| if p == ana { String::new() } else { format!("hi {}", p.name()) }));
+        assert!(t.printed_to(ana).is_empty(), "an empty line isn't sent");
+        assert_eq!(t.printed_to(bob), ["hi Bob"]);
+        assert_eq!(t.run(|ctx| ctx.tr("round_full", &[])), "Full buy", "the console reads the server's language");
+        t.disconnect(bob);
+        t.take_printed();
+        t.run(|ctx| ctx.tell(bob, "round_full", &[]));
+        assert!(t.printed().is_empty(), "not to a player who left");
+    }
+
+    /// A stored value of another type reads as none, and says so in the log.
+    #[test]
+    fn a_stored_value_of_another_type_is_logged() {
+        let t = TestServer::start();
+        t.run(|ctx| ctx.kv().set("helper_tests_text", "text").unwrap());
+        assert_eq!(t.run(|ctx| ctx.kv().get::<u32>("helper_tests_text")), None);
+        assert!(t.logs().iter().any(|l| l.contains("stored 'helper_tests_text' is not a u32")), "{:?}", t.logs());
+        assert!(t.run(|ctx| ctx.kv().update("helper_tests_text", |n: &mut u32| *n += 1)).is_err(), "never written over");
+    }
+
+    static REAPPLIED: Mutex<u32> = Mutex::new(0);
+
+    #[crate::handler]
+    fn test_mode_reapply(ctx: &mut crate::Ctx) {
+        if modes::reapplying(ctx) {
+            *REAPPLIED.lock().unwrap() += 1;
+        }
+    }
+
+    #[test]
+    fn a_mode_reapplies_after_a_map_start() {
+        let t = TestServer::start();
+        *REAPPLIED.lock().unwrap() = 0;
+        assert_eq!(t.run(|ctx| modes::map_started(ctx, true, "test_mode_reapply").unwrap()), MapStart::Off);
+        t.run(|ctx| modes::set_on(ctx, true).unwrap());
+        assert!(t.run(|ctx| modes::is_on(ctx)));
+        assert_eq!(t.run(|ctx| modes::map_started(ctx, false, "test_mode_reapply").unwrap()), MapStart::Leave);
+        assert_eq!(t.run(|ctx| modes::map_started(ctx, true, "test_mode_reapply").unwrap()), MapStart::Reapply);
+        t.advance(modes::REAPPLY_DELAY.as_secs_f32() - 0.5);
+        assert_eq!(*REAPPLIED.lock().unwrap(), 0, "the map's own configs run first");
+        t.advance(1.0);
+        assert_eq!(*REAPPLIED.lock().unwrap(), 1);
+        // Leaving cancels a pending re-apply.
+        t.run(|ctx| modes::map_started(ctx, true, "test_mode_reapply").unwrap());
+        t.run(|ctx| modes::set_on(ctx, false).unwrap());
+        t.advance(5.0);
+        assert_eq!(*REAPPLIED.lock().unwrap(), 1);
+        assert!(!t.run(|ctx| modes::unloading_while_on(ctx)));
+    }
+
+    #[crate::action(title = "Hidden in the UI", hidden = "ui")]
+    fn test_hidden_in_ui(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
+        crate::action::Outcome::ok("ran")
+    }
+
+    #[crate::action(mode, title = "Start a test mode")]
+    fn test_start_mode(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
+        crate::action::Outcome::ok("started")
+    }
+
+    #[crate::command("run_in_place")]
+    fn run_in_place(ctx: &mut crate::Ctx, args: crate::Args) -> crate::CmdResult {
+        let out = crate::action::run_action(ctx, args.req(0, "action")?, &[]);
+        ctx.reply(format!("{} [{}]", out.is_ok(), out.message()));
+        Ok(())
+    }
+
+    /// `run_action` applies the gates csrs applies: the surface, the mode gate.
+    #[test]
+    fn actions_run_in_place_pass_the_gates() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        assert_eq!(t.command(p, "run_in_place test_hidden_in_ui"), ["false ['test_hidden_in_ui' is not available here]"]);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["true [started]"]);
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| false);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["false [other is running: start this from the menu, which asks before stopping it.]"], "csrs asks first, in the menu");
+        t.mock_export("other", "mode_busy", |_: ()| true);
+        t.advance(0.1);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["false [other is in progress and can't be stopped now.]"]);
+    }
+
+    const SPAWNS: MapData = MapData::new("spawns", "test_spawn_cache").note("Bundled ones exist.");
+
+    fn spot(x: f32) -> Spot {
+        Spot::new(crate::Vector::new(x, 0.0, 0.0), crate::Vector::default())
+    }
+
+    #[test]
+    fn per_map_data_over_bundled_files() {
+        let t = TestServer::start();
+        let plugin = t.temp_dir().join("plugin");
+        t.set_plugin_dir(&plugin);
+        let mut bundled = SpawnFile::new("de_dust2");
+        bundled.add(spot(1.0));
+        std::fs::create_dir_all(plugin.join("spawns")).unwrap();
+        std::fs::write(plugin.join("spawns/de_dust2.toml"), bundled.to_toml("shipped")).unwrap();
+
+        let l = t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx));
+        assert_eq!((l.source, l.has_bundled, l.data.len(), l.data.map.as_str()), (Source::Bundled, true, 1, "de_dust2"));
+
+        // An admin's edit wins, even an empty one, and its header says what it replaces.
+        t.run(|ctx| SPAWNS.save(ctx, &SpawnFile::new("de_dust2"), "Made in game").unwrap());
+        let l = t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx));
+        assert_eq!((l.source, l.data.len()), (Source::Edited, 0));
+        let text = t.run(|ctx| ctx.files().read_string("spawns/de_dust2.toml").unwrap().unwrap());
+        assert!(text.starts_with("# Made in game\n# Bundled ones exist.\n"), "{text}");
+
+        // A hand edit on disk is read again.
+        let mut hand = SpawnFile::new("de_dust2");
+        hand.add(spot(5.0));
+        hand.add(spot(6.0));
+        t.run(|ctx| ctx.files().write("spawns/de_dust2.toml", hand.to_toml("by hand, a bit longer")).unwrap());
+        assert_eq!(t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx)).data.len(), 2);
+
+        // A broken file is reported and never saved over.
+        t.run(|ctx| ctx.files().write("spawns/de_dust2.toml", "[[spawn]\nbroken").unwrap());
+        let l = t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx));
+        assert!(l.error.is_some());
+        assert!(t.run(|ctx| SPAWNS.save(ctx, &SpawnFile::new("de_dust2"), "")).is_err());
+        assert_eq!(t.run(|ctx| ctx.files().read_string("spawns/de_dust2.toml").unwrap().unwrap()), "[[spawn]\nbroken");
+
+        // Reset: back to the bundled file.
+        let l = t.run(|ctx| SPAWNS.reset::<SpawnFile>(ctx).unwrap().unwrap());
+        assert_eq!((l.source, l.data.len()), (Source::Bundled, 1));
+        assert!(!t.run(|ctx| ctx.files().exists("spawns/de_dust2.toml")));
+
+        // A map the plugin ships nothing for has nothing to go back to.
+        t.change_map("de_nuke");
+        assert!(t.run(|ctx| SPAWNS.reset::<SpawnFile>(ctx).unwrap()).is_none());
+        assert_eq!(t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx)).source, Source::None);
     }
 }

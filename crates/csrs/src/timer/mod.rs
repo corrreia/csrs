@@ -92,12 +92,8 @@ pub fn secs_to_ticks(secs: f64) -> i64 {
     (secs * TICK_RATE as f64).round() as i64
 }
 
-/// Unix seconds now (when a record was set).
-pub fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
+pub use crate::time::unix_now;
 
-pub(crate) use crate::maps::{safe_key, safe_name as safe_map};
 
 #[cfg(test)]
 mod tests {
@@ -115,13 +111,5 @@ mod tests {
         assert_eq!(ticks_to_secs(96), 1.5);
         // Different tick counts never give the same milliseconds.
         assert!((0..2000).all(|t| ticks_to_ms(t) < ticks_to_ms(t + 1)));
-    }
-
-    #[test]
-    fn map_names() {
-        assert_eq!(safe_map("surf_beginner"), "surf_beginner");
-        assert_eq!(safe_map("workshop/3070/Surf_Kitsune"), "surf_kitsune");
-        assert_eq!(safe_map("a b.c"), "a_b_c");
-        assert_eq!(safe_map(""), "unknown");
     }
 }

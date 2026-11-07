@@ -156,7 +156,6 @@ impl Run {
         self.phase == Phase::Running
     }
 
-    /// Whether the run is paused.
     pub fn is_paused(&self) -> bool {
         self.is_running() && self.paused_since.is_some()
     }

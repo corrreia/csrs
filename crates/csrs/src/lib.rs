@@ -30,15 +30,20 @@ pub mod action;
 pub mod entity;
 pub mod hud;
 pub mod events;
+pub mod gamerules;
+pub mod glob;
 pub mod grenades;
 pub mod guns;
 pub mod i18n;
+pub mod mapfile;
 pub mod maps;
 pub mod menu;
 pub mod rng;
 pub mod modes;
+pub mod pawns;
 pub mod schema;
 pub mod server;
+pub mod side;
 pub mod spawns;
 pub mod teams;
 pub mod time;
@@ -62,6 +67,7 @@ use std::ffi::c_void;
 use std::time::Duration;
 
 use csrs_abi::*;
+use schema::{EntityClass, SchemaClass};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -75,7 +81,8 @@ pub use files::Files;
 pub use menu::{Menu, MenuStyle};
 /// Plugin manifests: capabilities, dependencies, `PluginStatus` (see `Ctx::plugins`).
 pub use csrs_abi::manifest;
-pub use entity::{Controller, Entity, Pawn, Team, Vector};
+pub use entity::{Controller, Entity, Pawn, Vector};
+pub use side::{Side, Team};
 pub use serde;
 
 pub mod prelude {
@@ -179,50 +186,46 @@ pub struct Damage {
 }
 
 impl Damage {
-    fn field<T: Copy + Default>(&self, name: &str) -> T {
-        entity::schema_offset("CTakeDamageInfo", name)
-            .map(|o| unsafe { std::ptr::read_unaligned((self.info as *const u8).add(o as usize) as *const T) })
-            .unwrap_or_default()
-    }
-    fn set_field<T: Copy>(&self, name: &str, v: T) {
-        if let Some(o) = entity::schema_offset("CTakeDamageInfo", name) {
-            unsafe { std::ptr::write_unaligned((self.info as *mut u8).add(o as usize) as *mut T, v) }
-        }
+    /// The damage info's fields (see `schema::CTakeDamageInfo`).
+    pub fn info(&self) -> Option<schema::CTakeDamageInfo> {
+        // SAFETY: the host hands the handler a live CTakeDamageInfo.
+        unsafe { schema::CTakeDamageInfo::from_ptr(self.info) }
     }
     pub fn damage(&self) -> f32 {
-        self.field("m_flDamage")
+        self.info().map_or(0.0, |i| i.damage())
     }
     pub fn set_damage(&self, v: f32) {
-        self.set_field("m_flDamage", v)
+        if let Some(i) = self.info() {
+            i.set_damage(v);
+        }
     }
     /// `DamageTypes_t` bit flags.
     pub fn damage_type(&self) -> u32 {
-        self.field("m_bitsDamageType")
+        self.info().map_or(0, |i| i.bits_damage_type().0)
     }
     pub fn attacker(&self) -> Option<Entity> {
-        let h: u32 = self.field("m_hAttacker");
-        Entity::from_handle(h)
+        Some(self.info()?.attacker()?.as_entity())
     }
     pub fn inflictor(&self) -> Option<Entity> {
-        let h: u32 = self.field("m_hInflictor");
-        Entity::from_handle(h)
+        Some(self.info()?.inflictor()?.as_entity())
     }
     /// The victim as a player, if it is a player pawn.
     pub fn victim_player(&self) -> Option<Player> {
-        Pawn(self.victim).controller().map(|c| Player::from_slot(c.index() - 1))
+        player_pawn(self.victim)?.player()
     }
     /// The attacker as a player, if it is a player pawn.
     pub fn attacker_player(&self) -> Option<Player> {
-        let a = self.attacker()?;
-        if a.classname() != "player" {
-            return None;
-        }
-        Pawn(a).controller().map(|c| Player::from_slot(c.index() - 1))
+        player_pawn(self.attacker()?)?.player()
     }
     /// Raw `CTakeDamageInfo*` (see `schema::CTakeDamageInfo` for every field).
     pub fn info_ptr(&self) -> *mut c_void {
         self.info
     }
+}
+
+/// `e` as a pawn if it is a player's.
+fn player_pawn(e: Entity) -> Option<Pawn> {
+    (e.classname() == "player").then_some(Pawn(e))
 }
 
 /// An entity output about to fire (`#[entity_output]`).
@@ -257,6 +260,9 @@ pub struct Transmit {
     pub(crate) list: *const TransmitList,
 }
 
+/// Entity indexes a transmit bit set covers (`CBitVec<16384>`, see `TransmitList`).
+const TRANSMIT_ENTITIES: i32 = 16384;
+
 /// One player's visibility set for this tick.
 pub struct Visibility {
     pub player: Player,
@@ -265,19 +271,19 @@ pub struct Visibility {
 
 impl Visibility {
     pub fn is_visible(&self, entity_index: i32) -> bool {
-        if !(0..16384).contains(&entity_index) {
+        if !(0..TRANSMIT_ENTITIES).contains(&entity_index) {
             return false;
         }
         unsafe { *self.bits.add((entity_index >> 5) as usize) & (1 << (entity_index & 31)) != 0 }
     }
     /// Hide an entity (by index) from this player for this tick.
     pub fn hide(&self, entity_index: i32) {
-        if (0..16384).contains(&entity_index) {
+        if (0..TRANSMIT_ENTITIES).contains(&entity_index) {
             unsafe { *self.bits.add((entity_index >> 5) as usize) &= !(1u32 << (entity_index & 31)) }
         }
     }
     pub fn show(&self, entity_index: i32) {
-        if (0..16384).contains(&entity_index) {
+        if (0..TRANSMIT_ENTITIES).contains(&entity_index) {
             unsafe { *self.bits.add((entity_index >> 5) as usize) |= 1u32 << (entity_index & 31) }
         }
     }
@@ -581,11 +587,7 @@ impl Player {
     }
     /// The scoreboard clan tag ("" = none).
     pub fn clan_tag(&self) -> String {
-        let Some(c) = self.controller() else { return String::new() };
-        match c.get::<*const std::ffi::c_char>("CCSPlayerController", "m_szClan") {
-            Some(p) if !p.is_null() => unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned(),
-            _ => String::new(),
-        }
+        self.controller().map(|c| schema::CCSPlayerController::from(c).clan()).unwrap_or_default()
     }
     /// Shows `tag` as the player's scoreboard clan tag ("" clears it; at most
     /// 32 characters). The game may put the player's own tag back (on
@@ -603,6 +605,10 @@ impl Player {
     }
     pub fn team(&self) -> Team {
         self.controller().map(|c| c.team()).unwrap_or(Team::None)
+    }
+    /// The side the player plays on (spectators: none).
+    pub fn side(&self) -> Option<Side> {
+        Side::of(self.team())
     }
     /// Chat message; `{green}`-style colour tags are applied.
     pub fn print_chat(&self, msg: impl AsRef<str>) {
@@ -685,14 +691,14 @@ impl Player {
     }
     /// Eye position (pawn origin + view offset).
     pub fn eye_position(&self) -> Option<Vector> {
-        let pawn = self.pawn()?;
-        let o = pawn.origin()?;
-        let off: Vector = pawn.get("CBaseModelEntity", "m_vecViewOffset").unwrap_or_default();
-        Some(Vector::new(o.x + off.x, o.y + off.y, o.z + off.z))
+        let pawn = schema::CCSPlayerPawn::try_from(self.pawn()?).ok()?;
+        let o = pawn.as_entity().origin()?;
+        let off = pawn.view_offset().map(|v| Vector::new(v.x(), v.y(), v.z())).unwrap_or_default();
+        Some(o + off)
     }
     /// Where the player is aiming (pitch, yaw, roll).
     pub fn eye_angles(&self) -> Option<Vector> {
-        self.pawn()?.get("CCSPlayerPawn", "m_angEyeAngles")
+        Some(schema::CCSPlayerPawn::try_from(self.pawn()?).ok()?.eye_angles())
     }
     /// Traces from the player's eyes along their aim (8192 units).
     pub fn aim(&self, mask: u64) -> Option<trace::Hit> {
@@ -782,10 +788,19 @@ fn decode_stored<T: DeserializeOwned>(key: &str, bytes: Option<Vec<u8>>) -> Resu
     bytes.map(|b| rmp_serde::from_slice(&b).map_err(|e| Error(format!("stored '{key}' is not a {}: {e}", std::any::type_name::<T>())))).transpose()
 }
 
+/// A stored value read for `get`: one that isn't a `T` is logged (once) and read as none.
+fn logged<T>(r: Result<Option<T>>) -> Option<T> {
+    r.unwrap_or_else(|e| {
+        private::warn_once(e.message());
+        None
+    })
+}
+
 impl Kv {
-    /// The value, `None` if there is none or it isn't a `T`.
+    /// The value, `None` if there is none or it isn't a `T` (logged: saving
+    /// over it loses what was there; [`Kv::update`] refuses to).
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        self.read(key).ok().flatten()
+        logged(self.read(key))
     }
     fn read<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         decode_stored(key, private::read_bytes(|sink, ud| unsafe { (host().store_get)(private::plugin_id(), self.scope, Str::new(key), sink, ud) }))
@@ -819,9 +834,9 @@ pub struct PlayerData {
 }
 
 impl PlayerData {
-    /// The value, `None` if there is none or it isn't a `T`.
+    /// The value, `None` if there is none or it isn't a `T` (logged, like [`Kv::get`]).
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        self.read(key).ok().flatten()
+        logged(self.read(key))
     }
     fn read<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         decode_stored(key, private::read_bytes(|sink, ud| unsafe { (host().player_data_get)(private::plugin_id(), self.slot, Str::new(key), sink, ud) }))
@@ -860,6 +875,15 @@ fn schedule_raw<P: Serialize>(delay: Duration, interval: Option<Duration>, handl
         )
     };
     if id == 0 { Err(Error::msg("schedule failed")) } else { Ok(TimerId(id)) }
+}
+
+/// A host reply as `T`; one that doesn't decode (a host this SDK doesn't
+/// match) is logged and read as `T::default()`.
+fn decode_reply<T: DeserializeOwned + Default>(what: &str, bytes: &[u8]) -> T {
+    rmp_serde::from_slice(bytes).unwrap_or_else(|e| {
+        private::warn_once(&format!("{what} from the host don't decode: {e}"));
+        T::default()
+    })
 }
 
 /// Handle for sending work back to the game thread from background threads.
@@ -1008,6 +1032,14 @@ impl<'a> Ctx<'a> {
         let path = private::read_string(|sink, ud| unsafe { (host().config_path)(private::plugin_id(), sink, ud) });
         config::load::<T>(self, std::path::Path::new(&path))
     }
+    /// [`Ctx::config`], or `T::default()` when the settings can't be read (a
+    /// broken file, a bad value): logged once per distinct error, naming the plugin.
+    pub fn config_or_default<T: Config>(&self) -> T {
+        self.config::<T>().unwrap_or_else(|e| {
+            private::warn_once(&format!("{}: bad settings, using the defaults: {}", self.key(), e.message()));
+            T::default()
+        })
+    }
     /// The plugin's own files, inside its data folder (see `csrs::files`).
     pub fn files(&self) -> Files {
         Files::new(self.data_dir())
@@ -1119,8 +1151,9 @@ impl<'a> Ctx<'a> {
             unsafe { (host().perms_groups)(steamid, sink, ud) };
             true
         })
-            .and_then(|b| rmp_serde::from_slice(&b).ok())
-            .unwrap_or_default()
+        .filter(|b| !b.is_empty())
+        .map(|b| decode_reply("permission groups", &b))
+        .unwrap_or_default()
     }
 
     // --- the server process ---
@@ -1143,7 +1176,8 @@ impl<'a> Ctx<'a> {
             unsafe { (host().plugins_info)(sink, ud) };
             true
         })
-        .and_then(|b| rmp_serde::from_slice(&b).ok())
+        .filter(|b| !b.is_empty())
+        .map(|b| decode_reply("the plugin list", &b))
         .unwrap_or_default()
     }
 
@@ -1191,6 +1225,37 @@ impl<'a> Ctx<'a> {
     pub fn print_all_t(&self, key: &str, args: &[(&str, &str)]) {
         for p in self.players() {
             p.print_chat(self.t(Some(p), key, args));
+        }
+    }
+    /// [`Ctx::t`] in the language of whoever runs the current command,
+    /// action or click (the server's for the console).
+    pub fn tr(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.t(self.caller().player(), key, args)
+    }
+    /// `key` in chat to one connected human, in their language (bots get nothing).
+    pub fn tell(&self, p: Player, key: &str, args: &[(&str, &str)]) {
+        if p.is_connected() && !p.is_bot() {
+            p.print_chat(self.t(Some(p), key, args));
+        }
+    }
+    /// `key` in chat to every human, each in their language.
+    pub fn announce(&self, key: &str, args: &[(&str, &str)]) {
+        self.announce_with(None, |p| self.t(Some(p), key, args));
+    }
+    /// Like [`Ctx::announce`], but not to `except` (who gets the action's own
+    /// result instead): `ctx.announce_except(p, ...)` or with an `Option<Player>`.
+    pub fn announce_except(&self, except: impl Into<Option<Player>>, key: &str, args: &[(&str, &str)]) {
+        self.announce_with(except, |p| self.t(Some(p), key, args));
+    }
+    /// A chat line made for each human but `except` (their language, names
+    /// translated for them...); an empty line isn't sent.
+    pub fn announce_with(&self, except: impl Into<Option<Player>>, line: impl Fn(Player) -> String) {
+        let except = except.into();
+        for p in self.players().filter(|p| !p.is_bot() && Some(*p) != except) {
+            let text = line(p);
+            if !text.is_empty() {
+                p.print_chat(text);
+            }
         }
     }
 

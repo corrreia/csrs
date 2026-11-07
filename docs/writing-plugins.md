@@ -27,8 +27,10 @@ and builds with the newest compatible versions instead; `csrs build --update`
 makes a new one.
 
 `csrs check` reads the code for calls that need a capability (`.kick(`,
-`#[event_pre]`...) and warns about undeclared ones; it reads text, so a line
-can opt out with a `// csrs-check: ignore` comment. `csrs build` says which
+`#[event_pre]`, SDK helpers such as `cfgfile::exec` or `spawns::Markers`) and
+warns about undeclared ones; the list is the SDK's own
+(`crates/csrs/src/gated.rs`, next to the functions it names). It reads text,
+so a line can opt out with a `// csrs-check: ignore` comment. `csrs build` says which
 glibc the library needs (a server with an older one can't load it).
 
 ### Unit tests against a fake server (`csrs::testing`)
@@ -66,7 +68,26 @@ capabilities in the plugin's Cargo.toml are enforced (an undeclared call is
 refused and shows in `t.logs()`), a kick disconnects the player once the
 handler is over, per-player data is cleared on disconnect, and requests to the
 supervisor are checked as on a server. `t.key()` is the plugin's id
-(`ctx.key()` in the plugin).
+(`ctx.key()` in the plugin); `t.set_plugin_dir(dir)` points the plugin's own
+folder (lang/, bundled files) at test files.
+
+Every plugin checks its translations the same way, with one call:
+
+```rust
+#[test]
+fn translations() {
+    let t = TestServer::start();
+    csrs::testing::lang::check(&t, &[include_str!("plugin.rs"), include_str!("ui.rs")], &["msg_", "err_"]);
+}
+```
+
+It reads `lang/*.toml` (flat tables; quote dotted keys), checks that every
+language has English's keys and the same `{placeholders}` (only the tags of
+`colors::TAGS` are colours), that every registered action and view has its
+texts (`action.<name>`, `.summary`, `.confirm`, `.<param>`, `group.<group>`)
+in every language, and that every string literal starting with one of the
+prefixes is a key (in the plugin's files or the SDK's own).
+`csrs::testing::lang::Lang` has each check apart.
 
 Entities, pawns, teams and anything read from game memory are not simulated
 (they come back empty), nor the HUD, sounds or voice: keep that code thin and
@@ -172,7 +193,7 @@ remap any command's permission node in `configs/command_overrides.toml`.
 | `ctx.kv()` | memory; survives hot reloads, cleared on server restart |
 | `ctx.store()` | disk (`store.json` in the plugin's data folder: `plugins/<plugin>/data/`, or `data/<plugin>/` for a single file); survives restarts |
 | `player.data()` | per player; cleared on disconnect |
-| `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below) |
+| `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below); `ctx.config_or_default::<T>()` gives the defaults when the file is broken (logged once) |
 | `ctx.files()` | the plugin's own files in its data folder (see below) |
 | `ctx.schedule_in/every(time, "handler", &payload)` | host timers; survive reloads |
 | `ctx.spawn(..)` + `ctx.poster().post("handler", &v)` | background work; joined on unload |
@@ -459,9 +480,11 @@ fn bans(ctx: &mut Ctx, #[param(default = "1")] page: u32) -> View {
 | HTTP API | `POST /api/<plugin>/ban` with `{"target": "#3", "length": "1d"}`; views are `GET /api/<plugin>/bans?page=2`; `GET /api` and `/api/openapi.json` describe everything |
 
 Parameter types: `Player` (one online player), `Players` (`@all`, `@ct`...),
-`SteamId` (SteamID64 / `STEAM_X:Y:Z` / `[U:1:N]` / online player), `String`
-(one word), `Rest` (the rest of the line), numbers, `bool`, `Span` (`30m`,
-`7d`, `perm`), `Option<T>` (optional). `#[param(...)]`: `title`, `desc`,
+`SteamId` (an individual account's SteamID64 / `STEAM_X:Y:Z` / `[U:1:N]`, or
+an online player; `SteamId::from_text` parses the text forms, `steam2()`
+writes one), `String` (one word), `Rest` (the rest of the line), numbers,
+`bool`, `Span` (`30m`, `1h30m`, `7d`, `3mo`, `perm`; a bare number is
+minutes), `Option<T>` (optional). `#[param(...)]`: `title`, `desc`,
 `default`, `choices = "a,b"` (only those), `presets = "a,b"` (suggestions),
 `min`, `max`. Action options: `group`, `permission`, `image`, `confirm`
 (`{param}` placeholders), `danger`, `aliases`, `hidden = "ui,api,chat,console"`,
@@ -470,6 +493,10 @@ Parameter types: `Player` (one online player), `Players` (`@all`, `@ct`...),
 feature switched off in config). `min`/`max` are enforced on every surface.
 `csrs::action::surface()` tells an action where it was run from (`console`,
 `chat`, `ui`, `api`); views can have an intro paragraph (`View::text`).
+`csrs::action::run_action(ctx, "name", &args)` runs one of the plugin's
+actions in place (for a custom window's buttons) with the checks csrs makes:
+the surface it is hidden on, the permission, and the mode gate (an action
+that would replace another running mode opens its form, which asks first).
 Translations: `action.<name>`, `action.<name>.summary`, `action.<name>.confirm`,
 `action.<name>.<param>` in the plugin's lang files.
 
@@ -614,8 +641,18 @@ Players choose with `!1`..`!9` (8/9 page, 0 exits) or the bindable
 
 `ctx.t(Some(player), "welcome", &[("name", &player.name())])` looks the key up
 in `lang/<player language>.toml|json` (from their `cl_language`), falling back
-to English. Chat text accepts colour tags: `"{green}+100{default} coins"`
+to English, then to the SDK's own texts (the guns menu, round types
+`round_pistol` / `round_force` / `round_full`, action refusals; a plugin's
+files override them). Chat text accepts colour tags: `"{green}+100{default} coins"`
 (see `csrs::colors`).
+
+| Call | Sends |
+|---|---|
+| `ctx.tr(key, args)` | the text in the language of whoever runs the command, action or click |
+| `ctx.tell(p, key, args)` | chat to one connected human, in their language (bots get nothing) |
+| `ctx.announce(key, args)` | chat to every human, each in their language |
+| `ctx.announce_except(p, key, args)` | the same, but not to `p` (an `Option<Player>` works too) |
+| `ctx.announce_with(except, \|p\| line)` | a line made for each human (names translated for them); empty lines aren't sent |
 
 ### ConVars and plugin-to-plugin calls
 
@@ -637,7 +674,7 @@ Plugin ConVars are removed on unload and keep their value across hot reloads.
 ### Game access
 
 `ctx.players()`, `ctx.targets("@ct" | "@all" | "#3" | "name")` (respects
-immunity), `Player` (name, steamid, team, health, pawn, print_chat/center/alert/
+immunity), `Player` (name, steamid, team, side, health, pawn, print_chat/center/alert/
 center_html/console, kick, client_command, language, give_item,
 remove_weapons, drop_active_weapon, switch_team, slay, replicate_convar,
 set_listen/set_voice_muted, play_sound, has_permission, immunity), `Pawn`
@@ -646,7 +683,12 @@ change_team, switch_team, respawn), entities (`ctx.create_entity`,
 `spawn`, `remove`, `accept_input`, `ctx.entities_by_class`), raw usermessages
 (`ctx.send_usermessage(name, protobuf_bytes)`), and schema access on any
 `Entity`: `ent.get::<i32>("CBaseEntity", "m_iHealth")` / `ent.set(...)`
-(networked fields are marked changed automatically).
+(networked fields are marked changed automatically), or typed with
+`ent.base()` (`schema::CBaseEntity`) and the other generated classes.
+`Controller::player()` / `Pawn::player()` give the player behind an entity.
+`Team` is the game's team (`Team::parse` reads what people type, `is_playing`
+is T or CT) and `Side` one of the two playing sides (`Side::parse`,
+`p.side()`). `Vector` has `distance`, `horizontal` and `+ - *`.
 
 Signatures and offsets a plugin needs for itself go in `gamedata.json` in
 its folder (the same format as csrs's `gamedata/gamedata.json`), read with
@@ -672,15 +714,19 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 
 | Module | For |
 |---|---|
-| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active` |
+| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active`; the lifecycle every mode follows: the `active` flag (`is_on`, `set_on`), `map_started` (a running mode applies its settings again `REAPPLY_DELAY` after the map's own configs, or leaves) and `unloading_while_on` |
+| `csrs::gamerules` | the running map's game rules (`game_rules`: warmup, freeze time, phases, rounds played, the planted bomb), `in_warmup`, `round_end` reasons and `phase` numbers |
+| `csrs::pawns` | a player's body: the player behind a trigger's activator, a live pawn's position, angles and velocity (`Spot`), teleports, ground / noclip / move types, the player a spectator watches |
+| `csrs::mapfile` | per-map files admins make in game (`<folder>/<map>.toml`): one writer (the newest save wins, a value that can't be written never replaces the file), and `MapData`: the admins' file over the one the plugin ships, cached and read again when either changes, `reset` back to the shipped one |
 | `csrs::cfgfile` | a mode's enter / exit `.cfg` files, run through the console (`exec(ctx, "cfg/x.cfg", include_str!(..))`) |
-| `csrs::weapons` | every CS2 weapon and item (class, item definition, title, category, clip and reserve, side, price), the names people type, giving a whole `Loadout`, ammo refills, per-player weapon `Prefs`; `weapons::alloc` hands out pistol / half (force) / full-buy rounds from a `Table` (a primary and a pistol list per side and round type, sniper rifles per team, armour, grenades, kits) and the players' choices |
+| `csrs::weapons` | every CS2 weapon and item (class, item definition, title, category, clip and reserve, side, price), the names people type, giving a whole `Loadout`, ammo refills, per-player weapon `Prefs`, a weapon's UI picture (`picture`); `weapons::alloc` hands out pistol / half (force) / full-buy rounds from a `Table` (a primary and a pistol list per side and round type, sniper rifles per team, armour, grenades, kits) and the players' choices (`default_utility` for those who chose none, `effective_sniper`) |
 | `csrs::guns` | the shared `!guns` menu for modes that hand out loadouts by round type (retakes, executes): a profile per side and round type plus a sniper choice, as a UI kit window of blocks in the side's look (the loadout: a column of small weapon cards per round type, the gear line, the sniper switch, a T / CT switch; a weapon opens its picker of weapon cards, four a row) with chat menus as the fallback; `weapon_line` is a card's "$2700 · Rifle"; on round types with money (`Tier::money`) a utility screen per round type (armour, kit, Zeus, grenades bought with the money left after the weapons: `weapons::alloc::buy`, the same function the allocator uses), `zeus` for `!zeus`; `SideTier::team_grenades` caps a side's grenades in all; `set_by_name` for `!gun <weapon> [t\|ct]`, `sniper` for `!awp`, `weapon_choices` for the `!gun` form. It offers exactly the `Table` the allocator uses. Its text is built in (en, pt); a plugin's `lang/` overrides any `guns_*` key. The plugin names one `#[handler]` that calls `guns::click` |
-| `csrs::bomb` | instant defuse and instant plant; the site badge at the start of a round: `show_site` with `BadgeStyle::Overlay` (the default) shows `site_overlay`, the UI kit's overlay at the top of the screen (the site's letter big in the side's look, the plugin's title and line; the vanilla text for players without the kit); `BadgeStyle::Vanilla` sends the game's own localized "Retake Site A!" / "Defend Site A!" (`site_token`: a `#token` centre print the client translates), or `BadgeStyle::Html` draws the bombsite picture with the plugin's text |
-| `csrs::spawns` | spawn points (`Spot` with team, group and tags), the map's own spawns, a per-map spawn file admins edit, picking (nearest, spread out, away from enemies and out of sight, clusters), editor markers |
+| `csrs::bomb` | instant defuse and instant plant; `spawn_planted` for a round that starts with the bomb down; the site badge at the start of a round: `show_site` with `BadgeStyle::Overlay` (the default) shows `site_overlay`, the UI kit's overlay at the top of the screen (the site's letter big in the side's look, the plugin's title and line; the vanilla text for players without the kit); `BadgeStyle::Vanilla` sends the game's own localized "Retake Site A!" / "Defend Site A!" (`site_token`: a `#token` centre print the client translates), or `BadgeStyle::Html` draws the bombsite picture with the plugin's text |
+| `csrs::spawns` | spawn points (`Spot` with team, group and tags), the map's own spawns, a per-map spawn file admins edit (through `csrs::mapfile`), picking (nearest, spread out, away from enemies and out of sight, clusters), editor markers |
 | `csrs::teams` | who plays and who waits (`Roster` with priority places), T:CT ratios, rotating teams after a round (promote the winners, scramble after a streak), moving players, refusing manual team joins |
 | `csrs::timer` | timed movement modes: zones from map triggers and buttons or drawn boxes, runs in ticks with stages and checkpoints, records per map, track and style, time formatting, speeds and jump stats |
 | `csrs::grenades` | throwing a grenade from code through the game's projectile factories (signatures in the core's gamedata, checked with every CS2 update), working out a throw from where someone looks, reading a real throw back |
+| `csrs::glob` | name patterns (`*`, `#` numbers, any case) for hidden maps and zone entity names |
 | `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures), finding a typed name or Workshop link, the running map, how to change to one, recently played maps |
 | `csrs::rng` | a seedable random generator, so tests are deterministic |
 

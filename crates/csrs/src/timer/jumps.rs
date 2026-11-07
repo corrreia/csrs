@@ -16,10 +16,6 @@ use serde::{Deserialize, Serialize};
 use super::speed::horizontal;
 use crate::entity::Vector;
 
-fn horizontal_distance(a: Vector, b: Vector) -> f32 {
-    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
-}
-
 /// What kind of jump it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum JumpKind {
@@ -139,7 +135,7 @@ impl Tracker {
             if let Some(t) = self.air.take() {
                 landed = Some(Jump {
                     kind: t.kind,
-                    distance: horizontal_distance(t.pos, s.pos) + p.offset,
+                    distance: t.pos.horizontal_distance(s.pos) + p.offset,
                     pre: t.pre,
                     max: self.max.max(speed),
                     height: s.pos.z - t.pos.z,

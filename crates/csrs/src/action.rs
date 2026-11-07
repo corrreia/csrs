@@ -55,7 +55,10 @@ impl Outcome {
     }
     /// Adds machine-readable data for the API response (`data`).
     pub fn data<T: serde::Serialize>(mut self, data: &T) -> Outcome {
-        self.0.json = serde_json::to_string(data).unwrap_or_default();
+        match serde_json::to_string(data) {
+            Ok(json) => self.0.json = json,
+            Err(e) => crate::warn!("action data for the API not encoded: {e}"),
+        }
         self
     }
     /// In the UI, close the window afterwards instead of going back to the page
@@ -149,14 +152,7 @@ impl Row {
         self
     }
     pub fn tone(mut self, tone: crate::ui::Tone) -> Row {
-        self.0.tone = match tone {
-            crate::ui::Tone::Good => "good",
-            crate::ui::Tone::Bad => "bad",
-            crate::ui::Tone::Warn => "warn",
-            crate::ui::Tone::Info => "info",
-            crate::ui::Tone::Muted => "muted",
-        }
-        .into();
+        self.0.tone = tone.name().into();
         self
     }
     /// What clicking the row does.
@@ -268,25 +264,36 @@ impl Param for Players {
 pub struct SteamId(pub u64);
 
 impl SteamId {
-    /// Parses the textual SteamID forms (no player lookup).
+    /// Parses the textual SteamID forms of an individual account (no player
+    /// lookup): a SteamID64 (`76561198000000000`), Steam2 (`STEAM_1:0:12345`;
+    /// universe 0-5, Y 0 or 1) or Steam3 (`[U:1:24690]`, `U:1:24690`). Account 0
+    /// and accounts past 32 bits are not ids.
     pub fn from_text(raw: &str) -> Option<SteamId> {
         let s = raw.trim();
-        if let Ok(id) = s.parse::<u64>() {
-            return (id > csrs_abi::STEAMID64_BASE).then_some(SteamId(id));
-        }
         let base = csrs_abi::STEAMID64_BASE;
+        let account = |n: u64| (n > 0 && n <= u64::from(u32::MAX)).then(|| SteamId(base + n));
+        if s.len() >= 16 && s.bytes().all(|b| b.is_ascii_digit()) {
+            return account(s.parse::<u64>().ok()?.checked_sub(base)?);
+        }
         let upper = s.to_ascii_uppercase();
         if let Some(rest) = upper.strip_prefix("STEAM_") {
-            let parts: Vec<&str> = rest.split(':').collect();
-            if let [_, y, z] = parts.as_slice() {
-                let (y, z): (u64, u64) = (y.parse().ok()?, z.parse().ok()?);
-                return Some(SteamId(base + z * 2 + y));
+            let mut it = rest.split(':');
+            let universe: u32 = it.next()?.parse().ok()?;
+            let y: u64 = it.next()?.parse().ok()?;
+            let z: u64 = it.next()?.parse().ok()?;
+            if it.next().is_some() || universe > 5 || y > 1 {
+                return None;
             }
+            return account(z.checked_mul(2)?.checked_add(y)?);
         }
-        if let Some(inner) = upper.strip_prefix("[U:1:").and_then(|r| r.strip_suffix(']')) {
-            return inner.parse::<u64>().ok().map(|n| SteamId(base + n));
-        }
-        None
+        let inner = upper.strip_prefix('[').and_then(|r| r.strip_suffix(']')).unwrap_or(&upper);
+        account(inner.strip_prefix("U:1:")?.parse().ok()?)
+    }
+
+    /// The Steam2 form, `STEAM_1:Y:Z`.
+    pub fn steam2(self) -> String {
+        let account = self.0.saturating_sub(csrs_abi::STEAMID64_BASE);
+        format!("STEAM_1:{}:{}", account & 1, account >> 1)
     }
 }
 
@@ -374,34 +381,11 @@ impl Param for bool {
 pub struct Span(pub Option<Duration>);
 
 impl Span {
+    /// `0` / `perm` / `permanent` / `forever` is permanent; otherwise a
+    /// positive length in the duration grammar of [`csrs_util::duration`]
+    /// (`30m`, `1h30m`, `1.5h`, `3mo`), a bare number being minutes.
     pub fn parse_text(raw: &str) -> Option<Span> {
-        let s = raw.trim().to_ascii_lowercase();
-        if matches!(s.as_str(), "0" | "perm" | "permanent" | "forever") {
-            return Some(Span(None));
-        }
-        if let Ok(m) = s.parse::<u64>() {
-            return Some(Span(Some(Duration::from_secs(m * 60))));
-        }
-        let mut total = 0u64;
-        let mut num = String::new();
-        for c in s.chars() {
-            if c.is_ascii_digit() {
-                num.push(c);
-                continue;
-            }
-            let n: u64 = num.parse().ok()?;
-            num.clear();
-            total += n * match c {
-                's' => 1,
-                'm' => 60,
-                'h' => 3600,
-                'd' => 86400,
-                'w' => 604800,
-                'y' => 31536000,
-                _ => return None,
-            };
-        }
-        (num.is_empty() && total > 0).then_some(Span(Some(Duration::from_secs(total))))
+        csrs_util::duration::parse_span(raw).map(Span)
     }
 }
 
@@ -509,7 +493,6 @@ pub fn surface() -> String {
     SURFACE.with(|s| s.borrow().clone())
 }
 
-/// Builds a parameter spec for the macro.
 #[doc(hidden)]
 pub fn param<T: Param>(name: &str, title: &str, description: &str, default: &str, choices: &str, presets: &str, min: Option<f64>, max: Option<f64>) -> ParamSpec {
     let list = |s: &str| -> Vec<Choice> {
@@ -577,19 +560,57 @@ pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
     }
 }
 
-/// Runs one of this plugin's actions in place, exactly as the other surfaces do
-/// (same parsing, defaults and checks): `action::run(ctx, "noclip", &[])`.
-/// Useful for custom windows whose buttons should do what the action does.
+/// Runs one of this plugin's actions in place, as the other surfaces do (same
+/// parsing, defaults and checks: the surface it is hidden on, the permission,
+/// the mode gate): `action::run_action(ctx, "noclip", &[])`. A player runs it
+/// from the UI, the console from the console. Useful for custom windows whose
+/// buttons should do what the action does.
+///
+/// An action that starts a game mode while another mode is running goes to
+/// csrs instead, which asks first in the action's form (the outcome is then a
+/// failure without a message); without the UI it is refused, pointing at the menu.
 pub fn run_action(ctx: &mut Ctx, action: &str, args: &[&str]) -> Outcome {
-    // The same permission check the host does for commands, the UI and the API.
+    let player = ctx.caller().player();
+    let surface = if player.is_some() { wire::SURFACE_UI } else { wire::SURFACE_CONSOLE };
+    if let Some(reg) = crate::private::ACTIONS.iter().find(|r| r.name == action) {
+        let spec = (reg.spec)(ctx, false);
+        if spec.hidden_on(surface) {
+            return Outcome::err(ctx.tr("action_unavailable", &[("action", action)]));
+        }
+        if spec.mode {
+            let me = ctx.key();
+            if let Some(other) = crate::modes::busy(ctx, &me) {
+                return Outcome::err(ctx.tr("action_mode_busy", &[("mode", &plugin_title(ctx, &other))]));
+            }
+            if let Some(other) = crate::modes::active(ctx, &me) {
+                if let Some(p) = player
+                    && crate::ui::enabled(p)
+                    && crate::ui::start_action(p, action, args)
+                {
+                    return Outcome::err("");
+                }
+                return Outcome::err(ctx.tr("action_mode_running", &[("mode", &plugin_title(ctx, &other))]));
+            }
+        }
+    }
+    run_permitted(ctx, action, args, surface)
+}
+
+/// Runs an action after the permission check alone (`csrs::testing` runs
+/// actions this way, whatever surface they are hidden on).
+pub(crate) fn run_permitted(ctx: &mut Ctx, action: &str, args: &[&str], surface: &str) -> Outcome {
     if let (Some(p), Some(reg)) = (ctx.caller().player(), crate::private::ACTIONS.iter().find(|r| r.name == action)) {
         let spec = (reg.spec)(ctx, false);
         if !spec.permission.is_empty() && !p.has_permission(&spec.permission) {
-            return Outcome::err(format!("you don't have access to '{action}' (needs {})", spec.permission));
+            return Outcome::err(ctx.tr("action_denied", &[("action", action), ("permission", &spec.permission)]));
         }
     }
-    let surface = if ctx.caller().player().is_some() { wire::SURFACE_UI } else { wire::SURFACE_CONSOLE };
     Outcome(run(ctx, RunRequest { action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), surface: surface.into() }))
+}
+
+/// A plugin's display name (its key if it has none).
+fn plugin_title(ctx: &Ctx, key: &str) -> String {
+    ctx.plugins().into_iter().find(|p| p.key == key).map(|p| p.name).filter(|n| !n.is_empty()).unwrap_or_else(|| key.to_string())
 }
 
 pub(crate) fn run(ctx: &mut Ctx, req: RunRequest) -> wire::Outcome {
@@ -693,7 +714,8 @@ mod tests {
         assert_eq!(Span::parse_text("2w"), Some(Span(Some(Duration::from_secs(1209600)))));
         assert_eq!(Span::parse_text("5x"), None);
         assert_eq!(Span::parse_text("h"), None);
-        assert_eq!(Span::parse_text("3h5"), None);
+        assert_eq!(Span::parse_text("3h5"), Some(Span(Some(Duration::from_secs(3 * 3600 + 5 * 60)))), "a bare last number is minutes");
+        assert_eq!(Span::parse_text("99999999999999999999w"), None, "too long is no length (it overflowed)");
     }
 
     #[test]
@@ -701,8 +723,18 @@ mod tests {
         assert_eq!(SteamId::from_text("76561197960287930"), Some(SteamId(76561197960287930)));
         assert_eq!(SteamId::from_text("STEAM_1:0:11101"), Some(SteamId(76561197960287930)));
         assert_eq!(SteamId::from_text("[U:1:22202]"), Some(SteamId(76561197960287930)));
+        assert_eq!(SteamId::from_text("u:1:22202"), Some(SteamId(76561197960287930)));
         assert_eq!(SteamId::from_text("12"), None);
         assert_eq!(SteamId::from_text("bob"), None);
+        assert_eq!(SteamId(76561197960287930).steam2(), "STEAM_1:0:11101");
+    }
+
+    /// Ids that aren't individual accounts are refused (they were read as ids).
+    #[test]
+    fn strict_steamids() {
+        for bad in ["STEAM_1:2:5", "STEAM_9:0:5", "STEAM_1:0:5:6", "STEAM_1:0:0", "[U:1:0]", "[U:1:4294967296]", "76561197960265728", "99999999999999999999"] {
+            assert_eq!(SteamId::from_text(bad), None, "{bad}");
+        }
     }
 
     #[test]

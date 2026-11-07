@@ -21,6 +21,9 @@
 //! next frame (`CC4.m_fArmedTime` = now). The game finishes the plant itself:
 //! `bomb_planted`, the HUD and the bomb timer all work as usual.
 //!
+//! **A bomb already down.** [`spawn_planted`] puts a ticking bomb on a site
+//! for rounds that start with it planted (retakes).
+//!
 //! **Site badge.** What a round is about, in the middle of the screen at its
 //! start ([`show_site`]). [`BadgeStyle::Vanilla`] sends the game's own
 //! localized text ([`site_token`]: "Retake Site A!", "Defend Site A!", which
@@ -56,6 +59,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::entity::{Entity, Team, Vector};
+use crate::grenades::GrenadeKind;
 use crate::schema::{CC4, CCSPlayerController, CCSPlayerPawn, CPlantedC4, EntityClass};
 use crate::{Ctx, Player};
 
@@ -64,8 +68,9 @@ pub const DEFUSE_KIT: f32 = 5.0;
 /// Seconds to defuse without one.
 pub const DEFUSE_NO_KIT: f32 = 10.0;
 
-/// Projectiles that can still hurt the defuser once they land.
-const THREATS: [&str; 3] = ["hegrenade_projectile", "molotov_projectile", "incgrenade_projectile"];
+/// Projectiles that can still hurt the defuser once they land (the
+/// incendiary flies as a molotov projectile).
+const THREATS: [&str; 2] = [GrenadeKind::He.projectile_class(), GrenadeKind::Molotov.projectile_class()];
 
 /// How instant defuse decides.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,7 +97,6 @@ impl Default for Rules {
 pub struct Situation {
     /// The bomb is ticking and can be defused.
     pub defusable: bool,
-    /// Living Terrorists.
     pub ts_alive: usize,
     /// A grenade or fire that could still kill the defuser.
     pub threat: bool,
@@ -100,9 +104,7 @@ pub struct Situation {
     pub bomb_left: f32,
     /// Seconds the defuse still needs.
     pub defuse_left: f32,
-    /// The defuser has a kit.
     pub has_kit: bool,
-    /// Another living CT has a kit.
     pub teammate_kit: bool,
 }
 
@@ -157,14 +159,12 @@ pub struct Outcome {
 // Game access
 // ---------------------------------------------------------------------------
 
-/// The planted bomb, if there is one.
 pub fn planted(ctx: &Ctx) -> Option<(Entity, CPlantedC4)> {
     let e = ctx.entities_by_class("planted_c4").into_iter().next()?;
     // SAFETY: "planted_c4" entities are CPlantedC4.
     Some((e, unsafe { CPlantedC4::from_entity(e) }))
 }
 
-/// A living player has a defuse kit.
 pub fn has_kit(p: Player) -> bool {
     p.controller().is_some_and(|c| CCSPlayerController::from(c).pawn_has_defuser())
 }
@@ -188,7 +188,7 @@ pub fn threat_near(ctx: &Ctx, pos: Vector, rules: &Rules) -> bool {
         return true;
     }
     rules.fire_radius > 0.0
-        && ctx.entities_by_class("inferno").into_iter().filter_map(|e| e.origin()).any(|o| Vector::new(o.x - pos.x, o.y - pos.y, o.z - pos.z).length() <= rules.fire_radius)
+        && ctx.entities_by_class(crate::weapons::FIRE).into_iter().filter_map(|e| e.origin()).any(|o| o.distance(pos) <= rules.fire_radius)
 }
 
 /// Queues `handler` for the next frame, where it calls [`check_defuse`]
@@ -247,6 +247,40 @@ pub fn instant_plant(ctx: &Ctx, p: Player) -> bool {
     c4.set_armed_time(ctx.curtime())
 }
 
+/// The bomb timer when `mp_c4timer` can't be read (the game's default).
+pub const DEFAULT_C4_TIMER: f32 = 40.0;
+
+/// Spawns a ticking `planted_c4` at `pos` on bomb site `site` (0 = A, 1 = B),
+/// as if it had just been planted (`mp_c4timer` seconds to go), and tells the
+/// game rules a bomb is planted: a round that starts with the bomb down. The
+/// game's events for it (`bomb_planted`) don't fire. Needs the `entities`
+/// capability.
+pub fn spawn_planted(ctx: &Ctx, pos: Vector, site: i32) -> bool {
+    let Some(e) = ctx.create_entity("planted_c4") else { return false };
+    // SAFETY: "planted_c4" entities are CPlantedC4.
+    let c4 = unsafe { CPlantedC4::from_entity(e) };
+    c4.set_bomb_site(site);
+    c4.set_bomb_ticking(true);
+    c4.set_cannot_be_defused(false);
+    c4.set_has_exploded(false);
+    c4.set_bomb_defused(false);
+    // Placed before spawning (where it initialises) and again after (the spawn moves it).
+    e.teleport(Some(pos), Some(Vector::default()), Some(Vector::default()));
+    if !e.spawn() {
+        e.remove();
+        return false;
+    }
+    e.teleport(Some(pos), Some(Vector::default()), Some(Vector::default()));
+    let timer = ctx.convar_as::<f32>("mp_c4timer").filter(|t| *t > 0.0).unwrap_or(DEFAULT_C4_TIMER);
+    c4.set_timer_length(timer);
+    c4.set_c4_blow(ctx.curtime() + timer);
+    if let Some(r) = crate::gamerules::game_rules(ctx) {
+        r.set_bomb_planted(true);
+        r.set_bomb_defused(false);
+    }
+    true
+}
+
 /// Who a site badge is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SiteRole {
@@ -256,7 +290,6 @@ pub enum SiteRole {
     Retake,
     /// Goes onto the site (executes Terrorists).
     Attack,
-    /// Watching.
     Watch,
 }
 
@@ -335,7 +368,7 @@ pub fn site_badge(style: BadgeStyle, site: &str, role: SiteRole, title: &str, su
 #[allow(clippy::too_many_arguments)]
 pub fn show_site(p: crate::Player, style: BadgeStyle, site: &str, role: SiteRole, title: &str, sub: &str, image: &str, secs: i32) {
     if style == BadgeStyle::Overlay && crate::ui::enabled(p) {
-        site_overlay(site, crate::teams::side_of(p), title, sub).secs(secs.max(1) as f32).show(p);
+        site_overlay(site, p.side(), title, sub).secs(secs.max(1) as f32).show(p);
         return;
     }
     match site_badge(style, site, role, title, sub, image) {
@@ -349,8 +382,8 @@ pub fn show_site(p: crate::Player, style: BadgeStyle, site: &str, role: SiteRole
 /// The site at the top of the screen, in the UI kit: the letter big in the
 /// side's colour beside `title` ("Retake B") and `sub` (the round type, the
 /// players), on the side's look (`side`: the player's side, `None` watching).
-pub fn site_overlay(site: &str, side: Option<crate::teams::Side>, title: &str, sub: &str) -> crate::ui::Overlay {
-    use crate::teams::Side;
+pub fn site_overlay(site: &str, side: Option<crate::side::Side>, title: &str, sub: &str) -> crate::ui::Overlay {
+    use crate::side::Side;
     use crate::ui::{Block, Overlay, Place, Width};
     let letter = site.trim().to_ascii_uppercase();
     let colour = match side {
@@ -397,6 +430,12 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every threat is a projectile the game makes (the incendiary's is the molotov's).
+    #[test]
+    fn threats_are_real_projectiles() {
+        assert!(THREATS.iter().all(|c| crate::grenades::is_projectile(c)), "{THREATS:?}");
+    }
 
     fn s(ts: usize, bomb: f32, defuse: f32, kit: bool, mate: bool) -> Situation {
         Situation { defusable: true, ts_alive: ts, threat: false, bomb_left: bomb, defuse_left: defuse, has_kit: kit, teammate_kit: mate }

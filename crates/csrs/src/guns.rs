@@ -8,8 +8,8 @@
 //! offers exactly the mode's [`Table`] lists of each round type, so what a
 //! player picks is what they get.
 //!
-//! On screen it is a UI kit window in two screens, in the look of the side
-//! being shown (it opens on the player's own side):
+//! On screen it is a UI kit window in the look of the side being shown (it
+//! opens on the player's own side):
 //!
 //! 1. **The loadout**: a column per round type the mode plays (pistol round,
 //!    half buy, full buy) with the pictures of the primary and pistol the
@@ -19,12 +19,16 @@
 //!    with nothing to choose is a plain picture ("always").
 //! 2. **The picker** for one choice: weapon cards (price and type on hover,
 //!    the current one checked) and "Random"; a pick goes back to screen 1.
+//! 3. **The utility** of a round type with money (`Tier::money`): armour, kit,
+//!    Zeus and grenades, bought with what the weapons leave
+//!    ([`alloc::buy`], as the allocator does).
 //!
 //! Players without the kit get chat menus (side → round type → weapon).
 //! `!gun <weapon> [t|ct]` ([`set_by_name`]) works out which choices a weapon
 //! fits; `!awp` ([`sniper`]) switches the sniper choice.
 //!
-//! The text is built in (`guns/lang/en.toml`, `pt.toml`); a plugin's own
+//! The text is built in (the SDK's `lang/en.toml`, `pt.toml`, see
+//! [`crate::i18n::builtin`]); a plugin's own
 //! `lang/` files override any key in [`KEYS`].
 //!
 //! The SDK has no handlers of its own: the plugin names one `#[handler]`
@@ -49,13 +53,10 @@
 //! K4-Arenas (a "Random" choice first, the chosen one marked). No code was
 //! taken from them.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
 use crate::action::Choice;
-use crate::i18n;
 use crate::menu::Menu;
 use crate::ui::{self, Accent, Block, Width, Window};
 use crate::weapons::alloc::{GunSlot, RoundType, Table};
@@ -93,7 +94,6 @@ impl Guns {
         self
     }
 
-    /// Opens on this round type.
     pub fn now(mut self, rt: Option<RoundType>) -> Guns {
         self.now = rt;
         self
@@ -204,19 +204,7 @@ pub fn all_sniper_choices(g: &Guns) -> Vec<SniperPref> {
     out
 }
 
-/// What a sniper choice gets with this table: "the scout" where there is
-/// no scout is none, "either" with only one rifle is that rifle.
-pub fn effective_sniper(table: &Table, want: SniperPref) -> SniperPref {
-    let (awp, scout) = (!table.awp.is_empty(), !table.scout.is_empty());
-    match want {
-        SniperPref::Awp if !awp => SniperPref::None,
-        SniperPref::Scout if !scout => SniperPref::None,
-        SniperPref::Any if awp && !scout => SniperPref::Awp,
-        SniperPref::Any if scout && !awp => SniperPref::Scout,
-        SniperPref::Any if !awp && !scout => SniperPref::None,
-        other => other,
-    }
-}
+pub use alloc::effective_sniper;
 
 /// The player's current choice in a slot, as the pool has it ([`RANDOM`] if
 /// none, or not in the pool any more).
@@ -245,26 +233,10 @@ fn first_round(g: &Guns) -> RoundType {
 // Text
 // ---------------------------------------------------------------------------
 
-/// The built-in text, by language code.
-const BUILTIN: [(&str, &str); 2] = [("en", include_str!("guns/lang/en.toml")), ("pt", include_str!("guns/lang/pt.toml"))];
-
-fn builtin() -> &'static Vec<(&'static str, HashMap<String, String>)> {
-    static TABLES: OnceLock<Vec<(&'static str, HashMap<String, String>)>> = OnceLock::new();
-    TABLES.get_or_init(|| BUILTIN.iter().map(|(code, text)| (*code, toml::from_str(text).unwrap_or_default())).collect())
-}
-
-fn builtin_lookup(language: &str, key: &str) -> Option<String> {
-    let code = i18n::language_code(language);
-    let base = code.split('-').next().unwrap_or(code);
-    [code, base, "en"].into_iter().find_map(|c| builtin().iter().find(|(l, _)| *l == c).and_then(|(_, t)| t.get(key).cloned()))
-}
-
 /// A text of the menu in the player's language: the plugin's `lang/` files
-/// first, then the built-in text.
+/// first, then the SDK's own (see [`crate::i18n::builtin`]).
 pub fn text(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) -> String {
-    let lang = Some(p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| "english".into());
-    let template = i18n::lookup(&ctx.plugin_dir().join("lang"), &lang, key).or_else(|| builtin_lookup(&lang, key)).unwrap_or_else(|| key.to_string());
-    i18n::format(&template, args)
+    ctx.t(Some(p), key, args)
 }
 
 use text as t;
@@ -274,7 +246,6 @@ pub fn weapon_title(ctx: &Ctx, p: Player, name: &str) -> String {
     if weapons::is_random(name) { t(ctx, p, "guns_random", &[]) } else { weapons::title(name) }
 }
 
-/// "Pistol round" / "Half buy" / "Full buy".
 /// The weapons a round type's column shows, for its money: the choices, and
 /// for a random one the dearest it can be.
 fn column_weapons(prefs: &Prefs, table: &Table, side: Side, rt: RoundType) -> Vec<String> {
@@ -293,13 +264,9 @@ fn column_weapons(prefs: &Prefs, table: &Table, side: Side, rt: RoundType) -> Ve
 }
 
 /// The utility a player wants on a round type: theirs, else the round's own
-/// (its armour and kit, its number of grenades from the side's list).
+/// ([`alloc::default_utility`] as menus show it).
 fn wanted(prefs: &Prefs, table: &Table, side: Side, rt: RoundType) -> Utility {
-    prefs.utility(side, rt).cloned().unwrap_or_else(|| {
-        let tier = table.tier(rt);
-        let grenades = table.grenades(side).iter().take(tier.grenades as usize).cloned().collect();
-        Utility { armor: tier.armor, kit: side == Side::Ct && tier.kit_percent > 0, zeus: false, grenades }
-    })
+    prefs.utility(side, rt).cloned().unwrap_or_else(|| alloc::default_utility(table, rt, side, None))
 }
 
 /// What a player buys on a round type with money, and the money spent.
@@ -333,8 +300,9 @@ fn dollars(n: u32) -> String {
     format!("${n}")
 }
 
+/// "Pistol round" / "Half buy" / "Full buy".
 pub fn round_title(ctx: &Ctx, p: Player, rt: RoundType) -> String {
-    t(ctx, p, &format!("guns_round_{}", rt.name()), &[])
+    t(ctx, p, rt.key(), &[])
 }
 
 /// "Primary" / "Pistol".
@@ -424,7 +392,6 @@ pub fn weapon_line(ctx: &Ctx, p: Player, name: &str) -> String {
 // The open menu
 // ---------------------------------------------------------------------------
 
-/// Which page a player has open.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct View {
@@ -456,7 +423,7 @@ fn view(g: &Guns, p: Player) -> View {
 }
 
 fn save_view(g: &Guns, p: Player, v: &View) {
-    let _ = p.data().set(&view_key(g), v);
+    crate::private::warn_failed("guns: the menu's view", p.data().set(&view_key(g), v));
 }
 
 fn act(g: &Guns, c: Click) -> ui::Action {
@@ -465,7 +432,7 @@ fn act(g: &Guns, c: Click) -> ui::Action {
 
 /// Opens the menu on the player's own side (T if watching) and this round's type.
 pub fn open(ctx: &Ctx, p: Player, g: &Guns) {
-    let v = View { open: true, side: Some(crate::teams::side_of(p).unwrap_or(Side::T)), round: Some(first_round(g)), ..View::default() };
+    let v = View { open: true, side: Some(p.side().unwrap_or(Side::T)), round: Some(first_round(g)), ..View::default() };
     save_view(g, p, &v);
     show(ctx, p, g, &v);
 }
@@ -844,12 +811,12 @@ fn chat(ctx: &Ctx, p: Player, g: &Guns, v: &View) {
         m = match c {
             Some(c) => match m.item(label, &g.handler, &c) {
                 Ok(next) => next,
-                Err(_) => return,
+                Err(e) => return crate::private::warn_failed("guns: the chat menu", Err::<(), _>(e)),
             },
             None => m.disabled(label),
         };
     }
-    let _ = m.show(p);
+    crate::private::warn_failed("guns: the chat menu", m.show(p));
 }
 
 fn mark(label: String, on: bool) -> String {
@@ -981,12 +948,9 @@ pub fn weapon_choices(g: &Guns) -> Vec<Choice> {
             names.push(rifle.clone());
         }
     }
-    names.into_iter().map(|w| Choice { label: weapons::title(&w), image: format!("w-{}", weapons::image(&w)), value: weapons::short(&w) }).collect()
+    names.into_iter().map(|w| Choice { label: weapons::title(&w), image: weapons::picture(&w), value: weapons::short(&w) }).collect()
 }
 
-/// A one-line summary of a player's guns on a side, for menu tiles: this
-/// round's (or the full buy's) primary and pistol, and the sniper choice
-/// ("AK-47 + Desert Eagle · AWP").
 /// `!zeus [on|off]`: the Zeus on every round type with money, both sides
 /// (no argument: switches it). Bought when the money allows.
 pub fn zeus(ctx: &Ctx, p: Player, g: &Guns, on: Option<bool>) -> Result<String, String> {
@@ -1007,6 +971,9 @@ pub fn zeus(ctx: &Ctx, p: Player, g: &Guns, on: Option<bool>) -> Result<String, 
     Ok(t(ctx, p, if on { "guns_zeus_on" } else { "guns_zeus_off" }, &[]))
 }
 
+/// A one-line summary of a player's guns on a side, for menu tiles: this
+/// round's (or the full buy's) primary and pistol, and the sniper choice
+/// ("AK-47 + Desert Eagle · AWP").
 pub fn summary(ctx: &Ctx, p: Player, g: &Guns, side: Side) -> String {
     let prefs = Prefs::load(ctx, &g.namespace, p);
     let mut s = round_summary(ctx, p, &prefs, &g.table, side, first_round(g));
@@ -1019,7 +986,7 @@ pub fn summary(ctx: &Ctx, p: Player, g: &Guns, side: Side) -> String {
 
 /// The text keys of the menu and its messages (built in; a plugin's `lang/`
 /// files may override them).
-pub const KEYS: [&str; 74] = [
+pub const KEYS: [&str; 71] = [
     "guns_utility_title",
     "guns_utility_sub",
     "guns_money",
@@ -1039,9 +1006,6 @@ pub const KEYS: [&str; 74] = [
     "guns_title",
     "guns_side_t",
     "guns_side_ct",
-    "guns_round_pistol",
-    "guns_round_force",
-    "guns_round_full",
     "guns_primary",
     "guns_pistol",
     "guns_slot",
@@ -1204,32 +1168,13 @@ mod tests {
 
     #[test]
     fn built_in_text_is_complete() {
-        let tables = builtin();
-        for (code, table) in tables.iter() {
-            for k in KEYS {
-                assert!(table.contains_key(k), "{code}: missing {k}");
-            }
-            for k in [SniperPref::None, SniperPref::Awp, SniperPref::Scout, SniperPref::Any].map(|s| format!("guns_sniper_{}", s.key())) {
-                assert!(table.contains_key(&k), "{code}: missing {k}");
-            }
-            for rt in RoundType::ALL {
-                assert!(table.contains_key(&format!("guns_round_{}", rt.name())), "{code}: missing round {rt:?}");
-            }
-            assert_eq!(table.len(), KEYS.len(), "{code}: keys not listed in KEYS");
+        let builtin: Vec<&str> = crate::i18n::builtin_keys().collect();
+        let snipers = SniperPref::ALL.map(|s| format!("guns_sniper_{}", s.key()));
+        let rounds = RoundType::ALL.map(|r| r.key().to_string());
+        for k in KEYS.iter().copied().chain(snipers.iter().map(String::as_str)).chain(rounds.iter().map(String::as_str)) {
+            assert!(builtin.contains(&k), "missing {k}");
         }
-        // Same placeholders in every language.
-        let holes = |s: &str| -> Vec<String> {
-            let mut v: Vec<String> = s.split('{').skip(1).filter_map(|x| x.split_once('}')).map(|(h, _)| h.to_string()).filter(|h| !matches!(h.as_str(), "green" | "default" | "gold" | "grey" | "lightred")).collect();
-            v.sort();
-            v
-        };
-        let (en, pt) = (&tables[0].1, &tables[1].1);
-        for (k, v) in en {
-            assert_eq!(holes(v), holes(&pt[k]), "placeholders differ for {k}");
-        }
-        assert_eq!(builtin_lookup("portuguese", "guns_title").as_deref(), Some("Armas"));
-        assert_eq!(builtin_lookup("brazilian", "guns_title").as_deref(), Some("Armas"));
-        assert_eq!(builtin_lookup("german", "guns_title").as_deref(), Some("Guns"), "English otherwise");
+        assert_eq!(builtin.iter().filter(|k| k.starts_with("guns_")).count(), KEYS.len(), "guns keys not listed in KEYS");
     }
 }
 
@@ -1513,7 +1458,7 @@ mod live {
                         if *picture == "i-random" {
                             assert!(list.iter().any(|x| weapons::same(x, w)), "{side:?} {rt:?}: {w} is one of {list:?}");
                         } else {
-                            assert_eq!(*picture, format!("w-{}", weapons::image(w)), "{side:?} {rt:?}");
+                            assert_eq!(*picture, weapons::picture(w), "{side:?} {rt:?}");
                         }
                     }
                 }

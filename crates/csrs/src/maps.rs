@@ -195,26 +195,10 @@ pub fn workshop_id(text: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-/// `*` matches any run of characters, case-insensitive: `*_vanity`,
-/// `workshop_preview_*`, `de_*_night` (the "hidden maps" patterns).
+/// Whether `name` matches a "hidden maps" pattern (`*_vanity`,
+/// `workshop_preview_*`, `de_*_night`): [`crate::glob::matches`].
 pub fn glob(pattern: &str, name: &str) -> bool {
-    let (p, n) = (pattern.to_ascii_lowercase(), name.to_ascii_lowercase());
-    let parts: Vec<&str> = p.split('*').collect();
-    if parts.len() == 1 {
-        return p == n;
-    }
-    let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if n.len() < first.len() + last.len() || !n.starts_with(first) || !n.ends_with(last) {
-        return false;
-    }
-    let mut rest = &n[first.len()..n.len() - last.len()];
-    for mid in &parts[1..parts.len() - 1] {
-        match rest.find(mid) {
-            Some(i) => rest = &rest[i + mid.len()..],
-            None => return false,
-        }
-    }
-    true
+    crate::glob::matches(pattern, name)
 }
 
 /// Whether any of `hide` matches the map's id or name.
@@ -543,7 +527,7 @@ pub fn recent(ctx: &Ctx) -> Vec<Played> {
 
 /// Saves the list [`recent`] reads.
 pub fn save_recent(ctx: &Ctx, list: &[Played]) {
-    let _ = ctx.store().set(RECENT_KEY, list);
+    crate::private::warn_failed("maps: the recent maps", ctx.store().set(RECENT_KEY, list));
 }
 
 /// Remembers that `played` started (at map start: `Played::of(&current(ctx))`),
@@ -581,6 +565,15 @@ pub fn safe_key(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_map_names() {
+        assert_eq!(safe_name("surf_beginner"), "surf_beginner");
+        assert_eq!(safe_name("workshop/3070/Surf_Kitsune"), "surf_kitsune");
+        assert_eq!(safe_name("a b.c"), "a_b_c");
+        assert_eq!(safe_name(".."), "__");
+        assert_eq!(safe_name(""), "unknown");
+    }
 
     #[test]
     fn map_name_from_a_vpk_tree() {
@@ -668,13 +661,6 @@ mod tests {
         assert_eq!((m.id.as_str(), m.name.as_str(), m.title.as_str(), m.workshop), ("3070923343", "fy_pool_day", "Pool Day (Classic)", true));
         assert_eq!(workshop_map("1", "").title, "Workshop 1");
         assert_eq!(kv_value(data, "missing"), None);
-    }
-
-    #[test]
-    fn globs() {
-        assert!(glob("*_vanity", "de_dust2_vanity") && !glob("*_vanity", "de_dust2"));
-        assert!(glob("workshop_preview_*", "workshop_preview_ancient") && glob("graphics_settings", "Graphics_Settings"));
-        assert!(glob("de_*_night", "de_ancient_night") && !glob("de_*_night", "de_night") && !glob("a*b*c", "acb"));
     }
 
     fn list() -> Vec<Map> {

@@ -12,6 +12,11 @@ use std::sync::Mutex;
 use csrs_abi::Str;
 
 use crate::private::{self, host};
+use crate::schema::{CBaseEntity, CBasePlayerPawn, CCSPlayerController, CCSPlayerPawn, EntityClass, SchemaClass};
+pub use crate::side::Team;
+
+/// `m_lifeState` of a living entity.
+const LIFE_ALIVE: u8 = 0;
 
 /// Schema offsets resolved at runtime by name, cached per plugin load.
 static OFFSETS: Mutex<Option<HashMap<(String, String), i32>>> = Mutex::new(None);
@@ -54,6 +59,44 @@ impl Vector {
     }
     pub fn length(&self) -> f32 {
         (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
+    }
+    /// Length on the ground plane (z left out): a horizontal speed.
+    pub fn horizontal(&self) -> f32 {
+        self.x.hypot(self.y)
+    }
+    /// Straight-line distance to `to`.
+    pub fn distance(&self, to: Vector) -> f32 {
+        (*self - to).length()
+    }
+    /// Squared distance to `to` (cheaper, for comparisons).
+    pub fn distance2(&self, to: Vector) -> f32 {
+        let d = *self - to;
+        d.x * d.x + d.y * d.y + d.z * d.z
+    }
+    /// Distance to `to` on the ground plane.
+    pub fn horizontal_distance(&self, to: Vector) -> f32 {
+        (*self - to).horizontal()
+    }
+}
+
+impl std::ops::Add for Vector {
+    type Output = Vector;
+    fn add(self, o: Vector) -> Vector {
+        Vector::new(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+}
+
+impl std::ops::Sub for Vector {
+    type Output = Vector;
+    fn sub(self, o: Vector) -> Vector {
+        Vector::new(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+}
+
+impl std::ops::Mul<f32> for Vector {
+    type Output = Vector;
+    fn mul(self, k: f32) -> Vector {
+        Vector::new(self.x * k, self.y * k, self.z * k)
     }
 }
 
@@ -233,28 +276,26 @@ impl Entity {
     pub fn emit_sound(&self, sound: &str, volume: f32) -> bool {
         unsafe { (host().emit_sound)(self.index(), Str::new(sound), volume, 1.0, u64::MAX) != 0 }
     }
+    /// This entity's `CBaseEntity` fields (see `schema::CBaseEntity`).
+    pub fn base(&self) -> CBaseEntity {
+        // SAFETY: every entity is a CBaseEntity.
+        unsafe { CBaseEntity::from_entity(*self) }
+    }
     pub fn health(&self) -> i32 {
-        self.get("CBaseEntity", "m_iHealth").unwrap_or(0)
+        self.base().health()
     }
     pub fn set_health(&self, hp: i32) -> bool {
-        self.set("CBaseEntity", "m_iHealth", hp)
+        self.base().set_health(hp)
     }
     pub fn team_num(&self) -> u8 {
-        self.get("CBaseEntity", "m_iTeamNum").unwrap_or(0)
+        self.base().team_num()
     }
     /// World position (from the scene node).
     pub fn origin(&self) -> Option<Vector> {
-        let body = self.get_ptr("CBaseEntity", "m_CBodyComponent")?;
-        let node_off = schema_offset("CBodyComponent", "m_pSceneNode")?;
-        let node = unsafe { std::ptr::read_unaligned((body as *const u8).add(node_off as usize) as *const *mut c_void) };
-        if node.is_null() {
-            return None;
-        }
-        let off = schema_offset("CGameSceneNode", "m_vecAbsOrigin")?;
-        Some(unsafe { std::ptr::read_unaligned((node as *const u8).add(off as usize) as *const Vector) })
+        Some(self.base().body_component()?.scene_node()?.abs_origin())
     }
     pub fn velocity(&self) -> Option<Vector> {
-        self.get("CBaseEntity", "m_vecAbsVelocity")
+        Some(self.base().abs_velocity())
     }
     /// Teleports the entity. `None` leaves that component unchanged.
     pub fn teleport(&self, pos: Option<Vector>, angles: Option<Vector>, velocity: Option<Vector>) -> bool {
@@ -266,37 +307,10 @@ impl Entity {
         true
     }
     pub fn gravity_scale(&self) -> f32 {
-        self.get("CBaseEntity", "m_flGravityScale").unwrap_or(1.0)
+        self.base().gravity_scale()
     }
     pub fn set_gravity_scale(&self, g: f32) -> bool {
-        self.set("CBaseEntity", "m_flGravityScale", g)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Team {
-    None = 0,
-    Spectator = 1,
-    Terrorist = 2,
-    CounterTerrorist = 3,
-}
-
-impl Team {
-    pub fn from_num(n: u8) -> Team {
-        match n {
-            1 => Team::Spectator,
-            2 => Team::Terrorist,
-            3 => Team::CounterTerrorist,
-            _ => Team::None,
-        }
-    }
-    pub fn short_name(&self) -> &'static str {
-        match self {
-            Team::None => "none",
-            Team::Spectator => "spec",
-            Team::Terrorist => "t",
-            Team::CounterTerrorist => "ct",
-        }
+        self.base().set_gravity_scale(g)
     }
 }
 
@@ -312,18 +326,23 @@ impl std::ops::Deref for Controller {
 }
 
 impl Controller {
+    /// The player of this controller (its entity index is the slot + 1).
+    pub fn player(&self) -> Option<crate::Player> {
+        let slot = self.index() - 1;
+        (0..csrs_abi::MAX_PLAYERS as i32).contains(&slot).then(|| crate::Player::from_slot(slot))
+    }
     pub fn player_name(&self) -> String {
-        self.0.get_string("CBasePlayerController", "m_iszPlayerName", 128).unwrap_or_default()
+        CCSPlayerController::from(*self).player_name()
     }
     /// The current player pawn (changes on respawn; don't store it).
     pub fn pawn(&self) -> Option<Pawn> {
-        self.0.get_handle("CCSPlayerController", "m_hPlayerPawn").map(Pawn)
+        CCSPlayerController::from(*self).player_pawn().map(Pawn::from)
     }
     pub fn team(&self) -> Team {
         Team::from_num(self.0.team_num())
     }
     pub fn is_pawn_alive(&self) -> bool {
-        self.0.get("CCSPlayerController", "m_bPawnIsAlive").unwrap_or(false)
+        CCSPlayerController::from(*self).pawn_is_alive()
     }
     /// Moves the player to a team (kills them if alive, like the game does).
     pub fn change_team(&self, team: Team) -> bool {
@@ -360,14 +379,14 @@ impl std::ops::Deref for Pawn {
 
 impl Pawn {
     pub fn is_alive(&self) -> bool {
-        // LIFE_ALIVE = 0
-        self.0.get::<u8>("CBaseEntity", "m_lifeState") == Some(0)
+        self.0.base().life_state() == LIFE_ALIVE
     }
+    /// Armour points (0 for a pawn that isn't a player's: an observer).
     pub fn armor(&self) -> i32 {
-        self.0.get("CCSPlayerPawn", "m_ArmorValue").unwrap_or(0)
+        CCSPlayerPawn::try_from(*self).map_or(0, |p| p.armor_value())
     }
     pub fn set_armor(&self, v: i32) -> bool {
-        self.0.set("CCSPlayerPawn", "m_ArmorValue", v)
+        CCSPlayerPawn::try_from(*self).is_ok_and(|p| p.set_armor_value(v))
     }
     /// Kills the pawn (CommitSuicide).
     pub fn kill(&self) -> bool {
@@ -377,17 +396,19 @@ impl Pawn {
         true
     }
     pub fn controller(&self) -> Option<Controller> {
-        self.0.get_handle("CBasePlayerPawn", "m_hController").map(Controller)
+        CBasePlayerPawn::from(*self).controller().map(|c| Controller(c.as_entity()))
     }
+    /// The player controlling this pawn.
+    pub fn player(&self) -> Option<crate::Player> {
+        self.controller()?.player()
+    }
+    /// The item services component, as an `Entity` for its virtual calls.
     fn item_services(&self) -> Option<Entity> {
-        self.0.get_ptr("CBasePlayerPawn", "m_pItemServices").map(Entity::from_ptr)
-    }
-    fn weapon_services(&self) -> Option<Entity> {
-        self.0.get_ptr("CBasePlayerPawn", "m_pWeaponServices").map(Entity::from_ptr)
+        CBasePlayerPawn::from(*self).item_services().map(|s| Entity::from_ptr(s.as_ptr()))
     }
     /// The weapon currently held.
     pub fn active_weapon(&self) -> Option<Entity> {
-        self.weapon_services()?.get_handle("CPlayer_WeaponServices", "m_hActiveWeapon")
+        Some(CBasePlayerPawn::from(*self).weapon_services()?.active_weapon()?.as_entity())
     }
     /// Gives an item by name (`"weapon_ak47"`, `"item_assaultsuit"`, ...).
     pub fn give_item(&self, name: &str) -> Option<Entity> {
@@ -425,5 +446,21 @@ pub(crate) fn gamedata_fn(name: &str) -> Option<*mut c_void> {
         None
     } else {
         Some(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Vector;
+
+    #[test]
+    fn vector_maths() {
+        let (a, b) = (Vector::new(1.0, 2.0, 3.0), Vector::new(4.0, 6.0, 15.0));
+        assert_eq!(a.distance(b), 13.0);
+        assert_eq!(a.distance2(b), 169.0);
+        assert_eq!(a.horizontal_distance(b), 5.0);
+        assert_eq!(Vector::new(3.0, 4.0, 100.0).horizontal(), 5.0);
+        assert_eq!(a + b - b, a);
+        assert_eq!(a * 2.0, Vector::new(2.0, 4.0, 6.0));
     }
 }

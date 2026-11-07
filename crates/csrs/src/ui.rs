@@ -50,7 +50,7 @@ pub const MODES: &str = FOLDER_MODES;
 use csrs_abi::ui::{self as spec, *};
 use serde::Serialize;
 
-use crate::teams::Side;
+use crate::side::Side;
 use crate::{Player, host, private};
 
 /// An action for a click: runs `#[handler] fn <handler>(ctx, payload)`.
@@ -186,7 +186,7 @@ impl Tone {
     #[cfg(test)]
     const ALL: [Tone; TONES.len()] = [Tone::Good, Tone::Bad, Tone::Warn, Tone::Info, Tone::Muted];
     /// The wire name: the variants are in [`TONES`]' order.
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         TONES[self as usize]
     }
 }

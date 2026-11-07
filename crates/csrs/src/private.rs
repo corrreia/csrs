@@ -353,7 +353,6 @@ impl FromCall for crate::Player {
     }
 }
 
-/// Decodes a `#[handler]` payload.
 pub fn decode_payload<T: serde::de::DeserializeOwned>(call: &RawCall) -> Result<T, Error> {
     let bytes = unsafe { call.payload.as_slice() };
     rmp_serde::from_slice(bytes).map_err(|e| Error::msg(format!("payload decode failed: {e}")))
@@ -416,6 +415,38 @@ pub fn build_info() -> Str {
     });
     Str::new(info)
 }
+
+/// Logs `message` as a warning the first time it comes up (a broken file or
+/// value is met again on every read until it is fixed).
+pub(crate) fn warn_once(message: &str) {
+    static SEEN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+    if SEEN.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).insert(message.to_string()) {
+        crate::warn!("{message}");
+    }
+}
+
+/// Logs a failure the caller has no one to report to (`what`: what failed).
+pub(crate) fn warn_failed<T>(what: &str, r: crate::Result<T>) {
+    if let Err(e) = r {
+        warn_once(&format!("{what}: {}", e.message()));
+    }
+}
+
+/// The SDK calls that need a capability: `gated.rs` (also read by `csrs check`).
+macro_rules! gated {
+    ($($pattern:literal => $cap:ident, $what:literal $(, $item:expr)?;)*) => {
+        /// (code pattern, capability, what to call it in messages).
+        pub const GATED_CALLS: &[(&str, &str, &str)] = &[$(($pattern, csrs_abi::manifest::$cap, $what)),*];
+
+        /// Every row's SDK item still exists with that use.
+        #[allow(dead_code, clippy::let_underscore_untyped)]
+        fn gated_items_exist() {
+            use crate::{Ctx, Player};
+            $($(let _ = $item;)?)*
+        }
+    };
+}
+include!("gated.rs");
 
 pub fn read_bytes(f: impl FnOnce(Sink, *mut c_void) -> bool) -> Option<Vec<u8>> {
     let mut v: Vec<u8> = Vec::new();

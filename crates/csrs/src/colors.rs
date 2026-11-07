@@ -21,7 +21,8 @@ pub const MAGENTA: &str = "\x0E";
 pub const LIGHT_RED: &str = "\x0F";
 pub const GOLD: &str = "\x10";
 
-const TAGS: &[(&str, &str)] = &[
+/// Every `{tag}` and its colour code.
+pub const TAGS: &[(&str, &str)] = &[
     ("{default}", DEFAULT),
     ("{white}", WHITE),
     ("{darkred}", DARK_RED),
@@ -42,6 +43,11 @@ const TAGS: &[(&str, &str)] = &[
     ("{gold}", GOLD),
 ];
 
+/// Whether `name` (without braces) is a colour tag: `is_tag("green")`.
+pub fn is_tag(name: &str) -> bool {
+    TAGS.iter().any(|(t, _)| t.len() == name.len() + 2 && t[1..t.len() - 1] == *name)
+}
+
 static PREFIX: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Sets a prefix (with colour tags) added to every chat line this plugin sends:
@@ -56,7 +62,6 @@ pub fn chat_line(text: &str) -> String {
     if prefix.is_empty() { apply(text) } else { apply(&format!("{prefix} {text}")) }
 }
 
-/// Replaces `{color}` tags with colour codes.
 pub fn apply(text: &str) -> String {
     if !text.contains('{') {
         return text.to_string();

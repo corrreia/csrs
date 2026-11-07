@@ -45,7 +45,6 @@ impl Rng {
         }
     }
 
-    /// A random element.
     pub fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
         if items.is_empty() { None } else { items.get(self.below(items.len())) }
     }

@@ -6,7 +6,9 @@
 //! ```
 //!
 //! `ctx.t(player, "welcome", &[("name", &player.name())])` picks the player's
-//! game language (`cl_language`), falling back to English, then the key.
+//! game language (`cl_language`), falling back to English, then to the SDK's
+//! own texts ([`builtin`]: the guns menu, round types, action refusals), then
+//! the key.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -48,29 +50,56 @@ fn tables(lang_dir: &Path, language: &str) -> Vec<Arc<Table>> {
     csrs_abi::lang::fallbacks(language).into_iter().filter_map(|n| table(lang_dir, n)).collect()
 }
 
+/// The SDK's own texts by language code (`lang/` next to this file).
+const BUILTIN: [(&str, &str); 2] = [("en", include_str!("lang/en.toml")), ("pt", include_str!("lang/pt.toml"))];
+
+fn builtin_tables() -> &'static [(&'static str, Table)] {
+    static TABLES: std::sync::OnceLock<Vec<(&'static str, Table)>> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| BUILTIN.iter().map(|(code, text)| (*code, toml::from_str(text).expect("the SDK's lang files parse"))).collect())
+}
+
+/// The SDK's own tables for a language, most specific first, English last.
+fn builtin_chain(language: &str) -> Vec<&'static Table> {
+    csrs_abi::lang::fallbacks(language).into_iter().filter_map(|n| builtin_tables().iter().find(|(c, _)| *c == n).map(|(_, t)| t)).collect()
+}
+
+/// The SDK's own text for `key` in a language (a plugin's lang files come first: see [`lookup`]).
+pub fn builtin(language: &str, key: &str) -> Option<String> {
+    builtin_chain(language).into_iter().find_map(|t| t.get(key).cloned())
+}
+
+/// Every key of the SDK's own texts (the same in every language).
+pub fn builtin_keys() -> impl Iterator<Item = &'static str> {
+    builtin_tables()[0].1.keys().map(String::as_str)
+}
+
 /// Drops cached files so edited translations are picked up.
 pub fn reload() {
     *CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
-/// Looks up `key` for a language (`cl_language` value or ISO code).
+/// Looks up `key` for a language (`cl_language` value or ISO code): the
+/// plugin's files in `lang_dir`, then the SDK's own texts.
 pub fn lookup(lang_dir: &Path, language: &str, key: &str) -> Option<String> {
     Lookup::new(lang_dir, language).get(key)
 }
 
 /// A language's tables resolved once, for looking up many keys.
-pub struct Lookup(Vec<Arc<Table>>);
+pub struct Lookup {
+    plugin: Vec<Arc<Table>>,
+    builtin: Vec<&'static Table>,
+}
 
 impl Lookup {
     pub fn new(lang_dir: &Path, language: &str) -> Self {
-        Lookup(tables(lang_dir, language))
+        Lookup { plugin: tables(lang_dir, language), builtin: builtin_chain(language) }
     }
     pub fn get(&self, key: &str) -> Option<String> {
-        self.0.iter().find_map(|t| t.get(key).cloned())
+        self.plugin.iter().find_map(|t| t.get(key).cloned()).or_else(|| self.builtin.iter().find_map(|t| t.get(key).cloned()))
     }
-    /// True if there are no translation files at all.
+    /// True if the plugin has no translation files at all.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.plugin.is_empty()
     }
 }
 
@@ -78,6 +107,37 @@ pub use csrs_abi::lang::fill as format;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn builtin_texts() {
+        assert_eq!(super::builtin("portuguese", "guns_title").as_deref(), Some("Armas"));
+        assert_eq!(super::builtin("brazilian", "guns_title").as_deref(), Some("Armas"));
+        assert_eq!(super::builtin("german", "guns_title").as_deref(), Some("Guns"), "English otherwise");
+        assert_eq!(super::builtin("english", "round_full").as_deref(), Some("Full buy"));
+        let empty = std::env::temp_dir().join("csrs-i18n-no-such-dir");
+        assert_eq!(super::lookup(&empty, "portuguese", "round_pistol").as_deref(), Some("Ronda de pistolas"));
+        assert!(super::Lookup::new(&empty, "english").is_empty(), "the SDK's texts aren't the plugin's files");
+    }
+
+    /// The SDK's own texts have the same keys and placeholders in every language.
+    #[test]
+    fn builtin_languages_agree() {
+        let tables = super::builtin_tables();
+        let holes = |s: &str| -> std::collections::BTreeSet<String> {
+            s.split('{').skip(1).filter_map(|x| x.split_once('}')).map(|(h, _)| h.to_string()).filter(|h| !crate::colors::is_tag(h)).collect()
+        };
+        let (en, rest) = tables.split_first().unwrap();
+        for (code, t) in rest {
+            let mut a: Vec<&String> = en.1.keys().collect();
+            let mut b: Vec<&String> = t.keys().collect();
+            a.sort();
+            b.sort();
+            assert_eq!(a, b, "{code}: other keys than en");
+            for (k, v) in &en.1 {
+                assert_eq!(holes(v), holes(&t[k]), "{code}: placeholders differ for {k}");
+            }
+        }
+    }
+
     #[test]
     fn formats() {
         assert_eq!(super::format("hi {name}, {n}", &[("name", "bob"), ("n", "3")]), "hi bob, 3");

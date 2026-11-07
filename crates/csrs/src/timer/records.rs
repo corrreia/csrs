@@ -11,7 +11,7 @@
 //! - `boards/<map>`: the [`BoardId`]s with times on the map (for listings and
 //!   removing a player everywhere).
 //!
-//! `<map>` is [`super::safe_map`], `<track>` is [`Track::key`]. [`Records`]
+//! `<map>` is [`crate::maps::safe_name`], `<track>` is [`Track::key`]. [`Records`]
 //! keeps the current map's boards in memory, loading each the first time.
 
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::run::Finish;
 use super::zones::Track;
-use super::{safe_key, safe_map};
+use crate::maps::{safe_key, safe_name as safe_map};
 use crate::Kv;
 
 /// A player's best run on a board.
@@ -107,7 +107,6 @@ pub struct Board {
 }
 
 impl Board {
-    /// The record.
     pub fn record(&self) -> Option<&Time> {
         self.times.first()
     }
@@ -117,7 +116,6 @@ impl Board {
         self.times.iter().position(|t| t.steamid == steamid).map(|i| (i + 1, &self.times[i]))
     }
 
-    /// The `n` fastest.
     pub fn top(&self, n: usize) -> &[Time] {
         &self.times[..n.min(self.times.len())]
     }
@@ -268,7 +266,6 @@ impl Records {
         Records { map: map.into(), boards: HashMap::new() }
     }
 
-    /// The map it is for.
     pub fn map(&self) -> &str {
         &self.map
     }
