@@ -455,8 +455,10 @@ Values set from cfg files or the console last until the server restarts;
 Plugin stores (`ctx.store()`: bans, lineups, match history...) are kept safe:
 every change is appended to `store.journal` the moment it's made, so a crash
 loses nothing (the journal is replayed at the next load); the full
-`store.json` is written every few seconds to a temporary file, synced to disk
-and renamed over the old one; a `store.json` that can't be read is kept aside
+`store.json` is written every few seconds, off the game thread, to a
+temporary file, synced to disk and renamed over the old one (meanwhile the
+changes it will hold wait in `store.journal.pending`; when the server stops,
+the game waits for the write); a `store.json` that can't be read is kept aside
 as `store.json.corrupt-<time>` (so is an unreadable `store.journal`) and the
 newest backup is used instead of starting empty; if it can't even be moved,
 the store is used from memory and never written until the file is fixed.

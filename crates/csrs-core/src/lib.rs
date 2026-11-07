@@ -268,7 +268,7 @@ pub extern "C" fn rs_on_load(late: bool, _error: *mut c_char, _maxlen: usize) ->
 pub extern "C" fn rs_on_unload() {
     guard("unload", (), || {
         plugins::unload_all();
-        state::with_stores(|s| s.flush());
+        state::with_stores(|s| s.flush_now());
         let core = CORE.lock().unwrap().take();
         if let Some(core) = core {
             for cmd in core.commands.values() {

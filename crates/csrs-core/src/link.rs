@@ -421,7 +421,7 @@ fn handle(m: ToCore) {
             let limit = if grace_ms == u64::MAX { String::new() } else { format!(" (it quits in {}s at the latest)", grace_ms.div_ceil(1000)) };
             log::info(&format!("the supervisor is stopping the server{limit}"));
             crate::dispatch::broadcast(HandlerKind::ServerStopping, |_| {});
-            crate::state::with_stores(|s| s.flush());
+            crate::state::with_stores(|s| s.flush_now());
             reply(id, 200, json!({"ok": true}));
         }
         ToCore::Load { key, lib, source, reload } => {
