@@ -57,10 +57,6 @@ pub fn save(ctx: &Ctx, s: &Session) {
     }
 }
 
-pub fn active(ctx: &Ctx) -> bool {
-    csrs::modes::is_on(ctx)
-}
-
 /// This map's spawns, as last read (cached in kv; read again when a file changes).
 pub fn spawns(ctx: &Ctx) -> Loaded<SpawnFile> {
     SPAWNS.get(ctx)
