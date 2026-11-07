@@ -28,7 +28,6 @@
 msg_on = "{green}{name}{default} started bunny hop mode."
 msg_off = "{name} turned bunny hop mode off."
 msg_off_unload = "Bunny hop mode is off (the plugin was unloaded)."
-msg_off_other = "Bunny hop mode is off: another game mode is starting."
 msg_off_reason = "Bunny hop mode is off: {reason}."
 msg_still_on = "Bunny hop mode is still on."
 msg_help = "{green}Bhop:{default} hold jump to keep hopping. !speed speedometer, !speedreset best speed, !bhopmenu window."

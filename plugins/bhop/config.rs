@@ -65,8 +65,5 @@ impl Default for Settings {
 /// The settings, or the defaults if config.toml is broken (a typo never
 /// disables the plugin).
 pub fn get(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("bhop: bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
+    ctx.config_or_default()
 }
