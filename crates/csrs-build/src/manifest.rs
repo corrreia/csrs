@@ -61,48 +61,28 @@ impl Manifest {
             repository: text_of("repository"),
             ..Default::default()
         };
-        let Some(csrs) = package.and_then(|p| p.get("metadata")).and_then(|m| m.get("csrs")) else { return Ok(m) };
-        let csrs = csrs.as_table().ok_or("[package.metadata.csrs] must be a table")?;
+        let Some(meta) = csrs_abi::manifest::Metadata::of(&doc)? else { return Ok(m) };
         m.declared = true;
-        for (k, v) in csrs {
-            match k.as_str() {
-                "csrs" => {
-                    let req = v.as_str().ok_or("metadata.csrs.csrs must be a version requirement string")?;
-                    parse_req(req)?;
-                    m.csrs = Some(req.to_string());
-                }
-                "capabilities" => {
-                    for c in csrs_abi::manifest::capability_names(v)? {
-                        if csrs_abi::manifest::capability(&c).is_none() {
-                            let known: Vec<&str> = csrs_abi::manifest::CAPABILITIES.iter().map(|(n, _)| *n).collect();
-                            m.warnings.push(format!("unknown capability '{c}' (this csrs knows: {})", known.join(", ")));
-                        } else if !m.capabilities.contains(&c) {
-                            m.capabilities.push(c);
-                        }
-                    }
-                }
-                "dependencies" => {
-                    let deps = v.as_table().ok_or("[package.metadata.csrs.dependencies] must be a table")?;
-                    for (id, spec) in deps {
-                        if id == key {
-                            return Err("a plugin cannot depend on itself".into());
-                        }
-                        let (req_text, optional) = match spec {
-                            toml::Value::String(s) => (s.clone(), false),
-                            toml::Value::Table(t) => {
-                                let version = t.get("version").map(|v| v.as_str().ok_or(format!("dependency '{id}': version must be a string")));
-                                let optional = t.get("optional").map(|v| v.as_bool().ok_or(format!("dependency '{id}': optional must be true or false")));
-                                (version.transpose()?.unwrap_or("*").to_string(), optional.transpose()?.unwrap_or(false))
-                            }
-                            _ => return Err(format!("dependency '{id}' must be a version string or {{ version, optional }}")),
-                        };
-                        let req = parse_req(&req_text).map_err(|e| format!("dependency '{id}': {e}"))?;
-                        m.dependencies.push(Dependency { id: id.clone(), req, req_text, optional });
-                    }
-                }
-                other => m.warnings.push(format!("unknown key '{other}' in [package.metadata.csrs]")),
+        if let Some(req) = meta.csrs {
+            parse_req(&req)?;
+            m.csrs = Some(req);
+        }
+        for c in meta.capabilities {
+            if csrs_abi::manifest::capability(&c).is_none() {
+                let known: Vec<&str> = csrs_abi::manifest::CAPABILITIES.iter().map(|(n, _)| *n).collect();
+                m.warnings.push(format!("unknown capability '{c}' (this csrs knows: {})", known.join(", ")));
+            } else if !m.capabilities.contains(&c) {
+                m.capabilities.push(c);
             }
         }
+        for d in meta.dependencies {
+            if d.id == key {
+                return Err("a plugin cannot depend on itself".into());
+            }
+            let req = parse_req(&d.version).map_err(|e| format!("dependency '{}': {e}", d.id))?;
+            m.dependencies.push(Dependency { id: d.id, req, req_text: d.version, optional: d.optional });
+        }
+        m.warnings.extend(meta.unknown_keys.iter().map(|k| format!("unknown key '{k}' in [package.metadata.csrs]")));
         Ok(m)
     }
 
