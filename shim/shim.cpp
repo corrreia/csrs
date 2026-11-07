@@ -1239,6 +1239,18 @@ int shim_hud_count(void *layout, int which)
 	return reinterpret_cast<CUtlVector<CUtlString> *>(static_cast<char *>(layout) + off)->Count();
 }
 
+// The shim edits the layout's names and states in place, which the network
+// layer doesn't see by itself: tell the engine every field it writes changed.
+void shim_hud_mark_changed(void *layout, int vfunc_index)
+{
+	const CsHudLayoutInfo &o = HudInfo();
+	if (!o.ok || !layout)
+		return;
+	const int32_t fields[] = {o.panelIds, o.classNames, o.varNames, o.playerStates, o.globalState};
+	for (int32_t off : fields)
+		shim_state_changed(layout, off, vfunc_index);
+}
+
 bool shim_hud_set_class(void *layout, int slot, const char *panel, const char *cls, int status)
 {
 	char *st = HudState(layout, slot);

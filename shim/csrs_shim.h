@@ -161,6 +161,9 @@ int shim_hud_capture(void *layout, int slot, int set);
 bool shim_hud_reset(void *layout, int slot);
 // Names interned on the layout: 0 panel ids, 1 class names, 2 dialog variable names.
 int shim_hud_count(void *layout, int which);
+// After drawing: marks the layout's networked fields the shim writes as changed
+// (vfunc_index: SetStateChanged from gamedata).
+void shim_hud_mark_changed(void *layout, int vfunc_index);
 
 #ifdef __cplusplus
 }

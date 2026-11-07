@@ -68,6 +68,7 @@ unsafe extern "C" {
     pub fn shim_hud_capture(layout: *mut c_void, slot: i32, set: i32) -> i32;
     pub fn shim_hud_reset(layout: *mut c_void, slot: i32) -> bool;
     pub fn shim_hud_count(layout: *mut c_void, which: i32) -> i32;
+    pub fn shim_hud_mark_changed(layout: *mut c_void, vfunc_index: i32);
     pub fn shim_set_nav_physics_vtable(vtable: *mut *mut c_void);
     pub fn shim_trace(
         start: *const f32,
