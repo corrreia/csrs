@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use csrs_ipc::NoticeKind;
 use super::process::Run;
-use super::status::{STATE_BUSY, STATE_STOPPED};
+use csrs_ipc::status::State;
 use super::{Ev, Job, Shared, Sup, now};
 use crate::config::{Choice, Policy, duration};
 use crate::home::Home;
@@ -397,7 +397,7 @@ pub(super) fn update_install(home: &Home, validate: bool, sh: &Shared, from: &st
         let running: Vec<String> = peers
             .iter()
             .filter(|p| match crate::http::unix_request(&p.control_socket(), "GET", "/api/supervisor", None) {
-                Ok((_, v)) => !matches!(v["state"].as_str(), Some(STATE_BUSY | STATE_STOPPED)),
+                Ok((_, v)) => !matches!(serde_json::from_value::<State>(v["state"].clone()), Ok(State::Busy | State::Stopped)),
                 Err(_) => false,
             })
             .map(|p| p.name().to_string())

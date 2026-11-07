@@ -19,7 +19,7 @@ impl Sup {
         let ok = |m: String| Some((200, json!({"ok": true, "message": m})));
         let bad = |s: u16, m: String| Some((s, json!({"ok": false, "message": m})));
         match req {
-            Req::Status => Some((200, self.status())),
+            Req::Status => Some((200, self.status_json())),
             Req::Start => {
                 self.saved.edit().stopped = false;
                 match &self.run {
@@ -119,7 +119,7 @@ impl Sup {
             }
             Req::Core { method, path, query, body } => {
                 if self.link.is_none() || !matches!(self.run, Run::Running(_)) {
-                    return Some((503, json!({"ok": false, "message": format!("the game server is not running ({})", self.state_text()), "state": self.state_name()})));
+                    return Some((503, json!({"ok": false, "message": format!("the game server is not running ({})", self.state_text()), "state": self.state()})));
                 }
                 let id = self.id();
                 if !self.send(&ToCore::Api { id, method, path, query, body }) {

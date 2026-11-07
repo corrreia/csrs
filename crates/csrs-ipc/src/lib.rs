@@ -24,6 +24,7 @@ pub mod glob;
 pub mod http;
 pub mod layout;
 pub mod sse;
+pub mod status;
 pub mod url;
 
 pub use beat::{Beat, BeatPage, Phase};

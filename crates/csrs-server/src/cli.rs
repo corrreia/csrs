@@ -5,6 +5,8 @@
 use std::io::BufRead;
 use std::path::Path;
 
+use csrs_ipc::PluginState;
+use csrs_ipc::status::Status;
 use serde_json::{Value, json};
 
 use crate::home::{self, Home};
@@ -196,7 +198,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
             if a.flag("json") {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             } else {
-                print!("{}", status_text(&v));
+                let st: Status = serde_json::from_value(v).map_err(|e| format!("the supervisor's status can't be read: {e}"))?;
+                print!("{}", status_text(&st));
             }
             Ok(())
         }
@@ -359,57 +362,57 @@ fn event_line(e: &Value) -> String {
     format!("{}  #{:<5} {:<24} {}", crate::util::timestamp(t), e["seq"], e["type"].as_str().unwrap_or(""), e["body"])
 }
 
-pub fn status_text(v: &Value) -> String {
-    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-    let mut out = format!("{}: {}\n", s("instance"), s("detail"));
-    if let Some(map) = v["map"].as_str() {
-        out += &format!("  map {map}, {} player(s), {} bot(s)", v["humans"], v["bots"]);
-        if let Some(ms) = v["frame_ms"].as_f64() {
+pub fn status_text(st: &Status) -> String {
+    let mut out = format!("{}: {}\n", st.instance, st.detail);
+    if let Some(g) = &st.game {
+        out += &format!("  map {}, {} player(s), {} bot(s)", g.map, g.humans, g.bots);
+        if let Some(ms) = g.frame_ms {
             out += &format!(", {ms:.1} ms/frame");
         }
-        out += &format!(", phase {}\n", s("phase"));
+        out += &format!(", phase {}\n", g.phase);
     }
-    let ver = &v["versions"];
+    let ver = &st.versions;
+    let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
     out += &format!(
         "  csrs {}{}, CS2 {} (build {}), Metamod {}, MultiAddonManager {}\n",
-        ver["csrs"].as_str().unwrap_or("-"),
-        ver["csrs_previous"].as_str().map(|p| format!(" (previous {p})")).unwrap_or_default(),
-        ver["cs2"].as_str().unwrap_or("-"),
-        ver["cs2_build"].as_str().unwrap_or("-"),
-        ver["metamod"].as_str().unwrap_or("-"),
-        ver["multiaddonmanager"].as_str().unwrap_or("-")
+        or_dash(&ver.csrs),
+        ver.csrs_previous.as_ref().map(|p| format!(" (previous {p})")).unwrap_or_default(),
+        or_dash(&ver.cs2),
+        or_dash(&ver.cs2_build),
+        or_dash(&ver.metamod),
+        or_dash(&ver.multiaddonmanager)
     );
-    if v["safe_mode"] == true {
+    if st.game.as_ref().is_some_and(|g| g.safe_mode) {
         out += "  SAFE MODE: no plugins (after repeated crashes)\n";
     }
-    if v["vanilla"] == true {
+    if st.game.as_ref().is_some_and(|g| g.vanilla) {
         out += "  VANILLA: CS2 without csrs (after repeated crashes)\n";
     }
-    if let Some(p) = v["planned"].as_object() {
-        out += &format!("  planned: {} ({}) {}, asked by {}\n", p["kind"].as_str().unwrap_or(""), p["when"].as_str().unwrap_or(""), p["reason"].as_str().unwrap_or(""), p["by"].as_str().unwrap_or(""));
+    if let Some(p) = &st.planned {
+        out += &format!("  planned: {} ({}) {}, asked by {}\n", p.kind, p.when.as_str(), p.reason, p.by);
     }
-    if let Some(u) = v["update_available"].as_str() {
+    if let Some(u) = &st.update_available {
         out += &format!("  CS2 update available: {u}\n");
     }
-    for h in v["holds"].as_array().into_iter().flatten() {
-        out += &format!("  hold: {} by {}: {}\n", h["id"].as_str().unwrap_or(""), h["by"].as_str().unwrap_or(""), h["reason"].as_str().unwrap_or(""));
+    for h in &st.holds {
+        out += &format!("  hold: {} by {}: {}\n", h.id, h.by, h.reason);
     }
-    if let Some(plugins) = v["plugins"].as_array() {
-        let loaded = plugins.iter().filter(|p| p["state"] == "loaded").count();
+    if let Some(g) = &st.game {
+        let loaded = g.plugins.iter().filter(|p| p.state == PluginState::Loaded).count();
         out += &format!("  plugins: {loaded} loaded");
-        let other: Vec<String> = plugins.iter().filter(|p| p["state"] != "loaded").map(|p| format!("{} ({})", p["key"].as_str().unwrap_or(""), p["state"].as_str().unwrap_or(""))).collect();
+        let other: Vec<String> = g.plugins.iter().filter(|p| p.state != PluginState::Loaded).map(|p| format!("{} ({})", p.key, p.state.as_str())).collect();
         if !other.is_empty() {
             out += &format!(", not: {}", other.join(", "));
         }
         out.push('\n');
     }
-    for q in v["quarantined"].as_array().into_iter().flatten() {
-        out += &format!("  QUARANTINED: {} ({})\n", q["plugin"].as_str().unwrap_or(""), q["reason"].as_str().unwrap_or(""));
+    for q in &st.quarantined {
+        out += &format!("  QUARANTINED: {} ({})\n", q.plugin, q.reason);
     }
-    if let Some(c) = v["last_crash"].as_object() {
-        out += &format!("  last crash: {} {} {}\n", crate::util::timestamp(c["time"].as_u64().unwrap_or(0)), c["signal"].as_str().unwrap_or(""), c["plugin"].as_str().map(|p| if p.is_empty() { String::new() } else { format!("(plugin '{p}')") }).unwrap_or_default());
+    if let Some(c) = &st.last_crash {
+        out += &format!("  last crash: {} {} {}\n", crate::util::timestamp(c.time), c.signal, if c.plugin.is_empty() { String::new() } else { format!("(plugin '{}')", c.plugin) });
     }
-    out += &format!("  restarts {}, crashes {} (recent), linked: {}\n", v["restarts"], v["crashes"], v["linked"]);
+    out += &format!("  restarts {}, crashes {} (recent), linked: {}\n", st.restarts, st.crashes, st.linked);
     out
 }
 
@@ -652,9 +655,10 @@ mod tests {
     #[test]
     fn status_reads_well() {
         let v = json!({"instance": "main", "detail": "running for 1h", "map": "de_dust2", "humans": 3, "bots": 0, "frame_ms": 15.6, "phase": "running",
+            "pid": 7, "uptime": 3600, "last_frame_ago_ms": 3, "safe_mode": false, "vanilla": false, "start": {"reason": "fresh"},
             "versions": {"csrs": "0.1.0", "cs2": "1.41.8.8"}, "holds": [{"id": "live", "by": "match", "reason": "a match is live"}],
-            "plugins": [{"key": "match", "state": "loaded"}, {"key": "x", "state": "failed"}], "restarts": 2, "crashes": 0, "linked": true});
-        let t = status_text(&v);
-        assert!(t.contains("map de_dust2, 3 player(s)") && t.contains("hold: live by match") && t.contains("not: x (failed)"), "{t}");
+            "plugins": [{"key": "match", "state": "loaded"}, {"key": "x", "state": "error"}], "restarts": 2, "crashes": 0, "linked": true});
+        let t = status_text(&serde_json::from_value(v).unwrap());
+        assert!(t.contains("map de_dust2, 3 player(s)") && t.contains("hold: live by match") && t.contains("not: x (error)"), "{t}");
     }
 }

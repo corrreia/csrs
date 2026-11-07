@@ -598,8 +598,8 @@ pub fn command() -> String {
     if let Some(n) = with_state(|s| s.notice.clone()) {
         out += &format!("\n  planned: {} ({})", n.kind, n.reason);
     }
-    for h in s["holds"].as_array().into_iter().flatten() {
-        out += &format!("\n  hold: {} by {}: {}", h["id"].as_str().unwrap_or(""), h["by"].as_str().unwrap_or(""), h["reason"].as_str().unwrap_or(""));
+    for h in serde_json::from_value::<csrs_ipc::status::Status>(s).unwrap_or_default().holds {
+        out += &format!("\n  hold: {} by {}: {}", h.id, h.by, h.reason);
     }
     for q in with_state(|s| s.quarantined.clone()) {
         out += &format!("\n  quarantined: {} ({})", q.plugin, q.reason);

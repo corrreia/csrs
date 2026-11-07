@@ -5,37 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use csrs_ipc::layout::crash;
-use serde::{Deserialize, Serialize};
 
 use crate::config::{Crashes as Rules, duration};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum CrashKind {
-    #[default]
-    Crash,
-    /// It stopped running frames and was killed.
-    Hang,
-}
-
-/// One unexpected end of the game process.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-#[serde(default)]
-pub struct Crash {
-    /// Unix time.
-    pub time: u64,
-    pub kind: CrashKind,
-    /// "SIGSEGV (invalid memory access)", "exit code 1", ...
-    pub signal: String,
-    /// The plugin whose code was running ("" = none named).
-    pub plugin: String,
-    /// The report file (in the instance's logs/).
-    pub report: String,
-    pub uptime: u64,
-    /// The process ran in safe mode / vanilla.
-    pub safe_mode: bool,
-    pub vanilla: bool,
-}
+pub use csrs_ipc::status::{Crash, CrashKind};
 
 /// What a crash report says.
 #[derive(Debug, Default, PartialEq)]

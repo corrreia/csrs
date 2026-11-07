@@ -44,7 +44,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-pub use csrs_ipc::api;
+pub use csrs_ipc::{api, status};
 pub use csrs_ipc::event::{self, Event, TypeFilter};
 pub use csrs_ipc::sse::{SseMessage, SseParser};
 pub use glob::{glob_match, matches_any};
