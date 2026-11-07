@@ -15,3 +15,7 @@ csrs-abi = { path = "../csrs-abi" }
 csrs-build = { path = "../csrs-build" }
 csrs-server = { path = "../csrs-server" }
 libc = "0.2"
+
+[dev-dependencies]
+# Tests read the lang files `csrs new` writes.
+toml = "0.9"

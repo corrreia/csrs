@@ -129,6 +129,7 @@ mod tests {
     #[test]
     fn out_of_line_test_modules() {
         let dir = std::env::temp_dir().join(format!("csrs-scan-mods-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("game")).unwrap();
         std::fs::write(dir.join("plugin.rs"), "mod game;\n#[cfg(test)]\nmod tests;\nfn after() { e.accept_input(); }\n").unwrap();
         std::fs::write(dir.join("tests.rs"), "fn t() { ctx.set_convar(\"x\", 1); }\n").unwrap();

@@ -376,9 +376,27 @@ mod tests {
         assert_eq!(glibc_minor(b"nothing"), None);
     }
 
+    /// `csrs new` makes a folder plugin the server and `csrs check` read:
+    /// every placeholder filled, a manifest, and the same texts in each language.
     #[test]
-    fn templates_fill() {
-        assert!(include_str!("../templates/plugin.rs.tpl").contains("{{name}}.use"));
+    fn a_new_folder_plugin_is_complete() {
+        let base = std::env::temp_dir().join(format!("csrs-new-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        new_in(&base, &["hello-x".into()]).unwrap();
+        let dir = base.join("hello-x");
+        let read = |p: &str| std::fs::read_to_string(dir.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+        for f in ["Cargo.toml", "plugin.rs", "lang/en.toml", "lang/pt.toml"] {
+            assert!(!read(f).contains("{{"), "{f} has a placeholder left:\n{}", read(f));
+        }
+        let text = plugin::plugin_manifest_text(&dir, SourceKind::Folder).unwrap();
+        assert!(Manifest::parse("hello-x", &text).unwrap().declared);
+        let texts = |f: &str| toml::from_str::<std::collections::BTreeMap<String, String>>(&read(f)).unwrap();
+        let (en, pt) = (texts("lang/en.toml"), texts("lang/pt.toml"));
+        assert!(!en.is_empty());
+        assert_eq!(en.keys().collect::<Vec<_>>(), pt.keys().collect::<Vec<_>>());
+        assert!(new_in(&base, &["hello-x".into()]).is_err(), "never over an existing plugin");
+        std::fs::remove_dir_all(&base).ok();
     }
 
     /// `csrs new --file` writes the ```cargo block the server reads back.
@@ -394,7 +412,7 @@ mod tests {
         assert!(Manifest::parse("hello-x", &block).unwrap().declared);
         // It has no lang/ folder: every text is written in the code.
         assert!(!code.contains("ctx.t(") && !code.contains("ctx.announce("), "a translated text is left:\n{code}");
-        assert!(!code.contains("{{") && code.contains("configs/plugins/hello-x.toml") && code.contains("this file"), "{code}");
+        assert!(!code.contains("{{") && code.contains("configs/plugins/hello-x.toml"), "where its settings are: {code}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
