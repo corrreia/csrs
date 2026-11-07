@@ -499,25 +499,13 @@ mod tests {
 
     // --- the bundled scenarios ----------------------------------------------
 
-    /// The plugin folder's `scenarios/*.toml` (the folder `csrs test` gives the server).
-    fn bundled_files(t: &TestServer) -> Vec<String> {
-        super::SCENARIOS.bundled_maps(&t.run(|ctx| ctx.plugin_dir())).unwrap_or_else(|e| panic!("{e}"))
-    }
-
     /// Every bundled file reads, and every scenario can be played by a full
     /// server (9 players: 5 T, 4 CT) with grenades that fly.
     #[test]
     fn bundled_scenarios_are_sound() {
         let t = TestServer::start();
-        let maps = bundled_files(&t);
-        for m in ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_overpass", "de_train"] {
-            assert!(maps.contains(&m.to_string()), "no bundled scenarios for {m}: {maps:?}");
-        }
-        let credits = include_str!("scenarios/SOURCES.md");
-        let dir = t.run(|ctx| ctx.plugin_dir());
-        for map in &maps {
-            let data: MapScenarios = super::SCENARIOS.bundled_from(&dir, map).unwrap_or_else(|e| panic!("{e}")).expect("found");
-            assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in scenarios/SOURCES.md");
+        let expected = ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_overpass", "de_train"];
+        for (map, data) in &csrs::testing::bundled::files::<MapScenarios>(&t, &super::SCENARIOS, &expected) {
             assert!(data.scenarios.len() >= 2, "{map}");
             for site in [Site::A, Site::B] {
                 assert!(data.scenarios.iter().any(|s| s.site == site), "{map}: no {site:?} scenario");
@@ -531,11 +519,11 @@ mod tests {
                 assert!(s.t_spawns.len() >= 5 && s.ct_spawns.len() >= 4, "{what}: {} T and {} CT spawns", s.t_spawns.len(), s.ct_spawns.len());
                 assert!(!s.grenades.is_empty(), "{what}: no utility");
                 for p in s.t_spawns.iter().chain(&s.ct_spawns) {
-                    assert!([p.pos.x, p.pos.y, p.pos.z].iter().all(|v| v.is_finite() && v.abs() < 16384.0), "{what}: {:?}", p.pos);
+                    assert!([p.pos.x, p.pos.y, p.pos.z].into_iter().all(csrs::testing::bundled::on_map), "{what}: {:?}", p.pos);
                 }
                 for g in &s.grenades {
                     assert!(matches!(g.kind, GrenadeKind::Smoke | GrenadeKind::Flash), "{what}: {:?}", g.kind);
-                    assert!(g.pos.iter().all(|v| v.is_finite() && v.abs() < 16384.0), "{what}: {:?}", g.pos);
+                    assert!(g.pos.into_iter().all(csrs::testing::bundled::on_map), "{what}: {:?}", g.pos);
                     let speed = g.velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
                     // Zero: a grenade put down where it pops (dust2's "mid-door-smoke-(instant)").
                     assert!(speed < 2000.0 && (speed > 50.0 || speed == 0.0), "{what}: velocity {:?}", g.velocity);
