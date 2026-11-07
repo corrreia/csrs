@@ -379,9 +379,14 @@ struct Persistent {
     failing: bool,
 }
 
+/// The changes written after the last full write of the store at `store`.
+fn journal_of(store: &Path) -> PathBuf {
+    store.with_extension("journal")
+}
+
 impl Persistent {
     fn journal(&self) -> PathBuf {
-        self.path.with_extension("journal")
+        journal_of(&self.path)
     }
 
     /// Logs a failed write, once until writing works again.
@@ -448,7 +453,7 @@ impl Stores {
             }
         };
         // Changes after the last full write (a crash or a kill since then).
-        let journal = path.with_extension("journal");
+        let journal = journal_of(&path);
         let replayed = match read_aside(key, &journal, |text| Some(replay(&mut values, text))) {
             Ok(n) => n.unwrap_or(0),
             Err(problem) => {
