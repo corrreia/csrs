@@ -30,9 +30,6 @@ ct_streak = "The Counter-Terrorists held {n} rounds in a row."
 scramble = "The Counter-Terrorists held {n} rounds in a row: {green}teams are scrambled{default}."
 
 # rounds
-round_pistol = "Pistol round"
-round_force = "Half buy"
-round_full = "Full buy"
 round_t = "{gold}Execute {site}:{default} {name} ({kind}). Your utility goes in when the round starts."
 round_ct = "{blue}Hold the sites{default} ({kind}). The Terrorists are coming."
 round_ct_site = "{blue}Defend {site}{default} ({kind}). The Terrorists are coming."

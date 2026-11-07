@@ -1,6 +1,7 @@
 //! `config.toml`, created from `Settings::default()` on first load. Every
 //! plain setting is also `crs_executes_<name>` for server.cfg.
 
+use csrs::bombmode::Seating;
 use csrs::prelude::*;
 use csrs::teams::{Ratio, Rotation, Side};
 use csrs::weapons::alloc::{self, RoundType, Table};
@@ -23,6 +24,8 @@ pub struct Settings {
     pub min_players: u32,
     /// Countdown when enough players arrive and scenario rounds begin.
     pub start_countdown_secs: u32,
+    /// Milliseconds after round_start before players are placed and equipped.
+    pub setup_delay_ms: u64,
     /// Share of the players who attack (Terrorists), e.g. 0.55: 5 of 9.
     pub t_ratio: f32,
     /// Count bots as players (handy for testing scenarios).
@@ -101,6 +104,7 @@ impl Default for Settings {
             max_players: 9,
             min_players: 2,
             start_countdown_secs: 5,
+            setup_delay_ms: 100,
             t_ratio: 0.55,
             count_bots: true,
             scramble_after_ct_wins: 5,
@@ -150,6 +154,17 @@ impl Settings {
         Rotation::new(Ratio::from_t_share(self.t_ratio), Side::Ct).promote(self.rotate_on_t_win).scramble_after(self.scramble_after_ct_wins)
     }
 
+    /// Who plays: up to `max_players`, players picking a side are seated at
+    /// once while fewer than `min_players` play.
+    pub fn seating(&self) -> Seating {
+        Seating {
+            bots: self.count_bots,
+            priority: self.queue_priority_permission.clone(),
+            seat_below: self.min_players.max(1) as usize,
+            ..Seating::new(self.rotation(), self.max_players as usize)
+        }
+    }
+
     /// `awp_chance` as a percentage.
     pub fn awp_percent(&self) -> u32 {
         (self.awp_chance.clamp(0.0, 1.0) * 100.0).round() as u32
@@ -180,8 +195,5 @@ impl Settings {
 /// The current settings (defaults if config.toml is broken, so a typo never
 /// stops the mode).
 pub fn get(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
+    ctx.config_or_default()
 }

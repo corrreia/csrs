@@ -24,6 +24,7 @@
 //! ```
 
 pub mod bomb;
+pub mod bombmode;
 pub mod cfgfile;
 pub mod colors;
 pub mod action;

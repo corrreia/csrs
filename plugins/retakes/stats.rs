@@ -1,10 +1,5 @@
-//! Player points and stats for a retakes session (pure; the plugin feeds it
-//! game events). Two scopes: the session totals and the current round's
-//! points (cleared with [`Board::new_round`]).
-
-use std::collections::BTreeMap;
-
-use serde::{Deserialize, Serialize};
+//! Points for what players do in a round (pure; the plugin feeds it game
+//! events): the rotation moves the CTs with the most points of the round to T.
 
 /// Points per thing a player does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -19,89 +14,20 @@ pub struct Rules {
     pub round_win: i64,
 }
 
-/// One player's totals.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Line {
-    pub name: String,
-    pub points: i64,
-    pub kills: u32,
-    pub deaths: u32,
-    pub assists: u32,
-    pub objectives: u32,
-    pub rounds_won: u32,
-}
-
-/// Everyone's totals plus this round's points.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Board {
-    pub lines: BTreeMap<u64, Line>,
-    pub round: BTreeMap<u64, i64>,
-}
-
-impl Board {
-    fn add(&mut self, id: u64, points: i64) {
-        self.lines.entry(id).or_default().points += points;
-        *self.round.entry(id).or_default() += points;
-    }
-
-    /// Remembers the name to show for `id`.
-    pub fn name(&mut self, id: u64, name: &str) {
-        let line = self.lines.entry(id).or_default();
-        if line.name != name {
-            line.name = name.to_string();
-        }
-    }
-
-    /// A kill: `attacker` killed `victim` (None: the world, a fall...).
-    /// `same_team`: a teamkill.
-    pub fn kill(&mut self, r: &Rules, attacker: Option<u64>, victim: u64, assister: Option<u64>, headshot: bool, same_team: bool) {
-        self.lines.entry(victim).or_default().deaths += 1;
+impl Rules {
+    /// Who gets points for a kill: `attacker` killed `victim` (None: the
+    /// world, a fall...), `same_team`: a teamkill.
+    pub fn kill(&self, attacker: Option<u64>, victim: u64, assister: Option<u64>, headshot: bool, same_team: bool) -> Vec<(u64, i64)> {
+        let mut out = Vec::new();
         match attacker {
-            Some(a) if a != victim && same_team => self.add(a, r.teamkill),
-            Some(a) if a != victim => {
-                self.lines.entry(a).or_default().kills += 1;
-                self.add(a, r.kill + if headshot { r.headshot } else { 0 });
-            }
+            Some(a) if a != victim && same_team => out.push((a, self.teamkill)),
+            Some(a) if a != victim => out.push((a, self.kill + if headshot { self.headshot } else { 0 })),
             _ => {}
         }
         if let Some(s) = assister.filter(|s| Some(*s) != attacker && *s != victim && !same_team) {
-            self.lines.entry(s).or_default().assists += 1;
-            self.add(s, r.assist);
+            out.push((s, self.assist));
         }
-    }
-
-    pub fn objective(&mut self, r: &Rules, id: u64) {
-        self.lines.entry(id).or_default().objectives += 1;
-        self.add(id, r.objective);
-    }
-
-    pub fn round_won(&mut self, r: &Rules, ids: &[u64]) {
-        for id in ids {
-            self.lines.entry(*id).or_default().rounds_won += 1;
-            self.add(*id, r.round_win);
-        }
-    }
-
-    pub fn new_round(&mut self) {
-        self.round.clear();
-    }
-
-    /// Session total (the totals only feed the tests now: what moves players
-    /// between sides is this round's points).
-    #[cfg(test)]
-    pub fn points(&self, id: u64) -> i64 {
-        self.lines.get(&id).map(|l| l.points).unwrap_or(0)
-    }
-
-    pub fn round_points(&self, id: u64) -> i64 {
-        self.round.get(&id).copied().unwrap_or(0)
-    }
-
-    #[cfg(test)]
-    pub fn get(&self, id: u64) -> Option<&Line> {
-        self.lines.get(&id)
+        out
     }
 }
 
@@ -112,23 +38,11 @@ mod tests {
     const R: Rules = Rules { kill: 50, headshot: 10, assist: 25, teamkill: -50, objective: 100, round_win: 20 };
 
     #[test]
-    fn kills_assists_and_rounds() {
-        let mut b = Board::default();
-        b.kill(&R, Some(1), 2, Some(3), true, false);
-        b.kill(&R, Some(2), 1, None, false, false);
-        b.kill(&R, Some(1), 4, None, false, true);
-        b.kill(&R, None, 3, None, false, false);
-        b.kill(&R, Some(3), 3, None, false, false);
-        b.objective(&R, 3);
-        b.round_won(&R, &[1, 3]);
-        assert_eq!(b.points(1), 60 - 50 + 20);
-        assert_eq!(b.points(2), 50);
-        assert_eq!(b.points(3), 25 + 100 + 20);
-        assert_eq!(b.get(3).unwrap().deaths, 2);
-        assert_eq!(b.get(1).unwrap().kills, 1, "teamkills aren't kills");
-        assert_eq!(b.round_points(3), 145);
-        b.new_round();
-        assert_eq!(b.round_points(3), 0);
-        assert_eq!(b.points(3), 145);
+    fn kills_and_assists() {
+        assert_eq!(R.kill(Some(1), 2, Some(3), true, false), [(1, 60), (3, 25)]);
+        assert_eq!(R.kill(Some(2), 1, None, false, false), [(2, 50)]);
+        assert_eq!(R.kill(Some(1), 4, Some(3), false, true), [(1, -50)], "teamkills: no assist");
+        assert!(R.kill(None, 3, None, false, false).is_empty());
+        assert!(R.kill(Some(3), 3, Some(3), false, false).is_empty(), "suicides");
     }
 }

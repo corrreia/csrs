@@ -4,13 +4,14 @@
 //! the map has one) then killed just before the freeze time ends, so they
 //! spectate and talk to their team for the rest of the round.
 
+use csrs::action::Outcome;
 use csrs::prelude::*;
 use csrs::schema::*;
+use csrs::teams::stable_key;
+use csrs::{Side, pawns};
 
-use crate::logic::{self, CoachError, Coaches, Phase, TEAM_CT, TEAM_T};
-use csrs::action::Outcome;
-
-use crate::{announce, announced, config, done, fail, game, load_state, ready_key, save_state, side_of};
+use crate::logic::{self, CoachError, Coaches, Phase};
+use crate::{announce, announced, config, done, fail, game, load_state, save_state};
 
 const COACHES_KEY: &str = "coaches";
 
@@ -29,12 +30,12 @@ pub fn clear(ctx: &Ctx) {
 }
 
 pub fn is_coach(ctx: &Ctx, p: Player) -> bool {
-    load(ctx).team_of(ready_key(p)).is_some()
+    load(ctx).team_of(stable_key(p)).is_some()
 }
 
-/// Side (2/3) a team plays right now: in a running match from the match
+/// The side a team plays right now: in a running match from the match
 /// state, in warmup from the series plan (team 1 on CT otherwise).
-pub fn current_side_of_team(ctx: &Ctx, team: usize) -> u8 {
+pub fn current_side_of_team(ctx: &Ctx, team: usize) -> Side {
     let s = load_state(ctx);
     let t1ct = if s.in_progress() {
         let swaps = if s.phase == Phase::Live { game::swaps(ctx, game::rounds_played(ctx)) } else { 0 };
@@ -57,29 +58,26 @@ fn team_name(ctx: &Ctx, team: usize) -> String {
     crate::pick_team_name(ctx, &s, &config(ctx), team)
 }
 
-/// `coach [ct|t]`: coach the team on that side (default: the side you're on).
-pub fn do_coach(ctx: &Ctx, p: Player, side: Option<&str>) -> Outcome {
+/// Coach a team (warmup): you don't play, you watch and talk to your team.
+#[action(group = "match", title = "Coach", image = "i-teacher", player_only, order = 10)]
+fn coach(ctx: &mut Ctx, #[param(title = "Side (skip: the team you're on)", choices = "ct,t")] side: Option<String>) -> Outcome {
+    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
     if load_state(ctx).phase != Phase::Warmup {
         return fail(ctx, "coach_warmup_only", &[]);
     }
     if game::is_wingman(ctx) {
         return fail(ctx, "coach_wingman", &[]);
     }
-    let side = match side.map(|a| a.trim().to_ascii_lowercase()).as_deref() {
-        Some("ct") => TEAM_CT,
-        Some("t") => TEAM_T,
-        None | Some("") => side_of(p),
-        Some(_) => return fail(ctx, "coach_usage", &[]),
+    let side = match side.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Side::parse(raw),
+        None => p.side(),
     };
-    if side != TEAM_CT && side != TEAM_T {
-        return fail(ctx, "coach_usage", &[]);
-    }
-    let t1ct = crate::veto::warmup_team1_ct(ctx);
-    let Some(team) = logic::team_index_for_side(side, t1ct) else { return fail(ctx, "coach_usage", &[]) };
+    let Some(side) = side else { return fail(ctx, "coach_usage", &[]) };
+    let team = logic::team_index_for_side(side, crate::veto::warmup_team1_ct(ctx));
     let c = config(ctx);
     let mut coaches = load(ctx);
     let name = team_name(ctx, team);
-    match coaches.add(ready_key(p), team, c.max_coaches_per_team) {
+    match coaches.add(stable_key(p), team, c.max_coaches_per_team) {
         Ok(()) => {}
         Err(CoachError::Disabled) => return fail(ctx, "coach_disabled", &[]),
         Err(CoachError::AlreadyCoach(t)) => return fail(ctx, "coach_already", &[("team", &team_name(ctx, t))]),
@@ -88,26 +86,28 @@ pub fn do_coach(ctx: &Ctx, p: Player, side: Option<&str>) -> Outcome {
     save(ctx, &coaches);
     // Coaches don't ready up.
     let mut s = load_state(ctx);
-    if s.set_ready(ready_key(p), false) {
+    if s.set_ready(stable_key(p), false) {
         save_state(ctx, &s);
     }
-    if side_of(p) != side
+    if p.side() != Some(side)
         && let Some(ctrl) = p.controller()
     {
-        ctrl.change_team(Team::from_num(side));
+        ctrl.change_team(side.team());
     }
     announce(ctx, "coach_now", &[("name", &p.name()), ("team", &name)]);
     crate::check_start(ctx);
     done(ctx, "coach_you", &[("team", &name)])
 }
 
-/// `uncoach`: play again.
-pub fn do_uncoach(ctx: &Ctx, p: Player) -> Outcome {
+/// Stop coaching (warmup).
+#[action(group = "match", title = "Stop coaching", image = "i-teacher", player_only, order = 11)]
+fn uncoach(ctx: &mut Ctx) -> Outcome {
+    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
     if load_state(ctx).phase != Phase::Warmup {
         return fail(ctx, "coach_warmup_only", &[]);
     }
     let mut coaches = load(ctx);
-    if !coaches.remove(ready_key(p)) {
+    if !coaches.remove(stable_key(p)) {
         return fail(ctx, "coach_not", &[]);
     }
     save(ctx, &coaches);
@@ -120,34 +120,33 @@ pub fn do_uncoach(ctx: &Ctx, p: Player) -> Outcome {
 // ---------------------------------------------------------------------------
 
 fn coach_players(ctx: &Ctx, coaches: &Coaches) -> Vec<(Player, usize)> {
-    ctx.players().filter(|p| !p.is_bot()).filter_map(|p| coaches.team_of(ready_key(p)).map(|t| (p, t))).collect()
+    ctx.players().filter(|p| !p.is_bot()).filter_map(|p| coaches.team_of(stable_key(p)).map(|t| (p, t))).collect()
 }
 
 fn set_visible(p: Player, visible: bool) {
-    let Some(pawn) = p.pawn() else { return };
-    let Ok(pawn) = CCSPlayerPawn::try_from(pawn) else { return };
+    let Some(pawn) = p.pawn().and_then(|pw| CCSPlayerPawn::try_from(pw).ok()) else { return };
     let a = if visible { 255 } else { 0 };
     pawn.set_render(Color::rgba(255, 255, 255, a));
 }
 
+/// The map's coach spots, `spawns/coach/<map>.txt` in the plugin folder.
 fn coach_spawns(ctx: &Ctx) -> Vec<logic::CoachSpawn> {
-    let path = ctx.plugin_dir().join("spawns").join("coach").join(format!("{}.txt", logic::file_safe(&ctx.map_name())));
+    let path = ctx.plugin_dir().join("spawns").join("coach").join(format!("{}.txt", csrs::maps::safe_name(&ctx.map_name())));
     std::fs::read_to_string(path).map(|t| logic::parse_coach_spawns(&t)).unwrap_or_default()
 }
 
 /// Gives a coach's C4 to an alive teammate who isn't a coach.
 fn transfer_bomb(ctx: &Ctx, coach: Player, coaches: &Coaches) {
-    if side_of(coach) != TEAM_T {
+    if coach.side() != Some(Side::T) {
         return;
     }
-    let Some(pawn) = coach.pawn() else { return };
-    let Ok(pawn) = CCSPlayerPawn::try_from(pawn) else { return };
+    let Some(pawn) = pawns::live_pawn(coach) else { return };
     let Some(ws) = pawn.weapon_services() else { return };
     let has_bomb = ws.my_weapons().iter().flatten().any(|w| w.as_entity().classname() == "weapon_c4");
     if !has_bomb {
         return;
     }
-    let target = ctx.players().find(|p| side_of(*p) == TEAM_T && p.is_alive() && coaches.team_of(ready_key(*p)).is_none());
+    let target = ctx.players().find(|p| p.side() == Some(Side::T) && p.is_alive() && coaches.team_of(stable_key(*p)).is_none());
     if let Some(t) = target {
         t.give_item("weapon_c4");
         info!("moved the C4 from coach {} to {}", coach.name(), t.name());
@@ -161,9 +160,12 @@ fn coach_round_start(ctx: &mut Ctx, _ev: events::EventRoundStart) {
     if !matches!(s.phase, Phase::Knife | Phase::Live) || load(ctx).is_empty() || game::is_wingman(ctx) {
         return;
     }
-    let _ = ctx.schedule_in_map(Duration::from_millis(500), "coach_setup", &s.id);
-    let freeze = game::convar_num(ctx, "mp_freezetime").unwrap_or(15.0).max(2.0);
-    let _ = ctx.schedule_in_map(Duration::from_secs_f64(freeze - 1.0), "coach_kill", &s.id);
+    let freeze = ctx.convar_as::<f64>("mp_freezetime").unwrap_or(15.0).max(2.0);
+    for (delay, handler) in [(Duration::from_millis(500), "coach_setup"), (Duration::from_secs_f64(freeze - 1.0), "coach_kill")] {
+        if let Err(e) = ctx.schedule_in_map(delay, handler, &s.id) {
+            error!("coaches this round ({handler}): {}", e.message());
+        }
+    }
 }
 
 #[handler]
@@ -177,10 +179,10 @@ fn coach_setup(ctx: &mut Ctx, id: String) {
     let mut no_spot = false;
     for (p, team) in coach_players(ctx, &coaches) {
         let side = current_side_of_team(ctx, team);
-        if side_of(p) != side {
+        if p.side() != Some(side) {
             // Back to their team (the game kills them: they spectate this round).
             if let Some(ctrl) = p.controller() {
-                ctrl.change_team(Team::from_num(side));
+                ctrl.change_team(side.team());
             }
             continue;
         }
@@ -202,16 +204,11 @@ fn coach_setup(ctx: &mut Ctx, id: String) {
         transfer_bomb(ctx, p, &coaches);
         p.remove_weapons();
         set_visible(p, false);
-        let Some(pawn) = p.pawn() else { continue };
-        if let Ok(cp) = CCSPlayerPawn::try_from(pawn) {
-            cp.set_move_type(MoveType_t::MOVETYPE_NONE);
-            cp.set_actual_move_type(MoveType_t::MOVETYPE_NONE);
-        }
+        let Some(pawn) = pawns::live_pawn(p) else { continue };
+        pawns::set_move_type(pawn, MoveType_t::MOVETYPE_NONE);
         match spawns.iter().find(|sp| sp.side == side) {
             Some(sp) => {
-                let pos = Vector::new(sp.pos[0], sp.pos[1], sp.pos[2]);
-                let ang = Vector::new(sp.ang[0], sp.ang[1], sp.ang[2]);
-                pawn.teleport(Some(pos), Some(ang), Some(Vector::new(0.0, 0.0, 0.0)));
+                pawns::teleport(p, Vector::new(sp.pos[0], sp.pos[1], sp.pos[2]), Some(Vector::new(sp.ang[0], sp.ang[1], sp.ang[2])));
             }
             None => no_spot = true,
         }
@@ -247,9 +244,10 @@ fn coach_kill(ctx: &mut Ctx, id: String) {
         return;
     }
     // Paused / timeout during freeze time: wait until it's over.
-    let frozen = game::rules(ctx).is_some_and(|r| r.freeze_period());
-    if frozen && (s.is_paused() || game::timeout_active(ctx)) {
-        let _ = ctx.schedule_in_map(Duration::from_secs(2), "coach_kill", &id);
+    if csrs::gamerules::in_freeze_time(ctx) && (s.is_paused() || game::timeout_active(ctx)) {
+        if let Err(e) = ctx.schedule_in_map(Duration::from_secs(2), "coach_kill", &id) {
+            error!("coaches this round (coach_kill): {}", e.message());
+        }
         return;
     }
     kill_coaches(ctx, &load(ctx));

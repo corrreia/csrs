@@ -18,9 +18,6 @@ only_players = "Só os jogadores podem fazer isso."
 must_be_alive = "Tens de estar vivo (e no mapa) para isso."
 
 # rondas
-round_pistol = "Ronda de pistolas"
-round_force = "Meia compra"
-round_full = "Compra completa"
 round_announce = "{gold}Local {site}{default} · {type} · {lightred}{t} T{default} contra {blue}{ct} CT{default}"
 banner_defend = "Defende o {site}"
 banner_retake = "Recupera o {site}"
@@ -33,7 +30,7 @@ won_t_scramble = "{lightred}Os terroristas seguraram o {site}{default} ({streak}
 won_ct = "{blue}Os contra-terroristas recuperaram o {site}{default}: os melhores passam para T."
 teams_scrambled = "{gold}Equipas baralhadas.{default}"
 teams_rotated = "Equipas rodadas: os melhores CT defendem agora."
-teams_locked = "As equipas são geridas pelo retakes. Escreve {green}!retakeleave{default} para ficares de fora."
+teams_locked = "As equipas são geridas pelo retakes. Escolhe espetadores no menu de equipas para ficares de fora."
 
 # fila
 queue_joined = "Estás na fila: {green}#{pos}{default} de {total}. Jogas a partir da próxima ronda com um lugar livre."
@@ -67,10 +64,8 @@ reset_already_bundled = "{map} já usa as posições que vêm com o plugin."
 reset_no_bundled = "O plugin não tem posições para {map}: não há nada para onde voltar."
 no_spawns_reset_hint = "O plugin traz posições para este mapa: {green}!retakeresetspawns{default} repõe-nas."
 
-# painel de informação
-info_sitting_out = "de fora"
-
 # menu
+info_sitting_out = "de fora"
 hub_start = "Retakes"
 hub_start_sub = "Recupera a bomba · {sites}"
 hub_start_no_spawns = "Ainda sem posições neste mapa"

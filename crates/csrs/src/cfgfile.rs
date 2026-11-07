@@ -1,6 +1,8 @@
 //! `.cfg` files a plugin ships (a game mode's enter and exit settings), run
 //! line by line through the server console. Admins edit the files; a built-in
-//! copy is used when one is missing.
+//! copy is used when one is missing. An admin's `<name>_override.cfg` next to
+//! a file runs right after it: their own changes, which a plugin update
+//! (which ships new copies of its files) doesn't overwrite.
 //!
 //! ```ignore
 //! csrs::cfgfile::exec(ctx, "cfg/retakes.cfg", include_str!("cfg/retakes.cfg"));
@@ -30,16 +32,27 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
+/// The admins' override of a cfg file: `cfg/live.cfg` -> `cfg/live_override.cfg`.
+pub fn override_name(rel_path: &str) -> String {
+    match rel_path.strip_suffix(".cfg") {
+        Some(stem) => format!("{stem}_override.cfg"),
+        None => format!("{rel_path}_override"),
+    }
+}
+
 /// Runs `rel_path` (relative to the plugin's folder), or `builtin` if the file
-/// can't be read. Needs the `server_commands` capability. Returns how many
-/// commands were sent.
+/// can't be read, then its [`override_name`] if there is one. Needs the
+/// `server_commands` capability. Returns how many commands were sent.
 pub fn exec(ctx: &Ctx, rel_path: &str, builtin: &str) -> usize {
     let path = ctx.plugin_dir().join(rel_path);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
         crate::warn!("can't read {} ({e}); using the built-in copy", path.display());
         builtin.to_string()
     });
-    let lines = parse(&text);
+    let mut lines = parse(&text);
+    if let Ok(text) = std::fs::read_to_string(ctx.plugin_dir().join(override_name(rel_path))) {
+        lines.extend(parse(&text));
+    }
     for line in &lines {
         ctx.server_command(line);
     }
@@ -49,7 +62,13 @@ pub fn exec(ctx: &Ctx, rel_path: &str, builtin: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{override_name, parse};
+
+    #[test]
+    fn overrides_sit_next_to_the_file() {
+        assert_eq!(override_name("cfg/live.cfg"), "cfg/live_override.cfg");
+        assert_eq!(override_name("warmup"), "warmup_override");
+    }
 
     #[test]
     fn lines_and_comments() {

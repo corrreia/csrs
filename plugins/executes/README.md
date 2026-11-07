@@ -30,10 +30,10 @@ Counter-Terrorists hold it. It is the inverse of retakes.
 3. **The round goes live** (or at round start, see `utility_at`). The
    scenario's grenades are thrown from where they were recorded, each after
    its own delay.
-4. **Round end.** The queue fills any free seats. After a Terrorist win, the
-   best Terrorists (by kills) move to CT and the beaten CTs attack. After a CT
-   win the teams stay. After `scramble_after_ct_wins` CT wins in a row, the
-   teams are scrambled.
+4. **The next round** (before the game respawns everyone). The queue fills
+   any free seats. After a Terrorist win, the best Terrorists (by kills)
+   move to CT and the beaten CTs attack. After a CT win the teams stay.
+   After `scramble_after_ct_wins` CT wins in a row, the teams are scrambled.
 
 Teams are managed like on a retakes server. Up to `max_players` play, and
 the others wait in a queue as spectators. Players with `executes.priority`
@@ -41,7 +41,7 @@ go to the front of the queue. The split is `t_ratio` attackers (5 T against
 4 CT with 9 players). Choosing spectator leaves the game. Choosing any other
 team joins the game, or the queue if it is full. Below `min_players` the
 rounds are played normally, and the scenarios start as soon as there are
-enough players.
+enough players. The players and the queue stay the same across map changes.
 
 ## Actions
 
@@ -102,6 +102,7 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
 | `chat_prefix` | `{gold}[Executes]{default}` | |
 | `enter_cfg` / `exit_cfg` | `cfg/executes.cfg` / `cfg/executes_exit.cfg` | Server settings on start and stop. |
 | `keep_on_map_change` | true | Re-run the enter cfg after a map change. |
+| `setup_delay_ms` | 100 | After a round starts, players are placed and equipped this much later. |
 | `max_players` | 9 | The others wait in the queue (0 = no limit). |
 | `min_players` | 2 | Below this, rounds are played normally. |
 | `t_ratio` | 0.55 | Share of attackers. |
@@ -205,17 +206,22 @@ spin = velocity as the source throws them) and the source's licence.
 The parts every round-based mode needs are SDK modules, not this plugin's
 own code:
 
+- `csrs::bombmode`: the round flow it shares with retakes: who plays and
+  who waits (by SteamID, kept across map changes), the team choice, the
+  rotation before each round, placing and equipping players, the site badge.
 - `csrs::teams`: the queue (with priority places), the T:CT ratio, the
-  rotation after each round (CT defends; the best Ts move over after a T win;
-  a scramble after a CT streak) and moving players to their sides.
-- `csrs::spawns`: the spawn spots, the per-map files, capture and teleport.
+  rotation (CT defends; the best Ts move over after a T win; a scramble
+  after a CT streak) and moving players to their sides.
+- `csrs::spawns` and `csrs::mapfile`: the spawn spots, the per-map scenario
+  files over the bundled ones, capture and teleport.
 - `csrs::weapons::alloc`: the round types, the loadout table built from the
   `"a|b"` item lists, the players' choices and the sniper rifles;
   `csrs::weapons` gives the loadout.
 - `csrs::guns`: the `!guns` menu, `!gun` and `!awp`, shared with retakes.
 - `csrs::bomb`: the site badge (the game's own localized site text).
 - `csrs::grenades`: the scripted throws and recording a real throw.
-- `csrs::cfgfile`: the enter and exit cfgs.
+- `csrs::cfgfile`: the enter and exit cfgs (the exit cfg puts back every
+  setting the enter cfg changes).
 
 ## Grenades from code
 

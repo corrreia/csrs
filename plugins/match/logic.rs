@@ -1,11 +1,9 @@
 //! Pure match logic: the state machine, ready rules, side math, parsing and
 //! formatting helpers. Nothing in here touches the game or the csrs host,
-//! so it can be unit-tested on its own (only `serde` is used).
+//! so it can be unit-tested on its own.
 
+use csrs::Side;
 use serde::{Deserialize, Serialize};
-
-pub const TEAM_T: u8 = 2;
-pub const TEAM_CT: u8 = 3;
 
 /// Where the match is. `Paused` is not a phase: it is `Live` + `MatchState::pause`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -94,11 +92,11 @@ pub struct MatchState {
     pub team2: String,
     /// Team 1 is the team that plays CT in the first half.
     pub team1_starts_ct: bool,
-    /// SteamIDs of ready players (warmup only).
+    /// Ready players (warmup only), by `teams::stable_key`.
     pub ready: Vec<u64>,
-    /// Team numbers (2/3) force-readied by an admin.
+    /// Team numbers (2 = T, 3 = CT) force-readied by an admin.
     pub forced: Vec<u8>,
-    /// Side (2 = T, 3 = CT) that won the knife round.
+    /// Team number of the side that won the knife round (0: none yet).
     pub knife_winner: u8,
     /// Timer that auto-picks "stay" when the knife winners don't choose.
     pub side_timer: Option<u64>,
@@ -165,33 +163,43 @@ impl MatchState {
         self.phase == Phase::Live && self.pause.is_some()
     }
 
-    pub fn is_ready(&self, steamid: u64) -> bool {
-        self.ready.contains(&steamid)
+    pub fn is_ready(&self, key: u64) -> bool {
+        self.ready.contains(&key)
     }
 
     /// Marks a player (un)ready; returns false if nothing changed.
-    pub fn set_ready(&mut self, steamid: u64, ready: bool) -> bool {
-        match (ready, self.is_ready(steamid)) {
+    pub fn set_ready(&mut self, key: u64, ready: bool) -> bool {
+        match (ready, self.is_ready(key)) {
             (true, false) => {
-                self.ready.push(steamid);
+                self.ready.push(key);
                 true
             }
             (false, true) => {
-                self.ready.retain(|s| *s != steamid);
+                self.ready.retain(|s| *s != key);
                 true
             }
             _ => false,
         }
     }
 
-    pub fn is_forced(&self, team: u8) -> bool {
-        self.forced.contains(&team)
+    pub fn is_forced(&self, side: Side) -> bool {
+        self.forced.contains(&side.team_num())
     }
 
-    pub fn force(&mut self, team: u8) {
-        if !self.is_forced(team) {
-            self.forced.push(team);
+    pub fn force(&mut self, side: Side) {
+        if !self.is_forced(side) {
+            self.forced.push(side.team_num());
         }
+    }
+
+    /// An admin's force-ready of `side` no longer holds.
+    pub fn unforce(&mut self, side: Side) {
+        self.forced.retain(|t| *t != side.team_num());
+    }
+
+    /// The side that won the knife round.
+    pub fn knife_winner_side(&self) -> Option<Side> {
+        Side::from_team_num(self.knife_winner)
     }
 
     /// Warmup -> Knife or Live. Resets everything match-related.
@@ -218,18 +226,18 @@ impl MatchState {
     }
 
     /// Knife -> SideChoice.
-    pub fn knife_done(&mut self, winner_side: u8) -> bool {
-        if self.phase != Phase::Knife || !(winner_side == TEAM_T || winner_side == TEAM_CT) {
+    pub fn knife_done(&mut self, winner: Side) -> bool {
+        if self.phase != Phase::Knife {
             return false;
         }
         self.phase = Phase::SideChoice;
-        self.knife_winner = winner_side;
+        self.knife_winner = winner.team_num();
         true
     }
 
     /// Name of the team that won the knife round (sides haven't changed yet).
     pub fn knife_winner_name(&self) -> &str {
-        match team_index_for_side(self.knife_winner, self.team1_starts_ct) {
+        match self.knife_winner_side().map(|w| team_index_for_side(w, self.team1_starts_ct)) {
             Some(0) => &self.team1,
             Some(_) => &self.team2,
             None => "",
@@ -269,7 +277,7 @@ impl MatchState {
     }
 
     /// Team index (0/1) of the team playing `side` after `swaps` side swaps.
-    pub fn team_of_side(&self, side: u8, swaps: u32) -> Option<usize> {
+    pub fn team_of_side(&self, side: Side, swaps: u32) -> usize {
         team_index_for_side(side, team1_is_ct(self.team1_starts_ct, swaps))
     }
 
@@ -324,18 +332,14 @@ pub fn team1_is_ct(team1_starts_ct: bool, swaps: u32) -> bool {
     team1_starts_ct ^ (swaps % 2 == 1)
 }
 
-/// Team index (0 = team1, 1 = team2) of the team playing `side` (2/3).
-pub fn team_index_for_side(side: u8, team1_ct: bool) -> Option<usize> {
-    match side {
-        TEAM_CT => Some(if team1_ct { 0 } else { 1 }),
-        TEAM_T => Some(if team1_ct { 1 } else { 0 }),
-        _ => None,
-    }
+/// Team index (0 = team1, 1 = team2) of the team playing `side`.
+pub fn team_index_for_side(side: Side, team1_ct: bool) -> usize {
+    usize::from((side == Side::Ct) != team1_ct)
 }
 
-/// Side (2/3) currently played by team `idx`.
-pub fn side_of_team(idx: usize, team1_ct: bool) -> u8 {
-    if (idx == 0) == team1_ct { TEAM_CT } else { TEAM_T }
+/// Side currently played by team `idx`.
+pub fn side_of_team(idx: usize, team1_ct: bool) -> Side {
+    if (idx == 0) == team1_ct { Side::Ct } else { Side::T }
 }
 
 // ---------------------------------------------------------------------------
@@ -343,24 +347,16 @@ pub fn side_of_team(idx: usize, team1_ct: bool) -> u8 {
 // ---------------------------------------------------------------------------
 
 /// Knife winner (Get5 rule): more players alive, then more total health, then
-/// a coin flip. Returns the side (2 = T, 3 = CT).
-pub fn knife_winner(ct_alive: u32, ct_health: i32, t_alive: u32, t_health: i32, coin: bool) -> u8 {
-    if ct_alive != t_alive {
-        return if ct_alive > t_alive { TEAM_CT } else { TEAM_T };
-    }
-    if ct_health != t_health {
-        return if ct_health > t_health { TEAM_CT } else { TEAM_T };
-    }
-    if coin { TEAM_CT } else { TEAM_T }
-}
-
-/// `round_end` reason codes (event values) used to fake the knife result.
-pub const REASON_CT_WIN: i32 = 8;
-pub const REASON_T_WIN: i32 = 9;
-pub const REASON_GAME_COMMENCING: i32 = 16;
-
-pub fn knife_reason(winner_side: u8) -> i32 {
-    if winner_side == TEAM_CT { REASON_CT_WIN } else { REASON_T_WIN }
+/// a coin flip.
+pub fn knife_winner(ct_alive: u32, ct_health: i32, t_alive: u32, t_health: i32, coin: bool) -> Side {
+    let ct = if ct_alive != t_alive {
+        ct_alive > t_alive
+    } else if ct_health != t_health {
+        ct_health > t_health
+    } else {
+        coin
+    };
+    if ct { Side::Ct } else { Side::T }
 }
 
 // ---------------------------------------------------------------------------
@@ -376,34 +372,6 @@ pub fn pause_allowed(used: u32, max: u32) -> bool {
 // Config files, names, templates
 // ---------------------------------------------------------------------------
 
-/// Console commands from a .cfg file: one per line, `//` comments and blank
-/// lines skipped (a `//` inside quotes is kept).
-pub fn cfg_commands(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let mut in_quotes = false;
-        let mut end = line.len();
-        let bytes = line.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'"' => in_quotes = !in_quotes,
-                b'/' if !in_quotes && bytes.get(i + 1) == Some(&b'/') => {
-                    end = i;
-                    break;
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        let cmd = line[..end].trim();
-        if !cmd.is_empty() {
-            out.push(cmd.to_string());
-        }
-    }
-    out
-}
-
 /// Team name safe for `mp_teamname_N "<name>"` and chat: letters, digits,
 /// spaces and `-_.`; at most `max` characters.
 pub fn sanitize_team_name(name: &str, max: usize) -> String {
@@ -418,21 +386,12 @@ pub fn file_safe(s: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-/// Replaces `{key}` placeholders.
-pub fn render(template: &str, vars: &[(&str, &str)]) -> String {
-    let mut out = template.to_string();
-    for (k, v) in vars {
-        out = out.replace(&format!("{{{k}}}"), v);
-    }
-    out
-}
-
 /// Demo file name (without directory) from the configured template.
 pub fn demo_file_name(template: &str, date: &str, time: &str, map: &str, team1: &str, team2: &str, id: &str) -> String {
     let t1 = file_safe(team1);
     let t2 = file_safe(team2);
     let map = file_safe(map);
-    let name = render(template, &[("date", date), ("time", time), ("map", &map), ("team1", &t1), ("team2", &t2), ("id", id)]);
+    let name = csrs::i18n::format(template, &[("date", date), ("time", time), ("map", &map), ("team1", &t1), ("team2", &t2), ("id", id)]);
     let mut name = file_safe(&name);
     if name.is_empty() {
         name = format!("match_{}", file_safe(id));
@@ -455,57 +414,6 @@ pub fn parse_backup_round(prefix: &str, name: &str) -> Option<u32> {
         return None;
     }
     rest.parse().ok()
-}
-
-/// Parses a convar value as a boolean ("1", "true", "yes", "on").
-pub fn truthy(v: &str) -> bool {
-    let v = v.trim().trim_matches('"').to_ascii_lowercase();
-    matches!(v.as_str(), "1" | "true" | "yes" | "on") || v.parse::<f32>().map(|f| f != 0.0).unwrap_or(false)
-}
-
-/// Parses a numeric convar value ("24", "24.000000").
-pub fn parse_num(v: &str) -> Option<f64> {
-    v.trim().trim_matches('"').parse::<f64>().ok()
-}
-
-/// UTC civil date/time from a unix timestamp: (year, month, day, hour, minute, second).
-pub fn civil_from_unix(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    // Howard Hinnant's days_from_civil inverse.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32, (rem % 60) as u32)
-}
-
-/// Parses a `+HHMM` / `-HHMM` UTC offset (output of `date +%z`) into seconds.
-pub fn parse_utc_offset(s: &str) -> Option<i64> {
-    let s = s.trim();
-    let (sign, digits) = match s.as_bytes().first()? {
-        b'+' => (1, &s[1..]),
-        b'-' => (-1, &s[1..]),
-        _ => return None,
-    };
-    if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let h: i64 = digits[..2].parse().ok()?;
-    let m: i64 = digits[2..].parse().ok()?;
-    Some(sign * (h * 3600 + m * 60))
-}
-
-/// ("YYYY-MM-DD", "HH-MM-SS") for a unix time shifted by `offset` seconds.
-pub fn date_time_strings(unix: i64, offset: i64) -> (String, String) {
-    let (y, mo, d, h, mi, s) = civil_from_unix(unix + offset);
-    (format!("{y:04}-{mo:02}-{d:02}"), format!("{h:02}-{mi:02}-{s:02}"))
 }
 
 /// One finished match, kept in the persistent store for !lastmatch.
@@ -552,7 +460,7 @@ pub enum CoachError {
     Full,
 }
 
-/// Coaches per team (SteamIDs), index 0 = team1.
+/// Coaches per team (`teams::stable_key`), index 0 = team1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Coaches {
@@ -589,10 +497,10 @@ impl Coaches {
     }
 }
 
-/// A coach position: side (2/3), origin and view angles.
+/// A coach position: side, origin and view angles.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoachSpawn {
-    pub side: u8,
+    pub side: Side,
     pub pos: [f32; 3],
     pub ang: [f32; 3],
 }
@@ -600,16 +508,12 @@ pub struct CoachSpawn {
 /// Parses `spawns/coach/<map>.txt`: `ct|t x y z pitch yaw roll` per line, `//` comments.
 pub fn parse_coach_spawns(text: &str) -> Vec<CoachSpawn> {
     let mut out = Vec::new();
-    for line in cfg_commands(text) {
+    for line in csrs::cfgfile::parse(text) {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() != 7 {
             continue;
         }
-        let side = match parts[0].to_ascii_lowercase().as_str() {
-            "ct" | "3" => TEAM_CT,
-            "t" | "2" => TEAM_T,
-            _ => continue,
-        };
+        let Some(side) = Side::parse(parts[0]) else { continue };
         let nums: Vec<f32> = parts[1..].iter().filter_map(|p| p.parse().ok()).collect();
         if nums.len() != 6 {
             continue;
@@ -642,9 +546,9 @@ mod tests {
     fn coach_spawns() {
         let s = parse_coach_spawns("// de_x\nct -1.5 1770 173.7 19.5 -170.8 0\nt 1 2 3 4 5 6 // x\nbad line\nt 1 2 3 4 5 z\n");
         assert_eq!(s.len(), 2);
-        assert_eq!(s[0].side, TEAM_CT);
+        assert_eq!(s[0].side, Side::Ct);
         assert_eq!(s[0].pos, [-1.5, 1770.0, 173.7]);
-        assert_eq!(s[1].side, TEAM_T);
+        assert_eq!(s[1].side, Side::T);
         assert_eq!(s[1].ang, [4.0, 5.0, 6.0]);
     }
 
@@ -669,8 +573,7 @@ mod tests {
         assert_eq!(s.export_name(), "knife");
         assert!(s.in_progress());
         assert!(!s.begin("x".into(), "m".into(), "a".into(), "b".into(), true, "p".into()));
-        assert!(!s.knife_done(1));
-        assert!(s.knife_done(TEAM_T));
+        assert!(s.knife_done(Side::T));
         assert_eq!(s.export_name(), "side_choice");
         // Team 2 started on T, so it won the knife.
         assert_eq!(s.knife_winner_name(), "B");
@@ -697,7 +600,7 @@ mod tests {
         let mut s = warm();
         assert!(s.begin("id".into(), "m".into(), "A".into(), "B".into(), false, "p".into()));
         assert_eq!(s.phase, Phase::Live);
-        assert!(!s.knife_done(TEAM_CT));
+        assert!(!s.knife_done(Side::Ct));
         assert!(!s.choose_side(false));
     }
 
@@ -705,7 +608,7 @@ mod tests {
     fn stay_keeps_sides() {
         let mut s = warm();
         s.begin("id".into(), "m".into(), "A".into(), "B".into(), true, "p".into());
-        s.knife_done(TEAM_CT);
+        s.knife_done(Side::Ct);
         assert_eq!(s.knife_winner_name(), "A");
         s.choose_side(false);
         assert!(s.team1_starts_ct);
@@ -758,29 +661,26 @@ mod tests {
         assert!(team1_is_ct(true, 0));
         assert!(!team1_is_ct(true, 1));
         assert!(team1_is_ct(false, 1));
-        assert_eq!(team_index_for_side(TEAM_CT, true), Some(0));
-        assert_eq!(team_index_for_side(TEAM_T, true), Some(1));
-        assert_eq!(team_index_for_side(TEAM_CT, false), Some(1));
-        assert_eq!(team_index_for_side(1, true), None);
-        assert_eq!(side_of_team(0, true), TEAM_CT);
-        assert_eq!(side_of_team(1, true), TEAM_T);
-        assert_eq!(side_of_team(0, false), TEAM_T);
+        assert_eq!(team_index_for_side(Side::Ct, true), 0);
+        assert_eq!(team_index_for_side(Side::T, true), 1);
+        assert_eq!(team_index_for_side(Side::Ct, false), 1);
+        assert_eq!(side_of_team(0, true), Side::Ct);
+        assert_eq!(side_of_team(1, true), Side::T);
+        assert_eq!(side_of_team(0, false), Side::T);
         let mut s = warm();
         s.team1_starts_ct = false;
-        assert_eq!(s.team_of_side(TEAM_T, 0), Some(0));
-        assert_eq!(s.team_of_side(TEAM_T, 1), Some(1));
+        assert_eq!(s.team_of_side(Side::T, 0), 0);
+        assert_eq!(s.team_of_side(Side::T, 1), 1);
     }
 
     #[test]
     fn knife() {
-        assert_eq!(knife_winner(3, 200, 2, 300, false), TEAM_CT);
-        assert_eq!(knife_winner(1, 10, 2, 5, true), TEAM_T);
-        assert_eq!(knife_winner(2, 150, 2, 100, false), TEAM_CT);
-        assert_eq!(knife_winner(2, 100, 2, 150, true), TEAM_T);
-        assert_eq!(knife_winner(0, 0, 0, 0, true), TEAM_CT);
-        assert_eq!(knife_winner(0, 0, 0, 0, false), TEAM_T);
-        assert_eq!(knife_reason(TEAM_CT), 8);
-        assert_eq!(knife_reason(TEAM_T), 9);
+        assert_eq!(knife_winner(3, 200, 2, 300, false), Side::Ct);
+        assert_eq!(knife_winner(1, 10, 2, 5, true), Side::T);
+        assert_eq!(knife_winner(2, 150, 2, 100, false), Side::Ct);
+        assert_eq!(knife_winner(2, 100, 2, 150, true), Side::T);
+        assert_eq!(knife_winner(0, 0, 0, 0, true), Side::Ct);
+        assert_eq!(knife_winner(0, 0, 0, 0, false), Side::T);
     }
 
     #[test]
@@ -795,12 +695,6 @@ mod tests {
         assert!(pause_allowed(99, 0));
         assert!(pause_allowed(2, 3));
         assert!(!pause_allowed(3, 3));
-    }
-
-    #[test]
-    fn cfg_parsing() {
-        let text = "// header\nmp_freezetime 10 // trailing\n\n  mp_ct_default_primary \"\"\nsv_tags \"a//b\"\n   // indented comment\nmp_warmup_end";
-        assert_eq!(cfg_commands(text), vec!["mp_freezetime 10", "mp_ct_default_primary \"\"", "sv_tags \"a//b\"", "mp_warmup_end"]);
     }
 
     #[test]
@@ -822,29 +716,6 @@ mod tests {
         assert_eq!(parse_backup_round("match_1", "match_12_round07.txt"), None);
         assert_eq!(parse_backup_round("match_1", "match_1_roundxx.txt"), None);
         assert_eq!(parse_backup_round("match_1", "match_1_round07.json"), None);
-    }
-
-    #[test]
-    fn values() {
-        assert!(truthy("1"));
-        assert!(truthy("true"));
-        assert!(truthy("1.000000"));
-        assert!(!truthy("0"));
-        assert!(!truthy("false"));
-        assert_eq!(parse_num("24.000000"), Some(24.0));
-        assert_eq!(parse_num(" 6 "), Some(6.0));
-    }
-
-    #[test]
-    fn dates() {
-        assert_eq!(civil_from_unix(0), (1970, 1, 1, 0, 0, 0));
-        // 2026-09-29 15:30:05 UTC
-        assert_eq!(civil_from_unix(1_790_695_805), (2026, 9, 29, 15, 30, 5));
-        assert_eq!(civil_from_unix(951_782_400), (2000, 2, 29, 0, 0, 0));
-        assert_eq!(parse_utc_offset("+0100"), Some(3600));
-        assert_eq!(parse_utc_offset("-0330"), Some(-12_600));
-        assert_eq!(parse_utc_offset("0100"), None);
-        assert_eq!(date_time_strings(1_790_695_805, 3600), ("2026-09-29".to_string(), "16-30-05".to_string()));
     }
 
     #[test]

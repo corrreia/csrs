@@ -17,9 +17,6 @@ only_players = "Only players can do that."
 must_be_alive = "You need to be alive (and on the map) for that."
 
 # rounds
-round_pistol = "Pistol round"
-round_force = "Half buy"
-round_full = "Full buy"
 round_announce = "{gold}Site {site}{default} · {type} · {lightred}{t} T{default} vs {blue}{ct} CT{default}"
 banner_defend = "Defend {site}"
 banner_retake = "Retake {site}"
@@ -32,7 +29,7 @@ won_t_scramble = "{lightred}Terrorists held {site}{default} ({streak} in a row):
 won_ct = "{blue}Counter-Terrorists retook {site}{default}: their best players move to T."
 teams_scrambled = "{gold}Teams scrambled.{default}"
 teams_rotated = "Teams rotated: the best CTs now defend."
-teams_locked = "Teams are managed by retakes. Type {green}!retakeleave{default} to sit out."
+teams_locked = "Teams are managed by retakes. Pick spectators in the team menu to sit out."
 
 # queue
 queue_joined = "You are in the queue: {green}#{pos}{default} of {total}. You play from the next round with a free seat."
@@ -65,10 +62,8 @@ reset_already_bundled = "{map} already uses the spawns bundled with the plugin."
 reset_no_bundled = "The plugin has no spawns for {map}: there is nothing to go back to."
 no_spawns_reset_hint = "The plugin ships spawns for this map: {green}!retakeresetspawns{default} brings them back."
 
-# info panel
-info_sitting_out = "sitting out"
-
 # menu
+info_sitting_out = "sitting out"
 hub_start = "Retakes"
 hub_start_sub = "Retake the bomb · {sites}"
 hub_start_no_spawns = "No spawns on this map yet"
