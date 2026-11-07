@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use csrs_ipc::layout::package;
+use serde::Deserialize;
 
 use crate::home::{CURRENT_LINK, Home, PREVIOUS_LINK};
 use crate::util::copy_dir;
@@ -119,21 +120,38 @@ pub fn discard_failed(home: &Home, failed: &str) {
     }
 }
 
-/// Checks a release manifest (`{"version", "url", "sha256"}`; `url` may be
-/// relative to the manifest's) and downloads a version we don't run and that
+/// A release channel's manifest (`make release` writes it with
+/// tools/release_manifest.py).
+#[derive(Deserialize, Debug, PartialEq)]
+pub struct ReleaseManifest {
+    pub version: String,
+    /// The tarball: a full URL, or a path relative to the manifest's URL.
+    pub url: String,
+    pub sha256: String,
+}
+
+impl ReleaseManifest {
+    pub fn parse(text: &str) -> Result<ReleaseManifest, String> {
+        serde_json::from_str(text).map_err(|e| format!("not a release manifest (version, url, sha256): {e}"))
+    }
+
+    /// The tarball's URL, for a manifest read from `manifest_url`.
+    pub fn tarball_url(&self, manifest_url: &str) -> String {
+        if self.url.contains("://") { self.url.clone() } else { format!("{}/{}", manifest_url.rsplit_once('/').map(|(b, _)| b).unwrap_or(manifest_url), self.url) }
+    }
+}
+
+/// Checks a release manifest and downloads a version we don't run and that
 /// didn't fail before, verifying its checksum. `Ok(None)`: nothing new.
 pub fn from_channel(manifest: &str, current: &str, failed: &[String], dir: &Path) -> Result<Option<(String, PathBuf)>, String> {
-    let text = crate::steam::get_text(manifest, 30)?;
-    let m: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{manifest}: not a release manifest: {e}"))?;
-    let (Some(version), Some(url), Some(sum)) = (m["version"].as_str(), m["url"].as_str(), m["sha256"].as_str()) else {
-        return Err(format!("{manifest}: needs version, url and sha256"));
-    };
+    let m = ReleaseManifest::parse(&crate::steam::get_text(manifest, 30)?).map_err(|e| format!("{manifest}: {e}"))?;
+    let (version, sum) = (m.version.as_str(), m.sha256.as_str());
     // A dev build of the same commit is the same version.
     let same = |a: &str, b: &str| a == b || a.trim_end_matches(".dirty") == b.trim_end_matches(".dirty");
     if same(version, current) || current.starts_with(&format!("{version}-")) || failed.iter().any(|f| f == version) {
         return Ok(None);
     }
-    let url = if url.contains("://") { url.to_string() } else { format!("{}/{url}", manifest.rsplit_once('/').map(|(b, _)| b).unwrap_or(manifest)) };
+    let url = m.tarball_url(manifest);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let file = dir.join(format!(".channel-{}.tar.gz", version.replace('/', "_")));
     crate::steam::download(&url, &file)?;
@@ -261,5 +279,42 @@ mod tests {
         // Not a package.
         assert!(install_csrs(&h, &h.root.join("instances")).is_err());
         std::fs::remove_dir_all(&h.root).ok();
+    }
+
+    const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+    /// What `make release` writes (tools/release_manifest.py) reads as a
+    /// manifest, its tarball next to it or at RELEASE_URL.
+    #[test]
+    fn release_manifest_from_the_release_script() {
+        let dir = std::env::temp_dir().join(format!("csrs-manifest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tarball = dir.join("csrs-0.2.0+abc.tar.gz");
+        std::fs::write(&tarball, "x").unwrap();
+        let write = |base: &str| {
+            let out = dir.join("latest.json");
+            let st = std::process::Command::new("python3").arg(format!("{REPO}/tools/release_manifest.py")).args(["0.2.0+abc", &tarball.display().to_string(), base, &out.display().to_string()]).status();
+            assert!(st.expect("python3 runs tools/release_manifest.py").success());
+            ReleaseManifest::parse(&std::fs::read_to_string(out).unwrap()).unwrap()
+        };
+        let m = write("");
+        // sha256("x")
+        assert_eq!((m.version.as_str(), m.sha256.as_str()), ("0.2.0+abc", "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"));
+        assert_eq!(m.tarball_url("https://example.org/csrs/latest.json"), "https://example.org/csrs/csrs-0.2.0+abc.tar.gz");
+        assert_eq!(write("https://dl.example.org/r/").tarball_url("https://example.org/latest.json"), "https://dl.example.org/r/csrs-0.2.0+abc.tar.gz");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The Makefile's `package` target writes the layout the supervisor reads,
+    /// and `deploy-supervisor` the bundle where the package keeps it.
+    #[test]
+    fn the_makefile_writes_this_layout() {
+        let mk = std::fs::read_to_string(format!("{REPO}/Makefile")).unwrap();
+        let pkg = mk.replace("$(BIN)", "$(PKG)/csrs/bin/linuxsteamrt64").replace("$(PKG)", "$(OUT)/package/addons");
+        let core = format!("$(OUT)/package/{}", package::CORE);
+        for path in [format!("{core}/{}", package::LIBRARY), format!("{core}/{}", package::GAMEDATA), format!("{core}/{}/", package::SDK), format!("$(OUT)/package/{}", package::METAMOD_VDF), format!("$(OUT)/package/{}\n", package::VERSION), format!("$(OUT)/package/{}\n", package::SUPERVISOR)] {
+            assert!(pkg.contains(&path), "the Makefile doesn't write {path}");
+        }
+        assert!(mk.contains(&format!("packages/csrs/{}/{}", crate::home::CURRENT_LINK, package::SUPERVISOR)), "deploy-supervisor");
     }
 }
