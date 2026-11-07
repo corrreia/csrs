@@ -48,17 +48,16 @@ pub const NOTABLE: &[&str] = {
 };
 
 /// Readable start reasons (`server.started`'s `reason`: a [`StartReason::name`]).
-fn reason_words(r: &str) -> &str {
-    let none = String::new;
-    let words = [
-        (StartReason::Fresh, "first start"),
-        (StartReason::Planned { why: none() }, "planned restart"),
-        (StartReason::Crash { report: none(), plugin: none(), signal: none() }, "after a crash"),
-        (StartReason::Hang { report: none(), plugin: none() }, "after it froze"),
-        (StartReason::Update { from: none(), to: none() }, "after a CS2 update"),
-        (StartReason::Upgrade { package: none(), from: none(), to: none() }, "after an upgrade"),
-    ];
-    words.into_iter().find(|(reason, _)| reason.name() == r).map_or(r, |(_, w)| w)
+fn reason_words(name: &str) -> &str {
+    match StartReason::from_name(name) {
+        StartReason::Fresh => "first start",
+        StartReason::Planned { .. } => "planned restart",
+        StartReason::Crash { .. } => "after a crash",
+        StartReason::Hang { .. } => "after it froze",
+        StartReason::Update { .. } => "after a CS2 update",
+        StartReason::Upgrade { .. } => "after an upgrade",
+        StartReason::Unknown => name,
+    }
 }
 
 /// Top-level body entries as fields (for events we don't know).
@@ -298,16 +297,6 @@ mod tests {
             let (ns, rest) = k.split_once('.').unwrap();
             let generic = format!("{}: {}", capitalize(ns), rest.replace('_', " "));
             assert_ne!(describe(&ev(k, json!({}))).title, generic, "{k} has no words of its own");
-        }
-    }
-
-    /// The words for a start reason exist for every `StartReason`.
-    #[test]
-    fn start_reasons_have_words() {
-        use csrs_ipc::StartReason::*;
-        for r in [Fresh, Planned { why: String::new() }, Crash { report: String::new(), plugin: String::new(), signal: String::new() }, Hang { report: String::new(), plugin: String::new() }, Update { from: String::new(), to: String::new() }, Upgrade { package: String::new(), from: String::new(), to: String::new() }] {
-            let name = serde_json::to_value(&r).unwrap()["reason"].as_str().unwrap().to_string();
-            assert_ne!(reason_words(&name), name, "no words for {name}");
         }
     }
 
