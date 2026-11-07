@@ -6,7 +6,8 @@
 //!   colour tag shows up here: only the tags of `colors::TAGS` are colours);
 //! - every action and view the plugin registers has its texts in every
 //!   language: `action.<name>`, `action.<name>.summary`, `group.<group>`,
-//!   `action.<name>.confirm` and `action.<name>.<param>`;
+//!   `action.<name>.confirm` (using only the action's parameters) and
+//!   `action.<name>.<param>`;
 //! - every key the sources use exists (string literals that start with one
 //!   of the plugin's key prefixes), in the plugin's files or the SDK's own.
 //!
@@ -83,11 +84,20 @@ impl Lang {
         out
     }
 
-    /// The keys every action and view needs, missing in some language.
+    /// The keys every action and view needs, missing in some language, and
+    /// confirmations (`action.<name>.confirm`) with placeholders that aren't
+    /// the action's parameters.
     pub fn action_problems(&self, t: &TestServer) -> Vec<String> {
         let specs = t.run(|ctx| crate::private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).collect::<Vec<_>>());
+        let mut out = Vec::new();
         let mut want = BTreeSet::new();
         for s in specs {
+            for (name, table) in &self.languages {
+                let Some(text) = table.get(&format!("action.{}.confirm", s.name)) else { continue };
+                for ph in placeholders(text).into_iter().filter(|ph| !s.params.iter().any(|p| &p.name == ph)) {
+                    out.push(format!("{name}: action.{}.confirm uses {{{ph}}}, which is not a parameter", s.name));
+                }
+            }
             want.insert(format!("action.{}", s.name));
             want.insert(format!("action.{}.summary", s.name));
             if !s.group.is_empty() {
@@ -100,7 +110,8 @@ impl Lang {
                 want.insert(format!("action.{}.{}", s.name, p.name));
             }
         }
-        self.missing(want.iter().map(String::as_str))
+        out.extend(self.missing(want.iter().map(String::as_str)));
+        out
     }
 
     /// `keys` missing in some language.
@@ -187,6 +198,15 @@ mod tests {
         let lang = Lang::read(&dir);
         let src = r#"ctx.tell(p, "msg_hi", &[]); ctx.tell(p, "msg_gone", &[]); let k = "msg_"; ctx.tr("round_full", &[]); "Msg_Not_A_Key""#;
         assert_eq!(lang.unknown_keys_in(&[src], &["msg_", "round_"]), ["en: missing msg_gone (used in the sources)"], "the SDK's own texts count");
+    }
+
+    #[test]
+    fn confirmations_use_parameters() {
+        let t = TestServer::start();
+        let lang = Lang::read(&lang_dir(&[("en.toml", "\"action.test_count_to.confirm\" = \"Count to {n} by {step}?\"\n")]));
+        let p = lang.action_problems(&t);
+        assert!(p.contains(&"en: action.test_count_to.confirm uses {step}, which is not a parameter".to_string()), "{p:?}");
+        assert!(!p.iter().any(|x| x.contains("{n}")), "{p:?}");
     }
 
     #[test]

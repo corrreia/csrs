@@ -1003,6 +1003,10 @@ impl<'a> Ctx<'a> {
         let p = Player::from_slot(slot);
         p.is_connected().then_some(p)
     }
+    /// The connected human with this SteamID64 (none for 0).
+    pub fn player_by_steamid(&self, steamid: u64) -> Option<Player> {
+        (steamid != 0).then(|| self.players().find(|p| !p.is_bot() && p.steamid() == steamid)).flatten()
+    }
     /// Resolves a target pattern: `@all`, `@bots`, `@humans`, `@alive`, `@dead`,
     /// `@ct`, `@t`, `@me`, `#<slot>`, or part of a name. Players the caller
     /// cannot target (immunity) are filtered out.
@@ -1253,6 +1257,13 @@ impl<'a> Ctx<'a> {
             CALL_NOT_FOUND => Err(Error(format!("{plugin}::{func} not found (plugin not loaded?)"))),
             _ => Err(Error(format!("{plugin}::{func} failed"))),
         }
+    }
+
+    /// The server's chat command triggers: (public, silent), `("!", "/")` by
+    /// default (the core's `chat_trigger` and `silent_chat_trigger`).
+    pub fn chat_triggers(&self) -> (String, String) {
+        let trigger = |silent| private::read_string(|sink, ud| unsafe { (host().chat_trigger)(silent, sink, ud) });
+        (trigger(false), trigger(true))
     }
 
     // --- translations ---

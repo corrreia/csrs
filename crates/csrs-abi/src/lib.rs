@@ -670,6 +670,12 @@ pub struct HostApi {
     /// plugin's settings' console variables (`manifest::setting_convar`) and
     /// the events it publishes.
     pub plugin_key: unsafe extern "C" fn(plugin: u32, sink: Sink, ud: *mut c_void),
+
+    // --- chat commands ---
+    /// The core's chat trigger (`silent`: the one whose commands don't show in
+    /// chat): what starts a chat command, `!` and `/` by default (core.toml
+    /// `chat_trigger`, `silent_chat_trigger`).
+    pub chat_trigger: unsafe extern "C" fn(silent: bool, sink: Sink, ud: *mut c_void),
 }
 
 /// `HostApi::modes` queries.

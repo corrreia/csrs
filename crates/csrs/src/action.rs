@@ -584,13 +584,27 @@ pub fn run_action(ctx: &mut Ctx, action: &str, args: &[&str]) -> Outcome {
     run_gated(ctx, action, args, surface)
 }
 
+/// One of this plugin's actions as declared (untranslated): its permission,
+/// image, `danger`... (for a view's buttons that run it).
+pub fn spec(ctx: &Ctx, action: &str) -> Option<ActionSpec> {
+    crate::private::ACTIONS.iter().find(|r| r.name == action).map(|r| (r.spec)(ctx, false))
+}
+
+/// Whether the caller may run one of this plugin's actions (its permission;
+/// the console may run every one).
+pub fn allowed(ctx: &Ctx, action: &str) -> bool {
+    spec(ctx, action).is_some_and(|s| permitted(ctx, &s))
+}
+
+fn permitted(ctx: &Ctx, spec: &ActionSpec) -> bool {
+    spec.permission.is_empty() || ctx.caller().has_permission(&spec.permission)
+}
+
 /// [`run_action`] from `surface` (`csrs::testing` runs actions this way).
 pub(crate) fn run_gated(ctx: &mut Ctx, action: &str, args: &[&str], surface: &str) -> Outcome {
     let player = ctx.caller().player();
-    if let Some(reg) = crate::private::ACTIONS.iter().find(|r| r.name == action) {
-        let spec = (reg.spec)(ctx, false);
-        let allowed = player.is_none_or(|p| spec.permission.is_empty() || p.has_permission(&spec.permission));
-        if let Err(refused) = wire::check(&spec, surface, allowed) {
+    if let Some(spec) = spec(ctx, action) {
+        if let Err(refused) = wire::check(&spec, surface, permitted(ctx, &spec)) {
             return Outcome::err(csrs_text(ctx, refused.text_key(), &refused.args(action)));
         }
         if spec.mode {
@@ -618,15 +632,15 @@ fn csrs_text(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
     crate::i18n::format(&crate::i18n::builtin(&language, key).unwrap_or_else(|| key.to_string()), args)
 }
 
-/// An action's title for `p`: `action.<name>` in their language, the
-/// attribute's title without one.
-pub fn title(ctx: &Ctx, p: Player, action: &str) -> String {
+/// An action's title for `reader` (a player, or `None`: the console):
+/// `action.<name>` in their language, the attribute's title without one.
+pub fn title(ctx: &Ctx, reader: impl Into<Option<Player>>, action: &str) -> String {
     let key = format!("action.{action}");
-    let title = ctx.t(Some(p), &key, &[]);
+    let title = ctx.t(reader.into(), &key, &[]);
     if title != key {
         return title;
     }
-    crate::private::ACTIONS.iter().find(|r| r.name == action).map(|r| (r.spec)(ctx, false).title).unwrap_or_default()
+    spec(ctx, action).map(|s| s.title).unwrap_or_default()
 }
 
 /// [`run_action`] for a button of the plugin's own window, as `p` clicked it:
@@ -635,7 +649,7 @@ pub fn title(ctx: &Ctx, p: Player, action: &str) -> String {
 /// `close` (or its outcome says so).
 pub fn run_in_window(ctx: &mut Ctx, p: Player, action: &str, args: &[&str]) -> bool {
     let out = run_action(ctx, action, args);
-    let spec = crate::private::ACTIONS.iter().find(|r| r.name == action).map(|r| (r.spec)(ctx, false));
+    let spec = spec(ctx, action);
     if !out.message().is_empty() {
         let tone = if out.is_ok() { crate::ui::Tone::Good } else { crate::ui::Tone::Bad };
         crate::ui::Toast::new(title(ctx, p, action)).text(crate::colors::strip(out.message())).tone(tone).show(p);

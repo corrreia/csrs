@@ -590,6 +590,12 @@ unsafe extern "C" fn h_plugin_key(plugin: u32, sink: Sink, ud: *mut c_void) {
     }
 }
 
+unsafe extern "C" fn h_chat_trigger(silent: bool, sink: Sink, ud: *mut c_void) {
+    if let Some(t) = with_core(|c| if silent { c.config.silent_chat_trigger.clone() } else { c.config.chat_trigger.clone() }) {
+        unsafe { give(sink, ud, t.as_bytes()) }
+    }
+}
+
 unsafe extern "C" fn h_send_usermessage(name: Str, data: Bytes, recipients: u64) -> bool {
     let humans = recipients & in_game_mask();
     if humans == 0 {
@@ -1080,6 +1086,7 @@ pub static HOST_API: HostApi = HostApi {
     shutting_down: h_shutting_down,
     modes: h_modes,
     plugin_key: h_plugin_key,
+    chat_trigger: h_chat_trigger,
 };
 
 #[cfg(test)]

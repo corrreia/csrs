@@ -330,7 +330,8 @@ impl TestServer {
     }
 
     /// The plugin's id (`csrs test` sets it from the plugin's file or folder
-    /// name; "plugin" otherwise), as `ctx.key()` sees it.
+    /// name; under plain `cargo test`, the package folder's name), as
+    /// `ctx.key()` sees it.
     pub fn key(&self) -> String {
         with(|s| s.key.clone())
     }
@@ -1208,6 +1209,10 @@ unsafe extern "C" fn t_plugin_key(_: u32, sink: Sink, ud: *mut c_void) {
     let k = with(|st| st.key.clone());
     unsafe { give(sink, ud, k.as_bytes()) }
 }
+/// The core's default chat triggers.
+unsafe extern "C" fn t_chat_trigger(silent: bool, sink: Sink, ud: *mut c_void) {
+    unsafe { give(sink, ud, if silent { b"/" } else { b"!" }) }
+}
 unsafe extern "C" fn t_data_dir(_: u32, sink: Sink, ud: *mut c_void) {
     let p = with(|st| st.temp.join("data"));
     unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
@@ -1500,6 +1505,7 @@ static TEST_API: HostApi = HostApi {
     shutting_down: t_shutting_down,
     modes: t_modes,
     plugin_key: t_plugin_key,
+    chat_trigger: t_chat_trigger,
 };
 
 // --- capabilities -------------------------------------------------------------
@@ -1728,6 +1734,7 @@ mod tests {
     #[test]
     fn settings_file_console_and_changes() {
         let t = TestServer::start();
+        let setting = |name: &str| csrs_abi::settings::setting_convar(&t.key(), name);
         changes();
         let path = t.config_path();
         // Made at load, with comments; plain settings are console variables, secrets aren't.
@@ -1736,14 +1743,14 @@ mod tests {
         assert!(text.contains("# Seconds before it starts.\ndelay = 5"), "{text}");
         assert!(text.contains("# The service's key.\n# Secret: only in this file"), "{text}");
         assert!(text.contains("# A SteamID.\nowner = 76561197960265729"), "renamed field keeps its comment: {text}");
-        assert_eq!(t.convar("crs_plugin_delay").as_deref(), Some("5"));
-        assert_eq!(t.convar("crs_plugin_enabled").as_deref(), Some("1"));
-        assert_eq!(t.convar("crs_plugin_owner").as_deref(), Some("76561197960265729"), "64-bit numbers kept whole");
-        assert_eq!(t.convar("crs_plugin_service"), None, "secrets stay in the file");
-        assert_eq!(t.convar("crs_plugin_names"), None, "lists stay in the file");
+        assert_eq!(t.convar(&setting("delay")).as_deref(), Some("5"));
+        assert_eq!(t.convar(&setting("enabled")).as_deref(), Some("1"));
+        assert_eq!(t.convar(&setting("owner")).as_deref(), Some("76561197960265729"), "64-bit numbers kept whole");
+        assert_eq!(t.convar(&setting("service")), None, "secrets stay in the file");
+        assert_eq!(t.convar(&setting("names")), None, "lists stay in the file");
 
         // A cfg / console change is the current value, runs the hook, and is not saved.
-        t.set_convar("crs_plugin_delay", "30");
+        t.set_convar(&setting("delay"), "30");
         assert_eq!(changes(), ["delay"]);
         let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
         assert_eq!((s.delay, s.service.as_str()), (30, "s3cr3t"));
@@ -1757,12 +1764,12 @@ mod tests {
 
         // An edit of the file applies the edited setting (and only it).
         std::thread::sleep(std::time::Duration::from_millis(20));
-        t.set_convar("crs_plugin_enabled", "0");
+        t.set_convar(&setting("enabled"), "0");
         changes();
         std::fs::write(&path, saved.replace("delay = 30", "delay = 12")).unwrap();
         t.tick();
         assert_eq!(changes(), ["delay"]);
-        assert_eq!(t.convar("crs_plugin_delay").as_deref(), Some("12"));
+        assert_eq!(t.convar(&setting("delay")).as_deref(), Some("12"));
         let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
         assert_eq!((s.delay, s.enabled), (12, false), "the console's enabled=0 stays");
     }
@@ -1891,8 +1898,8 @@ mod host_tests {
         t.run(|ctx| ctx.store().set("n", "not a number").unwrap());
         assert!(t.run(|ctx| ctx.store().incr("n")).is_err());
         assert_eq!(t.run(|ctx| ctx.store().get::<String>("n")).as_deref(), Some("not a number"));
-        assert_eq!(t.key(), "plugin");
-        assert_eq!(t.run(|ctx| ctx.key()), "plugin");
+        assert_eq!(t.key(), "csrs", "the package folder's name under cargo test");
+        assert_eq!(t.run(|ctx| ctx.key()), t.key());
     }
 
     #[test]
@@ -1958,7 +1965,7 @@ mod server_tests {
         assert!(t.holds().is_empty());
 
         t.run(|ctx| ctx.events().publish("ended", &serde_json::json!({"score": [16, 9]})).unwrap());
-        assert_eq!(t.published(), [("plugin.ended".to_string(), serde_json::json!({"score": [16, 9]}))]);
+        assert_eq!(t.published(), [(format!("{}.ended", t.key()), serde_json::json!({"score": [16, 9]}))]);
 
         assert_eq!(t.run(|ctx| ctx.server().status()), None);
         t.set_server_status(serde_json::json!({"state": "running"}));

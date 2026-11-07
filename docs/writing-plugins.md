@@ -88,7 +88,7 @@ fn translations() {
 It reads `lang/*.toml` and `lang/*.json` (flat tables; quote dotted keys), checks that every
 language has English's keys and the same `{placeholders}` (only the tags of
 `colors::TAGS` are colours), that every registered action and view has its
-texts (`action.<name>`, `.summary`, `.confirm`, `.<param>`, `group.<group>`)
+texts (`action.<name>`, `.summary`, `.confirm` with only its parameters, `.<param>`, `group.<group>`)
 in every language, and that every string literal starting with one of the
 prefixes is a key (in the plugin's files or the SDK's own).
 `csrs::testing::lang::Lang` has each check apart.
