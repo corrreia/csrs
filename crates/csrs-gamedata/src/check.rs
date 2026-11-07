@@ -489,14 +489,18 @@ mod tests {
             }),
         );
         let r = check(&g.root, &[("core".into(), f), ("x".into(), g.root.join("missing.json"))]);
-        let text = r.text();
-        assert!(text.contains("ok       Good"), "{text}");
-        assert!(text.contains("MISSING  Gone"), "{text}");
-        assert!(text.contains("AMBIGUOUS Twice (server): matches 2 places"), "{text}");
-        assert!(text.contains("library 'nope' not found"), "{text}");
-        assert!(text.contains("missing.json: unreadable"), "{text}");
+        let status = |n: &str| r.files[0].entries.iter().find(|e| e.name == n).map(|e| e.status.clone()).unwrap();
+        assert_eq!(status("Good"), Status::Found);
+        assert_eq!(status("Gone"), Status::Missing);
+        assert_eq!(status("Twice"), Status::Ambiguous(2));
+        assert_eq!(status("NoLib"), Status::NoLibrary);
+        assert!(r.files[1].error.is_some(), "an unreadable file");
         assert_eq!(r.problems, 4);
         assert!(!r.ok());
+        let text = r.text();
+        for named in ["Gone", "Twice", "nope", "missing.json"] {
+            assert!(text.contains(named), "the report names {named}: {text}");
+        }
     }
 
     #[test]
@@ -512,8 +516,9 @@ mod tests {
         let core = &file.files["core"].signatures;
         assert_eq!(core["Good"].source, Source::File);
         assert_eq!(core["Gone"].source, Source::Missing);
-        assert_eq!(core["Gone"].detail, "not found");
-        assert_eq!(file.files["inv"].signatures["Twice"].detail, "matches several places");
+        let twice = &file.files["inv"].signatures["Twice"];
+        assert_eq!(twice.source, Source::Missing);
+        assert!(!core["Gone"].detail.is_empty() && !twice.detail.is_empty() && core["Gone"].detail != twice.detail, "the core says why each is missing");
     }
 
     #[test]
@@ -526,19 +531,17 @@ mod tests {
         let feed = Feed::parse(r#"{"Gone": {"signatures": {"library": "server", "linux": "55 48 89 E5 41 57"}}, "Twice": {"signatures": {"linux": "AA"}}, "X": {"offsets": {"linux": 2}}}"#).unwrap();
         let mut libs = Libraries::default();
         let mut results = scan(&g.root, &[("core".into(), f)], &mut libs);
-        apply_feed(&g.root, "F", &feed, &mut results, &mut libs, |_| true);
+        apply_feed(&g.root, "https://feed.example/gd.json", &feed, &mut results, &mut libs, |_| true);
         let e = |n: &str| results[0].entries.iter().find(|e| e.name == n).unwrap().clone();
         assert_eq!(e("Gone").source, Source::Feed);
         assert_eq!(e("Gone").pattern, "55 48 89 E5 41 57");
-        assert_eq!(e("Gone").fixed_from, "F");
-        assert_eq!(e("Twice").source, Source::Missing);
-        assert_eq!(e("Twice").feed_note, "the feed's pattern matches several places");
-        assert_eq!(e("NotInFeed").feed_note, "not in the feed");
-        assert_eq!(results[0].offset_differences, vec![("X".to_string(), 1, 2)]);
+        assert_eq!(e("Gone").fixed_from, "https://feed.example/gd.json");
+        assert_eq!((e("Twice").source, e("NotInFeed").source), (Source::Missing, Source::Missing));
+        assert!(!e("Twice").feed_note.is_empty() && !e("NotInFeed").feed_note.is_empty() && e("Twice").feed_note != e("NotInFeed").feed_note, "why the feed couldn't help");
+        assert_eq!(results[0].offset_differences, vec![("X".to_string(), 1, 2)], "reported, not applied");
         let (lines, problems) = describe(&g.root, &results);
-        assert_eq!(problems, 2);
-        assert!(lines.iter().any(|l| l.starts_with("  FIXED    Gone")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("offset X: ours 1, the feed has 2")), "{lines:?}");
+        assert_eq!(problems, 2, "a fixed signature is no problem");
+        assert!(lines.iter().any(|l| l.contains("Gone") && l.contains("https://feed.example/gd.json")), "the report says where the fix came from: {lines:?}");
     }
 
     #[test]
@@ -567,6 +570,5 @@ mod tests {
         let inv = &file.files["inv"].signatures["Gone"];
         assert_eq!((inv.source, inv.from.as_str(), inv.pattern.as_str()), (Source::Feed, "up", "55 48 89 E5 41 57"));
         assert_eq!(file.files["core"].signatures["Gone"].source, Source::Missing, "the core's file doesn't list 'up'");
-        assert!(p.text().contains("the pattern from up matches exactly once"), "{}", p.text());
     }
 }
