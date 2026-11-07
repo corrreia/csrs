@@ -214,7 +214,8 @@ the supervisor sends load { key, lib, source }
   an admin); `cr_plugins` and `/api/plugins` show it.
 - A plugin can't be called by a name csrs uses where plugin names go:
   `csrs`, `core` (the core's gamedata), the core's API routes (`server`,
-  `plugins`, `openapi.json`) and the namespaces of csrs's events (`server`,
+  `plugins`, `openapi.json`), the supervisor's (`supervisor`, `events`) and
+  the namespaces of csrs's events (`server`,
   `player`, `plugin`, `map`, `update`...). Such a plugin is blocked, with the
   reason.
 - A button a plugin draws may run the host's `@csrs:` actions only for that

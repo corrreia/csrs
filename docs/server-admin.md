@@ -391,7 +391,8 @@ unloaded until its files change; `release` lets a quarantined plugin load.
 `cr_plugins list` also shows plugins waiting for or blocked by their
 dependencies, and `cr_plugins info <name>` the whole manifest. A plugin
 can't be named like something of csrs's own (`csrs`, `core`, the core's API
-routes `server`, `plugins`, `openapi.json`, or a namespace of csrs's events
+routes `server`, `plugins`, `openapi.json`, the supervisor's `supervisor`
+and `events`, or a namespace of csrs's events
 such as `player`, `plugin`, `map`, `update`): it is blocked until renamed.
 (These examples use the default `command_prefix` `cr_`; the hints csrs prints
 use yours.)

@@ -116,7 +116,7 @@ pub const ROUTES: &[Route] = &[
 
 /// The supervisor answers these paths (and everything below them is its own).
 pub fn ours(path: &str) -> bool {
-    [path::STATUS, path::EVENTS].iter().any(|p| path == *p || path.starts_with(&format!("{p}/")))
+    path::SUPERVISOR_ROOTS.iter().any(|p| path == *p || path.starts_with(&format!("{p}/")))
 }
 
 /// The route for a request, or the status to answer when there is none (404, or 405 for another method).
