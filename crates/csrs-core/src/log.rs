@@ -34,11 +34,41 @@ fn write_file(line: &str) -> bool {
     true
 }
 
+/// How a log line is marked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Debug,
+    Warning,
+    Error,
+}
+
+impl Level {
+    /// A plugin's `csrs_abi::LOG_*`.
+    pub fn of_abi(level: u32) -> Level {
+        match level {
+            csrs_abi::LOG_WARN => Level::Warning,
+            csrs_abi::LOG_ERROR => Level::Error,
+            csrs_abi::LOG_DEBUG => Level::Debug,
+            _ => Level::Info,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Level::Info => "info",
+            Level::Debug => "debug",
+            Level::Warning => "warning",
+            Level::Error => "error",
+        }
+    }
+}
+
 /// Logs a line. Console output only happens on the game thread (the engine
 /// console is not thread-safe); other threads log to file and queue console
 /// output for the next frame.
-pub fn line(level: &str, source: &str, msg: &str) {
-    let text = if level.is_empty() { format!("[{source}] {msg}") } else { format!("[{source}] {level}: {msg}") };
+pub fn line(level: Level, source: &str, msg: &str) {
+    let text = if level == Level::Info { format!("[{source}] {msg}") } else { format!("[{source}] {}: {msg}", level.word()) };
     if !write_file(&text) {
         eprintln!("{text}");
     }
@@ -60,13 +90,13 @@ fn console(text: String) {
 fn console(_text: String) {}
 
 pub fn info(msg: &str) {
-    line("", crate::state::HOST, msg);
+    line(Level::Info, crate::state::HOST, msg);
 }
 pub fn warn(msg: &str) {
-    line("warning", crate::state::HOST, msg);
+    line(Level::Warning, crate::state::HOST, msg);
 }
 pub fn error(msg: &str) {
-    line("error", crate::state::HOST, msg);
+    line(Level::Error, crate::state::HOST, msg);
 }
 
 /// Work on the game thread slower than this (half a 15.6 ms tick) is

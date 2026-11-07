@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use csrs_abi::actions::{kind, ActionSpec, Outcome, View, SKIPPED_ARG};
+use csrs_abi::actions::{kind, ActionSpec, Outcome, View, SKIPPED_ARG, SURFACE_UI};
 use csrs_abi::ui::*;
 
 use crate::actions::{self, chat_usage, Gate};
@@ -233,7 +233,7 @@ pub fn open_group(slot: i32, plugin: &str, group: &str) {
 }
 
 fn draw_group(slot: i32, plugin: &str, group: &str, page: usize) {
-    let specs: Vec<ActionSpec> = actions::visible(plugin, slot, "ui").into_iter().filter(|s| s.group == group).collect();
+    let specs: Vec<ActionSpec> = actions::visible(plugin, slot, SURFACE_UI).into_iter().filter(|s| s.group == group).collect();
     let l = lang::of(slot);
     let name = plugin_name(plugin);
     let label = specs.first().map(title_of).unwrap_or_else(|| actions::label(group));
@@ -254,7 +254,7 @@ fn draw_commands(slot: i32, page: usize) {
     let title = l.t("commands");
     let mut w = frame(&title, crumb(&l, &[&title]));
     let plugins: Vec<(String, usize)> =
-        actions::plugin_keys().into_iter().map(|k| (k.clone(), actions::visible(&k, slot, "ui").len())).filter(|(_, n)| *n > 0).collect();
+        actions::plugin_keys().into_iter().map(|k| (k.clone(), actions::visible(&k, slot, SURFACE_UI).len())).filter(|(_, n)| *n > 0).collect();
     let (rows, page, pages) = paged(&plugins, page, ROWS_PER_PAGE);
     for (key, n) in rows {
         w.rows.push(Row { title: plugin_name(key), sub: l.count(*n), icon: "i-info".into(), action: Some(HostAction::Plugin(key.clone()).action()), ..Default::default() });
@@ -269,7 +269,7 @@ fn draw_commands(slot: i32, page: usize) {
 
 /// One plugin's groups, then its ungrouped actions.
 fn draw_plugin(slot: i32, plugin: &str, page: usize) {
-    let specs = actions::visible(plugin, slot, "ui");
+    let specs = actions::visible(plugin, slot, SURFACE_UI);
     let l = lang::of(slot);
     let name = plugin_name(plugin);
     let mut w = frame(&name, crumb(&l, &[&l.t("commands"), &name]));
@@ -325,7 +325,7 @@ fn draw_player(slot: i32, target: i32, page: usize) {
     let mut w = frame(&name, crumb(&l, &[&players, &name]));
     let mut all: Vec<Row> = Vec::new();
     for plugin in actions::plugin_keys() {
-        for s in actions::visible(&plugin, slot, "ui").iter().filter(|s| s.takes_player()) {
+        for s in actions::visible(&plugin, slot, SURFACE_UI).iter().filter(|s| s.takes_player()) {
             let by_steamid = s.params[0].kind == kind::STEAMID;
             // Bots have no SteamID to ban or look up.
             if by_steamid && bot {
@@ -353,7 +353,7 @@ pub fn open_view(slot: i32, plugin: &str, action: &str, args: Vec<String>) {
 }
 
 fn draw_view(slot: i32, plugin: &str, action: &str, args: Vec<String>, page: usize) {
-    let out = actions::run(plugin, action, args, slot, "ui");
+    let out = actions::run(plugin, action, args, slot, SURFACE_UI);
     let Some(spec) = actions::spec(plugin, action, slot) else { return };
     let view = out.view.clone().unwrap_or_default();
     let title = if view.title.is_empty() { spec.title.clone() } else { view.title.clone() };
@@ -363,7 +363,7 @@ fn draw_view(slot: i32, plugin: &str, action: &str, args: Vec<String>, page: usi
     let mut w = frame(&title, crumb(&l, &[&name, &group, &spec.title]));
     draw_rows(&mut w, &l, plugin, &view, page);
     if !out.message.is_empty() {
-        let msg = actions::strip_colors(&out.message);
+        let msg = csrs_abi::colors::strip(&out.message);
         w.text = if w.text.is_empty() { msg } else { format!("{msg}\n\n{}", w.text) };
     }
     w.footer = chat_usage(&spec);
@@ -401,7 +401,7 @@ fn draw_rows(w: &mut Window, l: &Lang, plugin: &str, view: &View, page: usize) {
 /// When it is done the player is back on the page they started it from.
 pub fn start(slot: i32, plugin: &str, action: &str, args: Vec<String>) {
     let Some(spec) = actions::spec(plugin, action, slot) else { return };
-    if !actions::allowed(slot, &spec) || spec.hidden_on("ui") {
+    if !actions::allowed(slot, &spec) || spec.hidden_on(SURFACE_UI) {
         ui::host_toast(slot, &spec.title, &lang::of(slot).t("no_access"), "bad");
         return;
     }
@@ -475,8 +475,8 @@ fn step(slot: i32) {
         kind::PLAYER | kind::PLAYERS | kind::STEAMID => {
             let players: Vec<_> = online().into_iter().filter(|(_, _, bot, _)| p.kind != kind::STEAMID || !bot).collect();
             if p.kind == kind::PLAYERS {
-                // The selectors `Ctx::targets` reads in the SDK.
-                for (v, name) in [("@all", l.t("everyone")), ("@ct", l.t("team_ct")), ("@t", l.t("team_t")), ("@humans", l.t("humans")), ("@bots", l.t("bots"))] {
+                use csrs_abi::actions::target;
+                for (v, name) in [(target::ALL, l.t("everyone")), (target::CT, l.t("team_ct")), (target::T, l.t("team_t")), (target::HUMANS, l.t("humans")), (target::BOTS, l.t("bots"))] {
                     w.chips.push(Tab { label: name.clone(), active: false, action: Some(pick(v, &name)) });
                 }
             }
@@ -693,7 +693,7 @@ fn run(slot: i32) {
     // A window the action opens (a plugin's own menu) is one opened from the
     // hub: it gets the hub's frame and a back arrow to it.
     hub::set_launched(slot, Some(f.plugin.clone()));
-    let out = actions::run(&f.plugin, &f.spec.name, f.args.clone(), slot, "ui");
+    let out = actions::run(&f.plugin, &f.spec.name, f.args.clone(), slot, SURFACE_UI);
     show_outcome(slot, &f.plugin, &f.spec, &out);
 }
 
@@ -709,13 +709,13 @@ fn show_outcome(slot: i32, plugin: &str, spec: &ActionSpec, out: &Outcome) {
     // nothing unless the action did.
     if out.ok && ui::plugin_window_open(slot, plugin) {
         if !out.message.is_empty() {
-            ui::host_toast(slot, &spec.title, &actions::strip_colors(&out.message), "good");
+            ui::host_toast(slot, &spec.title, &csrs_abi::colors::strip(&out.message), "good");
         }
         forget_slot(slot);
         return;
     }
     hub::set_launched(slot, None);
-    let msg = if out.message.is_empty() { l.t(if out.ok { "done" } else { "failed" }) } else { actions::strip_colors(&out.message) };
+    let msg = if out.message.is_empty() { l.t(if out.ok { "done" } else { "failed" }) } else { csrs_abi::colors::strip(&out.message) };
     ui::host_toast(slot, &spec.title, &msg, if out.ok { "good" } else { "bad" });
     if out.ok && (out.close || spec.close) {
         ui::close_host_window(slot);

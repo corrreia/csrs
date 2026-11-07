@@ -98,13 +98,7 @@ fn in_game_mask() -> u64 {
 
 unsafe extern "C" fn h_log(plugin: u32, level: u32, msg: Str) {
     let key = state::plugin_key(plugin).unwrap_or_else(|| format!("plugin#{plugin}"));
-    let level = match level {
-        LOG_WARN => "warning",
-        LOG_ERROR => "error",
-        LOG_DEBUG => "debug",
-        _ => "",
-    };
-    crate::log::line(level, &key, unsafe { s(msg) });
+    crate::log::line(crate::log::Level::of_abi(level), &key, unsafe { s(msg) });
 }
 
 unsafe extern "C" fn h_print(slot: i32, dest: i32, msg: Str) {
@@ -411,7 +405,7 @@ unsafe extern "C" fn h_data_dir(plugin: u32, sink: Sink, ud: *mut c_void) {
     let Some(pk) = state::plugin_key(plugin) else { return };
     let p = state::paths().plugin_data(&pk);
     if let Err(e) = std::fs::create_dir_all(&p) {
-        crate::log::line("warning", &pk, &format!("can't create its data folder {}: {e}", p.display()));
+        crate::log::line(crate::log::Level::Warning, &pk, &format!("can't create its data folder {}: {e}", p.display()));
     }
     unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
 }
@@ -562,7 +556,7 @@ unsafe extern "C" fn h_menu_open(plugin: u32, slot: i32, spec: Bytes) -> bool {
     match rmp_serde::from_slice::<csrs_abi::ui::ChatMenu>(unsafe { spec.as_slice() }) {
         Ok(spec) => crate::menus::open(slot, pk, spec),
         Err(e) => {
-            crate::log::line("error", &pk, &format!("invalid menu: {e}"));
+            crate::log::line(crate::log::Level::Error, &pk, &format!("invalid menu: {e}"));
             false
         }
     }
@@ -599,7 +593,7 @@ unsafe extern "C" fn h_send_usermessage(name: Str, data: Bytes, recipients: u64)
 }
 
 unsafe extern "C" fn h_voice_set_listen(receiver: i32, sender: i32, mode: u32) {
-    unsafe { ffi::shim_voice_set_listen(receiver, sender, mode.min(2) as i32) }
+    unsafe { ffi::shim_voice_set_listen(receiver, sender, mode.min(csrs_abi::LISTEN_HEAR) as i32) }
 }
 
 unsafe extern "C" fn h_voice_set_muted(slot: i32, muted: bool) {
@@ -738,7 +732,7 @@ unsafe extern "C" fn h_perms_set_group(steamid: u64, group: Str, add: bool) -> b
             return false;
         }
         let changed = if add { c.perms.add_user_group(steamid, group).is_ok() } else { c.perms.remove_user_group(steamid, group) };
-        if changed && let Err(e) = crate::commands::save_perms(c) {
+        if changed && let Err(e) = crate::perms::save(c) {
             crate::log::warn(&e);
         }
         changed
@@ -896,7 +890,7 @@ fn refused(capability: &str, function: &'static str) {
     }
     let who = state::plugin_key(id).unwrap_or_else(|| "a plugin (from one of its own threads)".into());
     crate::log::line(
-        "warning",
+        crate::log::Level::Warning,
         &who,
         &format!("refused {function}: the plugin did not declare capability '{capability}'; add it to capabilities in [package.metadata.csrs] of its Cargo.toml"),
     );

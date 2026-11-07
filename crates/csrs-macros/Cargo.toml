@@ -13,4 +13,4 @@ proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
 # The names and values the generated code shares with the host.
-csrs-abi = { path = "../csrs-abi", features = ["serde"] }
+csrs-abi = { path = "../csrs-abi", features = ["wire"] }

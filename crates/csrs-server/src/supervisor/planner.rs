@@ -133,7 +133,7 @@ impl Sup {
             deadline.map(|d| format!(", at the latest in {}", format_duration(Duration::from_secs(d.saturating_sub(unix_now()))))).unwrap_or_default(),
             kind = kind.as_str()
         );
-        self.event(kind::RESTART_SCHEDULED, &ev::RestartScheduled { kind: kind.as_str().into(), when: when.as_str().into(), at: deadline.unwrap_or(0), reason: reason.into(), by: by.into() });
+        self.event(kind::RESTART_SCHEDULED, &ev::RestartScheduled { kind, when: when.as_str().into(), at: deadline.unwrap_or(0), reason: reason.into(), by: by.into() });
         let n = self.notice_for(&p);
         self.planned = Some(p);
         if self.humans() > 0 && when != When::Now {

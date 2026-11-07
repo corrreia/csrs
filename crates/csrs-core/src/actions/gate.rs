@@ -9,7 +9,10 @@ use std::sync::Mutex;
 use csrs_abi::actions::{ActionSpec, Outcome, SURFACE_API};
 
 use crate::modes;
-use crate::state::with_core;
+use crate::state::{chat_command, console_command};
+
+/// The key of an outcome's data naming the mode in the way (the API answers 409).
+pub const CONFLICT: &str = "conflict";
 
 pub enum Gate {
     /// Nothing in the way (or it was stopped with the person's agreement).
@@ -47,16 +50,13 @@ pub fn gate_or_ask(plugin: &str, spec: &ActionSpec, slot: i32, surface: &str) ->
         Gate::Ask(other) => {
             modes::approve(slot, plugin, &spec.name);
             let l = crate::lang::of(slot);
+            let command = if slot >= 0 { chat_command(&spec.name) } else { console_command(&spec.name) };
             let again = match surface {
                 SURFACE_API => l.t("mode_again_api"),
-                _ if slot >= 0 => l.f("mode_again", &[("command", &super::chat_command(&spec.name))]),
-                _ => {
-                    let prefix = with_core(|c| c.config.command_prefix.clone()).unwrap_or_default();
-                    l.f("mode_again", &[("command", &format!("{prefix}{}", spec.name))])
-                }
+                _ => l.f("mode_again", &[("command", &command), ("seconds", &modes::APPROVAL.as_secs().to_string())]),
             };
             let message = format!("{} {again}", l.f("mode_replace_text", &[("mode", &modes::title(&other)), ("this", &modes::title(plugin))]));
-            Err(Outcome { ok: false, message, json: serde_json::json!({"conflict": other}).to_string(), ..Default::default() })
+            Err(Outcome { ok: false, message, json: serde_json::json!({ CONFLICT: other }).to_string(), ..Default::default() })
         }
     }
 }

@@ -111,12 +111,12 @@ pub fn forget_plugin(plugin: &str, reload: bool) {
 
 #[cfg(test)]
 mod tests {
-    /// Every key the menu's modules look up is in the built-in English (a
+    /// Every key the host's modules look up is in the built-in English (a
     /// missing one shows players the key itself).
     #[test]
     fn lang_keys_exist() {
         let en: std::collections::HashMap<String, String> = toml::from_str(include_str!("../lang/en.toml")).unwrap();
-        let sources = [include_str!("hub.rs"), include_str!("flow.rs"), include_str!("menus.rs"), include_str!("actions.rs"), include_str!("actions/gate.rs")];
+        let sources = [include_str!("hub.rs"), include_str!("flow.rs"), include_str!("menus.rs"), include_str!("actions.rs"), include_str!("actions/gate.rs"), include_str!("commands.rs"), include_str!("link.rs")];
         let mut checked = 0;
         for src in sources {
             for marker in [".t(\"", ".f(\"", "refuse(\""] {

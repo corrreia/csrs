@@ -36,7 +36,7 @@ pub fn invoke(target: &Target, call: &mut RawCall, what: &str) -> bool {
     match try_invoke(target, call, what) {
         Ok(()) => true,
         Err(err) => {
-            log::line("error", &target.plugin_key, &format!("{what} failed: {err}"));
+            log::line(log::Level::Error, &target.plugin_key, &format!("{what} failed: {err}"));
             false
         }
     }
@@ -51,7 +51,7 @@ pub fn try_invoke(target: &Target, call: &mut RawCall, what: &str) -> Result<(),
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let slow_is_fine = HandlerKind::from_u32(call.kind).is_some_and(HandlerKind::may_be_slow);
     if ms >= log::SLOW_MS && !slow_is_fine {
-        log::line("warning", &target.plugin_key, &format!("slow handler: {what} took {ms:.1} ms"));
+        log::line(log::Level::Warning, &target.plugin_key, &format!("slow handler: {what} took {ms:.1} ms"));
     }
     if rc == RESULT_OK {
         return Ok(());
@@ -59,9 +59,15 @@ pub fn try_invoke(target: &Target, call: &mut RawCall, what: &str) -> Result<(),
     Err(unsafe { call.error.as_str() }.to_string())
 }
 
+/// Every loaded plugin's handlers of `kind`, in load order (from the
+/// per-kind cache rebuilt on every load and unload).
+pub fn targets(kind: HandlerKind) -> Vec<Target> {
+    with_core(|c| c.kind_targets.get(&(kind as u32)).cloned()).flatten().unwrap_or_default()
+}
+
+/// Calls every handler of `kind`.
 pub fn broadcast(kind: HandlerKind, mut make: impl FnMut() -> RawCall, what: &str) {
-    let targets = with_core(|c| c.plugins.all_targets(kind)).unwrap_or_default();
-    for t in targets {
+    for t in targets(kind) {
         let mut call = make();
         invoke(&t, &mut call, what);
     }
@@ -84,7 +90,7 @@ pub fn run_named_for(key: &str, handler: &str, payload: &[u8], slot: i32) {
             call.player_slot = slot;
             invoke(&t, &mut call, &format!("handler '{handler}'"));
         }
-        None => log::line("warning", key, &format!("no handler named '{handler}' (plugin not loaded or handler removed)")),
+        None => log::line(log::Level::Warning, key, &format!("no handler named '{handler}' (plugin not loaded or handler removed)")),
     }
 }
 

@@ -683,9 +683,9 @@ impl Player {
     /// Voice override: whether this player hears `sender`.
     pub fn set_listen(&self, sender: Player, listen: Listen) {
         let mode = match listen {
-            Listen::Default => 0,
-            Listen::Mute => 1,
-            Listen::Hear => 2,
+            Listen::Default => csrs_abi::LISTEN_DEFAULT,
+            Listen::Mute => csrs_abi::LISTEN_MUTE,
+            Listen::Hear => csrs_abi::LISTEN_HEAR,
         };
         unsafe { (host().voice_set_listen)(self.slot, sender.slot, mode) }
     }
@@ -1009,16 +1009,17 @@ impl<'a> Ctx<'a> {
     pub fn find_targets(&self, pattern: &str) -> std::result::Result<Vec<Player>, TargetError> {
         let caller = self.caller();
         let all: Vec<Player> = self.players().collect();
+        use csrs_abi::actions::target;
         let found: Vec<Player> = match pattern.to_ascii_lowercase().as_str() {
-            "@all" => all,
-            "@bots" => all.into_iter().filter(|p| p.is_bot()).collect(),
-            "@humans" => all.into_iter().filter(|p| !p.is_bot()).collect(),
-            "@alive" => all.into_iter().filter(|p| p.is_alive()).collect(),
-            "@dead" => all.into_iter().filter(|p| !p.is_alive()).collect(),
-            "@ct" => all.into_iter().filter(|p| p.team() == Team::CounterTerrorist).collect(),
-            "@t" => all.into_iter().filter(|p| p.team() == Team::Terrorist).collect(),
-            "@me" => caller.player().into_iter().collect(),
-            s if s.starts_with('#') => s[1..].parse::<i32>().ok().and_then(|slot| self.player(slot)).into_iter().collect(),
+            target::ALL => all,
+            target::BOTS => all.into_iter().filter(|p| p.is_bot()).collect(),
+            target::HUMANS => all.into_iter().filter(|p| !p.is_bot()).collect(),
+            target::ALIVE => all.into_iter().filter(|p| p.is_alive()).collect(),
+            target::DEAD => all.into_iter().filter(|p| !p.is_alive()).collect(),
+            target::CT => all.into_iter().filter(|p| p.team() == Team::CounterTerrorist).collect(),
+            target::T => all.into_iter().filter(|p| p.team() == Team::Terrorist).collect(),
+            target::ME => caller.player().into_iter().collect(),
+            s if s.starts_with(target::SLOT) => s[1..].parse::<i32>().ok().and_then(|slot| self.player(slot)).into_iter().collect(),
             s => {
                 let exact: Vec<Player> = all.iter().copied().filter(|p| p.name().to_ascii_lowercase() == s).collect();
                 if !exact.is_empty() { exact } else { all.into_iter().filter(|p| p.name().to_ascii_lowercase().contains(s)).collect() }

@@ -61,7 +61,8 @@ game thread adds one to a frame counter every frame; the supervisor reads it.
 A heartbeat sent from a background thread would keep coming while the game
 thread is stuck; this one can't. The page also carries the game thread's id
 (for hang dumps), the phase (loading, running, changing map, hibernating,
-stopping; the shim hooks `ServerHibernationUpdate`) and the player counts.
+stopping; the shim hooks `ServerHibernationUpdate`) and the player counts
+(for supervisors before the counts came only with `state`).
 Every field is a single atomic, so a game that dies mid-write can't leave the
 supervisor waiting on it; both sides refuse a page of another version.
 
@@ -69,7 +70,7 @@ supervisor waiting on it; both sides refuse a page of another version.
 |---|---|
 | `hello` | connected: pid, game thread id, csrs and ABI version, CS2 build |
 | `plugins` | the first plugin loads finished (`ready`), and on every change |
-| `state` | map or players changed |
+| `state` | map or players changed (where the supervisor takes the player counts from) |
 | `event` | core events and what plugins publish |
 | `hold` / `release` | a plugin delays planned restarts |
 | `restart` | a plugin or an in-game admin asks for one |

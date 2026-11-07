@@ -155,21 +155,11 @@ fn entity() -> Option<*mut c_void> {
 /// not see by itself: without this, a draw only reached clients once something
 /// unrelated (a round restart, another full update) re-sent the entity.
 pub fn mark_changed(e: *mut c_void) {
-    static OFFSETS: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
     let idx = crate::host::STATE_CHANGED_INDEX.load(std::sync::atomic::Ordering::Relaxed);
     if idx < 0 || e.is_null() {
         return;
     }
-    // The networked fields the shim writes (shim.cpp `HudInfo`).
-    let offsets = OFFSETS.get_or_init(|| {
-        ["m_vecPanelIds", "m_vecClassNames", "m_vecDialogVariableNames", "m_vecPlayerLayoutStates", "m_globalLayoutState"]
-            .iter()
-            .filter_map(|f| ffi::schema_field("CCSCustomHudLayout", f))
-            .collect()
-    });
-    for off in offsets {
-        unsafe { ffi::shim_state_changed(e, *off, idx) };
-    }
+    unsafe { ffi::shim_hud_mark_changed(e, idx) };
 }
 
 // ---------------------------------------------------------------------------

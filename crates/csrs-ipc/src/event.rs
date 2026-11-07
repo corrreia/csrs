@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::StartInfo;
+use crate::{NoticeKind, StartInfo};
 
 /// One event of the log.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -258,9 +258,9 @@ pub struct PluginQuarantined {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
 pub struct RestartScheduled {
-    /// `restart`, `update` or `upgrade`.
-    pub kind: String,
-    /// `now`, `empty` or `free`.
+    pub kind: NoticeKind,
+    /// `now`, `empty` or `free` ([`When::as_str`](crate::When::as_str)); text,
+    /// so a newer supervisor's value still decodes.
     pub when: String,
     /// Unix time it happens at the latest (0 = no deadline).
     pub at: u64,
@@ -272,7 +272,7 @@ pub struct RestartScheduled {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
 pub struct RestartCancelled {
-    pub kind: String,
+    pub kind: NoticeKind,
     pub reason: String,
 }
 

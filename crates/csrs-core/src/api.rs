@@ -17,7 +17,7 @@
 //! Replies are JSON: `{"ok": true, "message": "...", "data": ..., "view": ...}`.
 //! Calls run as the server console.
 
-use csrs_abi::actions::{ActionSpec, Outcome, SKIPPED_ARG, kind};
+use csrs_abi::actions::{ActionSpec, Outcome, SKIPPED_ARG, SURFACE_API, kind};
 use csrs_ipc::api::core as routes;
 use serde_json::{Value, json};
 
@@ -51,15 +51,15 @@ fn route(req: &Request) -> (u16, String) {
             if !actions::plugin_keys().iter().any(|k| k == plugin) {
                 return not_found(&format!("plugin '{plugin}'"));
             }
-            let specs: Vec<ActionSpec> = actions::specs(plugin, -1).into_iter().filter(|s| !s.hidden_on("api")).collect();
+            let specs: Vec<ActionSpec> = actions::specs(plugin, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)).collect();
             (200, json!({"plugin": plugin, "actions": specs.iter().map(spec_json).collect::<Vec<_>>()}).to_string())
         }
-        ("GET", ["api", plugin, action, "spec"]) => match actions::spec(plugin, action, -1).filter(|s| !s.hidden_on("api")) {
+        ("GET", ["api", plugin, action, "spec"]) => match actions::spec(plugin, action, -1).filter(|s| !s.hidden_on(SURFACE_API)) {
             Some(spec) => (200, spec_json(&spec).to_string()),
             None => not_found(&format!("action '{plugin}/{action}'")),
         },
         (m @ ("GET" | "POST"), ["api", plugin, action]) => {
-            let Some(spec) = actions::spec(plugin, action, -1).filter(|s| !s.hidden_on("api")) else {
+            let Some(spec) = actions::spec(plugin, action, -1).filter(|s| !s.hidden_on(SURFACE_API)) else {
                 return not_found(&format!("action '{plugin}/{action}'"));
             };
             if m == "GET" && !spec.is_view() {
@@ -78,10 +78,10 @@ fn route(req: &Request) -> (u16, String) {
             if matches!(values.get("replace"), Some(Value::Bool(true))) || values.get("replace").and_then(Value::as_str) == Some("true") {
                 crate::modes::approve(-1, plugin, action);
             }
-            let out = actions::run(plugin, action, args, -1, csrs_abi::actions::SURFACE_API);
+            let out = actions::run(plugin, action, args, -1, SURFACE_API);
             let reply = outcome_json(&out);
             // Another game mode is running (`data.conflict`: which); `"replace": true` stops it.
-            let conflict = !out.ok && reply["data"].get("conflict").is_some();
+            let conflict = !out.ok && reply["data"].get(actions::gate::CONFLICT).is_some();
             (if out.ok { 200 } else if conflict { 409 } else { 422 }, reply.to_string())
         }
         (_, ["api", ..]) => (405, json!({"ok": false, "message": "use GET or POST"}).to_string()),
@@ -121,7 +121,7 @@ fn outcome_json(o: &Outcome) -> Value {
             })).collect::<Vec<_>>(),
         })
     });
-    json!({"ok": o.ok, "message": crate::actions::strip_colors(&o.message), "data": data, "view": view})
+    json!({"ok": o.ok, "message": csrs_abi::colors::strip(&o.message), "data": data, "view": view})
 }
 
 fn spec_json(s: &ActionSpec) -> Value {
@@ -146,9 +146,9 @@ fn plugins() -> Vec<(String, String, String)> {
 fn index() -> Value {
     json!({
         "csrs": env!("CARGO_PKG_VERSION"),
-        "docs": "/api/openapi.json",
+        "docs": format!("/api/{}", routes::OPENAPI),
         "plugins": plugins().into_iter().map(|(key, name, version)| {
-            let names: Vec<String> = actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on("api")).map(|s| s.name).collect();
+            let names: Vec<String> = actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)).map(|s| s.name).collect();
             json!({"key": key, "name": name, "version": version, "actions": names})
         }).collect::<Vec<_>>(),
     })
@@ -173,14 +173,15 @@ fn param_schema(p: &csrs_abi::actions::ParamSpec) -> Value {
         kind::BOOL => json!({"type": "boolean"}),
         _ => json!({"type": "string"}),
     };
+    use csrs_abi::actions::target;
     let desc = match p.kind.as_str() {
-        kind::PLAYER => "an online player: #slot, name or @me",
-        kind::PLAYERS => "players: #slot, name, @all, @ct, @t, @humans, @bots",
-        kind::STEAMID => "SteamID64, STEAM_X:Y:Z, [U:1:N] or an online player",
-        kind::DURATION => "30m, 2h, 7d, 1d12h or perm",
-        _ => "",
+        kind::PLAYER => format!("an online player: {}slot, name or {}", target::SLOT, target::ME),
+        kind::PLAYERS => format!("players: {}slot, name, {}", target::SLOT, target::SELECTORS.join(", ")),
+        kind::STEAMID => "SteamID64, STEAM_X:Y:Z, [U:1:N] or an online player".into(),
+        kind::DURATION => "30m, 2h, 7d, 1d12h or perm".into(),
+        _ => String::new(),
     };
-    let text = [p.title.as_str(), p.description.as_str(), desc].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" — ");
+    let text = [p.title.as_str(), p.description.as_str(), desc.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" — ");
     s["description"] = Value::String(text);
     if !p.choices.is_empty() {
         s["enum"] = json!(p.choices.iter().map(|c| &c.value).collect::<Vec<_>>());
@@ -204,7 +205,7 @@ fn openapi() -> Value {
     let mut paths = serde_json::Map::new();
     let outcome = json!({"$ref": "#/components/schemas/Outcome"});
     for (key, name, _) in plugins() {
-        for s in actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on("api")) {
+        for s in actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)) {
             let props: serde_json::Map<String, Value> = s.params.iter().map(|p| (p.name.clone(), param_schema(p))).collect();
             let required: Vec<&String> = s.params.iter().filter(|p| !p.optional).map(|p| &p.name).collect();
             let mut desc = s.summary.clone();
@@ -212,10 +213,14 @@ fn openapi() -> Value {
                 desc += &format!("\n\nIn game this needs the permission `{}`.", s.permission);
             }
             desc += &format!("\n\nChat: `{}` · console: `{}`", crate::state::chat_command(&s.usage()), crate::state::console_command(&s.usage()));
-            let responses = json!({
+            let mut responses = json!({
                 "200": {"description": "Done", "content": {"application/json": {"schema": outcome}}},
                 "422": {"description": "The action refused (see message)", "content": {"application/json": {"schema": outcome}}},
             });
+            if s.mode {
+                let conflict = format!("Another game mode is running (`data.{}` names it); send `\"replace\": true` to stop it", actions::gate::CONFLICT);
+                responses["409"] = json!({"description": conflict, "content": {"application/json": {"schema": outcome}}});
+            }
             let op = if s.is_view() {
                 json!({
                     "operationId": format!("{key}_{}", s.name), "tags": [name], "summary": s.title, "description": desc,

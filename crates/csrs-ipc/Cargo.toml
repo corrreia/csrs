@@ -1,6 +1,6 @@
 [package]
 name = "csrs-ipc"
-description = "csrs: the link between the supervisor and the in-game core (messages, framing, heartbeat page)"
+description = "csrs: what the supervisor shares with the core and the programs around it (link messages, heartbeat page, file layout, events, status, HTTP/SSE)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

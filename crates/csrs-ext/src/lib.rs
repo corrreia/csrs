@@ -137,6 +137,8 @@ pub struct Client {
     /// `from_start` from csrs.toml: a first run starts from the oldest event kept.
     from_start: bool,
     agent: ureq::Agent,
+    /// State files that couldn't be read or set aside: [`Client::save_state`] refuses them.
+    blocked: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 /// How [`Client::run`] waits and retries. The defaults suit real use; tests shorten them.
@@ -194,6 +196,7 @@ impl Client {
             secrets: None,
             events: TypeFilter::default(),
             from_start: false,
+            blocked: Default::default(),
             agent: ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_global(Some(CALL_TIMEOUT)).http_status_as_error(false).build().into(),
         }
     }
@@ -369,25 +372,22 @@ impl Client {
     }
 
     /// A JSON file of the state folder as `T`: the default when there is
-    /// none (or no state folder). A file that can't be read is set aside
-    /// (`<name>.corrupt-<time>`, logged), never silently replaced.
+    /// none (or no state folder). A file that can't be understood is set
+    /// aside (`<name>.corrupt-<time>`, logged); one that can't be read is
+    /// left alone and [`Client::save_state`] won't write over it.
     pub fn load_state<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+        use csrs_util::fs::Load;
         let Some(path) = self.state_dir().map(|d| d.join(name)) else { return T::default() };
-        let bytes = match csrs_util::fs::read_existing(&path) {
-            Ok(Some(b)) => b,
-            Ok(None) => return T::default(),
-            Err(e) => {
-                log(&format!("{}: {e}", path.display()));
-                return T::default();
+        match csrs_util::fs::load_or_set_aside(&path, |b| serde_json::from_slice(b).map_err(|e| e.to_string())) {
+            Load::Missing => T::default(),
+            Load::Loaded(v) => v,
+            Load::SetAside { problem, aside } => {
+                log(&format!("{}: {problem}; moved to {}", path.display(), aside.display()));
+                T::default()
             }
-        };
-        match serde_json::from_slice(&bytes) {
-            Ok(v) => v,
-            Err(e) => {
-                match csrs_util::fs::set_aside(&path, "corrupt") {
-                    Ok(to) => log(&format!("{}: {e}; moved to {}", path.display(), to.display())),
-                    Err(e2) => log(&format!("{}: {e}, and it can't be moved away: {e2}", path.display())),
-                }
+            Load::Blocked(problem) => {
+                log(&format!("{}: {problem}: it won't be written over", path.display()));
+                self.blocked.lock().unwrap_or_else(|p| p.into_inner()).insert(name.to_string());
                 T::default()
             }
         }
@@ -396,6 +396,9 @@ impl Client {
     /// Writes a JSON file of the state folder atomically (nothing without a state folder).
     pub fn save_state<T: Serialize>(&self, name: &str, value: &T) -> Result<(), Error> {
         let Some(path) = self.state_dir().map(|d| d.join(name)) else { return Ok(()) };
+        if self.blocked.lock().unwrap_or_else(|p| p.into_inner()).contains(name) {
+            return Err(Error(format!("{}: not written, it couldn't be read when loaded", path.display())));
+        }
         let text = serde_json::to_string_pretty(value).map_err(|e| Error(format!("{}: {e}", path.display())))?;
         csrs_util::fs::write_atomic(&path, format!("{text}\n").as_bytes()).map_err(|e| Error(format!("{}: {e}", path.display())))
     }
@@ -731,4 +734,24 @@ mod tests {
         std::fs::remove_dir_all(&state).ok();
     }
 
+    /// A state file that couldn't be read loaded as the default, and the next
+    /// save wrote over it.
+    #[test]
+    fn an_unreadable_state_file_is_not_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let state = temp("unreadable");
+        std::fs::create_dir_all(&state).unwrap();
+        let file = state.join("alerts.json");
+        std::fs::write(&file, "[1]").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&file).is_ok() {
+            return; // root reads anything
+        }
+        let client = Client::new("http://127.0.0.1:1", "").with_state_dir(&state);
+        assert_eq!(client.load_state::<Vec<u32>>("alerts.json"), Vec::<u32>::new());
+        assert!(client.save_state("alerts.json", &vec![2u32]).is_err());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[1]");
+        std::fs::remove_dir_all(&state).ok();
+    }
 }

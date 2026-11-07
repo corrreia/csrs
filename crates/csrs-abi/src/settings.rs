@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CONVAR_BOOL, CONVAR_FLOAT, CONVAR_INT, CONVAR_STRING};
+use crate::{CONVAR_BOOL, CONVAR_FLOAT, CONVAR_INT};
 
 /// Export every plugin with settings has (the SDK adds it): reply =
 /// `Vec<SettingSpec>`, its settings that are console variables.
@@ -46,18 +46,20 @@ pub fn looks_secret(key: &str) -> bool {
 /// The console variable kind for a value from the file; `None` for what
 /// stays in the file (lists, tables). Console integers are 32-bit, so bigger
 /// ones are kept whole as text.
+#[cfg(feature = "serde")]
 pub fn kind_of(v: &toml::Value) -> Option<u32> {
     Some(match v {
         toml::Value::Boolean(_) => CONVAR_BOOL,
         toml::Value::Integer(i) if i32::try_from(*i).is_ok() => CONVAR_INT,
-        toml::Value::Integer(_) => CONVAR_STRING,
+        toml::Value::Integer(_) => crate::CONVAR_STRING,
         toml::Value::Float(_) => CONVAR_FLOAT,
-        toml::Value::String(_) => CONVAR_STRING,
+        toml::Value::String(_) => crate::CONVAR_STRING,
         _ => return None,
     })
 }
 
 /// A value from the file as console text (`true` is `1`); `None` for lists and tables.
+#[cfg(feature = "serde")]
 pub fn console_text(v: &toml::Value) -> Option<String> {
     Some(match v {
         toml::Value::Boolean(b) => (if *b { "1" } else { "0" }).to_string(),
@@ -68,13 +70,19 @@ pub fn console_text(v: &toml::Value) -> Option<String> {
     })
 }
 
+/// What the console writes for a true boolean.
+fn console_true(text: &str) -> bool {
+    matches!(text, "1" | "true" | "True" | "TRUE")
+}
+
 /// Console text as a value of the same type as `like` (the value in the
 /// file); `None` if it doesn't read as one.
+#[cfg(feature = "serde")]
 pub fn from_console(like: &toml::Value, text: &str) -> Option<toml::Value> {
     let t = text.trim();
     Some(match like {
         toml::Value::Boolean(_) => toml::Value::Boolean(match t {
-            "1" | "true" | "True" | "TRUE" => true,
+            t if console_true(t) => true,
             "0" | "false" | "False" | "FALSE" | "" => false,
             _ => return None,
         }),
@@ -89,7 +97,7 @@ pub fn from_console(like: &toml::Value, text: &str) -> Option<toml::Value> {
 pub fn normalize(kind: u32, text: &str) -> String {
     let t = text.trim();
     match kind {
-        CONVAR_BOOL => (if matches!(t, "1" | "true" | "True" | "TRUE") { "1" } else { "0" }).into(),
+        CONVAR_BOOL => (if console_true(t) { "1" } else { "0" }).into(),
         CONVAR_INT | CONVAR_FLOAT => t.parse::<f64>().map(|f| format!("{f:.6}")).unwrap_or_else(|_| t.to_string()),
         _ => text.to_string(),
     }
@@ -97,6 +105,7 @@ pub fn normalize(kind: u32, text: &str) -> String {
 
 /// Two values of a setting are the same as far as the console can tell
 /// (console floats are 32-bit).
+#[cfg(feature = "serde")]
 pub fn same(a: &toml::Value, b: &toml::Value) -> bool {
     match (a, b) {
         (toml::Value::Float(x), toml::Value::Float(y)) => (x - y).abs() <= 1e-6 * x.abs().max(1.0),
@@ -106,6 +115,7 @@ pub fn same(a: &toml::Value, b: &toml::Value) -> bool {
 
 /// The `#` lines written before `key` in a config.toml (on the key, or on a
 /// table / the first table of a list of tables), as written; `None` if there are none.
+#[cfg(feature = "serde")]
 pub fn comment_of(doc: &toml_edit::DocumentMut, key: &str) -> Option<String> {
     let text = |d: &toml_edit::Decor| d.prefix().and_then(|p| p.as_str()).filter(|p| p.contains('#')).map(str::to_string);
     doc.key(key)
@@ -117,6 +127,7 @@ pub fn comment_of(doc: &toml_edit::DocumentMut, key: &str) -> Option<String> {
 /// The comment directly above a key: the last run of `#` lines before it,
 /// without the `#`s (a blank line ends a comment, so the file's header isn't
 /// the first setting's comment).
+#[cfg(feature = "serde")]
 fn last_comment(prefix: &str) -> String {
     let mut lines: Vec<&str> = Vec::new();
     for line in prefix.lines().map(str::trim) {
@@ -131,6 +142,7 @@ fn last_comment(prefix: &str) -> String {
 }
 
 /// A plain setting read from a config.toml.
+#[cfg(feature = "serde")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileSetting {
     pub key: String,
@@ -142,6 +154,7 @@ pub struct FileSetting {
     pub comment: String,
 }
 
+#[cfg(feature = "serde")]
 impl FileSetting {
     /// Marked secret in the file, or named like one.
     pub fn secret(&self) -> bool {
@@ -150,6 +163,7 @@ impl FileSetting {
 }
 
 /// The top-level plain settings of a config.toml, by key.
+#[cfg(feature = "serde")]
 pub fn read_file(text: &str) -> Result<Vec<FileSetting>, String> {
     let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     let doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
@@ -167,6 +181,7 @@ pub fn read_file(text: &str) -> Result<Vec<FileSetting>, String> {
 /// (comments, layout, other settings). Values equal to the file's, settings
 /// not in the file and text that doesn't read as the setting's type are
 /// skipped. Returns the new text and what changed (`key = value`).
+#[cfg(feature = "serde")]
 pub fn save_values<'a>(text: &str, values: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(String, Vec<String>), String> {
     let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
@@ -194,9 +209,10 @@ pub fn save_values<'a>(text: &str, values: impl IntoIterator<Item = (&'a str, &'
     Ok((doc.to_string(), saved))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "serde"))]
 mod tests {
     use super::*;
+    use crate::CONVAR_STRING;
 
     #[test]
     fn reads_plain_settings_and_their_comments() {

@@ -305,9 +305,7 @@ pub fn command(logs: &std::path::Path) -> String {
 /// Identity of a library file (size and modification time), to tell whether a
 /// report's frames still match it.
 fn file_id(path: &std::path::Path) -> Option<String> {
-    let m = std::fs::metadata(path).ok()?;
-    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    Some(format!("{}-{t}", m.len()))
+    csrs_util::fs::stamp(path).map(|s| format!("{}-{}", s.len, s.modified_ns / 1_000_000_000))
 }
 
 /// The csrs.so this code is in.
@@ -320,8 +318,7 @@ fn own_library() -> Option<std::path::PathBuf> {
 }
 
 /// csrs and CS2 versions for the report header.
-pub fn header(root: &std::path::Path) -> String {
-    let build = crate::gamedata::cs2_build(root);
+pub fn header(build: &str) -> String {
     let lib = own_library().and_then(|p| file_id(&p)).unwrap_or_else(|| "?".into());
     format!("csrs {} (ABI {}), CS2 build {build}\ncsrs.so: {lib}", env!("CARGO_PKG_VERSION"), csrs_abi::ABI_VERSION)
 }

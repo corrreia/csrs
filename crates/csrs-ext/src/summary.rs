@@ -158,7 +158,7 @@ pub fn describe(e: &Event) -> Summary {
                 _ => b.when,
             });
             add("at", if b.at > 0 { crate::time::rfc3339(b.at * 1000) } else { String::new() });
-            (format!("{} scheduled", capitalize(if b.kind.is_empty() { "restart" } else { &b.kind })), String::new(), Severity::Warning)
+            (format!("{} scheduled", capitalize(b.kind.as_str())), String::new(), Severity::Warning)
         }
         kind::RESTART_CANCELLED => {
             add("reason", e.body_as::<ev::RestartCancelled>().reason);

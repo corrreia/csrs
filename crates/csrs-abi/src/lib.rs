@@ -4,31 +4,34 @@
 //! `extern "C"`, so host and plugins can be built by different rustc versions.
 //! The host copies every string it keeps; plugins never hand out pointers that
 //! outlive a call.
-#![cfg_attr(not(feature = "serde"), no_std)]
+#![cfg_attr(not(feature = "wire"), no_std)]
 
 use core::ffi::c_void;
 
-/// UI kit wire format (with the `serde` feature).
-#[cfg(feature = "serde")]
+/// UI kit wire format (with the `wire` feature).
+#[cfg(feature = "wire")]
 pub mod ui;
-/// Action spec wire format (with the `serde` feature).
-#[cfg(feature = "serde")]
+/// Action spec wire format (with the `wire` feature).
+#[cfg(feature = "wire")]
 pub mod actions;
-/// How a command line is split and the texts of refused commands (with the `serde` feature).
-#[cfg(feature = "serde")]
+/// Chat colour codes and `{tags}` (with the `wire` feature).
+#[cfg(feature = "wire")]
+pub mod colors;
+/// How a command line is split and the texts of refused commands (with the `wire` feature).
+#[cfg(feature = "wire")]
 pub mod command;
-/// Custom HUD clicks: the client's message and its decoding (with the `serde` feature).
-#[cfg(feature = "serde")]
+/// Custom HUD clicks: the client's message and its decoding (with the `wire` feature).
+#[cfg(feature = "wire")]
 pub mod hud;
-/// Players' game languages and `{name}` placeholders (with the `serde` feature).
-#[cfg(feature = "serde")]
+/// Players' game languages and `{name}` placeholders (with the `wire` feature).
+#[cfg(feature = "wire")]
 pub mod lang;
 pub mod manifest;
 /// The supervisor's types plugins see, and `HostApi::server` requests (with the `serde` feature).
 #[cfg(feature = "serde")]
 pub mod server;
-/// Plugin settings: config.toml values as console variables (with the `serde` feature).
-#[cfg(feature = "serde")]
+/// Plugin settings: config.toml values as console variables (with the `wire` feature).
+#[cfg(feature = "wire")]
 pub mod settings;
 
 /// Bumped on any incompatible change. Additive changes to [`HostApi`] only
@@ -332,6 +335,11 @@ pub const WHO_ANY: u32 = 0;
 pub const WHO_PLAYER: u32 = 1;
 pub const WHO_CONSOLE: u32 = 2;
 
+/// `HostApi::voice_set_listen` modes (the shim's `CSRS_LISTEN_*`).
+pub const LISTEN_DEFAULT: u32 = 0;
+pub const LISTEN_MUTE: u32 = 1;
+pub const LISTEN_HEAR: u32 = 2;
+
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PermDefault {
@@ -572,7 +580,7 @@ pub struct HostApi {
     pub send_usermessage: unsafe extern "C" fn(name: Str, data: Bytes, recipients: u64) -> bool,
 
     // --- voice ---
-    /// Whether `receiver` hears `sender`: 0 = game default, 1 = never, 2 = always.
+    /// Whether `receiver` hears `sender`: `LISTEN_*`.
     pub voice_set_listen: unsafe extern "C" fn(receiver: i32, sender: i32, mode: u32),
     /// Mutes a player's voice for everyone.
     pub voice_set_muted: unsafe extern "C" fn(slot: i32, muted: bool),

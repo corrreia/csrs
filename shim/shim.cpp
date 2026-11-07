@@ -61,7 +61,8 @@ template <typename F> static uint32_t EngineSlot(F method)
 static ISource2Server *g_server = nullptr;
 static ISource2GameClients *g_gameclients = nullptr;
 static ISource2GameEntities *g_gameEntities = nullptr;
-static int g_transmitSlotOffset = 576;
+// Set from gamedata (shim_hook_check_transmit) before the hook is installed.
+static int g_transmitSlotOffset = -1;
 static IGameEventSystem *g_gameEventSystem = nullptr;
 static INetworkMessages *g_networkMessages = nullptr;
 static void *g_gameResourceService = nullptr;
@@ -369,9 +370,9 @@ KHook::Return<bool> CsrsPlugin::Hook_SetClientListening(IVEngineServer2 *self, C
 	if (!g_alive || r < 0 || s < 0 || r >= ABSOLUTE_PLAYER_LIMIT || s >= ABSOLUTE_PLAYER_LIMIT)
 		return {KHook::Action::Ignore};
 	int mode = g_listen[r][s];
-	if (g_voiceMuted[s] || mode == 1)
+	if (g_voiceMuted[s] || mode == CSRS_LISTEN_MUTE)
 		return KHook::Recall(&IVEngineServer2::SetClientListening, KHook::Return<bool>{KHook::Action::Ignore, listen}, self, receiver, sender, false);
-	if (mode == 2)
+	if (mode == CSRS_LISTEN_HEAR)
 		return KHook::Recall(&IVEngineServer2::SetClientListening, KHook::Return<bool>{KHook::Action::Ignore, listen}, self, receiver, sender, true);
 	return {KHook::Action::Ignore};
 }
@@ -413,11 +414,11 @@ KHook::Return<void> CsrsPlugin::Hook_GameFrame(ISource2Server *, bool simulating
 }
 
 KHook::Return<bool> CsrsPlugin::Hook_ClientConnect(ISource2GameClients *, CPlayerSlot slot, const char *pszName, uint64 xuid,
-													 const char *pszNetworkID, bool, CBufferString *)
+													 const char *, bool, CBufferString *)
 {
 	if (!g_alive)
 		return {KHook::Action::Ignore};
-	rs_on_client_connect(slot.Get(), pszName ? pszName : "", xuid, pszNetworkID ? pszNetworkID : "");
+	rs_on_client_connect(slot.Get(), pszName ? pszName : "", xuid);
 	return {KHook::Action::Ignore};
 }
 
@@ -854,8 +855,8 @@ void shim_voice_reset(int slot)
 	g_voiceMuted[slot] = false;
 	for (int i = 0; i < ABSOLUTE_PLAYER_LIMIT; i++)
 	{
-		g_listen[slot][i] = 0;
-		g_listen[i][slot] = 0;
+		g_listen[slot][i] = CSRS_LISTEN_DEFAULT;
+		g_listen[i][slot] = CSRS_LISTEN_DEFAULT;
 	}
 }
 
@@ -1236,6 +1237,18 @@ int shim_hud_count(void *layout, int which)
 		return -1;
 	int32_t off = which == 0 ? o.panelIds : which == 1 ? o.classNames : o.varNames;
 	return reinterpret_cast<CUtlVector<CUtlString> *>(static_cast<char *>(layout) + off)->Count();
+}
+
+// The shim edits the layout's names and states in place, which the network
+// layer doesn't see by itself: tell the engine every field it writes changed.
+void shim_hud_mark_changed(void *layout, int vfunc_index)
+{
+	const CsHudLayoutInfo &o = HudInfo();
+	if (!o.ok || !layout)
+		return;
+	const int32_t fields[] = {o.panelIds, o.classNames, o.varNames, o.playerStates, o.globalState};
+	for (int32_t off : fields)
+		shim_state_changed(layout, off, vfunc_index);
 }
 
 bool shim_hud_set_class(void *layout, int slot, const char *panel, const char *cls, int status)

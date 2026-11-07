@@ -20,7 +20,10 @@ static PREPARING: Mutex<()> = Mutex::new(());
 /// Every gamedata file, labelled: the package's and each folder plugin's.
 pub fn files(home: &Home) -> Vec<(String, PathBuf)> {
     let mut v = vec![(csrs_gamedata::CORE_LABEL.to_string(), csrs_ipc::layout::package::gamedata(&home.csrs_current()))];
-    let mut plugins: Vec<(String, PathBuf)> = csrs_build::plugin::discover(&home.plugins()).into_iter().map(|(key, (dir, _))| (key, dir.join(csrs_ipc::layout::PLUGIN_GAMEDATA))).collect();
+    let mut plugins: Vec<(String, PathBuf)> = csrs_build::plugin::discover(&home.plugins()).unwrap_or_else(|e| {
+        crate::util::log("warn", &format!("plugins: {e}"));
+        Default::default()
+    }).into_iter().map(|(key, (dir, _))| (key, dir.join(csrs_ipc::layout::PLUGIN_GAMEDATA))).collect();
     plugins.sort();
     v.extend(plugins);
     v.into_iter().filter(|(_, p)| p.is_file()).collect()

@@ -417,9 +417,9 @@ fn handle(m: ToCore) {
             with_state(|s| s.notice = None);
             for slot in human_slots() {
                 let l = crate::lang::of(slot);
-                crate::host::print_to(slot, csrs_abi::DEST_CHAT, &l.f("restart_cancelled", &[("reason", &reason)]));
+                chat_notice(slot, &l.f("restart_cancelled", &[("reason", &reason)]));
             }
-            let payload = serde_json::to_vec(&json!({"reason": reason})).unwrap_or_default();
+            let payload = serde_json::to_vec(&csrs_abi::server::NoticeCancelled { reason }).expect("plain struct");
             crate::dispatch::broadcast(
                 HandlerKind::NoticeCancelled,
                 || {
@@ -437,7 +437,8 @@ fn handle(m: ToCore) {
         ToCore::Check { id, what } => reply(id, 200, ev::body(&check(what))),
         ToCore::Stopping { id, grace_ms } => {
             set_phase(Phase::Stopping);
-            log::info(&format!("the supervisor is stopping the server (it quits in {}s at the latest)", grace_ms.div_ceil(1000)));
+            let limit = if grace_ms == u64::MAX { String::new() } else { format!(" (it quits in {}s at the latest)", grace_ms.div_ceil(1000)) };
+            log::info(&format!("the supervisor is stopping the server{limit}"));
             crate::dispatch::broadcast(HandlerKind::ServerStopping, || csrs_abi::RawCall::new(HandlerKind::ServerStopping), "on_server_stopping");
             crate::state::with_stores(|s| s.flush());
             reply(id, 200, json!({"ok": true}));
@@ -518,6 +519,12 @@ fn human_slots() -> Vec<i32> {
     with_core(|c| c.humans_in_game().collect()).unwrap_or_default()
 }
 
+/// A restart notice in chat, after csrs's prefix (the same text shows
+/// without it in the middle of the screen).
+fn chat_notice(slot: i32, text: &str) {
+    crate::host::print_to(slot, csrs_abi::DEST_CHAT, &format!("{}[csrs]{} {text}", csrs_abi::colors::GOLD, csrs_abi::colors::DEFAULT));
+}
+
 fn tell_players(n: &Notice) {
     for slot in human_slots() {
         let l = crate::lang::of(slot);
@@ -531,7 +538,7 @@ fn tell_players(n: &Notice) {
             let left = if n.seconds >= 60 { l.f("minutes", &[("n", &n.seconds.div_ceil(60).to_string())]) } else { l.f("seconds", &[("n", &n.seconds.to_string())]) };
             l.f("notice_in", &[("what", &what), ("time", &left), ("reason", &n.reason)])
         };
-        crate::host::print_to(slot, csrs_abi::DEST_CHAT, &format!(" \x10[csrs]\x01 {text}"));
+        chat_notice(slot, &text);
         if n.seconds <= 60 {
             crate::host::print_to(slot, csrs_abi::DEST_CENTER, &text);
         }

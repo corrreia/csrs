@@ -141,7 +141,7 @@ fn register(core: &mut Core, key: &str, file: PathBuf, specs: Option<Vec<Setting
 /// At server start: every installed plugin's settings, from the files.
 pub fn preload(core: &mut Core) {
     let mut n = 0;
-    for key in csrs_build::plugin::discover(&paths().plugins).into_keys() {
+    for key in csrs_build::plugin::discover(&paths().plugins).unwrap_or_default().into_keys() {
         let file = paths().plugin_config(&key);
         if !file.exists() {
             continue;
@@ -160,7 +160,7 @@ pub fn preload(core: &mut Core) {
 pub fn adopt(key: &str) {
     let specs = crate::dispatch::call_export(key, SETTINGS_EXPORT, &[], -1).and_then(|reply| {
         rmp_serde::from_slice::<Vec<SettingSpec>>(&reply)
-            .inspect_err(|e| crate::log::line("warning", key, &format!("its settings list can't be read ({e}); settings are guessed from config.toml")))
+            .inspect_err(|e| crate::log::line(crate::log::Level::Warning, key, &format!("its settings list can't be read ({e}); settings are guessed from config.toml")))
             .ok()
     });
     with_core(|core| {
@@ -272,7 +272,7 @@ pub fn command(args: &[String]) -> String {
     let op = args.get(1).map(|s| s.to_ascii_lowercase());
     let out = with_core(|core| match (plugin, op.as_deref()) {
         (None, _) => {
-            let mut out = String::from("[csrs] plugin settings (cr_settings <plugin> to see them):");
+            let mut out = format!("[csrs] plugin settings ({} <plugin> to see them):", core.config.console_command("settings"));
             for (k, s) in &core.settings {
                 let temp = s.vars.iter().filter(|(key, v)| s.file_values.get(*key).is_some_and(|f| norm(v.kind, f) != v.last)).count();
                 out.push_str(&format!(
@@ -287,7 +287,7 @@ pub fn command(args: &[String]) -> String {
         (Some(p), None) => describe(core, &p),
         (Some(p), Some("save")) => save(core, &p),
         (Some(p), Some("reset")) => reset(core, &p),
-        (Some(_), Some(other)) => format!("[csrs] unknown '{other}': cr_settings [plugin] [save|reset]"),
+        (Some(_), Some(other)) => format!("[csrs] unknown '{other}': {} [plugin] [save|reset]", core.config.console_command("settings")),
     });
     out.unwrap_or_default()
 }

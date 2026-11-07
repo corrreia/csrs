@@ -119,4 +119,15 @@ mod tests {
         assert_eq!(for_language("klingon").t("count_one"), table(BUILT_IN[0].1)["count_one"]);
         assert_eq!(for_language("").t("no_such_key"), "no_such_key");
     }
+
+    /// Refused commands were English literals the player saw in chat; the
+    /// test server still says the English, which must stay what en.toml says.
+    #[test]
+    fn command_refusals_are_the_test_servers_english() {
+        use csrs_abi::command::Refusal;
+        let en = english();
+        for r in [Refusal::NoAccess { permission: "a.b" }, Refusal::PlayersOnly, Refusal::ConsoleOnly, Refusal::Usage { usage: "<x>" }] {
+            assert_eq!(en.f(r.lang_key(), &r.args("slay")), r.text("slay"));
+        }
+    }
 }

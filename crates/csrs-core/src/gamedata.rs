@@ -39,6 +39,7 @@ pub struct GameData {
 }
 
 /// The CS2 build id (`?` if unknown); `root` = the core's folder in the game.
+/// Read once, into `Paths::cs2_build`.
 pub fn cs2_build(root: &Path) -> String {
     package::game_of_core(root).map(csrs_gamedata::build_id).unwrap_or_else(|| "?".into())
 }
@@ -49,9 +50,9 @@ pub fn load_for_startup(paths: &Paths) -> GameData {
         crate::log::error(&format!("gamedata: {e}"));
         GameData::default()
     });
-    let build = cs2_build(&paths.root);
+    let build = &paths.cs2_build;
     let prepared = paths.cache.join(PREPARED_FILE);
-    let fixed = gamedata.apply_prepared(&prepared, &build, CORE_LABEL);
+    let fixed = gamedata.apply_prepared(&prepared, build, CORE_LABEL);
     if fixed > 0 {
         crate::log::info(&format!("gamedata: {fixed} signature(s) fixed for CS2 build {build} (prepared by the supervisor from the feed)"));
     }
@@ -63,7 +64,7 @@ pub fn load_for_startup(paths: &Paths) -> GameData {
 /// fixes for this CS2 build; loaded on first use. None without one.
 pub fn for_plugin<'a>(core: &'a mut Core, key: &str) -> Option<&'a mut GameData> {
     if !core.plugin_gamedata.contains_key(key) {
-        let path = crate::state::paths().plugin_folder(key)?.join("gamedata.json");
+        let path = crate::state::paths().plugin_folder(key)?.join(csrs_build::plugin::GAMEDATA);
         if !path.is_file() {
             return None;
         }
@@ -72,7 +73,7 @@ pub fn for_plugin<'a>(core: &'a mut Core, key: &str) -> Option<&'a mut GameData>
             GameData::default()
         });
         let paths = crate::state::paths();
-        let fixed = gd.apply_prepared(&paths.cache.join(PREPARED_FILE), &cs2_build(&paths.root), key);
+        let fixed = gd.apply_prepared(&paths.cache.join(PREPARED_FILE), &paths.cs2_build, key);
         if fixed > 0 {
             crate::log::info(&format!("plugin '{key}' gamedata: {fixed} signature(s) fixed for this CS2 build (prepared by the supervisor)"));
         }

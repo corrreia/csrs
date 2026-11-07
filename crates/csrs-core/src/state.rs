@@ -92,6 +92,8 @@ pub struct Paths {
     pub cache: PathBuf,
     pub logs: PathBuf,
     pub backups: PathBuf,
+    /// The CS2 build id (`?` if unknown), read once from the game's files.
+    pub cs2_build: String,
 }
 
 impl Paths {
@@ -106,6 +108,7 @@ impl Paths {
             logs: instance.logs(),
             backups: instance.backups(),
             instance,
+            cs2_build: crate::gamedata::cs2_build(&install),
             root: install,
         }
     }
@@ -202,9 +205,17 @@ pub fn chat_command(name: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct PlayerInfo {
     pub name: String,
+    /// SteamID64; 0 for bots.
     pub steamid: u64,
     pub bot: bool,
     pub in_game: bool,
+}
+
+impl PlayerInfo {
+    /// A player as the engine names them: bots have no SteamID (`xuid` 0).
+    pub fn new(name: String, xuid: u64, in_game: bool) -> PlayerInfo {
+        PlayerInfo { name, steamid: xuid, bot: xuid == 0, in_game }
+    }
 }
 
 #[derive(Clone)]
@@ -218,6 +229,23 @@ pub struct Command {
     pub engine_handle: *mut c_void,
     pub min_args: u32,
     pub who: u32,
+}
+
+impl Command {
+    /// One of csrs's own commands (handled in `commands::builtin`).
+    pub fn host(permission: &str, usage: &str, description: &str, engine_handle: *mut c_void) -> Command {
+        Command {
+            plugin: None,
+            plugin_key: HOST.into(),
+            func: None,
+            permission: permission.into(),
+            usage: usage.into(),
+            description: description.into(),
+            engine_handle,
+            min_args: 0,
+            who: csrs_abi::WHO_ANY,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -254,7 +282,7 @@ pub struct Core {
     /// Plugins' own `gamedata.json`, loaded on first use (`gamedata::for_plugin`).
     pub plugin_gamedata: HashMap<String, GameData>,
     pub perms: PermissionEngine,
-    pub perms_mtime: Option<std::time::SystemTime>,
+    pub perms_file: csrs_util::fs::Watched,
     /// Why permissions.toml couldn't be read (at start or on the last reload):
     /// it may hold edits the engine doesn't have, so it isn't written over
     /// until it reads again.
@@ -290,7 +318,7 @@ pub struct Core {
     pub output_hooked: bool,
     /// command name → permission node overriding the plugin's (configs/command_overrides.toml).
     pub command_overrides: HashMap<String, String>,
-    pub overrides_mtime: Option<std::time::SystemTime>,
+    pub overrides_file: csrs_util::fs::Watched,
     /// Plugin settings that are console variables (crate::settings), by plugin.
     pub settings: HashMap<String, crate::settings::PluginSettings>,
 }
@@ -363,7 +391,7 @@ struct Persistent {
     values: HashMap<String, Vec<u8>>,
     /// Changed since store.json was written.
     dirty: bool,
-    /// store.json or its journal couldn't be read nor set aside: writing
+    /// store.json or its journal couldn't be read, or set aside: writing
     /// would destroy them, so changes stay in memory.
     read_only: bool,
     /// The last write (journal or store.json) failed: logged once until one works.
@@ -391,21 +419,15 @@ impl Persistent {
     }
 }
 
-/// Reads a store file that may not exist. One that can't be read or
-/// understood is set aside (never written over) and `Err` says what happened;
-/// `Ok(None)`: there is none.
+/// Reads a store file that may not exist (`Ok(None)`). One that can't be
+/// read or understood is never written over, and `Err` says what happened.
 fn read_aside<T>(key: &str, path: &Path, parse: impl FnOnce(&str) -> Option<T>) -> Result<Option<T>, String> {
-    let problem = match csrs_util::fs::read_existing(path) {
-        Ok(None) => return Ok(None),
-        Ok(Some(bytes)) => match String::from_utf8(bytes).ok().and_then(|t| parse(&t)) {
-            Some(v) => return Ok(Some(v)),
-            None => "could not be understood".to_string(),
-        },
-        Err(e) => format!("could not be read ({e})"),
-    };
-    match csrs_util::fs::set_aside(path, "corrupt") {
-        Ok(aside) => Err(format!("plugin '{key}': {} {problem}; kept as {}", path.display(), aside.display())),
-        Err(e) => Err(format!("plugin '{key}': {} {problem}, and moving it aside failed ({e}): the store is not written until it is fixed", path.display())),
+    use csrs_util::fs::Load;
+    match csrs_util::fs::load_or_set_aside(path, |b| std::str::from_utf8(b).ok().and_then(parse).ok_or_else(|| "could not be understood".to_string())) {
+        Load::Missing => Ok(None),
+        Load::Loaded(v) => Ok(Some(v)),
+        Load::SetAside { problem, aside } => Err(format!("plugin '{key}': {} {problem}; kept as {}", path.display(), aside.display())),
+        Load::Blocked(problem) => Err(format!("plugin '{key}': {} {problem}: the store is not written until it is fixed", path.display())),
     }
 }
 
@@ -416,8 +438,8 @@ impl Stores {
 
     /// A plugin's persistent store, loaded on first use: `store.json`, then the
     /// changes in `store.journal` made after it was last written. A file that
-    /// can't be read is set aside (never overwritten) and the newest backup
-    /// used; if it can't even be moved, the store stays in memory only.
+    /// can't be understood is set aside and the newest backup used; one that
+    /// can't be read (or moved) is left alone and the store stays in memory only.
     fn persistent(&mut self, key: &str) -> &mut Persistent {
         if !self.persistent.contains_key(key) {
             let store = self.load(key);
@@ -620,14 +642,14 @@ mod store_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A store.json that wasn't valid UTF-8 (a damaged disk block) read as an
-    /// empty store, and the next flush wrote that over it.
     #[test]
     fn commands_are_shown_with_the_configured_prefix_and_trigger() {
         let c = Config { command_prefix: "sv_".into(), chat_trigger: ".".into(), ..Config::default() };
         assert_eq!((c.console_command("menu"), c.chat_command("hud")), ("sv_menu".to_string(), ".hud".to_string()));
     }
 
+    /// A store.json that wasn't valid UTF-8 (a damaged disk block) read as an
+    /// empty store, and the next flush wrote that over it.
     #[test]
     fn a_damaged_store_is_never_written_over() {
         let dir = dir("damaged");

@@ -33,6 +33,9 @@ impl SourceKind {
 /// stores, `lang/` texts, `cfg/` files).
 pub const RUNTIME_DIRS: &[&str] = &["target", "data", "lang", "cfg"];
 
+/// A folder plugin's own gamedata (signatures and offsets), at the top of its folder.
+pub const GAMEDATA: &str = "gamedata.json";
+
 /// Entry source file of a folder plugin.
 pub fn folder_entry(dir: &Path) -> Option<PathBuf> {
     ["src/lib.rs", "plugin.rs", "lib.rs"].iter().map(|f| dir.join(f)).find(|p| p.is_file())
@@ -64,10 +67,16 @@ pub fn source_kind(path: &Path, key: &str) -> Option<SourceKind> {
 
 /// Every plugin in a `plugins/` folder: id → (path, kind). For one name a
 /// folder beats a prebuilt `.so`, which beats a single `.rs`.
-/// `plugins/disabled/` and dot files are skipped.
-pub fn discover(dir: &Path) -> HashMap<String, (PathBuf, SourceKind)> {
+/// `plugins/disabled/` and dot files are skipped. A missing folder has no
+/// plugins; any other read error is returned, so a passing EACCES or EMFILE
+/// never reads as "every plugin was removed".
+pub fn discover(dir: &Path) -> std::io::Result<HashMap<String, (PathBuf, SourceKind)>> {
     let mut out: HashMap<String, (PathBuf, SourceKind)> = HashMap::new();
-    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e),
+    };
     let rank = |k: SourceKind| match k {
         SourceKind::Folder | SourceKind::FolderSo => 3,
         SourceKind::So => 2,
@@ -85,7 +94,7 @@ pub fn discover(dir: &Path) -> HashMap<String, (PathBuf, SourceKind)> {
             out.insert(key, (path, kind));
         }
     }
-    out
+    Ok(out)
 }
 
 /// Plugin id of a path: the file or folder name without extension.
@@ -96,7 +105,7 @@ pub fn plugin_key(path: &Path) -> Option<String> {
 /// Does a change to this file (named `name`, `top`: at the top of the
 /// plugin's folder) mean the plugin must be built again?
 pub fn is_build_input(name: &str, top: bool) -> bool {
-    name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" || name.ends_with(".so") || (top && name == "gamedata.json")
+    name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" || name.ends_with(".so") || (top && name == GAMEDATA)
 }
 
 /// May the folder `name` (`top`: at the top of the plugin's folder) hold sources?
@@ -212,7 +221,7 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), "").unwrap();
         std::fs::create_dir_all(dir.join("disabled")).unwrap();
         std::fs::write(dir.join("disabled/d.rs"), "").unwrap();
-        let d = discover(&dir);
+        let d = discover(&dir).unwrap();
         assert_eq!(d["a"].1, SourceKind::Folder, "a folder beats a file of the same name");
         assert_eq!(d["b"].1, SourceKind::So, "a prebuilt .so beats a .rs of the same name");
         assert_eq!(d["c"].1, SourceKind::SingleFile);
@@ -220,6 +229,18 @@ mod tests {
         keys.sort();
         assert_eq!(keys, ["a", "b", "c"], "disabled/ and other files are skipped");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A read error on `plugins/` used to read as an empty folder, and the
+    /// build watcher then unloaded every plugin of a live server.
+    #[test]
+    fn discovery_errors_are_not_an_empty_folder() {
+        let dir = std::env::temp_dir().join(format!("csrs-discover-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(discover(&dir).unwrap().is_empty(), "a missing folder has no plugins");
+        std::fs::write(&dir, "").unwrap();
+        assert!(discover(&dir).is_err(), "a folder that can't be read is an error");
+        std::fs::remove_file(&dir).ok();
     }
 
     #[test]

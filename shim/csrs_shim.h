@@ -19,7 +19,7 @@ void rs_on_level_init(const char *map);
 void rs_on_level_shutdown(void);
 void rs_on_hibernation(bool hibernating);
 void rs_on_events_ready(void);
-bool rs_on_client_connect(int slot, const char *name, uint64_t xuid, const char *network_id);
+void rs_on_client_connect(int slot, const char *name, uint64_t xuid);
 void rs_on_client_put_in_server(int slot, const char *name, uint64_t xuid);
 void rs_on_client_disconnect(int slot, int reason);
 // Called for every console command dispatch (server console, rcon and clients).
@@ -109,7 +109,8 @@ bool shim_hook_check_transmit(int vtable_index, int slot_offset);
 bool shim_hook_take_damage(void *fn);
 bool shim_hook_fire_output(void *fn);
 
-// Voice: mode 0 = default, 1 = mute, 2 = always hear.
+// Voice: whether a receiver hears a sender (= csrs_abi::LISTEN_*).
+enum { CSRS_LISTEN_DEFAULT = 0, CSRS_LISTEN_MUTE = 1, CSRS_LISTEN_HEAR = 2 };
 void shim_voice_set_listen(int receiver, int sender, int mode);
 void shim_voice_set_muted(int sender, bool muted);
 void shim_voice_reset(int slot);
@@ -160,6 +161,9 @@ int shim_hud_capture(void *layout, int slot, int set);
 bool shim_hud_reset(void *layout, int slot);
 // Names interned on the layout: 0 panel ids, 1 class names, 2 dialog variable names.
 int shim_hud_count(void *layout, int which);
+// After drawing: marks the layout's networked fields the shim writes as changed
+// (vfunc_index: SetStateChanged from gamedata).
+void shim_hud_mark_changed(void *layout, int vfunc_index);
 
 #ifdef __cplusplus
 }

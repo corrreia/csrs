@@ -193,7 +193,8 @@ pub mod crash {
     pub fn parse(text: &str) -> Summary {
         let field = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)).map(str::trim).unwrap_or("").to_string();
         let mut plugin = field(PLUGIN);
-        if plugin.starts_with("none") {
+        // NO_PLUGIN, also as older cores worded it ("none (...)").
+        if plugin.starts_with("none (") {
             plugin.clear();
         }
         Summary { signal: field(SIGNAL), plugin }
@@ -256,6 +257,7 @@ mod tests {
         );
         assert_eq!(crash::parse(&text), crash::Summary { signal: "SIGSEGV (invalid memory access)".into(), plugin: "match".into() });
         assert_eq!(crash::parse(&format!("{} {}\n", crash::PLUGIN, crash::NO_PLUGIN)).plugin, "");
+        assert_eq!(crash::parse(&format!("{} nonesuch\n", crash::PLUGIN)).plugin, "nonesuch", "a plugin whose name starts with 'none'");
         let ours: Vec<&str> = crash::frames(&text).into_iter().filter(|(p, _)| crash::ours(p)).map(|(_, o)| o).collect();
         assert_eq!(ours, ["0x10", "0x30"]);
         assert_eq!(crash::time_of(&crash::file_name(17)), Some(17));

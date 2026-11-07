@@ -52,6 +52,39 @@ pub fn set_aside(path: &Path, why: &str) -> io::Result<PathBuf> {
     Ok(aside)
 }
 
+/// What [`load_or_set_aside`] found.
+#[derive(Debug, PartialEq)]
+pub enum Load<T> {
+    /// There is no file.
+    Missing,
+    Loaded(T),
+    /// The file couldn't be understood (`problem`) and now lies at `aside`:
+    /// the next write starts a new one.
+    SetAside { problem: String, aside: PathBuf },
+    /// The file couldn't be read, or couldn't be understood and moved away
+    /// (`problem`): it is still there and must not be written over.
+    Blocked(String),
+}
+
+/// Reads and parses a file that holds state. One that can't be understood
+/// is set aside ([`set_aside`], "corrupt"); one that can't be read is left
+/// where it is (the error may pass) and reported [`Load::Blocked`].
+pub fn load_or_set_aside<T>(path: &Path, parse: impl FnOnce(&[u8]) -> Result<T, String>) -> Load<T> {
+    let bytes = match read_existing(path) {
+        Ok(None) => return Load::Missing,
+        Ok(Some(bytes)) => bytes,
+        Err(e) => return Load::Blocked(format!("could not be read ({e})")),
+    };
+    let problem = match parse(&bytes) {
+        Ok(v) => return Load::Loaded(v),
+        Err(problem) => problem,
+    };
+    match set_aside(path, "corrupt") {
+        Ok(aside) => Load::SetAside { problem, aside },
+        Err(e) => Load::Blocked(format!("{problem}, and moving it aside failed ({e})")),
+    }
+}
+
 /// What identifies one version of a file cheaply: modification time and size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Stamp {
@@ -64,6 +97,40 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(path).ok()?;
     let modified_ns = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
     Some(Stamp { modified_ns, len: m.len() })
+}
+
+/// A file looked at again now and then: has it been written since the last look?
+#[derive(Debug, Clone)]
+pub struct Watched {
+    path: PathBuf,
+    stamp: Option<Stamp>,
+}
+
+impl Watched {
+    /// Watches `path` from the version there now.
+    pub fn new(path: PathBuf) -> Watched {
+        let stamp = stamp(&path);
+        Watched { path, stamp }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Written (or created) since the last look; a file that went away is no change.
+    pub fn changed(&mut self) -> bool {
+        let now = stamp(&self.path);
+        let changed = now.is_some() && now != self.stamp;
+        if changed {
+            self.stamp = now;
+        }
+        changed
+    }
+
+    /// The version there now is known (read or written just now): no change to report.
+    pub fn seen(&mut self) {
+        self.stamp = stamp(&self.path);
+    }
 }
 
 /// Where `program` is on `$PATH`, if it is.
@@ -111,6 +178,43 @@ mod tests {
         assert!(!p.exists());
         assert_eq!(std::fs::read(&aside).unwrap(), b"{bad");
         assert!(aside.file_name().unwrap().to_string_lossy().starts_with("store.json.corrupt-"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn loading_sets_aside_what_it_cant_understand() {
+        let d = dir("load");
+        let p = d.join("state.json");
+        let parse = |b: &[u8]| std::str::from_utf8(b).ok().and_then(|t| t.parse::<u32>().ok()).ok_or("not a number".to_string());
+        assert_eq!(load_or_set_aside(&p, parse), Load::Missing);
+        write_atomic(&p, b"7").unwrap();
+        assert_eq!(load_or_set_aside(&p, parse), Load::Loaded(7));
+        write_atomic(&p, b"seven").unwrap();
+        let Load::SetAside { problem, aside } = load_or_set_aside(&p, parse) else { panic!("set aside") };
+        assert_eq!(problem, "not a number");
+        assert!(!p.exists());
+        assert_eq!(std::fs::read(aside).unwrap(), b"seven");
+        // A folder in its place can't be read: left alone.
+        std::fs::create_dir_all(&p).unwrap();
+        assert!(matches!(load_or_set_aside(&p, parse), Load::Blocked(_)));
+        assert!(p.is_dir());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn watched_files_report_writes_once() {
+        let d = dir("watch");
+        let p = d.join("w.toml");
+        let mut w = Watched::new(p.clone());
+        assert!(!w.changed(), "not there");
+        write_atomic(&p, b"a").unwrap();
+        assert!(w.changed(), "created");
+        assert!(!w.changed(), "reported once");
+        write_atomic(&p, b"ab").unwrap();
+        w.seen();
+        assert!(!w.changed(), "our own write");
+        std::fs::remove_file(&p).unwrap();
+        assert!(!w.changed(), "gone");
         let _ = std::fs::remove_dir_all(d);
     }
 
