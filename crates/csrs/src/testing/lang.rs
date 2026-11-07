@@ -1,0 +1,193 @@
+//! Translation checks for a plugin's tests, the same for every plugin:
+//!
+//! - its `lang/*.toml` files read as flat tables of texts (a dotted key must
+//!   be quoted: `"action.kick" = "..."`), and every language has English's
+//!   keys, no others, and the same `{placeholders}` in each text (a misspelt
+//!   colour tag shows up here: only the tags of `colors::TAGS` are colours);
+//! - every action and view the plugin registers has its texts in every
+//!   language: `action.<name>`, `action.<name>.summary`, `group.<group>`,
+//!   `action.<name>.confirm` and `action.<name>.<param>`;
+//! - every key the sources use exists (string literals that start with one
+//!   of the plugin's key prefixes), in the plugin's files or the SDK's own.
+//!
+//! ```ignore
+//! #[test]
+//! fn translations() {
+//!     let t = TestServer::start();
+//!     csrs::testing::lang::check(&t, &[include_str!("plugin.rs"), include_str!("ui.rs")], &["msg_", "err_"]);
+//! }
+//! ```
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use super::TestServer;
+
+/// A plugin's translation files: English first, then the others by name.
+pub struct Lang {
+    pub languages: Vec<(String, BTreeMap<String, String>)>,
+}
+
+impl Lang {
+    /// Reads `lang/*.toml` in the plugin's folder.
+    ///
+    /// # Panics
+    /// Without `lang/en.toml`, or with a file that isn't a flat table of texts.
+    pub fn of(t: &TestServer) -> Lang {
+        Lang::read(&t.run(|ctx| ctx.plugin_dir()).join("lang"))
+    }
+
+    /// Reads the `*.toml` files of a folder (see [`Lang::of`]).
+    pub fn read(dir: &Path) -> Lang {
+        let mut languages = Vec::new();
+        let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "toml")) {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let table: BTreeMap<String, String> =
+                toml::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat table of texts (quote dotted keys): {e}", path.display()));
+            languages.push((name, table));
+        }
+        languages.sort_by_key(|(name, _)| (name != "en", name.clone()));
+        assert!(languages.first().is_some_and(|(n, _)| n == "en"), "{}: no en.toml", dir.display());
+        Lang { languages }
+    }
+
+    fn english(&self) -> &BTreeMap<String, String> {
+        &self.languages[0].1
+    }
+
+    /// Every language has English's keys, no others, and the same placeholders.
+    pub fn parity_problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let en = self.english();
+        for (name, table) in &self.languages[1..] {
+            for k in en.keys().filter(|k| !table.contains_key(*k)) {
+                out.push(format!("{name}: missing {k}"));
+            }
+            for k in table.keys().filter(|k| !en.contains_key(*k)) {
+                out.push(format!("{name}: {k} is not in en"));
+            }
+            for (k, v) in table {
+                if let Some(e) = en.get(k)
+                    && placeholders(e) != placeholders(v)
+                {
+                    out.push(format!("{name}: placeholders of {k} differ from en: {:?} vs {:?}", placeholders(v), placeholders(e)));
+                }
+            }
+        }
+        out
+    }
+
+    /// The keys every action and view needs, missing in some language.
+    pub fn action_problems(&self, t: &TestServer) -> Vec<String> {
+        let specs = t.run(|ctx| crate::private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).collect::<Vec<_>>());
+        let mut want = BTreeSet::new();
+        for s in specs {
+            want.insert(format!("action.{}", s.name));
+            want.insert(format!("action.{}.summary", s.name));
+            if !s.group.is_empty() {
+                want.insert(format!("group.{}", s.group));
+            }
+            if !s.confirm.is_empty() {
+                want.insert(format!("action.{}.confirm", s.name));
+            }
+            for p in &s.params {
+                want.insert(format!("action.{}.{}", s.name, p.name));
+            }
+        }
+        self.missing(want.iter().map(String::as_str))
+    }
+
+    /// `keys` missing in some language.
+    pub fn missing<'k>(&self, keys: impl IntoIterator<Item = &'k str>) -> Vec<String> {
+        let mut out = Vec::new();
+        for k in keys {
+            for (name, table) in &self.languages {
+                if !table.contains_key(k) {
+                    out.push(format!("{name}: missing {k}"));
+                }
+            }
+        }
+        out
+    }
+
+    /// Keys the sources use (string literals starting with one of
+    /// `prefixes`) that neither English nor the SDK's own texts have.
+    pub fn unknown_keys_in(&self, sources: &[&str], prefixes: &[&str]) -> Vec<String> {
+        let builtin: BTreeSet<&str> = crate::i18n::builtin_keys().collect();
+        let mut out = BTreeSet::new();
+        for src in sources {
+            for lit in src.split('"').skip(1).step_by(2) {
+                let looks_like_key = lit.len() > 3
+                    && !lit.ends_with('_')
+                    && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    && prefixes.iter().any(|p| lit.starts_with(p));
+                if looks_like_key && !self.english().contains_key(lit) && !builtin.contains(lit) {
+                    out.insert(format!("en: missing {lit} (used in the sources)"));
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+}
+
+/// The `{names}` in a text that aren't colour tags.
+pub fn placeholders(text: &str) -> BTreeSet<String> {
+    text.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !crate::colors::is_tag(p)).collect()
+}
+
+/// Every check above at once: panics listing every problem.
+pub fn check(t: &TestServer, sources: &[&str], key_prefixes: &[&str]) {
+    let lang = Lang::of(t);
+    let mut problems = lang.parity_problems();
+    problems.extend(lang.action_problems(t));
+    problems.extend(lang.unknown_keys_in(sources, key_prefixes));
+    assert!(problems.is_empty(), "translations:\n  {}", problems.join("\n  "));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lang_dir(files: &[(&str, &str)]) -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("csrs-lang-check-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn languages_must_agree() {
+        let dir = lang_dir(&[
+            ("en.toml", "hi = \"{green}Hi{default} {name}\"\nbye = \"Bye\"\n\"action.kick\" = \"Kick\"\n"),
+            ("pt.toml", "hi = \"{gren}Olá{default} {nome}\"\nextra = \"x\"\n\"action.kick\" = \"Expulsar\"\n"),
+        ]);
+        let lang = Lang::read(&dir);
+        assert_eq!(lang.languages[0].0, "en");
+        let p = lang.parity_problems();
+        assert!(p.iter().any(|x| x == "pt: missing bye"), "{p:?}");
+        assert!(p.iter().any(|x| x == "pt: extra is not in en"), "{p:?}");
+        assert!(p.iter().any(|x| x.starts_with("pt: placeholders of hi")), "a misspelt colour and a renamed placeholder: {p:?}");
+        assert_eq!(placeholders("{green}{n} of {total}{default}"), ["n".to_string(), "total".to_string()].into());
+        assert_eq!(lang.missing(["action.kick", "action.ban"]), ["en: missing action.ban", "pt: missing action.ban"]);
+    }
+
+    #[test]
+    fn keys_in_the_sources() {
+        let dir = lang_dir(&[("en.toml", "msg_hi = \"Hi\"\n")]);
+        let lang = Lang::read(&dir);
+        let src = r#"ctx.tell(p, "msg_hi", &[]); ctx.tell(p, "msg_gone", &[]); let k = "msg_"; ctx.tr("round_full", &[]); "Msg_Not_A_Key""#;
+        assert_eq!(lang.unknown_keys_in(&[src], &["msg_", "round_"]), ["en: missing msg_gone (used in the sources)"], "the SDK's own texts count");
+    }
+
+    #[test]
+    #[should_panic(expected = "quote dotted keys")]
+    fn dotted_keys_are_quoted() {
+        Lang::read(&lang_dir(&[("en.toml", "action.kick = \"Kick\"\n")]));
+    }
+}
