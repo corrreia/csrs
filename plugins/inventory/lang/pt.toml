@@ -8,6 +8,7 @@ auto_updated = "{green}O teu equipamento mudou{default} — aplicado."
 spray_cooldown = "{red}Espera {secs}s{default} antes de voltar a fazer spray."
 spray_none = "Não tens nenhum graffiti equipado (equipa um no site)."
 spray_blocked = "Não dá para fazer spray aqui — aponta para uma parede próxima."
+spray_failed = "Não foi possível fazer o spray."
 
 # Toasts do UI (texto simples)
 ui_toast_skins = "Equipamento atualizado"
@@ -51,5 +52,4 @@ loadout_graffiti = "grafiti"
 loadout_none = "nenhum"
 wscheck_title = "Equipamento de {steamid}"
 wscheck_failed = "{red}Não foi possível carregar o equipamento de {steamid}{default} ({error})."
-only_players = "Só jogadores podem fazer isto."
 wscheck_fetching = "A buscar o equipamento de {steamid}…"

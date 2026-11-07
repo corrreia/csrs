@@ -447,7 +447,8 @@ fn apply(view: CEconItemView, item: &Item, slot: i32, steamid: u64, fresh_id: bo
         view.set_item_id_low((id & 0xFFFF_FFFF) as u32);
         view.set_item_id_high((id >> 32) as u32);
     }
-    view.set_account_id((steamid & 0xFFFF_FFFF) as u32);
+    // The account id is the SteamID64's low half (`Player::account_id`).
+    view.set_account_id(steamid as u32);
     let quality = if slot == SLOT_MELEE { 3 } else if item.stattrak.is_some_and(|s| s >= 0) { 9 } else { 4 };
     view.set_entity_quality(quality);
     if let Some(name) = &item.nametag {
