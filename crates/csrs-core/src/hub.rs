@@ -458,7 +458,7 @@ fn offered(slot: i32, costs: &mut Costs) -> Vec<(String, MenuEntry)> {
         let Some(reply) = reply else { continue };
         match rmp_serde::from_slice::<Vec<MenuEntry>>(&reply) {
             Ok(list) => out.extend(list.into_iter().map(|e| (key.clone(), e))),
-            Err(e) => crate::log::line("warn", &key, &format!("bad menu entries: {e}")),
+            Err(e) => crate::log::line(crate::log::Level::Warning, &key, &format!("bad menu entries: {e}")),
         }
     }
     out
@@ -870,10 +870,10 @@ fn chat_pick(slot: i32, a: &Action) {
 pub fn host_click(slot: i32, plugin: &str, a: &Action) {
     let action = match HostAction::decode(a) {
         Ok(h) => resolve_self(plugin, h),
-        Err(e) => return crate::log::line("warn", plugin, &format!("bad button {}: {e}", a.handler)),
+        Err(e) => return crate::log::line(crate::log::Level::Warning, plugin, &format!("bad button {}: {e}", a.handler)),
     };
     if plugin != HOST && !action.may_be_drawn_by(plugin) {
-        return crate::log::line("warn", plugin, &format!("button {} refused: a plugin's button may only run its own actions, groups and tiles, or move around the menu", a.handler));
+        return crate::log::line(crate::log::Level::Warning, plugin, &format!("button {} refused: a plugin's button may only run its own actions, groups and tiles, or move around the menu", a.handler));
     }
     if crate::flow::click(slot, &action) {
         return;

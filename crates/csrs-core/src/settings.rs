@@ -160,7 +160,7 @@ pub fn preload(core: &mut Core) {
 pub fn adopt(key: &str) {
     let specs = crate::dispatch::call_export(key, SETTINGS_EXPORT, &[], -1).and_then(|reply| {
         rmp_serde::from_slice::<Vec<SettingSpec>>(&reply)
-            .inspect_err(|e| crate::log::line("warning", key, &format!("its settings list can't be read ({e}); settings are guessed from config.toml")))
+            .inspect_err(|e| crate::log::line(crate::log::Level::Warning, key, &format!("its settings list can't be read ({e}); settings are guessed from config.toml")))
             .ok()
     });
     with_core(|core| {
