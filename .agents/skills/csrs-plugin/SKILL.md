@@ -44,7 +44,7 @@ the primitives you use. This file is the map and the rules.
 | timers | `ctx.schedule_in` / `schedule_every` with a handler **name** and a payload; they survive reloads; `ctx.keep_timer(key, ..)` / `cancel_kept_timer(key)` for one you stop later | "State" |
 | plugin-to-plugin | `#[export] fn x(ctx, req) -> Result<R>` and `ctx.call::<Req, R>("other", "x", &req)`, which fails quietly when the other plugin is missing. Declare it as an optional dependency | "ConVars and plugin-to-plugin calls" |
 | game modes | `#[action(mode)]`, the `mode_active` / `mode_busy` / `mode_stop` exports, `csrs::modes::take_over` / `active`; the lifecycle helpers `modes::{is_on, set_on, require_on, map_started, reapplying, map_ready, on_map, unloading_while_on}`; `MenuEntry::mode()` (hidden while another mode is busy) | "The `!menu` hub", "Shared building blocks" |
-| shared building blocks | `csrs::{cfgfile, weapons, spawns, teams, bombmode, timer, grenades, maps, rng, pawns, gamerules, mapfile, glob, respawn, stats}`: use them instead of writing your own; layer plugins `ranks` (stats, ratings) and `rtv` (votes) for shared state | "Shared building blocks" |
+| shared building blocks | `csrs::{side, cfgfile, weapons, guns, bomb, bombmode, spawns, teams, timer, grenades, maps, rng, pawns, gamerules, mapfile, glob, respawn, stats, vote}`: use them instead of writing your own; layer plugins `ranks` (ratings across modes) and `rtv` (the server's one map vote) only for shared state | "Shared building blocks" |
 | translations | `lang/en.toml` + `lang/pt.toml`, `ctx.t(Some(p), "key", &[("name", v)])`, `ctx.tr` (the caller's language), `ctx.tell` / `announce` / `announce_except` (humans, each in their language), colour tags `{green}` | "Menus, translations, colours" |
 | the supervisor | `ctx.server().start()` (why this process started, including after a crash), `hold` / `release` (no planned restart mid-match), `restart(When::Empty, ..)`, `#[on_restart_notice]`, `ctx.events().publish(kind, json)` (extensions see `<plugin>.<kind>`) | "The server: restarts, holds, notices, events" |
 | game access | `ctx.players()`, `ctx.targets("@ct")`, `Player`, `Pawn`, `Controller`, entities, `csrs::schema` typed classes (offsets by name at runtime), `entity.script_function("Name")` | "Game access", "Generated classes" |
@@ -84,10 +84,12 @@ the primitives you use. This file is the map and the rules.
   mode plugins may share a name and the running mode gets it, so use the
   names players know instead of prefixing them.
 - **Shared logic is a layer, not a copy.** When two plugins need the same
-  thing (a timer, spawn sets, team balance, loadouts, map votes, player
-  stats), it lives in one plugin that exports it, and the others declare it
-  as a dependency and `ctx.call` it. Look for an existing layer before writing
-  your own.
+  logic (timers, spawn sets, team balance, loadouts, votes, session stats),
+  it goes in an SDK module (`csrs::…`) both use. Only shared *state* (one
+  rating per player across modes, the server's one map vote) lives in a
+  layer plugin (`ranks`, `rtv`) that exports it; the others declare it as a
+  dependency and `ctx.call` it. Look for an existing module or layer before
+  writing your own.
 - **Credit what inspired you.** The plugin's README names the plugins it is
   modelled on (project, author, link, licence), and so does a line in the
   doc comment at the top of `plugin.rs`.

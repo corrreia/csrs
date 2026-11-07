@@ -60,10 +60,6 @@ impl Stats {
         Stats { name: name.into(), points, first_seen: now, last_seen: now, ..Default::default() }
     }
 
-    pub fn kd(&self) -> f64 {
-        csrs::stats::kd(self.kills, self.deaths)
-    }
-
     pub fn hs_percent(&self) -> u32 {
         csrs::stats::hs_percent(self.headshots, self.kills)
     }
@@ -673,9 +669,7 @@ mod tests {
     #[test]
     fn ratios() {
         let s = Stats { kills: 10, deaths: 4, headshots: 3, ..Default::default() };
-        assert_eq!(s.kd(), 2.5);
         assert_eq!(s.hs_percent(), 30);
-        assert_eq!(Stats { kills: 3, ..Default::default() }.kd(), 3.0);
         assert_eq!(Stats::default().hs_percent(), 0);
     }
 
