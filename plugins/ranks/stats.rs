@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use csrs::prelude::*;
-use csrs::timer::unix_now;
+use csrs::time::unix_now;
 
 use crate::config::{self, RankDef};
 
@@ -384,11 +384,18 @@ pub fn flush(ctx: &Ctx, online: &HashSet<u64>) -> usize {
             if known.len() != before {
                 let mut list: Vec<&String> = known.iter().collect();
                 list.sort();
-                let _ = ctx.store().set(K_SCOPES, &list);
+                store_set(ctx, K_SCOPES, &list);
             }
         }
     });
     written
+}
+
+/// Writes one store key; a failure is logged.
+fn store_set<T: Serialize + ?Sized>(ctx: &Ctx, key: &str, value: &T) {
+    if let Err(e) = ctx.store().set(key, value) {
+        error!("ranks: could not save {key}: {}", e.message());
+    }
 }
 
 fn known_scopes<'a>(ctx: &Ctx, cache: &'a mut Cache) -> &'a mut HashSet<String> {
@@ -465,7 +472,7 @@ pub fn remove_player(ctx: &Ctx, sid: u64) -> bool {
             if let Some(i) = index.iter().position(|e| e.0 == sid) {
                 index.remove(i);
                 found = true;
-                let _ = ctx.store().set(&index_key(scope), index);
+                store_set(ctx, &index_key(scope), index);
             }
         }
         found
@@ -526,7 +533,7 @@ pub fn wipe_scope(ctx: &Ctx, scope: &str, online: &HashSet<u64>) -> (usize, Vec<
         if known.remove(scope) {
             let mut list: Vec<&String> = known.iter().collect();
             list.sort();
-            let _ = ctx.store().set(K_SCOPES, &list);
+            store_set(ctx, K_SCOPES, &list);
         }
         (had, sids)
     })
@@ -569,7 +576,7 @@ pub fn put_records(ctx: &Ctx, scope: &str, records: Vec<(u64, Stats)>) {
     with(|cache| {
         let sc = cache.scopes.entry(scope.into()).or_default();
         for (sid, s) in records.into_iter().filter(|(sid, _)| *sid != 0) {
-            let _ = ctx.store().set(&key(scope, sid), &s);
+            store_set(ctx, &key(scope, sid), &s);
             if let Some(cached) = sc.stats.get_mut(&sid) {
                 *cached = s;
             } else {
@@ -582,12 +589,12 @@ pub fn put_records(ctx: &Ctx, scope: &str, records: Vec<(u64, Stats)>) {
             sc.doomed.remove(&sid);
         }
         let index = sc.index(ctx, scope);
-        let _ = ctx.store().set(&index_key(scope), index);
+        store_set(ctx, &index_key(scope), index);
         let known = known_scopes(ctx, cache);
         if known.insert(scope.to_string()) {
             let mut list: Vec<&String> = known.iter().collect();
             list.sort();
-            let _ = ctx.store().set(K_SCOPES, &list);
+            store_set(ctx, K_SCOPES, &list);
         }
     });
 }

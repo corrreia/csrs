@@ -1,20 +1,14 @@
 //! The plugin against the fake server: scoring, ELO, ranks, the top list,
 //! batched saves, the exports, admin actions, and the translations.
 
-use std::collections::BTreeSet;
-
 use csrs::prelude::*;
 use csrs::testing::TestServer;
 
 use crate::stats::Stats;
 
-fn setting(name: &str) -> String {
-    csrs::manifest::setting_convar(&std::env::var("CSRS_PLUGIN_KEY").unwrap_or_else(|_| "plugin".into()), name)
-}
-
 /// What a cfg file or the console does to a setting.
 fn set(t: &TestServer, name: &str, value: &str) {
-    t.set_convar(&setting(name), value); // csrs-check: ignore
+    t.set_convar(&csrs::manifest::setting_convar(&t.key(), name), value); // csrs-check: ignore
 }
 
 fn kill(t: &TestServer, attacker: Player, victim: Player, headshot: bool) {
@@ -462,85 +456,25 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 // Translations
 // ---------------------------------------------------------------------------
 
-/// `key = "value"` pairs of a flat translation file (keys may be quoted).
-fn entries(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| {
-            let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-            assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-            (k.trim().trim_matches('"').to_string(), v.to_string())
-        })
-        .collect()
-}
-
-const COLOURS: [&str; 18] = ["default", "white", "darkred", "team", "green", "olive", "lime", "red", "grey", "gray", "yellow", "silver", "blue", "darkblue", "bluegrey", "magenta", "lightred", "gold"];
-
-fn placeholders(v: &str) -> BTreeSet<String> {
-    v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-}
-
 #[test]
-fn translations_match() {
-    let en = entries(include_str!("lang/en.toml"));
-    let pt = entries(include_str!("lang/pt.toml"));
-    let keys = |v: &[(String, String)]| v.iter().map(|e| e.0.clone()).collect::<BTreeSet<_>>();
-    assert_eq!(keys(&en), keys(&pt));
-    assert_eq!(keys(&en).len(), en.len(), "duplicate keys");
-    for (k, v) in &en {
-        let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-        assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-    }
-    // Values are plain TOML strings: only the escapes TOML knows, no stray quotes.
-    for (k, v) in en.iter().chain(pt.iter()) {
-        let inner = &v[1..v.len() - 1];
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                assert!(matches!(chars.next(), Some('n' | '"' | '\\' | 't')), "bad escape in {k}");
-            } else {
-                assert!(c != '"', "unescaped quote in {k}");
-            }
-        }
-    }
-}
-
-/// Every key the code looks up exists in English, and every default rank and
-/// colour has one.
-#[test]
-fn keys_used_exist() {
-    let en: BTreeSet<String> = entries(include_str!("lang/en.toml")).into_iter().map(|e| e.0).collect();
+fn translations() {
+    let t = TestServer::start();
     let sources = [include_str!("actions.rs"), include_str!("game.rs"), include_str!("text.rs"), include_str!("exports.rs"), include_str!("plugin.rs")];
-    let prefixes = ["ui_", "ok_", "hub_", "view_", "rank_", "reason_", "points_", "place", "next_rank", "round_summary", "you_", "bad_", "import_"];
-    let mut missing = Vec::new();
-    for src in sources {
-        for (i, _) in src.match_indices('"') {
-            let rest = &src[i + 1..];
-            let Some(end) = rest.find('"') else { continue };
-            let lit = &rest[..end];
-            let is_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
-            if is_key && !en.contains(lit) && !lit.ends_with('_') {
-                missing.push(lit.to_string());
-            }
-        }
-    }
-    missing.sort();
-    missing.dedup();
-    // Literals that look like keys but aren't: event kinds, handlers.
-    missing.retain(|m| !["rank_up", "rank_down", "rank_id", "rank_name", "ranks_flush", "points_kill"].contains(&m.as_str()));
-    assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
-    let d = crate::config::Settings::default();
-    for r in &d.ranks {
-        assert!(en.contains(&format!("rank_{}", r.id)), "rank_{} missing", r.id);
-        if !r.color.is_empty() {
-            assert!(COLOURS.contains(&r.color.trim_matches(['{', '}'])), "colour {}", r.color);
-        }
-    }
-    // Every action and view has a title and summary.
-    for name in ["rank", "ranks", "top", "stats", "ranks_reset", "ranks_resetscope", "ranks_resetall", "ranks_export", "ranks_import"] {
-        for k in [format!("action.{name}"), format!("action.{name}.summary")] {
-            assert!(en.contains(&k), "{k} missing");
-        }
+    // Not "rank_" or "points_" alone: event kinds ("rank_up"), handlers and settings start so too.
+    let prefixes = [
+        "ui_", "ok_", "hub_", "view_", "rank_up_", "rank_down_", "rank_line", "rank_unranked", "reason_", "points_gain", "points_loss", "place", "next_rank", "round_summary",
+        "you_", "bad_", "import_",
+    ];
+    csrs::testing::lang::check(&t, &sources, &prefixes);
+}
+
+/// Every default rank has its name and a colour chat knows.
+#[test]
+fn default_ranks_are_translated() {
+    let t = TestServer::start();
+    let lang = csrs::testing::lang::Lang::of(&t);
+    for r in &crate::config::Settings::default().ranks {
+        assert!(lang.missing([format!("rank_{}", r.id).as_str()]).is_empty(), "rank_{} missing", r.id);
+        assert!(r.color.is_empty() || csrs::colors::is_tag(r.color.trim_matches(['{', '}'])), "colour {}", r.color);
     }
 }
