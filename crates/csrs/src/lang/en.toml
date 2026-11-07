@@ -1,10 +1,16 @@
-# The guns menu (csrs::guns). A plugin's own lang/en.toml overrides any of these.
+# The SDK's own texts: the guns menu (csrs::guns), round types
+# (weapons::alloc::RoundType::key) and action refusals (csrs::action).
+# A plugin's own lang/en.toml overrides any of these.
+
+# Round types
+round_pistol = "Pistol round"
+round_force = "Half buy"
+round_full = "Full buy"
+
+# The guns menu
 guns_title = "Guns"
 guns_side_t = "Terrorist"
 guns_side_ct = "Counter-Terrorist"
-guns_round_pistol = "Pistol round"
-guns_round_force = "Half buy"
-guns_round_full = "Full buy"
 guns_primary = "Primary"
 guns_pistol = "Pistol"
 guns_slot = "{round} · {slot}"

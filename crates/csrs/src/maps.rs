@@ -583,6 +583,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn safe_map_names() {
+        assert_eq!(safe_name("surf_beginner"), "surf_beginner");
+        assert_eq!(safe_name("workshop/3070/Surf_Kitsune"), "surf_kitsune");
+        assert_eq!(safe_name("a b.c"), "a_b_c");
+        assert_eq!(safe_name(".."), "__");
+        assert_eq!(safe_name(""), "unknown");
+    }
+
+    #[test]
     fn map_name_from_a_vpk_tree() {
         // ext / path / file, each list ending with an empty string; 18 bytes of
         // entry data (preload size at +4) and the preload bytes after each file.

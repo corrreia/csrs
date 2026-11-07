@@ -876,6 +876,10 @@ pub fn give(p: Player, l: &Loadout) -> bool {
 /// The item definition index of a weapon entity (see the module docs for why
 /// not its class name).
 pub fn def_of(weapon: Entity) -> Option<u16> {
+    if !weapon.classname().starts_with("weapon_") {
+        return None;
+    }
+    // SAFETY: weapon_* entities are CBasePlayerWeapon, a CEconEntity.
     let econ = unsafe { CEconEntity::from_entity(weapon) };
     econ.attribute_manager().and_then(|m| m.item()).map(|v| v.item_definition_index()).filter(|d| *d != 0)
 }

@@ -1,10 +1,16 @@
-# O menu de armas (csrs::guns). O lang/pt.toml de um plugin substitui qualquer uma destas.
+# Os textos do próprio SDK: o menu de armas (csrs::guns), os tipos de ronda
+# (weapons::alloc::RoundType::key) e as recusas de ações (csrs::action).
+# O lang/pt.toml de um plugin substitui qualquer um destes.
+
+# Tipos de ronda
+round_pistol = "Ronda de pistolas"
+round_force = "Meia compra"
+round_full = "Compra completa"
+
+# O menu de armas
 guns_title = "Armas"
 guns_side_t = "Terrorista"
 guns_side_ct = "Contra-Terrorista"
-guns_round_pistol = "Ronda de pistolas"
-guns_round_force = "Meia compra"
-guns_round_full = "Compra completa"
 guns_primary = "Principal"
 guns_pistol = "Pistola"
 guns_slot = "{round} · {slot}"

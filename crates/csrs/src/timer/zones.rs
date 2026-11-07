@@ -465,6 +465,15 @@ pub struct ZoneFile {
     pub zones: Vec<BoxZone>,
 }
 
+/// The zone files' folder in the plugin's files.
+pub const ZONES_FOLDER: &str = "zones";
+
+impl crate::mapfile::MapFile for ZoneFile {
+    fn from_toml(text: &str, _map: &str) -> Result<ZoneFile, String> {
+        ZoneFile::parse(text)
+    }
+}
+
 impl ZoneFile {
     /// Reads the TOML text of a zone file.
     pub fn parse(text: &str) -> Result<ZoneFile, String> {
@@ -472,15 +481,13 @@ impl ZoneFile {
     }
 
     /// The TOML text, `header` as leading `#` comments.
-    pub fn to_toml(&self, header: &str) -> String {
-        let body = toml::to_string(self).unwrap_or_default();
-        let head: String = header.lines().map(|l| format!("# {l}\n")).collect();
-        format!("{head}{body}")
+    pub fn to_toml(&self, header: &str) -> Result<String, String> {
+        crate::mapfile::to_toml(self, header)
     }
 
     /// The file's name in the plugin's files: `zones/<safe map>.toml`.
     pub fn path(map: &str) -> String {
-        format!("zones/{}.toml", super::safe_map(map))
+        crate::mapfile::file_name(ZONES_FOLDER, map)
     }
 
     /// Whether the map's entity zones count, given the server-wide setting.
@@ -655,7 +662,7 @@ mod tests {
         f.set_start(Track::Main, v(4.0, 5.0, 6.0), v(0.0, 90.0, 0.0));
         assert_eq!(f.starts.len(), 1);
         assert!(!f.entities_enabled(true), "a drawn start replaces the map's entities");
-        let text = f.to_toml("Zones for surf_test");
+        let text = f.to_toml("Zones for surf_test").unwrap();
         assert!(text.starts_with("# Zones for surf_test\n"));
         assert!(text.contains("min = [21.0, 21.0, 21.0]"), "corners are arrays: {text}");
         let back = ZoneFile::parse(&text).unwrap();

@@ -33,8 +33,40 @@
 //!
 //! Its menu tile that starts the mode is `MenuEntry::mode()` (the shared "Game
 //! mode" folder).
+//!
+//! The lifecycle every mode plugin follows has helpers too: the mode's on/off
+//! flag ([`is_on`], [`set_on`]), a map start ([`map_started`]: a running mode
+//! applies its settings again after the map's own configs, [`REAPPLY_DELAY`]
+//! later, or leaves) and an unload ([`unloading_while_on`]: a plugin that
+//! really goes away leaves its mode first).
+//!
+//! ```ignore
+//! #[on_map_start]
+//! fn map_started(ctx: &mut Ctx) -> Result<()> {
+//!     if modes::map_started(ctx, settings(ctx).keep_on_map_change, "reapply")? == MapStart::Leave {
+//!         leave(ctx);
+//!     }
+//!     Ok(())
+//! }
+//!
+//! #[handler]
+//! fn reapply(ctx: &mut Ctx) {
+//!     if modes::reapplying(ctx) {
+//!         run_enter_cfg(ctx);
+//!     }
+//! }
+//!
+//! #[on_unload]
+//! fn unloading(ctx: &mut Ctx) {
+//!     if modes::unloading_while_on(ctx) {
+//!         leave(ctx);
+//!     }
+//! }
+//! ```
 
-use crate::Ctx;
+use std::time::Duration;
+
+use crate::{Ctx, TimerId};
 use csrs_abi::manifest::STATE_LOADED;
 
 /// Export names of the convention.
@@ -63,12 +95,18 @@ fn ask(query: u32, me: &str) -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 
-/// Ends every other mode that isn't busy (`mode_stop`). Plugins without the
-/// exports are not modes and are left alone.
+/// Ends every other running mode that isn't busy (`mode_stop`). Plugins
+/// without `mode_active` are not modes and are left alone.
 pub fn stop_others(ctx: &Ctx, me: &str, reason: &str) {
     for k in others(ctx, me) {
-        // Not a mode (no `mode_stop`) or it failed: either way nothing to undo.
-        let _: crate::Result<bool> = ctx.call(&k, STOP, &reason.to_string());
+        if !ctx.call::<(), bool>(&k, ACTIVE, &()).unwrap_or(false) {
+            continue;
+        }
+        match ctx.call::<String, bool>(&k, STOP, &reason.to_string()) {
+            Ok(true) => {}
+            Ok(false) => crate::info!("{k} did not stop its mode"),
+            Err(e) => crate::warn!("asking {k} to stop its mode: {}", e.message()),
+        }
     }
 }
 
@@ -80,4 +118,81 @@ pub fn take_over(ctx: &Ctx, me: &str, reason: &str) -> Result<(), String> {
     }
     stop_others(ctx, me, reason);
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The lifecycle
+// ---------------------------------------------------------------------------
+
+/// The `ctx.kv()` flag a mode plugin keeps while its mode is on.
+pub const ACTIVE_KEY: &str = "active";
+/// Where the pending re-apply after a map start is kept.
+const REAPPLY_KEY: &str = "mode_reapply_timer";
+
+/// How long after a map starts a running mode applies its settings again:
+/// the map's own configs (`gamemode_*.cfg`, the map's cfg) run first and
+/// would undo them.
+pub const REAPPLY_DELAY: Duration = Duration::from_secs(3);
+
+/// Whether this plugin's mode is on ([`ACTIVE_KEY`]).
+pub fn is_on(ctx: &Ctx) -> bool {
+    ctx.kv().get::<bool>(ACTIVE_KEY).unwrap_or(false)
+}
+
+/// Turns this plugin's mode on or off (off also drops a pending re-apply).
+pub fn set_on(ctx: &Ctx, on: bool) -> crate::Result<()> {
+    if !on {
+        cancel_reapply(ctx);
+    }
+    ctx.kv().set(ACTIVE_KEY, &on)
+}
+
+/// What [`map_started`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapStart {
+    /// The mode is off: nothing to do.
+    Off,
+    /// The mode stays on: the re-apply handler runs after [`REAPPLY_DELAY`].
+    Reapply,
+    /// The mode doesn't stay on across maps: leave it now.
+    Leave,
+}
+
+/// For `#[on_map_start]`: while the mode is on and `keep` (it stays on across
+/// maps), schedules `#[handler] fn <reapply>(ctx)` for [`REAPPLY_DELAY`]
+/// later (it calls [`reapplying`]); without `keep` the plugin should leave
+/// its mode ([`MapStart::Leave`]).
+pub fn map_started(ctx: &Ctx, keep: bool, reapply: &str) -> crate::Result<MapStart> {
+    if !is_on(ctx) {
+        return Ok(MapStart::Off);
+    }
+    if !keep {
+        return Ok(MapStart::Leave);
+    }
+    cancel_reapply(ctx);
+    let id = ctx.schedule_in_map(REAPPLY_DELAY, reapply, &())?;
+    ctx.kv().set(REAPPLY_KEY, &id)?;
+    Ok(MapStart::Reapply)
+}
+
+/// In the re-apply handler: forgets the pending re-apply; true if the mode is
+/// still on (apply its settings again).
+pub fn reapplying(ctx: &Ctx) -> bool {
+    ctx.kv().remove(REAPPLY_KEY);
+    is_on(ctx)
+}
+
+/// Cancels a pending re-apply (the mode is ending).
+pub fn cancel_reapply(ctx: &Ctx) {
+    if let Some(id) = ctx.kv().get::<TimerId>(REAPPLY_KEY) {
+        ctx.cancel(id);
+        ctx.kv().remove(REAPPLY_KEY);
+    }
+}
+
+/// For `#[on_unload]`: the plugin really goes away (not a hot reload, not the
+/// server shutting down, when the game world may be gone) while its mode is
+/// on: leave the mode now, so the server isn't left in it.
+pub fn unloading_while_on(ctx: &Ctx) -> bool {
+    !ctx.is_reload() && !ctx.is_shutdown() && is_on(ctx)
 }

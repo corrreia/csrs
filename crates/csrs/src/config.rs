@@ -339,6 +339,15 @@ fn with_convars<T: Config>(ctx: &Ctx, plugin: &str, mut full: toml::Table) -> to
     full
 }
 
+/// Logs `message` as a warning the first time it comes up (a broken file is
+/// read on every lookup until it is fixed).
+pub(crate) fn warn_once(message: &str) {
+    static SEEN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+    if SEEN.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).insert(message.to_string()) {
+        crate::warn!("{message}");
+    }
+}
+
 /// A settings type registered by `#[derive(Config)]`.
 pub struct ConfigReg {
     pub name: &'static str,

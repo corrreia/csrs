@@ -30,9 +30,11 @@ pub mod action;
 pub mod entity;
 pub mod hud;
 pub mod events;
+pub mod gamerules;
 pub mod grenades;
 pub mod guns;
 pub mod i18n;
+pub mod mapfile;
 pub mod maps;
 pub mod menu;
 pub mod rng;
@@ -1016,6 +1018,14 @@ impl<'a> Ctx<'a> {
         let path = private::read_string(|sink, ud| unsafe { (host().config_path)(private::plugin_id(), sink, ud) });
         config::load::<T>(self, std::path::Path::new(&path))
     }
+    /// [`Ctx::config`], or `T::default()` when the settings can't be read (a
+    /// broken file, a bad value): logged once per distinct error, naming the plugin.
+    pub fn config_or_default<T: Config>(&self) -> T {
+        self.config::<T>().unwrap_or_else(|e| {
+            config::warn_once(&format!("{}: bad settings, using the defaults: {}", self.key(), e.message()));
+            T::default()
+        })
+    }
     /// The plugin's own files, inside its data folder (see `csrs::files`).
     pub fn files(&self) -> Files {
         Files::new(self.data_dir())
@@ -1199,6 +1209,37 @@ impl<'a> Ctx<'a> {
     pub fn print_all_t(&self, key: &str, args: &[(&str, &str)]) {
         for p in self.players() {
             p.print_chat(self.t(Some(p), key, args));
+        }
+    }
+    /// [`Ctx::t`] in the language of whoever runs the current command,
+    /// action or click (the server's for the console).
+    pub fn tr(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.t(self.caller().player(), key, args)
+    }
+    /// `key` in chat to one connected human, in their language (bots get nothing).
+    pub fn tell(&self, p: Player, key: &str, args: &[(&str, &str)]) {
+        if p.is_connected() && !p.is_bot() {
+            p.print_chat(self.t(Some(p), key, args));
+        }
+    }
+    /// `key` in chat to every human, each in their language.
+    pub fn announce(&self, key: &str, args: &[(&str, &str)]) {
+        self.announce_with(None, |p| self.t(Some(p), key, args));
+    }
+    /// Like [`Ctx::announce`], but not to `except` (who gets the action's own
+    /// result instead): `ctx.announce_except(p, ...)` or with an `Option<Player>`.
+    pub fn announce_except(&self, except: impl Into<Option<Player>>, key: &str, args: &[(&str, &str)]) {
+        self.announce_with(except, |p| self.t(Some(p), key, args));
+    }
+    /// A chat line made for each human but `except` (their language, names
+    /// translated for them...); an empty line isn't sent.
+    pub fn announce_with(&self, except: impl Into<Option<Player>>, line: impl Fn(Player) -> String) {
+        let except = except.into();
+        for p in self.players().filter(|p| !p.is_bot() && Some(*p) != except) {
+            let text = line(p);
+            if !text.is_empty() {
+                p.print_chat(text);
+            }
         }
     }
 

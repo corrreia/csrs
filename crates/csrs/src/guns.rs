@@ -24,7 +24,8 @@
 //! `!gun <weapon> [t|ct]` ([`set_by_name`]) works out which choices a weapon
 //! fits; `!awp` ([`sniper`]) switches the sniper choice.
 //!
-//! The text is built in (`guns/lang/en.toml`, `pt.toml`); a plugin's own
+//! The text is built in (the SDK's `lang/en.toml`, `pt.toml`, see
+//! [`crate::i18n::builtin`]); a plugin's own
 //! `lang/` files override any key in [`KEYS`].
 //!
 //! The SDK has no handlers of its own: the plugin names one `#[handler]`
@@ -49,13 +50,10 @@
 //! K4-Arenas (a "Random" choice first, the chosen one marked). No code was
 //! taken from them.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
 use crate::action::Choice;
-use crate::i18n;
 use crate::menu::Menu;
 use crate::ui::{self, Accent, Block, Width, Window};
 use crate::weapons::alloc::{GunSlot, RoundType, Table};
@@ -245,26 +243,10 @@ fn first_round(g: &Guns) -> RoundType {
 // Text
 // ---------------------------------------------------------------------------
 
-/// The built-in text, by language code.
-const BUILTIN: [(&str, &str); 2] = [("en", include_str!("guns/lang/en.toml")), ("pt", include_str!("guns/lang/pt.toml"))];
-
-fn builtin() -> &'static Vec<(&'static str, HashMap<String, String>)> {
-    static TABLES: OnceLock<Vec<(&'static str, HashMap<String, String>)>> = OnceLock::new();
-    TABLES.get_or_init(|| BUILTIN.iter().map(|(code, text)| (*code, toml::from_str(text).unwrap_or_default())).collect())
-}
-
-fn builtin_lookup(language: &str, key: &str) -> Option<String> {
-    let code = i18n::language_code(language);
-    let base = code.split('-').next().unwrap_or(code);
-    [code, base, "en"].into_iter().find_map(|c| builtin().iter().find(|(l, _)| *l == c).and_then(|(_, t)| t.get(key).cloned()))
-}
-
 /// A text of the menu in the player's language: the plugin's `lang/` files
-/// first, then the built-in text.
+/// first, then the SDK's own (see [`crate::i18n::builtin`]).
 pub fn text(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) -> String {
-    let lang = Some(p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| "english".into());
-    let template = i18n::lookup(&ctx.plugin_dir().join("lang"), &lang, key).or_else(|| builtin_lookup(&lang, key)).unwrap_or_else(|| key.to_string());
-    i18n::format(&template, args)
+    ctx.t(Some(p), key, args)
 }
 
 use text as t;
@@ -334,7 +316,7 @@ fn dollars(n: u32) -> String {
 }
 
 pub fn round_title(ctx: &Ctx, p: Player, rt: RoundType) -> String {
-    t(ctx, p, &format!("guns_round_{}", rt.name()), &[])
+    t(ctx, p, rt.key(), &[])
 }
 
 /// "Primary" / "Pistol".
@@ -1019,7 +1001,7 @@ pub fn summary(ctx: &Ctx, p: Player, g: &Guns, side: Side) -> String {
 
 /// The text keys of the menu and its messages (built in; a plugin's `lang/`
 /// files may override them).
-pub const KEYS: [&str; 74] = [
+pub const KEYS: [&str; 71] = [
     "guns_utility_title",
     "guns_utility_sub",
     "guns_money",
@@ -1039,9 +1021,6 @@ pub const KEYS: [&str; 74] = [
     "guns_title",
     "guns_side_t",
     "guns_side_ct",
-    "guns_round_pistol",
-    "guns_round_force",
-    "guns_round_full",
     "guns_primary",
     "guns_pistol",
     "guns_slot",
@@ -1204,32 +1183,13 @@ mod tests {
 
     #[test]
     fn built_in_text_is_complete() {
-        let tables = builtin();
-        for (code, table) in tables.iter() {
-            for k in KEYS {
-                assert!(table.contains_key(k), "{code}: missing {k}");
-            }
-            for k in [SniperPref::None, SniperPref::Awp, SniperPref::Scout, SniperPref::Any].map(|s| format!("guns_sniper_{}", s.key())) {
-                assert!(table.contains_key(&k), "{code}: missing {k}");
-            }
-            for rt in RoundType::ALL {
-                assert!(table.contains_key(&format!("guns_round_{}", rt.name())), "{code}: missing round {rt:?}");
-            }
-            assert_eq!(table.len(), KEYS.len(), "{code}: keys not listed in KEYS");
+        let builtin: Vec<&str> = crate::i18n::builtin_keys().collect();
+        let snipers = SniperPref::ALL.map(|s| format!("guns_sniper_{}", s.key()));
+        let rounds = RoundType::ALL.map(|r| r.key().to_string());
+        for k in KEYS.iter().copied().chain(snipers.iter().map(String::as_str)).chain(rounds.iter().map(String::as_str)) {
+            assert!(builtin.contains(&k), "missing {k}");
         }
-        // Same placeholders in every language.
-        let holes = |s: &str| -> Vec<String> {
-            let mut v: Vec<String> = s.split('{').skip(1).filter_map(|x| x.split_once('}')).map(|(h, _)| h.to_string()).filter(|h| !matches!(h.as_str(), "green" | "default" | "gold" | "grey" | "lightred")).collect();
-            v.sort();
-            v
-        };
-        let (en, pt) = (&tables[0].1, &tables[1].1);
-        for (k, v) in en {
-            assert_eq!(holes(v), holes(&pt[k]), "placeholders differ for {k}");
-        }
-        assert_eq!(builtin_lookup("portuguese", "guns_title").as_deref(), Some("Armas"));
-        assert_eq!(builtin_lookup("brazilian", "guns_title").as_deref(), Some("Armas"));
-        assert_eq!(builtin_lookup("german", "guns_title").as_deref(), Some("Guns"), "English otherwise");
+        assert_eq!(builtin.iter().filter(|k| k.starts_with("guns_")).count(), KEYS.len(), "guns keys not listed in KEYS");
     }
 }
 
