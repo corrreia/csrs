@@ -48,6 +48,7 @@ use serde::de::DeserializeOwned;
 
 pub use csrs_abi::actions::Outcome;
 
+pub mod bundled;
 pub mod lang;
 
 use crate::Player;

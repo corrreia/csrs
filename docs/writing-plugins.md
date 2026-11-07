@@ -100,8 +100,14 @@ language has English's keys and the same `{placeholders}` (only the tags of
 `colors::TAGS` are colours), that every registered action and view has its
 texts (`action.<name>`, `.summary`, `.confirm` with only its parameters, `.<param>`, `group.<group>`)
 in every language, and that every string literal starting with one of the
-prefixes is a key (in the plugin's files or the SDK's own).
-`csrs::testing::lang::Lang` has each check apart.
+prefixes is a key (in the plugin's files, the SDK's own, or the name of a
+setting or handler). `csrs::testing::lang::Lang` has each check apart.
+
+Per-map data the plugin ships (`csrs::mapfile::MapData`) is checked the same
+way too: `csrs::testing::bundled::files::<T>(&t, &DATA, &["de_dust2", ..])`
+reads every bundled file as the plugin does, by map, and fails when one
+doesn't read, an expected map has none, or a map isn't credited in the
+folder's `SOURCES.md`; `bundled::on_map(v)` is a coordinate inside the world.
 
 Entities, pawns, teams and anything read from game memory are not simulated
 (they come back empty), nor the HUD, sounds or voice: keep that code thin and
