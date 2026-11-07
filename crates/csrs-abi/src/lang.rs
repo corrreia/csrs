@@ -82,6 +82,33 @@ pub fn placeholders(text: &str) -> Vec<&str> {
     out
 }
 
+/// What differs between translations, one line per problem: every language
+/// has the first one's (English's) keys, no others, and the same
+/// placeholders in each text, in any order (a misspelt colour tag shows up
+/// here).
+pub fn parity_problems<N: AsRef<str>>(languages: &[(N, std::collections::BTreeMap<String, String>)]) -> Vec<String> {
+    use std::collections::BTreeSet;
+    let mut out = Vec::new();
+    let Some(((_, en), rest)) = languages.split_first() else { return out };
+    for (name, table) in rest {
+        let name = name.as_ref();
+        for k in en.keys().filter(|k| !table.contains_key(*k)) {
+            out.push(format!("{name}: missing {k}"));
+        }
+        for k in table.keys().filter(|k| !en.contains_key(*k)) {
+            out.push(format!("{name}: {k} is not in en"));
+        }
+        for (k, v) in table {
+            let Some(e) = en.get(k) else { continue };
+            let (theirs, english): (BTreeSet<&str>, BTreeSet<&str>) = (placeholders(v).into_iter().collect(), placeholders(e).into_iter().collect());
+            if theirs != english {
+                out.push(format!("{name}: placeholders of {k} differ from en: {theirs:?} vs {english:?}"));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,15 +134,24 @@ mod tests {
     #[test]
     fn shared_texts_agree() {
         let tables: Vec<(&str, std::collections::BTreeMap<String, String>)> = SHARED.iter().map(|(code, text)| (*code, toml::from_str(text).unwrap())).collect();
-        let (en, rest) = tables.split_first().unwrap();
-        for (code, t) in rest {
-            assert_eq!(en.1.keys().collect::<Vec<_>>(), t.keys().collect::<Vec<_>>(), "{code}");
-            for (k, v) in &en.1 {
-                assert_eq!(placeholders(v), placeholders(&t[k]), "{code}: {k}");
-            }
-        }
+        let problems = parity_problems(&tables);
+        assert!(problems.is_empty(), "{problems:?}");
         for key in [crate::actions::Refused::Unavailable.text_key(), crate::actions::Refused::Denied { permission: "" }.text_key()] {
-            assert!(en.1.contains_key(key), "{key}");
+            assert!(tables[0].1.contains_key(key), "{key}");
         }
+    }
+
+    #[test]
+    fn translations_may_reorder_placeholders() {
+        let table = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let languages = [
+            ("en", table(&[("hi", "{green}{who} needs {what}"), ("bye", "bye")])),
+            ("pt", table(&[("hi", "{what} para {who}"), ("extra", "x")])),
+            ("de", table(&[("hi", "{gren}{who} {what}"), ("bye", "tschüss")])),
+        ];
+        assert_eq!(
+            parity_problems(&languages),
+            ["pt: missing bye", "pt: extra is not in en", r#"de: placeholders of hi differ from en: {"gren", "what", "who"} vs {"what", "who"}"#]
+        );
     }
 }

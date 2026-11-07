@@ -188,6 +188,7 @@ fn init(late: bool) {
         command_listeners: Default::default(),
         kind_targets: Default::default(),
         output_targets: Vec::new(),
+        usermessage_targets: Vec::new(),
         convars: Default::default(),
         saved_convars: Default::default(),
         menus: (0..MAX_PLAYERS).map(|_| None).collect(),
@@ -267,7 +268,7 @@ pub extern "C" fn rs_on_load(late: bool, _error: *mut c_char, _maxlen: usize) ->
 pub extern "C" fn rs_on_unload() {
     guard("unload", (), || {
         plugins::unload_all();
-        state::with_stores(|s| s.flush());
+        state::with_stores(|s| s.flush_now());
         let core = CORE.lock().unwrap().take();
         if let Some(core) = core {
             for cmd in core.commands.values() {
@@ -360,7 +361,7 @@ fn poll_authorized() {
     for slot in newly {
         for t in dispatch::targets(HandlerKind::PlayerAuthorized) {
             let mut call = dispatch::player_call(HandlerKind::PlayerAuthorized, slot);
-            dispatch::invoke(&t, &mut call, "on_player_authorized");
+            dispatch::invoke(&t, &mut call, None);
         }
     }
 }
@@ -482,7 +483,7 @@ pub extern "C" fn rs_on_take_damage(victim: *mut c_void, info: *mut c_void) -> b
                 call.extra = info;
                 call
             },
-            "on_take_damage",
+            None,
         )
     })
 }
@@ -518,7 +519,7 @@ pub extern "C" fn rs_on_entity_output(output: *const c_char, caller: *mut c_void
                 call.event_name = csrs_abi::Str::new(&name);
                 call
             },
-            "entity output",
+            Some(&name),
         )
     })
 }
@@ -546,17 +547,8 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
             return true;
         }
         let name = kind.to_string();
-        let matching: Vec<state::Target> = with_core(|c| {
-            if !c.kind_targets.contains_key(&(HandlerKind::ClientUserMessage as u32)) {
-                return Vec::new();
-            }
-            c.plugins
-                .loaded
-                .iter()
-                .flat_map(|p| p.handlers.iter().filter(|h| h.kind == HandlerKind::ClientUserMessage && (h.name == csrs_abi::ANY_NAME || h.name == name)).map(move |h| state::Target::of(p, h.func)))
-                .collect()
-        })
-        .unwrap_or_default();
+        let matching: Vec<state::Target> =
+            with_core(|c| c.usermessage_targets.iter().filter(|(n, _)| n == csrs_abi::ANY_NAME || *n == name).map(|(_, t)| t.clone()).collect()).unwrap_or_default();
         if matching.is_empty() {
             return false;
         }
@@ -569,7 +561,7 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
                 call.event_name = csrs_abi::Str::new(&name);
                 call
             },
-            "client usermessage",
+            Some(&name),
         )
     })
 }
@@ -585,7 +577,7 @@ pub extern "C" fn rs_on_check_transmit(slots: *const i32, bitvecs: *const *mut c
         for t in targets {
             let mut call = RawCall::new(HandlerKind::CheckTransmit);
             call.extra = &list as *const _ as *mut c_void;
-            dispatch::invoke(&t, &mut call, "check_transmit");
+            dispatch::invoke(&t, &mut call, None);
         }
     })
 }

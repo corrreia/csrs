@@ -61,8 +61,8 @@ game thread adds one to a frame counter every frame; the supervisor reads it.
 A heartbeat sent from a background thread would keep coming while the game
 thread is stuck; this one can't. The page also carries the game thread's id
 (for hang dumps), the phase (loading, running, changing map, hibernating,
-stopping; the shim hooks `ServerHibernationUpdate`) and the player counts
-(for supervisors before the counts came only with `state`).
+stopping; the shim hooks `ServerHibernationUpdate`); the map and the player
+counts come with `state` over the link.
 Every field is a single atomic, so a game that dies mid-write can't leave the
 supervisor waiting on it; both sides refuse a page of another version.
 

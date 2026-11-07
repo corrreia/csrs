@@ -295,6 +295,8 @@ pub struct Core {
     pub kind_targets: HashMap<u32, Vec<Target>>,
     /// Entity-output handlers with their (classname, output) patterns.
     pub output_targets: Vec<(String, String, Target)>,
+    /// Client-usermessage handlers with their message type ([`csrs_abi::ANY_NAME`] = all).
+    pub usermessage_targets: Vec<(String, Target)>,
     pub convars: HashMap<String, PluginConVar>,
     /// Values of plugin convars across hot reloads.
     pub saved_convars: HashMap<String, String>,
@@ -362,10 +364,14 @@ pub struct Stores {
     persistent: HashMap<String, Persistent>,
     /// Per-player data by (plugin, slot), cleared when the player disconnects.
     pub players: HashMap<(String, i32), HashMap<String, Vec<u8>>>,
+    /// The `csrs-store` thread writing changed stores, if one runs ([`Stores::flush`]).
+    writing: Option<std::thread::JoinHandle<Vec<(String, Written)>>>,
 }
 
 /// A plugin's persistent store: `store.json`, plus `store.journal` with every
-/// change since store.json was last written.
+/// change since store.json was last written. While store.json is being
+/// written, the changes it will have wait in `store.journal.pending` and new
+/// ones go to a new `store.journal`.
 struct Persistent {
     /// store.json, as it was when the store was loaded (where it is written back).
     path: PathBuf,
@@ -382,6 +388,36 @@ struct Persistent {
 /// The changes written after the last full write of the store at `store`.
 fn journal_of(store: &Path) -> PathBuf {
     store.with_extension("journal")
+}
+
+/// The journal of the changes the store.json being written will have; it
+/// goes once that write worked.
+fn pending_journal_of(store: &Path) -> PathBuf {
+    store.with_extension("journal.pending")
+}
+
+/// A store's values to write to store.json, off the game thread.
+struct Snapshot {
+    key: String,
+    path: PathBuf,
+    values: HashMap<String, Vec<u8>>,
+}
+
+/// How writing a [`Snapshot`] went: `Err` says what failed.
+type Written = Result<(), (String, std::io::Error)>;
+
+impl Snapshot {
+    /// Writes store.json (atomically), then deletes the pending journal it now holds.
+    fn write(&self) -> Written {
+        let encoded: std::collections::BTreeMap<&String, String> = self.values.iter().map(|(k, v)| (k, hex_encode(v))).collect();
+        let text = serde_json::to_string_pretty(&encoded).expect("strings always serialize");
+        csrs_util::fs::write_atomic(&self.path, text.as_bytes()).map_err(|e| (format!("writing {}", self.path.display()), e))?;
+        // Replaying it again later would only repeat changes store.json has.
+        match std::fs::remove_file(pending_journal_of(&self.path)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(("deleting store.journal.pending".into(), e)),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Persistent {
@@ -419,11 +455,12 @@ fn read_aside<T>(key: &str, path: &Path, parse: impl FnOnce(&str) -> Option<T>) 
 
 impl Stores {
     pub fn new(paths: Paths) -> Stores {
-        Stores { paths, memory: HashMap::new(), persistent: HashMap::new(), players: HashMap::new() }
+        Stores { paths, memory: HashMap::new(), persistent: HashMap::new(), players: HashMap::new(), writing: None }
     }
 
     /// A plugin's persistent store, loaded on first use: `store.json`, then the
-    /// changes in `store.journal` made after it was last written. A file that
+    /// changes in `store.journal.pending` and `store.journal` made after it
+    /// was last written. A file that
     /// can't be understood is set aside and the newest backup used; one that
     /// can't be read (or moved) is left alone and the store stays in memory only.
     fn persistent(&mut self, key: &str) -> &mut Persistent {
@@ -452,18 +489,19 @@ impl Stores {
                 backup.map(|(_, m)| m).unwrap_or_default()
             }
         };
-        // Changes after the last full write (a crash or a kill since then).
-        let journal = journal_of(&path);
-        let replayed = match read_aside(key, &journal, |text| Some(replay(&mut values, text))) {
-            Ok(n) => n.unwrap_or(0),
-            Err(problem) => {
-                read_only |= journal.exists();
-                crate::log::error(&problem);
-                0
+        // Changes after the last full write (a crash or a kill since then), oldest first.
+        let mut replayed = 0;
+        for journal in [pending_journal_of(&path), journal_of(&path)] {
+            match read_aside(key, &journal, |text| Some(replay(&mut values, text))) {
+                Ok(n) => replayed += n.unwrap_or(0),
+                Err(problem) => {
+                    read_only |= journal.exists();
+                    crate::log::error(&problem);
+                }
             }
-        };
+        }
         if replayed > 0 {
-            crate::log::info(&format!("plugin '{key}': {replayed} store change(s) recovered from store.journal"));
+            crate::log::info(&format!("plugin '{key}': {replayed} store change(s) recovered from the journal"));
         }
         Persistent { path, values, dirty: replayed > 0, read_only, failing: false }
     }
@@ -499,34 +537,100 @@ impl Stores {
         changed
     }
 
-    /// Writes changed stores to store.json (atomically), then empties their journals.
+    /// Starts writing the changed stores to store.json on a `csrs-store`
+    /// thread, unless the last write still runs: the game thread doesn't wait
+    /// for the disk. Until a write is done the journals keep its changes.
     pub fn flush(&mut self) {
-        for (key, store) in self.persistent.iter_mut() {
-            if !store.dirty || store.read_only {
-                continue;
-            }
-            let encoded: std::collections::BTreeMap<&String, String> = store.values.iter().map(|(k, v)| (k, hex_encode(v))).collect();
-            let text = serde_json::to_string_pretty(&encoded).expect("strings always serialize");
-            if let Err(e) = csrs_util::fs::write_atomic(&store.path, text.as_bytes()) {
-                let what = format!("writing {}", store.path.display());
-                store.failed(key, &what, &e);
-                continue;
-            }
-            store.dirty = false;
-            // Everything in the journal is in store.json now.
-            match std::fs::OpenOptions::new().write(true).open(store.journal()).and_then(|f| f.set_len(0)) {
-                Ok(()) => store.worked(key),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => store.worked(key),
-                // Replaying it again later only repeats changes store.json has.
-                Err(e) => store.failed(key, "emptying store.journal", &e),
+        if !self.finish_writing(false) {
+            return;
+        }
+        let snapshots = self.snapshots(None);
+        if snapshots.is_empty() {
+            return;
+        }
+        let keys: Vec<String> = snapshots.iter().map(|s| s.key.clone()).collect();
+        let spawned = std::thread::Builder::new().name("csrs-store".into()).spawn(move || snapshots.into_iter().map(|s| (s.key.clone(), s.write())).collect());
+        match spawned {
+            Ok(thread) => self.writing = Some(thread),
+            Err(e) => {
+                for key in keys {
+                    self.written(&key, Err(("starting the thread that writes store.json".into(), e.kind().into())));
+                }
             }
         }
     }
 
-    /// Writes a plugin's store and forgets it (the plugin is gone).
+    /// Writes every changed store to store.json now, waiting for the disk
+    /// (the server stops, or csrs unloads).
+    pub fn flush_now(&mut self) {
+        self.finish_writing(true);
+        for s in self.snapshots(None) {
+            self.written(&s.key, s.write());
+        }
+    }
+
+    /// Writes a plugin's store now and forgets it (the plugin is gone).
     pub fn forget(&mut self, key: &str) {
-        self.flush();
+        self.finish_writing(true);
+        for s in self.snapshots(Some(key)) {
+            self.written(&s.key, s.write());
+        }
         self.persistent.remove(key);
+    }
+
+    /// Takes the results of the `csrs-store` thread once it is done (waits
+    /// for it with `wait`). Returns whether none runs now.
+    fn finish_writing(&mut self, wait: bool) -> bool {
+        let Some(thread) = self.writing.take_if(|t| wait || t.is_finished()) else {
+            return self.writing.is_none();
+        };
+        match thread.join() {
+            Ok(results) => {
+                for (key, result) in results {
+                    self.written(&key, result);
+                }
+            }
+            // Its changes are still in the pending journals.
+            Err(_) => crate::log::error("the thread writing store.json files panicked"),
+        }
+        true
+    }
+
+    /// The changed stores (or only `only`) to write, marked written. Their
+    /// journal becomes the pending one, so changes made during the write go
+    /// to a new journal; a pending journal left by a failed write stays (the
+    /// new store.json has its changes too).
+    fn snapshots(&mut self, only: Option<&str>) -> Vec<Snapshot> {
+        let mut out = Vec::new();
+        for (key, store) in self.persistent.iter_mut().filter(|(k, _)| only.is_none_or(|o| o == k.as_str())) {
+            if !store.dirty || store.read_only {
+                continue;
+            }
+            let pending = pending_journal_of(&store.path);
+            if !pending.exists() {
+                match std::fs::rename(store.journal(), &pending) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        store.failed(key, "moving store.journal to store.journal.pending", &e);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            store.dirty = false;
+            out.push(Snapshot { key: key.clone(), path: store.path.clone(), values: store.values.clone() });
+        }
+        out
+    }
+
+    fn written(&mut self, key: &str, result: Written) {
+        let Some(store) = self.persistent.get_mut(key) else { return };
+        match result {
+            Ok(()) => store.worked(key),
+            Err((what, e)) => {
+                store.dirty = true;
+                store.failed(key, &what, &e);
+            }
+        }
     }
 }
 
@@ -613,9 +717,10 @@ mod store_tests {
         }
         let mut s = stores(&dir);
         assert_eq!((s.persistent_get("p", "ban:1"), s.persistent_get("p", "ban:2")), (None, Some(vec![2])), "replayed from the journal");
-        s.flush();
+        s.flush_now();
         assert!(file.exists());
-        assert_eq!(std::fs::metadata(dir.join("data/p/store.journal")).unwrap().len(), 0, "journal emptied after a full write");
+        let changes_left: Vec<_> = ["store.journal", "store.journal.pending"].iter().filter(|j| std::fs::read(dir.join("data/p").join(j)).is_ok_and(|b| !b.is_empty())).collect();
+        assert!(changes_left.is_empty(), "the journal is emptied by a full write: {changes_left:?}");
         // Died in the middle of writing a change: the changes before it are kept.
         s.persistent_put("p", "x", Some(vec![7]));
         s.persistent_put("p", "y", Some(vec![8]));
@@ -633,10 +738,38 @@ mod store_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// store.json is written on a background thread: changes made meanwhile,
+    /// and those of a write that failed, survive a crash.
     #[test]
-    fn commands_are_shown_with_the_configured_prefix_and_trigger() {
-        let c = Config { command_prefix: "sv_".into(), chat_trigger: ".".into(), ..Config::default() };
-        assert_eq!((c.console_command("menu"), c.chat_command("hud")), ("sv_menu".to_string(), ".hud".to_string()));
+    fn changes_during_and_after_a_background_write_survive_a_crash() {
+        let dir = dir("background");
+        let file = dir.join("data/p/store.json");
+        let mut s = stores(&dir);
+        s.persistent_put("p", "a", Some(vec![1]));
+        s.flush();
+        s.persistent_put("p", "b", Some(vec![2]));
+        s.finish_writing(true);
+        assert_eq!(parse_store(&std::fs::read_to_string(&file).unwrap()).unwrap().get("a"), Some(&vec![1]), "written in the background");
+        drop(s);
+        let mut s = stores(&dir);
+        assert_eq!((s.persistent_get("p", "a"), s.persistent_get("p", "b")), (Some(vec![1]), Some(vec![2])));
+        // Writes that fail (a folder in store.json's place) twice in a row.
+        let kept = dir.join("kept.json");
+        std::fs::rename(&file, &kept).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        s.persistent_put("p", "c", Some(vec![3]));
+        s.flush();
+        s.finish_writing(true);
+        s.persistent_put("p", "d", Some(vec![4]));
+        s.flush();
+        s.finish_writing(true);
+        drop(s);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&kept, &file).unwrap();
+        let mut s = stores(&dir);
+        let values: Vec<_> = ["a", "b", "c", "d"].iter().map(|k| s.persistent_get("p", k)).collect();
+        assert_eq!(values, [Some(vec![1]), Some(vec![2]), Some(vec![3]), Some(vec![4])]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A store.json that wasn't valid UTF-8 (a damaged disk block) read as an
@@ -649,7 +782,7 @@ mod store_tests {
         std::fs::write(&file, b"{\"a\":\"01\xff\"}").unwrap();
         let mut s = stores(&dir);
         s.persistent_put("p", "b", Some(vec![2]));
-        s.flush();
+        s.flush_now();
         let kept = aside(&dir.join("data/p"), "store.json.corrupt-").expect("set aside");
         assert_eq!(std::fs::read(kept).unwrap(), b"{\"a\":\"01\xff\"}");
         assert_eq!(stores(&dir).persistent_get("p", "b"), Some(vec![2]), "the new store works");
@@ -663,7 +796,7 @@ mod store_tests {
         let mut s = stores(&dir);
         s.persistent_put("f", "k", Some(vec![1]));
         s.persistent_put("single", "k", Some(vec![1]));
-        s.flush();
+        s.flush_now();
         assert!(dir.join("plugins/f/data/store.json").exists());
         assert!(dir.join("data/single/store.json").exists());
         let p = Paths::new(dir.clone(), dir.clone());

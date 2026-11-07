@@ -262,7 +262,7 @@ fn notify(key: &str, changed: &[String]) {
         let mut call = RawCall::new(HandlerKind::Named);
         call.payload = Bytes::new(&payload);
         call.event_name = Str::new(&name);
-        crate::dispatch::invoke(&t, &mut call, "on_config_change");
+        crate::dispatch::invoke(&t, &mut call, Some(&name));
     }
 }
 

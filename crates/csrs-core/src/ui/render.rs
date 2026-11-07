@@ -195,7 +195,7 @@ impl Canvas for Hud {
         unsafe { ffi::shim_hud_capture(self.e, self.slot, on as i32) };
     }
     fn class_count(&self) -> Option<usize> {
-        usize::try_from(unsafe { ffi::shim_hud_count(self.e, ffi::HUD_COUNT_CLASSES) }).ok()
+        usize::try_from(unsafe { ffi::shim_hud_class_count(self.e) }).ok()
     }
 }
 

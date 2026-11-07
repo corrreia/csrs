@@ -261,7 +261,8 @@ fn running_plugin() -> Option<String> {
 /// At start: tells about crash reports nobody has seen yet.
 pub fn announce(logs: &std::path::Path) {
     for (path, first) in reports(logs, usize::MAX).into_iter().rev() {
-        let seen = path.with_extension("seen");
+        let Some(t) = path.file_name().and_then(|n| n.to_str()).and_then(crash::time_of) else { continue };
+        let seen = logs.join(crash::seen_name(t));
         if seen.exists() {
             continue;
         }
@@ -344,8 +345,9 @@ mod tests {
     fn lists_reports() {
         let dir = std::env::temp_dir().join(format!("csrs-crash-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("crash-100.txt"), "csrs crash report\n\nsignal:  SIGSEGV (invalid memory access)\nplugin running on this thread: practice\n").unwrap();
-        std::fs::write(dir.join("crash-200.txt"), "signal:  SIGABRT (abort)\nplugin running on this thread: none\n").unwrap();
+        let report = |signal: &str, plugin: &str| format!("{}\n\n{} {signal}\n{} {plugin}\n", crash::TITLE, crash::SIGNAL, crash::PLUGIN);
+        std::fs::write(dir.join(crash::file_name(100)), report("SIGSEGV (invalid memory access)", "practice")).unwrap();
+        std::fs::write(dir.join(crash::file_name(200)), report("SIGABRT (abort)", crash::NO_PLUGIN)).unwrap();
         std::fs::write(dir.join("notes.txt"), "not a report").unwrap();
         let r = reports(&dir, 10);
         let names: Vec<_> = r.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();

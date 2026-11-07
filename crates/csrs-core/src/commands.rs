@@ -158,7 +158,7 @@ fn run_listeners(slot: i32, first: &str, argv: &[String], arg_string: &str) -> b
             call.event_name = Str::new(first);
             call
         },
-        &format!("command listener '{first}'"),
+        Some(first),
     )
 }
 
@@ -183,8 +183,8 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
             return false;
         };
         let Some(chat) = parse_chat(arg_string, &public, &silent) else { return false };
-        if let Ok(n) = chat.name.parse::<u32>()
-            && n <= 9
+        if MENU_KEYS.contains(&chat.name.as_str())
+            && let Ok(n) = chat.name.parse::<u32>()
             && crate::menus::is_open(slot)
         {
             crate::state::later(move || {
@@ -272,7 +272,7 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
         Some(func) => {
             // An action that starts a game mode while another runs (`modes`).
             if let Some(spec) = crate::actions::spec_for_command(&cmd.plugin_key, name, slot)
-                && let Err(refused) = crate::actions::gate_or_ask(&cmd.plugin_key, &spec, slot, if from_chat || slot >= 0 { SURFACE_CHAT } else { SURFACE_CONSOLE })
+                && let Err(refused) = crate::actions::gate_or_ask(&cmd.plugin_key, &spec, slot, if from_chat { SURFACE_CHAT } else { SURFACE_CONSOLE })
             {
                 reply(slot, from_chat, &refused.message);
                 return;
@@ -286,7 +286,7 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
             call.from_chat = from_chat;
             call.silent = silent;
             let target = crate::state::Target { plugin: cmd.plugin.unwrap_or(0), plugin_key: cmd.plugin_key.clone(), func };
-            if !dispatch::invoke(&target, &mut call, &format!("command '{name}'")) {
+            if !dispatch::invoke(&target, &mut call, Some(name)) {
                 let err = unsafe { call.error.as_str() }.to_string();
                 reply(slot, from_chat, &format!("[{}] {err}", cmd.plugin_key));
             }
@@ -759,13 +759,6 @@ fn cmd_perms(args: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn builtin_summaries_join_arguments_and_description() {
-        assert_eq!(builtin_summary("<slot> <id>", "click it"), "<slot> <id>: click it");
-        assert_eq!(builtin_summary("", "list them"), "list them");
-        assert_eq!(builtin_summary("<x>", ""), "<x>");
-    }
 
     #[test]
     fn temporary_nodes_take_durations() {

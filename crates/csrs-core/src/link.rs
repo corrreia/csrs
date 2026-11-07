@@ -292,9 +292,6 @@ fn report_state() {
     })
     .unwrap_or_default();
     let map = crate::ffi::map_name();
-    if let Some(b) = BEAT.get() {
-        b.beat().set_players(humans, bots);
-    }
     let changed = with_state(|s| {
         let now = (map.clone(), humans, bots);
         let changed = s.last_state != now;
@@ -415,8 +412,8 @@ fn handle(m: ToCore) {
             crate::dispatch::broadcast(HandlerKind::NoticeCancelled, |c| c.payload = csrs_abi::Bytes::new(&payload));
         }
         ToCore::Api { id, method, path, query, body } => {
-            let (status, text) = crate::api::handle(&method, &path, query, body);
-            reply(id, status, serde_json::from_str(&text).unwrap_or(Value::String(text)));
+            let (status, body) = crate::api::handle(&method, &path, query, body);
+            reply(id, status, body);
         }
         ToCore::Check { id, what } => reply(id, 200, ev::body(&check(what))),
         ToCore::Stopping { id, grace_ms } => {
@@ -424,7 +421,7 @@ fn handle(m: ToCore) {
             let limit = if grace_ms == u64::MAX { String::new() } else { format!(" (it quits in {}s at the latest)", grace_ms.div_ceil(1000)) };
             log::info(&format!("the supervisor is stopping the server{limit}"));
             crate::dispatch::broadcast(HandlerKind::ServerStopping, |_| {});
-            crate::state::with_stores(|s| s.flush());
+            crate::state::with_stores(|s| s.flush_now());
             reply(id, 200, json!({"ok": true}));
         }
         ToCore::Load { key, lib, source, reload } => {

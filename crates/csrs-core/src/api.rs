@@ -31,31 +31,31 @@ struct Request {
     body: String,
 }
 
-/// A request the supervisor forwarded (game thread). Returns (status, JSON text).
-pub fn handle(method: &str, path: &str, query: Vec<(String, String)>, body: String) -> (u16, String) {
+/// A request the supervisor forwarded (game thread). Returns (status, JSON reply).
+pub fn handle(method: &str, path: &str, query: Vec<(String, String)>, body: String) -> (u16, Value) {
     route(&Request { method: method.to_ascii_uppercase(), path: path.to_string(), query, body })
 }
 
-fn not_found(what: &str) -> (u16, String) {
-    (404, json!({"ok": false, "message": format!("{what} not found")}).to_string())
+fn not_found(what: &str) -> (u16, Value) {
+    (404, json!({"ok": false, "message": format!("{what} not found")}))
 }
 
-fn route(req: &Request) -> (u16, String) {
+fn route(req: &Request) -> (u16, Value) {
     let segs: Vec<&str> = req.path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     match (req.method.as_str(), segs.as_slice()) {
-        ("GET", ["api"]) => (200, index().to_string()),
-        ("GET", ["api", routes::OPENAPI]) => (200, openapi().to_string()),
-        ("GET", ["api", routes::SERVER]) => (200, server().to_string()),
-        ("GET", ["api", routes::PLUGINS]) => (200, json!({"plugins": crate::plugins::status_all()}).to_string()),
+        ("GET", ["api"]) => (200, index()),
+        ("GET", ["api", routes::OPENAPI]) => (200, openapi()),
+        ("GET", ["api", routes::SERVER]) => (200, server()),
+        ("GET", ["api", routes::PLUGINS]) => (200, json!({"plugins": crate::plugins::status_all()})),
         ("GET", ["api", plugin]) => {
             if !actions::plugin_keys().iter().any(|k| k == plugin) {
                 return not_found(&format!("plugin '{plugin}'"));
             }
             let specs: Vec<ActionSpec> = actions::specs(plugin, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)).collect();
-            (200, json!({"plugin": plugin, "actions": specs.iter().map(spec_json).collect::<Vec<_>>()}).to_string())
+            (200, json!({"plugin": plugin, "actions": specs.iter().map(spec_json).collect::<Vec<_>>()}))
         }
         ("GET", ["api", plugin, action, "spec"]) => match actions::spec(plugin, action, -1).filter(|s| !s.hidden_on(SURFACE_API)) {
-            Some(spec) => (200, spec_json(&spec).to_string()),
+            Some(spec) => (200, spec_json(&spec)),
             None => not_found(&format!("action '{plugin}/{action}'")),
         },
         (m @ ("GET" | "POST"), ["api", plugin, action]) => {
@@ -63,12 +63,12 @@ fn route(req: &Request) -> (u16, String) {
                 return not_found(&format!("action '{plugin}/{action}'"));
             };
             if m == "GET" && !spec.is_view() {
-                return (405, json!({"ok": false, "message": format!("'{action}' changes things: use POST")}).to_string());
+                return (405, json!({"ok": false, "message": format!("'{action}' changes things: use POST")}));
             }
             let values: Value = if m == "POST" && !req.body.trim().is_empty() {
                 match serde_json::from_str(&req.body) {
                     Ok(v) => v,
-                    Err(e) => return (400, json!({"ok": false, "message": format!("body is not JSON: {e}")}).to_string()),
+                    Err(e) => return (400, json!({"ok": false, "message": format!("body is not JSON: {e}")})),
                 }
             } else {
                 Value::Object(req.query.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect())
@@ -82,9 +82,9 @@ fn route(req: &Request) -> (u16, String) {
             let reply = outcome_json(&out);
             // Another game mode is running (`data.conflict`: which); `"replace": true` stops it.
             let conflict = !out.ok && reply["data"].get(actions::gate::CONFLICT).is_some();
-            (if out.ok { 200 } else if conflict { 409 } else { 422 }, reply.to_string())
+            (if out.ok { 200 } else if conflict { 409 } else { 422 }, reply)
         }
-        (_, ["api", ..]) => (405, json!({"ok": false, "message": "use GET or POST"}).to_string()),
+        (_, ["api", ..]) => (405, json!({"ok": false, "message": "use GET or POST"})),
         _ => not_found("route"),
     }
 }

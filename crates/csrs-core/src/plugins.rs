@@ -743,7 +743,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
         call.reload = is_reload;
         // A plugin whose on_load failed (outdated gamedata, a missing file)
         // is half set up: take it out and report it failed, like a bad build.
-        if let Err(e) = dispatch::try_invoke(&t, &mut call, "on_load") {
+        if let Err(e) = dispatch::try_invoke(&t, &mut call, None) {
             let e = format!("on_load failed: {e}");
             log::error(&format!("plugin '{key}' unloaded: {e}"));
             report_failed(key, &e);
@@ -865,7 +865,7 @@ pub fn unload(key: &str, reload: bool) -> bool {
     for t in unload_targets {
         let mut call = RawCall::new(HandlerKind::Unload);
         call.reload = reload;
-        dispatch::invoke(&t, &mut call, "on_unload");
+        dispatch::invoke(&t, &mut call, None);
     }
 
     let Some(plugin) = with_core(|core| {
@@ -985,10 +985,17 @@ fn rebuild_caches(core: &mut Core) {
         }
     }
     core.output_targets.clear();
+    core.usermessage_targets.clear();
     for p in &core.plugins.loaded {
-        for h in p.handlers.iter().filter(|h| h.kind == HandlerKind::EntityOutput) {
-            let (class, output) = h.name.split_once(':').unwrap_or((csrs_abi::ANY_NAME, h.name.as_str()));
-            core.output_targets.push((class.to_ascii_lowercase(), output.to_ascii_lowercase(), Target::of(p, h.func)));
+        for h in &p.handlers {
+            match h.kind {
+                HandlerKind::EntityOutput => {
+                    let (class, output) = h.name.split_once(':').unwrap_or((csrs_abi::ANY_NAME, h.name.as_str()));
+                    core.output_targets.push((class.to_ascii_lowercase(), output.to_ascii_lowercase(), Target::of(p, h.func)));
+                }
+                HandlerKind::ClientUserMessage => core.usermessage_targets.push((h.name.clone(), Target::of(p, h.func))),
+                _ => {}
+            }
         }
     }
 }

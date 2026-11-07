@@ -121,9 +121,6 @@ fn main() {
             "players" => {
                 let n: u32 = w.next().and_then(|n| n.parse().ok()).unwrap_or(0);
                 humans.store(n, Ordering::SeqCst);
-                if let Some(b) = &beat {
-                    b.beat().set_players(n, 0);
-                }
                 send(FromCore::State { map: map.clone(), humans: n, bots: 0 });
             }
             "restart" => {

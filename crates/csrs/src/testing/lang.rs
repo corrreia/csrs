@@ -64,24 +64,7 @@ impl Lang {
 
     /// Every language has English's keys, no others, and the same placeholders.
     pub fn parity_problems(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        let en = self.english();
-        for (name, table) in &self.languages[1..] {
-            for k in en.keys().filter(|k| !table.contains_key(*k)) {
-                out.push(format!("{name}: missing {k}"));
-            }
-            for k in table.keys().filter(|k| !en.contains_key(*k)) {
-                out.push(format!("{name}: {k} is not in en"));
-            }
-            for (k, v) in table {
-                if let Some(e) = en.get(k)
-                    && placeholders(e) != placeholders(v)
-                {
-                    out.push(format!("{name}: placeholders of {k} differ from en: {:?} vs {:?}", placeholders(v), placeholders(e)));
-                }
-            }
-        }
-        out
+        csrs_abi::lang::parity_problems(&self.languages)
     }
 
     /// The keys every action and view needs, missing in some language, and
