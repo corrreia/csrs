@@ -103,20 +103,9 @@ mod tests {
 
     #[test]
     fn built_in_languages_match() {
-        let en = table(BUILT_IN[0].1);
-        for (code, text) in &BUILT_IN[1..] {
-            let t = table(text);
-            let mut missing: Vec<&String> = en.keys().filter(|k| !t.contains_key(*k)).collect();
-            missing.extend(t.keys().filter(|k| !en.contains_key(*k)));
-            assert!(missing.is_empty(), "{code}: keys differ from en: {missing:?}");
-            for (k, v) in &en {
-                // The same placeholders in every language.
-                let (mut a, mut b) = (csrs_abi::lang::placeholders(v), csrs_abi::lang::placeholders(&t[k]));
-                a.sort();
-                b.sort();
-                assert_eq!(a, b, "{code}: placeholders of {k}");
-            }
-        }
+        let languages: Vec<(&str, std::collections::BTreeMap<String, String>)> = BUILT_IN.iter().map(|(code, text)| (*code, toml::from_str(text).unwrap())).collect();
+        let problems = csrs_abi::lang::parity_problems(&languages);
+        assert!(problems.is_empty(), "{problems:?}");
     }
 
     #[test]

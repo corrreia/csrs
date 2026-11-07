@@ -86,7 +86,7 @@ On the server: `runuser -l cs2server -c "csrs server status"` (and `logs -f`,
 
 | What | How |
 |---|---|
-| Unit tests | `cargo test --workspace`, and `cargo test -p csrs --features testing` for the SDK's fake server (`tools/ci.sh` runs both) |
+| Unit tests | `cargo test --workspace`, and `cargo test -p csrs --features testing` for the SDK's fake server (`tools/ci.sh` runs both); alone, csrs-abi's tests need its features: `cargo test -p csrs-abi --features serde` |
 | The supervisor, end to end without CS2 | `cargo test -p csrs-server --test supervisor`: a real supervisor on a temporary home with a fake `cs2` (`crates/csrs-server/fakegame/`) that speaks the link and can crash, hang, hold restarts and publish events. It covers start and link, the console, forwarded API routes, the event stream, crash → restart with the reason, quarantine, hang detection, holds and `free`/`empty` restarts, stop/start, shutdown |
 | Plugins | `csrs check` / `csrs test` (the fake host in `csrs::testing`) |
 | A live server | `tools/uitest.py` (below) |
