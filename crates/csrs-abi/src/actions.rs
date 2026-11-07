@@ -366,6 +366,22 @@ mod tests {
     }
 
     #[test]
+    fn player_actions() {
+        let spec = |kind: &str, optional: bool| ActionSpec { params: vec![ParamSpec { kind: kind.into(), optional, ..Default::default() }], ..Default::default() };
+        assert!(spec(kind::PLAYER, false).takes_player() && spec(kind::PLAYERS, false).takes_player() && spec(kind::STEAMID, false).takes_player());
+        // "Whose balance" defaults to the caller: not something you do to a player.
+        assert!(!spec(kind::STEAMID, true).takes_player());
+        assert!(!spec(kind::TEXT, false).takes_player() && !ActionSpec::default().takes_player());
+    }
+
+    #[test]
+    fn usage_marks_optional_and_rest() {
+        let p = |name: &str, kind: &str, optional: bool| ParamSpec { name: name.into(), kind: kind.into(), optional, ..Default::default() };
+        let spec = ActionSpec { name: "ban".into(), params: vec![p("target", kind::PLAYER, false), p("length", kind::DURATION, true), p("reason", kind::REST, true)], ..Default::default() };
+        assert_eq!(spec.usage(), "ban <target> [length] [reason...]");
+    }
+
+    #[test]
     fn surface_before_permission() {
         let spec = ActionSpec { name: "kick".into(), permission: "admin.kick".into(), hidden: vec![SURFACE_API.into()], ..Default::default() };
         assert_eq!(check(&spec, SURFACE_API, false), Err(Refused::Unavailable));
