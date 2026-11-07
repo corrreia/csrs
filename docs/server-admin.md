@@ -196,7 +196,8 @@ built with, and the supervisor always runs the binary of the package in use
 (the `csrs` that systemd starts only launches it). After `upgrade`, the
 supervisor first replaces itself with the new binary (like `reload`: the game
 keeps running, the planned restart and the report carry over), then restarts
-the game with the new `csrs.so`.
+the game with the new `csrs.so`. With `CSRS_NO_BUNDLE=1` in its environment the
+supervisor always runs the `csrs` it was started as (to try a local build).
 
 **A release channel.** With `[updates.csrs] channel = "https://.../latest.json"`
 the supervisor checks it every `check_every`. The manifest is
