@@ -1,5 +1,6 @@
-//! A complete single-file csrs plugin. Drop it into `addons/csrs/plugins/`
-//! and the server compiles and loads it; save it again and it hot-reloads.
+//! A complete single-file csrs plugin. Drop it into the server's
+//! `instances/<name>/plugins/` and it is compiled and loaded; save it again
+//! and it hot-reloads.
 //!
 //! ```cargo
 //! [package]
