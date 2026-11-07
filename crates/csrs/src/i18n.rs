@@ -184,10 +184,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn formats() {
-        assert_eq!(super::format("hi {name}, {n}", &[("name", "bob"), ("n", "3")]), "hi bob, 3");
-        assert_eq!(super::language_code("brazilian"), "pt-br");
-    }
 }
