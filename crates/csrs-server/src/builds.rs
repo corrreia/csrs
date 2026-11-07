@@ -16,9 +16,9 @@ use std::time::{Duration, Instant};
 
 use csrs_build::package;
 use csrs_build::plugin::{self, SourceKind};
+use csrs_ipc::status::{BuildStatus, PluginBuild, PluginBuilds};
 use csrs_ipc::{BuildState, ToCore};
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::config::{Choice, Priority};
 use crate::home::Home;
@@ -28,15 +28,6 @@ use crate::util::log;
 struct Good {
     lib: PathBuf,
     source: PathBuf,
-}
-
-/// A plugin's build, as `GET /api/supervisor/plugins` tells it.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum BuildStatus {
-    Building,
-    Failed,
-    Ok,
 }
 
 #[derive(Default)]
@@ -121,11 +112,15 @@ impl Builder {
         }
     }
 
-    pub fn status(&self) -> Value {
+    pub fn status(&self) -> PluginBuilds {
         let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut keys: Vec<&String> = s.status.keys().collect();
         keys.sort();
-        json!({"plugins": keys.iter().map(|k| json!({"key": k, "state": s.status[*k], "error": s.errors.get(*k), "lib": s.good.get(*k).map(|g| g.lib.display().to_string())})).collect::<Vec<_>>(), "building": s.building})
+        let plugins = keys
+            .into_iter()
+            .map(|k| PluginBuild { key: k.clone(), state: s.status[k], error: s.errors.get(k).cloned(), lib: s.good.get(k).map(|g| g.lib.display().to_string()), game: None, game_reason: None })
+            .collect();
+        PluginBuilds { plugins, building: s.building.clone() }
     }
 }
 
@@ -551,13 +546,6 @@ fn worker(home: Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The API's `state` of a build keeps its spelling.
-    #[test]
-    fn build_status_names() {
-        let names = [BuildStatus::Building, BuildStatus::Failed, BuildStatus::Ok].map(|b| serde_json::to_value(b).unwrap());
-        assert_eq!(names, ["building", "failed", "ok"]);
-    }
 
     #[test]
     fn runtime_folders_dont_trigger_rebuilds() {

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use csrs_ipc::PluginState;
 use csrs_ipc::api as path;
-use csrs_ipc::status::Status;
+use csrs_ipc::status::{Crashes, Extensions, PluginBuilds, Status};
 use serde_json::{Value, json};
 
 use crate::home::{self, Home};
@@ -112,6 +112,11 @@ fn call(home: &Home, method: &str, path: &str, body: Option<Value>) -> Result<Va
         return Err(v.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("HTTP {status}: {v}")));
     }
     Ok(v)
+}
+
+/// A `GET` answer, read as the type the supervisor writes it from.
+fn call_as<T: serde::de::DeserializeOwned>(home: &Home, path: &str) -> Result<T, String> {
+    serde_json::from_value(call(home, "GET", path, None)?).map_err(|e| format!("the supervisor's answer to {path} can't be read: {e}"))
 }
 
 fn say(v: &Value) {
@@ -233,32 +238,36 @@ pub fn main(args: &[String]) -> Result<(), String> {
         "quarantine" => match rest.first().map(String::as_str) {
             Some("release") => say_call(&root, inst, "POST", path::QUARANTINE_RELEASE, json!({"plugin": rest.get(1).ok_or("quarantine release <plugin>")?})),
             _ => {
-                let v = call(&load(&root, inst)?, "GET", path::CRASHES, None)?;
-                print_list(&v["quarantined"], |q| format!("{}  since {}  ({}; report {})", q["plugin"].as_str().unwrap_or(""), crate::util::timestamp(q["since"].as_u64().unwrap_or(0)), q["reason"].as_str().unwrap_or(""), q["report"].as_str().unwrap_or("")), "no quarantined plugins");
+                let v: Crashes = call_as(&load(&root, inst)?, path::CRASHES)?;
+                print_list(&v.quarantined, |q| format!("{}  since {}  ({}; report {})", q.plugin, crate::util::timestamp(q.since), q.reason, q.report), "no quarantined plugins");
                 Ok(())
             }
         },
         "crashes" if rest.first().map(String::as_str) == Some("clear") => say_call(&root, inst, "POST", path::CRASHES_CLEAR, json!({})),
         "crashes" => {
-            let v = call(&load(&root, inst)?, "GET", path::CRASHES, None)?;
-            print_list(&v["crashes"], |c| {
-                let plugin = c["plugin"].as_str().filter(|p| !p.is_empty()).map(|p| format!(", plugin '{p}'")).unwrap_or_default();
-                format!("{}  {} {}{plugin}, after {}  {}", crate::util::timestamp(c["time"].as_u64().unwrap_or(0)), c["kind"].as_str().unwrap_or(""), c["signal"].as_str().unwrap_or(""), csrs_util::duration::compact(std::time::Duration::from_secs(c["uptime"].as_u64().unwrap_or(0))), c["report"].as_str().unwrap_or(""))
+            let v: Crashes = call_as(&load(&root, inst)?, path::CRASHES)?;
+            print_list(&v.crashes, |c| {
+                let plugin = if c.plugin.is_empty() { String::new() } else { format!(", plugin '{}'", c.plugin) };
+                format!("{}  {} {}{plugin}, after {}  {}", crate::util::timestamp(c.time), c.kind.as_str(), c.signal, csrs_util::duration::compact(std::time::Duration::from_secs(c.uptime)), c.report)
             }, "no crashes recorded");
-            print_list(&v["quarantined"], |q| format!("quarantined: {} ({})", q["plugin"].as_str().unwrap_or(""), q["reason"].as_str().unwrap_or("")), "");
-            if v["safe_mode"] == true {
+            print_list(&v.quarantined, |q| format!("quarantined: {} ({})", q.plugin, q.reason), "");
+            if v.safe_mode {
                 println!("the next start is in SAFE MODE (no plugins)");
             }
-            if v["vanilla"] == true {
+            if v.vanilla {
                 println!("the next start is VANILLA CS2 (no csrs)");
             }
             Ok(())
         }
         "extensions" => {
-            let v = call(&load(&root, inst)?, "GET", path::EXTENSIONS, None)?;
-            print_list(&v["extensions"], |e| {
-                let state = if e["running"] == true { format!("running (pid {}, up {})", e["pid"], csrs_util::duration::compact(std::time::Duration::from_secs(e["uptime"].as_u64().unwrap_or(0)))) } else { format!("NOT running: {}", e["error"].as_str().filter(|s| !s.is_empty()).or(e["last_exit"].as_str()).unwrap_or("")) };
-                format!("{}  {state}  restarts {}", e["name"].as_str().unwrap_or(""), e["restarts"])
+            let v: Extensions = call_as(&load(&root, inst)?, path::EXTENSIONS)?;
+            print_list(&v.extensions, |e| {
+                let state = if e.running {
+                    format!("running (pid {}, up {})", e.pid.unwrap_or_default(), csrs_util::duration::compact(std::time::Duration::from_secs(e.uptime.unwrap_or_default())))
+                } else {
+                    format!("NOT running: {}", if e.error.is_empty() { &e.last_exit } else { &e.error })
+                };
+                format!("{}  {state}  restarts {}", e.name, e.restarts)
             }, "no extensions configured ([extensions.<name>] in csrs.toml)");
             Ok(())
         }
@@ -267,16 +276,16 @@ pub fn main(args: &[String]) -> Result<(), String> {
             if rest.first().map(String::as_str) == Some("build") {
                 return say_call(&root, inst, "POST", path::PLUGIN_BUILD, json!({"key": rest.get(1).ok_or("plugins build <name>")?}));
             }
-            let v = call(&home, "GET", path::PLUGIN_BUILDS, None)?;
-            print_list(&v["plugins"], |p| {
-                let err = p["error"].as_str().map(|e| format!("\n    {}", e.lines().take(6).collect::<Vec<_>>().join("\n    "))).unwrap_or_default();
+            let v: PluginBuilds = call_as(&home, path::PLUGIN_BUILDS)?;
+            print_list(&v.plugins, |p| {
+                let err = p.error.as_deref().map(|e| format!("\n    {}", e.lines().take(6).collect::<Vec<_>>().join("\n    "))).unwrap_or_default();
                 // The build, then what the game made of it (a good build can still fail to load).
-                let game = match (p["game"].as_str(), p["game_reason"].as_str().unwrap_or("")) {
-                    (Some(g), "") => format!(", {g}"),
-                    (Some(g), why) => format!(", {g}: {why}"),
+                let game = match (p.game, p.game_reason.as_deref().unwrap_or("")) {
+                    (Some(g), "") => format!(", {}", g.as_str()),
+                    (Some(g), why) => format!(", {}: {why}", g.as_str()),
                     (None, _) => String::new(),
                 };
-                format!("{}  build {}{game}{err}", p["key"].as_str().unwrap_or(""), p["state"].as_str().unwrap_or(""))
+                format!("{}  build {}{game}{err}", p.key, p.state.as_str())
             }, "no plugins in plugins/");
             Ok(())
         }
@@ -347,15 +356,12 @@ fn say_call(root: &Path, inst: Option<&str>, method: &str, path: &str, body: Val
     Ok(())
 }
 
-fn print_list(v: &Value, f: impl Fn(&Value) -> String, empty: &str) {
-    match v.as_array() {
-        Some(a) if !a.is_empty() => {
-            for x in a {
-                println!("{}", f(x));
-            }
-        }
-        _ if !empty.is_empty() => println!("{empty}"),
-        _ => {}
+fn print_list<T>(items: &[T], f: impl Fn(&T) -> String, empty: &str) {
+    for x in items {
+        println!("{}", f(x));
+    }
+    if items.is_empty() && !empty.is_empty() {
+        println!("{empty}");
     }
 }
 

@@ -1,10 +1,11 @@
 //! The supervisor's status (`GET /api/supervisor`, `csrs server status`, the
-//! core's `cr_server`, extensions such as csrs-prometheus): written by the
-//! supervisor from these types, read back with them.
+//! core's `cr_server`, extensions such as csrs-prometheus) and its other
+//! answers (crashes, extensions, plugin builds): written by the supervisor
+//! from these types, read back with them.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{NoticeKind, PluginBrief, Quarantine, StartInfo, When};
+use crate::{NoticeKind, PluginBrief, PluginState, Quarantine, StartInfo, When};
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
@@ -152,6 +153,16 @@ pub enum CrashKind {
     Unknown,
 }
 
+impl CrashKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CrashKind::Crash => "crash",
+            CrashKind::Hang => "hang",
+            CrashKind::Unknown => "unknown",
+        }
+    }
+}
+
 fn when_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<When, D::Error> {
     Ok(When::parse(&String::deserialize(d)?).unwrap_or_default())
 }
@@ -174,6 +185,90 @@ pub struct Game {
     pub vanilla: bool,
     pub plugins: Vec<PluginBrief>,
     pub start: StartInfo,
+}
+
+/// `GET /api/supervisor/crashes`: the crash history and what it decided.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct Crashes {
+    pub crashes: Vec<Crash>,
+    pub quarantined: Vec<Quarantine>,
+    /// The next start is in safe mode / vanilla.
+    pub safe_mode: bool,
+    pub vanilla: bool,
+}
+
+/// `GET /api/supervisor/extensions`.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct Extensions {
+    pub extensions: Vec<Extension>,
+}
+
+/// A managed extension (`[extensions.<name>]`).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct Extension {
+    pub name: String,
+    pub running: bool,
+    pub pid: Option<u32>,
+    /// Seconds, while it runs.
+    pub uptime: Option<u64>,
+    /// Exits in a row (it starts again after a pause that grows with them).
+    pub restarts: u64,
+    pub last_exit: String,
+    /// Why it can't start.
+    pub error: String,
+    pub events: Vec<String>,
+    pub allow: Vec<String>,
+}
+
+/// `GET /api/supervisor/plugins`.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct PluginBuilds {
+    pub plugins: Vec<PluginBuild>,
+    /// The plugin being built now.
+    pub building: Option<String>,
+}
+
+/// A plugin's build, and what the game made of it.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct PluginBuild {
+    pub key: String,
+    pub state: BuildStatus,
+    pub error: Option<String>,
+    /// The library the core loads (the last good build).
+    pub lib: Option<String>,
+    /// The plugin's state in the running game.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game: Option<PluginState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_reason: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildStatus {
+    Building,
+    Failed,
+    Ok,
+    /// A state this build doesn't know (a newer supervisor's).
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl BuildStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BuildStatus::Building => "building",
+            BuildStatus::Failed => "failed",
+            BuildStatus::Ok => "ok",
+            BuildStatus::Unknown => "unknown",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -217,6 +312,12 @@ mod tests {
         for s in [State::Stopped, State::Building, State::Starting, State::Restarting, State::Busy, State::Stopping, State::Loading, State::Running] {
             assert_eq!(serde_json::to_value(s).unwrap(), json!(s.as_str()));
         }
+        for k in [CrashKind::Crash, CrashKind::Hang] {
+            assert_eq!(serde_json::to_value(k).unwrap(), json!(k.as_str()));
+        }
+        for b in [BuildStatus::Building, BuildStatus::Failed, BuildStatus::Ok] {
+            assert_eq!(serde_json::to_value(b).unwrap(), json!(b.as_str()));
+        }
     }
 
     /// One value a newer supervisor adds used to fail the whole status, and
@@ -232,5 +333,21 @@ mod tests {
         assert_eq!(s.holds.len(), 1);
         assert_eq!(s.planned.unwrap().when, When::default());
         assert_eq!(s.last_crash.unwrap().kind, CrashKind::Unknown);
+    }
+
+    /// The JSON the supervisor's other answers had before they were typed.
+    #[test]
+    fn answers_keep_their_fields() {
+        let c = serde_json::to_value(Crashes::default()).unwrap();
+        assert_eq!(c, json!({"crashes": [], "quarantined": [], "safe_mode": false, "vanilla": false}));
+        let e = serde_json::to_value(Extension { name: "prometheus".into(), ..Default::default() }).unwrap();
+        assert_eq!(e, json!({"name": "prometheus", "running": false, "pid": null, "uptime": null, "restarts": 0, "last_exit": "", "error": "", "events": [], "allow": []}));
+        let mut b = PluginBuild { key: "match".into(), state: BuildStatus::Failed, error: Some("E0425".into()), ..Default::default() };
+        assert_eq!(serde_json::to_value(&b).unwrap(), json!({"key": "match", "state": "failed", "error": "E0425", "lib": null}));
+        b.game = Some(PluginState::Blocked);
+        b.game_reason = Some("quarantined".into());
+        let v = serde_json::to_value(PluginBuilds { plugins: vec![b.clone()], building: None }).unwrap();
+        assert_eq!((&v["plugins"][0]["game"], &v["plugins"][0]["game_reason"], &v["building"]), (&json!("blocked"), &json!("quarantined"), &json!(null)));
+        assert_eq!(serde_json::from_value::<PluginBuilds>(v).unwrap().plugins, vec![b]);
     }
 }

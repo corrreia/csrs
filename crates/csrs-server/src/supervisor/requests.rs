@@ -7,6 +7,7 @@ use csrs_ipc::{PluginBrief, StartReason, ToCore, When};
 use serde_json::{Value, json};
 
 use csrs_ipc::NoticeKind;
+use csrs_ipc::status::Crashes;
 use super::process::{After, Run};
 use super::updates::Install;
 use super::{Ev, Job, Req, Sup};
@@ -134,7 +135,10 @@ impl Sup {
                 self.pending.insert(id, reply.clone());
                 None
             }
-            Req::Crashes => Some((200, json!({"crashes": self.saved.crashes, "quarantined": self.saved.quarantined, "safe_mode": self.saved.safe_mode, "vanilla": self.saved.vanilla}))),
+            Req::Crashes => {
+                let c = Crashes { crashes: self.saved.crashes.clone(), quarantined: self.saved.quarantined.clone(), safe_mode: self.saved.safe_mode, vanilla: self.saved.vanilla };
+                Some((200, json!(c)))
+            }
             Req::ClearCrashes { by } => {
                 let (safe, vanilla) = (self.saved.safe_mode, self.saved.vanilla);
                 let s = self.saved.edit();
@@ -152,18 +156,18 @@ impl Sup {
                 Ok(()) => ok(format!("'{plugin}' released; it loads again")),
                 Err(e) => bad(404, e),
             },
-            Req::Extensions => Some((200, self.ext.status())),
+            Req::Extensions => Some((200, json!(self.ext.status()))),
             Req::Builds => {
                 // A good build isn't a running plugin: add what the game says.
-                let mut v = self.builds.status();
+                let mut builds = self.builds.status();
                 let game: Vec<PluginBrief> = self.proc().map(|p| p.game.plugins.clone()).unwrap_or_default();
-                for p in v["plugins"].as_array_mut().into_iter().flatten() {
-                    if let Some(g) = game.iter().find(|g| p["key"] == g.key.as_str()) {
-                        p["game"] = json!(g.state.as_str());
-                        p["game_reason"] = json!(g.reason);
+                for p in &mut builds.plugins {
+                    if let Some(g) = game.iter().find(|g| g.key == p.key) {
+                        p.game = Some(g.state);
+                        p.game_reason = Some(g.reason.clone());
                     }
                 }
-                Some((200, v))
+                Some((200, json!(builds)))
             }
             Req::Build { key } => {
                 self.builds.request(&key);

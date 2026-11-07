@@ -11,7 +11,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use csrs_ipc::event::{TypeFilter, env};
-use serde_json::{Value, json};
+use csrs_ipc::status::{self, Extensions};
+use serde_json::json;
 
 use crate::config::Extension;
 use crate::http::Caller;
@@ -186,18 +187,23 @@ impl Manager {
         }
     }
 
-    pub fn status(&self) -> Value {
-        json!({"extensions": self.exts.iter().map(|e| json!({
-            "name": e.name,
-            "running": e.child.is_some(),
-            "pid": e.child.as_ref().map(|c| c.id()),
-            "uptime": e.started.filter(|_| e.child.is_some()).map(|t| t.elapsed().as_secs()),
-            "restarts": e.failures,
-            "last_exit": e.last_exit,
-            "error": e.error,
-            "events": e.cfg.events,
-            "allow": e.cfg.allow,
-        })).collect::<Vec<_>>()})
+    pub fn status(&self) -> Extensions {
+        let extensions = self
+            .exts
+            .iter()
+            .map(|e| status::Extension {
+                name: e.name.clone(),
+                running: e.child.is_some(),
+                pid: e.child.as_ref().map(|c| c.id()),
+                uptime: e.started.filter(|_| e.child.is_some()).map(|t| t.elapsed().as_secs()),
+                restarts: e.failures as u64,
+                last_exit: e.last_exit.clone(),
+                error: e.error.clone(),
+                events: e.cfg.events.clone(),
+                allow: e.cfg.allow.clone(),
+            })
+            .collect();
+        Extensions { extensions }
     }
 }
 
