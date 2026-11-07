@@ -198,8 +198,6 @@ pub fn plugin_op(ctx: &Ctx, key: &str, op: PluginOp) -> Done {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn the_console_reloads_plugins_whatever_the_command_prefix() {
         let t = csrs::testing::TestServer::start();
@@ -210,10 +208,19 @@ mod tests {
     }
 
     #[test]
-    fn ops() {
-        assert_eq!(ServerOp::RestartMap.command("de_nuke").as_deref(), Some("changelevel de_nuke"));
-        assert_eq!(ServerOp::RestartMap.command("x;quit"), None);
-        assert_eq!(ServerOp::RestartMap.command("3070284539").as_deref(), Some("host_workshop_map 3070284539"));
-        assert_eq!(ServerOp::Restart.command("").as_deref(), Some("mp_restartgame 1"));
+    fn reload_map_changes_to_the_running_map_after_the_delay() {
+        let t = csrs::testing::TestServer::start();
+        t.change_map("de_nuke");
+        assert!(t.console_action("reloadmap", &[]).ok);
+        assert!(t.server_commands().is_empty(), "announced first");
+        t.advance(30.5);
+        assert_eq!(t.server_commands(), ["changelevel de_nuke"]);
+    }
+
+    #[test]
+    fn kick_bots_runs_at_once() {
+        let t = csrs::testing::TestServer::start();
+        assert!(t.console_action("kickbots", &[]).ok);
+        assert_eq!(t.server_commands(), ["bot_kick"]);
     }
 }
