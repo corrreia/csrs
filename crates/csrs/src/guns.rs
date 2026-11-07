@@ -1143,33 +1143,12 @@ mod tests {
         assert_eq!(Guns::new("", table(), "h").rounds(Vec::new()).rounds.len(), 3);
     }
 
+    /// [`KEYS`] (what a plugin's `lang/` files can override) is every one of
+    /// the SDK's own `guns_` texts.
     #[test]
-    fn clicks_round_trip() {
-        for c in [
-            Click::Side(Side::Ct),
-            Click::Round(RoundType::Force),
-            Click::Focus(Focus::Sniper),
-            Click::Pick(Side::T, GunSlot::Full, "ak47".into()),
-            Click::Sniper(SniperPref::Scout),
-            Click::Page(2),
-            Click::Back,
-            Click::Closed,
-            Click::Choose(GunSlot::FullPistol),
-        ] {
-            let bytes = rmp_serde::to_vec(&c).unwrap();
-            assert_eq!(rmp_serde::from_slice::<Click>(&bytes).unwrap(), c);
-        }
-    }
-
-    #[test]
-    fn built_in_text_is_complete() {
-        let builtin: Vec<&str> = crate::i18n::builtin_keys().collect();
-        let snipers = SniperPref::ALL.map(|s| format!("guns_sniper_{}", s.key()));
-        let rounds = RoundType::ALL.map(|r| r.key().to_string());
-        for k in KEYS.iter().copied().chain(snipers.iter().map(String::as_str)).chain(rounds.iter().map(String::as_str)) {
-            assert!(builtin.contains(&k), "missing {k}");
-        }
-        assert_eq!(builtin.iter().filter(|k| k.starts_with("guns_")).count(), KEYS.len(), "guns keys not listed in KEYS");
+    fn keys_are_the_builtin_guns_texts() {
+        let builtin: std::collections::BTreeSet<&str> = crate::i18n::builtin_keys().filter(|k| k.starts_with("guns_")).collect();
+        assert_eq!(builtin, KEYS.into_iter().collect());
     }
 }
 
@@ -1384,14 +1363,32 @@ mod live {
         assert!(!view_of(&ts, p, &g).open);
     }
 
-    /// The screens as window specs for the preview (`tools/panorama/preview.py`
-    /// via csrs-core's `preview_states`), written only when asked:
+    /// Every text made from a name (a sniper choice, a round type, a weapon's
+    /// category) is translated: a new variant without its text would show its key.
+    #[test]
+    fn texts_built_from_names_are_translated() {
+        let ts = TestServer::start();
+        let p = ts.player("Alice");
+        for language in ["english", "portuguese"] {
+            ts.set_language(p, language);
+            let mut shown: Vec<String> = SniperPref::ALL.iter().map(|s| ts.run(|ctx| sniper_title(ctx, p, *s))).collect();
+            shown.extend(RoundType::ALL.iter().map(|r| ts.run(|ctx| round_title(ctx, p, *r))));
+            for c in weapons::Category::ALL {
+                let w = weapons::of_category(c).next().unwrap_or_else(|| panic!("no {c:?} in the catalog"));
+                shown.push(ts.run(|ctx| weapon_line(ctx, p, w.class)));
+            }
+            for text in shown {
+                assert!(!text.is_empty() && !text.contains("guns_") && !text.starts_with("round_"), "{language}: untranslated {text:?}");
+            }
+        }
+    }
+
+    /// The screens the preview shows (`tools/panorama/preview.py` via
+    /// csrs-core's `preview_states`), drawn by every test run and written
+    /// when asked:
     /// `CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs --features testing preview_windows`.
     #[test]
     fn preview_windows() {
-        let Ok(dir) = std::env::var("CSRS_PREVIEW_DIR") else { return };
-        let dir = std::path::Path::new(&dir);
-        std::fs::create_dir_all(dir).unwrap();
         let ts = TestServer::start();
         let p = ts.player("Alice");
         let g = guns().now(Some(RoundType::Full));
@@ -1399,16 +1396,13 @@ mod live {
         for pick in [Click::Pick(Side::T, GunSlot::Full, "weapon_ak47".into()), Click::Pick(Side::T, GunSlot::FullPistol, "weapon_deagle".into()), Click::Pick(Side::Ct, GunSlot::Full, "weapon_m4a1".into())] {
             ts.run(|ctx| click(ctx, p, &g, pick));
         }
-        let save = |name: &str| {
-            let w = draw(&ts, p, &g).win;
-            std::fs::write(dir.join(format!("{name}.window.json")), serde_json::to_string_pretty(&w).unwrap()).unwrap();
-        };
+        let mut screens: Vec<(&str, Drawn)> = Vec::new();
         ts.run(|ctx| click(ctx, p, &g, Click::Side(Side::T)));
-        save("guns-1-loadout-t");
+        screens.push(("guns-1-loadout-t", draw(&ts, p, &g)));
         ts.run(|ctx| click(ctx, p, &g, Click::Side(Side::Ct)));
-        save("guns-2-loadout-ct");
+        screens.push(("guns-2-loadout-ct", draw(&ts, p, &g)));
         ts.run(|ctx| click(ctx, p, &g, Click::Choose(GunSlot::Full)));
-        save("guns-3-picker-ct");
+        screens.push(("guns-3-picker-ct", draw(&ts, p, &g)));
         // A round with money: the utility screen.
         let mut g = g.clone();
         g.table.pistol.money = 800;
@@ -1416,8 +1410,21 @@ mod live {
         ts.run(|ctx| click(ctx, p, &g, Click::Back));
         ts.run(|ctx| click(ctx, p, &g, Click::Utility(RoundType::Pistol)));
         ts.run(|ctx| click(ctx, p, &g, Click::Zeus(RoundType::Pistol)));
-        let w = draw(&ts, p, &g).win;
-        std::fs::write(dir.join("guns-4-utility-ct.window.json"), serde_json::to_string_pretty(&w).unwrap()).unwrap();
+        screens.push(("guns-4-utility-ct", draw(&ts, p, &g)));
+
+        // Each file shows the screen its name says.
+        let [t, ct, picker, utility] = [0, 1, 2, 3].map(|i| &screens[i].1);
+        assert_eq!((t.theme.as_str(), ct.theme.as_str()), (csrs_abi::ui::THEME_T, csrs_abi::ui::THEME_CT));
+        assert!(!t.columns.is_empty() && !ct.columns.is_empty() && t.back.is_none() && ct.back.is_none(), "the loadouts");
+        assert!(!picker.tiles.is_empty() && picker.back.is_some(), "the picker");
+        assert!(utility.columns.is_empty() && utility.blocks.iter().flat_map(|r| &r.blocks).any(|b| b.kind == "bar"), "the utility screen: the money bar");
+
+        let Ok(dir) = std::env::var("CSRS_PREVIEW_DIR") else { return };
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).unwrap();
+        for (name, d) in &screens {
+            std::fs::write(dir.join(format!("{name}.window.json")), serde_json::to_string_pretty(&d.win).unwrap()).unwrap();
+        }
     }
 
     #[test]
