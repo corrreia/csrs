@@ -55,7 +55,9 @@ GunGame follows the csrs game-mode convention (`csrs::modes`):
   - `mode_stop(reason) -> bool`
   - `map_voted(VoteResult) -> bool`: rtv's answer to the map vote.
 - `cfg/gungame.cfg` is run when GunGame starts and `cfg/gungame_exit.cfg`
-  when it stops. Change the exit cfg to match your server's normal settings.
+  when it stops; the exit cfg sets back everything the enter cfg changes, to
+  the competitive values every bundled mode's exit file uses. Change it to
+  match your server's normal settings.
 
 ## Commands (actions)
 
@@ -128,11 +130,10 @@ variable `crs_gungame_<name>`, so you can set it in `server.cfg`.
 - `ladder.rs`: the rules as pure functions (tested).
 - `ui.rs`: the info panel, the banners and the menu tiles.
 - `config.rs`: the settings.
-- `life.rs`: respawn and spawn protection. It doesn't depend on the rest of
-  the plugin, so it can move to the SDK later.
 - From the SDK: `csrs::weapons` (weapon names and aliases, display names,
-  giving the level's loadout, what may be picked up) and `csrs::cfgfile`
-  (running the mode cfg files).
+  giving the level's loadout, what may be picked up), `csrs::respawn`
+  (respawns and spawn protection), `csrs::modes` (the mode's lifecycle) and
+  `csrs::cfgfile` (running the mode cfg files).
 - Optional dependency: `rtv` (the map vote after a win).
 - `lang/en.toml` and `lang/pt.toml`: the plugin's text.
 
