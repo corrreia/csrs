@@ -211,12 +211,12 @@ pub fn ghosts_on(ctx: &Ctx) -> bool {
 
 /// Bullet impacts show (`!impacts`).
 pub fn impacts_on(ctx: &Ctx) -> bool {
-    ctx.convar(IMPACTS).as_deref().is_some_and(util::truthy)
+    ctx.convar_on(IMPACTS)
 }
 
 /// The grenade trajectory preview shows (`!traj`).
 pub fn trajectory_on(ctx: &Ctx) -> bool {
-    ctx.convar(TRAJECTORY).as_deref().is_some_and(util::truthy)
+    ctx.convar_on(TRAJECTORY)
 }
 
 /// Tells everyone a server setting changed; the caller gets it as the result.
@@ -237,7 +237,7 @@ fn solid(ctx: &mut Ctx) -> Result<String> {
 /// Flips a 0/1 convar through the console (works for cheat convars too).
 fn toggle_convar(ctx: &Ctx, name: &str) -> Result<String> {
     util::practice_player(ctx)?;
-    let on = !ctx.convar(name).as_deref().is_some_and(util::truthy);
+    let on = !ctx.convar_on(name);
     let v = if on { "1" } else { "0" };
     ctx.server_command(format!("{name} {v}"));
     Ok(convar_changed(ctx, name, v))
@@ -264,14 +264,5 @@ mod tests {
         assert_eq!(next_solid(0), 2);
         assert_eq!(next_solid(1), 2);
         assert_eq!(next_solid(2), 1);
-    }
-
-    #[test]
-    fn truthy_values() {
-        assert!(util::truthy("1"));
-        assert!(util::truthy("true"));
-        assert!(util::truthy("\"True\""));
-        assert!(!util::truthy("0"));
-        assert!(!util::truthy("false"));
     }
 }

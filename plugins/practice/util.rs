@@ -14,11 +14,6 @@ pub fn dryrun(ctx: &Ctx) -> bool {
     ctx.kv().get::<bool>(K_DRYRUN).unwrap_or(false)
 }
 
-/// Whether a convar value reads as "on" ("1", "true", ...).
-pub fn truthy(v: &str) -> bool {
-    matches!(v.trim().trim_matches('"').to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-}
-
 /// The settings; defaults if the file is broken, so a typo never disables practice commands.
 pub fn config(ctx: &Ctx) -> Config {
     ctx.config_or_default()
@@ -32,10 +27,10 @@ pub fn kind_name(ctx: &Ctx, p: Option<Player>, kind: Option<GrenadeKind>) -> Str
     }
 }
 
-/// The player running a practice action, or the reason they can't (in their
-/// language): the console ran it, or practice mode is off.
+/// The player running a practice action (they are `player_only`), or the
+/// reason they can't (in their language): practice mode is off.
 pub fn practice_player(ctx: &Ctx) -> std::result::Result<Player, String> {
-    let Some(p) = ctx.caller().player() else { return Err(ctx.tr("only_players", &[])) };
+    let p = ctx.caller().player_only();
     require_active(ctx)?;
     Ok(p)
 }

@@ -195,7 +195,7 @@ fn savenade(ctx: &mut Ctx, #[param(title = "Name (one word)")] name: String, #[p
         crouch: util::is_crouched(pawn),
         author: p.name(),
         author_steamid: p.steamid(),
-        created: csrs::time::unix_ms() / 1000,
+        created: csrs::time::unix_now(),
     };
     all.push(lineup);
     save_all(ctx, &map, all)?;
@@ -233,7 +233,7 @@ fn importnade(ctx: &mut Ctx, #[param(title = "Lineup code")] code: Rest) -> Resu
         crouch: false,
         author: ctx.caller().name(),
         author_steamid: who.map(|p| p.steamid()).unwrap_or(0),
-        created: csrs::time::unix_ms() / 1000,
+        created: csrs::time::unix_now(),
     });
     save_all(ctx, &map, all)?;
     Ok(ctx.tr("nade_imported", &[("name", &name)]))
