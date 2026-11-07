@@ -188,6 +188,7 @@ fn init(late: bool) {
         command_listeners: Default::default(),
         kind_targets: Default::default(),
         output_targets: Vec::new(),
+        usermessage_targets: Vec::new(),
         convars: Default::default(),
         saved_convars: Default::default(),
         menus: (0..MAX_PLAYERS).map(|_| None).collect(),
@@ -546,17 +547,8 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
             return true;
         }
         let name = kind.to_string();
-        let matching: Vec<state::Target> = with_core(|c| {
-            if !c.kind_targets.contains_key(&(HandlerKind::ClientUserMessage as u32)) {
-                return Vec::new();
-            }
-            c.plugins
-                .loaded
-                .iter()
-                .flat_map(|p| p.handlers.iter().filter(|h| h.kind == HandlerKind::ClientUserMessage && (h.name == csrs_abi::ANY_NAME || h.name == name)).map(move |h| state::Target::of(p, h.func)))
-                .collect()
-        })
-        .unwrap_or_default();
+        let matching: Vec<state::Target> =
+            with_core(|c| c.usermessage_targets.iter().filter(|(n, _)| n == csrs_abi::ANY_NAME || *n == name).map(|(_, t)| t.clone()).collect()).unwrap_or_default();
         if matching.is_empty() {
             return false;
         }

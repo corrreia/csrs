@@ -985,10 +985,17 @@ fn rebuild_caches(core: &mut Core) {
         }
     }
     core.output_targets.clear();
+    core.usermessage_targets.clear();
     for p in &core.plugins.loaded {
-        for h in p.handlers.iter().filter(|h| h.kind == HandlerKind::EntityOutput) {
-            let (class, output) = h.name.split_once(':').unwrap_or((csrs_abi::ANY_NAME, h.name.as_str()));
-            core.output_targets.push((class.to_ascii_lowercase(), output.to_ascii_lowercase(), Target::of(p, h.func)));
+        for h in &p.handlers {
+            match h.kind {
+                HandlerKind::EntityOutput => {
+                    let (class, output) = h.name.split_once(':').unwrap_or((csrs_abi::ANY_NAME, h.name.as_str()));
+                    core.output_targets.push((class.to_ascii_lowercase(), output.to_ascii_lowercase(), Target::of(p, h.func)));
+                }
+                HandlerKind::ClientUserMessage => core.usermessage_targets.push((h.name.clone(), Target::of(p, h.func))),
+                _ => {}
+            }
         }
     }
 }

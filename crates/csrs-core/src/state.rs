@@ -295,6 +295,8 @@ pub struct Core {
     pub kind_targets: HashMap<u32, Vec<Target>>,
     /// Entity-output handlers with their (classname, output) patterns.
     pub output_targets: Vec<(String, String, Target)>,
+    /// Client-usermessage handlers with their message type ([`csrs_abi::ANY_NAME`] = all).
+    pub usermessage_targets: Vec<(String, Target)>,
     pub convars: HashMap<String, PluginConVar>,
     /// Values of plugin convars across hot reloads.
     pub saved_convars: HashMap<String, String>,
