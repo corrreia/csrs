@@ -129,8 +129,7 @@ impl Settings {
     /// Whether a map is an arena map (for autostart), by its file name
     /// (a Workshop map's `workshop/<id>/am_x` too).
     pub fn is_arena_map(&self, map: &str) -> bool {
-        let map = map.rsplit(['/', '\\']).next().unwrap_or(map).to_ascii_lowercase();
-        self.autostart_prefixes.iter().map(|p| p.trim().to_ascii_lowercase()).any(|p| !p.is_empty() && map.starts_with(&p))
+        csrs::maps::has_prefix(map, &self.autostart_prefixes)
     }
 }
 

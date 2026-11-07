@@ -188,9 +188,19 @@ pub fn reset(ctx: &Ctx) -> Result<usize> {
         }
     });
     if !ids.is_empty() {
-        let _ = ctx.post("clear_best_batch", &ids);
+        clear_best_later(ctx, ids);
     }
     Ok(n)
+}
+
+/// Queues the removal of these best-arena records; if that fails they are
+/// listed again, so the next reset clears them.
+fn clear_best_later(ctx: &Ctx, ids: Vec<Pid>) {
+    let Err(e) = ctx.post("clear_best_batch", &ids) else { return };
+    warn!("arena: {} best arenas are left for the next reset: {}", ids.len(), e.message());
+    if let Err(e) = ctx.store().update(K_BEST_IDS, |listed: &mut Vec<Pid>| listed.extend(&ids)) {
+        warn!("arena: {} best arenas won't be cleared by a reset: {}", ids.len(), e.message());
+    }
 }
 
 /// Removes best-arena records a batch per frame, so a big reset never stalls the server.
@@ -201,7 +211,7 @@ fn clear_best_batch(ctx: &mut Ctx, mut ids: Vec<Pid>) {
         ctx.store().remove(&best_key(id));
     }
     if !rest.is_empty() {
-        let _ = ctx.post("clear_best_batch", &rest);
+        clear_best_later(ctx, rest);
     }
 }
 

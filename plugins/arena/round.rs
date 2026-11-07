@@ -93,11 +93,6 @@ pub fn participants(ctx: &Ctx, with_bots: bool) -> Vec<Player> {
     ctx.players().filter(|p| (p.team().is_playing() || is_queued(*p)) && (with_bots || !p.is_bot())).collect()
 }
 
-/// Text in a player's language.
-fn t(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(Some(p), key, args)
-}
-
 /// Moves a player to a team, marking the move as ours (see `on_player_team`).
 /// T <-> CT keeps them alive (between rounds they respawn on the new side);
 /// to and from spectators goes the game's way.
@@ -465,29 +460,29 @@ fn show_info(ctx: &Ctx, p: Player, st: &State, cfg: &Settings) {
     }
     let id = stable_key(p);
     let rec = ratings::standing(ctx, id);
-    let mut info = Info::new(t(ctx, p, "ui_info_title", &[])).accent(Accent::Gold);
+    let mut info = Info::new(ctx.t(Some(p), "ui_info_title", &[])).accent(Accent::Gold);
     match st.fights.iter().position(|f| f.a == id || f.b == id) {
         Some(i) => {
             let f = &st.fights[i];
             let other = name_of(ctx, if f.a == id { f.b } else { f.a });
             info = info
-                .line(t(ctx, p, "ui_info_arena", &[]), format!("{} / {}", i + 1, st.fights.len()))
-                .line(t(ctx, p, "ui_info_opponent", &[]), other)
-                .line(t(ctx, p, "ui_info_type", &[]), type_name(ctx, Some(p), f.kind));
+                .line(ctx.t(Some(p), "ui_info_arena", &[]), format!("{} / {}", i + 1, st.fights.len()))
+                .line(ctx.t(Some(p), "ui_info_opponent", &[]), other)
+                .line(ctx.t(Some(p), "ui_info_type", &[]), type_name(ctx, Some(p), f.kind));
             if f.decided {
                 let (key, tone) = match f.winner {
                     Some(w) if w == id => ("ui_info_won", Tone::Good),
                     Some(_) => ("ui_info_lost", Tone::Bad),
                     None => ("ui_info_draw", Tone::Warn),
                 };
-                info = info.line_tone(t(ctx, p, "ui_info_result", &[]), t(ctx, p, key, &[]), Some(tone));
+                info = info.line_tone(ctx.t(Some(p), "ui_info_result", &[]), ctx.t(Some(p), key, &[]), Some(tone));
             }
         }
-        None => info = info.line(t(ctx, p, "ui_info_arena", &[]), t(ctx, p, "ui_info_waiting", &[])),
+        None => info = info.line(ctx.t(Some(p), "ui_info_arena", &[]), ctx.t(Some(p), "ui_info_waiting", &[])),
     }
     info = info
-        .line(t(ctx, p, "ui_info_rating", &[]), rec.rating.to_string())
-        .line(t(ctx, p, "ui_info_record", &[]), format!("{}-{}", rec.wins, rec.losses));
+        .line(ctx.t(Some(p), "ui_info_rating", &[]), rec.rating.to_string())
+        .line(ctx.t(Some(p), "ui_info_record", &[]), format!("{}-{}", rec.wins, rec.losses));
     info.show(p);
 }
 

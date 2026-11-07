@@ -13,10 +13,6 @@ use crate::ladder::RoundType;
 use crate::ratings;
 use crate::round;
 
-fn caller_player(ctx: &Ctx) -> std::result::Result<Player, String> {
-    ctx.caller().player().ok_or_else(|| ctx.tr("only_players", &[]))
-}
-
 /// A round type's name in the caller's language.
 fn type_label(ctx: &Ctx, kind: RoundType) -> String {
     round::type_name(ctx, ctx.caller().player(), kind)
@@ -42,7 +38,7 @@ fn pistol_choices(_: &Ctx) -> Vec<Choice> {
 /// Accept or refuse a round type (both players in an arena must accept it).
 #[action(group = "prefs", permission = "arena.use", image = "w-awp", order = 1, player_only, title = "Round type")]
 fn arenatype(ctx: &mut Ctx, #[param(choices = "rifle,pistol,awp,knife")] kind: String, on: Option<bool>) -> Result<String> {
-    let p = caller_player(ctx)?;
+    let p = ctx.caller().player_only();
     let Some(kind) = RoundType::parse(&kind) else { return Err(ctx.tr("bad_type", &[("type", &kind)]).into()) };
     let cfg = config::get(ctx);
     if !cfg.allowed_types().contains(&kind) {
@@ -63,8 +59,9 @@ fn arenatype(ctx: &mut Ctx, #[param(choices = "rifle,pistol,awp,knife")] kind: S
     Ok(ctx.tr(key, &[("type", &type_label(ctx, kind))]))
 }
 
+/// For the `player_only` weapon actions.
 fn pick_weapon(ctx: &Ctx, weapon: &str, kind: Category, rifle: bool) -> Result<String> {
-    let p = caller_player(ctx)?;
+    let p = ctx.caller().player_only();
     let Some(w) = weapons::find(weapon).filter(|w| w.category == kind).map(|w| w.class) else {
         return Err(ctx.tr("bad_weapon", &[("weapon", weapon)]).into());
     };
@@ -231,7 +228,7 @@ fn arenadetect(ctx: &mut Ctx) -> Result<String> {
 /// Add where you stand as a spawn of an arena (custom arenas replace the detected ones on this map).
 #[action(group = "manage", permission = "arena.admin", image = "i-addplayer", order = 12, player_only, title = "Add arena spawn")]
 fn arenaspawn(ctx: &mut Ctx, #[param(min = 1, max = 64)] arena: u32, #[param(choices = "t,ct")] side: String) -> Result<String> {
-    let p = caller_player(ctx)?;
+    let p = ctx.caller().player_only();
     let Some(side) = Side::parse(&side) else { return Err(ctx.tr("bad_side", &[]).into()) };
     let (team, label) = (side.team(), side.short().to_ascii_uppercase());
     let Some(here) = spawns::capture(p).map(Spot::level) else { return Err(ctx.tr("must_be_alive", &[]).into()) };
