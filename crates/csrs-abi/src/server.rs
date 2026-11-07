@@ -59,7 +59,7 @@ impl<'de> Deserialize<'de> for When {
     }
 }
 
-/// Why this server process was started.
+/// Why this server process was started. A missing field reads as empty.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum StartReason {
@@ -67,22 +67,45 @@ pub enum StartReason {
     #[default]
     Fresh,
     /// A planned restart (admin, schedule, plugin, extension).
-    Planned { why: String },
+    Planned {
+        #[serde(default)]
+        why: String,
+    },
     /// The previous process crashed.
     Crash {
         /// Path of the crash report, if the core wrote one.
+        #[serde(default)]
         report: String,
         /// The plugin whose code was running, if any.
+        #[serde(default)]
         plugin: String,
         /// "SIGSEGV", "exit code 1", ...
+        #[serde(default)]
         signal: String,
     },
     /// The previous process stopped running frames and was killed.
-    Hang { report: String, plugin: String },
+    Hang {
+        #[serde(default)]
+        report: String,
+        #[serde(default)]
+        plugin: String,
+    },
     /// CS2 was updated.
-    Update { from: String, to: String },
+    Update {
+        #[serde(default)]
+        from: String,
+        #[serde(default)]
+        to: String,
+    },
     /// A csrs, Metamod or MultiAddonManager package changed.
-    Upgrade { package: String, from: String, to: String },
+    Upgrade {
+        #[serde(default)]
+        package: String,
+        #[serde(default)]
+        from: String,
+        #[serde(default)]
+        to: String,
+    },
     /// A reason this build doesn't know (a newer supervisor's).
     #[serde(other)]
     Unknown,
@@ -100,6 +123,12 @@ impl StartReason {
             StartReason::Upgrade { .. } => "upgrade",
             StartReason::Unknown => "unknown",
         }
+    }
+
+    /// The reason called `name` (its [`name`](Self::name)) with empty fields;
+    /// `Unknown` for a name this build doesn't know.
+    pub fn from_name(name: &str) -> StartReason {
+        serde_json::from_value(serde_json::json!({ "reason": name })).unwrap_or(StartReason::Unknown)
     }
 }
 
@@ -324,6 +353,9 @@ mod tests {
         assert_eq!(serde_json::from_str::<StartInfo>(r#"{"reason":"fresh"}"#).unwrap(), StartInfo::default());
         let newer: StartInfo = serde_json::from_str(r#"{"reason":"migrated","from":"x","previous_map":"de_mirage"}"#).unwrap();
         assert_eq!((newer.reason, newer.previous_map.as_str()), (StartReason::Unknown, "de_mirage"), "a newer supervisor's reason is not taken for a fresh start");
+        assert_eq!(StartReason::from_name("migrated"), StartReason::Unknown);
+        let partial: StartInfo = serde_json::from_str(r#"{"reason":"crash","signal":"SIGSEGV"}"#).unwrap();
+        assert_eq!(partial.reason, StartReason::Crash { report: String::new(), plugin: String::new(), signal: "SIGSEGV".into() }, "a missing field reads as empty");
         for (reason, name) in [
             (StartReason::Fresh, "fresh"),
             (StartReason::Planned { why: "x".into() }, "planned"),
@@ -333,6 +365,7 @@ mod tests {
         ] {
             assert!(json(&reason).starts_with(&format!(r#"{{"reason":"{name}""#)), "{}", json(&reason));
             assert_eq!(reason.name(), name);
+            assert_eq!(StartReason::from_name(name).name(), name);
             let info = StartInfo { reason, ..Default::default() };
             assert_eq!(serde_json::from_str::<StartInfo>(&json(&info)).unwrap(), info);
         }
