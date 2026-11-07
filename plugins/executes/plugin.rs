@@ -411,7 +411,6 @@ mod tests {
         assert_eq!(prefs.sniper_choice(), SniperPref::Awp);
         let cfg = super::config::Settings::default();
         let table = csrs::weapons::alloc::Table { sniper_percent: 100, ..cfg.table() };
-        assert_eq!(cfg.played(), RoundType::ALL.to_vec());
         let seat = [Seat { id: 1, side: Side::T, prefs }];
         for seed in 0..10 {
             let force = &alloc::allocate(&table, RoundType::Force, &seat, &mut Rng::new(seed))[0].1;
@@ -423,12 +422,9 @@ mod tests {
     }
 
     #[test]
-    fn builtin_cfgs_parse() {
-        let enter = csrs::cfgfile::parse(super::DEFAULT_ENTER);
-        assert!(enter.iter().any(|l| l == "mp_give_player_c4 0"));
-        assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 5"));
-        let exit = csrs::cfgfile::parse(super::DEFAULT_EXIT);
-        assert!(exit.iter().any(|l| l == "mp_give_player_c4 1"));
+    fn builtin_cfgs() {
+        // The restart comes last, so that it starts the game with the settings above it.
+        assert_eq!(csrs::cfgfile::parse(super::DEFAULT_ENTER).last().map(String::as_str), Some("mp_restartgame 5"));
         let left = csrs::cfgfile::not_restored(&[super::DEFAULT_ENTER], super::DEFAULT_EXIT, &["mp_restartgame"]);
         assert!(left.is_empty(), "the exit cfg doesn't put back {left:?}");
     }

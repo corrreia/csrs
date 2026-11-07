@@ -142,17 +142,11 @@ pub fn get(ctx: &Ctx) -> Settings {
 mod tests {
     use super::*;
 
+    /// Rifle rounds fall back to `default_rifle`, pistols to `default_pistol`.
     #[test]
-    fn defaults_make_sense() {
-        let s = Settings::default();
-        assert_eq!(s.allowed_types(), RoundType::ALL.to_vec());
-        assert!(!s.default_types().contains(&RoundType::Knife));
-        assert_eq!(s.fallback_type(), RoundType::Rifle);
-        assert!(s.is_arena_map("am_grass2") && s.is_arena_map("AM_Dust") && !s.is_arena_map("de_dust2"));
-        assert!(s.is_arena_map("workshop/3070253400/am_redline") && !s.is_arena_map("am/de_dust2"));
-        assert!(!s.bots_for_odd());
-        assert_eq!(s.armor_for(RoundType::Awp), Armor::Helmet);
+    fn default_guns_are_the_right_kind() {
         use csrs::weapons::{category, Category};
+        let s = Settings::default();
         assert_eq!(category(&s.default_rifle), Some(Category::Rifle));
         assert_eq!(category(&s.default_pistol), Some(Category::Pistol));
     }

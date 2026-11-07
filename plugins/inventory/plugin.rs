@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn settings_apply_without_a_reload() {
         let t = TestServer::start();
-        let timer = |t: &TestServer| t.run(|ctx| ctx.kv().get::<csrs::TimerId>(super::KV_POLL_TIMER));
+        let timer = |t: &TestServer| t.run(|ctx| ctx.kept_timer(super::KV_POLL_TIMER));
         assert!(timer(&t).is_some(), "polls by default");
         t.set_convar(&csrs::manifest::setting_convar(&t.key(), "refresh_interval"), "0");
         assert!(timer(&t).is_none(), "{:?}", timer(&t));

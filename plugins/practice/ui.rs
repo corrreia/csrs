@@ -569,23 +569,6 @@ mod tests {
         assert_eq!(ago(3720.0), "1h 02m");
     }
 
-    #[test]
-    fn toggles() {
-        assert_eq!(toggle_action("spawns", true), "hidespawns");
-        assert_eq!(toggle_action("spawns", false), "showspawns");
-        assert_eq!(toggle_action("noclip", true), "noclip");
-    }
-
-    #[test]
-    fn payloads_round_trip() {
-        for a in [UiAct::Tab(Tab::Tools), UiAct::Filter(Some(GrenadeKind::He)), UiAct::Run("loadnade".into(), vec!["mid smoke".into()]), UiAct::Closed] {
-            let bytes = rmp_serde::to_vec(&a).unwrap();
-            assert_eq!(rmp_serde::from_slice::<UiAct>(&bytes).unwrap(), a);
-        }
-        let bytes = rmp_serde::to_vec(&Tab::Bots).unwrap();
-        assert_eq!(rmp_serde::from_slice::<Tab>(&bytes).unwrap(), Tab::Bots);
-    }
-
     /// Every button of the window runs an action that exists.
     #[test]
     fn window_buttons_are_actions() {

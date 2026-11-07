@@ -455,6 +455,8 @@ pub fn end_round(ctx: &Ctx, winner_team: i32) {
 
 #[cfg(test)]
 mod tests {
+    use csrs::GameEvent;
+    use csrs::events::{EventRoundEnd, EventRoundPrestart};
     use csrs::testing::TestServer;
 
     use csrs::spawns::Spot;
@@ -506,15 +508,17 @@ mod tests {
         let key = t.run(|_| csrs::teams::stable_key(c));
         t.command(a, "jointeam 2");
         t.command(b, "jointeam 3");
+        let text = |key: &str, args: &[(&str, &str)]| csrs::colors::strip(&t.run(|ctx| ctx.t(Some(c), key, args)));
         let out = t.command(c, "jointeam 2");
-        assert!(out.iter().any(|l| l.contains('1')), "C waits first in line: {out:?}");
+        let queued = text("queued", &[("pos", "1")]);
+        assert!(out.iter().any(|l| l.ends_with(&queued)), "C waits first in line: {out:?}");
         assert!(t.run(|ctx| !super::lineup(ctx).roster.is_playing(&key)));
         // B leaves: C gets the seat for the next round.
         t.disconnect(b);
-        t.run(|ctx| super::end_round(ctx, 2));
-        t.run(|ctx| super::prepare_round(ctx));
+        t.event(EventRoundEnd::NAME, &[("winner", 2.into())]);
+        t.event(EventRoundPrestart::NAME, &[]);
         assert!(t.run(|ctx| super::lineup(ctx).roster.is_playing(&key)));
-        let seated = csrs::colors::strip(&t.run(|ctx| ctx.t(Some(c), "seated", &[])));
+        let seated = text("seated", &[]);
         assert!(t.printed_to(c).iter().any(|l| l.ends_with(&seated)), "told: {:?}", t.printed_to(c));
     }
 
@@ -524,15 +528,19 @@ mod tests {
         t.set_convar("crs_executes_scramble_after_ct_wins", "2");
         t.tick();
         assert!(t.console_action("executes", &[]).ok);
-        let watcher = t.player("W");
-        t.run(|ctx| {
-            for id in 1..=2 {
-                ctx.kv().set(super::K_ROUND, &super::Round { id, scenario: Some("one".into()), ..Default::default() }).unwrap();
-                super::end_round(ctx, 3);
-            }
-            super::prepare_round(ctx);
-        });
-        assert!(t.printed_to(watcher).iter().any(|l| l.to_lowercase().contains("scrambl")), "{:?}", t.printed_to(watcher));
+        let (a, b) = (t.player("A"), t.player("B"));
+        t.command(a, "jointeam 2");
+        t.command(b, "jointeam 3");
+        let scrambled = csrs::colors::strip(&t.run(|ctx| ctx.t(Some(a), "scramble", &[("n", "2")])));
+        // Two played rounds (de_dust2's bundled scenarios) won by the CTs.
+        for _ in 0..2 {
+            t.event(EventRoundPrestart::NAME, &[]);
+            assert!(t.run(|ctx| super::round(ctx).scenario.is_some()), "a scenario is played");
+            t.event(EventRoundEnd::NAME, &[("winner", 3.into())]);
+        }
+        assert!(!t.printed_to(a).iter().any(|l| l.ends_with(&scrambled)));
+        t.event(EventRoundPrestart::NAME, &[]);
+        assert!(t.printed_to(a).iter().any(|l| l.ends_with(&scrambled)), "{:?}", t.printed_to(a));
     }
 
     /// The players and the queue stay across map changes.

@@ -20,7 +20,19 @@ fn mem(t: &TestServer, p: Player) -> Stats {
 }
 
 fn saved(t: &TestServer, p: Player) -> Option<Stats> {
-    t.run(|ctx| ctx.store().get::<Stats>(&format!("p:global:{}", p.steamid())))
+    stored_record(t, "global", p.steamid())
+}
+
+/// The store layout servers already have on disk: a record per scope and
+/// player (`p:<scope>:<steamid>`) and a leaderboard per scope (`i:<scope>`).
+/// Spelt out here, not taken from the plugin, so that a change to it fails.
+fn stored_record(t: &TestServer, scope: &str, sid: u64) -> Option<Stats> {
+    t.run(|ctx| ctx.store().get::<Stats>(&format!("p:{scope}:{sid}")))
+}
+
+/// See [`stored_record`].
+fn stored_index(t: &TestServer, scope: &str) -> Option<Vec<(u64, i64, u32)>> {
+    t.run(|ctx| ctx.store().get(&format!("i:{scope}")))
 }
 
 #[test]
@@ -128,7 +140,7 @@ fn saved_in_batches() {
     // The round summary.
     assert!(t.printed_to(a).iter().any(|l| l.contains("+35")), "{:?}", t.printed_to(a));
     // The leaderboard is saved too.
-    let index: Vec<(u64, i64, u32)> = t.run(|ctx| ctx.store().get("i:global")).unwrap();
+    let index = stored_index(&t, "global").unwrap();
     assert_eq!(index[0], (a.steamid(), 1035, 5));
     // The timer saves too (modes without rounds).
     kill(&t, b, a, false);
@@ -140,8 +152,7 @@ fn saved_in_batches() {
     let bob = b.steamid();
     t.disconnect(b);
     t.event("round_end", &[("winner", 1.into())]);
-    let stored = t.run(|ctx| ctx.store().get::<Stats>(&format!("p:global:{bob}")));
-    assert_eq!(stored.unwrap().kills, 2);
+    assert_eq!(stored_record(&t, "global", bob).unwrap().kills, 2);
     assert_eq!(t.run(|ctx| crate::stats::get(ctx, "global", bob)).unwrap().kills, 2);
 }
 
@@ -358,7 +369,7 @@ fn count_and_reset_scope() {
     t.event("round_end", &[("winner", 1.into())]);
     t.disconnect(ps[2]);
     t.event("round_end", &[("winner", 1.into())]);
-    assert!(t.run(|ctx| ctx.store().get::<Stats>(&format!("p:arena:{gone}"))).is_some());
+    assert!(stored_record(&t, "arena", gone).is_some());
     // Resetting one scope leaves the others alone.
     assert!(t.run(|ctx| exports::reset_scope(ctx, " ".into())).is_err(), "the scope must be named");
     let n = t.run(|ctx| exports::reset_scope(ctx, "Arena".into())).unwrap();
@@ -366,8 +377,8 @@ fn count_and_reset_scope() {
     assert_eq!(count(Some("arena")), 0);
     assert_eq!(t.run(|ctx| crate::stats::get(ctx, "global", ps[1].steamid())).unwrap().kills, 1);
     assert_eq!(t.run(|ctx| crate::stats::scopes(ctx)), ["global"]);
-    assert!(t.run(|ctx| ctx.store().get::<Stats>(&format!("p:arena:{gone}"))).is_none(), "removed by the batch");
-    assert!(t.run(|ctx| ctx.store().get::<Vec<(u64, i64, u32)>>("i:arena")).is_none());
+    assert!(stored_record(&t, "arena", gone).is_none(), "removed by the batch");
+    assert!(stored_index(&t, "arena").is_none());
     // Playing again after a reset starts from the start points, and stays.
     duel(ps[1], ps[0]);
     t.event("round_end", &[("winner", 1.into())]);
@@ -400,10 +411,10 @@ fn records_waiting_for_removal() {
         crate::stats::add_points(ctx, "arena", back, "x", 7);
         crate::stats::flush(ctx, &HashSet::new());
         crate::stats::remove_records(ctx, "arena", &left, true);
-        assert!(ctx.store().get::<Stats>(&format!("p:arena:{gone}")).is_none());
         assert_eq!(crate::stats::get(ctx, "arena", back).unwrap().points, 1007);
         assert_eq!(crate::stats::ranked(ctx, "arena", 0), 1);
     });
+    assert!(stored_record(&t, "arena", gone).is_none());
 }
 
 #[test]

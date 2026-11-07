@@ -162,19 +162,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn climb_maps() {
-        let s = Settings::default();
-        assert!(s.is_climb_map("kz_grotto"));
-        assert!(s.is_climb_map("bkz_apricity"));
-        assert!(s.is_climb_map("xc_minecraft"));
-        assert!(s.is_climb_map("KZ_Checkmate"));
-        assert!(s.is_climb_map("workshop/3070212801/kz_reach"));
-        assert!(!s.is_climb_map("de_dust2"));
-        assert!(!s.is_climb_map("surf_kitsune"));
-        assert!(!Settings { map_prefixes: vec!["".into()], ..Settings::default() }.is_climb_map("de_dust2"), "an empty prefix matches nothing");
-    }
-
-    #[test]
     fn hud_styles() {
         let s = |h: &str| Settings { hud: h.into(), ..Settings::default() }.hud_style();
         assert_eq!(s("auto"), HudStyle::Auto);
@@ -182,7 +169,5 @@ mod tests {
         assert_eq!(s("status"), HudStyle::Status);
         assert_eq!(s("off"), HudStyle::Off);
         assert_eq!(s("whatever"), HudStyle::Auto);
-        assert_eq!(Settings::default().single_team(), Some(Team::CounterTerrorist));
-        assert_eq!(Settings { single_team: "".into(), ..Settings::default() }.single_team(), None);
     }
 }

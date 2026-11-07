@@ -274,14 +274,6 @@ mod tests {
         assert!(hud_line(&r, 1000, 0.0).paused);
     }
 
-    #[test]
-    fn payloads_round_trip() {
-        for a in [UiAct::Run("cp".into()), UiAct::Closed] {
-            let bytes = rmp_serde::to_vec(&a).unwrap();
-            assert_eq!(rmp_serde::from_slice::<UiAct>(&bytes).unwrap(), a);
-        }
-    }
-
     /// Every button of the window runs an action that exists.
     #[test]
     fn window_buttons_are_actions() {

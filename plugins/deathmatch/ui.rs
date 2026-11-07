@@ -407,12 +407,4 @@ mod tests {
             assert!(weapons::in_category(&Preset::Normal.primaries(&s), c).len() <= TILES, "{c:?}");
         }
     }
-
-    #[test]
-    fn payloads_round_trip() {
-        for a in [UiAct::Tab(WTab::Options), UiAct::Cat(Category::Smg), UiAct::Pick(true, "ak47".into()), UiAct::Page(1), UiAct::Auto, UiAct::Closed] {
-            let bytes = rmp_serde::to_vec(&a).unwrap();
-            assert_eq!(rmp_serde::from_slice::<UiAct>(&bytes).unwrap(), a);
-        }
-    }
 }

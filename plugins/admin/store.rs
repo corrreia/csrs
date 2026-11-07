@@ -280,12 +280,21 @@ mod tests {
         assert_eq!(all.keys().copied().collect::<Vec<_>>(), vec![1, 3]);
     }
 
+    /// A ban outlives the connection: the store keeps it, the player is kicked
+    /// again on reconnecting, until it is lifted.
     #[test]
-    fn records_round_trip() {
-        let mut all = Records::new();
-        all.insert(76_561_198_000_000_001, rec(Some(9)));
-        let bytes = rmp_serde::to_vec_named(&all).unwrap();
-        assert_eq!(rmp_serde::from_slice::<Records>(&bytes).unwrap(), all);
+    fn a_ban_keeps_the_player_out_until_lifted() {
+        let t = csrs::testing::TestServer::start();
+        let sid = t.player("Bob").steamid();
+        assert!(t.console_action("ban", &["Bob", "1h", "toxic"]).ok);
+        assert_eq!(t.kicked().len(), 1);
+        t.player("Bob");
+        t.advance(0.5);
+        assert_eq!(t.kicked().len(), 2, "same slot, same SteamID: still banned");
+        assert!(t.console_action("unban", &[&sid.to_string()]).ok);
+        t.player("Bob");
+        t.advance(0.5);
+        assert_eq!(t.kicked().len(), 2);
     }
 
     #[test]

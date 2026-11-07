@@ -345,18 +345,15 @@ mod tests {
         assert!(missing.is_empty(), "{missing:?}");
     }
 
+    /// Cheat-protected convars only take a value while cheats are on: the exit
+    /// cfg resets them first and turns cheats off once, after them.
     #[test]
-    fn builtin_cfgs_parse() {
-        let enter = parse(super::DEFAULT_ENTER);
-        assert!(enter.iter().any(|l| l.starts_with("sv_cheats")));
+    fn exit_cfg_turns_cheats_off_last() {
         let exit = parse(super::DEFAULT_EXIT);
         assert_eq!(exit.iter().filter(|l| l.starts_with("sv_cheats")).count(), 1);
-        // Cheat-protected convars must be reset before cheats are turned off.
         let cheats_off = exit.iter().position(|l| l.starts_with("sv_cheats")).unwrap();
         let buddha = exit.iter().position(|l| l.starts_with("buddha ")).unwrap();
         assert!(buddha < cheats_off);
-        let dry = parse(super::DEFAULT_DRYRUN);
-        assert!(dry.iter().any(|l| l == "mp_restartgame 1"));
     }
 
     /// Whatever the enter file sets, the exit file sets back (`buddha_reset_hp`

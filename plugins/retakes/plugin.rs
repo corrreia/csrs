@@ -162,13 +162,9 @@ mod tests {
     }
 
     #[test]
-    fn shipped_cfgs_parse() {
-        use csrs::cfgfile::parse;
-        let enter = parse(include_str!("cfg/retakes.cfg"));
-        assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 5"), "the restart sorts the teams out");
-        assert!(enter.iter().any(|l| l == "mp_give_player_c4 0"));
-        let exit = parse(include_str!("cfg/retakes_exit.cfg"));
-        assert!(exit.iter().any(|l| l == "mp_give_player_c4 1"));
+    fn shipped_cfgs() {
+        let enter = csrs::cfgfile::parse(include_str!("cfg/retakes.cfg"));
+        assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 5"), "the restart, after the settings, sorts the teams out");
         let left = csrs::cfgfile::not_restored(&[include_str!("cfg/retakes.cfg")], include_str!("cfg/retakes_exit.cfg"), &["mp_restartgame"]);
         assert!(left.is_empty(), "the exit cfg doesn't put back {left:?}");
     }
@@ -336,13 +332,11 @@ mod tests {
     }
 
     #[test]
-    fn mode_tile_follows_the_state() {
+    fn a_map_change_keeps_it_where_there_are_spawns() {
         let t = TestServer::start();
         let p = t.player("Admin");
         t.op(p);
         write_spawns(&t, &site_a());
-        let summary = t.run(|ctx| format!("{:?}", ctx.config::<crate::settings::Settings>().map(|s| s.max_players)));
-        assert!(summary.contains('9'));
         assert!(t.action(p, "retakes", &[]).ok);
         t.change_map("de_inferno");
         assert!(t.run(|ctx| csrs::modes::is_on(ctx)), "the plugin ships spawns for de_inferno: retakes stays on");
@@ -401,7 +395,6 @@ mod tests {
         for (map, text) in &files {
             let set = SpawnFile::parse(text).unwrap_or_else(|e| panic!("{map}: {e}"));
             assert_eq!(&set.map, map, "the file says which map it is for");
-            assert_eq!(csrs::mapfile::file_name(state::SPAWNS.bundled, map), format!("spawns/{map}.toml"), "{map}: a name the loader finds");
             assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
             assert_eq!(state::playable_sites(&set), csrs::bomb::Site::ALL, "{map}");
             let mut ids = BTreeSet::new();

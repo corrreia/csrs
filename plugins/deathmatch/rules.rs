@@ -207,7 +207,7 @@ mod tests {
         assert!(none.primary.is_some() && none.secondary.is_some());
         // Bots without random weapons: the first of each list.
         let bot = loadout_for(&s, Preset::Rifles, &first_choice(&s, Preset::Rifles), false, Team::Terrorist, rng);
-        assert_eq!((bot.primary.as_deref(), bot.secondary.as_deref()), (Some("weapon_ak47"), Some("weapon_glock")));
+        assert_eq!((bot.primary, bot.secondary), (Preset::Rifles.primaries(&s).first().cloned(), Preset::Rifles.secondaries(&s).first().cloned()));
         // Defuse kits only for CTs; the Zeus and grenades as extras.
         let s2 = Settings { defuse_kit: true, zeus: true, grenades: vec!["hegrenade".into()], ..Settings::default() };
         let ct = loadout_for(&s2, Preset::Normal, &prefs, false, Team::CounterTerrorist, rng);

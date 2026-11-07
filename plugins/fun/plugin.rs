@@ -784,13 +784,13 @@ mod tests {
 
     #[test]
     fn kd_sizes() {
-        let s = Settings::default();
+        let s = Settings { kd_step: 0.5, min_scale: 0.5, max_scale: 4.0, ..Settings::default() };
         assert_eq!(kd_scale(10, 10, &s), 1.0);
         assert_eq!(kd_scale(6, 2, &s), 2.0, "KD 3");
         assert_eq!(kd_scale(5, 0, &s), 3.0, "no deaths counts as 1");
         assert_eq!(kd_scale(1, 2, &s), 0.75, "KD 0.5");
         assert_eq!(kd_scale(0, 10, &s), 0.5);
-        assert_eq!(kd_scale(100, 1, &s), s.max_scale);
+        assert_eq!(kd_scale(100, 1, &s), 4.0);
         assert_eq!(kd_scale(0, 0, &Settings { min_scale: 0.8, ..s }), 0.8);
     }
 

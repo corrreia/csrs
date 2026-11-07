@@ -514,8 +514,9 @@ pub fn parse_map_list(s: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// A seven-map pool (not `DEFAULT_POOL`, which follows Valve's map pool).
     fn pool() -> Vec<String> {
-        DEFAULT_POOL.iter().map(|s| s.to_string()).collect()
+        ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train"].map(String::from).to_vec()
     }
     fn teams() -> [String; 2] {
         ["A".into(), "B".into()]
