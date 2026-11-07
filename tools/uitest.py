@@ -55,7 +55,7 @@ CSRS_HOME = DEPLOY["DEPLOY_HOME"]
 INSTANCE = CSRS_HOME + "/instances/" + DEPLOY["DEPLOY_INSTANCE"]
 CSRS_LOG_DIR = INSTANCE + "/logs"
 PLUGINS_DIR = INSTANCE + "/plugins"
-CSRS = "runuser -u %s -- csrs server --home %s --instance %s" % (USER, CSRS_HOME, DEPLOY["DEPLOY_INSTANCE"])
+CSRS = DEPLOY["CSRS_REMOTE"]
 # The instance's API (`[api] bind`), set once the server answers.
 API = ""
 

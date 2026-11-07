@@ -108,10 +108,11 @@ impl Lang {
 
     /// Keys the sources use (string literals starting with one of
     /// `prefixes`) that neither English nor the SDK's own texts have. The
-    /// names of the plugin's settings are not texts.
+    /// names of the plugin's settings and handlers are not texts.
     pub fn unknown_keys_in(&self, sources: &[&str], prefixes: &[&str]) -> Vec<String> {
         let mut known: BTreeSet<String> = crate::i18n::builtin_keys().map(str::to_string).collect();
         known.extend(crate::config::all_specs().into_iter().map(|s| s.key));
+        known.extend(crate::private::HANDLERS.iter().map(|h| h.name.to_string()));
         let mut out = BTreeSet::new();
         for src in sources {
             for lit in src.split('"').skip(1).step_by(2) {
@@ -203,6 +204,8 @@ mod tests {
         assert_eq!(lang.unknown_keys_in(&[src], &["msg_", "round_"]), ["en: missing msg_gone (used in the sources)"], "the SDK's own texts count");
         // The test settings in testing.rs have a `delay`.
         assert!(lang.unknown_keys_in(&[r#"t.set_convar(&setting_convar(&t.key(), "delay"), "1")"#], &["del"]).is_empty(), "a setting's name is no text");
+        // The test handler in modes.rs.
+        assert!(lang.unknown_keys_in(&[r#"ctx.schedule_in(d, "test_show_hint", &())"#], &["test_"]).is_empty(), "a handler's name is no text");
     }
 
     /// The keys the check wants for an action are the ones its texts are looked up by.

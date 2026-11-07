@@ -48,7 +48,7 @@ the primitives you use. This file is the map and the rules.
 | translations | `lang/en.toml` + `lang/pt.toml`, `ctx.t(Some(p), "key", &[("name", v)])`, `ctx.tr` (the caller's language), `ctx.tell` / `announce` / `announce_except` (humans, each in their language), colour tags `{green}` | "Menus, translations, colours" |
 | the supervisor | `ctx.server().start()` (why this process started, including after a crash), `hold` / `release` (no planned restart mid-match), `restart(When::Empty, ..)`, `#[on_restart_notice]`, `ctx.events().publish(kind, json)` (extensions see `<plugin>.<kind>`) | "The server: restarts, holds, notices, events" |
 | game access | `ctx.players()`, `ctx.targets("@ct")`, `Player`, `Pawn`, `Controller`, entities, `csrs::schema` typed classes (offsets by name at runtime), `entity.script_function("Name")` | "Game access", "Generated classes" |
-| tests | `csrs::testing::TestServer`: players, permissions, actions, chat, events, timers, `mock_export`, server calls. No entities or HUD. `csrs::testing::lang::check` for the translations | "Unit tests against a fake server" |
+| tests | `csrs::testing::TestServer`: players, permissions, actions, chat, events, timers, `mock_export`, server calls. No entities or HUD. `csrs::testing::lang::check` for the translations, `csrs::testing::bundled::files` for shipped per-map data | "Unit tests against a fake server" |
 
 ## Rules every bundled plugin follows
 

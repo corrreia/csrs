@@ -140,7 +140,7 @@ deploy-supervisor: cli
 
 # The deploy settings in effect (local.mk, then the defaults above), one NAME=value a line.
 print-deploy:
-	@printf '%s\n' DEPLOY_HOST=$(DEPLOY_HOST) DEPLOY_USER=$(DEPLOY_USER) DEPLOY_HOME=$(DEPLOY_HOME) DEPLOY_INSTANCE=$(DEPLOY_INSTANCE)
+	@printf '%s\n' DEPLOY_HOST=$(DEPLOY_HOST) DEPLOY_USER=$(DEPLOY_USER) DEPLOY_HOME=$(DEPLOY_HOME) DEPLOY_INSTANCE=$(DEPLOY_INSTANCE) 'CSRS_REMOTE=$(CSRS_REMOTE)'
 
 RELEASE_URL ?=
 release: all

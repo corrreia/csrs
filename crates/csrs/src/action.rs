@@ -615,29 +615,39 @@ fn permitted(ctx: &Ctx, spec: &ActionSpec) -> bool {
     spec.permission.is_empty() || ctx.caller().has_permission(&spec.permission)
 }
 
-/// [`run_action`] from `surface` (`csrs::testing` runs actions this way).
+/// Why the caller can't run `action` from `surface`: hidden there, or not permitted.
+pub(crate) fn surface_refusal(ctx: &Ctx, action: &str, surface: &str) -> Option<Outcome> {
+    let spec = spec(ctx, action)?;
+    let refused = wire::check(&spec, surface, permitted(ctx, &spec)).err()?;
+    Some(Outcome::err(csrs_text(ctx, refused.text_key(), &refused.args(action))))
+}
+
+/// Runs an action from `surface` once its gates passed.
+pub(crate) fn run_checked(ctx: &mut Ctx, action: &str, args: &[&str], surface: &str) -> Outcome {
+    Outcome(run(ctx, RunRequest { action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), surface: surface.into() }))
+}
+
+/// [`run_action`] from `surface` (`csrs::testing` runs a player's actions this way).
 pub(crate) fn run_gated(ctx: &mut Ctx, action: &str, args: &[&str], surface: &str) -> Outcome {
     let player = ctx.caller().player();
-    if let Some(spec) = spec(ctx, action) {
-        if let Err(refused) = wire::check(&spec, surface, permitted(ctx, &spec)) {
-            return Outcome::err(csrs_text(ctx, refused.text_key(), &refused.args(action)));
+    if let Some(refused) = surface_refusal(ctx, action, surface) {
+        return refused;
+    }
+    if spec(ctx, action).is_some_and(|s| s.mode) {
+        if let Some(other) = crate::modes::busy(ctx) {
+            return Outcome::err(csrs_text(ctx, "mode_busy", &[("mode", &crate::modes::title(ctx, &other))]));
         }
-        if spec.mode {
-            if let Some(other) = crate::modes::busy(ctx) {
-                return Outcome::err(csrs_text(ctx, "mode_busy", &[("mode", &crate::modes::title(ctx, &other))]));
+        if let Some(other) = crate::modes::active(ctx) {
+            if let Some(p) = player
+                && crate::ui::enabled(p)
+                && crate::ui::start_action(p, action, args)
+            {
+                return Outcome::handed_to_ui();
             }
-            if let Some(other) = crate::modes::active(ctx) {
-                if let Some(p) = player
-                    && crate::ui::enabled(p)
-                    && crate::ui::start_action(p, action, args)
-                {
-                    return Outcome::handed_to_ui();
-                }
-                return Outcome::err(ctx.tr("action_mode_running", &[("mode", &crate::modes::title(ctx, &other))]));
-            }
+            return Outcome::err(ctx.tr("action_mode_running", &[("mode", &crate::modes::title(ctx, &other))]));
         }
     }
-    Outcome(run(ctx, RunRequest { action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), surface: surface.into() }))
+    run_checked(ctx, action, args, surface)
 }
 
 /// Words csrs says (`csrs_abi::lang::SHARED`), in the caller's language: the

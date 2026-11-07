@@ -372,34 +372,20 @@ mod tests {
 
     // --- the bundled spawns -------------------------------------------------
 
-    /// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the
-    /// server), read as the plugin reads them.
-    fn bundled_files(t: &TestServer) -> Vec<(String, SpawnFile)> {
-        let dir = t.run(|ctx| ctx.plugin_dir());
-        let maps = state::SPAWNS.bundled_maps(&dir).unwrap_or_else(|e| panic!("{e}"));
-        maps.into_iter().map(|map| (map.clone(), state::SPAWNS.bundled_from(&dir, &map).unwrap_or_else(|e| panic!("{e}")).expect("listed"))).collect()
-    }
-
     /// Every bundled file reads, is for its map, and both sites can be
     /// played by a full server (9 players, 4:5) without doubling up.
     #[test]
     fn bundled_spawns_are_sound() {
         let t = TestServer::start();
-        let files = bundled_files(&t);
-        let maps: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
-        for m in ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_overpass", "de_train", "de_vertigo"] {
-            assert!(maps.contains(&m), "no bundled spawns for {m}: {maps:?}");
-        }
-        let credits = include_str!("spawns/SOURCES.md");
-        for (map, set) in &files {
-            assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
+        let expected = ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_overpass", "de_train", "de_vertigo"];
+        for (map, set) in &csrs::testing::bundled::files::<SpawnFile>(&t, &state::SPAWNS, &expected) {
             assert_eq!(state::playable_sites(set), csrs::bomb::Site::ALL, "{map}");
             for s in &set.spawns {
                 assert!(s.team != SpotTeam::Any, "{map} #{}: no team", s.id);
                 assert!(csrs::bomb::Site::parse(&s.group).is_some_and(|site| site.letter() == s.group), "{map} #{}: site '{}'", s.id, s.group);
                 assert!(!s.has_tag(state::PLANTER) || s.team == SpotTeam::T, "{map} #{}: a CT planter", s.id);
                 for v in [s.pos.x, s.pos.y, s.pos.z, s.ang.y] {
-                    assert!(v.is_finite() && v.abs() < 16384.0, "{map} #{}: {v} is off the map", s.id);
+                    assert!(csrs::testing::bundled::on_map(v), "{map} #{}: {v} is off the map", s.id);
                 }
                 assert!(s.ang.x.abs() <= 89.0 && s.ang.y.abs() <= 360.0, "{map} #{}: angles {:?}", s.id, s.ang);
             }

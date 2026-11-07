@@ -226,34 +226,19 @@ fn weapons_need_deathmatch() {
 
 // --- the bundled spawn points ------------------------------------------------
 
-/// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the
-/// server), read as the plugin reads them.
-fn bundled_files(t: &TestServer) -> Vec<(String, spawns::SpawnFile)> {
-    let dir = t.run(|ctx| ctx.plugin_dir());
-    let settings = crate::config::Settings::default();
-    let data = crate::editor::data(&settings);
-    let maps = data.bundled_maps(&dir).unwrap_or_else(|e| panic!("{e}"));
-    maps.into_iter().map(|map| (map.clone(), data.bundled_from(&dir, &map).unwrap_or_else(|e| panic!("{e}")).expect("listed"))).collect()
-}
-
 #[test]
 fn bundled_spawn_points_are_sound() {
     let t = TestServer::start();
-    let files = bundled_files(&t);
-    let maps: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
-    for m in ["de_dust2", "de_inferno", "de_mirage"] {
-        assert!(maps.contains(&m), "no bundled spawn points for {m}: {maps:?}");
-    }
-    let credits = include_str!("spawns/SOURCES.md");
+    let settings = crate::config::Settings::default();
+    let files = csrs::testing::bundled::files::<spawns::SpawnFile>(&t, &crate::editor::data(&settings), &["de_dust2", "de_inferno", "de_mirage"]);
     for (map, f) in &files {
-        assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
         let team = |want: spawns::SpotTeam| f.spawns.iter().filter(|s| s.team == want).count();
         assert!(team(spawns::SpotTeam::T) >= 10 && team(spawns::SpotTeam::Ct) >= 10, "{map}: both teams get spawn points");
         assert_eq!(team(spawns::SpotTeam::T) + team(spawns::SpotTeam::Ct), f.len(), "{map}: every point has a team");
         for s in &f.spawns {
             assert!(s.group.is_empty() && s.tags.is_empty(), "{map} #{}", s.id);
             for v in [s.pos.x, s.pos.y, s.pos.z, s.ang.y] {
-                assert!(v.is_finite() && v.abs() < 16384.0, "{map} #{}: {v} is off the map", s.id);
+                assert!(csrs::testing::bundled::on_map(v), "{map} #{}: {v} is off the map", s.id);
             }
             assert!(s.ang.x.abs() <= 89.0, "{map} #{}: pitch {}", s.id, s.ang.x);
         }

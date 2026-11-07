@@ -48,6 +48,7 @@ use serde::de::DeserializeOwned;
 
 pub use csrs_abi::actions::Outcome;
 
+pub mod bundled;
 pub mod lang;
 
 use crate::Player;
@@ -475,31 +476,34 @@ impl TestServer {
     /// hidden there, the permission, and for an action that starts a game
     /// mode, another mode busy or running (see `mock_export`).
     pub fn action(&self, p: Player, name: &str, args: &[&str]) -> Outcome {
-        self.run_action(p.slot, name, args)
+        use csrs_abi::actions::{SURFACE_CHAT, SURFACE_UI};
+        self.run_action(p.slot, |ctx| {
+            let chat_only = crate::action::spec(ctx, name).is_some_and(|s| s.hidden_on(SURFACE_UI) && !s.hidden_on(SURFACE_CHAT));
+            crate::action::run_gated(ctx, name, args, if chat_only { SURFACE_CHAT } else { SURFACE_UI })
+        })
     }
 
     /// Runs an action as the server console (no permission checks; refused
-    /// where it is hidden on the console, and by the mode gate).
+    /// where it is hidden on the console, and by the mode gate, which asks
+    /// first as for [`TestServer::console`]).
     pub fn console_action(&self, name: &str, args: &[&str]) -> Outcome {
-        self.run_action(-1, name, args)
+        use csrs_abi::actions::SURFACE_CONSOLE;
+        if let Some(refused) = self.run(|ctx| crate::action::surface_refusal(ctx, name, SURFACE_CONSOLE)) {
+            return refused.0;
+        }
+        if let Err(message) = self.mode_gate(-1, name, &crate::i18n::language_of(None)) {
+            return Outcome { ok: false, message, ..Default::default() };
+        }
+        self.run_action(-1, |ctx| crate::action::run_checked(ctx, name, args, SURFACE_CONSOLE))
     }
 
-    fn run_action(&self, slot: i32, name: &str, args: &[&str]) -> Outcome {
+    fn run_action(&self, slot: i32, run: impl FnOnce(&mut crate::Ctx) -> crate::action::Outcome) -> Outcome {
         let mut call = RawCall::new(HandlerKind::Export);
         call.caller_slot = slot;
         let mut out = None;
         let code = unsafe {
             private::run_handler(&mut call, |ctx, _| {
-                use csrs_abi::actions::{SURFACE_CHAT, SURFACE_CONSOLE, SURFACE_UI};
-                let chat_only = || crate::action::spec(ctx, name).is_some_and(|s| s.hidden_on(SURFACE_UI) && !s.hidden_on(SURFACE_CHAT));
-                let surface = if slot < 0 {
-                    SURFACE_CONSOLE
-                } else if chat_only() {
-                    SURFACE_CHAT
-                } else {
-                    SURFACE_UI
-                };
-                out = Some(crate::action::run_gated(ctx, name, args, surface).0);
+                out = Some(run(ctx).0);
                 Ok(HOOK_CONTINUE)
             })
         };
@@ -1408,7 +1412,7 @@ unsafe extern "C" fn t_call_export(_: u32, target: Str, func: Str, payload: Byte
     let key = (unsafe { s(target) }.to_string(), unsafe { s(func) }.to_string());
     let payload = unsafe { payload.as_slice() }.to_vec();
     // Taken out while it runs: the mock may call back into the host.
-    let Some(f) = with(|st| st.exports.remove(&key)) else { return CALL_NOT_FOUND };
+    let Some(f) = with(|st| st.exports.remove(&key)) else { return own_export(&key.0, &key.1, &payload, sink, ud) };
     let reply = f(&payload);
     with(|st| st.exports.insert(key, f));
     match reply {
@@ -1417,6 +1421,23 @@ unsafe extern "C" fn t_call_export(_: u32, target: Str, func: Str, payload: Byte
             CALL_OK
         }
         None => CALL_FAILED,
+    }
+}
+/// An export of the plugin itself, as the core reaches it: `ctx.call(&ctx.key(), ..)`.
+fn own_export(target: &str, func: &str, payload: &[u8], sink: Sink, ud: *mut c_void) -> i32 {
+    let key = with(|st| st.key.clone());
+    let Some(h) = handlers().find(|h| target == key && h.kind == HandlerKind::Export && h.name == func) else { return CALL_NOT_FOUND };
+    let mut call = RawCall::new(HandlerKind::Export);
+    call.payload = Bytes::new(payload);
+    call.event_name = Str::new(&key);
+    call.reply = Some(sink);
+    call.reply_ud = ud;
+    match invoke(h.func, &mut call) {
+        Ok(_) => CALL_OK,
+        Err(e) => {
+            log_line(&format!("error: export '{func}': {e}"));
+            CALL_FAILED
+        }
     }
 }
 unsafe extern "C" fn t_plugin_dir(_: u32, sink: Sink, ud: *mut c_void) {
@@ -2186,6 +2207,9 @@ mod helper_tests {
         assert_eq!(t.run(|ctx| ctx.kv().get::<u32>("helper_tests_text")), None);
         assert!(t.logs().iter().any(|l| l.contains("helper_tests_text") && l.contains("u32")), "names the key and the type: {:?}", t.logs());
         assert!(t.run(|ctx| ctx.kv().update("helper_tests_text", |n: &mut u32| *n += 1)).is_err(), "never written over");
+        assert_eq!(t.run(|ctx| ctx.kv().get::<String>("helper_tests_text")).as_deref(), Some("text"));
+        assert!(t.run(|ctx| ctx.kv().try_get::<u32>("helper_tests_text")).is_err(), "try_get tells another type from none");
+        assert_eq!(t.run(|ctx| ctx.kv().try_get::<u32>("helper_tests_missing")).unwrap(), None);
     }
 
     #[crate::action(title = "Hidden in the UI", hidden = "ui")]
@@ -2219,6 +2243,38 @@ mod helper_tests {
         t.mock_export("other", "mode_active", |_: ()| true);
         t.mock_export("other", "mode_busy", |_: ()| true);
         assert_eq!(t.action(p, "test_start_mode", &[]).message, said("english", "mode_busy", &[("mode", "other")]));
+    }
+
+    #[crate::export]
+    fn test_double(_ctx: &mut crate::Ctx, n: i32) -> crate::Result<i32> {
+        Ok(n * 2)
+    }
+
+    /// `ctx.call` reaches the plugin's own exports, as in csrs; a mock of the
+    /// same name answers instead.
+    #[test]
+    fn own_exports_answer_calls() {
+        let t = TestServer::start();
+        let me = t.key();
+        assert_eq!(t.run(|ctx| ctx.call::<_, i32>(&me, "test_double", &21)).unwrap(), 42);
+        assert!(t.run(|ctx| ctx.call::<_, i32>(&me, "test_none", &1)).is_err());
+        assert!(t.run(|ctx| ctx.call::<_, i32>("other", "test_double", &1)).is_err(), "another plugin's is not ours");
+        t.mock_export(&me, "test_double", |n: i32| n * 3);
+        assert_eq!(t.run(|ctx| ctx.call::<_, i32>(&me, "test_double", &1)).unwrap(), 3);
+    }
+
+    /// `t.console_action` gets the console's answer while another mode runs:
+    /// asked once, as `t.console`, and the same action again stops it.
+    #[test]
+    fn console_actions_ask_before_replacing_a_mode() {
+        let t = TestServer::start();
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| false);
+        t.mock_export("other", "mode_stop", |_: String| true);
+        t.advance(0.1);
+        let asked = t.console_action("test_start_mode", &[]);
+        assert!(!asked.ok && asked.message.starts_with(&said("english", "mode_replace_text", &[("mode", "other"), ("this", &t.key())])), "{}", asked.message);
+        assert_eq!(t.console_action("test_start_mode", &[]).message, "started");
     }
 
     /// A mode's command typed while another mode runs gets the core's answer:

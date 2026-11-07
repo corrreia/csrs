@@ -39,9 +39,30 @@ pub fn load_all(ctx: &Ctx, map: &str) -> Vec<Lineup> {
     ctx.store().get::<Vec<Lineup>>(&store_key(map)).unwrap_or_default()
 }
 
-fn save_all(ctx: &Ctx, map: &str, mut lineups: Vec<Lineup>) -> Result<()> {
-    lineups.sort_by_key(|l| l.name.to_lowercase());
-    ctx.store().set(&store_key(map), &lineups)
+/// Changes a map's saved lineups (kept sorted by name) when `f` succeeds.
+/// Lineups the store can't read (another version saved them) stay as they are.
+fn edit<R>(ctx: &Ctx, map: &str, f: impl FnOnce(&mut Vec<Lineup>) -> Result<R>) -> Result<R> {
+    let key = store_key(map);
+    let stored = ctx.store().try_get::<Vec<Lineup>>(&key).map_err(|e| {
+        error!("practice: {}", e.message());
+        ctx.tr("nade_store_unreadable", &[])
+    })?;
+    let mut all = stored.unwrap_or_default();
+    let out = f(&mut all)?;
+    all.sort_by_key(|l| l.name.to_lowercase());
+    ctx.store().set(&key, &all)?;
+    Ok(out)
+}
+
+/// Saves a new lineup on a map; an error if one has its name.
+fn add(ctx: &Ctx, map: &str, lineup: Lineup) -> Result<()> {
+    edit(ctx, map, |all| {
+        if all.iter().any(|l| l.name.eq_ignore_ascii_case(&lineup.name)) {
+            return Err(ctx.tr("nade_exists", &[("name", &lineup.name)]).into());
+        }
+        all.push(lineup);
+        Ok(())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -182,10 +203,6 @@ fn savenade(ctx: &mut Ctx, #[param(title = "Name (one word)")] name: String, #[p
     let pawn = util::alive_pawn(ctx, p)?;
     let spot = pawns::spot_of(pawn).ok_or_else(|| ctx.tr("must_be_alive", &[]))?;
     let map = ctx.map_name();
-    let mut all = load_all(ctx, &map);
-    if all.iter().any(|l| l.name.eq_ignore_ascii_case(&name)) {
-        return Err(ctx.tr("nade_exists", &[("name", &name)]).into());
-    }
     let held = Pawn::from(pawn).active_weapon().and_then(|w| GrenadeKind::from_weapon(&w.classname()));
     let lineup = Lineup {
         name: name.clone(),
@@ -197,8 +214,7 @@ fn savenade(ctx: &mut Ctx, #[param(title = "Name (one word)")] name: String, #[p
         author_steamid: p.steamid(),
         created: csrs::time::unix_now(),
     };
-    all.push(lineup);
-    save_all(ctx, &map, all)?;
+    add(ctx, &map, lineup)?;
     let pname = p.name();
     let code = lineup_code(&name, &spot);
     for q in ctx.players().filter(|q| !q.is_bot() && *q != p) {
@@ -221,11 +237,7 @@ fn importnade(ctx: &mut Ctx, #[param(title = "Lineup code")] code: Rest) -> Resu
         return Err(ctx.tr("importnade_usage", &[]).into());
     };
     let map = ctx.map_name();
-    let mut all = load_all(ctx, &map);
-    if all.iter().any(|l| l.name.eq_ignore_ascii_case(&name)) {
-        return Err(ctx.tr("nade_exists", &[("name", &name)]).into());
-    }
-    all.push(Lineup {
+    add(ctx, &map, Lineup {
         name: name.clone(),
         description: String::new(),
         spot,
@@ -234,8 +246,7 @@ fn importnade(ctx: &mut Ctx, #[param(title = "Lineup code")] code: Rest) -> Resu
         author: ctx.caller().name(),
         author_steamid: who.map(|p| p.steamid()).unwrap_or(0),
         created: csrs::time::unix_now(),
-    });
-    save_all(ctx, &map, all)?;
+    })?;
     Ok(ctx.tr("nade_imported", &[("name", &name)]))
 }
 
@@ -382,17 +393,16 @@ fn delnade(ctx: &mut Ctx, #[param(presets_from = "deletable_choices")] name: Res
         csrs::modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     }
     let name = name.trim();
-    let map = ctx.map_name();
-    let mut all = load_all(ctx, &map);
-    let Some(i) = all.iter().position(|l| l.name.eq_ignore_ascii_case(name)) else {
-        return Err(ctx.tr("nade_delete_not_found", &[("name", name)]).into());
-    };
-    if !may_delete(who, &all[i]) {
-        let l = &all[i];
-        return Err(ctx.tr("nade_not_yours", &[("name", &l.name), ("author", &l.author)]).into());
-    }
-    let removed = all.remove(i);
-    save_all(ctx, &map, all)?;
+    let removed = edit(ctx, &ctx.map_name(), |all| {
+        let Some(i) = all.iter().position(|l| l.name.eq_ignore_ascii_case(name)) else {
+            return Err(ctx.tr("nade_delete_not_found", &[("name", name)]).into());
+        };
+        if !may_delete(who, &all[i]) {
+            let l = &all[i];
+            return Err(ctx.tr("nade_not_yours", &[("name", &l.name), ("author", &l.author)]).into());
+        }
+        Ok(all.remove(i))
+    })?;
     Ok(ctx.tr("nade_deleted", &[("name", &removed.name)]))
 }
 
@@ -411,6 +421,20 @@ mod tests {
             author_steamid: 0,
             created: 0,
         }
+    }
+
+    /// Lineups another version saved in a shape this one can't read are kept:
+    /// saving or deleting one is refused rather than replace them all.
+    #[test]
+    fn unreadable_lineups_are_never_saved_over() {
+        let t = csrs::testing::TestServer::start();
+        let key = t.run(|ctx| store_key(&ctx.map_name()));
+        t.run(|ctx| ctx.store().set(&key, "old lineups").unwrap());
+        assert!(t.console_action("prac", &[]).ok);
+        let out = t.console_action("importnade", &["window", "1", "2", "3", "0", "90", "0"]);
+        assert!(!out.ok, "{}", out.message);
+        assert!(!t.console_action("delnade", &["window"]).ok);
+        assert_eq!(t.run(|ctx| ctx.store().get::<String>(&key)).as_deref(), Some("old lineups"));
     }
 
     #[test]

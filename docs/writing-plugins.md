@@ -73,7 +73,9 @@ handler is over, per-player data is cleared on disconnect, and requests to the
 supervisor are checked as on a server. `t.action(p, ..)` runs an action as
 `p` from the menu (from chat if it is hidden in the UI) with csrs's checks
 (hidden there, the permission, another game mode in the way: mock one with
-`mock_export`), `t.console_action(..)` as the console; `t.wait_for_jobs()`
+`mock_export`), `t.console_action(..)` as the console (a mode's action asks
+once, as `t.console` does); `ctx.call` reaches the plugin's own exports, and
+mocked ones; `t.wait_for_jobs()`
 waits for `ctx.spawn` work and runs what it posted back. `t.key()` is the plugin's id (`ctx.key()` in the plugin; the
 folder's name, which `csrs test` passes in `CSRS_PLUGIN_KEY`);
 `t.set_plugin_dir(dir)` points the plugin's own folder (lang/, bundled files)
@@ -98,8 +100,14 @@ language has English's keys and the same `{placeholders}` (only the tags of
 `colors::TAGS` are colours), that every registered action and view has its
 texts (`action.<name>`, `.summary`, `.confirm` with only its parameters, `.<param>`, `group.<group>`)
 in every language, and that every string literal starting with one of the
-prefixes is a key (in the plugin's files or the SDK's own).
-`csrs::testing::lang::Lang` has each check apart.
+prefixes is a key (in the plugin's files, the SDK's own, or the name of a
+setting or handler). `csrs::testing::lang::Lang` has each check apart.
+
+Per-map data the plugin ships (`csrs::mapfile::MapData`) is checked the same
+way too: `csrs::testing::bundled::files::<T>(&t, &DATA, &["de_dust2", ..])`
+reads every bundled file as the plugin does, by map, and fails when one
+doesn't read, an expected map has none, or a map isn't credited in the
+folder's `SOURCES.md`; `bundled::on_map(v)` is a coordinate inside the world.
 
 Entities, pawns, teams and anything read from game memory are not simulated
 (they come back empty), nor the HUD, sounds or voice: keep that code thin and
@@ -213,8 +221,14 @@ remap any command's permission node in `configs/command_overrides.toml`.
 | `ctx.spawn(..)` + `ctx.poster().post("handler", &v)` | background work; joined on unload |
 
 Values are MessagePack-encoded serde types, so a new plugin version can read
-what the old one stored. Globals/statics are wiped on every reload, as with
-Workers.
+what the old one stored as long as the types still match (new fields with
+`#[serde(default)]`). A stored value that doesn't decode as the type asked
+for reads as none in `get` (logged), so never change a value with
+`get().unwrap_or_default()` then `set`: that saves over, and loses, what was
+there. Use `update(key, |v| ..)` (refuses a value it can't read and leaves it
+as it is); a value loaded now and saved later (a cache) is read with
+`try_get`, which returns `Err` for such a value, and is not saved after an
+`Err`. Globals/statics are wiped on every reload, as with Workers.
 
 ### Settings: `config.toml`, and `crs_<plugin>_<setting>` for server.cfg
 

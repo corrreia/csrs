@@ -1125,9 +1125,9 @@ fn on_match_end(ctx: &mut Ctx, _ev: events::EventCsWinPanelMatch) -> Result<()> 
         label: veto::label(ctx).unwrap_or_default(),
     };
     let c = config(ctx);
-    let mut history: Vec<MatchRecord> = ctx.store().get(HISTORY_KEY).unwrap_or_default();
-    logic::push_history(&mut history, rec.clone(), c.history_size);
-    ctx.store().set(HISTORY_KEY, &history)?;
+    if let Err(e) = ctx.store().update(HISTORY_KEY, |history: &mut Vec<MatchRecord>| logic::push_history(history, rec.clone(), c.history_size)) {
+        error!("could not save the match history: {}", e.message());
+    }
 
     let (a, b) = (score1.to_string(), score2.to_string());
     announce(ctx, "end_summary", &[("team1", &rec.team1), ("score1", &a), ("score2", &b), ("team2", &rec.team2), ("map", &rec.map)]);
@@ -1311,10 +1311,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        // Handler names are no text keys.
-        let handlers: Vec<&str> = csrs::__private::HANDLERS.iter().map(|h| h.name).collect();
-        let sources: Vec<String> = csrs::testing::lang::sources(&t).into_iter().map(|s| handlers.iter().fold(s, |s, h| s.replace(&format!("\"{h}\""), "\"\""))).collect();
-        csrs::testing::lang::check(&t, &sources, &KEYS);
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &KEYS);
         // Keys made from names.
         let stages = ["off", "setup", "veto", "playing", "finished"].map(|s| format!("series_stage_{s}"));
         let missing = csrs::testing::lang::Lang::of(&t).missing(stages.iter().map(String::as_str));
@@ -1365,6 +1362,22 @@ mod tests {
         assert!(t.console_action("endmatch", &[]).ok);
         assert!(t.holds().is_empty());
         assert!(t.run(|ctx| ctx.store().get::<MatchState>(SAVED_KEY)).is_none());
+    }
+
+    /// A history another version stored in a shape this one can't read is
+    /// kept, and the match still ends.
+    #[test]
+    fn an_unreadable_history_is_never_saved_over() {
+        let t = TestServer::start();
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "knife_round"), "0");
+        t.run(|ctx| ctx.store().set(HISTORY_KEY, "old history").unwrap());
+        t.player("Ana");
+        assert!(t.console_action("matchmode", &[]).ok);
+        assert!(t.console_action("start", &[]).ok);
+        assert_eq!(t.run(|ctx| load_state(ctx).phase), Phase::Live);
+        t.event("cs_win_panel_match", &[]);
+        assert_eq!(t.run(|ctx| load_state(ctx).phase), Phase::Ended);
+        assert_eq!(t.run(|ctx| ctx.store().get::<String>(HISTORY_KEY)).as_deref(), Some("old history"));
     }
 
     /// Dot commands run the actions, with the actions' own checks.
