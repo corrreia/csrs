@@ -8,12 +8,8 @@ use std::path::{Path, PathBuf};
 
 use csrs_ipc::layout::package;
 
-use crate::home::Home;
+use crate::home::{CURRENT_LINK, Home, PREVIOUS_LINK};
 use crate::util::copy_dir;
-
-fn csrs_dir(home: &Home) -> PathBuf {
-    home.packages.join("csrs")
-}
 
 /// The version a link points at.
 fn link_target(p: &Path) -> Option<String> {
@@ -21,11 +17,11 @@ fn link_target(p: &Path) -> Option<String> {
 }
 
 pub fn csrs_current(home: &Home) -> Option<String> {
-    link_target(&csrs_dir(home).join("current"))
+    link_target(&home.csrs_current())
 }
 
 pub fn csrs_previous(home: &Home) -> Option<String> {
-    link_target(&csrs_dir(home).join("previous"))
+    link_target(&home.csrs_packages().join(PREVIOUS_LINK))
 }
 
 fn set_link(dir: &Path, name: &str, version: &str) -> std::io::Result<()> {
@@ -43,7 +39,7 @@ fn version_of(pkg: &Path) -> Option<String> {
 /// Unpacks a csrs package (a folder like `build/package`, or a .tar.gz of one)
 /// as a new version and makes it current. Returns (version, previous version).
 pub fn install_csrs(home: &Home, from: &Path) -> Result<(String, Option<String>), String> {
-    let dir = csrs_dir(home);
+    let dir = home.csrs_packages();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let staging = dir.join(format!(".incoming-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
@@ -80,24 +76,24 @@ fn finish(home: &Home, dir: &Path, root: &Path, staging: &Path, version: &str, c
     std::fs::rename(root, dir.join(version)).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(staging);
     if let Some(c) = &current {
-        set_link(dir, "previous", c).map_err(|e| e.to_string())?;
+        set_link(dir, PREVIOUS_LINK, c).map_err(|e| e.to_string())?;
     }
-    set_link(dir, "current", version).map_err(|e| e.to_string())?;
+    set_link(dir, CURRENT_LINK, version).map_err(|e| e.to_string())?;
     prune(home);
     Ok((version.to_string(), current))
 }
 
 /// Makes the previous version current again. Returns (now current, the one rolled back from).
 pub fn rollback_csrs(home: &Home) -> Result<(String, String), String> {
-    let dir = csrs_dir(home);
+    let dir = home.csrs_packages();
     let prev = csrs_previous(home).ok_or("there is no previous csrs version")?;
     let cur = csrs_current(home).unwrap_or_default();
     if !dir.join(&prev).is_dir() {
         return Err(format!("the previous version {prev} is gone"));
     }
-    set_link(&dir, "current", &prev).map_err(|e| e.to_string())?;
+    set_link(&dir, CURRENT_LINK, &prev).map_err(|e| e.to_string())?;
     if !cur.is_empty() {
-        set_link(&dir, "previous", &cur).map_err(|e| e.to_string())?;
+        set_link(&dir, PREVIOUS_LINK, &cur).map_err(|e| e.to_string())?;
     }
     Ok((prev, cur))
 }
@@ -105,7 +101,7 @@ pub fn rollback_csrs(home: &Home) -> Result<(String, String), String> {
 /// Deletes a version that failed (after an automatic rollback), so a manual
 /// `rollback` never goes back to it: `previous` becomes the newest other one.
 pub fn discard_failed(home: &Home, failed: &str) {
-    let dir = csrs_dir(home);
+    let dir = home.csrs_packages();
     if csrs_current(home).as_deref() == Some(failed) {
         return;
     }
@@ -114,10 +110,10 @@ pub fn discard_failed(home: &Home, failed: &str) {
         let cur = csrs_current(home);
         match csrs_versions(home).into_iter().find(|v| Some(v) != cur.as_ref()) {
             Some(v) => {
-                let _ = set_link(&dir, "previous", &v);
+                let _ = set_link(&dir, PREVIOUS_LINK, &v);
             }
             None => {
-                let _ = std::fs::remove_file(dir.join("previous"));
+                let _ = std::fs::remove_file(dir.join(PREVIOUS_LINK));
             }
         }
     }
@@ -152,7 +148,7 @@ pub fn from_channel(manifest: &str, current: &str, failed: &[String], dir: &Path
 
 /// Every unpacked csrs version, newest first.
 pub fn csrs_versions(home: &Home) -> Vec<String> {
-    let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(csrs_dir(home))
+    let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(home.csrs_packages())
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.'))
@@ -171,7 +167,7 @@ fn prune(home: &Home) {
     let (cur, prev) = (csrs_current(home), csrs_previous(home));
     for (i, v) in csrs_versions(home).into_iter().enumerate() {
         if i >= keep && Some(&v) != cur.as_ref() && Some(&v) != prev.as_ref() {
-            let _ = std::fs::remove_dir_all(csrs_dir(home).join(v));
+            let _ = std::fs::remove_dir_all(home.csrs_packages().join(v));
         }
     }
 }

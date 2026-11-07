@@ -128,6 +128,9 @@ pub mod env {
     /// The secrets folder.
     pub const SECRETS: &str = "CSRS_SECRETS";
     pub const INSTANCE: &str = crate::ENV_INSTANCE;
+    /// Keys an extension's `config` table once had that `[extensions.<name>]`
+    /// itself sets now: (the old key, the setting that replaced it). Nothing reads them.
+    pub const MOVED_CONFIG: &[(&str, &str)] = &[("types", "events"), ("from_start", "from_start")];
 }
 
 /// The event types csrs itself publishes. Plugins add `<plugin>.<kind>`.

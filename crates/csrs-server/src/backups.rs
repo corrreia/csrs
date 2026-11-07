@@ -19,6 +19,7 @@ pub fn sources(home: &Home) -> Vec<(String, PathBuf)> {
         out.push((name.to_string(), inst.configs().join(name)));
     }
     // Folder plugins keep theirs in their folder, the others by key in the shared folders.
+    // Every folder counts, a plugin or not right now (its sources may be mid-change): its data stays safe.
     if let Ok(rd) = std::fs::read_dir(inst.plugins()) {
         for e in rd.flatten().filter(|e| e.path().is_dir()) {
             let key = e.file_name().to_string_lossy().into_owned();

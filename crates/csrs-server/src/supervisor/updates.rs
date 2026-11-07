@@ -100,7 +100,7 @@ impl Sup {
         self.channel_check.begin(every);
         let current = crate::packages::csrs_current(self.home()).unwrap_or_default();
         let failed = self.saved.failed_versions.clone();
-        let dir = self.home().packages.join("csrs");
+        let dir = self.home().csrs_packages();
         let tx = self.sh.tx.clone();
         std::thread::spawn(move || {
             let r = crate::packages::from_channel(&u.channel, &current, &failed, &dir);

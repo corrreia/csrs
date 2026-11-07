@@ -426,9 +426,9 @@ impl Client {
     /// [`run`](Self::run) with other delays and limits.
     pub fn run_with<F: FnMut(&Event) -> Result<(), String>>(&self, types: &[&str], handler: &mut F, opts: &RunOptions) -> Error {
         let types = if self.events.is_all() { TypeFilter::new(types) } else { self.events.clone() };
-        for key in ["types", "from_start"] {
+        for (key, now) in env::MOVED_CONFIG {
             if self.config.get(key).is_some() {
-                log(&format!("config: `{key}` is not read any more: set `{}` in [extensions.<name>] of csrs.toml", if key == "types" { "events" } else { key }));
+                log(&format!("config: `{key}` is not read any more: set `{now}` in [extensions.<name>] of csrs.toml"));
             }
         }
         let delay = |list: &[Duration], i: usize| list.get(i.min(list.len().saturating_sub(1))).copied().unwrap_or(Duration::from_secs(1));

@@ -167,12 +167,6 @@ impl PreparedFile {
     }
 }
 
-/// `core` for `.../gamedata/gamedata.json`, else the folder holding the file (the plugin).
-fn label(path: &Path) -> String {
-    let dir = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if dir == "gamedata" || dir.is_empty() { crate::CORE_LABEL.into() } else { dir }
-}
-
 /// Opens each library once.
 #[derive(Default)]
 struct Libraries {
@@ -207,14 +201,14 @@ fn count_all(libs: &Libraries, jobs: &[(PathBuf, Pattern)]) -> Vec<usize> {
 }
 
 /// Our own pattern of every signature of every file, on disk.
-fn scan(game: &Path, files: &[PathBuf], libs: &mut Libraries) -> Vec<FileResult> {
+fn scan(game: &Path, files: &[(String, PathBuf)], libs: &mut Libraries) -> Vec<FileResult> {
     let mut results = Vec::new();
     let mut labels: HashMap<String, usize> = HashMap::new();
     // (file index, entry index) for each job.
     let mut jobs: Vec<(PathBuf, Pattern)> = Vec::new();
     let mut job_of: Vec<(usize, usize)> = Vec::new();
-    for path in files {
-        let mut label = label(path);
+    for (label, path) in files {
+        let mut label = label.clone();
         let n = labels.entry(label.clone()).or_insert(0);
         *n += 1;
         if *n > 1 {
@@ -357,9 +351,11 @@ fn describe(game: &Path, results: &[FileResult]) -> (Vec<String>, usize) {
     (lines, problems)
 }
 
-/// Checks every signature of `files` against the game folder `game` (the one
-/// holding `bin/` and `csgo/`), without running it and without the feed.
-pub fn check(game: &Path, files: &[PathBuf]) -> Report {
+/// Checks every signature of `files` (label, path: the label is
+/// [`CORE_LABEL`](crate::CORE_LABEL) for csrs's file, a plugin's key for its
+/// own) against the game folder `game` (the one holding `bin/` and `csgo/`),
+/// without running it and without the feed.
+pub fn check(game: &Path, files: &[(String, PathBuf)]) -> Report {
     let mut libs = Libraries::default();
     let files_result = scan(game, files, &mut libs);
     let (lines, problems) = describe(game, &files_result);
@@ -370,11 +366,11 @@ pub fn check(game: &Path, files: &[PathBuf]) -> Report {
 /// the same-named entry from the file's own `feeds`, then from the feed at
 /// `feed_url` ("" = never), if it matches exactly once on disk. Writes the
 /// result to `cache` ([`PreparedFile`]) for the core, made for CS2 build `build`.
-pub fn prepare(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, build: &str) -> Prepared {
+pub fn prepare(game: &Path, files: &[(String, PathBuf)], feed_url: &str, cache: &Path, build: &str) -> Prepared {
     prepare_with(game, files, feed_url, cache, build, feed::fetch)
 }
 
-fn prepare_with(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, build: &str, fetch: impl Fn(&str) -> Result<Feed, String>) -> Prepared {
+fn prepare_with(game: &Path, files: &[(String, PathBuf)], feed_url: &str, cache: &Path, build: &str, fetch: impl Fn(&str) -> Result<Feed, String>) -> Prepared {
     let mut libs = Libraries::default();
     let mut results = scan(game, files, &mut libs);
     let missing = |r: &FileResult| r.entries.iter().any(|e| e.source == Source::Missing);
@@ -492,7 +488,7 @@ mod tests {
                 "NoLib": {"library": "nope", "linux": "90"},
             }),
         );
-        let r = check(&g.root, &[f, g.root.join("missing.json")]);
+        let r = check(&g.root, &[("core".into(), f), ("x".into(), g.root.join("missing.json"))]);
         let text = r.text();
         assert!(text.contains("ok       Good"), "{text}");
         assert!(text.contains("MISSING  Gone"), "{text}");
@@ -504,18 +500,12 @@ mod tests {
     }
 
     #[test]
-    fn labels() {
-        assert_eq!(label(Path::new("/x/addons/csrs/gamedata/gamedata.json")), "core");
-        assert_eq!(label(Path::new("/x/plugins/inventory/gamedata.json")), "inventory");
-    }
-
-    #[test]
     fn prepare_without_a_feed_writes_what_it_found() {
         let g = Game::new("prepare");
         let core = g.gamedata("gamedata/gamedata.json", serde_json::json!({"Good": {"linux": "55 48 ? E5 41"}, "Gone": {"linux": "55 48 89 E5 41 58"}}));
         let plugin = g.gamedata("plugins/inv/gamedata.json", serde_json::json!({"Twice": {"linux": "AA BB"}}));
         let cache = g.root.join("cache").join(crate::PREPARED_FILE);
-        let p = prepare(&g.root, &[core, plugin], "", &cache, "123");
+        let p = prepare(&g.root, &[("core".into(), core), ("inv".into(), plugin)], "", &cache, "123");
         assert_eq!((p.found, p.fixed, p.missing), (1, 0, 2), "{}", p.text());
         assert!(p.write_error.is_none());
         let file = PreparedFile::load(&cache).filter(|p| p.build == "123").unwrap();
@@ -535,7 +525,7 @@ mod tests {
         );
         let feed = Feed::parse(r#"{"Gone": {"signatures": {"library": "server", "linux": "55 48 89 E5 41 57"}}, "Twice": {"signatures": {"linux": "AA"}}, "X": {"offsets": {"linux": 2}}}"#).unwrap();
         let mut libs = Libraries::default();
-        let mut results = scan(&g.root, &[f], &mut libs);
+        let mut results = scan(&g.root, &[("core".into(), f)], &mut libs);
         apply_feed(&g.root, "F", &feed, &mut results, &mut libs, |_| true);
         let e = |n: &str| results[0].entries.iter().find(|e| e.name == n).unwrap().clone();
         assert_eq!(e("Gone").source, Source::Feed);
@@ -570,7 +560,7 @@ mod tests {
             }
         };
         let cache = g.root.join("cache").join(crate::PREPARED_FILE);
-        let p = prepare_with(&g.root, &[core, plugin], "global", &cache, "1", fetch);
+        let p = prepare_with(&g.root, &[("core".into(), core), ("inv".into(), plugin)], "global", &cache, "1", fetch);
         assert_eq!(*fetched.borrow(), ["up", "global"], "'down' isn't needed once 'up' fixed it");
         assert_eq!((p.fixed, p.missing), (1, 1), "{}", p.text());
         let file = PreparedFile::load(&cache).filter(|p| p.build == "1").unwrap();

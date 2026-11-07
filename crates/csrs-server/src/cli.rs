@@ -633,10 +633,7 @@ fn instance_add(root: &Path, name: &str, port: Option<&str>, api: Option<&str>) 
     csrs_util::fs::write_atomic(&home.config_file, text.as_bytes()).map_err(|e| e.to_string())?;
     let h = Home::load_instance(root, Some(name))?;
     h.make_dirs().map_err(|e| e.to_string())?;
-    let cfg = h.cfg_dir().join("server.cfg");
-    if !cfg.exists() {
-        let _ = std::fs::write(&cfg, format!("// Runs at every map start (CS2's server.cfg for instance {name}).\nhostname \"csrs {name}\"\n"));
-    }
+    let _ = h.default_server_cfg(&format!("csrs {name}"));
     println!("instance '{name}': port {port}, API {api}, folder {}", h.instance.display());
     println!("start it: csrs server -i {name} run (or: csrs server -i {name} systemd)");
     Ok(())

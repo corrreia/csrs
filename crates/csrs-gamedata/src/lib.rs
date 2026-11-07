@@ -131,21 +131,23 @@ impl GamedataFile {
     }
 }
 
+/// The libraries whose place under the game folder is known: (name, path).
+const LIBRARIES: &[(&str, &str)] = &[("server", "csgo/bin/linuxsteamrt64/libserver.so"), ("engine", "bin/linuxsteamrt64/libengine2.so")];
+
+fn known_library(lib: &str) -> Option<&'static str> {
+    LIBRARIES.iter().find(|(name, _)| *name == lib).map(|(_, path)| *path)
+}
+
 /// How the path of a loaded library ends (to find it among the process's modules).
 pub fn library_suffix(lib: &str) -> String {
-    match lib {
-        "server" => "csgo/bin/linuxsteamrt64/libserver.so".into(),
-        "engine" => "bin/linuxsteamrt64/libengine2.so".into(),
-        other => format!("lib{other}.so"),
-    }
+    known_library(lib).map_or_else(|| format!("lib{lib}.so"), str::to_string)
 }
 
 /// Where a library lives under the game folder (the one holding `bin/` and `csgo/`).
 pub fn library_file(game: &Path, lib: &str) -> Option<PathBuf> {
-    let candidates: Vec<String> = match lib {
-        "server" => vec!["csgo/bin/linuxsteamrt64/libserver.so".into()],
-        "engine" => vec!["bin/linuxsteamrt64/libengine2.so".into()],
-        other => vec![format!("bin/linuxsteamrt64/lib{other}.so"), format!("csgo/bin/linuxsteamrt64/lib{other}.so")],
+    let candidates: Vec<String> = match known_library(lib) {
+        Some(path) => vec![path.into()],
+        None => vec![format!("bin/linuxsteamrt64/lib{lib}.so"), format!("csgo/bin/linuxsteamrt64/lib{lib}.so")],
     };
     candidates.into_iter().map(|rel| game.join(rel)).find(|p| p.is_file())
 }
@@ -171,7 +173,8 @@ pub fn steam_build(game: &Path, app: u32) -> Option<String> {
 }
 
 /// The CS2 build gamedata fixes are prepared for (the supervisor) and looked
-/// up by (the core): [`steam_build`], else `patch <version>`, else `?`.
+/// up by (the core): [`steam_build`] of [`CS2_APP`] (the core doesn't know
+/// `[steamcmd] app`), else `patch <version>`, else `?`.
 pub fn build_id(game: &Path) -> String {
     steam_build(game, CS2_APP).or_else(|| patch_version(game).map(|v| format!("patch {v}"))).unwrap_or_else(|| "?".into())
 }

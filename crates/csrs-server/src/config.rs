@@ -349,7 +349,7 @@ pub struct Steamcmd {
 impl Default for Steamcmd {
     fn default() -> Self {
         Steamcmd {
-            app: 730,
+            app: csrs_gamedata::CS2_APP,
             beta: String::new(),
             i386_debs: vec![
                 "https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u4_i386.deb".into(),
@@ -727,8 +727,8 @@ impl Config {
         note(c.if_csrs_broken.is_some(), "updates.csrs.if_csrs_broken", "it is [updates.cs2] if_csrs_broken");
         note(self.crashes.safe_mode.of_last.is_some(), "crashes.safe_mode.of_last", "only quarantine looks at the last crashes");
         for (name, e) in &self.extensions {
-            for key in ["types", "from_start"] {
-                note(e.config.contains_key(key), &format!("extensions.{name}.config.{key}"), "set it in [extensions.<name>] itself (events, from_start)");
+            for (key, now) in csrs_ipc::event::env::MOVED_CONFIG {
+                note(e.config.contains_key(*key), &format!("extensions.{name}.config.{key}"), &format!("set `{now}` in [extensions.{name}] itself"));
             }
         }
         out
