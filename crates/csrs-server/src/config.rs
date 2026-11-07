@@ -846,6 +846,7 @@ mod tests {
         assert!(c.problems().is_empty(), "{:?}", c.problems());
         assert_eq!(c.server.port, 27015);
         assert_eq!(c.updates.cs2.policy, "when_empty");
+        assert!(Api::default().bind.parse::<std::net::SocketAddr>().is_ok(), "`instance add` counts ports from it");
         let t: Config = toml::from_str(TEMPLATE).unwrap();
         assert!(t.problems().is_empty());
     }

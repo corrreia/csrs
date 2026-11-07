@@ -11,7 +11,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 
-use csrs_ipc::api::SCOPE_ACTIONS;
+use csrs_ipc::api::{SCOPE_ACTIONS, SCOPE_ADMIN};
 use serde_json::{Value, json};
 
 pub use csrs_ipc::http::{Request, is_loopback};
@@ -19,18 +19,28 @@ pub use csrs_ipc::http::{Request, is_loopback};
 /// What a caller may do.
 #[derive(Clone, Debug, Default)]
 pub struct Caller {
-    /// "console", "admin", "anonymous" or the extension's name.
+    /// "console", "admin", [`ANONYMOUS`] or the extension's name.
     pub name: String,
     pub scopes: Vec<String>,
 }
 
+/// The caller without a token (allowed when no admin token is set).
+const ANONYMOUS: &str = "anonymous";
+
 impl Caller {
     pub fn admin(name: &str) -> Caller {
-        Caller { name: name.into(), scopes: vec!["admin".into()] }
+        Caller { name: name.into(), scopes: vec![SCOPE_ADMIN.into()] }
+    }
+    pub fn anonymous() -> Caller {
+        Caller::admin(ANONYMOUS)
+    }
+    /// Who did it, in logs and events ("api" for a caller without a token).
+    pub fn by(&self) -> String {
+        if self.name == ANONYMOUS { "api".into() } else { self.name.clone() }
     }
     /// `scope` is allowed (admin allows everything; `actions:match.*` allows `actions` on match).
     pub fn may(&self, scope: &str) -> bool {
-        self.scopes.iter().any(|s| s == "admin" || s == scope)
+        self.scopes.iter().any(|s| s == SCOPE_ADMIN || s == scope)
     }
     /// The actions of every plugin (`actions`, or `actions:*`).
     pub fn may_all_actions(&self) -> bool {
@@ -195,6 +205,13 @@ mod tests {
         assert!(all.may_all_actions() && all.may_action("match") && !all.may("actions"));
         assert!(Caller::admin("x").may("restart") && Caller::admin("x").may_action("anything"));
         assert_eq!(random_token().unwrap().len(), 32);
+    }
+
+    #[test]
+    fn who_did_it() {
+        assert_eq!(Caller::anonymous().by(), "api");
+        assert!(Caller::anonymous().may("admin"));
+        assert_eq!(Caller::admin("console").by(), "console");
     }
 
     #[test]

@@ -65,8 +65,12 @@ impl Instance {
     pub fn plugin_config(&self, key: &str, folder: Option<&Path>) -> PathBuf {
         match folder {
             Some(dir) => dir.join(folder::CONFIG),
-            None => self.configs().join("plugins").join(format!("{key}.toml")),
+            None => self.plugin_configs().join(format!("{key}.toml")),
         }
+    }
+    /// The settings of the plugins that aren't folders (`<key>.toml`).
+    pub fn plugin_configs(&self) -> PathBuf {
+        self.configs().join("plugins")
     }
 }
 
@@ -115,8 +119,10 @@ pub mod package {
     pub const GAMEDATA: &str = "gamedata/gamedata.json";
     /// The SDK crates plugins build against, in [`CORE`].
     pub const SDK: &str = "sdk";
-    /// Tells Metamod to load csrs.so; copied into the game's `addons/metamod/`.
+    /// Tells Metamod to load csrs.so; copied into the game's [`METAMOD`].
     pub const METAMOD_VDF: &str = "addons/metamod/csrs.vdf";
+    /// Metamod's folder in [`MOD`] (where its installer puts `bin/`).
+    pub const METAMOD: &str = "addons/metamod";
     /// The package's version, one line.
     pub const VERSION: &str = "VERSION";
     /// The supervisor binary built with this csrs.so (the bundle).
@@ -253,6 +259,7 @@ mod tests {
         assert_eq!(package::game_of_core(Path::new("/cs2/game/csgo/addons/csrs")), Some(Path::new("/cs2/game")));
         assert_eq!(package::mod_of_core(Path::new("/cs2/game/csgo/addons/csrs")), Some(PathBuf::from("/cs2/game/csgo")));
         assert!(package::CORE_IN_GAME.starts_with(&format!("{}/", package::MOD)));
+        assert_eq!(Path::new(package::METAMOD_VDF).parent(), Some(Path::new(package::METAMOD)));
         assert_eq!(Instance::new("/i").loaded(), Path::new("/i/cache/loaded"));
     }
 

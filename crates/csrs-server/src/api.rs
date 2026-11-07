@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use csrs_ipc::When;
+use csrs_ipc::api::{SCOPE_ACTIONS, SCOPE_STATUS};
 use csrs_ipc::event::TypeFilter;
 use serde_json::{Map, Value, json};
 
@@ -59,7 +60,7 @@ pub fn caller(sh: &Shared, req: &Request) -> Result<Caller, Reply> {
     if let Some(why) = crate::http::browser_guard(req.header("origin"), req.header("host")) {
         return Err(err(403, why));
     }
-    Ok(Caller::admin("anonymous"))
+    Ok(Caller::anonymous())
 }
 
 fn deny(scopes: &[&str]) -> Reply {
@@ -98,15 +99,15 @@ pub fn route(sh: &Arc<Shared>, req: Request, who: Caller) -> Reply {
             Ok(b) => b,
             Err(e) => return err(400, e),
         };
-        let by = if who.name == "anonymous" { "api".to_string() } else { who.name.clone() };
+        let by = who.by();
         return (r.handle)(sh, &Call { req, who, body, by });
     }
     let segs: Vec<&str> = req.path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     match (req.method.as_str(), segs.as_slice()) {
         // One description of the whole API: the core's plugin actions and the supervisor's routes.
         ("GET", ["api", csrs_ipc::api::core::OPENAPI]) => {
-            if !who.may("status") && !who.may_all_actions() {
-                return deny(&["status"]);
+            if !who.may(SCOPE_STATUS) && !who.may_all_actions() {
+                return deny(&[SCOPE_STATUS]);
             }
             let (s, v) = sh.ask(Req::Core { method: "GET".into(), path: req.path.clone(), query: Vec::new(), body: String::new() }, Duration::from_secs(15));
             let mut cache = sh.openapi_core.lock().unwrap_or_else(|p| p.into_inner());
@@ -119,12 +120,12 @@ pub fn route(sh: &Arc<Shared>, req: Request, who: Caller) -> Reply {
         (m @ ("GET" | "POST"), ["api", rest @ ..]) => {
             let plugin = rest.first().filter(|p| !csrs_ipc::api::core::ROUTES.contains(p));
             let allowed = match plugin {
-                None => who.may("status") || who.may_all_actions(),
-                Some(p) if m == "GET" => who.may("status") || who.may_action(p),
+                None => who.may(SCOPE_STATUS) || who.may_all_actions(),
+                Some(p) if m == "GET" => who.may(SCOPE_STATUS) || who.may_action(p),
                 Some(p) => who.may_action(p),
             };
             if !allowed {
-                return deny(&[csrs_ipc::api::SCOPE_ACTIONS]);
+                return deny(&[SCOPE_ACTIONS]);
             }
             let (s, v) = sh.ask(Req::Core { method: m.into(), path: req.path.clone(), query: req.query.clone(), body: req.body_text() }, Duration::from_secs(15));
             if s == 503 && rest.first() == Some(&csrs_ipc::api::core::SERVER) {

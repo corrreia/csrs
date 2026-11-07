@@ -25,7 +25,7 @@ supervisor's `$CSRS_LINK`), it says so in the console and loads no plugins.
 | `check` | csrs.toml, the files, versions, gamedata (every signature checked against the game files) |
 | `run` | the supervisor, in the foreground (systemd runs this) |
 | `status [--json]` | state, map, players, frame time, versions, holds, planned restarts, plugins, last crash |
-| `start` / `stop [reason]` | start or stop the game (a stopped server stays stopped across supervisor restarts) |
+| `start` / `stop [reason]` | start or stop the game (a stopped server stays stopped until `start` or `restart`: across supervisor restarts, updates, upgrades and scheduled restarts) |
 | `reload` | restart the supervisor itself (a new `csrs` binary, a changed csrs.toml): the game keeps running |
 | `restart [--when now\|empty\|free] [--in 5m] [reason]` | plan a restart (below) |
 | `cancel` | call off a planned restart or update |
@@ -196,7 +196,8 @@ built with, and the supervisor always runs the binary of the package in use
 (the `csrs` that systemd starts only launches it). After `upgrade`, the
 supervisor first replaces itself with the new binary (like `reload`: the game
 keeps running, the planned restart and the report carry over), then restarts
-the game with the new `csrs.so`.
+the game with the new `csrs.so`. With `CSRS_NO_BUNDLE=1` in its environment the
+supervisor always runs the `csrs` it was started as (to try a local build).
 
 **A release channel.** With `[updates.csrs] channel = "https://.../latest.json"`
 the supervisor checks it every `check_every`. The manifest is

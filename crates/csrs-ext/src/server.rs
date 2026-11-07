@@ -23,7 +23,15 @@ pub fn listen(bind: &str) -> Result<TcpListener, Error> {
 pub fn serve(listener: TcpListener, max_body: usize, handle: impl Fn(Request, &mut TcpStream) + Send + Sync + 'static) -> ! {
     let handle = Arc::new(handle);
     loop {
-        let Ok((conn, _)) = listener.accept() else { continue };
+        let conn = match listener.accept() {
+            Ok((conn, _)) => conn,
+            Err(e) => {
+                // A lasting error (out of file descriptors) would otherwise spin.
+                crate::log(&format!("accept: {e}"));
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+        };
         let handle = handle.clone();
         std::thread::spawn(move || answer(conn, max_body, &*handle));
     }

@@ -10,8 +10,10 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use csrs_ipc::api::SCOPE_EVENTS;
 use csrs_ipc::event::{TypeFilter, env};
-use serde_json::{Value, json};
+use csrs_ipc::status::{self, Extensions};
+use serde_json::json;
 
 use crate::config::Extension;
 use crate::http::Caller;
@@ -63,8 +65,8 @@ impl Manager {
                 }
             };
             let mut scopes = cfg.allow.clone();
-            if !cfg.events.is_empty() && !scopes.iter().any(|s| s == "events") {
-                scopes.push("events".into());
+            if !cfg.events.is_empty() && !scopes.iter().any(|s| s == SCOPE_EVENTS) {
+                scopes.push(SCOPE_EVENTS.into());
             }
             tokens.push((token.clone(), Caller { name: format!("ext:{name}"), scopes }));
             exts.push(Ext { name: name.clone(), cfg: cfg.clone(), token, child: None, started: None, next_start: Some(Instant::now()), failures: 0, last_exit: String::new(), error: String::new() });
@@ -186,18 +188,23 @@ impl Manager {
         }
     }
 
-    pub fn status(&self) -> Value {
-        json!({"extensions": self.exts.iter().map(|e| json!({
-            "name": e.name,
-            "running": e.child.is_some(),
-            "pid": e.child.as_ref().map(|c| c.id()),
-            "uptime": e.started.filter(|_| e.child.is_some()).map(|t| t.elapsed().as_secs()),
-            "restarts": e.failures,
-            "last_exit": e.last_exit,
-            "error": e.error,
-            "events": e.cfg.events,
-            "allow": e.cfg.allow,
-        })).collect::<Vec<_>>()})
+    pub fn status(&self) -> Extensions {
+        let extensions = self
+            .exts
+            .iter()
+            .map(|e| status::Extension {
+                name: e.name.clone(),
+                running: e.child.is_some(),
+                pid: e.child.as_ref().map(|c| c.id()),
+                uptime: e.started.filter(|_| e.child.is_some()).map(|t| t.elapsed().as_secs()),
+                restarts: e.failures as u64,
+                last_exit: e.last_exit.clone(),
+                error: e.error.clone(),
+                events: e.cfg.events.clone(),
+                allow: e.cfg.allow.clone(),
+            })
+            .collect();
+        Extensions { extensions }
     }
 }
 

@@ -41,6 +41,15 @@ impl When {
             When::Free => "free",
         }
     }
+
+    /// In words, for logs and admins ("when the server is empty").
+    pub fn describe(self) -> &'static str {
+        match self {
+            When::Now => "now",
+            When::Empty => "when the server is empty",
+            When::Free => "when nothing holds it",
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for When {

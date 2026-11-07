@@ -33,18 +33,26 @@ pub fn files(home: &Home) -> Vec<(String, PathBuf)> {
 /// threads: it scans the game's libraries and may download the feeds.
 pub fn prepare(home: &Home) -> (Vec<String>, u32) {
     let _one = PREPARING.lock().unwrap_or_else(|p| p.into_inner());
-    prepare_now(home)
+    prepare_now(home, &home.cache().join(csrs_gamedata::PREPARED_FILE))
 }
 
-fn prepare_now(home: &Home) -> (Vec<String>, u32) {
+/// [`prepare`] for a report only (`csrs server check`): the result the core
+/// reads, and that [`recheck`] compares with, is left alone.
+pub fn prepare_report(home: &Home) -> (Vec<String>, u32) {
+    let scratch = home.cache().join(format!("{}.check-{}", csrs_gamedata::PREPARED_FILE, std::process::id()));
+    let r = prepare_now(home, &scratch);
+    let _ = std::fs::remove_file(&scratch);
+    r
+}
+
+fn prepare_now(home: &Home, cache: &std::path::Path) -> (Vec<String>, u32) {
     let files = files(home);
     if files.is_empty() {
         return (vec!["gamedata: no gamedata files (is a csrs package installed?)".into()], 1);
     }
     // The same build id the core computes from its own location.
     let build = csrs_gamedata::build_id(&home.game());
-    let cache = home.cache().join(csrs_gamedata::PREPARED_FILE);
-    let p = csrs_gamedata::prepare(&home.game(), &files, &home.cfg.gamedata.feed, &cache, &build);
+    let p = csrs_gamedata::prepare(&home.game(), &files, &home.cfg.gamedata.feed, cache, &build);
     let mut lines = vec![format!("gamedata (CS2 build {build}, {} file(s)):", files.len())];
     lines.extend(p.text().lines().map(|l| format!("  {l}")));
     (lines, p.missing as u32)
@@ -68,7 +76,7 @@ pub fn recheck(home: &Home) -> (Vec<String>, Vec<String>) {
     let _one = PREPARING.lock().unwrap_or_else(|p| p.into_inner());
     let path = home.cache().join(csrs_gamedata::PREPARED_FILE);
     let before = PreparedFile::load(&path);
-    let (lines, _) = prepare_now(home);
+    let (lines, _) = prepare_now(home, &path);
     (newly_fixed(before.as_ref(), PreparedFile::load(&path).as_ref()), lines)
 }
 
@@ -102,6 +110,25 @@ mod tests {
         }
         let labels: Vec<String> = files(&h).into_iter().map(|(l, _)| l).collect();
         assert_eq!(labels, [csrs_gamedata::CORE_LABEL, "gamedata", "inventory"]);
+        std::fs::remove_dir_all(&h.root).ok();
+    }
+
+    /// `csrs server check` under a running supervisor: the prepared result
+    /// the core reads and `recheck` compares with stays as it was.
+    #[test]
+    fn a_report_leaves_the_prepared_file_alone() {
+        let mut h = crate::home::temp_home("gdreport");
+        h.cfg.gamedata.feed = String::new();
+        let gd = csrs_ipc::layout::package::gamedata(&h.csrs_current());
+        std::fs::create_dir_all(gd.parent().unwrap()).unwrap();
+        std::fs::write(&gd, "{}").unwrap();
+        let prepared = h.cache().join(csrs_gamedata::PREPARED_FILE);
+        std::fs::create_dir_all(h.cache()).unwrap();
+        std::fs::write(&prepared, "before").unwrap();
+        let (lines, _) = prepare_report(&h);
+        assert!(lines[0].starts_with("gamedata"), "{lines:?}");
+        assert_eq!(std::fs::read_to_string(&prepared).unwrap(), "before");
+        assert_eq!(std::fs::read_dir(h.cache()).unwrap().count(), 1, "no scratch file left");
         std::fs::remove_dir_all(&h.root).ok();
     }
 

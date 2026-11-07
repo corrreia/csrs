@@ -156,7 +156,7 @@ fn main() {
                     _ => {}
                 }
                 failing = st.as_ref().err().map(|e| e.0.clone());
-                lock(&metrics).status = st.ok().and_then(|v| serde_json::from_value(v).inspect_err(|e| log(&format!("status: {e}"))).ok());
+                lock(&metrics).status = st.ok();
                 std::thread::sleep(every);
             }
         });

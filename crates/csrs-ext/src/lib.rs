@@ -351,8 +351,9 @@ impl Client {
     }
 
     /// The supervisor's status.
-    pub fn status(&self) -> Result<Value, Error> {
-        self.get(csrs_ipc::api::STATUS)
+    pub fn status(&self) -> Result<status::Status, Error> {
+        let path = csrs_ipc::api::STATUS;
+        serde_json::from_value(self.get(path)?).map_err(|e| Error(format!("{path}: {e}")))
     }
 
     /// Delays planned restarts until [`release`](Self::release) (at most the

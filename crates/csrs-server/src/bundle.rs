@@ -13,9 +13,12 @@ pub const ENV_NO_BUNDLE: &str = "CSRS_NO_BUNDLE";
 /// The handoff file a re-executed supervisor takes the running game from.
 pub const ENV_HANDOFF: &str = "CSRS_HANDOFF";
 
-/// The current package's supervisor binary, if it has one.
+/// The current package's supervisor binary, if it has one and bundles are on.
 pub fn bundle_binary(home: &Home) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os(ENV_NO_BUNDLE).is_some() {
+        return None;
+    }
     let b = home.csrs_current().join(csrs_ipc::layout::package::SUPERVISOR);
     let m = std::fs::metadata(&b).ok()?;
     (m.is_file() && m.permissions().mode() & 0o111 != 0).then(|| std::fs::canonicalize(&b).unwrap_or(b))
@@ -27,7 +30,7 @@ fn running_binary() -> Option<PathBuf> {
 
 /// The package carries a supervisor other than this one, and bundles are on.
 pub fn newer(home: &Home) -> bool {
-    std::env::var_os(ENV_NO_BUNDLE).is_none() && bundle_binary(home).is_some_and(|b| running_binary().as_deref() != Some(b.as_path()))
+    bundle_binary(home).is_some_and(|b| running_binary().as_deref() != Some(b.as_path()))
 }
 
 /// What a re-exec runs: the package's supervisor, else this binary.
@@ -50,4 +53,28 @@ pub fn trampoline(home: &Home) -> Result<(), String> {
     eprintln!("csrs: running the csrs package's supervisor ({})", b.display());
     let err = std::process::Command::new(&b).args(&args).env(ENV_TRAMPOLINED, "1").exec();
     Err(format!("exec {}: {err}", Path::new(&b).display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `CSRS_NO_BUNDLE` keeps a reload on the running binary too.
+    #[test]
+    fn no_bundle_execs_the_running_binary() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = crate::home::temp_home("bundle");
+        let b = home.csrs_current().join(csrs_ipc::layout::package::SUPERVISOR);
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        std::fs::write(&b, "").unwrap();
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bundled = std::fs::canonicalize(&b).unwrap();
+        assert_eq!(binary_to_exec(&home), bundled);
+        unsafe { std::env::set_var(ENV_NO_BUNDLE, "1") };
+        let (newer, exec) = (newer(&home), binary_to_exec(&home));
+        unsafe { std::env::remove_var(ENV_NO_BUNDLE) };
+        assert!(!newer);
+        assert_ne!(exec, bundled);
+        std::fs::remove_dir_all(&home.root).ok();
+    }
 }

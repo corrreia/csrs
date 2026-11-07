@@ -4,6 +4,7 @@
 //! actions, `csrs_ipc::api::core`), forwarded over the link.
 
 use csrs_ipc::api as path;
+use csrs_ipc::api::{SCOPE_ADMIN, SCOPE_CONSOLE, SCOPE_EVENTS, SCOPE_HOLD, SCOPE_RESTART, SCOPE_STATUS};
 
 use crate::api::{self, Handler};
 
@@ -49,21 +50,24 @@ impl Route {
     }
 }
 
-const ADMIN: &[&str] = &["admin"];
-const STATUS: &[&str] = &["status"];
-const EVENTS: &[&str] = &["events"];
+const ADMIN: &[&str] = &[SCOPE_ADMIN];
+const STATUS: &[&str] = &[SCOPE_STATUS];
+const EVENTS: &[&str] = &[SCOPE_EVENTS];
+const RESTART: &[&str] = &[SCOPE_RESTART];
+const HOLD: &[&str] = &[SCOPE_HOLD];
+const CONSOLE: &[&str] = &[SCOPE_CONSOLE];
 
 /// Every supervisor route.
 pub const ROUTES: &[Route] = &[
-    r("GET", path::STATUS, &["status", "events"], "Status", "State, map, players, frame time, versions, holds, planned restart, plugins, last crash.", api::status),
+    r("GET", path::STATUS, &[SCOPE_STATUS, SCOPE_EVENTS], "Status", "State, map, players, frame time, versions, holds, planned restart, plugins, last crash.", api::status),
     r("POST", path::START, ADMIN, "Start the game", "Starts a stopped server (it stays started across supervisor restarts).", api::start),
     r("POST", path::STOP, ADMIN, "Stop the game", "Graceful stop; the server stays stopped until started again.", api::stop).body(&[("reason", "string", "why (logged)")]),
-    r("POST", path::RESTART, &["restart"], "Plan a restart", "Players are warned at each `[restart] notice` step.", api::restart).body(&[
+    r("POST", path::RESTART, RESTART, "Plan a restart", "Players are warned at each `[restart] notice` step.", api::restart).body(&[
         ("when", "string", "now | empty | free (default now)"),
         ("in", "string", "at the latest after this long, e.g. \"5m\""),
         ("reason", "string", "what players are told"),
     ]),
-    r("POST", path::CANCEL, &["restart"], "Cancel the planned restart or update", "", api::cancel),
+    r("POST", path::CANCEL, RESTART, "Cancel the planned restart or update", "", api::cancel),
     r("POST", path::UPDATE, ADMIN, "Update CS2", "Updates now (stopping the server), or with `check` only asks Steam.", api::update).body(&[("check", "boolean", "only check")]),
     r("POST", path::UPGRADE, ADMIN, "Install a csrs package", "The server restarts with it per `when` (default: `[updates.csrs] policy`).", api::upgrade).body(&[
         ("from", "string", "a package folder or .tar.gz on the server"),
@@ -81,15 +85,15 @@ pub const ROUTES: &[Route] = &[
         ("from", "string", "the version before"),
         ("to", "string", "the new version"),
     ]),
-    r("POST", path::HOLD, &["hold"], "Hold planned restarts", "Restarts wait (up to `[restart] max_hold`) until released.", api::hold)
+    r("POST", path::HOLD, HOLD, "Hold planned restarts", "Restarts wait (up to `[restart] max_hold`) until released.", api::hold)
         .body(&[("id", "string", "the hold's name"), ("reason", "string", "shown in the status")]),
-    r("POST", path::RELEASE, &["hold"], "Release a hold", "", api::release).body(&[("id", "string", "the hold's name")]),
-    r("POST", path::EXEC, &["console"], "Run console lines", "Returns what the game printed during `wait` seconds, or until a line containing `until`.", api::exec).body(&[
+    r("POST", path::RELEASE, HOLD, "Release a hold", "", api::release).body(&[("id", "string", "the hold's name")]),
+    r("POST", path::EXEC, CONSOLE, "Run console lines", "Returns what the game printed during `wait` seconds, or until a line containing `until`.", api::exec).body(&[
         ("lines", "array", "console lines"),
         ("wait", "number", "seconds (default 1.5, at most 30)"),
         ("until", "string", "stop waiting at a line containing this"),
     ]),
-    r("GET", path::CONSOLE, &["console"], "The console, live", "Server-sent events, one `line` event per console line.", api::console)
+    r("GET", path::CONSOLE, CONSOLE, "The console, live", "Server-sent events, one `line` event per console line.", api::console)
         .query(&[("since", "integer", "line number to start from (default: new lines only)")])
         .stream(),
     r("GET", path::LOGS, STATUS, "The console's last lines", "", api::logs).query(&[("n", "integer", "how many (default 200)")]),

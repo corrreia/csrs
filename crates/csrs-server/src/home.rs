@@ -103,7 +103,7 @@ impl Home {
         self.install.join("game")
     }
     pub fn csgo(&self) -> PathBuf {
-        self.game().join("csgo")
+        self.game().join(csrs_ipc::layout::package::MOD)
     }
     pub fn cs2_binary(&self) -> PathBuf {
         self.game().join("bin/linuxsteamrt64/cs2")
