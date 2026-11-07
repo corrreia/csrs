@@ -1,0 +1,7 @@
+# The versions of what csrs installs next to CS2, by default (`[versions]` in
+# csrs.toml). The supervisor's defaults come from here, and
+# tools/upstream_watch.py compares them with the newest releases.
+metamod = "2.0.0-git1483"
+multiaddonmanager = "1.7.2"
+# MultiAddonManager's build for the game's runtime (steamrt3 = sniper).
+multiaddonmanager_runtime = "steamrt3"

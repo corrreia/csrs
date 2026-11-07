@@ -317,9 +317,20 @@ pub struct Versions {
     pub keep: usize,
 }
 
+/// The pinned versions (`pinned.toml`, also read by tools/upstream_watch.py).
+const PINNED: &str = include_str!("../pinned.toml");
+
 impl Default for Versions {
     fn default() -> Self {
-        Versions { metamod: "2.0.0-git1483".into(), multiaddonmanager: "1.7.2".into(), multiaddonmanager_runtime: "steamrt3".into(), keep: 3 }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Pinned {
+            metamod: String,
+            multiaddonmanager: String,
+            multiaddonmanager_runtime: String,
+        }
+        let p: Pinned = toml::from_str(PINNED).expect("pinned.toml is checked by the tests");
+        Versions { metamod: p.metamod, multiaddonmanager: p.multiaddonmanager, multiaddonmanager_runtime: p.multiaddonmanager_runtime, keep: 3 }
     }
 }
 
@@ -794,6 +805,33 @@ pub fn resolve(home: &Path, p: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// docs/server-admin.md's csrs.toml table: every key of a section is
+    /// there, and each default it gives in parentheses is the real one.
+    #[test]
+    fn the_docs_table_has_every_key_and_its_default() {
+        let docs = include_str!("../../../docs/server-admin.md");
+        let defaults = toml::Table::try_from(Config::default()).unwrap();
+        let mut checked = 0;
+        for row in docs.lines().filter(|l| l.starts_with("| `[") && !l.contains('<')) {
+            let (section, keys) = row[4..].split_once("]` | ").unwrap();
+            let table = section.split('.').try_fold(&defaults, |t, k| t.get(k)?.as_table()).unwrap_or_else(|| panic!("no [{section}] in Config"));
+            for key in table.keys() {
+                assert!(keys.contains(&format!("`{key}`")), "docs/server-admin.md: [{section}] {key} is not described");
+            }
+            // Code spans are the odd pieces: `key` (`"3m"`: ...), `key` (27015), `key` (true: ...); prose is skipped.
+            let pieces: Vec<&str> = keys.split('`').collect();
+            for i in (1..pieces.len().saturating_sub(1)).step_by(2) {
+                let (key, after) = (pieces[i], pieces[i + 1]);
+                let (Some(default), Some(rest)) = (table.get(key), after.strip_prefix(" (")) else { continue };
+                let text = if rest.is_empty() { pieces.get(i + 2).copied().unwrap_or_default() } else { rest.split([':', ')', ' ', ';']).next().unwrap() };
+                let Ok(doc) = toml::from_str::<toml::Table>(&format!("v = {text}")) else { continue };
+                assert_eq!(&doc["v"], default, "docs/server-admin.md: [{section}] {key} says {text}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 50, "only {checked} defaults found in the docs table");
+    }
 
     #[test]
     fn empty_file_is_valid() {

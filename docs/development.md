@@ -143,7 +143,7 @@ comment on its line; examples use `192.0.2.x` (RFC 5737) for addresses.
 
 `.github/workflows/upstream-watch.yml` runs `tools/upstream_watch.py` daily
 (or by hand from the Actions tab): CS2's version and patch notes, the latest
-Metamod and MultiAddonManager (against our defaults in `config.rs`),
+Metamod and MultiAddonManager (against our defaults in `crates/csrs-server/pinned.toml`),
 CounterStrikeSharp's releases and gamedata, s2sdk, and Inventory Simulator
 (`plugins/inventory` is a port of it, so its commits are fixes to consider).
 It keeps one open issue, "Upstream watch", whose body shows where each one
