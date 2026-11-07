@@ -765,7 +765,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
 
 /// One declaration, every surface. `fn(ctx: &mut Ctx, params...) -> impl Into<Outcome>`:
 ///
-/// ```ignore
+/// ```text
 /// /// Kick a player.
 /// #[action(group = "players", permission = "admin.kick", image = "i-votekick", confirm = "Kick {target}?", danger)]
 /// fn kick(ctx: &mut Ctx, target: Player, #[param(presets = "AFK,Toxic")] reason: Option<Rest>) -> Outcome { ... }

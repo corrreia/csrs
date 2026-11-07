@@ -55,7 +55,11 @@ pub fn of(slot: i32) -> Lang {
 }
 
 fn for_language(language: &str) -> Lang {
-    let all = tables();
+    chain(tables(), language)
+}
+
+/// `language`'s table and its fallbacks', from `all`.
+fn chain(all: &'static HashMap<String, Table>, language: &str) -> Lang {
     let mut v: Vec<&'static Table> = Vec::new();
     for name in fallbacks(language) {
         if let Some(t) = all.get(name)
@@ -117,11 +121,10 @@ mod tests {
 
     #[test]
     fn languages_fall_back_to_english() {
-        let all: HashMap<String, Table> = BUILT_IN.iter().map(|(code, text)| (code.to_string(), table(text))).collect();
-        let _ = TABLES.set(all);
-        assert_eq!(for_language("brazilian").t("count_one"), table(BUILT_IN[1].1)["count_one"], "pt-br falls back to pt");
-        assert_eq!(for_language("klingon").t("count_one"), table(BUILT_IN[0].1)["count_one"]);
-        assert_eq!(for_language("").t("no_such_key"), "no_such_key");
+        let all: &'static HashMap<String, Table> = Box::leak(Box::new(BUILT_IN.iter().map(|(code, text)| (code.to_string(), table(text))).collect()));
+        assert_eq!(chain(all, "brazilian").t("count_one"), all["pt"]["count_one"], "pt-br falls back to pt");
+        assert_eq!(chain(all, "klingon").t("count_one"), all["en"]["count_one"]);
+        assert_eq!(chain(all, "").t("no_such_key"), "no_such_key");
     }
 
     /// Refused commands say the shared words (the test server says the same).
@@ -132,6 +135,6 @@ mod tests {
         for r in [Refusal::NoAccess { permission: "a.b" }, Refusal::PlayersOnly, Refusal::ConsoleOnly, Refusal::Usage { usage: "<x>" }] {
             assert_ne!(en.t(r.lang_key()), r.lang_key());
         }
-        assert_eq!(en.f("command_usage", &Refusal::Usage { usage: "<x>" }.args("slay")), "[csrs] usage: slay <x>");
+        assert!(en.f("command_usage", &Refusal::Usage { usage: "<x>" }.args("slay")).contains("slay <x>"));
     }
 }

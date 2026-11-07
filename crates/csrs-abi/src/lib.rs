@@ -720,9 +720,14 @@ mod tests {
 
     #[test]
     fn gated_functions_are_capabilities() {
+        let mut seen = Vec::new();
         for (cap, funcs) in manifest::GATED {
             assert!(manifest::capability(cap).is_some(), "{cap}");
             assert!(!funcs.is_empty());
+            for f in *funcs {
+                assert!(!seen.contains(f), "{f} is gated twice: a refusal could name the wrong capability");
+                seen.push(*f);
+            }
         }
     }
 }

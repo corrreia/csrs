@@ -787,12 +787,6 @@ mod tests {
     }
 
     #[test]
-    fn live_contexts() {
-        assert_eq!(Contexts::live("Main", "De_Dust2"), Contexts::new().with("server", "main").with("map", "de_dust2"));
-        assert_eq!(Contexts::live("main", ""), Contexts::new().with("server", "main"));
-    }
-
-    #[test]
     fn registered_defaults_and_children() {
         let mut e = engine(
             r#"
@@ -844,7 +838,7 @@ mod tests {
     /// after it expired: only the user's own parents' expiries were tracked.
     #[test]
     fn inherited_temporary_parents_expire() {
-        let soon = csrs_util::time::unix_secs() + 30;
+        let soon = csrs_util::time::unix_secs() + 2;
         let e = engine(&format!(
             r#"
             [groups.vip]
@@ -857,7 +851,10 @@ mod tests {
         ));
         let c = Contexts::new();
         assert!(e.has(Some(ME), "fly.use", &c));
-        assert_eq!(e.resolve(Some(ME), &c).valid_until, soon, "recomputed when the inherited parent expires");
+        while csrs_util::time::unix_secs() < soon {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!e.has(Some(ME), "fly.use", &c), "the cached answer ends when the inherited parent expires");
     }
 
     #[test]

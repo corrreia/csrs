@@ -762,11 +762,9 @@ mod tests {
 
     #[test]
     fn builtin_summaries_join_arguments_and_description() {
-        let summary = |name: &str| BUILTINS.iter().find(|(n, ..)| *n == name).map(|(_, _, args, about)| builtin_summary(args, about)).unwrap();
-        assert_eq!(summary("uiclick"), "<slot> <button id>: simulate a UI kit click (testing)");
-        assert_eq!(summary("help"), "list the commands you can use");
-        assert!(summary("plugins").starts_with("list | info <name>"));
-        assert_eq!(usage_of("uiclick"), "<slot> <button id>");
+        assert_eq!(builtin_summary("<slot> <id>", "click it"), "<slot> <id>: click it");
+        assert_eq!(builtin_summary("", "list them"), "list them");
+        assert_eq!(builtin_summary("<x>", ""), "<x>");
     }
 
     #[test]

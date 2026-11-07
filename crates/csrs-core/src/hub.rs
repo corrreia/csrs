@@ -986,13 +986,10 @@ hidden = true
     #[test]
     fn plugin_buttons_resolve() {
         let a = tag("practice", Action { handler: "open".into(), payload: vec![1, 2] });
-        assert_eq!(a.handler, "@csrs:launch");
-        let (p, h, pl): (String, String, Vec<u8>) = rmp_serde::from_slice(&a.payload).unwrap();
-        assert_eq!((p.as_str(), h.as_str(), pl), ("practice", "open", vec![1, 2]));
-        assert_eq!(tag("practice", HostAction::Hub.action()).handler, "@csrs:hub");
+        assert_eq!(HostAction::decode(&a), Ok(HostAction::Launch { plugin: "practice".into(), handler: "open".into(), payload: vec![1, 2] }));
+        assert_eq!(HostAction::decode(&tag("practice", HostAction::Hub.action())), Ok(HostAction::Hub));
         let g = tag("admin", HostAction::GroupSelf("maps".into()).action());
-        assert_eq!(g.handler, "@csrs:group");
-        assert_eq!(rmp_serde::from_slice::<(String, String)>(&g.payload).unwrap(), ("admin".to_string(), "maps".to_string()));
+        assert_eq!(HostAction::decode(&g), Ok(HostAction::Group { plugin: "admin".into(), group: "maps".into() }));
         assert!(matches!(target(Some(&HostAction::ActSelf { action: "spray".into(), args: Vec::new() }.action())), Target::Action(n) if n == "spray"));
         assert_eq!(slug("Map vote!"), "map_vote");
     }

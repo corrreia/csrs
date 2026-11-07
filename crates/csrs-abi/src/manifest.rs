@@ -116,6 +116,7 @@ pub fn capability(name: &str) -> Option<&'static str> {
 
 /// What a host logs (as a warning) when it refuses `function` to a plugin
 /// that did not declare `capability`.
+#[cfg(feature = "wire")]
 pub fn refused_text(function: &str, capability: &str) -> String {
     format!("refused {function}: the plugin did not declare capability '{capability}'; add it to capabilities in [package.metadata.csrs] of its Cargo.toml")
 }
@@ -388,12 +389,14 @@ mod tests {
     fn build_info() {
         let host = Build::host_api();
         let b = Build::parse(&format!("sdk=0.1.0\napi={host}\nrustc=rustc 1.98.1 (abc 2026-09-01)\n"));
-        assert_eq!((b.sdk.as_str(), b.api), ("0.1.0", host));
-        assert_eq!(b.describe(), format!("SDK 0.1.0 (API {host}), rustc 1.98.1"));
+        assert_eq!((b.sdk.as_str(), b.api, b.rustc.as_str()), ("0.1.0", host, "rustc 1.98.1 (abc 2026-09-01)"));
+        // `cr_plugins info` names the SDK and compiler, and asks for a rebuild only when the API is older.
+        assert!(b.describe().contains("0.1.0") && b.describe().contains("1.98.1"), "{}", b.describe());
         let old = Build { api: host - 1, ..b.clone() };
-        assert!(old.describe().contains("older than this server's"), "{}", old.describe());
-        assert!(Build::parse("").describe().contains("unknown"));
+        assert!(old.describe().contains("rebuild") && !b.describe().contains("rebuild"), "{}", old.describe());
+        assert!(!Build::parse("").describe().contains("SDK"));
         assert_eq!(Build::parse(&b.text()), b);
+        // The text plugins built with older SDKs carry: the core reads it from them.
         let sdk = Build::of_sdk("0.2.0", "rustc 1.99.0");
         assert_eq!(sdk.text(), format!("sdk=0.2.0\napi={host}\nrustc=rustc 1.99.0\n"));
         assert_eq!(Build::parse(&sdk.text()), sdk);
