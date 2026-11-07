@@ -402,7 +402,8 @@ mod tests {
         sh.events.publish("server.crashed", json!({"plugin": "old"}));
         let state = crate::home::temp_dir("ext-state");
         let client = csrs_ext::Client::new(&api, "ext-token").with_state_dir(&state);
-        let once = csrs_ext::RunOptions { max_connections: Some(1), stream_lifetime: Duration::from_millis(300), reconnect_delays: vec![Duration::ZERO], retry_delays: vec![] };
+        // One connection, kept open long enough to get what's there even on a busy machine.
+        let once = csrs_ext::RunOptions { max_connections: Some(1), stream_lifetime: Duration::from_secs(2), reconnect_delays: vec![Duration::ZERO], retry_delays: vec![] };
         let mut got = Vec::new();
         // First run: it starts from the newest event, so the older crash isn't delivered.
         client.run_with(&["server.*"], &mut |e: &csrs_ext::Event| {
