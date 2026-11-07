@@ -149,8 +149,12 @@ mod tests {
             assert!(!r.scopes.is_empty() && r.scopes.iter().all(|s| SCOPES.contains(s)), "{}", r.path);
             assert_eq!(ROUTES.iter().filter(|o| o.path == r.path && o.method == r.method).count(), 1, "{} twice", r.path);
         }
-        // The paths clients call by name are routes.
-        for p in [path::STATUS, path::EVENTS, path::EVENTS_LAST, path::EVENTS_RECENT, path::CONSOLE, path::HOLD, path::RELEASE] {
+        // The paths clients call by name (the CLI, peers, extensions, the panel's page) are routes.
+        for p in [
+            path::STATUS, path::START, path::STOP, path::RESTART, path::CANCEL, path::UPDATE, path::UPGRADE, path::ROLLBACK, path::RELOAD, path::BACKUP,
+            path::PEER_UPDATE, path::PEER_UPGRADED, path::HOLD, path::RELEASE, path::EXEC, path::CONSOLE, path::LOGS, path::CRASHES, path::CRASHES_CLEAR,
+            path::QUARANTINE_RELEASE, path::PLUGIN_BUILDS, path::PLUGIN_BUILD, path::EXTENSIONS, path::CONFIG, path::EVENTS, path::EVENTS_LAST, path::EVENTS_RECENT,
+        ] {
             assert!(ROUTES.iter().any(|r| r.path == p), "{p}");
         }
         for p in path::STREAMS {

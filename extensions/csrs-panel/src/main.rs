@@ -243,6 +243,25 @@ mod tests {
         assert!(PAGE.contains("{{TITLE}}"));
     }
 
+    /// Every supervisor and event path the page calls is one the supervisor serves.
+    #[test]
+    fn the_page_calls_the_supervisor_by_its_paths() {
+        use csrs_ext::api;
+        let known = [
+            api::STATUS, api::START, api::STOP, api::RESTART, api::CANCEL, api::UPDATE, api::BACKUP, api::EXEC, api::CONSOLE, api::LOGS,
+            api::CRASHES, api::CRASHES_CLEAR, api::QUARANTINE_RELEASE, api::PLUGIN_BUILD, api::EVENTS, api::EVENTS_RECENT,
+        ];
+        let mut called = 0;
+        for start in ["\"/api/supervisor", "\"/api/events"] {
+            for (i, _) in PAGE.match_indices(start) {
+                let path = PAGE[i + 1..].split(['"', '?']).next().unwrap();
+                assert!(known.contains(&path), "the page calls {path}, not a csrs_ext::api path");
+                called += 1;
+            }
+        }
+        assert!(called >= known.len(), "{called} calls");
+    }
+
     #[test]
     fn events_carry_their_severity() {
         let line = annotate_line(r#"data: {"seq":1,"time":0,"type":"update.finished","instance":"main","body":{"ok":false}}"#);
