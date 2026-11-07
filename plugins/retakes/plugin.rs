@@ -136,8 +136,6 @@ fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use csrs::mapfile::Source;
     use csrs::testing::TestServer;
 
@@ -374,17 +372,12 @@ mod tests {
 
     // --- the bundled spawns -------------------------------------------------
 
-    /// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the server).
-    fn bundled_files(t: &TestServer) -> Vec<(String, String)> {
+    /// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the
+    /// server), read as the plugin reads them.
+    fn bundled_files(t: &TestServer) -> Vec<(String, SpawnFile)> {
         let dir = t.run(|ctx| ctx.plugin_dir());
         let maps = state::SPAWNS.bundled_maps(&dir).unwrap_or_else(|e| panic!("{e}"));
-        maps.into_iter()
-            .map(|map| {
-                let path = dir.join(csrs::mapfile::file_name(state::SPAWNS.bundled, &map));
-                let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                (map, text)
-            })
-            .collect()
+        maps.into_iter().map(|map| (map.clone(), state::SPAWNS.bundled_from(&dir, &map).unwrap_or_else(|e| panic!("{e}")).expect("listed"))).collect()
     }
 
     /// Every bundled file reads, is for its map, and both sites can be
@@ -398,14 +391,10 @@ mod tests {
             assert!(maps.contains(&m), "no bundled spawns for {m}: {maps:?}");
         }
         let credits = include_str!("spawns/SOURCES.md");
-        for (map, text) in &files {
-            let set = SpawnFile::parse(text).unwrap_or_else(|e| panic!("{map}: {e}"));
-            assert_eq!(&set.map, map, "the file says which map it is for");
+        for (map, set) in &files {
             assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
-            assert_eq!(state::playable_sites(&set), csrs::bomb::Site::ALL, "{map}");
-            let mut ids = BTreeSet::new();
+            assert_eq!(state::playable_sites(set), csrs::bomb::Site::ALL, "{map}");
             for s in &set.spawns {
-                assert!(ids.insert(s.id), "{map}: id {} twice", s.id);
                 assert!(s.team != SpotTeam::Any, "{map} #{}: no team", s.id);
                 assert!(csrs::bomb::Site::parse(&s.group).is_some_and(|site| site.letter() == s.group), "{map} #{}: site '{}'", s.id, s.group);
                 assert!(!s.has_tag(state::PLANTER) || s.team == SpotTeam::T, "{map} #{}: a CT planter", s.id);

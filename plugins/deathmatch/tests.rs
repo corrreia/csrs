@@ -1,8 +1,6 @@
 //! Tests against the fake server (no entities or pawns there: the game-side
 //! parts are covered by the pure functions in rules and the SDK's).
 
-use std::collections::BTreeSet;
-
 use csrs::spawns;
 use csrs::testing::TestServer;
 use csrs::weapons::Prefs;
@@ -228,19 +226,14 @@ fn weapons_need_deathmatch() {
 
 // --- the bundled spawn points ------------------------------------------------
 
-/// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the server).
-fn bundled_files(t: &TestServer) -> Vec<(String, String)> {
+/// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the
+/// server), read as the plugin reads them.
+fn bundled_files(t: &TestServer) -> Vec<(String, spawns::SpawnFile)> {
     let dir = t.run(|ctx| ctx.plugin_dir());
     let settings = crate::config::Settings::default();
     let data = crate::editor::data(&settings);
     let maps = data.bundled_maps(&dir).unwrap_or_else(|e| panic!("{e}"));
-    maps.into_iter()
-        .map(|map| {
-            let path = dir.join(csrs::mapfile::file_name(data.bundled, &map));
-            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            (map, text)
-        })
-        .collect()
+    maps.into_iter().map(|map| (map.clone(), data.bundled_from(&dir, &map).unwrap_or_else(|e| panic!("{e}")).expect("listed"))).collect()
 }
 
 #[test]
@@ -252,16 +245,12 @@ fn bundled_spawn_points_are_sound() {
         assert!(maps.contains(&m), "no bundled spawn points for {m}: {maps:?}");
     }
     let credits = include_str!("spawns/SOURCES.md");
-    for (map, text) in &files {
-        let f = spawns::SpawnFile::parse(text).unwrap_or_else(|e| panic!("{map}: {e}"));
-        assert_eq!(&f.map, map, "the file says which map it is for");
+    for (map, f) in &files {
         assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
         let team = |want: spawns::SpotTeam| f.spawns.iter().filter(|s| s.team == want).count();
         assert!(team(spawns::SpotTeam::T) >= 10 && team(spawns::SpotTeam::Ct) >= 10, "{map}: both teams get spawn points");
         assert_eq!(team(spawns::SpotTeam::T) + team(spawns::SpotTeam::Ct), f.len(), "{map}: every point has a team");
-        let mut ids = BTreeSet::new();
         for s in &f.spawns {
-            assert!(ids.insert(s.id), "{map}: id {} twice", s.id);
             assert!(s.group.is_empty() && s.tags.is_empty(), "{map} #{}", s.id);
             for v in [s.pos.x, s.pos.y, s.pos.z, s.ang.y] {
                 assert!(v.is_finite() && v.abs() < 16384.0, "{map} #{}: {v} is off the map", s.id);
