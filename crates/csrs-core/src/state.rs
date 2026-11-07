@@ -10,6 +10,7 @@ use std::time::Instant;
 use serde::Deserialize;
 
 use csrs_abi::HandlerFn;
+use csrs_ipc::layout::Instance;
 use csrs_perms::{Contexts, PermissionEngine};
 
 use crate::gamedata::GameData;
@@ -82,6 +83,7 @@ pub fn plugin_key(id: u32) -> Option<String> {
 pub struct Paths {
     /// `game/csgo/addons/csrs` (a link to the csrs package): bin/, gamedata/, sdk/.
     pub root: PathBuf,
+    pub instance: Instance,
     pub plugins: PathBuf,
     pub configs: PathBuf,
     pub data: PathBuf,
@@ -91,23 +93,20 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// `install`: next to csrs.so; `data_root`: the instance folder.
+    /// `install`: the core's folder; `data_root`: the instance folder.
     pub fn new(install: PathBuf, data_root: PathBuf) -> Paths {
+        let instance = Instance::new(data_root);
         Paths {
-            plugins: data_root.join("plugins"),
-            configs: data_root.join("configs"),
-            data: data_root.join("data"),
-            cache: data_root.join("cache"),
-            logs: data_root.join("logs"),
-            backups: data_root.join("backups"),
+            plugins: instance.plugins(),
+            configs: instance.configs(),
+            data: instance.data(),
+            cache: instance.cache(),
+            logs: instance.logs(),
+            backups: instance.backups(),
+            instance,
             root: install,
         }
     }
-
-    // A plugin's files. A folder plugin (`plugins/<key>/`) keeps them in its
-    // folder: config.toml, data/ (store.json there), lang/, gamedata.json.
-    // A single-file or prebuilt plugin (`plugins/<key>.rs` / `.so`) has
-    // `configs/plugins/<key>.toml` and `data/<key>/`.
 
     /// `plugins/<key>/` for a folder plugin.
     pub fn plugin_folder(&self, key: &str) -> Option<PathBuf> {
@@ -115,28 +114,30 @@ impl Paths {
         dir.is_dir().then_some(dir)
     }
     pub fn plugin_config(&self, key: &str) -> PathBuf {
-        match self.plugin_folder(key) {
-            Some(dir) => dir.join("config.toml"),
-            None => self.configs.join("plugins").join(format!("{key}.toml")),
-        }
+        self.instance.plugin_config(key, self.plugin_folder(key).as_deref())
     }
     /// Created on demand by whoever writes there.
     pub fn plugin_data(&self, key: &str) -> PathBuf {
-        match self.plugin_folder(key) {
-            Some(dir) => dir.join("data"),
-            None => self.data.join(key),
-        }
+        self.instance.plugin_data(key, self.plugin_folder(key).as_deref())
     }
     /// The plugin's persistent store (`store.journal` next to it).
     pub fn plugin_store(&self, key: &str) -> PathBuf {
-        self.plugin_data(key).join("store.json")
+        self.instance.plugin_store(key, self.plugin_folder(key).as_deref())
     }
     /// The plugin's own folder, or its data dir for single-file plugins.
     pub fn plugin_dir(&self, key: &str) -> PathBuf {
-        self.plugin_folder(key).unwrap_or_else(|| self.data.join(key))
+        self.plugin_folder(key).unwrap_or_else(|| self.instance.plugin_data(key, None))
     }
     pub fn permissions(&self) -> PathBuf {
-        self.configs.join("permissions.toml")
+        self.instance.permissions()
+    }
+    /// One of the core's own settings files (`layout::CORE_TOML`...).
+    pub fn core_config(&self, name: &str) -> PathBuf {
+        self.configs.join(name)
+    }
+    /// Where loaded copies of plugin libraries go.
+    pub fn loaded(&self) -> PathBuf {
+        self.instance.loaded()
     }
 }
 

@@ -385,7 +385,7 @@ pub fn config() -> MenuConfig {
     {
         return l.config.clone();
     }
-    let path = crate::state::paths().configs.join("menu.toml");
+    let path = crate::state::paths().core_config(csrs_ipc::layout::MENU_TOML);
     if !path.exists()
         && let Err(e) = std::fs::write(&path, DEFAULT_FILE)
     {

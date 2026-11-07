@@ -29,9 +29,11 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 static IN_HANDLER: AtomicBool = AtomicBool::new(false);
 /// The previous handlers, by signal number.
 static mut OLD: [std::mem::MaybeUninit<libc::sigaction>; 32] = [const { std::mem::MaybeUninit::uninit() }; 32];
-/// `<logs dir>/crash-` as a C string (the time and `.txt` are added in the handler).
-static mut PREFIX: [u8; 512] = [0; 512];
+/// `<logs dir>/crash-` (the time, `.txt` and the NUL are added in the handler,
+/// in a buffer of `PREFIX_MAX` + 80 bytes). Empty: no report file.
+static mut PREFIX: [u8; PREFIX_MAX] = [0; PREFIX_MAX];
 static mut PREFIX_LEN: usize = 0;
+const PREFIX_MAX: usize = 480;
 /// csrs and CS2 versions.
 static HEADER: Mutex<String> = Mutex::new(String::new());
 /// Loaded plugins, one per line (updated on load/unload).
@@ -48,11 +50,14 @@ pub fn install(logs: &std::path::Path, header: String) {
     }
     let prefix = logs.join(crash::PREFIX);
     let bytes = prefix.to_string_lossy().into_owned().into_bytes();
-    unsafe {
-        let n = bytes.len().min(480);
-        let dst = &mut *(&raw mut PREFIX);
-        dst[..n].copy_from_slice(&bytes[..n]);
-        PREFIX_LEN = n;
+    if let Some(n) = prefix_len(&bytes) {
+        unsafe {
+            let dst = &mut *(&raw mut PREFIX);
+            dst[..n].copy_from_slice(&bytes);
+            PREFIX_LEN = n;
+        }
+    } else {
+        crate::log::error(&format!("crash reports are off: the logs folder's path is longer than {PREFIX_MAX} bytes ({})", logs.display()));
     }
     *HEADER.lock().unwrap_or_else(|p| p.into_inner()) = header;
     *RECENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(std::collections::VecDeque::with_capacity(LOG_LINES));
@@ -71,6 +76,11 @@ pub fn install(logs: &std::path::Path, header: String) {
             libc::sigaction(sig, &act, (*old.add(sig as usize)).as_mut_ptr());
         }
     }
+}
+
+/// The report path prefix's length, if it fits (a cut path would write the report somewhere else).
+fn prefix_len(bytes: &[u8]) -> Option<usize> {
+    (bytes.len() <= PREFIX_MAX).then_some(bytes.len())
 }
 
 /// The plugin list for the next report.
@@ -154,22 +164,22 @@ extern "C" fn on_signal(sig: c_int, info: *mut libc::siginfo_t, _ctx: *mut c_voi
 }
 
 unsafe fn report(sig: c_int, info: *mut libc::siginfo_t) {
-    // logs/crash-<time>.txt
-    let mut path = [0u8; 560];
+    let mut path = [0u8; PREFIX_MAX + 80];
     let mut n = unsafe { PREFIX_LEN };
-    if n == 0 {
-        return;
-    }
-    let src = unsafe { &*(&raw const PREFIX) };
-    path[..n].copy_from_slice(&src[..n]);
-    let now = unsafe { libc::time(std::ptr::null_mut()) } as u64;
-    let mut dbuf = [0u8; 20];
-    for b in digits(now, &mut dbuf).iter().chain(crash::SUFFIX.as_bytes()) {
-        path[n] = *b;
-        n += 1;
-    }
-    path[n] = 0;
-    let fd = unsafe { libc::open(path.as_ptr() as *const libc::c_char, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o644) };
+    let fd = if n == 0 {
+        -1
+    } else {
+        let src = unsafe { &*(&raw const PREFIX) };
+        path[..n].copy_from_slice(&src[..n]);
+        let now = unsafe { libc::time(std::ptr::null_mut()) } as u64;
+        let mut dbuf = [0u8; 20];
+        for b in digits(now, &mut dbuf).iter().chain(crash::SUFFIX.as_bytes()) {
+            path[n] = *b;
+            n += 1;
+        }
+        path[n] = 0;
+        unsafe { libc::open(path.as_ptr() as *const libc::c_char, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o644) }
+    };
 
     // A one-line summary on the console (LinuxGSM keeps it in its log).
     let summary = |out: c_int| {
@@ -179,6 +189,10 @@ unsafe fn report(sig: c_int, info: *mut libc::siginfo_t) {
             put(out, b" while plugin '");
             put(out, key.as_bytes());
             put(out, b"' was running");
+        }
+        if fd < 0 {
+            put(out, b"; no report written\n");
+            return;
         }
         put(out, b"; report: ");
         put(out, &path[..n]);
@@ -315,6 +329,12 @@ pub fn header(root: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_path_is_never_cut() {
+        assert_eq!(prefix_len(&[b'a'; PREFIX_MAX]), Some(PREFIX_MAX));
+        assert_eq!(prefix_len(&[b'a'; PREFIX_MAX + 1]), None, "a cut path writes the report somewhere else");
+    }
 
     #[test]
     fn numbers() {

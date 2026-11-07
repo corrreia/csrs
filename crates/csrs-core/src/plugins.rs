@@ -505,7 +505,7 @@ fn open(key: &str, lib: &Path) -> Result<Opened, OpenError> {
     let (loaded_dir, counter, id) = with_core(|core| {
         core.plugins.load_counter += 1;
         core.plugins.next_id += 1;
-        (state::paths().cache.join("loaded"), core.plugins.load_counter, core.plugins.next_id)
+        (state::paths().loaded(), core.plugins.load_counter, core.plugins.next_id)
     })
     .ok_or("core not initialized")?;
     std::fs::create_dir_all(&loaded_dir).map_err(|e| e.to_string())?;

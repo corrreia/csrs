@@ -810,8 +810,7 @@ unsafe extern "C" fn h_emit_sound(entity_index: i32, sound: Str, volume: f32, pi
 }
 
 unsafe extern "C" fn h_game_dir(sink: Sink, ud: *mut c_void) {
-    // addons/csrs -> addons -> csgo
-    if let Some(dir) = state::paths().root.parent().and_then(|p| p.parent()) {
+    if let Some(dir) = csrs_ipc::layout::package::mod_of_core(&state::paths().root) {
         unsafe { give(sink, ud, dir.to_string_lossy().as_bytes()) }
     }
 }

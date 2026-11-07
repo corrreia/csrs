@@ -71,7 +71,7 @@ pub fn register_builtins(core: &mut Core) {
 /// Loads `configs/command_overrides.toml`: `[commands] slay = "admin.slay"` replaces
 /// the node a command requires (`""` = everyone).
 pub fn load_overrides(core: &mut Core) {
-    let path = paths().configs.join("command_overrides.toml");
+    let path = paths().core_config(csrs_ipc::layout::COMMAND_OVERRIDES);
     crate::write_default(&path, "# Override the permission node a command requires (\"\" = everyone).\n[commands]\n# slay = \"admin.slay\"\n");
     core.overrides_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     #[derive(serde::Deserialize, Default)]
@@ -436,7 +436,7 @@ fn cmd_plugins(args: &[String]) -> String {
                     out.push_str(&format!("\n  {:<16} ({})", "", p.reason));
                 }
             }
-            let mapped = plugins::mapped_plugin_libraries(&paths().cache.join("loaded"));
+            let mapped = plugins::mapped_plugin_libraries(&paths().loaded());
             out.push_str(&format!("\n  plugin libraries mapped in memory: {mapped}"));
             out
         })
