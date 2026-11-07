@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use csrs_ext::server::{Request, is_loopback, respond, respond_stream, same};
-use csrs_ext::{Client, Event, OrExit, api, log, summary};
+use csrs_ext::{Client, Error, Event, OrExit, api, log, summary};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -204,11 +204,13 @@ fn html_escape(s: &str) -> String {
 
 fn main() {
     let (client, cfg): (Client, Config) = csrs_ext::start();
-    let password = client.optional_secret("password").or_exit();
-    if password.is_none() && !is_loopback(&cfg.bind) {
-        log(&format!("bind {} is reachable from other machines: set password (a file in secrets/), or bind 127.0.0.1", cfg.bind));
-        std::process::exit(2);
-    }
+    let password = client
+        .optional_secret("password")
+        .and_then(|p| match p {
+            None if !is_loopback(&cfg.bind) => Err(Error(format!("bind {} is reachable from other machines: set password (a file in secrets/), or bind 127.0.0.1", cfg.bind))),
+            p => Ok(p),
+        })
+        .or_exit();
     let title = if cfg.title.is_empty() { client.instance().to_string() } else { cfg.title.clone() };
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(csrs_ext::CALL_TIMEOUT)).http_status_as_error(false).build().into();
     // A live stream lasts as long as the page is open.

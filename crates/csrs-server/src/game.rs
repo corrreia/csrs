@@ -94,7 +94,7 @@ pub fn link(home: &Home) -> Result<(), String> {
     let vdf = csgo.join(package::METAMOD_VDF);
     std::fs::create_dir_all(vdf.parent().unwrap_or(&csgo)).map_err(|x| e("addons/metamod", x))?;
     std::fs::copy(pkg.join(package::METAMOD_VDF), &vdf).map_err(|x| e(package::METAMOD_VDF, x))?;
-    relink(&csgo.join("cfg").join(format!("csrs-{}", home.name())), &home.cfg_dir()).map_err(|x| e("cfg link", x))?;
+    relink(&csgo.join("cfg").join(home.cfg_link_name()), &home.cfg_dir()).map_err(|x| e("cfg link", x))?;
     Ok(())
 }
 
@@ -158,7 +158,7 @@ pub fn command(home: &Home, o: &LaunchOptions) -> Launch {
         rest.extend(["+sv_hibernate_when_empty".into(), "0".into()]);
     }
     // CS2 runs it at every map start (instances/<name>/cfg/server.cfg).
-    rest.extend(["+servercfgfile".into(), format!("csrs-{}/server.cfg", home.name())]);
+    rest.extend(["+servercfgfile".into(), format!("{}/{}", home.cfg_link_name(), crate::home::SERVER_CFG)]);
     rest.extend(s.args.iter().cloned());
     if !o.map.is_empty() {
         rest.extend(["+map".into(), o.map.clone()]);

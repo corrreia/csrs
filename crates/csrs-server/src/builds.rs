@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 use csrs_build::package;
 use csrs_build::plugin::{self, SourceKind};
 use csrs_ipc::{BuildState, ToCore};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::config::{Choice, Priority};
-use crate::supervisor::Shared;
+use crate::home::Home;
 use crate::util::log;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,12 +30,20 @@ struct Good {
     source: PathBuf,
 }
 
+/// A plugin's build, as `GET /api/supervisor/plugins` tells it.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum BuildStatus {
+    Building,
+    Failed,
+    Ok,
+}
+
 #[derive(Default)]
 struct State {
     /// What the core should have loaded.
     good: HashMap<String, Good>,
-    /// key → "building" | "failed" | "ok"
-    status: HashMap<String, &'static str>,
+    status: HashMap<String, BuildStatus>,
     errors: HashMap<String, String>,
     building: Option<String>,
 }
@@ -56,11 +65,10 @@ pub struct Builder {
 }
 
 impl Builder {
-    pub fn start(&mut self, sh: &Arc<Shared>) {
+    pub fn start(&mut self, home: Home) {
         let (ctx, crx) = channel();
         let (otx, orx) = channel();
         let state = self.state.clone();
-        let home = sh.home.clone();
         // The last good builds, so a core that connects before anything is
         // rebuilt (`start_with_last_builds`) loads them right away.
         {
@@ -156,7 +164,7 @@ fn fingerprint(path: &Path, kind: SourceKind) -> u128 {
 /// keeps the same path, so cargo reuses everything it compiled before;
 /// pointing at the package's own folder would rebuild every plugin on every
 /// upgrade. The hash is worked out once per package folder.
-fn stable_sdk(home: &crate::home::Home) -> Result<PathBuf, String> {
+fn stable_sdk(home: &Home) -> Result<PathBuf, String> {
     static DONE: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
     let sdk = csrs_ipc::layout::package::sdk(&home.csrs_current());
     if !sdk.is_dir() {
@@ -211,7 +219,7 @@ fn tree_hash(dir: &Path) -> u64 {
 }
 
 /// `cargo <sub>` for plugin builds, at `[plugins] priority`.
-fn cargo_command(home: &crate::home::Home, sub: &str, manifest: &Path, target_dir: &Path) -> (Command, PathBuf) {
+fn cargo_command(home: &Home, sub: &str, manifest: &Path, target_dir: &Path) -> (Command, PathBuf) {
     let cfg = &home.cfg.plugins;
     let cargo_bin = csrs_build::cargo::program(&cfg.cargo);
     let mut cargo = csrs_build::cargo::command(&cargo_bin, sub, manifest, target_dir);
@@ -240,7 +248,7 @@ fn cargo_command(home: &crate::home::Home, sub: &str, manifest: &Path, target_di
 /// A stable copy per plugin in `cache/built/` (the next build overwrites
 /// target/); an unchanged build keeps the copy and its time, so the core
 /// doesn't reload it.
-fn keep_built(home: &crate::home::Home, key: &str, lib: &Path) -> Result<PathBuf, String> {
+fn keep_built(home: &Home, key: &str, lib: &Path) -> Result<PathBuf, String> {
     if !lib.exists() {
         return Err(format!("build succeeded but {} is missing (is crate-type = [\"cdylib\"] set?)", lib.display()));
     }
@@ -262,7 +270,7 @@ fn keep_built(home: &crate::home::Home, key: &str, lib: &Path) -> Result<PathBuf
 }
 
 /// The last good build of a plugin, if there is one (`cache/built/<key>.so`).
-pub fn last_build(home: &crate::home::Home, key: &str) -> Option<PathBuf> {
+pub fn last_build(home: &Home, key: &str) -> Option<PathBuf> {
     Some(home.cache().join("built").join(format!("{key}.so"))).filter(|p| p.is_file())
 }
 
@@ -274,7 +282,7 @@ type Item = (String, PathBuf, SourceKind);
 /// (one cargo run: the SDK compiles once, the plugins in parallel on every
 /// core); `all` are every source plugin there is, the workspace's members.
 /// Plugins that ship a Cargo.lock build on their own, with it.
-pub fn build_many(home: &crate::home::Home, todo: &[Item], all: &[Item]) -> Vec<(String, Result<PathBuf, String>)> {
+pub fn build_many(home: &Home, todo: &[Item], all: &[Item]) -> Vec<(String, Result<PathBuf, String>)> {
     let mut out = Vec::new();
     let mut shared = Vec::new();
     let mut solo = Vec::new();
@@ -304,7 +312,7 @@ pub fn build_many(home: &crate::home::Home, todo: &[Item], all: &[Item]) -> Vec<
 }
 
 /// The builds workspace (`cache/src/`): one member folder per plugin.
-fn build_workspace(home: &crate::home::Home, todo: &[Item], members: &[Item], sdk: &Path) -> Vec<(String, Result<PathBuf, String>)> {
+fn build_workspace(home: &Home, todo: &[Item], members: &[Item], sdk: &Path) -> Vec<(String, Result<PathBuf, String>)> {
     let cache = home.cache();
     let root = cache.join("src");
     let target_dir = cache.join("target");
@@ -395,7 +403,7 @@ fn build_workspace(home: &crate::home::Home, todo: &[Item], members: &[Item], sd
 
 /// A plugin that ships its own Cargo.lock: built on its own package
 /// (`cache/solo/<key>/`) with those exact versions (`--locked`).
-fn build_solo(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKind, sdk: &Path) -> Result<PathBuf, String> {
+fn build_solo(home: &Home, key: &str, source: &Path, kind: SourceKind, sdk: &Path) -> Result<PathBuf, String> {
     let cache = home.cache();
     let target_dir = cache.join("target-solo");
     let dir = cache.join("solo").join(key);
@@ -422,7 +430,7 @@ fn build_solo(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKi
     keep_built(home, key, &target_dir.join("release").join(&lib_file))
 }
 
-fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender<ToCore>) {
+fn worker(home: Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender<ToCore>) {
     let plugins = home.plugins();
     let watch = home.cfg.plugins.watch;
     let mut seen: HashMap<String, (PathBuf, SourceKind, u128)> = HashMap::new();
@@ -481,7 +489,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
             let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
             s.building = compiled.first().map(|(k, ..)| k.clone());
             for (key, ..) in &compiled {
-                s.status.insert(key.clone(), "building");
+                s.status.insert(key.clone(), BuildStatus::Building);
                 let _ = out.send(ToCore::Build { key: key.clone(), state: BuildState::Building, error: String::new() });
             }
             drop(s);
@@ -507,7 +515,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
             match r {
                 Ok(lib) => {
                     s.good.insert(key.clone(), Good { lib: lib.clone(), source: path.clone() });
-                    s.status.insert(key.clone(), "ok");
+                    s.status.insert(key.clone(), BuildStatus::Ok);
                     s.errors.remove(&key);
                     summary.push(format!("{key} ok"));
                     // After the first pass something changed or an admin asked: reload
@@ -516,7 +524,7 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
                 }
                 Err(e) => {
                     log("error", &format!("plugin '{key}' failed to build:\n{e}"));
-                    s.status.insert(key.clone(), "failed");
+                    s.status.insert(key.clone(), BuildStatus::Failed);
                     s.errors.insert(key.clone(), e.clone());
                     summary.push(format!("{key} FAILED"));
                     let _ = out.send(ToCore::Build { key: key.clone(), state: BuildState::Failed, error: e });
@@ -536,6 +544,13 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The API's `state` of a build keeps its spelling.
+    #[test]
+    fn build_status_names() {
+        let names = [BuildStatus::Building, BuildStatus::Failed, BuildStatus::Ok].map(|b| serde_json::to_value(b).unwrap());
+        assert_eq!(names, ["building", "failed", "ok"]);
+    }
 
     #[test]
     fn runtime_folders_dont_trigger_rebuilds() {

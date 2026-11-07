@@ -7,13 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use csrs_ipc::layout::package;
+use serde::Deserialize;
 
-use crate::home::Home;
+use crate::home::{CURRENT_LINK, Home, PREVIOUS_LINK};
 use crate::util::copy_dir;
-
-fn csrs_dir(home: &Home) -> PathBuf {
-    home.packages.join("csrs")
-}
 
 /// The version a link points at.
 fn link_target(p: &Path) -> Option<String> {
@@ -21,11 +18,11 @@ fn link_target(p: &Path) -> Option<String> {
 }
 
 pub fn csrs_current(home: &Home) -> Option<String> {
-    link_target(&csrs_dir(home).join("current"))
+    link_target(&home.csrs_current())
 }
 
 pub fn csrs_previous(home: &Home) -> Option<String> {
-    link_target(&csrs_dir(home).join("previous"))
+    link_target(&home.csrs_packages().join(PREVIOUS_LINK))
 }
 
 fn set_link(dir: &Path, name: &str, version: &str) -> std::io::Result<()> {
@@ -43,7 +40,7 @@ fn version_of(pkg: &Path) -> Option<String> {
 /// Unpacks a csrs package (a folder like `build/package`, or a .tar.gz of one)
 /// as a new version and makes it current. Returns (version, previous version).
 pub fn install_csrs(home: &Home, from: &Path) -> Result<(String, Option<String>), String> {
-    let dir = csrs_dir(home);
+    let dir = home.csrs_packages();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let staging = dir.join(format!(".incoming-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
@@ -80,24 +77,24 @@ fn finish(home: &Home, dir: &Path, root: &Path, staging: &Path, version: &str, c
     std::fs::rename(root, dir.join(version)).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(staging);
     if let Some(c) = &current {
-        set_link(dir, "previous", c).map_err(|e| e.to_string())?;
+        set_link(dir, PREVIOUS_LINK, c).map_err(|e| e.to_string())?;
     }
-    set_link(dir, "current", version).map_err(|e| e.to_string())?;
+    set_link(dir, CURRENT_LINK, version).map_err(|e| e.to_string())?;
     prune(home);
     Ok((version.to_string(), current))
 }
 
 /// Makes the previous version current again. Returns (now current, the one rolled back from).
 pub fn rollback_csrs(home: &Home) -> Result<(String, String), String> {
-    let dir = csrs_dir(home);
+    let dir = home.csrs_packages();
     let prev = csrs_previous(home).ok_or("there is no previous csrs version")?;
     let cur = csrs_current(home).unwrap_or_default();
     if !dir.join(&prev).is_dir() {
         return Err(format!("the previous version {prev} is gone"));
     }
-    set_link(&dir, "current", &prev).map_err(|e| e.to_string())?;
+    set_link(&dir, CURRENT_LINK, &prev).map_err(|e| e.to_string())?;
     if !cur.is_empty() {
-        set_link(&dir, "previous", &cur).map_err(|e| e.to_string())?;
+        set_link(&dir, PREVIOUS_LINK, &cur).map_err(|e| e.to_string())?;
     }
     Ok((prev, cur))
 }
@@ -105,7 +102,7 @@ pub fn rollback_csrs(home: &Home) -> Result<(String, String), String> {
 /// Deletes a version that failed (after an automatic rollback), so a manual
 /// `rollback` never goes back to it: `previous` becomes the newest other one.
 pub fn discard_failed(home: &Home, failed: &str) {
-    let dir = csrs_dir(home);
+    let dir = home.csrs_packages();
     if csrs_current(home).as_deref() == Some(failed) {
         return;
     }
@@ -114,30 +111,47 @@ pub fn discard_failed(home: &Home, failed: &str) {
         let cur = csrs_current(home);
         match csrs_versions(home).into_iter().find(|v| Some(v) != cur.as_ref()) {
             Some(v) => {
-                let _ = set_link(&dir, "previous", &v);
+                let _ = set_link(&dir, PREVIOUS_LINK, &v);
             }
             None => {
-                let _ = std::fs::remove_file(dir.join("previous"));
+                let _ = std::fs::remove_file(dir.join(PREVIOUS_LINK));
             }
         }
     }
 }
 
-/// Checks a release manifest (`{"version", "url", "sha256"}`; `url` may be
-/// relative to the manifest's) and downloads a version we don't run and that
+/// A release channel's manifest (`make release` writes it with
+/// tools/release_manifest.py).
+#[derive(Deserialize, Debug, PartialEq)]
+pub struct ReleaseManifest {
+    pub version: String,
+    /// The tarball: a full URL, or a path relative to the manifest's URL.
+    pub url: String,
+    pub sha256: String,
+}
+
+impl ReleaseManifest {
+    pub fn parse(text: &str) -> Result<ReleaseManifest, String> {
+        serde_json::from_str(text).map_err(|e| format!("not a release manifest (version, url, sha256): {e}"))
+    }
+
+    /// The tarball's URL, for a manifest read from `manifest_url`.
+    pub fn tarball_url(&self, manifest_url: &str) -> String {
+        if self.url.contains("://") { self.url.clone() } else { format!("{}/{}", manifest_url.rsplit_once('/').map(|(b, _)| b).unwrap_or(manifest_url), self.url) }
+    }
+}
+
+/// Checks a release manifest and downloads a version we don't run and that
 /// didn't fail before, verifying its checksum. `Ok(None)`: nothing new.
 pub fn from_channel(manifest: &str, current: &str, failed: &[String], dir: &Path) -> Result<Option<(String, PathBuf)>, String> {
-    let text = crate::steam::get_text(manifest, 30)?;
-    let m: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{manifest}: not a release manifest: {e}"))?;
-    let (Some(version), Some(url), Some(sum)) = (m["version"].as_str(), m["url"].as_str(), m["sha256"].as_str()) else {
-        return Err(format!("{manifest}: needs version, url and sha256"));
-    };
+    let m = ReleaseManifest::parse(&crate::steam::get_text(manifest, 30)?).map_err(|e| format!("{manifest}: {e}"))?;
+    let (version, sum) = (m.version.as_str(), m.sha256.as_str());
     // A dev build of the same commit is the same version.
     let same = |a: &str, b: &str| a == b || a.trim_end_matches(".dirty") == b.trim_end_matches(".dirty");
     if same(version, current) || current.starts_with(&format!("{version}-")) || failed.iter().any(|f| f == version) {
         return Ok(None);
     }
-    let url = if url.contains("://") { url.to_string() } else { format!("{}/{url}", manifest.rsplit_once('/').map(|(b, _)| b).unwrap_or(manifest)) };
+    let url = m.tarball_url(manifest);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let file = dir.join(format!(".channel-{}.tar.gz", version.replace('/', "_")));
     crate::steam::download(&url, &file)?;
@@ -152,7 +166,7 @@ pub fn from_channel(manifest: &str, current: &str, failed: &[String], dir: &Path
 
 /// Every unpacked csrs version, newest first.
 pub fn csrs_versions(home: &Home) -> Vec<String> {
-    let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(csrs_dir(home))
+    let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(home.csrs_packages())
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.'))
@@ -171,7 +185,7 @@ fn prune(home: &Home) {
     let (cur, prev) = (csrs_current(home), csrs_previous(home));
     for (i, v) in csrs_versions(home).into_iter().enumerate() {
         if i >= keep && Some(&v) != cur.as_ref() && Some(&v) != prev.as_ref() {
-            let _ = std::fs::remove_dir_all(csrs_dir(home).join(v));
+            let _ = std::fs::remove_dir_all(home.csrs_packages().join(v));
         }
     }
 }
@@ -265,5 +279,42 @@ mod tests {
         // Not a package.
         assert!(install_csrs(&h, &h.root.join("instances")).is_err());
         std::fs::remove_dir_all(&h.root).ok();
+    }
+
+    const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+    /// What `make release` writes (tools/release_manifest.py) reads as a
+    /// manifest, its tarball next to it or at RELEASE_URL.
+    #[test]
+    fn release_manifest_from_the_release_script() {
+        let dir = std::env::temp_dir().join(format!("csrs-manifest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tarball = dir.join("csrs-0.2.0+abc.tar.gz");
+        std::fs::write(&tarball, "x").unwrap();
+        let write = |base: &str| {
+            let out = dir.join("latest.json");
+            let st = std::process::Command::new("python3").arg(format!("{REPO}/tools/release_manifest.py")).args(["0.2.0+abc", &tarball.display().to_string(), base, &out.display().to_string()]).status();
+            assert!(st.expect("python3 runs tools/release_manifest.py").success());
+            ReleaseManifest::parse(&std::fs::read_to_string(out).unwrap()).unwrap()
+        };
+        let m = write("");
+        // sha256("x")
+        assert_eq!((m.version.as_str(), m.sha256.as_str()), ("0.2.0+abc", "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"));
+        assert_eq!(m.tarball_url("https://example.org/csrs/latest.json"), "https://example.org/csrs/csrs-0.2.0+abc.tar.gz");
+        assert_eq!(write("https://dl.example.org/r/").tarball_url("https://example.org/latest.json"), "https://dl.example.org/r/csrs-0.2.0+abc.tar.gz");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The Makefile's `package` target writes the layout the supervisor reads,
+    /// and `deploy-supervisor` the bundle where the package keeps it.
+    #[test]
+    fn the_makefile_writes_this_layout() {
+        let mk = std::fs::read_to_string(format!("{REPO}/Makefile")).unwrap();
+        let pkg = mk.replace("$(BIN)", "$(PKG)/csrs/bin/linuxsteamrt64").replace("$(PKG)", "$(OUT)/package/addons");
+        let core = format!("$(OUT)/package/{}", package::CORE);
+        for path in [format!("{core}/{}", package::LIBRARY), format!("{core}/{}", package::GAMEDATA), format!("{core}/{}/", package::SDK), format!("$(OUT)/package/{}", package::METAMOD_VDF), format!("$(OUT)/package/{}\n", package::VERSION), format!("$(OUT)/package/{}\n", package::SUPERVISOR)] {
+            assert!(pkg.contains(&path), "the Makefile doesn't write {path}");
+        }
+        assert!(mk.contains(&format!("packages/csrs/{}/{}", crate::home::CURRENT_LINK, package::SUPERVISOR)), "deploy-supervisor");
     }
 }

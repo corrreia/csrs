@@ -197,7 +197,7 @@ new CS2 build (the supervisor: update, check, report, update.finished event)
        ├─ 2. recovery tool (Stage 3): learn the rest
        ├─ 3. regenerate the SDK schema/events from a fresh dump (schemagen)
        ├─ 4. gates: the gamedata check (exactly once), tools/ci.sh, deploy to the dev
-       │     server, cr_selftest, tools/uitest.py (26 checks), plugins all loaded
+       │     server, cr_selftest, tools/uitest.py, plugins all loaded
        ├─ 5. all green → branch + pull request with the report
        │     anything red → report + notification, a person looks
        └─ 6. ship: gamedata → the gamedata channel (Stage 5);
@@ -232,14 +232,15 @@ new CS2 build (the supervisor: update, check, report, update.finished event)
 Prerequisites (decisions and accounts that are the user's):
 - [x] License: MIT (allows closed-source plugins).
 - [ ] crates.io account: `cargo login` by the user; reserve `csrs-sdk`, `csrs-abi`,
-      `csrs-macros` (and `csrs-build`). `csrs` itself is taken.
+      `csrs-macros`, `csrs-util`, `csrs-perms` (and `csrs-build`). `csrs` itself is taken.
 - [ ] A crates.io API token **scoped to publish-update of those crates only**,
       stored as a GitHub Actions secret by the user.
 - [ ] Stable SDK API policy: semver; the host interface stays append-only.
 
 Then:
 - [ ] Release workflow: on a version tag, CI publishes the crates in dependency
-      order (`csrs-abi` → `csrs-macros` → `csrs-sdk`), dry-run first.
+      order (`csrs-util`, `csrs-abi` → `csrs-perms`, `csrs-macros` → `csrs-sdk`; the SDK
+      needs `csrs-util`, and `csrs-perms` for its `testing` feature), dry-run first.
 - [ ] The pipeline (Stage 4) bumps the patch version when only generated schema
       code changed, and the minor version for anything else, then tags.
 - [ ] Remember: crates.io releases can't be deleted, only yanked. Every gate in

@@ -1,11 +1,13 @@
 //! The supervisor's status (`GET /api/supervisor`, `csrs server status`).
 
+use std::time::Instant;
+
 use csrs_ipc::status::{self, Game, State, Status, Versions};
+use csrs_util::duration::compact as format_duration;
 use serde_json::Value;
 
+use super::Sup;
 use super::process::Run;
-use super::{Sup, now};
-use csrs_util::duration::compact as format_duration;
 
 impl Sup {
     pub(super) fn state(&self) -> State {
@@ -26,9 +28,9 @@ impl Sup {
     pub(super) fn state_text(&self) -> String {
         match &self.run {
             Run::Stopped(why) => format!("stopped: {why}"),
-            Run::Building { deadline: Some(deadline), .. } => format!("building plugins before the start (at most {} more)", format_duration(deadline.saturating_duration_since(now()))),
+            Run::Building { deadline: Some(deadline), .. } => format!("building plugins before the start (at most {} more)", format_duration(deadline.saturating_duration_since(Instant::now()))),
             Run::Building { deadline: None, .. } => "building plugins before the start".into(),
-            Run::Waiting { until, .. } => format!("restarting in {}", format_duration(until.saturating_duration_since(now()))),
+            Run::Waiting { until, .. } => format!("restarting in {}", format_duration(until.saturating_duration_since(Instant::now()))),
             Run::Preparing => "preparing the game's files".into(),
             Run::Busy(w) => w.clone(),
             Run::Running(p) => match &p.stopping {

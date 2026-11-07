@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use csrs_ipc::NoticeKind;
-use super::{Ev, Job, Sup, now, reason_name};
+use super::{Ev, Job, Sup};
 use crate::config::{Choice, HangDump, IfBroken, duration};
 use crate::crashes::{self, Crash, CrashKind};
 use crate::game::{self, LaunchOptions};
@@ -91,7 +91,7 @@ pub(super) struct Proc {
 impl Proc {
     pub fn new(game: GameInfo, input: File, started: Instant, beat: Option<BeatPage>, phase: Phase) -> Proc {
         let frame = beat.as_ref().map(|b| b.beat().snapshot().frame).unwrap_or(0);
-        Proc { game, input, started, beat, last_frame: frame, last_change: now(), phase, humans: 0, bots: 0, not_loaded: false, hung: None, stopping: None, frame_ms: None, frames_window: (frame, now()) }
+        Proc { game, input, started, beat, last_frame: frame, last_change: Instant::now(), phase, humans: 0, bots: 0, not_loaded: false, hung: None, stopping: None, frame_ms: None, frames_window: (frame, Instant::now()) }
     }
 }
 
@@ -126,7 +126,7 @@ impl Sup {
             self.builds.build_all(move |summary| {
                 let _ = tx.send(Ev::Job(Job::BuiltForStart(summary)));
             });
-            self.run = Run::Building { reason, deadline: limit.map(|l| now() + l) };
+            self.run = Run::Building { reason, deadline: limit.map(|l| Instant::now() + l) };
             return;
         }
         self.start_now(reason);
@@ -219,9 +219,9 @@ impl Sup {
             })
             .ok();
         let start = StartInfo { reason: reason.clone(), previous_map: self.saved.last_map.clone(), previous_uptime: self.last_uptime, safe_mode };
-        self.event(kind::SERVER_STARTING, &ev::ServerStarting { reason: reason_name(&reason), map: map.clone(), safe_mode, vanilla });
+        self.event(kind::SERVER_STARTING, &ev::ServerStarting { reason: reason.name().into(), map: map.clone(), safe_mode, vanilla });
         if vanilla {
-            self.event(kind::SERVER_STARTED, &ev::ServerStarted { map: map.clone(), reason: reason_name(&reason), vanilla: true, start: None });
+            self.event(kind::SERVER_STARTED, &ev::ServerStarted { map: map.clone(), reason: reason.name().into(), vanilla: true, start: None });
         }
         let game = GameInfo { pid, started_unix: unix_now(), start, map, vanilla, safe_mode, hello: None, ready: false, plugins: Vec::new() };
         self.run = Run::Running(Box::new(Proc::new(game, spawned.input, Instant::now(), beat, Phase::Loading)));
@@ -244,7 +244,7 @@ impl Sup {
             // loaded): the hang clock starts again.
             if s.frame != p.last_frame || s.phase() != p.phase {
                 p.last_frame = s.frame;
-                p.last_change = now();
+                p.last_change = Instant::now();
             }
             p.phase = s.phase();
             p.humans = s.humans;
@@ -254,34 +254,34 @@ impl Sup {
             if p.phase != Phase::Running {
                 // Map loads aren't frame times.
                 p.frame_ms = None;
-                p.frames_window = (s.frame, now());
+                p.frames_window = (s.frame, Instant::now());
             } else if el >= Duration::from_secs(5) {
                 let frames = s.frame.saturating_sub(f0);
                 p.frame_ms = if frames > 0 { Some(el.as_secs_f64() * 1000.0 / frames as f64) } else { None };
-                p.frames_window = (s.frame, now());
+                p.frames_window = (s.frame, Instant::now());
             }
         }
 
         if let Some(st) = &mut p.stopping
-            && st.deadline.is_some_and(|d| now() >= d)
+            && st.deadline.is_some_and(|d| Instant::now() >= d)
         {
             match st.step {
                 StopStep::AskCore => {
                     let _ = crate::pty::write_line(&mut p.input, "quit");
                     st.step = StopStep::Quit;
-                    st.deadline = grace.map(|g| now() + g);
+                    st.deadline = grace.map(|g| Instant::now() + g);
                 }
                 StopStep::Quit => {
                     warn!("the server didn't stop within {}: SIGTERM", format_duration(grace.unwrap_or_default()));
                     signal_game(p.game.pid, libc::SIGTERM);
                     st.step = StopStep::Term;
-                    st.deadline = Some(now() + Duration::from_secs(10));
+                    st.deadline = Some(Instant::now() + Duration::from_secs(10));
                 }
                 StopStep::Term | StopStep::Kill => {
                     warn!("the server didn't stop: SIGKILL");
                     signal_game(p.game.pid, libc::SIGKILL);
                     st.step = StopStep::Kill;
-                    st.deadline = Some(now() + Duration::from_secs(10));
+                    st.deadline = Some(Instant::now() + Duration::from_secs(10));
                 }
             }
             return;
@@ -363,7 +363,7 @@ impl Sup {
         let Some(p) = self.proc() else { return };
         let (pid, tid) = (p.game.pid, p.beat.as_ref().map(|b| b.beat().snapshot().game_tid).unwrap_or(0));
         let since = p.last_change.elapsed();
-        p.hung = Some(now());
+        p.hung = Some(Instant::now());
         error!("the server stopped running frames {} ago: hung; dumping and restarting", format_duration(since));
         self.sh.console.push(&format!("[csrs] HANG: no frame for {}", format_duration(since)));
         std::thread::spawn(move || {
@@ -436,7 +436,7 @@ impl Sup {
         if !hung && status.success() {
             info!("the server exited by itself (exit code 0, uptime {}): starting it again", format_duration(Duration::from_secs(uptime)));
             self.event(kind::SERVER_STOPPED, &ev::ServerStopped { why: "the game exited by itself".into(), uptime });
-            self.run = Run::Waiting { until: now() + Duration::from_secs(2), reason: StartReason::Planned { why: "the game exited by itself".into() } };
+            self.run = Run::Waiting { until: Instant::now() + Duration::from_secs(2), reason: StartReason::Planned { why: "the game exited by itself".into() } };
             return;
         }
         let report = crashes::newest_report(&self.home().logs(), p.game.started_unix);
@@ -490,7 +490,7 @@ impl Sup {
         self.backoff += 1;
         let reason = if hung { StartReason::Hang { report: report_name, plugin } } else { StartReason::Crash { report: report_name, plugin, signal } };
         info!("starting again in {}", format_duration(wait));
-        self.run = Run::Waiting { until: now() + wait, reason };
+        self.run = Run::Waiting { until: Instant::now() + wait, reason };
     }
 
     pub(super) fn begin_stop(&mut self, why: &str, then: After) {
@@ -508,7 +508,7 @@ impl Sup {
             return;
         }
         info!("stopping the server: {why}");
-        p.stopping = Some(Stopping { step: StopStep::AskCore, deadline: Some(now() + if linked { Duration::from_secs(5) } else { Duration::ZERO }), then, why: why.into(), ask_id: id });
+        p.stopping = Some(Stopping { step: StopStep::AskCore, deadline: Some(Instant::now() + if linked { Duration::from_secs(5) } else { Duration::ZERO }), then, why: why.into(), ask_id: id });
     }
 }
 
@@ -526,7 +526,7 @@ fn preflight(home: &Home, vanilla: bool) -> Result<(Vec<String>, u32), String> {
     if game::patch_gameinfo(&home.csgo())? {
         info!("gameinfo.gi: put the Metamod line back");
     }
-    if !home.csgo().join("addons/metamod/bin").exists() && !home.csgo().join("addons/metamod/bin/linuxsteamrt64").exists() {
+    if !home.csgo().join("addons/metamod/bin").exists() {
         return Err("Metamod is not installed (csrs server install)".into());
     }
     if home.csgo().join("addons/multiaddonmanager").is_dir() {

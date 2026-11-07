@@ -78,6 +78,8 @@ pub const CORE_CONFIGS: &[&str] = &[CORE_TOML, MENU_TOML, COMMAND_OVERRIDES];
 pub const STORE: &str = "store.json";
 /// A folder plugin's settings file.
 pub const PLUGIN_CONFIG: &str = "config.toml";
+/// A folder plugin's own signatures, in its folder.
+pub const PLUGIN_GAMEDATA: &str = "gamedata.json";
 
 /// Names inside a day's backup folder (`backups/<YYYYMMDD>/`).
 pub mod backup {

@@ -17,9 +17,11 @@ supervisor's `$CSRS_LINK`), it says so in the console and loads no plugins.
 | Command | What it does |
 |---|---|
 | `init [--game <CS2 install>] [--import <old addons/csrs>]` | make a server home; use an existing CS2 install; take plugins, configs and data from an old install |
-| `install [--package <dir\|.tar.gz>] [--validate] [--rust] [--no-game]` | SteamCMD, CS2, Metamod, MultiAddonManager, the csrs package, the `gameinfo.gi` line; `--rust` installs Rust for building plugins |
+| `install [--package <dir\|.tar.gz>] [--validate] [--rust] [--no-game] [--force]` | SteamCMD, CS2, Metamod, MultiAddonManager, the csrs package, the `gameinfo.gi` line; `--rust` installs Rust for building plugins; `--force` even while the supervisor runs |
 | `systemd [--user <name>]` | print a systemd unit (installing it is the one step that needs root) |
 | `config` | every setting in effect, each marked `# default` unless csrs.toml sets it |
+| `instances` | the servers of this home ([below](#several-servers-from-one-install)) and their state |
+| `instance add <name> [--port <n>] [--api <addr:port>]` | another server from the same CS2 install (an `[instances.<name>]` section and its folder) |
 | `check` | csrs.toml, the files, versions, gamedata (every signature checked against the game files) |
 | `run` | the supervisor, in the foreground (systemd runs this) |
 | `status [--json]` | state, map, players, frame time, versions, holds, planned restarts, plugins, last crash |
@@ -51,8 +53,8 @@ shorter `[paths] run`.
 id, so systemd doesn't notice): the game's console and process are handed
 over, the core reconnects and sends its holds and state again, and plugins
 whose build didn't change aren't loaded again. Use it after installing a new
-`csrs` binary or changing csrs.toml (a planned restart in progress is
-dropped). Changes to the csrs package itself need `upgrade` (the game loads
+`csrs` binary or changing csrs.toml (a planned restart and a report in
+progress carry on, and a start waiting after a crash keeps its reason). Changes to the csrs package itself need `upgrade` (the game loads
 `csrs.so` at start).
 
 In game (permissions in brackets): `cr_restart [now|empty|free] [reason]`
@@ -114,7 +116,7 @@ are noted by `csrs server check` and in the log.
 | `[updates.cs2]` | `check_every` (`"5m"`), `policy` (`"when_empty"`; `asap`, `when_free`, `window`, `manual`), `window` (`""`, for `policy = "window"`: `"04:00-07:00"`), `max_wait` (`"2h"`), `validate` (false), `if_csrs_broken` (`"vanilla"`: keep CS2 running without csrs; or `"stop"`) |
 | `[updates.csrs]` | `policy` (`"when_empty"`; `asap`, `when_free`, `manual`) and `max_wait` (`"2h"`): when an upgrade restarts the server (`upgrade --when` overrides it); `channel` (`""`): a release manifest to install new versions from (below); `check_every` (`"5m"`) |
 | `[versions]` | `metamod` (`"2.0.0-git1483"`), `multiaddonmanager` (`"1.7.2"`), `multiaddonmanager_runtime` (`"steamrt3"`): the versions csrs is tested with, pinned in crates/csrs-server/pinned.toml; `keep` (3 csrs versions kept) |
-| `[steamcmd]` | `app` (730), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
+| `[steamcmd]` | `app` (730; the core looks up gamedata fixes by app 730's build), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
 | `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token) |
 | `[plugins]` | `watch` (true: rebuild and reload on change), `build_before_start` (true), `start_with_last_builds` (true: when every plugin has a build from before, start with those and rebuild behind; each hot-reloads when ready), `cargo` (`""`: ~/.cargo/bin/cargo, then PATH), `strip` (false: no debug info, smaller but backtraces lose file:line), `priority` (`"idle"`; `low`, `normal`: how builds compete with the game for the CPU), `timeout` (`"15m"`) |
 | `[gamedata]` | `feed` (`"https://gamedata.cssharp.dev/latest.json"`; `""` = never; a gamedata file's own `feeds` are tried first), `recheck` (`"30m"`: while signatures are broken, look at the feeds again and reload the plugins that got fixes; csrs's own fixes restart the server when it's empty; `"off"`) |
@@ -304,7 +306,9 @@ routes answer in a few milliseconds.
   `GET /api/supervisor/crashes`, `extensions`, `plugins`, `logs?n=200`,
   `config`, `console` (server-sent events). `GET /api/openapi.json` describes
   every route with the scope it needs. A body that isn't JSON, or a value that
-  isn't valid (`"when": "emtpy"`, `"in": "soon"`), is refused (400).
+  isn't valid (`"when": "emtpy"`, `"in": "soon"`), is refused (400); a
+  `restart` or `update` while CS2 is being updated or the server is starting
+  is refused too (409).
 - **Events**: `GET /api/events?since=<seq>&types=server.*,update.*` (server-sent
   events), `/api/events/last`, `/api/events/recent?n=50`.
 
@@ -478,8 +482,8 @@ Kept `[logs] keep_days` (14). Under systemd the supervisor's lines are also in
 
 - A new `csrs.so` needs a server restart (it stays pinned in memory so it can
   be unloaded safely); `upgrade` does that restart for you. Plugins hot-reload
-  without one. A new supervisor binary needs the supervisor restarted, which
-  restarts the game.
+  without one. A new supervisor binary only needs `reload` (the game keeps
+  running).
 - Printing to bots is skipped (they have no network channel).
 - Single-file plugins get `serde` (with `derive`) automatically.
 - Linux only; Windows servers are not a goal.

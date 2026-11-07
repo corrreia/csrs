@@ -11,6 +11,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 
+use csrs_ipc::api::SCOPE_ACTIONS;
 use serde_json::{Value, json};
 
 pub use csrs_ipc::http::{Request, is_loopback};
@@ -31,14 +32,16 @@ impl Caller {
     pub fn may(&self, scope: &str) -> bool {
         self.scopes.iter().any(|s| s == "admin" || s == scope)
     }
+    /// The actions of every plugin (`actions`, or `actions:*`).
+    pub fn may_all_actions(&self) -> bool {
+        self.may(SCOPE_ACTIONS) || self.action_plugins().any(str::is_empty)
+    }
     pub fn may_action(&self, plugin: &str) -> bool {
-        self.may("actions")
-            || self.scopes.iter().any(|s| {
-                s.strip_prefix("actions:").is_some_and(|p| {
-                    let p = p.trim_end_matches(".*").trim_end_matches('*');
-                    p == plugin || p.is_empty()
-                })
-            })
+        self.may_all_actions() || self.action_plugins().any(|p| p == plugin)
+    }
+    /// The plugins of its `actions:<plugin>.*` scopes ("" for `actions:*`).
+    fn action_plugins(&self) -> impl Iterator<Item = &str> {
+        self.scopes.iter().filter_map(|s| s.strip_prefix(SCOPE_ACTIONS)?.strip_prefix(':')).map(|p| p.trim_end_matches(".*").trim_end_matches('*'))
     }
 }
 
@@ -187,7 +190,9 @@ mod tests {
     fn scopes() {
         let ext = Caller { name: "discord".into(), scopes: vec!["events".into(), "actions:match.*".into()] };
         assert!(ext.may("events") && !ext.may("restart"));
-        assert!(ext.may_action("match") && !ext.may_action("admin"));
+        assert!(ext.may_action("match") && !ext.may_action("admin") && !ext.may_all_actions());
+        let all = Caller { name: "panel".into(), scopes: vec!["actions:*".into()] };
+        assert!(all.may_all_actions() && all.may_action("match") && !all.may("actions"));
         assert!(Caller::admin("x").may("restart") && Caller::admin("x").may_action("anything"));
         assert_eq!(random_token().unwrap().len(), 32);
     }

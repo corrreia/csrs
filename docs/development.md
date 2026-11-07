@@ -8,21 +8,27 @@ reload works. How the pieces fit together: [architecture](architecture.md).
 ```
 shim/                C++ Metamod plugin object + KHook hooks + hl2sdk glue
 crates/csrs-core     the core in the game: plugin manager, commands, events, perms, stores, scheduler, UI kit, link
-crates/csrs-ipc      the link between supervisor and core: messages, framing, the heartbeat page
+crates/csrs-ipc      the link between supervisor and core: messages, framing, the heartbeat page; the
+                     files, events, status and API paths both sides know
 crates/csrs-server   the supervisor (`csrs server ...`): install, launch, watchdog, updates, builds, API, extensions
 crates/csrs-gamedata gamedata files, signature patterns, on-disk checks of the game's binaries, the feed
-crates/csrs-abi      the C ABI between core and plugins (#[repr(C)], versioned) + UI / action wire formats
+crates/csrs-abi      everything core and plugins agree on: the C ABI (#[repr(C)], versioned), the UI,
+                     action, settings and supervisor (StartInfo, notices, server requests) wire
+                     formats, capabilities, languages, command splitting, HUD clicks
 crates/csrs          the plugin SDK (what plugins depend on)
 crates/csrs-macros   #[action], #[command], #[event], #[handler], ... proc macros
 crates/csrs-perms    the permission engine (pure Rust, unit tested)
 crates/csrs-build    plugin manifests and packaging (the supervisor and `csrs build` share it)
 crates/csrs-cli      the `csrs` binary: plugin tools + `csrs server`
 crates/csrs-ext      the client library extensions are written with
-extensions/          csrs-webhook, csrs-discord, csrs-ntfy, csrs-alertmanager, csrs-prometheus
-gamedata/            vtable offsets / signatures that change with CS2 updates
+crates/csrs-util     helpers every crate shares: atomic files, set-aside loading, time, durations
+extensions/          csrs-webhook, csrs-discord, csrs-ntfy, csrs-alertmanager, csrs-prometheus, csrs-panel
+gamedata/            the core's vtable offsets / signatures that change with CS2 updates
 addon/               the csrs_ui Panorama addon (client side of the UI kit)
-plugins/             match, practice, admin, inventory, ranks, rtv and the game modes (retakes, executes, deathmatch, arena, gungame, kz, surf, bhop)
+plugins/             match, practice, admin, inventory, ranks, rtv, fun and the game modes (retakes,
+                     executes, deathmatch, arena, gungame, kz, surf, bhop)
 examples/plugins/    demo (cargo project), stress (reload test), econ, showcase, uitest, hello.rs, chaos.rs
+tools/               ci.sh, uitest.py, the Panorama compiler, schemagen, the upstream watch, the public check
 ```
 
 ## Building
@@ -49,7 +55,7 @@ uncommitted changes). The supervisor installs it as a version of its own
 
 The deploy targets and `tools/uitest.py` reach a test server over SSH as
 root. Name it in `local.mk` at the top of the repository, which git ignores
-and both read:
+and both read (uitest through `make -s print-deploy`):
 
 ```make
 DEPLOY_HOST = root@my-test-server
@@ -57,9 +63,9 @@ DEPLOY_HOST = root@my-test-server
 
 There is no default, so the deploy targets stop with a message until it is
 set (or passed, as in `make deploy DEPLOY_HOST=...`). The server runs the
-supervisor as `cs2server` under systemd (unit `csrs-main`, home
-`/home/cs2server/csrs`); `DEPLOY_USER`, `DEPLOY_UNIT` and `DEPLOY_HOME` in
-`local.mk` change those. `export STEAM_USER = <account>` there saves typing
+supervisor as `cs2server` under systemd (instance `main`, unit `csrs-main`,
+home `/home/cs2server/csrs`); `DEPLOY_USER`, `DEPLOY_INSTANCE`, `DEPLOY_UNIT`
+and `DEPLOY_HOME` in `local.mk` (or the environment, for uitest) change those. `export STEAM_USER = <account>` there saves typing
 it for `make workshop`.
 
 ```sh
@@ -109,12 +115,12 @@ server): copy it into `instances/main/plugins/`, then from the console
 (no frames: the supervisor dumps and restarts), `cr_chaos restart [when]`,
 `cr_chaos hold` / `release`.
 
-`tools/stress-reload.sh N` (run on the server as root) hot-reloads the
+`tools/stress-reload.sh N [home] [user] [instance]` (run on the server as root) hot-reloads the
 `stress` example N times through `csrs server exec` and reports memory and
 mapped copies (1,500 reloads kept RSS flat with a single mapped copy).
 
 `make release` writes `build/release/csrs-<version>.tar.gz` and `latest.json`
-for `[updates.csrs] channel` (`RELEASE_URL=` if the tarball is served somewhere
+(`tools/release_manifest.py`) for `[updates.csrs] channel` (`RELEASE_URL=` if the tarball is served somewhere
 else than next to the manifest).
 
 ## Containers
@@ -130,7 +136,8 @@ packages, and runs the supervisor. `CSRS_API_TOKEN`, `CSRS_GSLT` and
 `tools/ci.sh` (also `.github/workflows/ci.yml`) builds the workspace, runs the
 unit tests (the supervisor's fake-game test included), runs `csrs check` and
 `csrs test` on every bundled and example plugin, checks that `addon/make_layout.py`
-leaves the addon's generated files as committed, and the Python tools' tests.
+leaves the addon's generated files as committed, and the Python tools' tests
+(every `tools/**/test_*.py`).
 Not covered: the C++ shim and anything needing CS2 (`tools/uitest.py` on the
 dev server; the supervisor checks every CS2 update itself and writes a
 report).

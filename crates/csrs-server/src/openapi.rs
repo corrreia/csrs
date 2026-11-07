@@ -18,7 +18,7 @@ fn operation(r: &Route) -> Value {
         "description": format!("{}{}Needs the {scopes} scope (the admin token, or an extension token that has it).", r.description, if r.description.is_empty() { "" } else { "\n\n" }),
         "responses": if r.stream {
             json!({"200": {"description": "A stream of server-sent events", "content": {"text/event-stream": {"schema": {"type": "string"}}}}})
-        } else if r.path == "/api/supervisor/config" {
+        } else if r.text {
             json!({"200": {"description": "csrs.toml as in effect", "content": {"text/plain": {"schema": {"type": "string"}}}}})
         } else {
             json!({

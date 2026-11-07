@@ -123,7 +123,8 @@ and notices, schedules, update checks, extensions, backups. std threads
 throughout, no async runtime.
 
 The API's routes are one table (`routes.rs`: method, path, scopes, handler,
-description): it decides who may call each route and generates the
+description; the paths and scopes are named in `csrs_ipc::api` for everything
+that calls them): it decides who may call each route and generates the
 supervisor's half of `/api/openapi.json`. Every other `/api/...` path is the
 core's, forwarded over the link.
 
@@ -310,29 +311,7 @@ stopped.
 
 ## Repository layout
 
-```
-shim/                C++: the Metamod plugin object, KHook hooks, hl2sdk glue
-crates/csrs-core     the core: plugin manager, commands, events, perms, stores, scheduler, UI kit, link
-crates/csrs-ipc      the link: messages, framing, the heartbeat page
-crates/csrs-server   the supervisor (csrs server ...)
-crates/csrs-gamedata gamedata files, patterns, on-disk checks, the CounterStrikeSharp feed
-crates/csrs-abi      everything core and plugins agree on: the C ABI, the UI, action, settings and
-                     supervisor (StartInfo, notices, server requests) wire formats, capabilities,
-                     languages, command splitting, HUD clicks
-crates/csrs          the plugin SDK
-crates/csrs-macros   #[action], #[command], #[event], ... proc macros
-crates/csrs-perms    the permission engine
-crates/csrs-build    plugin manifests and packaging (shared by the supervisor and `csrs build`)
-crates/csrs-cli      the `csrs` binary: plugin tools + `csrs server`
-crates/csrs-ext      the extension client
-crates/csrs-util     helpers every crate shares: atomic files, set-aside loading, time, durations
-extensions/          csrs-webhook, csrs-discord, csrs-ntfy, csrs-alertmanager, csrs-prometheus
-gamedata/            the core's signatures and offsets
-addon/               the csrs_ui Panorama addon (client side of the UI kit)
-plugins/             match, practice, inventory, admin
-examples/plugins/    demo, stress, econ, showcase, uitest, hello.rs, chaos.rs
-tools/               schemagen, panorama compiler, uitest.py, ci.sh
-```
+Where each part lives: [development](development.md#layout).
 
 Why things are the way they are: [design notes](design-notes.md). The plan the
 supervisor was built from: [supervisor-plan.md](supervisor-plan.md).

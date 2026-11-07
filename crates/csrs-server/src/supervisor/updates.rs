@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use csrs_ipc::api;
 use csrs_ipc::event::{self as ev, kind};
 use csrs_ipc::{Check, CheckReport, StartReason, ToCore, When};
 use serde::{Deserialize, Serialize};
@@ -15,8 +16,8 @@ use serde_json::{Value, json};
 use csrs_ipc::NoticeKind;
 use super::process::Run;
 use csrs_ipc::status::State;
-use super::{Ev, Job, Shared, Sup, now};
-use crate::config::{Choice, Policy, duration};
+use super::{Ev, Job, Shared, Sup};
+use crate::config::{Policy, duration};
 use crate::home::Home;
 use crate::{error, info, warn};
 use csrs_util::time::unix_secs as unix_now;
@@ -25,7 +26,7 @@ use csrs_util::time::unix_secs as unix_now;
 const CHECKS_TIMEOUT: Duration = Duration::from_secs(900);
 
 fn checks_deadline() -> Instant {
-    now() + CHECKS_TIMEOUT
+    Instant::now() + CHECKS_TIMEOUT
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +100,7 @@ impl Sup {
         self.channel_check.begin(every);
         let current = crate::packages::csrs_current(self.home()).unwrap_or_default();
         let failed = self.saved.failed_versions.clone();
-        let dir = self.home().packages.join("csrs");
+        let dir = self.home().csrs_packages();
         let tx = self.sh.tx.clone();
         std::thread::spawn(move || {
             let r = crate::packages::from_channel(&u.channel, &current, &failed, &dir);
@@ -121,12 +122,12 @@ impl Sup {
         let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
         let reason = format!("CS2 update {from} -> {to}");
         let start = StartReason::Update { from, to: String::new() };
-        match Policy::of(&u.policy) {
-            Policy::Manual => {}
+        let _ = match u.policy() {
+            Policy::Manual => Ok(()),
             Policy::Asap => self.plan(NoticeKind::Update, When::Now, None, &reason, "steam", start),
             Policy::Window => self.plan_window(NoticeKind::Update, When::Now, &u.window, deadline, &reason, "steam", start),
             p => self.plan(NoticeKind::Update, p.when(), deadline, &reason, "steam", start),
-        }
+        };
     }
 
     pub(super) fn run_update(&mut self, from: String) {
@@ -173,7 +174,7 @@ impl Sup {
         self.event(kind::GAMEDATA_FIXED, &ev::GamedataFixed { files: changed.clone() });
         for label in &changed {
             if label == csrs_gamedata::CORE_LABEL {
-                self.plan(NoticeKind::Restart, When::Empty, None, "signatures fixed from the gamedata feed", "gamedata", StartReason::Planned { why: "gamedata fixes".into() });
+                let _ = self.plan(NoticeKind::Restart, When::Empty, None, "signatures fixed from the gamedata feed", "gamedata", StartReason::Planned { why: "gamedata fixes".into() });
             } else if let Some(msg) = self.builds.reload_msg(label) {
                 info!("reloading plugin '{label}' with its gamedata fixes");
                 self.send(&msg);
@@ -215,7 +216,7 @@ impl Sup {
     pub(super) fn checks_tick(&mut self) {
         let Some(c) = &mut self.checks else { return };
         let not_loaded = matches!(&self.run, Run::Running(p) if p.not_loaded);
-        if now() > c.deadline || not_loaded {
+        if Instant::now() > c.deadline || not_loaded {
             c.lines.push(String::new());
             c.lines.push(if not_loaded { "LIVE: csrs didn't load after the change".into() } else { "LIVE: no answer from the server in time".into() });
             c.problems += 1;
@@ -315,7 +316,7 @@ impl Sup {
         let (name, from_v, to_v) = (self.home().name().to_string(), prev.clone(), v.clone());
         std::thread::spawn(move || {
             for p in peers {
-                let _ = crate::http::unix_request(&p.control_socket(), "POST", "/api/supervisor/peer-upgraded", Some(&json!({"by": name, "from": from_v, "to": to_v})));
+                tell_peer(&p, api::PEER_UPGRADED, &json!({"by": name, "from": from_v, "to": to_v}));
             }
         });
         let when = job.when;
@@ -323,16 +324,19 @@ impl Sup {
         let start = StartReason::Upgrade { package: "csrs".into(), from: prev, to: v.clone() };
         // The package carries a new supervisor: switch to it first (the game keeps running).
         if crate::bundle::newer(self.home()) && matches!(self.run, Run::Running(_) | Run::Stopped(_) | Run::Waiting { .. }) {
+            // The new supervisor carries the plan on; a stopped server it starts itself.
             let running = matches!(self.run, Run::Running(_));
             if running {
-                self.planned = Some(super::planner::Planned { kind: NoticeKind::Upgrade, when, window: String::new(), deadline, reason, by: job.by.clone(), start: start.clone(), sent: Vec::new() });
+                let _ = self.plan(NoticeKind::Upgrade, when, deadline, &reason, &job.by, start.clone());
             }
             answer(&job, 200, format!("csrs {v} installed; the supervisor switches to it, then the server restarts with it ({})", when.as_str()));
             self.reexec_soon(if running { None } else { Some(start) });
             return;
         }
-        self.plan(NoticeKind::Upgrade, when, deadline, &reason, &job.by, start);
-        answer(&job, 200, format!("csrs {v} installed; the server restarts with it ({})", when.as_str()));
+        match self.plan(NoticeKind::Upgrade, when, deadline, &reason, &job.by, start) {
+            Ok(()) => answer(&job, 200, format!("csrs {v} installed; the server restarts with it ({})", when.as_str())),
+            Err(e) => answer(&job, 200, format!("csrs {v} installed; the next start uses it ({e})")),
+        }
     }
 
     pub(super) fn on_update_done(&mut self, result: Result<(), String>, from: String) {
@@ -362,7 +366,7 @@ impl Sup {
                 let current = crate::packages::csrs_current(self.home()).unwrap_or_default();
                 info!("csrs {v} is out (release channel; running {current})");
                 self.event(kind::UPGRADE_AVAILABLE, &ev::Available { package: Some("csrs".into()), from: current, to: v.clone() });
-                let policy = Policy::of(&self.home().cfg.updates.csrs.policy);
+                let policy = self.home().cfg.updates.csrs.policy();
                 if policy == Policy::Manual {
                     info!("[updates.csrs] policy = manual: install it with `csrs server upgrade --from {}`", file.display());
                     return;
@@ -387,7 +391,7 @@ pub(super) fn update_install(home: &Home, validate: bool, sh: &Shared, from: &st
     };
     let peers = home.peers();
     for p in &peers {
-        let _ = crate::http::unix_request(&p.control_socket(), "POST", "/api/supervisor/peer-update", Some(&json!({"by": home.name(), "from": from})));
+        tell_peer(p, api::PEER_UPDATE, &json!({"by": home.name(), "from": from}));
     }
     // Every other instance on the install must be stopped before files change.
     // `max_wait` off: wait for them as long as it takes.
@@ -396,7 +400,7 @@ pub(super) fn update_install(home: &Home, validate: bool, sh: &Shared, from: &st
     loop {
         let running: Vec<String> = peers
             .iter()
-            .filter(|p| match crate::http::unix_request(&p.control_socket(), "GET", "/api/supervisor", None) {
+            .filter(|p| match crate::http::unix_request(&p.control_socket(), "GET", api::STATUS, None) {
                 Ok((_, v)) => !matches!(serde_json::from_value::<State>(v["state"].clone()), Ok(State::Busy | State::Stopped)),
                 Err(_) => false,
             })
@@ -415,4 +419,14 @@ pub(super) fn update_install(home: &Home, validate: bool, sh: &Shared, from: &st
     crate::steam::app_update(home, validate, &mut |l| {
         sh.console.push(&format!("[steamcmd] {l}"));
     })
+}
+
+/// A request to another instance on the install; one it doesn't take (not
+/// running, an older supervisor) is logged: it won't follow the change by itself.
+fn tell_peer(peer: &Home, path: &str, body: &Value) {
+    match crate::http::unix_request(&peer.control_socket(), "POST", path, Some(body)) {
+        Ok((s, _)) if (200..300).contains(&s) => {}
+        Ok((s, v)) => warn!("instance '{}' refused {path} (HTTP {s}): {}", peer.name(), v["message"].as_str().unwrap_or_default()),
+        Err(e) => warn!("instance '{}' not told ({path}): {e}", peer.name()),
+    }
 }

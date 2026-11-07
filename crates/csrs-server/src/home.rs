@@ -126,9 +126,21 @@ impl Home {
     pub fn backups(&self) -> PathBuf {
         self.layout().backups()
     }
-    /// The instance's cfg folder, linked as `game/csgo/cfg/csrs-<name>`.
+    /// The instance's cfg folder, linked as `game/csgo/cfg/<cfg_link_name>`.
     pub fn cfg_dir(&self) -> PathBuf {
         self.instance.join("cfg")
+    }
+    /// The name of the link to [`cfg_dir`](Self::cfg_dir) in the game's `cfg/`.
+    pub fn cfg_link_name(&self) -> String {
+        format!("csrs-{}", self.name())
+    }
+    /// Writes a starting `server.cfg` unless the instance has one.
+    pub fn default_server_cfg(&self, hostname: &str) -> std::io::Result<()> {
+        let path = self.cfg_dir().join(SERVER_CFG);
+        if path.exists() {
+            return Ok(());
+        }
+        std::fs::write(path, format!("// Runs at every map start (CS2's server.cfg for this instance).\nhostname \"{hostname}\"\n"))
     }
     pub fn events_dir(&self) -> PathBuf {
         self.instance.join("events")
@@ -159,9 +171,13 @@ impl Home {
     pub fn update_lock(&self) -> PathBuf {
         self.install.join(".csrs-update.lock")
     }
+    /// The csrs versions, side by side, with links to the one in use and the one before.
+    pub fn csrs_packages(&self) -> PathBuf {
+        self.packages.join("csrs")
+    }
     /// The csrs package in use.
     pub fn csrs_current(&self) -> PathBuf {
-        self.packages.join("csrs").join("current")
+        self.csrs_packages().join(CURRENT_LINK)
     }
 
     /// A secret's contents (trimmed), if its file exists.
@@ -225,10 +241,7 @@ pub fn init(root: &Path, game: Option<&Path>, import: Option<&Path>) -> Result<S
     }
     let home = Home::load(root)?;
     home.make_dirs().map_err(|e| e.to_string())?;
-    let server_cfg = home.cfg_dir().join("server.cfg");
-    if !server_cfg.exists() {
-        std::fs::write(&server_cfg, DEFAULT_SERVER_CFG).map_err(|e| e.to_string())?;
-    }
+    home.default_server_cfg("csrs server").map_err(|e| e.to_string())?;
     out += &format!("home: {}\ninstance: {}\n", home.root.display(), home.instance.display());
     if let Some(old) = import {
         out += &import_old(&home, old)?;
@@ -236,7 +249,12 @@ pub fn init(root: &Path, game: Option<&Path>, import: Option<&Path>) -> Result<S
     Ok(out)
 }
 
-const DEFAULT_SERVER_CFG: &str = "// Runs at every map start (CS2's server.cfg for this instance).\nhostname \"csrs server\"\n";
+/// In [`Home::csrs_packages`]: the links to the version in use and the one before.
+pub const CURRENT_LINK: &str = "current";
+pub const PREVIOUS_LINK: &str = "previous";
+
+/// The instance's file CS2 runs at every map start, in its cfg folder.
+pub const SERVER_CFG: &str = "server.cfg";
 
 /// Moves plugins, configs, data and backups from an old `addons/csrs` install.
 pub fn import_old(home: &Home, old: &Path) -> Result<String, String> {

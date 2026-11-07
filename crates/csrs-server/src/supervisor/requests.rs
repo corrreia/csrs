@@ -10,7 +10,7 @@ use csrs_ipc::NoticeKind;
 use super::process::{After, Run};
 use super::updates::Install;
 use super::{Ev, Job, Req, Sup};
-use crate::config::{Choice, Policy, duration};
+use crate::config::duration;
 use crate::info;
 use csrs_util::time::unix_secs as unix_now;
 
@@ -50,8 +50,10 @@ impl Sup {
                 let when = if delay.is_some() && when == When::Now { When::Empty } else { when };
                 let reason = if reason.is_empty() { "restart".to_string() } else { reason };
                 self.saved.edit().stopped = false;
-                self.plan(NoticeKind::Restart, when, deadline, &reason, &by, StartReason::Planned { why: reason.clone() });
-                ok(format!("restart planned ({})", when.as_str()))
+                match self.plan(NoticeKind::Restart, when, deadline, &reason, &by, StartReason::Planned { why: reason.clone() }) {
+                    Ok(()) => ok(format!("restart planned ({})", when.as_str())),
+                    Err(e) => bad(409, e),
+                }
             }
             Req::Cancel { by } => match self.planned.take() {
                 Some(p) => {
@@ -82,8 +84,10 @@ impl Sup {
                     return None;
                 }
                 let from = csrs_gamedata::patch_version(&self.home().game()).unwrap_or_default();
-                self.plan(NoticeKind::Update, When::Now, None, "CS2 update (asked by an admin)", "admin", StartReason::Update { from, to: String::new() });
-                ok("updating".into())
+                match self.plan(NoticeKind::Update, When::Now, None, "CS2 update (asked by an admin)", "admin", StartReason::Update { from, to: String::new() }) {
+                    Ok(()) => ok("updating".into()),
+                    Err(e) => bad(409, e),
+                }
             }
             Req::Upgrade { from, when, by } => {
                 self.upgrade(Install { from, when, by, reply: Some(reply.clone()), channel: None });
@@ -91,7 +95,7 @@ impl Sup {
             }
             Req::Rollback { by } => match self.roll_back(&format!("asked by {by}"), false) {
                 Ok((v, from)) => {
-                    self.plan(NoticeKind::Upgrade, When::Now, None, &format!("rollback to csrs {v}"), &by, StartReason::Upgrade { package: "csrs".into(), from, to: v.clone() });
+                    let _ = self.plan(NoticeKind::Upgrade, When::Now, None, &format!("rollback to csrs {v}"), &by, StartReason::Upgrade { package: "csrs".into(), from, to: v.clone() });
                     ok(format!("rolled back to {v}"))
                 }
                 Err(e) => bad(400, e),
@@ -176,8 +180,8 @@ impl Sup {
                 }
                 let u = self.home().cfg.updates.cs2.clone();
                 let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
-                let when = Policy::of(&u.policy).when();
-                self.plan(NoticeKind::Update, when, deadline, &format!("CS2 update (instance {by} updates the install)"), &by, StartReason::Update { from, to: String::new() });
+                let when = u.policy().when();
+                let _ = self.plan(NoticeKind::Update, when, deadline, &format!("CS2 update (instance {by} updates the install)"), &by, StartReason::Update { from, to: String::new() });
                 ok("stopping for the update".into())
             }
             Req::PeerUpgraded { by, from, to } => {
@@ -186,8 +190,8 @@ impl Sup {
                 }
                 let u = self.home().cfg.updates.csrs.clone();
                 let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
-                let when = Policy::of(&u.policy).when();
-                self.plan(NoticeKind::Upgrade, when, deadline, &format!("csrs {from} -> {to} (installed by instance {by})"), &by, StartReason::Upgrade { package: "csrs".into(), from, to });
+                let when = u.policy().when();
+                let _ = self.plan(NoticeKind::Upgrade, when, deadline, &format!("csrs {from} -> {to} (installed by instance {by})"), &by, StartReason::Upgrade { package: "csrs".into(), from, to });
                 ok("restarting with it".into())
             }
             Req::Reexec { by } => {

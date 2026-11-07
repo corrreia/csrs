@@ -794,20 +794,6 @@ def encode_buffers(root):
 # is not known; anything from 170 to 548 fits. We use 256.
 UNCOMPRESSED_BELOW = 256
 
-# How LZ4 buffers are compressed: "auto" = LZ4 HC level 12 like Valve when the
-# system liblz4 is available, else the pure-Python LZ4_compress_default port.
-LZ4_MODE = "auto"
-
-
-def _lz4(buf: bytes) -> bytes:
-    mode = LZ4_MODE
-    if mode == "hc" or (mode == "auto" and lz4.have_hc()):
-        return lz4.compress_hc(buf, 12)
-    if mode in ("auto", "fast"):
-        return lz4.compress(buf)
-    raise KV3Error("unknown LZ4 mode %r" % mode)
-
-
 def encode(doc_or_root, compression: int | None = None, fmt: uuid.UUID = GUID_GENERIC) -> bytes:
     """Encode a KV3 document (or bare root value) as a version 5 binary block.
 
@@ -823,7 +809,7 @@ def encode(doc_or_root, compression: int | None = None, fmt: uuid.UUID = GUID_GE
     if compression is None:
         compression = COMPRESSION_NONE if len(buf1) + len(buf2) < UNCOMPRESSED_BELOW else COMPRESSION_LZ4
     if compression == COMPRESSION_LZ4:
-        z1, z2 = _lz4(buf1), _lz4(buf2)
+        z1, z2 = lz4.compress_for_mode(buf1), lz4.compress_for_mode(buf2)
         frame = LZ4_FRAME_SIZE
         body = z1 + z2
         cs1, cs2 = len(z1), len(z2)

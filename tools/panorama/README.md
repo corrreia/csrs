@@ -35,10 +35,13 @@ any LZ4 decoder reads both).
 | `layout.py` | XML -> LaCo syntax tree; LaCo -> XML printer |
 | `style.py` | CSS -> minified CSS + source map |
 | `kv3.py` | binary KV3 decode (v1-v5, LZ4) and encode (v5) |
-| `lz4.py` | LZ4 block decoder, LZ4_compress_default port, optional liblz4 HC |
+| `lz4.py` | LZ4 block decoder, LZ4_compress_default port, optional liblz4 HC; `MODE` (`--lz4`) |
+| `texture.py` | PNG -> `_png.vtex_c` (the addon's own images), and back |
 | `resource.py` | resource container, Panorama DATA block |
 | `vpk.py` | VPK v2 reader/verifier, single-file writer |
-| `test_*.py` | tests |
+| `preview.py` | renders the UI kit in a browser from real HUD states, without the game |
+| `extract_assets.py` | pulls the game images the kit's stylesheets use out of a CS2 install (for `preview.py`) |
+| `test_*.py`, `testutil.py` | tests and their helpers (samples, blocks) |
 
 ## The formats
 
@@ -123,9 +126,12 @@ CSRS_PANORAMA_SAMPLES=/path/to/samples python3 -m unittest discover tools/panora
   `<snippets>`, text content, `file://` references, line breaks inside
   attribute values. CSS: rules, `@keyframes`, `@import`; `url()` must be
   `s2r://` (or a non-image `file://`, kept as is).
-- No image compilation: images must be game images referenced by their
-  compiled path (`s2r://panorama/images/..._png.vtex` / `.vsvg`). The build
-  refuses a reference to an image that exists inside the addon.
+- Images: the addon's own are PNGs under `panorama/images/`
+  (lower-case names, no spaces), compiled to `_png.vtex_c` (`texture.py`);
+  other formats are refused, and so is a reference to an addon image that
+  isn't there. Game images are referenced by their compiled path
+  (`s2r://panorama/images/..._png.vtex` / `.vsvg`). Videos can't be shipped
+  (the game only plays its own).
 - No Panorama preprocessor (`panorama/preprocessor_config.txt`), which an
   addon does not have anyway.
 - Not verifiable from the samples (behaviour chosen, documented in code):

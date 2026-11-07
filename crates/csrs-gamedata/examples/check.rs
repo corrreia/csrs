@@ -16,7 +16,12 @@ fn main() -> ExitCode {
             "--game" => game = args.next().map(PathBuf::from),
             "--feed" => feed = args.next(),
             "--cache" => cache = args.next().map(PathBuf::from),
-            _ => files.push(PathBuf::from(a)),
+            // Labelled by the folder holding the file (a plugin's key).
+            _ => {
+                let path = PathBuf::from(a);
+                let label = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| csrs_gamedata::CORE_LABEL.into());
+                files.push((label, path));
+            }
         }
     }
     let Some(game) = game.filter(|g| g.join("csgo").is_dir()) else {

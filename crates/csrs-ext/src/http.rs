@@ -23,6 +23,31 @@ impl Reply {
     }
 }
 
+/// A method that sends a body (case doesn't matter in a config: `"post"` is POST).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Post,
+    Put,
+    Patch,
+}
+
+impl Method {
+    pub fn parse(text: &str) -> Result<Method, String> {
+        match text.to_ascii_uppercase().as_str() {
+            "POST" => Ok(Method::Post),
+            "PUT" => Ok(Method::Put),
+            "PATCH" => Ok(Method::Patch),
+            other => Err(format!("method {other} is not supported (POST, PUT, PATCH)")),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Method {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Method::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
 /// An `Authorization: Bearer` header.
 pub fn bearer(token: &str) -> (String, String) {
     ("Authorization".to_string(), format!("Bearer {token}"))
@@ -47,13 +72,16 @@ impl Http {
         Http { agent: ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).build().into() }
     }
 
-    /// `method` is POST, PUT or PATCH.
+    /// `method` is POST, PUT or PATCH ([`Method::parse`]).
     pub fn send(&self, method: &str, url: &str, headers: &[(String, String)], body: &[u8]) -> Result<Reply, String> {
-        let mut req = match method.to_ascii_uppercase().as_str() {
-            "PUT" => self.agent.put(url),
-            "PATCH" => self.agent.patch(url),
-            "POST" => self.agent.post(url),
-            other => return Err(format!("method {other} is not supported (POST, PUT, PATCH)")),
+        self.send_with(Method::parse(method)?, url, headers, body)
+    }
+
+    pub fn send_with(&self, method: Method, url: &str, headers: &[(String, String)], body: &[u8]) -> Result<Reply, String> {
+        let mut req = match method {
+            Method::Put => self.agent.put(url),
+            Method::Patch => self.agent.patch(url),
+            Method::Post => self.agent.post(url),
         };
         for (k, v) in headers {
             req = req.header(k.as_str(), v.as_str());
@@ -68,7 +96,7 @@ impl Http {
     pub fn post_json(&self, url: &str, headers: &[(String, String)], body: &serde_json::Value) -> Result<Reply, String> {
         let mut h = vec![("Content-Type".to_string(), "application/json".to_string())];
         h.extend(headers.iter().cloned());
-        self.send("POST", url, &h, body.to_string().as_bytes())
+        self.send_with(Method::Post, url, &h, body.to_string().as_bytes())
     }
 }
 

@@ -7,8 +7,9 @@
     tools/uitest.py --list          the checks
 
 It needs the `uitest` plugin (examples/plugins/uitest) loaded on the server and
-root SSH to the test server in DEPLOY_HOST: the environment's, else the one
-local.mk gives `make deploy` (docs/development.md).
+root SSH to the test server in DEPLOY_HOST. DEPLOY_HOST, DEPLOY_USER,
+DEPLOY_HOME and DEPLOY_INSTANCE are what `make deploy` uses (local.mk, the
+Makefile's defaults; docs/development.md); DEPLOY_* in the environment win.
 
 How it works: the menu is opened for an EMPTY player slot (`cr_menu <slot>`),
 buttons are pressed with `cr_uiclick <slot> <button>`, and what the HUD entity
@@ -37,26 +38,24 @@ sys.path.insert(0, os.path.join(HERE, "panorama"))
 from preview import parse_dump  # noqa: E402
 
 
-def local_mk_host() -> str:
-    try:
-        with open(os.path.join(HERE, "..", "local.mk")) as f:
-            for line in f:
-                m = re.match(r"\s*DEPLOY_HOST\s*[:?]?=\s*(\S+)", line)
-                if m:
-                    return m.group(1)
-    except FileNotFoundError:
-        pass
-    return ""
+def deploy_settings() -> dict[str, str]:
+    """The DEPLOY_* settings as the Makefile resolves them; the environment's win."""
+    given = ["%s=%s" % (k, v) for k, v in os.environ.items() if k.startswith("DEPLOY_")]
+    out = subprocess.run(["make", "-s", "-C", os.path.join(HERE, ".."), "print-deploy"] + given, capture_output=True, text=True)
+    return dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
 
 
-HOST = os.environ.get("DEPLOY_HOST") or local_mk_host()
+DEPLOY = deploy_settings()
+HOST = DEPLOY.get("DEPLOY_HOST", "")
+USER = DEPLOY.get("DEPLOY_USER", "cs2server")
 # The server runs under the csrs supervisor (csrs server run) in this home.
-CSRS_HOME = os.environ.get("CSRS_HOME", "/home/cs2server/csrs")
-INSTANCE = CSRS_HOME + "/instances/main"
+CSRS_HOME = DEPLOY.get("DEPLOY_HOME", "/home/cs2server/csrs")
+INSTANCE = CSRS_HOME + "/instances/" + DEPLOY.get("DEPLOY_INSTANCE", "main")
 CSRS_LOG_DIR = INSTANCE + "/logs"
-API = "http://127.0.0.1:27080/api"
 PLUGINS_DIR = INSTANCE + "/plugins"
-CSRS = "runuser -u cs2server -- csrs server --home %s" % CSRS_HOME
+CSRS = "runuser -u %s -- csrs server --home %s --instance %s" % (USER, CSRS_HOME, DEPLOY.get("DEPLOY_INSTANCE", "main"))
+# The instance's API (`[api] bind`), set once the server answers.
+API = ""
 
 with open(os.path.join(HERE, "..", "addon", "vocab.json")) as f:
     POOLS = json.load(f)["pools"]
@@ -69,12 +68,30 @@ TABS, CHIPS, TILES, ROWS, GRID_ROWS, GRID_COLS, TOASTS = (POOLS[k] for k in ("ta
 
 # One SSH connection for the whole run: a check does dozens of round trips.
 CONTROL = os.path.join(os.environ.get("TMPDIR", "/tmp"), "csrs-uitest-%d" % os.getpid())
+# Where curl leaves an answer on the server (one file per run).
+ANSWER = "/tmp/csrs-uitest-%d.json" % os.getpid()
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath=" + CONTROL, "-o", "ControlPersist=120", HOST]
 
 
 def ssh(command: str, timeout: int = 60) -> str:
     out = subprocess.run(SSH + [command], capture_output=True, text=True, timeout=timeout)
+    if out.returncode == 255:
+        raise SystemExit("ssh %s: %s" % (HOST, out.stderr.strip()))
+    if out.returncode != 0:
+        print("  (on the server, exit %d: %s: %s)" % (out.returncode, command[:120], out.stderr.strip()[:300]), file=sys.stderr)
     return out.stdout
+
+
+def api_address() -> str:
+    """`[api] bind` of the instance, from `csrs server config`."""
+    section = None
+    for line in ssh("%s config" % CSRS).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line.startswith("["):
+            section = line
+        elif section == "[api]" and line.startswith("bind"):
+            return line.split("=", 1)[1].strip().strip('"')
+    return ""
 
 
 def console(*commands: str, until: str | None = None, wait: float = 0.4) -> str:
@@ -87,10 +104,10 @@ def console(*commands: str, until: str | None = None, wait: float = 0.4) -> str:
 
 
 def api(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
-    cmd = "curl -s -m 10 -o /tmp/uitest.json -w '%%{http_code}' -X %s" % method
+    cmd = "curl -s -m 10 -o %s -w '%%{http_code}' -X %s" % (ANSWER, method)
     if body is not None:
         cmd += " -H 'Content-Type: application/json' -d %s" % shlex.quote(json.dumps(body))
-    cmd += " %s; echo; cat /tmp/uitest.json" % shlex.quote(API + path)
+    cmd += " %s; echo; cat %s; rm -f %s" % (shlex.quote("http://%s/api%s" % (API, path)), ANSWER, ANSWER)
     out = ssh(cmd)
     code, _, text = out.partition("\n")
     try:
@@ -342,7 +359,6 @@ def _(s: Server):
     eq(len(rows), ROWS, "rows on the first page")
     eq(st.text("rm0"), "!t_choice <state>", "the chat command under the first row")
     expect(st.on("w_pager") and st.text("w_page") == "1 / 2", "pager: %r" % st.text("w_page"))
-    expect("uitest" not in " ".join(rows).lower() or True, "")
     st = s.click("pg_next")
     expect("Run and close" in labels(st.rows()), "page 2 rows: %s" % labels(st.rows()))
     st = s.click("win_back")
@@ -788,7 +804,7 @@ DEP_FILES = {
 
 def put_plugins(files: dict[str, str]):
     script = "".join("cat > %s/%s.rs <<'CSRS_EOF'\n%sCSRS_EOF\n" % (PLUGINS_DIR, k, v) for k, v in files.items())
-    ssh(script + "chown cs2server:cs2server %s/uitest_*.rs" % PLUGINS_DIR)
+    ssh(script + "chown %s: %s/uitest_*.rs" % (USER, PLUGINS_DIR))
 
 
 def plugin_states(until, what: str, timeout: float = 150) -> dict:
@@ -911,6 +927,11 @@ def main() -> int:
         return 0
     if not HOST:
         print("DEPLOY_HOST is not set: the test server to reach over SSH, e.g. DEPLOY_HOST=root@my-test-server tools/uitest.py, or DEPLOY_HOST = root@my-test-server in local.mk")
+        return 2
+    global API
+    API = api_address()
+    if not API:
+        print("the instance has no HTTP API ([api] bind in csrs.toml): uitest checks it too")
         return 2
 
     code, server = api("GET", "/server")

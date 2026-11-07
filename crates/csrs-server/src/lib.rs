@@ -74,8 +74,9 @@ pub fn run(home: Home) -> Result<(), String> {
     }
     let _lock = lock(&home)?;
     util::log_init(&home.logs());
-    util::prune_dated(&home.logs(), "console-", ".log", home.cfg.logs.keep_days);
-    util::prune_dated(&home.logs(), "supervisor-", ".log", home.cfg.logs.keep_days);
+    for log in [util::CONSOLE_LOG, util::SUPERVISOR_LOG] {
+        log.prune(&home.logs(), home.cfg.logs.keep_days);
+    }
     for note in home.cfg.ignored() {
         warn!("csrs.toml: {note}");
     }
