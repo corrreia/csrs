@@ -223,7 +223,7 @@ mod tests {
         sup.run = Run::Busy("updating CS2".into());
         let update = sup.plan(NoticeKind::Update, When::Now, None, "update", "admin", StartReason::Update { from: "1".into(), to: String::new() });
         let restart = sup.plan(NoticeKind::Restart, When::Now, None, "restart", "admin", StartReason::Planned { why: "restart".into() });
-        assert_eq!(update.unwrap_err(), "the update can't be planned now (updating CS2)");
+        assert!(update.unwrap_err().contains("updating CS2"), "the request hears what runs");
         assert!(restart.is_err());
         assert!(matches!(&sup.run, Run::Busy(w) if w == "updating CS2"));
         std::fs::remove_dir_all(&sup.home().root).ok();

@@ -63,6 +63,23 @@ pub fn caller(sh: &Shared, req: &Request) -> Result<Caller, Reply> {
     Ok(Caller::anonymous())
 }
 
+/// Answers the HTTP API on `listener`, a thread per connection.
+pub fn serve_tcp(listener: std::net::TcpListener, sh: Arc<Shared>, cors: bool) {
+    for s in listener.incoming().flatten() {
+        let sh = sh.clone();
+        let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+        std::thread::spawn(move || {
+            crate::http::serve(s, cors, |req| match req {
+                Some(r) => match caller(&sh, &r) {
+                    Ok(who) => route(&sh, r, who),
+                    Err(reply) => reply,
+                },
+                None => err(400, "bad request"),
+            })
+        });
+    }
+}
+
 fn deny(scopes: &[&str]) -> Reply {
     err(403, format!("this token may not do that (needs '{}')", scopes.join("' or '")))
 }
@@ -369,6 +386,42 @@ mod tests {
         assert_eq!(status(route(&sh, request("GET", "/api/supervisor/console", ""), console)), 200, "console alone opens the console");
         assert_eq!(status(route(&sh, request("POST", "/api/supervisor/crashes/clear", ""), Caller::admin("admin"))), 503, "the admin gets through (to a stopped loop)");
         assert_eq!(status(route(&sh, request("GET", "/api/supervisor/restart", ""), Caller::admin("admin"))), 405);
+        std::fs::remove_dir_all(&sh.home.root).ok();
+    }
+
+    /// `csrs_ext::Client` (what every extension uses) reads the events this
+    /// API serves: where it starts, the types it asks for, its token's scope.
+    #[test]
+    fn an_extension_reads_the_event_stream() {
+        let sh = shared();
+        sh.tokens.lock().unwrap().push(("ext-token".into(), Caller { name: "ext:t".into(), scopes: vec!["events".into()] }));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let sh2 = sh.clone();
+        std::thread::spawn(move || serve_tcp(listener, sh2, false));
+        sh.events.publish("server.crashed", json!({"plugin": "old"}));
+        let state = crate::home::temp_dir("ext-state");
+        let client = csrs_ext::Client::new(&api, "ext-token").with_state_dir(&state);
+        // One connection, kept open long enough to get what's there even on a busy machine.
+        let once = csrs_ext::RunOptions { max_connections: Some(1), stream_lifetime: Duration::from_secs(2), reconnect_delays: vec![Duration::ZERO], retry_delays: vec![] };
+        let mut got = Vec::new();
+        // First run: it starts from the newest event, so the older crash isn't delivered.
+        client.run_with(&["server.*"], &mut |e: &csrs_ext::Event| {
+            got.push((e.kind.clone(), e.body.clone()));
+            Ok(())
+        }, &once);
+        assert!(got.is_empty(), "{got:?}");
+        sh.events.publish("player.connected", json!({"name": "a"}));
+        sh.events.publish("server.started", json!({"map": "de_dust2"}));
+        // Started again: it goes on after the last one it saw, with only the types it asked for.
+        client.run_with(&["server.*"], &mut |e: &csrs_ext::Event| {
+            got.push((e.kind.clone(), e.body.clone()));
+            Ok(())
+        }, &once);
+        assert_eq!(got, [("server.started".to_string(), json!({"map": "de_dust2"}))]);
+        let refused = csrs_ext::Client::new(&api, "wrong").run_with(&[], &mut |_: &csrs_ext::Event| Ok(()), &once);
+        assert!(refused.0.contains("refused the token"), "{refused}");
+        std::fs::remove_dir_all(&state).ok();
         std::fs::remove_dir_all(&sh.home.root).ok();
     }
 

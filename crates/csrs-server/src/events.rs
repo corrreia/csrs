@@ -117,8 +117,7 @@ mod tests {
 
     #[test]
     fn log_survives_restart() {
-        let dir = std::env::temp_dir().join(format!("csrs-events-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::home::temp_dir("events");
         let ev = Events::open(dir.clone(), "main", 7);
         assert_eq!(ev.last(), 0);
         ev.publish("server.started", json!({"map": "de_dust2"}));

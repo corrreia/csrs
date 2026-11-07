@@ -146,10 +146,19 @@ mod tests {
         assert_eq!(mention("<@42>").0, "<@42>");
     }
 
+    /// Discord refuses an embed over its limits: 256 characters for a title
+    /// or a field name, 1024 for a field value, 25 fields.
     #[test]
-    fn limits() {
-        let long = "x".repeat(5000);
-        let m = message(&Config::default(), &ev("match.ended", json!({"log": long})));
-        assert_eq!(m["embeds"][0]["fields"][0]["value"].as_str().unwrap().chars().count(), 300);
+    fn within_discords_limits() {
+        let body: serde_json::Map<String, Value> = (0..40).map(|i| (format!("{i}{}", "k".repeat(300)), json!("v".repeat(5000)))).collect();
+        let m = message(&Config::default(), &ev(&format!("match.{}", "e".repeat(400)), Value::Object(body)));
+        let e = &m["embeds"][0];
+        let chars = |v: &Value| v.as_str().unwrap().chars().count();
+        assert!(chars(&e["title"]) <= 256);
+        let fields = e["fields"].as_array().unwrap();
+        assert!(!fields.is_empty() && fields.len() <= 25, "{} fields", fields.len());
+        for f in fields {
+            assert!(chars(&f["name"]) <= 256 && chars(&f["value"]) <= 1024, "{f}");
+        }
     }
 }

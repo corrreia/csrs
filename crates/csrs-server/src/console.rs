@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn ring_and_file() {
-        let dir = std::env::temp_dir().join(format!("csrs-console-{}", std::process::id()));
+        let dir = crate::home::temp_dir("console");
         let c = Console::new(dir.clone());
         let a = c.push("\x1b[32mhello\x1b[0m");
         c.push("world");

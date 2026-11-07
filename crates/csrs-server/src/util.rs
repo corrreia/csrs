@@ -218,8 +218,7 @@ mod tests {
 
     #[test]
     fn locks() {
-        let dir = std::env::temp_dir().join(format!("csrs-lock-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::home::temp_dir("lock");
         let p = dir.join("x.lock");
         let held = lock_file(&p, libc::LOCK_EX | libc::LOCK_NB).unwrap();
         assert!(held.is_some());
@@ -231,8 +230,7 @@ mod tests {
 
     #[test]
     fn every_log_is_pruned() {
-        let dir = std::env::temp_dir().join(format!("csrs-logs-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::home::temp_dir("logs");
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86400);
         let files = ["console-20200101.log".to_string(), "supervisor-20200101.log".into(), csrs_ipc::layout::core_log::file_name("20200101")];
         for f in &files {

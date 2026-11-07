@@ -287,8 +287,7 @@ mod tests {
     /// manifest, its tarball next to it or at RELEASE_URL.
     #[test]
     fn release_manifest_from_the_release_script() {
-        let dir = std::env::temp_dir().join(format!("csrs-manifest-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::home::temp_dir("manifest");
         let tarball = dir.join("csrs-0.2.0+abc.tar.gz");
         std::fs::write(&tarball, "x").unwrap();
         let write = |base: &str| {

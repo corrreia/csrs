@@ -95,9 +95,7 @@ mod tests {
     /// history, quarantines and failed versions stay recoverable.
     #[test]
     fn an_unreadable_state_is_set_aside() {
-        let dir = std::env::temp_dir().join(format!("csrs-saved-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::home::temp_dir("saved");
         let path = dir.join("supervisor-state.json");
         std::fs::write(&path, "{\"crashes\": [tru").unwrap();
         let mut s = SavedState::load(path.clone());

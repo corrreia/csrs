@@ -216,8 +216,7 @@ mod tests {
 
     #[test]
     fn over_a_unix_socket() {
-        let dir = std::env::temp_dir().join(format!("csrs-http-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::home::temp_dir("http");
         let sock = dir.join("s.sock");
         let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         let t = std::thread::spawn(move || {

@@ -281,12 +281,21 @@ pub fn import_old(home: &Home, old: &Path) -> Result<String, String> {
     Ok(out)
 }
 
+/// A new empty folder for one test: its own name in this process, and
+/// emptied first if an earlier run with the same process id left it behind.
 #[cfg(test)]
-pub fn temp_home(tag: &str) -> Home {
+pub fn temp_dir(tag: &str) -> PathBuf {
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("csrs-home-{tag}-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let dir = std::env::temp_dir().join(format!("csrs-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(test)]
+pub fn temp_home(tag: &str) -> Home {
+    let root = temp_dir(&format!("home-{tag}"));
     init(&root, None, None).unwrap();
     Home::load(&root).unwrap()
 }

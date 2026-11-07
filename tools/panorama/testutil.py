@@ -25,7 +25,8 @@ def sample_path(*parts):
 def need_samples(*parts):
     """Skip unless CSRS_PANORAMA_SAMPLES (and the given file in it) exist."""
     if not SAMPLES or not os.path.isdir(SAMPLES):
-        raise unittest.SkipTest("CSRS_PANORAMA_SAMPLES not set")
+        raise unittest.SkipTest("needs Valve-compiled files, not in the repo: set CSRS_PANORAMA_SAMPLES "
+                                "(tools/panorama/README.md, How it was verified)")
     if parts and not os.path.exists(sample_path(*parts)):
         raise unittest.SkipTest("sample %s missing" % os.path.join(*parts))
 

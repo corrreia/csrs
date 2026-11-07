@@ -89,9 +89,12 @@ mod tests {
         assert!(m["paths"]["/api/supervisor/restart"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["when"].is_object());
         assert!(m["paths"]["/api/events"]["get"]["responses"]["200"]["content"]["text/event-stream"].is_object());
         assert!(m["components"]["schemas"]["Outcome"].is_object() && m["components"]["securitySchemes"]["bearer"].is_object());
-        // Without the core (game down): the supervisor's part alone.
+        // With or without the core (game down), every route the supervisor serves is described.
         let alone = merged(None);
-        assert_eq!(alone["paths"].as_object().unwrap().len(), paths().len());
+        for r in ROUTES {
+            let method = r.method.to_ascii_lowercase();
+            assert!(alone["paths"][r.path][&method].is_object() && m["paths"][r.path][&method].is_object(), "{} {}", r.method, r.path);
+        }
         // Operation ids are unique.
         let mut ids: Vec<String> = ROUTES.iter().map(|r| operation(r)["operationId"].as_str().unwrap().to_string()).collect();
         let n = ids.len();

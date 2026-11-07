@@ -232,8 +232,7 @@ mod tests {
     #[test]
     fn deb_extraction() {
         // A tiny ar archive with a data.tar.gz holding one file.
-        let dir = std::env::temp_dir().join(format!("csrs-deb-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::home::temp_dir("deb");
         std::fs::create_dir_all(dir.join("src/usr/lib")).unwrap();
         std::fs::write(dir.join("src/usr/lib/libx.so"), "x").unwrap();
         let tgz = dir.join("data.tar.gz");
