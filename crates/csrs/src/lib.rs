@@ -213,23 +213,18 @@ impl Damage {
     pub fn inflictor(&self) -> Option<Entity> {
         Some(self.info()?.inflictor()?.as_entity())
     }
-    /// The victim as a player, if it is a player pawn.
+    /// The victim as a connected player, if it is a player pawn ([`pawns::player_of`]).
     pub fn victim_player(&self) -> Option<Player> {
-        player_pawn(self.victim)?.player()
+        pawns::player_of(self.victim)
     }
-    /// The attacker as a player, if it is a player pawn.
+    /// The attacker as a connected player, if it is a player pawn ([`pawns::player_of`]).
     pub fn attacker_player(&self) -> Option<Player> {
-        player_pawn(self.attacker()?)?.player()
+        pawns::player_of(self.attacker()?)
     }
     /// Raw `CTakeDamageInfo*` (see `schema::CTakeDamageInfo` for every field).
     pub fn info_ptr(&self) -> *mut c_void {
         self.info
     }
-}
-
-/// `e` as a pawn if it is a player's.
-fn player_pawn(e: Entity) -> Option<Pawn> {
-    (e.classname() == "player").then_some(Pawn(e))
 }
 
 /// An entity output about to fire (`#[entity_output]`).

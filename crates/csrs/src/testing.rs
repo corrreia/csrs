@@ -1893,6 +1893,21 @@ mod host_tests {
         assert_eq!(t.command(b, "secret x"), ["the secret"]);
     }
 
+    /// A click whose payload doesn't encode is logged where it is made.
+    #[test]
+    fn a_click_payload_that_does_not_encode_is_logged() {
+        struct Unencodable;
+        impl Serialize for Unencodable {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("no"))
+            }
+        }
+        let t = TestServer::start();
+        let click = t.run(|_| crate::ui::act("buy", &Unencodable));
+        assert!(click.payload.is_empty());
+        assert!(t.logs().iter().any(|l| l.starts_with("warning:") && l.contains("buy") && l.contains("doesn't encode")), "{:?}", t.logs());
+    }
+
     /// A refusal is in the caller's language, and in chat when typed in chat.
     #[test]
     fn command_refusals_reply_where_and_how_the_core_does() {
