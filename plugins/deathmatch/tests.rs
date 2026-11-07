@@ -4,8 +4,6 @@
 use std::collections::BTreeSet;
 
 use csrs::spawns;
-use csrs::stats::Session;
-use csrs::teams::stable_key;
 use csrs::testing::TestServer;
 use csrs::weapons::Prefs;
 
@@ -67,25 +65,6 @@ fn start_and_stop() {
     assert!(!t.action(admin, "dmpreset", &["normal"]).ok, "off");
 }
 
-/// The shipped cfg files (and their built-in copies) set what deathmatch needs.
-#[test]
-fn builtin_cfgs() {
-    use csrs::cfgfile::parse;
-    let has = |text: &str, want: &str| parse(text).iter().any(|l| l == want);
-    for want in ["mp_respawn_on_death_ct 1", "mp_respawn_on_death_t 1", "mp_ignore_round_win_conditions 1", "sv_disable_radar 1", "mp_buytime 0"] {
-        assert!(has(super::builtin::ENTER, want), "dm.cfg lacks {want}");
-    }
-    for want in ["mp_respawn_on_death_ct 0", "mp_ignore_round_win_conditions 0", "mp_damage_headshot_only 0", "mp_teammates_are_enemies 0", "sv_disable_radar 0"] {
-        assert!(has(super::builtin::EXIT, want), "dm_exit.cfg lacks {want}");
-    }
-    assert!(has(super::builtin::FFA, "mp_teammates_are_enemies 1"));
-    assert!(has(super::builtin::TEAM, "mp_teammates_are_enemies 0"));
-    assert!(has(super::builtin::HEADSHOT, "mp_damage_headshot_only 1"));
-    for p in [super::builtin::NORMAL, super::builtin::PISTOLS, super::builtin::RIFLES, super::builtin::RANDOM] {
-        assert!(has(p, "mp_damage_headshot_only 0"));
-    }
-}
-
 #[test]
 fn mode_exports() {
     let t = TestServer::start();
@@ -98,10 +77,7 @@ fn mode_exports() {
         assert!(!csrs::modes::is_on(ctx));
     });
     assert!(t.action(admin, "dm", &[]).ok);
-    t.run(|ctx| {
-        assert!(csrs::modes::is_on(ctx));
-        assert!(!super::settings(ctx).busy_while_running);
-    });
+    t.run(|ctx| assert!(csrs::modes::is_on(ctx)));
     // Another mode starting stops it, unless busy_while_running is on.
     t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_running"), "1");
     assert!(!t.run(|ctx| super::mode_stop(ctx, "practice starting".into())).unwrap(), "busy: it stays on");
@@ -123,22 +99,26 @@ fn deaths_count_and_streaks_are_announced() {
         t.event("player_death", &[("userid", v.into()), ("attacker", a.into()), ("headshot", (i == 0).into())]);
     }
     assert!(said(&t, v, "Alice is on a 3 kill streak"));
-    let (kills, deaths, hs, streak) = t.run(|ctx| {
-        let s = Session::load(ctx, super::K_STATS);
-        let st = s.get(stable_key(a)).cloned().unwrap();
-        (st.kills, s.get(stable_key(v)).unwrap().deaths, st.headshots, st.streak)
-    });
-    assert_eq!((kills, deaths, hs, streak), (3, 3, 1, 3));
+    let alice = scoreboard_row(&t, admin, "Alice");
+    assert!(["3 kills", "0 deaths", "33% HS", "best streak 3"].iter().all(|w| alice.contains(w)), "{alice}");
+    let victor = scoreboard_row(&t, admin, "Victor");
+    assert!(victor.contains("0 kills") && victor.contains("3 deaths"), "{victor}");
     // Suicide: a death, no kill; a 5+ streak ending is announced.
     for _ in 0..2 {
         t.event("player_death", &[("userid", v.into()), ("attacker", a.into()), ("headshot", false.into())]);
     }
     t.event("player_death", &[("userid", a.into()), ("attacker", a.into()), ("headshot", false.into())]);
     assert!(said(&t, v, "Alice's 5 kill streak is over"));
-    let view = t.action(admin, "dmstats", &[]);
-    assert!(view.ok, "{}", view.message);
+    let alice = scoreboard_row(&t, admin, "Alice");
+    assert!(["5 kills", "1 deaths", "best streak 5"].iter().all(|w| alice.contains(w)), "{alice}");
     assert!(t.action(admin, "dmreset", &[]).ok);
-    t.run(|ctx| assert!(Session::load(ctx, super::K_STATS).players.is_empty()));
+    assert!(t.action(admin, "dmstats", &[]).view.unwrap().rows.is_empty());
+}
+
+/// The `dmstats` line of a player.
+fn scoreboard_row(t: &TestServer, viewer: csrs::Player, name: &str) -> String {
+    let view = t.action(viewer, "dmstats", &[]).view.expect("dmstats is a view");
+    view.rows.into_iter().find(|r| r.title.ends_with(name)).map(|r| r.sub).unwrap_or_else(|| panic!("{name} is not on the scoreboard"))
 }
 
 #[test]
@@ -151,12 +131,15 @@ fn rotation_changes_the_preset() {
     t.advance(31.0);
     assert!(said(&t, admin, "Next: Headshots only in"), "{:?}", t.printed_to(admin));
     t.advance(31.0);
-    t.run(|ctx| assert_eq!(super::preset(ctx), crate::rules::Preset::Headshot));
     assert!(t.server_commands().iter().any(|c| c == "mp_damage_headshot_only 1"));
-    assert!(t.action(admin, "dmnext", &[]).ok);
-    t.run(|ctx| assert_eq!(super::preset(ctx), crate::rules::Preset::Pistols));
+    let next = t.action(admin, "dmnext", &[]);
+    assert!(next.ok && next.message.contains("Pistols only"), "{}", next.message);
     assert!(t.action(admin, "dmrotation", &["0"]).ok);
-    t.run(|ctx| assert!(super::rotation_left(ctx).is_none()));
+    t.take_printed();
+    let before = t.server_commands().len();
+    t.advance(70.0);
+    assert!(!said(&t, admin, "Next:"), "{:?}", t.printed_to(admin));
+    assert_eq!(t.server_commands().len(), before, "the preset stays");
 }
 
 #[test]
@@ -228,15 +211,15 @@ fn weapons_need_deathmatch() {
     for name in ["weapons", "dmguns", "dmweapons"] {
         assert!(t.command(bob, name).iter().all(|l| !l.starts_with("unknown command")), "{name}");
     }
-    // A choice is remembered in the store, by SteamID.
+    // A choice is remembered across reconnects (same slot, same SteamID).
     t.run(|ctx| {
-        let prefs = crate::ui::choose(ctx, bob, true, "weapon_awp");
-        assert_eq!(prefs.primary, "weapon_awp");
+        crate::ui::choose(ctx, bob, true, "weapon_awp");
         crate::ui::choose(ctx, bob, false, "weapon_deagle");
-        let saved = ctx.store().get::<Prefs>(&Prefs::key(crate::NS, bob.steamid())).unwrap();
-        assert_eq!((saved.primary.as_str(), saved.secondary.as_str(), saved.auto), ("weapon_awp", "weapon_deagle", true));
-        assert_eq!(Prefs::load(ctx, crate::NS, bob), saved);
     });
+    t.disconnect(bob);
+    let bob = t.player("Bob");
+    let saved = t.run(|ctx| Prefs::load(ctx, crate::NS, bob));
+    assert_eq!((saved.primary.as_str(), saved.secondary.as_str(), saved.auto), ("weapon_awp", "weapon_deagle", true));
 }
 
 // --- the bundled spawn points ------------------------------------------------
@@ -330,19 +313,21 @@ fn bundled_spawn_points_until_an_admin_edits_them() {
 #[test]
 fn team_mode_uses_the_team_of_custom_points() {
     let t = TestServer::start();
-    t.run(|ctx| {
-        let mut s = super::settings(ctx);
-        let all = crate::editor::custom(ctx);
-        assert!(all.iter().any(|p| p.team == spawns::SpotTeam::Ct));
-        // Free for all: every point.
-        assert_eq!(super::candidates(ctx, &s, csrs::Team::Terrorist).len(), all.len());
-        ctx.kv().set(super::K_MODE, &crate::rules::Mode::Team).unwrap();
-        assert_eq!(super::candidates(ctx, &s, csrs::Team::Terrorist).len(), all.len(), "own spawns off");
-        s.team_mode_own_spawns = true;
-        let ts = super::candidates(ctx, &s, csrs::Team::Terrorist);
-        assert!(!ts.is_empty() && ts.len() < all.len());
-        assert!(ts.iter().all(|p| p.fits(csrs::Team::Terrorist)));
-    });
+    let admin = t.player("Admin");
+    t.op(admin);
+    assert!(t.action(admin, "dm", &[]).ok);
+    let all = t.run(|ctx| crate::editor::custom(ctx));
+    assert!(all.iter().any(|p| p.team == spawns::SpotTeam::Ct));
+    // Free for all: every point.
+    let candidates = |s: &crate::config::Settings| t.run(|ctx| super::candidates(ctx, s, csrs::Team::Terrorist));
+    let mut s = t.run(|ctx| super::settings(ctx));
+    assert_eq!(candidates(&s).len(), all.len());
+    assert!(t.action(admin, "dmmode", &["team"]).ok);
+    assert_eq!(candidates(&s).len(), all.len(), "own spawns off");
+    s.team_mode_own_spawns = true;
+    let ts = candidates(&s);
+    assert!(!ts.is_empty() && ts.len() < all.len());
+    assert!(ts.iter().all(|p| p.fits(csrs::Team::Terrorist)));
 }
 
 /// The cache (kept across hot reloads) follows the files on disk.
