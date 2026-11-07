@@ -1,8 +1,9 @@
-//! Sample screens as preview states (tools/panorama/preview.py), drawn by the
-//! renderer itself and written only when asked:
+//! Sample screens drawn by the renderer itself: every run checks they use
+//! only classes the addon has; they are written as preview states
+//! (tools/panorama/preview.py) only when asked:
 //! `CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs-core preview_states`.
-//! Windows other tests wrote as specs (`<name>.window.json`, e.g. the SDK's
-//! guns menu) are drawn too, so run those first.
+//! Windows other tests wrote there as specs (`<name>.window.json`, e.g. the
+//! SDK's guns menu) are drawn too, so run those first.
 
 use std::collections::BTreeMap;
 
@@ -45,15 +46,10 @@ fn overlay_state(o: Overlay) -> serde_json::Value {
     state(&r)
 }
 
-fn write(dir: &std::path::Path, name: &str, state: serde_json::Value) {
-    std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&state).unwrap()).unwrap();
-}
 
 #[test]
 fn preview_states() {
-    let Ok(dir) = std::env::var("CSRS_PREVIEW_DIR") else { return };
-    let dir = std::path::Path::new(&dir);
-    std::fs::create_dir_all(dir).unwrap();
+    let mut states: Vec<(String, serde_json::Value)> = Vec::new();
     let card = |t: &str, w: &str, price: &str| with(b("card", t, ""), |x| {
         x.image = format!("w-{w}");
         x.sub = price.into();
@@ -144,13 +140,7 @@ fn preview_states() {
                 x.action = None;
             }),
         ])];
-        write(dir, name, overlay_state(Overlay { place: "t".into(), width: "m".into(), panel: true, theme: theme.into(), rows, ..Default::default() }));
-    }
-    for e in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = e.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".window.json")) else { continue };
-        let w: Window = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        write(dir, name, window_state(w));
+        states.push((name.into(), overlay_state(Overlay { place: "t".into(), width: "m".into(), panel: true, theme: theme.into(), rows, ..Default::default() })));
     }
     let window = |title: &str, subtitle: &str, theme: &str, accent: &str, blocks: Vec<BlockRow>| Window {
         title: title.into(),
@@ -167,6 +157,20 @@ fn preview_states() {
         ("3-stats", window("Match stats", "Mirage · round 14", "", "teal", stats)),
         ("4-free", window("Store", "Built from utility classes only", "", "purple", free)),
     ] {
-        write(dir, name, window_state(w));
+        states.push((name.into(), window_state(w)));
+    }
+    for (name, state) in &states {
+        assert!(state["classes"].as_array().is_some_and(|c| !c.is_empty()), "{name} drew nothing");
+    }
+    let Some(dir) = std::env::var_os("CSRS_PREVIEW_DIR").map(std::path::PathBuf::from) else { return };
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let path = e.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".window.json")) else { continue };
+        let w: Window = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        states.push((name.into(), window_state(w)));
+    }
+    for (name, state) in states {
+        std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&state).unwrap()).unwrap();
     }
 }

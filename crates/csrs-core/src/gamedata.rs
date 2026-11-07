@@ -251,12 +251,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("csrs-gd-prep-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(PREPARED_FILE);
-        std::fs::write(&path, r#"{"build": "1", "feed": "x", "files": {"core": {"signatures": {}}}}"#).unwrap();
+        std::fs::write(&path, r#"{"build": "1", "feed": "x", "files": {"core": {"signatures": {}, "offset_differences": {"X": [1, 2]}}}}"#).unwrap();
         let mut g = GameData::default();
         assert_eq!(g.apply_prepared(&path, "2", "core"), 0);
-        assert!(g.feed_status.contains("not this one"), "{}", g.feed_status);
+        assert!(g.offset_differences.is_empty(), "nothing taken from another build's file");
         assert_eq!(g.apply_prepared(&path, "1", "core"), 0);
-        assert!(g.feed_status.contains("0 fixed"), "{}", g.feed_status);
+        assert_eq!(g.offset_differences.get("X"), Some(&(1, 2)), "this build's file is used");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

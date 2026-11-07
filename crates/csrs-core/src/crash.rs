@@ -346,10 +346,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("crash-100.txt"), "csrs crash report\n\nsignal:  SIGSEGV (invalid memory access)\nplugin running on this thread: practice\n").unwrap();
         std::fs::write(dir.join("crash-200.txt"), "signal:  SIGABRT (abort)\nplugin running on this thread: none\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "not a report").unwrap();
         let r = reports(&dir, 10);
-        assert_eq!(r.len(), 2);
-        assert_eq!(r[0].1, "SIGABRT (abort) (plugin: none)");
-        assert!(command(&dir).contains("crash-100.txt  SIGSEGV (invalid memory access) (plugin: practice)"));
+        let names: Vec<_> = r.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["crash-200.txt", "crash-100.txt"], "newest first, reports only");
+        assert!(r[0].1.contains("SIGABRT") && r[1].1.contains("SIGSEGV") && r[1].1.contains("practice"), "{r:?}");
+        assert_eq!(reports(&dir, 1).len(), 1);
+        let listed = command(&dir);
+        let at = |s: &str| listed.find(s).unwrap_or_else(|| panic!("{s} in {listed}"));
+        assert!(at("crash-200.txt") < at("crash-100.txt") && at("practice") > at("crash-100.txt"), "{listed}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

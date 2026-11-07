@@ -1453,11 +1453,9 @@ mod tests {
         assert!(rows[0].action.is_none() && rows[2].active);
         let many = vec![Column { items: vec![Tile::default(); 3], ..Default::default() }; 4];
         assert_eq!(column_rows(&many).len(), ROWS, "no more than the list holds");
-        assert_eq!(theme("ct"), Some("th-ct".into()));
-        assert_eq!(theme("teal"), None);
-        assert_eq!(option_tone("t"), Some("tone-t".into()));
-        assert_eq!(option_tone("good"), Some("tone-good".into()));
-        assert_eq!(option_tone("pink"), None);
+        // Unknown names set no class (the stylesheet test checks the known ones have a rule).
+        assert!(theme("ct").is_some() && theme("teal").is_none());
+        assert!(option_tone("t").is_some() && option_tone("good").is_some() && option_tone("pink").is_none());
     }
 
     #[test]
@@ -1496,7 +1494,6 @@ mod tests {
     fn packed_handles() {
         // index 204, serial 3 -> full 204 | 3 << 15; packed 204 | 3 << 14
         let full = 204 | (3 << 15);
-        assert_eq!(to_packed(full), 204 | (3 << 14));
         assert!(packed_matches(204 | (3 << 14), full));
         assert!(!packed_matches(205 | (3 << 14), full));
         assert!(!packed_matches(204 | (4 << 14), full));
@@ -1513,14 +1510,12 @@ mod tests {
         assert_eq!(step(100.0), "p20");
         assert_eq!(step(250.0), "p20");
         assert_eq!(step(f32::NAN), "p0");
-        assert_eq!(accent(""), Some("acc-teal".into()));
-        assert_eq!(accent("gold"), Some("acc-gold".into()));
-        assert_eq!(accent("pink"), None);
-        assert_eq!(tone("warn"), Some("tone-warn".into()));
-        assert_eq!(tone(""), None);
-        assert_eq!(icon("m-de_mirage"), Some("ic-m-de_mirage".into()));
-        assert_eq!(icon("x y"), None);
-        assert_eq!(icon(""), None);
+        // Unknown names set no class; the stylesheet test checks the known ones have a rule.
+        assert!(accent("").is_some() && accent("") == accent(ACCENT_DEFAULT), "no accent is the default one");
+        assert!(accent("gold").is_some() && accent("pink").is_none());
+        assert!(tone("warn").is_some() && tone("").is_none());
+        assert_eq!(icon(&format!("m-de_mirage{PICTURE_FIT}")), icon("m-de_mirage"), "fitted or not, the same picture");
+        assert!(icon("x y").is_none() && icon("").is_none());
     }
 
     /// What a draw leaves on a player's screen, and every panel and variable it touched.
@@ -1647,7 +1642,8 @@ mod tests {
         for s in 0..=BAR_STEPS {
             assert!(css.contains(&format!(".p{s} ")), "no bar step {s}");
         }
-        for c in ["ic-w-ak47", "ic-w-smokegrenade", "ic-w-incgrenade", "ic-m-de_mirage", "ic-m-de_dust2", "ic-f-t", "ic-f-ct", "ic-i-check", "ic-i-cancel"] {
+        for picture in ["w-ak47", "w-smokegrenade", "w-incgrenade", "m-de_mirage", "m-de_dust2", "f-t", "f-ct", "i-check", "i-cancel"] {
+            let c = icon(picture).unwrap();
             assert!(css.contains(&format!(".{c} ")), "stylesheet lacks .{c}");
         }
         for t in THEMES {

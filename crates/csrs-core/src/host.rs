@@ -1103,14 +1103,14 @@ mod tests {
         assert_eq!(super::encode_set_convar("a", "1"), vec![0x0a, 0x08, 0x0a, 0x06, 0x0a, 0x01, b'a', 0x12, 0x01, b'1']);
     }
 
-    /// A refusal names the capability that gates the function, from the
-    /// one list (`manifest::GATED`), not one repeated next to each stub.
+    /// The refusing stub of each gated function names the capability to declare.
     #[test]
     fn refusals_name_the_gating_capability() {
-        use csrs_abi::manifest::*;
-        assert_eq!(super::gate_of("kick"), CAP_KICK);
-        assert_eq!(super::gate_of("convar_set"), CAP_CONVARS);
-        assert_eq!(super::gate_of("hud_reset"), CAP_HUD);
+        for (cap, functions) in csrs_abi::manifest::GATED {
+            for f in *functions {
+                assert_eq!(super::gate_of(f), *cap, "{f}");
+            }
+        }
         assert_eq!(super::gate_of("print"), "", "not gated");
     }
 

@@ -1206,8 +1206,10 @@ mod tests {
         let st = statuses(&p);
         let of = |k: &str| st.iter().find(|s| s.key == k).map(|s| (s.state.clone(), s.reason.clone())).unwrap();
         assert_eq!(of("a").0, mf::STATE_COMPILING, "a rebuild replaces the old error");
-        assert_eq!(of("b"), (mf::STATE_UNLOADED.into(), "unloaded by an admin".into()), "unloading a failed plugin shows it unloaded");
-        assert_eq!(of("c"), (mf::STATE_LOADED.into(), "update failed: error: the update".into()));
+        assert_eq!(of("b").0, mf::STATE_UNLOADED, "unloading a failed plugin shows it unloaded");
+        assert!(!of("b").1.contains("error: x"), "the old error is gone: {:?}", of("b"));
+        assert_eq!(of("c").0, mf::STATE_LOADED, "a failed update keeps the loaded one");
+        assert!(of("c").1.contains("error: the update"), "and says why: {:?}", of("c"));
         assert_eq!(p.keys(), ["a", "b", "c"]);
     }
 

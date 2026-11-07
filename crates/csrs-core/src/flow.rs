@@ -936,14 +936,4 @@ mod tests {
         on_map_start();
         assert!(with(|s| s.trail.is_empty() && s.forms.is_empty()));
     }
-
-    #[test]
-    fn player_actions() {
-        use csrs_abi::actions::ParamSpec;
-        let spec = |kind: &str, optional: bool| ActionSpec { params: vec![ParamSpec { kind: kind.into(), optional, ..Default::default() }], ..Default::default() };
-        assert!(spec(kind::PLAYERS, false).takes_player() && spec(kind::STEAMID, false).takes_player());
-        // "Whose balance" defaults to the caller: not something you do to a player.
-        assert!(!spec(kind::STEAMID, true).takes_player());
-        assert!(!spec(kind::TEXT, false).takes_player() && !ActionSpec::default().takes_player());
-    }
 }

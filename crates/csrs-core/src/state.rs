@@ -616,10 +616,15 @@ mod store_tests {
         s.flush();
         assert!(file.exists());
         assert_eq!(std::fs::metadata(dir.join("data/p/store.journal")).unwrap().len(), 0, "journal emptied after a full write");
-        // A torn journal line (died mid-write) is skipped.
-        std::fs::write(dir.join("data/p/store.journal"), "{\"k\":\"x\",\"v\":\"07\"}\n{\"k\":\"y\",\"v\"").unwrap();
+        // Died in the middle of writing a change: the changes before it are kept.
+        s.persistent_put("p", "x", Some(vec![7]));
+        s.persistent_put("p", "y", Some(vec![8]));
+        drop(s);
+        let journal = std::fs::OpenOptions::new().write(true).open(dir.join("data/p/store.journal")).unwrap();
+        journal.set_len(journal.metadata().unwrap().len() - 3).unwrap();
         let mut s = stores(&dir);
-        assert_eq!(s.persistent_get("p", "x"), Some(vec![7]));
+        assert_eq!((s.persistent_get("p", "x"), s.persistent_get("p", "y")), (Some(vec![7]), None));
+        assert_eq!(s.persistent_get("p", "ban:2"), Some(vec![2]));
         // A store.json that can't be read is set aside, never overwritten.
         std::fs::write(&file, "{ not json").unwrap();
         let mut s = stores(&dir);
