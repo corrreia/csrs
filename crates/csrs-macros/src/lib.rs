@@ -406,11 +406,19 @@ pub fn on_client_usermessage(attr: TokenStream, item: TokenStream) -> TokenStrea
     output(name.and_then(|name| expand_item(item, &Opts { name: Some(name), ..Default::default() }, "ClientUserMessage", ParamMode::FromCall, false)))
 }
 
+/// The compile error for options given to a macro that takes none.
+fn no_options(attr: TokenStream, name: &str) -> Option<TokenStream> {
+    (!attr.is_empty()).then(|| syn::Error::new(Span::call_site(), format!("#[{name}] takes no options")).to_compile_error().into())
+}
+
 /// `#[menu_entries] fn entries(ctx: &mut Ctx, p: Player) -> Vec<ui::MenuEntry>`:
 /// the tiles this plugin puts on the `!menu` hub for player `p` (called each time
 /// the hub opens). One per plugin.
 #[proc_macro_attribute]
-pub fn menu_entries(_attr: TokenStream, item: TokenStream) -> TokenStream {
+pub fn menu_entries(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if let Some(e) = no_options(attr, "menu_entries") {
+        return e;
+    }
     let func: ItemFn = match syn::parse(item.clone()) {
         Ok(f) => f,
         Err(e) => return e.to_compile_error().into(),
@@ -431,7 +439,10 @@ pub fn menu_entries(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `#[on_hud_click]`: a player clicked a `<Button>` of a custom HUD layout.
 /// Parameter: `HudClick` (player, layout entity, button id).
 #[proc_macro_attribute]
-pub fn on_hud_click(_attr: TokenStream, item: TokenStream) -> TokenStream {
+pub fn on_hud_click(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if let Some(e) = no_options(attr, "on_hud_click") {
+        return e;
+    }
     let opts = Opts { name: Some(csrs_abi::hud::CLICK_MESSAGE.to_string()), ..Default::default() };
     output(expand_item(item, &opts, "ClientUserMessage", ParamMode::FromCall, false))
 }
@@ -564,20 +575,6 @@ fn parse_param_opts(attrs: &[syn::Attribute]) -> syn::Result<ParamOpts> {
     Ok(o)
 }
 
-/// Last path segment of a type (`Option<Rest>` -> ("Option", Some(inner))).
-fn type_head(ty: &Type) -> (String, Option<Type>) {
-    if let Type::Path(p) = ty
-        && let Some(seg) = p.path.segments.last()
-    {
-        let inner = match &seg.arguments {
-            syn::PathArguments::AngleBracketed(a) => a.args.iter().find_map(|g| if let syn::GenericArgument::Type(t) = g { Some(t.clone()) } else { None }),
-            _ => None,
-        };
-        return (seg.ident.to_string(), inner);
-    }
-    (String::new(), None)
-}
-
 /// The lines of the `///` comments in `attrs`, trimmed.
 fn doc_lines(attrs: &[syn::Attribute]) -> Vec<String> {
     attrs
@@ -607,7 +604,6 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
     });
 
     let mut params = Vec::new();
-    let mut usage = name.clone();
     let mut first = true;
     for input in func.sig.inputs.iter_mut() {
         let FnArg::Typed(pt) = input else { return Err(syn::Error::new_spanned(input, "actions are free functions")) };
@@ -624,13 +620,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
             Pat::Ident(i) => i.ident.to_string(),
             other => return Err(syn::Error::new_spanned(other, "use a plain name for action parameters")),
         };
-        let ty = (*pt.ty).clone();
-        let (head, inner) = type_head(&ty);
-        let optional = head == "Option" || !popts.default.is_empty();
-        let rest = head == "Rest" || (head == "Option" && inner.as_ref().is_some_and(|t| type_head(t).0 == "Rest"));
-        let shown = if rest { format!("{pname}...") } else { pname.clone() };
-        usage += &if optional { format!(" [{shown}]") } else { format!(" <{shown}>") };
-        params.push((pname, ty, popts));
+        params.push((pname, (*pt.ty).clone(), popts));
     }
 
     let spec_fn = format_ident!("__csrs_action_spec_{}", fname);
@@ -717,9 +707,11 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
             "any"
         };
         let alias_list = aliases.join(",");
+        // Never empty, so the command's usage is never shown: every surface
+        // shows `ActionSpec::usage`, from the parameter types.
         let description = if summary.is_empty() { title.clone() } else { summary.clone() };
         quote! {
-            #[::csrs::command(#name, permission = #permission, usage = #usage, description = #description, aliases = #alias_list, who = #who)]
+            #[::csrs::command(#name, permission = #permission, description = #description, aliases = #alias_list, who = #who)]
             #[doc(hidden)]
             fn #cmd_fn(ctx: &mut ::csrs::Ctx, args: ::csrs::Args) -> ::csrs::CmdResult {
                 ::csrs::action::run_command(ctx, #name, &args)
@@ -919,8 +911,8 @@ pub fn derive_config(input: TokenStream) -> TokenStream {
 /// with `ctx.config::<T>()`.
 #[proc_macro_attribute]
 pub fn on_config_change(attr: TokenStream, item: TokenStream) -> TokenStream {
-    if !attr.is_empty() {
-        return syn::Error::new(Span::call_site(), "#[on_config_change] takes no options").to_compile_error().into();
+    if let Some(e) = no_options(attr, "on_config_change") {
+        return e;
     }
     let mut func: ItemFn = match syn::parse(item) {
         Ok(f) => f,
