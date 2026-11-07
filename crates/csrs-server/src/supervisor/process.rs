@@ -539,7 +539,7 @@ fn preflight(home: &Home, vanilla: bool) -> Result<(Vec<String>, u32), String> {
     if game::patch_gameinfo(&home.csgo())? {
         info!("gameinfo.gi: put the Metamod line back");
     }
-    if !home.csgo().join("addons/metamod/bin").exists() {
+    if !home.csgo().join(csrs_ipc::layout::package::METAMOD).join("bin").exists() {
         return Err("Metamod is not installed (csrs server install)".into());
     }
     if home.csgo().join("addons/multiaddonmanager").is_dir() {

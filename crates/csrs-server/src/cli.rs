@@ -500,7 +500,7 @@ fn check(root: &Path, inst: Option<&str>) -> Result<(), String> {
     }
     if pv.is_some() {
         let gi = std::fs::read_to_string(home.csgo().join("gameinfo.gi")).unwrap_or_default();
-        if gi.contains(crate::game::METAMOD_LINE) {
+        if gi.contains(&crate::game::metamod_line()) {
             ok.push("gameinfo.gi has the Metamod line".into());
         } else {
             ok.push("gameinfo.gi lacks the Metamod line (it is added at every start)".into());

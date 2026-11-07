@@ -7,8 +7,10 @@ use csrs_ipc::layout::package;
 
 use crate::home::Home;
 
-/// Metamod's search path in gameinfo.gi.
-pub const METAMOD_LINE: &str = "csgo/addons/metamod";
+/// Metamod's search path in gameinfo.gi (its folder, from the game folder).
+pub fn metamod_line() -> String {
+    format!("{}/{}", package::MOD, package::METAMOD)
+}
 
 /// Puts Metamod's search path into gameinfo.gi (CS2 updates remove it).
 /// Returns whether the file changed. Line endings are kept (the file is CRLF).
@@ -29,7 +31,8 @@ pub fn unpatch_gameinfo(csgo: &Path) -> Result<bool, String> {
     let path = csgo.join("gameinfo.gi");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let kept: Vec<&str> = text.split(nl).filter(|l| !(l.contains(METAMOD_LINE) && l.trim_start().starts_with("Game"))).collect();
+    let line = metamod_line();
+    let kept: Vec<&str> = text.split(nl).filter(|l| !(l.contains(&line) && l.trim_start().starts_with("Game"))).collect();
     let new = kept.join(nl);
     if new == text {
         return Ok(false);
@@ -39,7 +42,8 @@ pub fn unpatch_gameinfo(csgo: &Path) -> Result<bool, String> {
 }
 
 fn add_metamod(text: &str) -> Option<String> {
-    if text.lines().any(|l| l.contains(METAMOD_LINE) && l.trim_start().starts_with("Game")) {
+    let metamod = metamod_line();
+    if text.lines().any(|l| l.contains(&metamod) && l.trim_start().starts_with("Game")) {
         return None;
     }
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -48,9 +52,9 @@ fn add_metamod(text: &str) -> Option<String> {
     let mut done = false;
     for line in text.split_inclusive('\n') {
         let t = line.trim();
-        if !done && t.split_whitespace().collect::<Vec<_>>() == ["Game", "csgo"] {
+        if !done && t.split_whitespace().collect::<Vec<_>>() == ["Game", package::MOD] {
             let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-            out.push_str(&format!("{indent}Game\t{METAMOD_LINE}{nl}"));
+            out.push_str(&format!("{indent}Game\t{metamod}{nl}"));
             done = true;
         }
         out.push_str(line);
@@ -92,7 +96,7 @@ pub fn link(home: &Home) -> Result<(), String> {
     let e = |what: &str, err: std::io::Error| format!("{what}: {err}");
     relink(&home.game().join(package::CORE_IN_GAME), &package::core(&pkg)).map_err(|x| e(package::CORE, x))?;
     let vdf = csgo.join(package::METAMOD_VDF);
-    std::fs::create_dir_all(vdf.parent().unwrap_or(&csgo)).map_err(|x| e("addons/metamod", x))?;
+    std::fs::create_dir_all(vdf.parent().unwrap_or(&csgo)).map_err(|x| e(package::METAMOD, x))?;
     std::fs::copy(pkg.join(package::METAMOD_VDF), &vdf).map_err(|x| e(package::METAMOD_VDF, x))?;
     relink(&csgo.join("cfg").join(home.cfg_link_name()), &home.cfg_dir()).map_err(|x| e("cfg link", x))?;
     Ok(())

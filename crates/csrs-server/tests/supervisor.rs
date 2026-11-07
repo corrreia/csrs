@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use csrs_ipc::layout::package;
 use csrs_server::home::Home;
 use csrs_server::http::{unix_request, unix_stream};
 use serde_json::{Value, json};
@@ -41,18 +42,19 @@ enabled = false
     let bin = home.game().join("bin/linuxsteamrt64");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_csrs-fakegame"), bin.join("cs2")).unwrap();
-    std::fs::create_dir_all(home.csgo().join("addons/metamod/bin")).unwrap();
+    std::fs::create_dir_all(home.csgo().join(package::METAMOD).join("bin")).unwrap();
     std::fs::write(home.csgo().join("gameinfo.gi"), "\"GameInfo\"\n{\n\tSearchPaths\n\t{\n\t\tGame\tcsgo\n\t}\n}\n").unwrap();
     std::fs::write(home.csgo().join("steam.inf"), "PatchVersion=1.0.0.0\n").unwrap();
     // A fake csrs package.
     let pkg = root.join("pkg");
-    std::fs::create_dir_all(pkg.join("addons/csrs/bin/linuxsteamrt64")).unwrap();
-    std::fs::create_dir_all(pkg.join("addons/csrs/gamedata")).unwrap();
-    std::fs::create_dir_all(pkg.join("addons/metamod")).unwrap();
-    std::fs::write(pkg.join("addons/csrs/bin/linuxsteamrt64/csrs.so"), "").unwrap();
-    std::fs::write(pkg.join("addons/csrs/gamedata/gamedata.json"), "{}").unwrap();
-    std::fs::write(pkg.join("addons/metamod/csrs.vdf"), "x").unwrap();
-    std::fs::write(pkg.join("VERSION"), "0.0.1").unwrap();
+    let write = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(package::library(&pkg), "");
+    write(package::gamedata(&pkg), "{}");
+    write(pkg.join(package::METAMOD_VDF), "x");
+    write(pkg.join(package::VERSION), "0.0.1");
     csrs_server::packages::install_csrs(&home, &pkg).unwrap();
     home
 }
@@ -102,8 +104,8 @@ fn lifecycle() {
     assert_eq!(v["map"], "de_dust2");
     assert_eq!(v["start"]["reason"], "fresh");
     let gi = std::fs::read_to_string(home.csgo().join("gameinfo.gi")).unwrap();
-    assert!(gi.contains("csgo/addons/metamod"), "the Metamod line was added: {gi}");
-    assert!(std::fs::read_link(home.csgo().join("addons/csrs")).is_ok(), "the package is linked into the game");
+    assert!(gi.contains(&csrs_server::game::metamod_line()), "the Metamod line was added: {gi}");
+    assert!(std::fs::read_link(home.game().join(package::CORE_IN_GAME)).is_ok(), "the package is linked into the game");
 
     // The console.
     let out = exec(&sock, "status");
