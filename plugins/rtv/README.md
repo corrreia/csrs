@@ -71,6 +71,9 @@ plain setting is `crs_rtv_<setting>` for server.cfg and the console.
 | `nominate_from` | `"all"` | `"all"` (every installed map, Workshop too) or `"pool"` |
 | `vote_maps` | `4` | maps in a vote (5 options at most with the extra option) |
 | `vote_secs` | `20` | vote length (ends early when everyone voted) |
+| `vote_min_secs` | `5` | a vote everyone voted in stays open at least this long |
+| `runoff_pause_secs` | `4` | a tie is shown this long before the runoff opens |
+| `result_hold_secs` | `4` | a final result is shown this long before it takes effect |
 | `tie` | `"runoff"` | `"runoff"`, `"random"`, `"first"` |
 | `recent_maps` | `3` | last maps left out of nominations and votes |
 | `end_vote` | `true` | the end-of-map vote |
@@ -81,7 +84,7 @@ plain setting is `crs_rtv_<setting>` for server.cfg and the console.
 | `max_extends` | `1` | |
 | `extend_minutes` | `10` | added to `mp_timelimit` |
 | `extend_rounds` | `6` | added to `mp_maxrounds` |
-| `change_delay_secs` | `3` | announcement before a change |
+| `change_delay_secs` | `7` | announcement before a change |
 | `tile_lit_missing` | `2` | when the menu tile lights up |
 | `maps` | 11 official maps | the pool: `{ id = "de_mirage", title = "" }`, Workshop ids work |
 | `map_list_hide` | helper maps | installed maps left out of the nominate list |
