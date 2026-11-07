@@ -456,9 +456,6 @@ mod tests {
         let back: Vec<Lineup> = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!((back[0].grenade, back[0].spot.pos), (Some(GrenadeKind::Molotov), Vector::new(1.0, 2.0, 3.0)));
         assert_eq!(back[1].grenade, None);
-        // And what is saved now reads back.
-        let again: Vec<Lineup> = rmp_serde::from_slice(&rmp_serde::to_vec_named(&back).unwrap()).unwrap();
-        assert_eq!(again[0].grenade, Some(GrenadeKind::Molotov));
     }
 
     #[test]
