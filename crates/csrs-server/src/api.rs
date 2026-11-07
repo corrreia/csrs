@@ -356,8 +356,7 @@ mod tests {
         Arc::new(Shared::for_tests(crate::home::temp_home("api")))
     }
 
-    /// An extension token used to pass through routes of four path segments
-    /// unchecked (the scope guard only matched three).
+    /// Every route checks the caller's scope, however many segments its path has.
     #[test]
     fn every_route_checks_its_scope() {
         let sh = shared();
@@ -373,7 +372,7 @@ mod tests {
         std::fs::remove_dir_all(&sh.home.root).ok();
     }
 
-    /// A typo in `when` or a broken body used to mean "restart now".
+    /// A typo in `when` or a broken body is refused, never taken as "restart now".
     #[test]
     fn bad_requests_are_refused_not_guessed() {
         let sh = shared();

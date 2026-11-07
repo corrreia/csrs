@@ -730,8 +730,7 @@ mod tests {
         std::fs::remove_dir_all(&state).ok();
     }
 
-    /// A state file that couldn't be read loaded as the default, and the next
-    /// save wrote over it.
+    /// A state file that can't be read is not written over by the next save.
     #[test]
     fn an_unreadable_state_file_is_not_written_over() {
         use std::os::unix::fs::PermissionsExt;
