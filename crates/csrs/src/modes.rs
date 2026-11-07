@@ -38,7 +38,7 @@
 //! mode" folder); the menu leaves it out while another mode is busy.
 //!
 //! The lifecycle every mode plugin follows has helpers too: the mode's on/off
-//! flag ([`is_on`], [`set_on`]), a map start ([`map_started`]: a running mode
+//! flag ([`is_on`], [`turn_on`], [`turn_off`]), a map start ([`map_started`]: a running mode
 //! applies its settings again after the map's own configs, [`REAPPLY_DELAY`]
 //! later, or leaves) and an unload ([`unloading_while_on`]: a plugin that
 //! really goes away leaves its mode first). A mode that starts by itself on
@@ -185,6 +185,26 @@ pub fn set_on(ctx: &Ctx, on: bool) -> crate::Result<()> {
     ctx.kv().set(ACTIVE_KEY, &on)
 }
 
+/// Turns this plugin's mode on ([`set_on`]); a flag that can't be kept is
+/// logged (the mode runs anyway).
+pub fn turn_on(ctx: &Ctx) {
+    if let Err(e) = set_on(ctx, true) {
+        crate::error!("the mode is on, but its flag wasn't kept: {}", e.message());
+    }
+}
+
+/// For a mode's `leave`: turns its mode off ([`set_on`], a failure is
+/// logged). False if it was already off (nothing to leave).
+pub fn turn_off(ctx: &Ctx) -> bool {
+    if !is_on(ctx) {
+        return false;
+    }
+    if let Err(e) = set_on(ctx, false) {
+        crate::error!("the mode is off, but its flag still reads as on: {}", e.message());
+    }
+    true
+}
+
 /// What [`map_started`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapStart {
@@ -207,15 +227,32 @@ pub fn map_started(ctx: &Ctx, keep: bool, reapply: &str) -> crate::Result<MapSta
     if !keep {
         return Ok(MapStart::Leave);
     }
-    map_ready(ctx, REAPPLY_DELAY, reapply)?;
+    schedule_ready(ctx, REAPPLY_DELAY, reapply)?;
     Ok(MapStart::Reapply)
 }
 
+/// The longest [`map_ready`] delay.
+pub const MAX_READY_DELAY_SECS: f32 = 60.0;
+
 /// For `#[on_map_start]` of a mode that starts by itself on its maps (and
-/// when loaded mid-map): schedules `#[handler] fn <handler>(ctx)` `delay`
-/// later, once the map's own configs have run, where it calls [`on_map`].
-/// The timer goes with the map, and a new map replaces it.
-pub fn map_ready(ctx: &Ctx, delay: Duration, handler: &str) -> crate::Result<()> {
+/// when loaded mid-map): schedules `#[handler] fn <handler>(ctx)`
+/// `delay_secs` later (a setting: kept within 0..[`MAX_READY_DELAY_SECS`]),
+/// once the map's own configs have run, where it calls [`on_map`]. The
+/// timer goes with the map, and a new map replaces it.
+pub fn map_ready(ctx: &Ctx, delay_secs: f32, handler: &str) -> crate::Result<()> {
+    schedule_ready(ctx, ready_delay(delay_secs), handler)
+}
+
+/// `secs` as a [`map_ready`] delay: within 0..[`MAX_READY_DELAY_SECS`], and
+/// [`REAPPLY_DELAY`] for a value that isn't a number.
+fn ready_delay(secs: f32) -> Duration {
+    if secs.is_nan() {
+        return REAPPLY_DELAY;
+    }
+    Duration::from_secs_f32(secs.clamp(0.0, MAX_READY_DELAY_SECS))
+}
+
+fn schedule_ready(ctx: &Ctx, delay: Duration, handler: &str) -> crate::Result<()> {
     ctx.kv().remove(STARTED_KEY);
     ctx.keep_timer(REAPPLY_KEY, ctx.schedule_in_map(delay, handler, &())).map(|_| ())
 }
@@ -282,6 +319,67 @@ pub fn require_on(ctx: &Ctx, refusal: impl FnOnce() -> String) -> Result<(), Str
     if is_on(ctx) { Ok(()) } else { Err(refusal()) }
 }
 
+/// The player running a mode's `player_only` action, or `Err(<the plugin's
+/// text>)` while the mode is off ([`require_on`]).
+pub fn player(ctx: &Ctx, refusal: impl FnOnce() -> String) -> Result<crate::Player, String> {
+    require_on(ctx, refusal)?;
+    Ok(ctx.caller().player_only())
+}
+
+/// Chat tips a mode shows in turn while it is on, one every few seconds: its
+/// `#[handler] fn <handler>(ctx)` calls [`Hints::show_next`]. The timer and
+/// the turn are kept in `ctx.kv()` under the plugin's keys.
+///
+/// ```ignore
+/// const HINTS: Hints = Hints { keys: &["hint_1", "hint_2"], min_every_secs: 15, handler: "show_hint", timer_key: "hints_timer", turn_key: "hints_shown" };
+///
+/// HINTS.start(ctx, cfg.hint_interval_secs)?; // enter
+/// HINTS.stop(ctx);                           // leave
+///
+/// #[handler]
+/// fn show_hint(ctx: &mut Ctx) -> Result<()> { HINTS.show_next(ctx) }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Hints {
+    /// The tips' translation keys, shown in this order.
+    pub keys: &'static [&'static str],
+    /// The shortest time between two tips, whatever the setting says.
+    pub min_every_secs: u64,
+    pub handler: &'static str,
+    pub timer_key: &'static str,
+    pub turn_key: &'static str,
+}
+
+impl Hints {
+    /// (Re)starts the tips, one every `every_secs` (a setting: 0 shows none).
+    pub fn start(&self, ctx: &Ctx, every_secs: u64) -> crate::Result<()> {
+        self.stop(ctx);
+        if every_secs > 0 {
+            let every = Duration::from_secs(every_secs.max(self.min_every_secs));
+            ctx.keep_timer(self.timer_key, ctx.schedule_every(every, self.handler, &()))?;
+        }
+        Ok(())
+    }
+
+    pub fn stop(&self, ctx: &Ctx) {
+        ctx.cancel_kept_timer(self.timer_key);
+    }
+
+    /// In the handler: tells everyone the next tip; once the mode is off it
+    /// stops the timer instead.
+    pub fn show_next(&self, ctx: &Ctx) -> crate::Result<()> {
+        if !is_on(ctx) {
+            self.stop(ctx);
+            return Ok(());
+        }
+        let n = ctx.kv().incr(self.turn_key)?;
+        if let Some(key) = self.keys.get(n as usize % self.keys.len().max(1)) {
+            ctx.announce(key, &[]);
+        }
+        Ok(())
+    }
+}
+
 /// For `#[on_unload]`: the plugin really goes away (not a hot reload, not the
 /// server shutting down, when the game world may be gone) while its mode is
 /// on: leave the mode now, so the server isn't left in it.
@@ -325,6 +423,15 @@ mod tests {
         assert_eq!(decide(true, false, true, false), OnMap::Leave);
         assert_eq!(decide(true, false, false, true), OnMap::Reapply);
     }
+
+    #[test]
+    fn ready_delays_stay_in_range() {
+        assert_eq!(ready_delay(3.0), Duration::from_secs(3));
+        assert_eq!(ready_delay(-1.0), Duration::ZERO);
+        assert_eq!(ready_delay(1e30), Duration::from_secs(60));
+        assert_eq!(ready_delay(f32::INFINITY), Duration::from_secs(60));
+        assert_eq!(ready_delay(f32::NAN), REAPPLY_DELAY);
+    }
 }
 
 #[cfg(all(test, feature = "testing"))]
@@ -351,15 +458,38 @@ mod lifecycle_tests {
     fn on_map_keeps_a_mode_started_since_map_ready() {
         let t = TestServer::start();
         let decided = t.run(|ctx| {
-            map_ready(ctx, Duration::from_secs(5), "ready").unwrap();
+            map_ready(ctx, 5.0, "ready").unwrap();
             set_on(ctx, true).unwrap();
             on_map(ctx, false, true, false)
         });
         assert_eq!(decided, OnMap::Nothing);
         let next_map = t.run(|ctx| {
-            map_ready(ctx, Duration::from_secs(5), "ready").unwrap();
+            map_ready(ctx, 5.0, "ready").unwrap();
             on_map(ctx, false, true, false)
         });
         assert_eq!(next_map, OnMap::Leave);
+    }
+
+    const HINTS: Hints = Hints { keys: &["a", "b"], min_every_secs: 15, handler: "hint", timer_key: "hints_timer", turn_key: "hints_n" };
+
+    /// Tips take turns while the mode is on; once it is off the timer stops.
+    #[test]
+    fn hints_take_turns_while_on() {
+        let t = TestServer::start();
+        t.run(|ctx| {
+            turn_on(ctx);
+            HINTS.start(ctx, 30).unwrap();
+            assert!(ctx.kept_timer("hints_timer").is_some());
+            HINTS.show_next(ctx).unwrap();
+            HINTS.show_next(ctx).unwrap();
+            assert_eq!(ctx.kv().get::<i64>("hints_n"), Some(2));
+            assert!(turn_off(ctx));
+            assert!(!turn_off(ctx), "already off");
+            HINTS.show_next(ctx).unwrap();
+            assert!(ctx.kept_timer("hints_timer").is_none());
+            assert_eq!(ctx.kv().get::<i64>("hints_n"), Some(2));
+            HINTS.start(ctx, 0).unwrap();
+            assert!(ctx.kept_timer("hints_timer").is_none(), "0: no tips");
+        });
     }
 }

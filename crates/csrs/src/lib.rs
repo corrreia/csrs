@@ -1144,6 +1144,14 @@ impl<'a> Ctx<'a> {
         }
         Ok(id)
     }
+    /// Keeps the timer `start` schedules under `key` unless one is kept there
+    /// already (a hot reload keeps it): `ctx.ensure_timer("tick", || ctx.schedule_every(..))`.
+    pub fn ensure_timer(&self, key: &str, start: impl FnOnce() -> Result<TimerId>) -> Result<TimerId> {
+        match self.kept_timer(key) {
+            Some(id) => Ok(id),
+            None => self.keep_timer(key, start()),
+        }
+    }
     /// The timer kept under `key` ([`Ctx::keep_timer`]).
     pub fn kept_timer(&self, key: &str) -> Option<TimerId> {
         self.kv().get(key)
@@ -1387,4 +1395,17 @@ impl<'a> Ctx<'a> {
         let p = unsafe { (host().entity_by_index)(index) };
         (!p.is_null()).then(|| Entity::from_ptr(p))
     }
+}
+
+#[cfg(all(test, feature = "testing"))]
+#[test]
+fn ensure_timer_keeps_the_first_one() {
+    let t = testing::TestServer::start();
+    t.run(|ctx| {
+        let first = ctx.ensure_timer("tick", || ctx.schedule_every(Duration::from_secs(1), "tick", &())).unwrap();
+        let again = ctx.ensure_timer("tick", || panic!("not scheduled while one is kept")).unwrap();
+        assert_eq!(first, again);
+        assert!(ctx.cancel_kept_timer("tick"));
+        assert_ne!(ctx.ensure_timer("tick", || ctx.schedule_every(Duration::from_secs(1), "tick", &())).unwrap(), first);
+    });
 }

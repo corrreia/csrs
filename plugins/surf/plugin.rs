@@ -92,8 +92,7 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
 }
 
 fn schedule_ready(ctx: &Ctx) -> Result<()> {
-    let secs = config::get(ctx).map_start_delay_secs.clamp(0.0, 60.0);
-    modes::map_ready(ctx, Duration::from_secs_f32(secs), "map_ready")
+    modes::map_ready(ctx, config::get(ctx).map_start_delay_secs, "map_ready")
 }
 
 /// A few seconds into a map (after its own cfgs): start, re-apply or end surf mode.

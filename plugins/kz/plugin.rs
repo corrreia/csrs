@@ -184,8 +184,7 @@ fn kz_noblock_all(ctx: &mut Ctx) {
 // ---------------------------------------------------------------------------
 
 fn schedule_map_check(ctx: &Ctx) {
-    let delay = config::get(ctx).map_start_delay_secs.clamp(0.0, 60.0);
-    if let Err(e) = modes::map_ready(ctx, Duration::from_secs_f32(delay), "kz_map_check") {
+    if let Err(e) = modes::map_ready(ctx, config::get(ctx).map_start_delay_secs, "kz_map_check") {
         warn!("kz: map check timer (the map's settings aren't applied): {}", e.message());
     }
 }

@@ -185,7 +185,7 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
         round::save(ctx, &st);
     }
     // After the map's own configs have run and its entities exist.
-    modes::map_ready(ctx, Duration::from_secs_f32(cfg.map_start_delay_secs.max(0.5)), "map_ready")
+    modes::map_ready(ctx, cfg.map_start_delay_secs, "map_ready")
 }
 
 /// A few seconds into a map: start the mode on an arena map, or keep it with
