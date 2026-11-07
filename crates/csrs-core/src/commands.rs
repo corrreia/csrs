@@ -272,7 +272,7 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
         Some(func) => {
             // An action that starts a game mode while another runs (`modes`).
             if let Some(spec) = crate::actions::spec_for_command(&cmd.plugin_key, name, slot)
-                && let Err(refused) = crate::actions::gate_or_ask(&cmd.plugin_key, &spec, slot, if from_chat || slot >= 0 { SURFACE_CHAT } else { SURFACE_CONSOLE })
+                && let Err(refused) = crate::actions::gate_or_ask(&cmd.plugin_key, &spec, slot, if from_chat { SURFACE_CHAT } else { SURFACE_CONSOLE })
             {
                 reply(slot, from_chat, &refused.message);
                 return;
