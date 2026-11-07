@@ -737,6 +737,15 @@ impl Player {
 }
 
 /// Who ran a command.
+/// Why a target pattern found nobody ([`Ctx::find_targets`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetError {
+    /// No connected player matches.
+    NoMatch,
+    /// Some do, but the caller can't target them (immunity).
+    Immune,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Caller {
     Console,
@@ -988,6 +997,13 @@ impl<'a> Ctx<'a> {
     /// `@ct`, `@t`, `@me`, `#<slot>`, or part of a name. Players the caller
     /// cannot target (immunity) are filtered out.
     pub fn targets(&self, pattern: &str) -> Result<Vec<Player>> {
+        self.find_targets(pattern).map_err(|e| match e {
+            TargetError::NoMatch => Error(format!("no player matches '{pattern}'")),
+            TargetError::Immune => Error(format!("you can't target '{pattern}' (immunity)")),
+        })
+    }
+    /// [`Ctx::targets`], saying why nobody was found (for the plugin's own text).
+    pub fn find_targets(&self, pattern: &str) -> std::result::Result<Vec<Player>, TargetError> {
         let caller = self.caller();
         let all: Vec<Player> = self.players().collect();
         let found: Vec<Player> = match pattern.to_ascii_lowercase().as_str() {
@@ -1006,11 +1022,11 @@ impl<'a> Ctx<'a> {
             }
         };
         if found.is_empty() {
-            return Err(Error(format!("no player matches '{pattern}'")));
+            return Err(TargetError::NoMatch);
         }
         let allowed: Vec<Player> = found.into_iter().filter(|p| caller.can_target(p)).collect();
         if allowed.is_empty() {
-            return Err(Error(format!("you can't target '{pattern}' (immunity)")));
+            return Err(TargetError::Immune);
         }
         Ok(allowed)
     }

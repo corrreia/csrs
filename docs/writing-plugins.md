@@ -674,7 +674,8 @@ Plugin ConVars are removed on unload and keep their value across hot reloads.
 ### Game access
 
 `ctx.players()`, `ctx.targets("@ct" | "@all" | "#3" | "name")` (respects
-immunity), `Player` (name, steamid, team, side, health, pawn, print_chat/center/alert/
+immunity; `ctx.find_targets` says why nobody was found: `TargetError::NoMatch`
+or `Immune`), `Player` (name, steamid, team, side, health, pawn, print_chat/center/alert/
 center_html/console, kick, client_command, language, give_item,
 remove_weapons, drop_active_weapon, switch_team, slay, replicate_convar,
 set_listen/set_voice_muted, play_sound, has_permission, immunity), `Pawn`
@@ -729,6 +730,7 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 | `csrs::glob` | name patterns (`*`, `#` numbers, any case) for hidden maps and zone entity names |
 | `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures), finding a typed name or Workshop link, the running map, how to change to one, recently played maps, a map's grid tile (`Map::tile`) |
 | `csrs::rng` | a seedable random generator, so tests are deterministic |
+| `csrs::time` | wall-clock time: `unix_now`, the server's local time, `utc`, and lengths for people (`human`: `2d 3h`) |
 | `csrs::vote` | a vote on screen, drawn and counted the same everywhere: a `Ballot` (votes of the humans still connected, game-time clock, the once-a-second tick the plugin names), a `Card` per player (the plugin's texts; the UI kit prompt with live counts and percentages, a chat menu without the kit), `tally` / `percent` and `decide` (ties: runoff, random, first). The server's map vote is rtv's (below); this is how rtv and admin's fallback draw theirs |
 
 State that several plugins share lives in a plugin instead, which the others
