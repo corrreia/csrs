@@ -3,12 +3,12 @@
 //! the map pool with pictures, the running vote's options, records, groups and
 //! plugins. List labels are translated for whoever reads the spec.
 
-use csrs::action::{Choice, Param, ParamSpec, kind};
+use csrs::action::{Choice, Param, ParamSpec, Span, SteamId, kind};
 use csrs::prelude::*;
 
 use crate::actions::{self, Subject, s, tr};
 use crate::store::{self, Kind};
-use crate::{config, groups, maps, server, util};
+use crate::{config, groups, maps, server};
 
 // ---------------------------------------------------------------------------
 // Types
@@ -37,7 +37,7 @@ impl Param for Subjects {
         spec.kind = kind::STEAMID.into();
     }
     fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
-        if let Some(sid) = util::parse_steamid(raw) {
+        if let Some(SteamId(sid)) = SteamId::from_text(raw) {
             return Ok(Subjects(vec![Subject::Offline(sid)]));
         }
         Ok(Subjects(actions::targets(ctx, raw)?.into_iter().map(Subject::Online).collect()))
@@ -63,7 +63,7 @@ impl Param for One {
         spec.kind = kind::STEAMID.into();
     }
     fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
-        if let Some(sid) = util::parse_steamid(raw) {
+        if let Some(SteamId(sid)) = SteamId::from_text(raw) {
             return Ok(One(Subject::Offline(sid)));
         }
         actions::one_target(ctx, raw).map(|p| One(Subject::Online(p)))
@@ -87,25 +87,19 @@ pub fn reasons(ctx: &Ctx) -> Vec<Choice> {
     config::get(ctx).reasons.into_iter().map(|r| choice(&r, actions::reason_text(ctx, reader(ctx), &r))).collect()
 }
 
+/// The lengths the action's `Span` parameter accepts.
 fn lengths(ctx: &Ctx, list: Vec<String>) -> Vec<Choice> {
-    // Only lengths the action's `Span` parameter accepts.
-    list.into_iter()
-        .filter(|d| csrs::action::Span::parse_text(d).is_some())
-        .filter_map(|d| util::parse_duration(&d).map(|secs| choice(&d, actions::duration_text(ctx, reader(ctx), secs))))
-        .collect()
+    list.into_iter().filter_map(|d| Span::parse_text(&d).map(|span| choice(&d, actions::duration_text(ctx, reader(ctx), actions::secs(span))))).collect()
 }
 
-/// Ban lengths from the config.
 pub fn ban_lengths(ctx: &Ctx) -> Vec<Choice> {
     lengths(ctx, config::get(ctx).ban_durations)
 }
 
-/// Mute/gag lengths from the config.
 pub fn comm_lengths(ctx: &Ctx) -> Vec<Choice> {
     lengths(ctx, config::get(ctx).comm_durations)
 }
 
-/// The map pool, with pictures.
 pub fn map_pool(ctx: &Ctx) -> Vec<Choice> {
     maps::pool(ctx)
         .into_iter()
@@ -127,22 +121,18 @@ pub fn vote_options(ctx: &Ctx) -> Vec<Choice> {
         .collect()
 }
 
-/// Preset announcements from the config (ids translated).
 pub fn announcements(ctx: &Ctx) -> Vec<Choice> {
     config::get(ctx).announcements.into_iter().map(|a| choice(&a, server::announcement_text(ctx, reader(ctx), &a))).collect()
 }
 
-/// CT / T / spectators.
 pub fn teams(ctx: &Ctx) -> Vec<Choice> {
     [(Team::CounterTerrorist, "ct"), (Team::Terrorist, "t"), (Team::Spectator, "spec")].map(|(t, v)| choice(v, ctx.t(reader(ctx), actions::team_key(t), &[]))).to_vec()
 }
 
-/// CT / T (bots).
 pub fn bot_teams(ctx: &Ctx) -> Vec<Choice> {
     teams(ctx).into_iter().take(2).collect()
 }
 
-/// on / off.
 pub fn on_off(ctx: &Ctx) -> Vec<Choice> {
     vec![choice("on", ctx.t(reader(ctx), "choice_on", &[])), choice("off", ctx.t(reader(ctx), "choice_off", &[]))]
 }
@@ -169,35 +159,31 @@ fn records(ctx: &Ctx, kinds: &[Kind]) -> Vec<Choice> {
     out
 }
 
-/// Banned SteamIDs.
 pub fn banned(ctx: &Ctx) -> Vec<Choice> {
     records(ctx, &[Kind::Ban])
 }
 
-/// Muted SteamIDs.
 pub fn muted(ctx: &Ctx) -> Vec<Choice> {
     records(ctx, &[Kind::Mute])
 }
 
-/// Gagged SteamIDs.
 pub fn gagged(ctx: &Ctx) -> Vec<Choice> {
     records(ctx, &[Kind::Gag])
 }
 
-/// Muted or gagged SteamIDs.
 pub fn silenced(ctx: &Ctx) -> Vec<Choice> {
     records(ctx, &[Kind::Mute, Kind::Gag])
 }
 
 /// Loaded plugins (for reload).
 pub fn loaded_plugins(ctx: &Ctx) -> Vec<Choice> {
-    server::list(ctx).into_iter().filter(server::is_loaded).map(|p| choice(&p.key, &p.key)).collect()
+    ctx.plugins().into_iter().filter(server::is_loaded).map(|p| choice(&p.key, &p.key)).collect()
 }
 
 /// Loaded plugins except this one and those others require (for unload).
 pub fn unloadable_plugins(ctx: &Ctx) -> Vec<Choice> {
-    let own = server::own_key(ctx);
-    server::list(ctx)
+    let own = ctx.key();
+    ctx.plugins()
         .into_iter()
         .filter(|p| server::is_loaded(p) && p.key != own && p.required_by.is_empty())
         .map(|p| choice(&p.key, &p.key))
@@ -206,19 +192,19 @@ pub fn unloadable_plugins(ctx: &Ctx) -> Vec<Choice> {
 
 /// Every plugin csrs knows.
 pub fn all_plugins(ctx: &Ctx) -> Vec<Choice> {
-    server::list(ctx).into_iter().map(|p| choice(&p.key, &p.key)).collect()
+    ctx.plugins().into_iter().map(|p| choice(&p.key, &p.key)).collect()
 }
 
 /// Installed plugins that are not loaded.
 pub fn installed_plugins(ctx: &Ctx) -> Vec<Choice> {
-    server::list(ctx).into_iter().filter(|p| !server::is_loaded(p)).map(|p| choice(&p.key, &p.key)).collect()
+    ctx.plugins().into_iter().filter(|p| !server::is_loaded(p)).map(|p| choice(&p.key, &p.key)).collect()
 }
 
 /// SteamIDs for a lift (unban, unmute...): a SteamID, connected players, or the
 /// unique record whose saved name contains the text.
 pub fn record_sids(ctx: &Ctx, kind: Kind, arg: &str) -> Result<Vec<u64>, String> {
     let arg = arg.trim();
-    if let Some(sid) = util::parse_steamid(arg) {
+    if let Some(SteamId(sid)) = SteamId::from_text(arg) {
         return Ok(vec![sid]);
     }
     if let Ok(v) = actions::targets(ctx, arg) {

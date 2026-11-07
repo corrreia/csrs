@@ -248,6 +248,14 @@ choice_remove = "Tirar"
 ok_vote_shown = "A votação de mapa está no teu ecrã."
 admin_commands = "Comandos de administração: !players !kick !ban !mute !gag !slay !team !map !mapvote !bans !adminlog (o !help mostra todos)."
 
+# Grupos de ações (a página Comandos)
+"group.players" = "Jogadores"
+"group.punishments" = "Bans e silêncios"
+"group.maps" = "Mapas"
+"group.server" = "Servidor"
+"group.plugins" = "Plugins"
+"group.permissions" = "Permissões"
+
 # --- ações: títulos, resumos, confirmações, parâmetros ---
 "action.players" = "Jogadores"
 "action.players.summary" = "Todos os que estão no servidor; abre um jogador para veres o que lhe podes fazer."

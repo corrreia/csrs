@@ -74,8 +74,13 @@ pub fn start_timers(ctx: &Ctx) {
     if ctx.kv().get::<TimerId>(K).is_some() {
         return;
     }
-    if let Ok(id) = ctx.schedule_every(Duration::from_secs(15), "admin_expire", &()) {
-        let _ = ctx.kv().set(K, &id);
+    match ctx.schedule_every(Duration::from_secs(15), "admin_expire", &()) {
+        Ok(id) => {
+            if let Err(e) = ctx.kv().set(K, &id) {
+                warn!("expiry timer: {}", e.message());
+            }
+        }
+        Err(e) => warn!("expiry timer: {}", e.message()),
     }
 }
 
@@ -100,7 +105,6 @@ fn gag_filter(ctx: &Ctx, args: &Args) -> HookResult {
     tell(ctx, p, "you_are_gagged", &[("time", s(left_text(ctx, Some(p), &rec))), ("reason", s(reason))]);
     HookResult::Handled
 }
-
 
 #[command_listener("say")]
 fn admin_say(ctx: &mut Ctx, args: Args) -> HookResult {

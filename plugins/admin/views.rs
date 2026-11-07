@@ -4,7 +4,7 @@
 //! `!menu` whose buttons run the actions with the player filled in, and
 //! `GET /api/admin/<name>` (rows carry machine-readable fields).
 
-use csrs::action::{Link, Rest, Row, View};
+use csrs::action::{Link, Rest, Row, SteamId, View};
 use csrs::prelude::*;
 use csrs::ui::Tone;
 
@@ -14,7 +14,7 @@ use crate::store::{self, Kind, LogEntry};
 use crate::{groups, server, util};
 
 fn t(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(ctx.caller().player(), key, args)
+    ctx.tr(key, args)
 }
 
 /// An action's (translated) title, for buttons that run it.
@@ -36,15 +36,6 @@ pub fn team_rank(t: Team) -> u8 {
     }
 }
 
-/// Whether the caller may act on `q` (immunity; `allow_self` for slay/respawn/team).
-fn may_touch(ctx: &Ctx, q: Player, allow_self: bool) -> bool {
-    match ctx.caller().player() {
-        None => true,
-        Some(me) if me == q => allow_self,
-        Some(me) => util::immunity_allows(Some(me.immunity()), q.immunity()),
-    }
-}
-
 /// "muted · gagged · dead".
 fn flags(ctx: &Ctx, q: Player) -> String {
     let sid = q.steamid();
@@ -55,14 +46,14 @@ fn flags(ctx: &Ctx, q: Player) -> String {
     if store::get(ctx, Kind::Gag, sid).is_some() {
         f.push(t(ctx, "ui_flag_gagged", &[]));
     }
-    if !q.is_alive() && matches!(q.team(), Team::Terrorist | Team::CounterTerrorist) {
+    if !q.is_alive() && q.team().is_playing() {
         f.push(t(ctx, "ui_flag_dead", &[]));
     }
     f.join(" · ")
 }
 
 fn id_text(ctx: &Ctx, q: Player) -> String {
-    if q.is_bot() { t(ctx, "ui_bot", &[]) } else { util::steam2(q.steamid()) }
+    if q.is_bot() { t(ctx, "ui_bot", &[]) } else { SteamId(q.steamid()).steam2() }
 }
 
 fn team_text(ctx: &Ctx, team: Team) -> String {
@@ -73,7 +64,7 @@ fn team_text(ctx: &Ctx, team: Team) -> String {
 /// anyone here: the page says who is protected).
 fn find(ctx: &Ctx, raw: &str) -> Option<Player> {
     let raw = raw.trim();
-    if let Some(sid) = util::parse_steamid(raw) {
+    if let Some(SteamId(sid)) = SteamId::from_text(raw) {
         return actions::online(ctx, sid);
     }
     if let Some(slot) = raw.strip_prefix('#').and_then(|n| n.parse::<i32>().ok()) {
@@ -101,7 +92,7 @@ fn players(ctx: &mut Ctx, #[param(title = "Player")] target: Option<Rest>) -> Vi
     let (humans, bots) = server::counts(ctx);
     let rows = all.into_iter().map(|q| {
         let slot = format!("#{}", q.slot);
-        let other = may_touch(ctx, q, false);
+        let other = actions::may_touch(ctx, q, false);
         let mut row = Row::new(q.name())
             .subtitle(format!("{} · {}", team_text(ctx, q.team()), id_text(ctx, q)))
             .meta(flags(ctx, q))
@@ -122,7 +113,7 @@ fn players(ctx: &mut Ctx, #[param(title = "Player")] target: Option<Rest>) -> Vi
         if can(ctx, "admin.mute") && other && !q.is_bot() {
             links.push(Link::new(title_of(ctx, "mute"), "mute", &[&slot]));
         }
-        if can(ctx, "admin.team") && may_touch(ctx, q, true) {
+        if can(ctx, "admin.team") && actions::may_touch(ctx, q, true) {
             links.push(Link::new(title_of(ctx, "team"), "team", &[&slot]));
         }
         for l in links {
@@ -138,10 +129,10 @@ fn player_page(ctx: &Ctx, q: Player) -> View {
     let slot = format!("#{}", q.slot);
     let sid = q.steamid();
     let bot = q.is_bot();
-    let other = may_touch(ctx, q, false);
-    let any = may_touch(ctx, q, true);
+    let other = actions::may_touch(ctx, q, false);
+    let any = actions::may_touch(ctx, q, true);
     let alive = q.is_alive();
-    let playing = matches!(q.team(), Team::Terrorist | Team::CounterTerrorist);
+    let playing = q.team().is_playing();
     let muted = store::get(ctx, Kind::Mute, sid);
     let gagged = store::get(ctx, Kind::Gag, sid);
     let reader = ctx.caller().player();
@@ -293,7 +284,7 @@ fn groups(ctx: &mut Ctx, #[param(title = "Player")] target: Option<One>) -> View
         can(ctx, "admin.perms.any")
     } else {
         match actions::online(ctx, sid) {
-            Some(p) => may_touch(ctx, p, false),
+            Some(p) => actions::may_touch(ctx, p, false),
             None => actions::touch_offline(ctx, sid).is_ok(),
         }
     };
@@ -324,7 +315,7 @@ fn groups(ctx: &mut Ctx, #[param(title = "Player")] target: Option<One>) -> View
 pub fn log_title(ctx: &Ctx, reader: Option<Player>, e: &LogEntry) -> String {
     let target = actions::label(&e.target, e.target_sid);
     let what = match e.action.as_str() {
-        "team" => ctx.t(reader, actions::team_key(actions::parse_team(&e.extra).unwrap_or(Team::None)), &[]),
+        "team" => ctx.t(reader, actions::team_key(Team::parse(&e.extra).unwrap_or(Team::None)), &[]),
         "server" => ctx.t(reader, &format!("srv_{}", e.extra), &[]),
         _ => e.extra.clone(),
     };
@@ -354,12 +345,12 @@ fn adminlog(ctx: &mut Ctx, #[param(title = "How many", default = "20", min = 1, 
     let ctx: &Ctx = ctx;
     let reader = ctx.caller().player();
     let log = store::log(ctx);
-    let now = util::now();
+    let now = csrs::time::unix_now();
     let n = (count.clamp(1, 200) as usize).min(log.len());
     let rows = log.iter().take(n).map(|e| {
         Row::new(log_title(ctx, reader, e))
             .subtitle(log_detail(ctx, reader, e))
-            .meta(format!("{} UTC · {}", util::utc(e.at), t(ctx, "ui_ago", &[("time", &util::fmt_duration(now.saturating_sub(e.at)))])))
+            .meta(format!("{} UTC · {}", util::utc(e.at), t(ctx, "ui_ago", &[("time", &csrs::time::human(now.saturating_sub(e.at)))])))
             .field("at", e.at)
             .field("admin", &e.admin)
             .field("admin_steamid", e.admin_sid)
@@ -380,8 +371,8 @@ fn adminlog(ctx: &mut Ctx, #[param(title = "How many", default = "20", min = 1, 
 #[view(group = "plugins", permission = "admin.plugins", image = "i-settings", title = "Plugins", order = 60)]
 fn pluginlist(ctx: &mut Ctx) -> View {
     let ctx: &Ctx = ctx;
-    let list = server::list(ctx);
-    let own = server::own_key(ctx);
+    let list = ctx.plugins();
+    let own = ctx.key();
     let loaded = list.iter().filter(|p| server::is_loaded(p)).count();
     let n = list.len();
     let rows = list.into_iter().map(|info| {
@@ -427,7 +418,7 @@ fn pluginlist(ctx: &mut Ctx) -> View {
 #[view(group = "plugins", permission = "admin.plugins", image = "i-info", title = "Plugin details", order = 64)]
 fn plugininfo(ctx: &mut Ctx, #[param(title = "Plugin", presets_from = "crate::params::all_plugins")] plugin: String) -> View {
     let ctx: &Ctx = ctx;
-    let Some(p) = server::list(ctx).into_iter().find(|p| p.key == plugin) else {
+    let Some(p) = ctx.plugins().into_iter().find(|p| p.key == plugin) else {
         return View::new(t(ctx, "ui_plugin_unknown", &[("name", &plugin)]));
     };
     let mut rows = Vec::new();
