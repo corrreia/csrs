@@ -55,9 +55,12 @@ fn bind_unix(path: &std::path::Path) -> Result<UnixListener, String> {
     Ok(l)
 }
 
+/// Set to let the supervisor (and so the game) run as root.
+pub const ENV_ALLOW_ROOT: &str = "CSRS_ALLOW_ROOT";
+
 /// `csrs server run`: the supervisor, in the foreground.
 pub fn run(home: Home) -> Result<(), String> {
-    if unsafe { libc::geteuid() } == 0 && std::env::var("CSRS_ALLOW_ROOT").is_err() {
+    if unsafe { libc::geteuid() } == 0 && std::env::var_os(ENV_ALLOW_ROOT).is_none() {
         return Err("refusing to run as root: run the supervisor (and so the game) as an ordinary user (`csrs server systemd` writes a unit with User=)".into());
     }
     let problems = home.cfg.problems();

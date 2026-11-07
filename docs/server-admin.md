@@ -23,7 +23,7 @@ supervisor's `$CSRS_LINK`), it says so in the console and loads no plugins.
 | `instances` | the servers of this home ([below](#several-servers-from-one-install)) and their state |
 | `instance add <name> [--port <n>] [--api <addr:port>]` | another server from the same CS2 install (an `[instances.<name>]` section and its folder) |
 | `check` | csrs.toml, the files, versions, gamedata (every signature checked against the game files) |
-| `run` | the supervisor, in the foreground (systemd runs this) |
+| `run` | the supervisor, in the foreground (systemd runs this; it refuses to run as root unless `CSRS_ALLOW_ROOT` is set) |
 | `status [--json]` | state, map, players, frame time, versions, holds, planned restarts, plugins, last crash |
 | `start` / `stop [reason]` | start or stop the game (a stopped server stays stopped until `start` or `restart`: across supervisor restarts, updates, upgrades and scheduled restarts; during a CS2 update both wait for it to finish) |
 | `reload` | restart the supervisor itself (a new `csrs` binary, a changed csrs.toml): the game keeps running |
