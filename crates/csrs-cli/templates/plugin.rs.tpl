@@ -2,7 +2,7 @@
 //!
 //! `csrs test` runs the tests at the bottom against a fake server, `csrs
 //! check` checks the manifest and the code, `csrs build` makes a `.so` to
-//! share. Or copy this folder into the server's `addons/csrs/plugins/`: it
+//! share. Or copy {{this}} into the server's `addons/csrs/plugins/`: it
 //! is compiled there and hot-reloads when you save.
 use csrs::action::Outcome;
 use csrs::prelude::*;
@@ -15,10 +15,10 @@ permissions! {
 }
 
 /// {{title}} settings.
-// `config.toml` in the plugin folder holds the starting values (made from
-// `Default` with these doc comments). `announce` is also the console variable
-// `crs_{{ident}}_announce`, for server.cfg and the console: a value set there
-// lasts until restart (`cr_settings {{name}} save` writes it to config.toml).
+// {{config}} holds the starting values (made from `Default` with these doc
+// comments). `announce` is also the console variable `crs_{{ident}}_announce`,
+// for server.cfg and the console: a value set there lasts until restart
+// (`cr_settings {{name}} save` writes it to that file).
 #[derive(Serialize, Deserialize, Config)]
 #[serde(default)]
 struct Settings {

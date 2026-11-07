@@ -17,6 +17,9 @@ pub mod actions;
 /// How a command line is split and the texts of refused commands (with the `serde` feature).
 #[cfg(feature = "serde")]
 pub mod command;
+/// Chat colour codes and `{tags}` (with the `serde` feature).
+#[cfg(feature = "serde")]
+pub mod colors;
 /// Custom HUD clicks: the client's message and its decoding (with the `serde` feature).
 #[cfg(feature = "serde")]
 pub mod hud;
@@ -220,12 +223,15 @@ const _: () = {
     assert!(core::mem::offset_of!(TraceResult, did_hit) == 77);
 };
 
+/// Entity indexes a `TransmitList` bit set covers (`CBitVec<16384>`).
+pub const TRANSMIT_ENTITIES: usize = 16384;
+
 /// Argument of CheckTransmit handlers.
 #[repr(C)]
 pub struct TransmitList {
     pub count: usize,
     pub slots: *const i32,
-    /// Each points at a `CBitVec<16384>` (512 `u32` words) indexed by entity index.
+    /// Each points at a `CBitVec<TRANSMIT_ENTITIES>` (512 `u32` words) indexed by entity index.
     pub bitvecs: *const *mut u32,
 }
 

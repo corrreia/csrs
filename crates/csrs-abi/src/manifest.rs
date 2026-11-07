@@ -40,6 +40,21 @@ pub const MANIFEST_SYMBOL: &[u8] = b"csrs_plugin_manifest\0";
 /// built (`Build::text`).
 pub const BUILD_SYMBOL: &[u8] = b"csrs_plugin_build\0";
 
+/// Environment of a plugin's tests under `csrs test`: the plugin's folder
+/// (its `lang/`, data files) and its key. The fake server (`csrs::testing`)
+/// reads them.
+pub const ENV_PLUGIN_DIR: &str = "CSRS_PLUGIN_DIR";
+pub const ENV_PLUGIN_KEY: &str = "CSRS_PLUGIN_KEY";
+
+/// A plugin's id from its file or folder name: the name without its
+/// extension (`ranks`, `hello.rs` → `hello`).
+pub fn plugin_key_of(file_name: &str) -> &str {
+    match file_name.rfind('.') {
+        Some(i) if i > 0 => &file_name[..i],
+        _ => file_name,
+    }
+}
+
 /// Number of functions in a `HostApi` of `size` bytes: grows by one with each
 /// function added, so it tells how recent the SDK a plugin was built with is.
 /// It counts pointer-sized fields after `log`, so every field appended to
@@ -277,6 +292,14 @@ mod status {
 #[cfg(all(test, feature = "serde"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_of_names() {
+        assert_eq!(plugin_key_of("ranks"), "ranks");
+        assert_eq!(plugin_key_of("hello.rs"), "hello");
+        assert_eq!(plugin_key_of("hello.so"), "hello");
+        assert_eq!(plugin_key_of(".hidden"), ".hidden");
+    }
 
     #[test]
     fn build_info() {

@@ -352,7 +352,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let mut v = Vec::new();
     if !active(ctx) {
         // A game mode, for whoever may start it; not while another mode is busy (a match being played).
-        if modes::busy(ctx, &ctx.key()).is_none() {
+        if modes::busy(ctx).is_none() {
             v.push(MenuEntry::action(t("ui_hub_start", &[]), "executes").id("executes").subtitle(t("ui_hub_start_sub", &[])).icon("bomb_c4").mode().order(12));
         }
     } else {

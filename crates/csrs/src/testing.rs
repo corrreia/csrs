@@ -150,7 +150,7 @@ struct State {
     tick: i32,
     map: String,
     plugin_dir: PathBuf,
-    /// The plugin's id (`csrs test` sets CSRS_PLUGIN_KEY): names its console variables.
+    /// The plugin's id (`csrs test` sets `ENV_PLUGIN_KEY`): names its console variables.
     key: String,
     temp: PathBuf,
     exports: HashMap<(String, String), Export>,
@@ -216,12 +216,15 @@ impl TestServer {
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp = std::env::temp_dir().join(format!("csrs-test-{}-{n}", std::process::id()));
         let _ = std::fs::create_dir_all(temp.join("data"));
-        // The plugin's own folder (lang/, gamedata.json...): `csrs test` says where it is.
-        let plugin_dir = std::env::var_os("CSRS_PLUGIN_DIR")
+        // The plugin's own folder (lang/, gamedata.json...) and key: `csrs test`
+        // says; under plain `cargo test`, the package's folder and its name.
+        let plugin_dir = std::env::var_os(csrs_abi::manifest::ENV_PLUGIN_DIR)
             .or_else(|| std::env::var_os("CARGO_MANIFEST_DIR"))
             .map(PathBuf::from)
             .unwrap_or_else(|| temp.clone());
-        let key = std::env::var("CSRS_PLUGIN_KEY").unwrap_or_else(|_| "plugin".into());
+        let key = std::env::var(csrs_abi::manifest::ENV_PLUGIN_KEY).unwrap_or_else(|_| {
+            plugin_dir.file_name().and_then(|n| n.to_str()).map_or("plugin", csrs_abi::manifest::plugin_key_of).to_string()
+        });
         let api = host_api(capabilities.as_deref());
         *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State {
             players: (0..MAX_PLAYERS).map(|_| None).collect(),
@@ -416,13 +419,16 @@ impl TestServer {
         seen()
     }
 
-    /// Runs an `#[action]` or `#[view]` as `p` (permission checked, like the menu
-    /// and chat), with its arguments as typed: `t.action(p, "give", &["#2", "100"])`.
+    /// Runs an `#[action]` or `#[view]` as `p` from the UI, with its arguments
+    /// as typed: `t.action(p, "give", &["#2", "100"])`. Checked as csrs checks
+    /// it: hidden in the UI, the permission, and for an action that starts a
+    /// game mode, another mode busy or running (see `mock_export`).
     pub fn action(&self, p: Player, name: &str, args: &[&str]) -> Outcome {
         self.run_action(p.slot, name, args)
     }
 
-    /// Runs an action as the console / HTTP API (no permission checks).
+    /// Runs an action as the server console (no permission checks; refused
+    /// where it is hidden on the console, and by the mode gate).
     pub fn console_action(&self, name: &str, args: &[&str]) -> Outcome {
         self.run_action(-1, name, args)
     }
@@ -434,7 +440,7 @@ impl TestServer {
         let code = unsafe {
             private::run_handler(&mut call, |ctx, _| {
                 let surface = if slot >= 0 { csrs_abi::actions::SURFACE_UI } else { csrs_abi::actions::SURFACE_CONSOLE };
-                out = Some(crate::action::run_permitted(ctx, name, args, surface).0);
+                out = Some(crate::action::run_gated(ctx, name, args, surface).0);
                 Ok(HOOK_CONTINUE)
             })
         };
@@ -555,7 +561,7 @@ impl TestServer {
         with(|s| s.printed.iter().filter(|x| sees(s, x, p.slot)).map(|x| x.text.clone()).collect())
     }
 
-    /// The plugin's log lines (`ctx.log`, errors), as "level: text".
+    /// The plugin's log lines (`info!`, `warn!`, errors), as "level: text".
     pub fn logs(&self) -> Vec<String> {
         with(|s| s.logs.clone())
     }
@@ -1692,14 +1698,31 @@ mod tests {
     #[test]
     fn mocked_plugins_are_game_modes_to_csrs_modes() {
         let t = TestServer::start();
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx, "me")), None, "no plugins yet");
+        assert_eq!(t.run(|ctx| crate::modes::busy(ctx)), None, "no plugins yet");
+        t.mock_export(&t.key(), "mode_busy", |_: ()| true);
+        assert_eq!(t.run(|ctx| crate::modes::busy(ctx)), None, "a plugin isn't busy for itself");
         t.mock_export("match", "mode_busy", |_: ()| true);
         t.mock_export("match", "mode_active", |_: ()| true);
         t.mock_export("practice", "mode_busy", |_: ()| false);
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx, "me")).as_deref(), Some("match"));
-        assert_eq!(t.run(|ctx| crate::modes::active(ctx, "me")).as_deref(), Some("match"));
-        assert_eq!(t.run(|ctx| crate::modes::take_over(ctx, "me", "x")), Err("match".into()));
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx, "match")), None, "a plugin isn't busy for itself");
+        assert_eq!(t.run(|ctx| crate::modes::busy(ctx)).as_deref(), Some("match"));
+        assert_eq!(t.run(|ctx| crate::modes::active(ctx)).as_deref(), Some("match"));
+        assert_eq!(t.run(|ctx| crate::modes::take_over(ctx)), Err("match".into()));
+    }
+
+    /// Modes stopped for another get its name as the reason, never nothing.
+    #[test]
+    fn stopped_modes_hear_who_starts() {
+        let t = TestServer::start();
+        let heard = std::sync::Arc::new(Mutex::new(String::new()));
+        let h = heard.clone();
+        t.mock_export("practice", "mode_active", |_: ()| true);
+        t.mock_export("practice", "mode_busy", |_: ()| false);
+        t.mock_export("practice", "mode_stop", move |reason: String| {
+            *h.lock().unwrap() = reason;
+            true
+        });
+        assert_eq!(t.run(|ctx| crate::modes::take_over(ctx)), Ok(()));
+        assert_eq!(*heard.lock().unwrap(), format!("{} is starting", t.key()));
     }
 
     #[test]
@@ -2045,6 +2068,35 @@ mod helper_tests {
     #[crate::action(mode, title = "Start a test mode")]
     fn test_start_mode(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
         crate::action::Outcome::ok("started")
+    }
+
+    #[crate::action(title = "Count to")]
+    fn test_count_to(_ctx: &mut crate::Ctx, n: i32) -> crate::action::Outcome {
+        crate::action::Outcome::ok(n.to_string())
+    }
+
+    /// `t.action` refuses what csrs refuses: hidden in the UI, another mode in the way.
+    #[test]
+    fn test_actions_pass_the_gates() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        assert_eq!(t.action(p, "test_hidden_in_ui", &[]).message, "'test_hidden_in_ui' is not available here");
+        assert!(t.console_action("test_hidden_in_ui", &[]).ok, "only hidden in the UI");
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| true);
+        assert_eq!(t.action(p, "test_start_mode", &[]).message, "other is in progress and can't be stopped now.");
+    }
+
+    /// What an action says about its arguments is in the player's language.
+    #[test]
+    fn argument_errors_are_translated() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        assert_eq!(t.action(p, "test_count_to", &["x"]).message, "<n>: 'x' is not a number");
+        assert_eq!(t.action(p, "test_count_to", &[]).message, "missing <n> (usage: test_count_to <n>)");
+        t.set_language(p, "portuguese");
+        assert_eq!(t.action(p, "test_count_to", &["x"]).message, "<n>: 'x' não é um número");
+        assert_eq!(t.console("test_count_to x"), ["<n>: 'x' is not a number"], "English for the console");
     }
 
     #[crate::command("run_in_place")]

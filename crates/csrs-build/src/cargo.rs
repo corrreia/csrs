@@ -32,6 +32,21 @@ pub fn command(cargo: &Path, sub: &str, manifest: &Path, target_dir: &Path) -> C
     cmd
 }
 
+/// The arguments of a plugin's release build (`cargo build`, the servers'
+/// solo builds and `csrs build`): `--locked` with the plugin's own Cargo.lock.
+pub fn release_args(locked: bool) -> Vec<&'static str> {
+    let mut args = vec!["--release", "--message-format=short"];
+    if locked {
+        args.push("--locked");
+    }
+    args
+}
+
+/// Where a release build in `target_dir` puts the library `lib_file` (`write_package`'s name).
+pub fn release_lib(target_dir: &Path, lib_file: &str) -> PathBuf {
+    target_dir.join("release").join(lib_file)
+}
+
 /// The message when cargo can't be started.
 pub fn not_runnable(cargo: &Path, e: &std::io::Error) -> String {
     format!("could not run {} ({e}); install Rust (rustup, or `csrs server install --rust` on a server) or set [plugins] cargo", cargo.display())

@@ -285,7 +285,7 @@ fn matchmode(ctx: &mut Ctx) -> Outcome {
         return fail(ctx, "match_already_on", &[]);
     }
     // Match mode replaces another game mode, unless that one can't be interrupted.
-    if let Err(busy) = modes::take_over(ctx, &ctx.key(), "match mode starting") {
+    if let Err(busy) = modes::take_over(ctx) {
         return fail(ctx, "mode_busy", &[("plugin", &busy)]);
     }
     set_match_open(ctx, true);

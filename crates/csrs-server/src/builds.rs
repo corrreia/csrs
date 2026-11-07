@@ -404,10 +404,7 @@ fn build_solo(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKi
     let mut locked = package::use_lock(source, kind, &dir)?;
     let output = loop {
         let (mut cargo, cargo_bin) = cargo_command(home, "build", &manifest, &target_dir);
-        cargo.arg("--release").arg("--message-format=short");
-        if locked {
-            cargo.arg("--locked");
-        }
+        cargo.args(csrs_build::cargo::release_args(locked));
         let output = cargo.output().map_err(|e| csrs_build::cargo::not_runnable(&cargo_bin, &e))?;
         if locked && !output.status.success() && csrs_build::cargo::lock_outdated(&String::from_utf8_lossy(&output.stderr)) {
             log("warn", &format!("plugin '{key}': its Cargo.lock doesn't fit its Cargo.toml or this csrs SDK any more; building with the newest compatible versions instead"));
@@ -419,7 +416,7 @@ fn build_solo(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKi
     if !output.status.success() {
         return Err(csrs_build::cargo::errors(&String::from_utf8_lossy(&output.stderr), 40));
     }
-    keep_built(home, key, &target_dir.join("release").join(&lib_file))
+    keep_built(home, key, &csrs_build::cargo::release_lib(&target_dir, &lib_file))
 }
 
 fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender<ToCore>) {

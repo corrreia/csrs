@@ -115,7 +115,8 @@ mod tests {
     /// missing one shows players the key itself).
     #[test]
     fn lang_keys_exist() {
-        let en: std::collections::HashMap<String, String> = toml::from_str(include_str!("../lang/en.toml")).unwrap();
+        let mut en: std::collections::HashMap<String, String> = toml::from_str(csrs_abi::lang::SHARED[0].1).unwrap();
+        en.extend(toml::from_str::<std::collections::HashMap<String, String>>(include_str!("../lang/en.toml")).unwrap());
         let sources = [include_str!("hub.rs"), include_str!("flow.rs"), include_str!("menus.rs"), include_str!("actions.rs"), include_str!("actions/gate.rs")];
         let mut checked = 0;
         for src in sources {

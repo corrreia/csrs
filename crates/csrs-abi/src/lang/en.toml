@@ -1,0 +1,6 @@
+# Words the core and the SDK both say (csrs_abi::lang::SHARED): an action
+# refused before it runs (csrs_abi::actions::Refused) and a game mode in the way.
+action_unavailable = "'{action}' is not available here"
+action_denied = "you don't have access to '{action}' (needs {permission})"
+mode_busy = "{mode} is in progress and can't be stopped now."
+mode_replaced_by = "{this} is starting"

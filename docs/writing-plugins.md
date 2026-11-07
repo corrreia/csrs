@@ -67,9 +67,13 @@ engine (`op` grants `*`, `grant`/`deny` set one node, the plugin's
 capabilities in the plugin's Cargo.toml are enforced (an undeclared call is
 refused and shows in `t.logs()`), a kick disconnects the player once the
 handler is over, per-player data is cleared on disconnect, and requests to the
-supervisor are checked as on a server. `t.key()` is the plugin's id
-(`ctx.key()` in the plugin); `t.set_plugin_dir(dir)` points the plugin's own
-folder (lang/, bundled files) at test files.
+supervisor are checked as on a server. `t.action(p, ..)` runs an action as
+`p` from the UI with csrs's checks (hidden in the UI, the permission, another
+game mode in the way: mock one with `mock_export`), `t.console_action(..)` as
+the console. `t.key()` is the plugin's id (`ctx.key()` in the plugin; the
+folder's name, which `csrs test` passes in `CSRS_PLUGIN_KEY`);
+`t.set_plugin_dir(dir)` points the plugin's own folder (lang/, bundled files)
+at test files.
 
 Every plugin checks its translations the same way, with one call:
 
@@ -81,7 +85,7 @@ fn translations() {
 }
 ```
 
-It reads `lang/*.toml` (flat tables; quote dotted keys), checks that every
+It reads `lang/*.toml` and `lang/*.json` (flat tables; quote dotted keys), checks that every
 language has English's keys and the same `{placeholders}` (only the tags of
 `colors::TAGS` are colours), that every registered action and view has its
 texts (`action.<name>`, `.summary`, `.confirm`, `.<param>`, `group.<group>`)
@@ -196,6 +200,7 @@ remap any command's permission node in `configs/command_overrides.toml`.
 | `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below); `ctx.config_or_default::<T>()` gives the defaults when the file is broken (logged once) |
 | `ctx.files()` | the plugin's own files in its data folder (see below) |
 | `ctx.schedule_in/every(time, "handler", &payload)` | host timers; survive reloads |
+| `ctx.keep_timer(key, ctx.schedule_every(..))` | a timer kept under `key` in `ctx.kv()`: found again after a reload (`kept_timer`), replaced by the next one, cancelled with `cancel_kept_timer` |
 | `ctx.spawn(..)` + `ctx.poster().post("handler", &v)` | background work; joined on unload |
 
 Values are MessagePack-encoded serde types, so a new plugin version can read
@@ -494,12 +499,18 @@ feature switched off in config). `min`/`max` are enforced on every surface.
 `csrs::action::surface()` tells an action where it was run from (`console`,
 `chat`, `ui`, `api`); views can have an intro paragraph (`View::text`).
 `csrs::action::run_action(ctx, "name", &args)` runs one of the plugin's
-actions in place (for a custom window's buttons) with the checks csrs makes:
-the surface it is hidden on, the permission, and the mode gate (an action
-that would replace another running mode opens its form, which asks first).
-`action::run_in_window(ctx, p, "name", &args)` does that for a button of the
-plugin's own window: the message as a toast titled with the action, and true
-when the window should close (the action worked and is `close`).
+actions in place (for a custom window's buttons) with the checks csrs makes,
+in its order (`csrs_abi::actions::check`, with the same texts): the surface
+it is hidden on, the permission, and the mode gate (an action that would
+replace another running mode opens its form, which asks first:
+`Outcome::handed_to_ui`, nothing to show). `action::run_in_window(ctx, p,
+"name", &args)` does that for a button of the plugin's own window: the
+message as a toast titled with the action (`action::title(ctx, p, "name")`),
+and true when the window should close (the action worked and is `close`).
+In a `player_only` action, `ctx.caller().player_only()` is the player (csrs
+refuses the console before it runs). What actions say about bad arguments
+(`'x' is not a number`, `missing <target>`) is the SDK's text in the
+caller's language.
 Translations: `action.<name>`, `action.<name>.summary`, `action.<name>.confirm`,
 `action.<name>.<param>` in the plugin's lang files.
 
@@ -550,9 +561,11 @@ tile there. That keeps it small however many plugins are loaded.
   Stop it and switch to Match?" as a page in the UI, the same command again
   within 15 s in chat or the console, `"replace": true` in the API (409
   otherwise); a busy mode refuses. No plugin needs to know which other modes
-  are installed. `csrs::modes::take_over` is for starts that aren't an action
-  (a mode starting by itself on its maps), `csrs::modes::active` tells which
-  mode runs.
+  are installed. `csrs::modes::take_over(ctx)` is for starts that aren't an
+  action (a mode starting by itself on its maps: the stopped modes hear
+  "<Mode> is starting" as their reason), `csrs::modes::active(ctx)` tells which
+  other mode runs. A `.mode()` tile is left out of the menu while another mode
+  is busy (starting would be refused).
 - **Commands a mode shares with others.** Several plugins may have the same
   command name (`!r` in kz and surf, `!guns` in deathmatch and retakes): it
   goes to the plugin whose mode is running, otherwise to the first one loaded.
@@ -720,7 +733,7 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 
 | Module | For |
 |---|---|
-| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active`; the lifecycle every mode follows: the `active` flag (`is_on`, `set_on`), `map_started` (a running mode applies its settings again `REAPPLY_DELAY` after the map's own configs, or leaves) and `unloading_while_on` |
+| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active`; the lifecycle every mode follows: the `active` flag (`is_on`, `set_on`, `require_on` for its commands), `map_started` (a running mode applies its settings again `REAPPLY_DELAY` after the map's own configs, or leaves), for a mode that starts on its maps `map_ready(ctx, delay, "handler")` then `on_map(..)` in that handler (start, re-apply, leave or nothing; a new map replaces the pending decision), and `unloading_while_on` |
 | `csrs::gamerules` | the running map's game rules (`game_rules`: warmup, freeze time, phases, rounds played, the planted bomb), `in_warmup`, `round_end` reasons and `phase` numbers |
 | `csrs::pawns` | a player's body: the player behind a trigger's activator, a live pawn's position, angles and velocity (`Spot`), teleports, ground / noclip / move types, the player a spectator watches |
 | `csrs::mapfile` | per-map files admins make in game (`<folder>/<map>.toml`): one writer (the newest save wins, a value that can't be written never replaces the file), and `MapData`: the admins' file over the one the plugin ships, cached and read again when either changes, `reset` back to the shipped one |

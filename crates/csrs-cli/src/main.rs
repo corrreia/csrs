@@ -147,10 +147,12 @@ fn new_in(base: &Path, args: &[String]) -> Result<(), String> {
     }
     let title: String = name.split(['-', '_']).filter(|w| !w.is_empty()).map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ");
     let ident = name.replace('-', "_");
-    let fill = |t: &str| t.replace("{{name}}", name).replace("{{ident}}", &ident).replace("{{title}}", &title);
+    let single = a.flag("file");
+    let (this, config) = if single { ("this file", "`configs/plugins/{{name}}.toml` on the server") } else { ("this folder", "`config.toml` in the plugin folder") };
+    let fill = |t: &str| t.replace("{{this}}", this).replace("{{config}}", config).replace("{{name}}", name).replace("{{ident}}", &ident).replace("{{title}}", &title);
     let manifest = fill(include_str!("../templates/Cargo.toml.tpl"));
     let code = fill(include_str!("../templates/plugin.rs.tpl"));
-    if a.flag("file") {
+    if single {
         let file = base.join(format!("{name}.rs"));
         if file.exists() {
             return Err(format!("{} already exists", file.display()));
@@ -242,7 +244,8 @@ fn test(args: &[String]) -> Result<(), String> {
     let (manifest, _) = prepare(&p, &a, &Options { testing: true, ..Options::default() })?;
     // lang/ and other files are read from the plugin's own folder.
     let dir = if p.kind == SourceKind::Folder { p.path.clone() } else { p.path.parent().unwrap_or(Path::new(".")).to_path_buf() };
-    run_cargo("test", &manifest, &[], &a.rest, &[("CSRS_PLUGIN_DIR", dir.as_os_str()), ("CSRS_PLUGIN_KEY", std::ffi::OsStr::new(&p.key))])
+    let env = [(csrs_abi::manifest::ENV_PLUGIN_DIR, dir.as_os_str()), (csrs_abi::manifest::ENV_PLUGIN_KEY, std::ffi::OsStr::new(&p.key))];
+    run_cargo("test", &manifest, &[], &a.rest, &env)
 }
 
 // ---------------------------------------------------------------------------
@@ -293,17 +296,21 @@ fn build(args: &[String]) -> Result<(), String> {
     if a.flag("update") {
         let _ = std::fs::remove_file(pkg_dir.join("Cargo.lock"));
     }
-    let extra: &[&str] = if locked { &["--release", "--message-format=short", "--locked"] } else { &["--release", "--message-format=short"] };
-    run_cargo("build", &manifest, extra, &[], &[]).map_err(|e| if locked { format!("{e} (the plugin's Cargo.lock doesn't fit: `csrs build --update` makes a new one)") } else { e })?;
+    // A lock that doesn't fit fails here (servers build without it instead): the author decides.
+    run_cargo("build", &manifest, &csrs_build::cargo::release_args(locked), &[], &[])
+        .map_err(|e| if locked { format!("{e} (the plugin's Cargo.lock doesn't fit: `csrs build --update` makes a new one)") } else { e })?;
     // Ship the exact versions: servers build with them (`--locked`).
     let mut wrote_lock = false;
     if p.kind == SourceKind::Folder
         && let Ok(lock) = std::fs::read(pkg_dir.join("Cargo.lock"))
         && std::fs::read(p.path.join("Cargo.lock")).ok().as_deref() != Some(lock.as_slice())
     {
-        wrote_lock = std::fs::write(p.path.join("Cargo.lock"), lock).is_ok();
+        match std::fs::write(p.path.join("Cargo.lock"), lock) {
+            Ok(()) => wrote_lock = true,
+            Err(e) => println!("  warning: could not write {}: {e}; servers will build it with the newest compatible versions", p.path.join("Cargo.lock").display()),
+        }
     }
-    let lib = cache_dir().join("target/release").join(&lib_file);
+    let lib = csrs_build::cargo::release_lib(&cache_dir().join("target"), &lib_file);
     let bytes = std::fs::read(&lib).map_err(|e| format!("{}: {e}", lib.display()))?;
 
     let out = PathBuf::from(a.value("out").unwrap_or("dist"));
@@ -371,8 +378,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("hello-x.rs");
         new_in(&dir, &["hello-x".into(), "--file".into()]).unwrap();
-        let block = plugin::manifest_block(&std::fs::read_to_string(&file).unwrap()).unwrap().expect("a ```cargo block");
+        let code = std::fs::read_to_string(&file).unwrap();
+        let block = plugin::manifest_block(&code).unwrap().expect("a ```cargo block");
         assert!(Manifest::parse("hello-x", &block).unwrap().declared);
+        // It has no lang/ folder: every text is written in the code.
+        assert!(!code.contains("ctx.t("), "a translated text is left:\n{code}");
+        assert!(!code.contains("{{") && code.contains("configs/plugins/hello-x.toml") && code.contains("this file"), "{code}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

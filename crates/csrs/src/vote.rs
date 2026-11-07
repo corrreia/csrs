@@ -36,8 +36,8 @@ use crate::rng::Rng;
 use crate::ui::{self, Accent, Prompt, Tone};
 use crate::{Ctx, Player, TimerId};
 
-/// Most options a vote shows (the prompt has room for 5).
-pub const MAX_OPTIONS: usize = 5;
+/// Most options a vote shows (what the prompt has room for).
+pub const MAX_OPTIONS: usize = csrs_abi::ui::PROMPT_OPTIONS;
 
 /// Votes per option (`choices` = the option each voter picked; out of range is ignored).
 pub fn tally(options: usize, choices: impl IntoIterator<Item = usize>) -> Vec<usize> {

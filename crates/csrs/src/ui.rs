@@ -1143,7 +1143,8 @@ impl MenuEntry {
         self.0.folder = name.into();
         self
     }
-    /// This tile starts a game mode: the `"modes"` folder ("Game mode").
+    /// This tile starts a game mode: the `"modes"` folder ("Game mode"). It is
+    /// left out while another mode is busy (starting one would be refused).
     pub fn mode(self) -> MenuEntry {
         self.folder(MODES)
     }
@@ -1151,7 +1152,9 @@ impl MenuEntry {
 
 #[doc(hidden)]
 pub fn __encode_entries(entries: Vec<MenuEntry>) -> Vec<spec::MenuEntry> {
-    entries.into_iter().map(|e| e.0).collect()
+    let starts_mode = |e: &MenuEntry| e.0.folder == MODES;
+    let shown = !entries.iter().any(starts_mode) || crate::modes::can_start();
+    entries.into_iter().filter(|e| shown || !starts_mode(e)).map(|e| e.0).collect()
 }
 
 #[cfg(test)]

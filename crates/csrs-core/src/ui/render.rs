@@ -23,7 +23,7 @@ use crate::{blocks, caption, ffi};
 pub use crate::state::HOST;
 /// Root panel that carries every dialog variable.
 const ROOT: &str = "ui";
-use csrs_abi::hud::LAYOUT_CLASSNAME as HUD_LAYOUT_CLASS;
+use csrs_abi::hud::{LAYOUT_CLASSNAME as HUD_LAYOUT_CLASS, to_packed};
 
 #[derive(Default, Clone)]
 struct Owned<T> {
@@ -1190,13 +1190,6 @@ pub fn click(slot: i32, layout_handle: Option<u32>, button: &str) -> Option<Clic
 /// The kit's entity as clients name it in their clicks.
 pub fn entity_packed() -> Option<u32> {
     with(|u| u.entity).map(to_packed)
-}
-
-/// Entity handles travel in net messages "packed" (CEntityHandle::ToPackedInt):
-/// index in the low 14 bits, the low 10 bits of the serial above. Our handles are
-/// the full form (15-bit index, serial above).
-fn to_packed(handle: u32) -> u32 {
-    (handle & 0x7FFF) | (((handle >> 15) & 0x3FF) << 14)
 }
 
 fn packed_matches(packed: u32, handle: u32) -> bool {

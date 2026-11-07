@@ -1,12 +1,28 @@
 # Os textos do próprio SDK: o menu de armas (csrs::guns), os tipos de ronda
-# (weapons::alloc::RoundType::key) e as recusas de ações (csrs::action).
-# O lang/pt.toml de um plugin substitui qualquer um destes.
+# (weapons::alloc::RoundType::key), o que uma ação diz dos argumentos e as
+# recusas (csrs::action) e os padrões de alvos (Ctx::targets). As palavras que
+# o core também diz estão em csrs_abi::lang::SHARED. O lang/pt.toml de um
+# plugin substitui qualquer um destes.
 
-# Ações corridas no sítio (csrs::action::run_action), como o csrs as diz
-action_unavailable = "'{action}' não está disponível aqui"
-action_denied = "não tens acesso a '{action}' (precisa de {permission})"
-action_mode_busy = "{mode} está a decorrer e não pode ser parado agora."
+# Ações (csrs::action)
+action_none = "não há a ação '{action}'"
+action_players_only = "'{action}' só pode ser usada por jogadores"
 action_mode_running = "{mode} está a decorrer: começa isto pelo menu, que pergunta antes de o parar."
+action_arg_missing = "falta <{param}> (uso: {usage})"
+action_arg_choices = "<{param}> tem de ser um de: {choices}"
+action_arg_between = "<{param}> tem de estar entre {min} e {max}"
+action_arg_at_least = "<{param}> tem de ser pelo menos {min}"
+action_arg_at_most = "<{param}> tem de ser no máximo {max}"
+action_arg_bad = "<{param}>: {error}"
+action_arg_number = "'{value}' não é um número"
+action_arg_yes_no = "'{value}' não é sim/não"
+action_arg_duration = "'{value}' não é uma duração (30m, 2h, 7d, perm)"
+action_arg_one_player = "'{value}' corresponde a {n} jogadores; sê mais específico"
+action_arg_no_steamid = "{name} não tem SteamID (bot?)"
+
+# Padrões de alvos (Ctx::targets)
+targets_no_match = "nenhum jogador corresponde a '{pattern}'"
+targets_immune = "não podes escolher '{pattern}' (imunidade)"
 
 # Tipos de ronda
 round_pistol = "Ronda de pistolas"

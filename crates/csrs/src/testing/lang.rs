@@ -29,27 +29,31 @@ pub struct Lang {
 }
 
 impl Lang {
-    /// Reads `lang/*.toml` in the plugin's folder.
+    /// Reads the `lang/` folder of the plugin's folder.
     ///
     /// # Panics
-    /// Without `lang/en.toml`, or with a file that isn't a flat table of texts.
+    /// Without an English file, or with a file that isn't a flat table of texts.
     pub fn of(t: &TestServer) -> Lang {
         Lang::read(&t.run(|ctx| ctx.plugin_dir()).join("lang"))
     }
 
-    /// Reads the `*.toml` files of a folder (see [`Lang::of`]).
+    /// Reads the `*.toml` and `*.json` files of a folder, as `csrs::i18n`
+    /// loads them (see [`Lang::of`]).
     pub fn read(dir: &Path) -> Lang {
         let mut languages = Vec::new();
         let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "toml")) {
+        for path in entries.flatten().map(|e| e.path()) {
+            let Some(ext) = path.extension().and_then(|x| x.to_str()).filter(|x| ["toml", "json"].contains(x)) else { continue };
             let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let table: BTreeMap<String, String> =
-                toml::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat table of texts (quote dotted keys): {e}", path.display()));
+            let table: BTreeMap<String, String> = match ext {
+                "toml" => toml::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat table of texts (quote dotted keys): {e}", path.display())),
+                _ => serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat object of texts: {e}", path.display())),
+            };
             languages.push((name, table));
         }
         languages.sort_by_key(|(name, _)| (name != "en", name.clone()));
-        assert!(languages.first().is_some_and(|(n, _)| n == "en"), "{}: no en.toml", dir.display());
+        assert!(languages.first().is_some_and(|(n, _)| n == "en"), "{}: no en.toml or en.json", dir.display());
         Lang { languages }
     }
 
@@ -134,7 +138,7 @@ impl Lang {
 
 /// The `{names}` in a text that aren't colour tags.
 pub fn placeholders(text: &str) -> BTreeSet<String> {
-    text.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !crate::colors::is_tag(p)).collect()
+    csrs_abi::lang::placeholders(text).into_iter().map(str::to_string).collect()
 }
 
 /// Every check above at once: panics listing every problem.
@@ -183,6 +187,13 @@ mod tests {
         let lang = Lang::read(&dir);
         let src = r#"ctx.tell(p, "msg_hi", &[]); ctx.tell(p, "msg_gone", &[]); let k = "msg_"; ctx.tr("round_full", &[]); "Msg_Not_A_Key""#;
         assert_eq!(lang.unknown_keys_in(&[src], &["msg_", "round_"]), ["en: missing msg_gone (used in the sources)"], "the SDK's own texts count");
+    }
+
+    #[test]
+    fn json_files_count_too() {
+        let lang = Lang::read(&lang_dir(&[("en.json", r#"{"hi": "Hi {name}"}"#), ("pt.toml", "hi = \"Olá {name}\"\n")]));
+        assert_eq!(lang.languages.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["en", "pt"]);
+        assert!(lang.parity_problems().is_empty());
     }
 
     #[test]

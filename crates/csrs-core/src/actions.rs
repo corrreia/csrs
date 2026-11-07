@@ -117,11 +117,8 @@ pub fn run(plugin: &str, action: &str, args: Vec<String>, slot: i32, surface: &s
     let Some(spec) = spec(plugin, action, slot) else {
         return refuse("action_unknown", &[("plugin", plugin), ("action", action)]);
     };
-    if spec.hidden_on(surface) {
-        return refuse("action_unavailable", &[("action", action)]);
-    }
-    if !allowed(slot, &spec) {
-        return refuse("action_denied", &[("action", action), ("permission", &spec.permission)]);
+    if let Err(r) = csrs_abi::actions::check(&spec, surface, allowed(slot, &spec)) {
+        return refuse(r.text_key(), &r.args(action));
     }
     if let Err(refused) = gate::gate_or_ask(plugin, &spec, slot, surface) {
         return refused;
@@ -160,21 +157,7 @@ pub fn fill(template: &str, spec: &ActionSpec, shown: &[String]) -> String {
 
 /// An outcome's message without its `{green}`-style chat colour tags (messages
 /// are written for chat; the UI and the API show them plain).
-pub fn strip_colors(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(i) = rest.find('{') {
-        out += &rest[..i];
-        match rest[i..].find('}') {
-            Some(j) if rest[i + 1..i + j].chars().all(|c| c.is_ascii_alphabetic() || c == '_') && j > 1 => rest = &rest[i + j + 1..],
-            _ => {
-                out.push('{');
-                rest = &rest[i + 1..];
-            }
-        }
-    }
-    out + rest
-}
+pub use csrs_abi::colors::strip as strip_colors;
 
 #[cfg(test)]
 mod tests {

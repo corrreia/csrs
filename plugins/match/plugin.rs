@@ -324,7 +324,7 @@ pub(crate) fn set_match_open(ctx: &Ctx, open: bool) {
 
 /// The game mode running instead of match mode, by title.
 fn other_mode(ctx: &Ctx) -> Option<String> {
-    let key = modes::active(ctx, &ctx.key())?;
+    let key = modes::active(ctx)?;
     Some(ctx.plugins().into_iter().find(|p| p.key == key).map(|p| p.name).filter(|n| !n.is_empty()).unwrap_or(key))
 }
 
@@ -336,7 +336,7 @@ pub(crate) fn other_mode_blocks(ctx: &Ctx) -> Option<Outcome> {
 
 /// The match is starting: every other game mode ends (`csrs::modes`).
 fn stop_other_modes(ctx: &Ctx) {
-    modes::stop_others(ctx, &ctx.key(), "match starting");
+    modes::stop_others(ctx);
 }
 
 /// The series is kept on disk, match mode in memory: after a restart or a hot
