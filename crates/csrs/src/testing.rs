@@ -1558,7 +1558,6 @@ static TEST_API: HostApi = HostApi {
 // Like the server: a function of a capability the plugin didn't declare is
 // refused and logged once per function.
 
-/// Logs a refused call, once per function.
 fn refused_in(st: &mut State, capability: &str, function: &str) {
     let line = format!("warning: {}", csrs_abi::manifest::refused_text(function, capability));
     if !st.logs.contains(&line) {

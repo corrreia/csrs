@@ -270,7 +270,8 @@ pub fn export_reply<T: serde::Serialize, E: Into<Error>>(call: &RawCall, value: 
     Ok(HOOK_CONTINUE)
 }
 
-/// Builds handler arguments from the raw call.
+/// A handler parameter the macros make from the raw call (`Args`, `Event`, a
+/// typed event, `Entity`...).
 pub trait FromCall: Sized {
     fn from_call(call: &RawCall) -> Result<Self, Error>;
 }

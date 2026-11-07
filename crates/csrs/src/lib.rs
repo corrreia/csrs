@@ -1376,7 +1376,6 @@ impl<'a> Ctx<'a> {
         let p = unsafe { (host().gamedata_address)(Str::new(name)) };
         (!p.is_null()).then_some(p)
     }
-    /// Iterates all active entities.
     pub fn entities(&self) -> impl Iterator<Item = Entity> + use<> {
         entity::EntityIter { cursor: std::ptr::null_mut(), started: false }
     }
