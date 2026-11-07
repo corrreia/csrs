@@ -78,8 +78,10 @@ hands out weapons for the round type.
   sits you out. Waiting players are told their place in chat every round.
 - **Points.** Kills, headshots, assists, the defuse and round wins give
   points each round (`points_*`): they decide which CTs move to T.
-- **Server settings.** `cfg/retakes.cfg` runs when retakes starts and
-  `cfg/retakes_exit.cfg` when it ends, so admins can edit both.
+- **Server settings.** `cfg/retakes.cfg` runs when retakes starts (and again
+  after a map change) and `cfg/retakes_exit.cfg` when it ends: it puts back
+  everything the enter cfg changed, with competitive values. Admins can edit
+  both.
 - **Game modes.** The start tile is in the shared **Game mode** folder, and
   it is hidden while another mode is busy (a match being played).
   `!retakes` is a mode action (`csrs::modes`): if another mode is running,
@@ -214,16 +216,18 @@ commit, the maps with their spawn counts, and how the format was converted.
   `mode_stop`, `is_active`) and tests.
 - `actions.rs`: actions, views, menu tiles and the `jointeam` listener.
 - `round.rs`: the round flow, planting, points and the site badge.
-- `state.rs`: the session, the spawn cache (data folder first, then the
-  bundled `spawns/`) and messages.
+- `state.rs`: the session and the map's spawns (`csrs::mapfile::MapData`:
+  the data folder's file first, then the bundled `spawns/`).
 - `spawns/`: the bundled spawn files and their `SOURCES.md`.
 - `settings.rs`: `config.toml`.
 - `stats.rs`: points (this round's decide who moves to T).
 
-What other modes need too comes from the SDK: `csrs::teams` (the roster:
-playing, queue, watching; T:CT ratio, the rotation and scramble, team moves,
-the `jointeam` decision), `csrs::spawns` (per-map spawn files, distribution,
-teleport, editor markers), `csrs::weapons` (round types and the allocation
+What other modes need too comes from the SDK: `csrs::bombmode` (the round
+flow it shares with executes: the lineup of players and queue, the rotation
+before each round, the `jointeam` decision, placing and equipping players,
+the site badge), `csrs::teams` (the roster, T:CT ratio, rotation and
+scramble, team moves), `csrs::spawns` and `csrs::mapfile` (per-map spawn
+files over the bundled ones, distribution, teleport, editor markers), `csrs::weapons` (round types and the allocation
 table in `weapons::alloc`, preferences, giving loadouts, weapon names),
 `csrs::rng` and `csrs::cfgfile`. Spawn files written by earlier versions load
 unchanged.
