@@ -265,7 +265,9 @@ pub fn import_old(home: &Home, old: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 pub fn temp_home(tag: &str) -> Home {
-    let root = std::env::temp_dir().join(format!("csrs-home-{tag}-{}", std::process::id()));
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("csrs-home-{tag}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     init(&root, None, None).unwrap();
     Home::load(&root).unwrap()
