@@ -475,8 +475,8 @@ fn step(slot: i32) {
         kind::PLAYER | kind::PLAYERS | kind::STEAMID => {
             let players: Vec<_> = online().into_iter().filter(|(_, _, bot, _)| p.kind != kind::STEAMID || !bot).collect();
             if p.kind == kind::PLAYERS {
-                // The selectors `Ctx::targets` reads in the SDK.
-                for (v, name) in [("@all", l.t("everyone")), ("@ct", l.t("team_ct")), ("@t", l.t("team_t")), ("@humans", l.t("humans")), ("@bots", l.t("bots"))] {
+                use csrs_abi::actions::target;
+                for (v, name) in [(target::ALL, l.t("everyone")), (target::CT, l.t("team_ct")), (target::T, l.t("team_t")), (target::HUMANS, l.t("humans")), (target::BOTS, l.t("bots"))] {
                     w.chips.push(Tab { label: name.clone(), active: false, action: Some(pick(v, &name)) });
                 }
             }

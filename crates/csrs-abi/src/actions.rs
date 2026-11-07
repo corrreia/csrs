@@ -92,6 +92,23 @@ pub mod kind {
     pub const CHOICE: &str = "choice";
 }
 
+/// What a `kind::PLAYERS` argument may name besides `#<slot>` and part of a
+/// name (`Ctx::targets` in the SDK).
+pub mod target {
+    pub const ALL: &str = "@all";
+    pub const BOTS: &str = "@bots";
+    pub const HUMANS: &str = "@humans";
+    pub const ALIVE: &str = "@alive";
+    pub const DEAD: &str = "@dead";
+    pub const CT: &str = "@ct";
+    pub const T: &str = "@t";
+    /// The caller.
+    pub const ME: &str = "@me";
+    pub const SELECTORS: [&str; 8] = [ALL, BOTS, HUMANS, ALIVE, DEAD, CT, T, ME];
+    /// Before a slot number: `#3`.
+    pub const SLOT: char = '#';
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Choice {

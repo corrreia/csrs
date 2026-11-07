@@ -173,14 +173,15 @@ fn param_schema(p: &csrs_abi::actions::ParamSpec) -> Value {
         kind::BOOL => json!({"type": "boolean"}),
         _ => json!({"type": "string"}),
     };
+    use csrs_abi::actions::target;
     let desc = match p.kind.as_str() {
-        kind::PLAYER => "an online player: #slot, name or @me",
-        kind::PLAYERS => "players: #slot, name, @all, @ct, @t, @humans, @bots",
-        kind::STEAMID => "SteamID64, STEAM_X:Y:Z, [U:1:N] or an online player",
-        kind::DURATION => "30m, 2h, 7d, 1d12h or perm",
-        _ => "",
+        kind::PLAYER => format!("an online player: {}slot, name or {}", target::SLOT, target::ME),
+        kind::PLAYERS => format!("players: {}slot, name, {}", target::SLOT, target::SELECTORS.join(", ")),
+        kind::STEAMID => "SteamID64, STEAM_X:Y:Z, [U:1:N] or an online player".into(),
+        kind::DURATION => "30m, 2h, 7d, 1d12h or perm".into(),
+        _ => String::new(),
     };
-    let text = [p.title.as_str(), p.description.as_str(), desc].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" — ");
+    let text = [p.title.as_str(), p.description.as_str(), desc.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" — ");
     s["description"] = Value::String(text);
     if !p.choices.is_empty() {
         s["enum"] = json!(p.choices.iter().map(|c| &c.value).collect::<Vec<_>>());
