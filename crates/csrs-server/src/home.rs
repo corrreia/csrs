@@ -37,7 +37,7 @@ pub fn locate(explicit: Option<&str>) -> PathBuf {
     if let Some(h) = explicit {
         return absolute(Path::new(h));
     }
-    if let Ok(h) = std::env::var("CSRS_HOME")
+    if let Ok(h) = std::env::var(crate::ENV_HOME)
         && !h.is_empty()
     {
         return absolute(Path::new(&h));

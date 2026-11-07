@@ -37,7 +37,7 @@ supervisor's `$CSRS_LINK`), it says so in the console and loads no plugins.
 | `upgrade --from <dir\|.tar.gz> [--when now\|empty\|free]` | install a csrs package; the server restarts with it (when: `[updates.csrs]` unless given) |
 | `rollback` | back to the previous csrs version |
 | `plugins [build <name>]` | plugin builds and their errors; build one again |
-| `backup` | back up now |
+| `backup` | back up now (refused with `[backups] enabled = false`) |
 | `crashes [clear]` | the crash history, quarantined plugins, safe mode; `clear` forgets it (the next start is normal again) |
 | `quarantine release <plugin>` | let a quarantined plugin load again |
 | `hold <id> <reason>` / `release <id>` | delay planned restarts / stop delaying them |
@@ -464,8 +464,8 @@ Failed writes are logged. Likewise a `permissions.toml` that can't be read is
 never written over: `cr_perms` changes aren't saved until it reads again
 (fix it, then `cr_perms reload`).
 
-The supervisor backs up every day at `[backups] daily` (and on
-`csrs server backup`): `instances/main/backups/<YYYYMMDD>/` gets every
+With `[backups] enabled` (the default) the supervisor backs up every day at
+`[backups] daily` (and on `csrs server backup`): `instances/main/backups/<YYYYMMDD>/` gets every
 plugin's `store.json` and `config.toml`, `permissions.toml` and the other
 configs, the instance's cfg files and csrs.toml; `keep_days` (7) are kept.
 
