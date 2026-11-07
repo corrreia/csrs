@@ -73,7 +73,8 @@ lost in a crash, and keeps running while the game is down.
 cargo build -p csrs-core && cargo test -p csrs-core           # the core
 cargo test -p csrs-server --test supervisor                    # supervisor end to end, with fakegame
 cargo test -p csrs-abi --features serde                        # the ABI crate alone (its modules are behind features)
-cargo test --workspace                                         # everything (tools/ci.sh is what CI runs)
+cargo test --workspace                                         # every crate (tools/ci.sh is what CI runs)
+cargo test -p csrs --features testing                          # the SDK's fake-server tests (not in --workspace)
 make                                                           # csrs.so + package (needs the third_party submodules)
 ```
 
