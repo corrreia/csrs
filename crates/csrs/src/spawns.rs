@@ -702,6 +702,36 @@ pub fn team_spawns(ctx: &Ctx, team: Team, include_disabled: bool) -> Vec<Spot> {
     }
 }
 
+/// A team's competitive spawns: the enabled ones with the lowest `priority`
+/// value (where the game puts a 5v5 team), by entity index.
+pub fn competitive_spawns(ctx: &Ctx, team: Team) -> Vec<Spot> {
+    let (class, spot_team) = match team {
+        Team::Terrorist => (T_CLASS, SpotTeam::T),
+        Team::CounterTerrorist => (CT_CLASS, SpotTeam::Ct),
+        _ => return Vec::new(),
+    };
+    let mut found: Vec<(i32, i32, Spot)> = ctx
+        .entities_by_class(class)
+        .into_iter()
+        .filter_map(|e| {
+            // SAFETY: team spawn classes are SpawnPoint entities.
+            let sp = unsafe { SpawnPoint::from_entity(e) };
+            if !sp.enabled() {
+                return None;
+            }
+            let pos = e.origin()?;
+            // SAFETY: every entity is a CBaseEntity.
+            let base = unsafe { CBaseEntity::from_entity(e) };
+            let yaw = base.body_component().and_then(|b| b.scene_node()).map(|n| n.abs_rotation().y).unwrap_or_default();
+            Some((sp.priority(), e.index(), Spot::facing(pos, yaw).with_team(spot_team)))
+        })
+        .collect();
+    let best = found.iter().map(|f| f.0).min();
+    found.retain(|f| Some(f.0) == best);
+    found.sort_by_key(|f| f.1);
+    found.into_iter().map(|f| f.2).collect()
+}
+
 /// The map's deathmatch spawns.
 pub fn dm_spawns(ctx: &Ctx, include_disabled: bool) -> Vec<Spot> {
     map_spawns(ctx, DM_CLASS, include_disabled)

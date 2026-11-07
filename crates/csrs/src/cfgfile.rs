@@ -47,9 +47,28 @@ pub fn exec(ctx: &Ctx, rel_path: &str, builtin: &str) -> usize {
     lines.len()
 }
 
+/// The console variables `enter` sets (a name and a value) that `exit`
+/// doesn't set back, but for `except` (commands such as `mp_restartgame`):
+/// for a test that a mode's exit file undoes its enter files.
+pub fn not_restored(enter: &[&str], exit: &str, except: &[&str]) -> Vec<String> {
+    let set = |text: &str| -> Vec<String> { parse(text).iter().filter_map(|l| l.split_once(char::is_whitespace)).map(|(name, _)| name.to_ascii_lowercase()).collect() };
+    let restored = set(exit);
+    let mut out: Vec<String> = enter.iter().flat_map(|t| set(t)).filter(|n| !restored.contains(n) && !except.iter().any(|e| e.eq_ignore_ascii_case(n))).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{not_restored, parse};
+
+    #[test]
+    fn exit_files_undo_enter_files() {
+        let enter = "mp_friendlyfire 0\nmp_warmup_end\nmp_restartgame 5\nsv_cheats 1";
+        assert_eq!(not_restored(&[enter], "sv_cheats 0", &["mp_restartgame"]), ["mp_friendlyfire"]);
+        assert!(not_restored(&[enter, "MP_FRIENDLYFIRE 1"], "mp_friendlyfire 1\nsv_cheats 0", &["mp_restartgame"]).is_empty());
+    }
 
     #[test]
     fn lines_and_comments() {
