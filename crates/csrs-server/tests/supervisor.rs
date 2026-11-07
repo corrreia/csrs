@@ -87,6 +87,16 @@ fn wait(sock: &Path, what: &str, secs: u64, f: impl Fn(&Value) -> bool) -> Value
     }
 }
 
+/// The status satisfies `f` every time it is looked at for `ms`.
+fn stays(sock: &Path, what: &str, ms: u64, f: impl Fn(&Value) -> bool) {
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(ms) {
+        let v = get(sock, "/api/supervisor");
+        assert!(f(&v), "{what}\nstatus: {}", serde_json::to_string_pretty(&v).unwrap());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn running(v: &Value) -> bool {
     v["state"] == "running" && v["linked"] == true
 }
@@ -175,10 +185,7 @@ fn lifecycle() {
     wait(&sock, "the hold", 5, |v| v["holds"].as_array().is_some_and(|h| h.len() == 1));
     let (s, _) = post(&sock, "/api/supervisor/restart", json!({"when": "free", "reason": "test"}));
     assert_eq!(s, 200);
-    std::thread::sleep(Duration::from_millis(800));
-    let v = get(&sock, "/api/supervisor");
-    assert_eq!(v["pid"].as_i64(), Some(pid4), "held: not restarted yet");
-    assert_eq!(v["planned"]["when"], "free");
+    stays(&sock, "held: not restarted yet", 1500, |v| v["pid"].as_i64() == Some(pid4) && v["planned"]["when"] == "free");
     exec(&sock, "release live");
     let v = wait(&sock, "restarted once released", 15, |v| running(v) && v["pid"].as_i64() != Some(pid4));
     assert_eq!(v["start"]["reason"], "planned");
@@ -186,10 +193,9 @@ fn lifecycle() {
     // when = empty waits for the players to leave.
     let pid5 = v["pid"].as_i64().unwrap();
     exec(&sock, "players 3");
-    std::thread::sleep(Duration::from_millis(300));
+    wait(&sock, "the players", 5, |v| v["humans"] == 3);
     post(&sock, "/api/supervisor/restart", json!({"when": "empty"}));
-    std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(get(&sock, "/api/supervisor")["pid"].as_i64(), Some(pid5));
+    stays(&sock, "not before empty", 1500, |v| v["pid"].as_i64() == Some(pid5) && v["planned"]["when"] == "empty");
     exec(&sock, "players 0");
     let v = wait(&sock, "restarted once empty", 15, |v| running(v) && v["pid"].as_i64() != Some(pid5));
 
