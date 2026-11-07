@@ -527,14 +527,19 @@ pub fn is_knife(name: &str) -> bool {
     n.starts_with("knife") || n.starts_with("bayonet")
 }
 
-/// A thrown grenade (molotov and incendiary included; their fire, `inferno`,
+/// The burning area a molotov or incendiary leaves: its entity class, and
+/// the weapon damage and kill events name.
+pub const FIRE: &str = "inferno";
+
+/// A thrown grenade (molotov and incendiary included; their fire, [`FIRE`],
 /// counts too, as damage and kill events name it).
 pub fn is_grenade(name: &str) -> bool {
-    short(name) == "inferno" || find(name).is_some_and(|w| w.category == Category::Grenade)
+    short(name) == FIRE || find(name).is_some_and(|w| w.category == Category::Grenade)
 }
 
+/// The molotov, the incendiary or their fire.
 fn is_fire(name: &str) -> bool {
-    matches!(short(name).as_str(), "molotov" | "incgrenade" | "inferno")
+    short(name) == FIRE || crate::grenades::GrenadeKind::from_weapon(name) == Some(crate::grenades::GrenadeKind::Molotov)
 }
 
 /// Two names of the same item: any knife matches any knife, the molotov the

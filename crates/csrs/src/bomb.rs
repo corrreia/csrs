@@ -56,6 +56,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::entity::{Entity, Team, Vector};
+use crate::grenades::GrenadeKind;
 use crate::schema::{CC4, CCSPlayerController, CCSPlayerPawn, CPlantedC4, EntityClass};
 use crate::{Ctx, Player};
 
@@ -64,8 +65,9 @@ pub const DEFUSE_KIT: f32 = 5.0;
 /// Seconds to defuse without one.
 pub const DEFUSE_NO_KIT: f32 = 10.0;
 
-/// Projectiles that can still hurt the defuser once they land.
-const THREATS: [&str; 3] = ["hegrenade_projectile", "molotov_projectile", "incgrenade_projectile"];
+/// Projectiles that can still hurt the defuser once they land (the
+/// incendiary flies as a molotov projectile).
+const THREATS: [&str; 2] = [GrenadeKind::He.projectile_class(), GrenadeKind::Molotov.projectile_class()];
 
 /// How instant defuse decides.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -188,7 +190,7 @@ pub fn threat_near(ctx: &Ctx, pos: Vector, rules: &Rules) -> bool {
         return true;
     }
     rules.fire_radius > 0.0
-        && ctx.entities_by_class("inferno").into_iter().filter_map(|e| e.origin()).any(|o| o.distance(pos) <= rules.fire_radius)
+        && ctx.entities_by_class(crate::weapons::FIRE).into_iter().filter_map(|e| e.origin()).any(|o| o.distance(pos) <= rules.fire_radius)
 }
 
 /// Queues `handler` for the next frame, where it calls [`check_defuse`]
@@ -397,6 +399,12 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every threat is a projectile the game makes (the incendiary's is the molotov's).
+    #[test]
+    fn threats_are_real_projectiles() {
+        assert!(THREATS.iter().all(|c| crate::grenades::is_projectile(c)), "{THREATS:?}");
+    }
 
     fn s(ts: usize, bomb: f32, defuse: f32, kit: bool, mate: bool) -> Situation {
         Situation { defusable: true, ts_alive: ts, threat: false, bomb_left: bomb, defuse_left: defuse, has_kit: kit, teammate_kit: mate }
