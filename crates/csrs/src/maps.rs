@@ -104,6 +104,16 @@ impl Map {
         crate::ui::Image::map(self.picture.unwrap_or("random"))
     }
 
+    /// Its tile in a grid of maps, titled `title`: its picture, or the
+    /// title's first two letters without one.
+    pub fn tile(&self, title: &str) -> crate::ui::Tile {
+        let tile = crate::ui::Tile::new(title);
+        match self.picture {
+            Some(pic) => tile.map(pic),
+            None => tile.glyph(title.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase()),
+        }
+    }
+
     /// False when the title is only the `"Workshop <id>"` fallback.
     pub fn has_own_title(&self) -> bool {
         !(self.workshop && self.title == title(&self.id))
@@ -555,6 +565,13 @@ pub fn safe_name(map: &str) -> String {
     safe_key(map.rsplit(['/', '\\']).next().unwrap_or(map))
 }
 
+/// Whether `map` (a name, or a Workshop path: its last part counts) starts
+/// with one of `prefixes`, in any case (`surf_`, `kz_`; empty ones never match).
+pub fn has_prefix<S: AsRef<str>>(map: &str, prefixes: impl IntoIterator<Item = S>) -> bool {
+    let base = map.rsplit(['/', '\\']).next().unwrap_or(map).to_ascii_lowercase();
+    prefixes.into_iter().map(|p| p.as_ref().trim().to_ascii_lowercase()).any(|p| !p.is_empty() && base.starts_with(&p))
+}
+
 /// `s` lower case with anything but letters, digits, `_` and `-` replaced by
 /// `_` (`"unknown"` when empty): any part of a file name or store key.
 pub fn safe_key(s: &str) -> String {
@@ -573,6 +590,17 @@ mod tests {
         assert_eq!(safe_name("a b.c"), "a_b_c");
         assert_eq!(safe_name(".."), "__");
         assert_eq!(safe_name(""), "unknown");
+    }
+
+    #[test]
+    fn map_prefixes() {
+        assert!(has_prefix("surf_beginner", ["surf_"]));
+        assert!(has_prefix("workshop/123/SURF_kitsune", ["surf_"]));
+        assert!(has_prefix("workshop\\123\\kz_x", ["surf_", " KZ_"]));
+        assert!(has_prefix("surf_x", "bhop_, surf_".split(',')));
+        assert!(!has_prefix("de_dust2", ["surf_"]));
+        assert!(!has_prefix("surf_x", [""]));
+        assert!(!has_prefix("kz_surf_x", ["surf_"]));
     }
 
     #[test]

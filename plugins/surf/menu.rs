@@ -14,7 +14,7 @@ use crate::world;
 #[menu_entries]
 fn surf_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let t = |k: &str| ctx.t(Some(p), k, &[]);
-    if !world::active() {
+    if !world::active(ctx) {
         // A match being played (or another busy mode): surf can't start now.
         if csrs::modes::busy(ctx, crate::KEY).is_some() {
             return Vec::new();

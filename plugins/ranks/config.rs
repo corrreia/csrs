@@ -1,5 +1,4 @@
-//! Settings (`config.toml`, made from `Settings::default()` on first load), and
-//! a copy of them for the hot paths (`player_death` fires a lot: no file checks
+//! Settings (`config.toml`), and a copy of them for the hot paths (`player_death` fires a lot: no file checks
 //! there). The copy is refreshed on load and on every settings change.
 
 use std::collections::BTreeMap;
@@ -197,12 +196,9 @@ pub fn cfg() -> Arc<Settings> {
 }
 
 /// Reads the settings again (on load and when one changes). A broken file keeps
-/// the defaults, with a warning, so a typo never stops the counting.
+/// the defaults, so a typo never stops the counting.
 pub fn reload(ctx: &Ctx) {
-    let mut s = ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("ranks: bad config, using defaults: {}", e.message());
-        Settings::default()
-    });
+    let mut s: Settings = ctx.config_or_default();
     // The file may list ranks in any order; the code wants them lowest first.
     s.ranks.sort_by_key(|r| r.points);
     // Scope names are store keys ("Arena" is "arena"): match them that way.

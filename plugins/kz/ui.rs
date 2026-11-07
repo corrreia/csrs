@@ -5,13 +5,12 @@
 //! The window's buttons run the plugin's actions in place (the same code as
 //! `!cp`, with the same checks), then redraw.
 
-use csrs::action::Outcome;
 use csrs::prelude::*;
 use csrs::schema::CCSPlayerPawn;
-use csrs::ui::{self, Accent, Cell, MenuEntry, Position, Row, Status, Toast, Tone, Window, act};
+use csrs::ui::{self, Accent, Cell, MenuEntry, Position, Row, Status, Tone, Window, act};
 
 use csrs::timer::game as pawns;
-use csrs::timer::{Run, speed};
+use csrs::timer::{Run, course, speed};
 
 use crate::config::{self, HudStyle, Settings};
 use crate::game::{self, RunKind, time};
@@ -57,7 +56,7 @@ pub fn hud_line(run: &Run, now: i64, speed: f32) -> HudLine {
 
 /// Draws `viewer`'s display about `subject` (themselves, or who they spectate).
 pub fn draw_hud(ctx: &Ctx, viewer: Player, subject: Player, pawn: Option<CCSPlayerPawn>, cfg: &Settings, now: i64) {
-    if viewer.is_bot() || !player::prefs(viewer).hud {
+    if viewer.is_bot() || !course::hud_on(viewer) {
         return;
     }
     let style = match cfg.hud_style() {
@@ -111,8 +110,8 @@ pub fn draw_hud(ctx: &Ctx, viewer: Player, subject: Player, pawn: Option<CCSPlay
 pub fn clear_all(ctx: &Ctx) {
     for p in ctx.players().filter(|p| !p.is_bot()) {
         ui::clear_status(p);
-        if p.data().get::<bool>(player::K_WINDOW).unwrap_or(false) {
-            let _ = p.data().set(player::K_WINDOW, &false);
+        if player::window_open(p) {
+            player::set_window_open(p, false);
             ui::close(p);
         }
     }
@@ -125,8 +124,6 @@ pub fn clear_all(ctx: &Ctx) {
 const CHECKPOINTS: [&str; 5] = ["cp", "tp", "prev", "next", "undo"];
 const TIMER: [&str; 4] = ["pause", "r", "stop", "nc"];
 const MINE: [&str; 2] = ["kzhud", "ljstats"];
-/// Actions after which the window closes so the player can move.
-const CLOSING: [&str; 6] = ["tp", "prev", "next", "undo", "r", "nc"];
 
 /// What a click does (the payload of `kz_ui`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,11 +160,11 @@ fn window(ctx: &Ctx, p: Player) -> Window {
         .on_close(click(UiAct::Closed))
         .grid(t(ctx, p, "ui_checkpoints", &[("n", &n.to_string()), ("total", &total.to_string())]), cells(ctx, p, &CHECKPOINTS, |_| false))
         .grid(t(ctx, p, "ui_timer", &[]), cells(ctx, p, &TIMER, |k| (k == "pause" && paused) || (k == "nc" && noclip)))
-        .grid(t(ctx, p, "ui_mine", &[]), cells(ctx, p, &MINE, |k| if k == "kzhud" { prefs.hud } else { prefs.jumpstats }));
+        .grid(t(ctx, p, "ui_mine", &[]), cells(ctx, p, &MINE, |k| if k == "kzhud" { course::hud_on(p) } else { prefs.jumpstats }));
     // Personal bests and records of this course (read from the store once per map).
     let store = ctx.store();
     for kind in RunKind::ALL {
-        let (wr, mine) = game::world(ctx, |w| {
+        let (wr, mine) = game::course(ctx, |w| {
             let b = w.records.board(&store, track, kind.key());
             (b.record().map(|r| (r.ms, r.name.clone())), b.pb(p.steamid()).map(|(rank, r)| (rank, r.ms)))
         });
@@ -191,7 +188,7 @@ fn window(ctx: &Ctx, p: Player) -> Window {
 
 /// Opens (or redraws) the KZ window.
 pub fn open(ctx: &Ctx, p: Player) {
-    let _ = p.data().set(player::K_WINDOW, &true);
+    player::set_window_open(p, true);
     window(ctx, p).show(p);
 }
 
@@ -200,10 +197,10 @@ pub fn open(ctx: &Ctx, p: Player) {
 fn kzmenu(ctx: &mut Ctx) -> Result<String> {
     let p = util::kz_player(ctx)?;
     if !config::get(ctx).ui_enabled || !ui::enabled(p) {
-        return Err(util::tr(ctx, "err_no_ui", &[]).into());
+        return Err(ctx.tr("err_no_ui", &[]).into());
     }
-    if p.data().get::<bool>(player::K_WINDOW).unwrap_or(false) && ui::is_open(p) {
-        let _ = p.data().set(player::K_WINDOW, &false);
+    if player::window_open(p) && ui::is_open(p) {
+        player::set_window_open(p, false);
         ui::close(p);
     } else {
         open(ctx, p);
@@ -224,23 +221,19 @@ fn kz_window(ctx: &mut Ctx) {
 fn kz_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
     let Some(p) = ctx.caller().player() else { return Ok(()) };
     if !util::active(ctx) {
-        let _ = p.data().set(player::K_WINDOW, &false);
+        player::set_window_open(p, false);
         ui::close(p);
         return Ok(());
     }
     match a {
         UiAct::Closed => {
-            let _ = p.data().set(player::K_WINDOW, &false);
+            player::set_window_open(p, false);
         }
         UiAct::Run(name) => {
-            // Same parsing, permission node and function as every other surface.
-            let out: Outcome = csrs::action::run_action(ctx, &name, &[]);
-            if !out.message().is_empty() {
-                let tone = if out.is_ok() { Tone::Good } else { Tone::Bad };
-                Toast::new(title(ctx, p, &name)).text(colors::strip(out.message())).tone(tone).show(p);
-            }
-            if out.is_ok() && CLOSING.contains(&name.as_str()) {
-                let _ = p.data().set(player::K_WINDOW, &false);
+            // Same parsing, permission node and function as every other surface;
+            // the actions that move the player (`close`) close the window.
+            if csrs::action::run_in_window(ctx, p, &name, &[]) {
+                player::set_window_open(p, false);
                 ui::close(p);
             } else if util::active(ctx) {
                 open(ctx, p);
@@ -306,7 +299,7 @@ mod tests {
     #[test]
     fn window_buttons_are_actions() {
         let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
-        for a in CHECKPOINTS.iter().chain(&TIMER).chain(&MINE).chain(&CLOSING).chain(&["pb", "top", "kz", "kzoff"]) {
+        for a in CHECKPOINTS.iter().chain(&TIMER).chain(&MINE).chain(&["pb", "top", "kz", "kzoff"]) {
             assert!(names.contains(a), "no action {a}");
         }
     }

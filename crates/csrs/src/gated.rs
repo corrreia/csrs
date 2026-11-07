@@ -46,4 +46,5 @@ gated! {
     ".server().hold(" => CAP_SERVER, "ctx.server().hold", |s: &crate::server::Server| s.hold("", "");
     ".server().release(" => CAP_SERVER, "ctx.server().release", |s: &crate::server::Server| s.release("");
     ".events().publish(" => CAP_EVENTS, "ctx.events().publish", |e: &crate::server::Events| e.publish("", &0);
+    "publish_record(" => CAP_EVENTS, "csrs::timer::course::publish_record", crate::timer::course::publish_record;
 }

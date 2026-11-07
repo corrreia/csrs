@@ -3,15 +3,21 @@
 //! the console, chat, API and the window always do the same thing.
 
 use csrs::prelude::*;
-use csrs::ui::{self, Accent, Cell, MenuEntry, Toast, Tone, Window, act};
+use csrs::action::Choice;
+use csrs::ui::{self, Accent, Cell, MenuEntry, Window, act};
 
 use csrs::timer::speed;
 
 use crate::{config, session};
 
 const K_OPEN: &str = "bhop_window_open";
-/// Speed cap presets in the window (0 = off).
+/// Speed cap presets in the window and the form (0 = off).
 pub const CAP_PRESETS: [u32; 4] = [0, 400, 600, 1000];
+
+/// The speed cap presets for `!speedcap`'s form.
+pub fn cap_presets(_ctx: &Ctx) -> Vec<Choice> {
+    CAP_PRESETS.iter().map(|c| Choice { value: c.to_string(), label: c.to_string(), image: String::new() }).collect()
+}
 /// Actions the window's buttons run.
 pub const BUTTONS: [&str; 7] = ["speed", "speedreset", "autobhop", "bhoprespawn", "nofall", "speedcap", "exitbhop"];
 
@@ -77,16 +83,22 @@ fn window(ctx: &Ctx, p: Player) -> Window {
     w.footer(t(ctx, p, "ui_footer", &[]))
 }
 
+fn set_open(p: Player, open: bool) {
+    if let Err(e) = p.data().set(K_OPEN, &open) {
+        warn!("bhop: window: {}", e.message());
+    }
+}
+
 /// Opens (or redraws) the window.
 pub fn open(ctx: &Ctx, p: Player) {
-    let _ = p.data().set(K_OPEN, &true);
+    set_open(p, true);
     window(ctx, p).show(p);
 }
 
 /// Closes the window if it is ours and open.
 pub fn close(p: Player) {
     if p.data().get::<bool>(K_OPEN).unwrap_or(false) {
-        let _ = p.data().set(K_OPEN, &false);
+        set_open(p, false);
         ui::close(p);
     }
 }
@@ -106,7 +118,7 @@ pub fn redraw_all(ctx: &Ctx) {
                 window(ctx, p).show(p);
             } else {
                 // Another window took its place.
-                let _ = p.data().set(K_OPEN, &false);
+                set_open(p, false);
             }
         }
     }
@@ -126,7 +138,7 @@ fn bhop_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
     let Some(p) = ctx.caller().player() else { return Ok(()) };
     match a {
         UiAct::Closed => {
-            let _ = p.data().set(K_OPEN, &false);
+            set_open(p, false);
         }
         UiAct::Run(name, args) => {
             if !BUTTONS.contains(&name.as_str()) {
@@ -134,12 +146,8 @@ fn bhop_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
             }
             // The action's own permission check and parsing (as every surface).
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let out = csrs::action::run_action(ctx, &name, &args);
-            if !out.message().is_empty() {
-                let tone = if out.is_ok() { Tone::Good } else { Tone::Bad };
-                Toast::new(title(ctx, p, &name)).text(colors::strip(out.message())).tone(tone).show(p);
-            }
-            if crate::active(ctx) {
+            let close_it = csrs::action::run_in_window(ctx, p, &name, &args);
+            if crate::active(ctx) && !close_it {
                 open(ctx, p);
             } else {
                 close(p);
@@ -156,7 +164,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let name = t(ctx, p, "hub_bhop", &[]);
     if !crate::active(ctx) {
         // Not while another mode can't be interrupted (a match being played).
-        if csrs::modes::busy(ctx, "bhop").is_some() {
+        if csrs::modes::busy(ctx, &ctx.key()).is_some() {
             return Vec::new();
         }
         return vec![MenuEntry::action(name, "bhop").id("bhop").subtitle(t(ctx, p, "hub_bhop_off", &[])).icon("exojump").mode().order(20)];

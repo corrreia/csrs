@@ -143,28 +143,18 @@ impl Settings {
 
     /// The team everyone plays on (`single_team`), if one is set.
     pub fn single_team(&self) -> Option<Team> {
-        match self.single_team.trim().to_ascii_lowercase().as_str() {
-            "ct" | "3" => Some(Team::CounterTerrorist),
-            "t" | "2" => Some(Team::Terrorist),
-            _ => None,
-        }
+        csrs::side::Side::parse(&self.single_team).map(|s| s.team())
     }
 
-    /// True if `map` is a climb map.
+    /// True if `map` is a climb map (`map_prefixes`; a Workshop path's last part counts).
     pub fn is_climb_map(&self, map: &str) -> bool {
-        let m = map.trim().to_ascii_lowercase();
-        // Workshop maps can arrive as "workshop/<id>/kz_name".
-        let base = m.rsplit('/').next().unwrap_or(&m);
-        self.map_prefixes.iter().map(|p| p.trim().to_ascii_lowercase()).any(|p| !p.is_empty() && base.starts_with(&p))
+        csrs::maps::has_prefix(map, &self.map_prefixes)
     }
 }
 
 /// The settings, or the defaults if config.toml is broken (a typo never disables KZ).
 pub fn get(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("kz: bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
+    ctx.config_or_default()
 }
 
 #[cfg(test)]

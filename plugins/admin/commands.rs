@@ -7,19 +7,15 @@
 //! functions in `actions.rs` re-check it (and any extra node) plus immunity, so
 //! every surface behaves the same.
 
-use csrs::action::{Outcome, Rest, Span, SteamId};
+use csrs::action::{Outcome, Rest, Span, SteamId, tokenize};
 use csrs::prelude::*;
+use csrs::side::Side;
 
-use crate::actions::{self, Subject, combine, out, s, tr};
+use crate::actions::{self, Subject, combine, out, secs, s, tr};
 use crate::params::{One, Subjects, Targets, record_sids};
 use crate::server::{self, PluginOp, ServerOp};
 use crate::store::Kind;
 use crate::{config, groups, maps, util};
-
-/// Seconds of a `Span` (`None` = permanent).
-fn secs(span: Span) -> Option<u64> {
-    span.0.map(|d| d.as_secs())
-}
 
 fn reason_of(reason: Option<Rest>) -> String {
     util::clean(reason.as_deref().unwrap_or_default())
@@ -63,7 +59,7 @@ fn team(
     #[param(title = "Team", choices_from = "crate::params::teams")] team: String,
 ) -> Outcome {
     let ctx: &Ctx = ctx;
-    let Some(t) = actions::parse_team(&team) else { return out(Err(tr(ctx, "bad_team", &[]))) };
+    let Some(t) = Team::parse(&team) else { return out(Err(tr(ctx, "bad_team", &[]))) };
     combine(ctx, targets.0.into_iter().map(|p| actions::set_team(ctx, p, t)).collect())
 }
 
@@ -119,7 +115,7 @@ fn unban(ctx: &mut Ctx, #[param(title = "Banned player", presets_from = "crate::
 fn comm(ctx: &Ctx, who: Subjects, length: Option<Span>, reason: Option<Rest>, kinds: &[Kind]) -> Outcome {
     let dur = match length {
         Some(l) => secs(l),
-        None => util::parse_duration(&config::get(ctx).default_comm_duration).unwrap_or(Some(3600)),
+        None => Span::parse_text(&config::get(ctx).default_comm_duration).map_or(Some(3600), secs),
     };
     let reason = reason_of(reason);
     let results = who.0.iter().flat_map(|w| kinds.iter().map(move |k| (*w, *k))).map(|(w, k)| actions::punish(ctx, k, w, dur, &reason)).collect();
@@ -207,17 +203,17 @@ fn workshop(ctx: &mut Ctx, #[param(title = "Workshop link or id")] link: Rest) -
 /// Start a map vote: one map is a yes/no vote, several maps a choice, none the pool.
 #[action(group = "maps", permission = "admin.mapvote", image = "i-votenextmap", title = "Start a map vote", order = 31)]
 fn mapvote(ctx: &mut Ctx, #[param(title = "Maps", presets_from = "crate::params::map_pool")] maps: Option<Rest>) -> Outcome {
-    let list: Vec<String> = maps.as_deref().map(util::words).unwrap_or_default();
+    let list: Vec<String> = maps.as_deref().map(tokenize).unwrap_or_default();
     out(maps::start(ctx, &list))
 }
 
 /// Vote in the running map vote (without an option: show the vote again).
 #[action(group = "maps", permission = "admin.vote", image = "i-vote_check", title = "Vote", player_only, order = 32, when = "vote_running")]
 fn vote(ctx: &mut Ctx, #[param(title = "Option", choices_from = "crate::params::vote_options")] option: Option<u32>) -> Outcome {
-    let Some(p) = ctx.caller().player() else { return out(Err(tr(ctx, "failed", &[]))) };
+    let Some(p) = ctx.caller().player() else { return Outcome::err("") };
     out(match option {
         Some(n) if n >= 1 => maps::cast(ctx, p, n as usize - 1),
-        Some(_) => Err(tr(ctx, "vote_bad_option", &[("n", s(maps::MAX_OPTIONS.to_string()))])),
+        Some(_) => Err(tr(ctx, "vote_bad_option", &[("n", s(csrs::vote::MAX_OPTIONS.to_string()))])),
         None => maps::reopen(ctx, p).map(|_| tr(ctx, "ok_vote_shown", &[])),
     })
 }
@@ -275,7 +271,11 @@ fn unpausematch(ctx: &mut Ctx) -> Outcome {
 /// Add a bot to CT or T.
 #[action(group = "server", permission = "admin.server", image = "i-bot", title = "Add a bot", order = 46)]
 fn addbot(ctx: &mut Ctx, #[param(title = "Team", choices_from = "crate::params::bot_teams")] team: String) -> Outcome {
-    srv(ctx, if team == "ct" { ServerOp::BotCt } else { ServerOp::BotT })
+    match Side::parse(&team) {
+        Some(Side::Ct) => srv(ctx, ServerOp::BotCt),
+        Some(Side::T) => srv(ctx, ServerOp::BotT),
+        None => out(Err(tr(ctx, "bad_team", &[]))),
+    }
 }
 
 /// Kick every bot (bot_kick).
@@ -287,7 +287,11 @@ fn kickbots(ctx: &mut Ctx) -> Outcome {
 /// Turn sv_cheats on or off.
 #[action(group = "server", permission = "admin.cheats", image = "i-warning", title = "Cheats", confirm = "Turn cheats {state}?", order = 48)]
 fn cheats(ctx: &mut Ctx, #[param(title = "Cheats", choices_from = "crate::params::on_off")] state: String) -> Outcome {
-    srv(ctx, if state == "on" { ServerOp::CheatsOn } else { ServerOp::CheatsOff })
+    match state.as_str() {
+        "on" => srv(ctx, ServerOp::CheatsOn),
+        "off" => srv(ctx, ServerOp::CheatsOff),
+        _ => out(Err(tr(ctx, "failed", &[]))),
+    }
 }
 
 /// Announce something to everyone (chat and banner).
@@ -342,70 +346,6 @@ fn setgroup(
 }
 
 // ---------------------------------------------------------------------------
-// SteamIDs typed in the console
-// ---------------------------------------------------------------------------
-
-/// The arguments with `STEAM_X:Y:Z` / `[U:1:N]` turned into SteamID64s, or `None`
-/// if there are none.
-pub fn steamids_as_64(raw: &str) -> Option<String> {
-    let words = util::words(util::unquote(raw));
-    let mut changed = false;
-    let fixed: Vec<String> = words
-        .into_iter()
-        .map(|w| match util::parse_steamid(&w) {
-            Some(sid) if w.contains(':') => {
-                changed = true;
-                sid.to_string()
-            }
-            _ if w.contains(char::is_whitespace) => format!("\"{w}\""),
-            _ => w,
-        })
-        .collect();
-    changed.then(|| fixed.join(" "))
-}
-
-/// The engine's console tokenizer splits `STEAM_1:0:123` and `[U:1:246]` at the
-/// colons, so a console command would see a broken SteamID (chat commands are
-/// split by csrs and are fine). These listeners run such a command again with
-/// SteamID64s.
-fn rerun_with_steamid64(ctx: &Ctx, name: &str, args: &Args) -> HookResult {
-    let Some(fixed) = steamids_as_64(args.raw()) else { return HookResult::Continue };
-    match ctx.caller().player() {
-        Some(p) => p.run_command(&format!("{name} {fixed}")),
-        None => ctx.server_command(format!("cr_{name} {fixed}")),
-    }
-    HookResult::Handled
-}
-
-macro_rules! steamid_listeners {
-    ($($f:ident: $cmd:literal => $name:literal),* $(,)?) => {$(
-        #[command_listener($cmd)]
-        fn $f(ctx: &mut Ctx, args: Args) -> HookResult {
-            rerun_with_steamid64(ctx, $name, &args)
-        }
-    )*};
-}
-
-steamid_listeners! {
-    sid_kick: "cr_kick" => "kick",
-    sid_slay: "cr_slay" => "slay",
-    sid_respawn: "cr_respawn" => "respawn",
-    sid_team: "cr_team" => "team",
-    sid_ban: "cr_ban" => "ban",
-    sid_banid: "cr_banid" => "banid",
-    sid_unban: "cr_unban" => "unban",
-    sid_mute: "cr_mute" => "mute",
-    sid_unmute: "cr_unmute" => "unmute",
-    sid_gag: "cr_gag" => "gag",
-    sid_ungag: "cr_ungag" => "ungag",
-    sid_silence: "cr_silence" => "silence",
-    sid_unsilence: "cr_unsilence" => "unsilence",
-    sid_setgroup: "cr_setgroup" => "setgroup",
-    sid_groups: "cr_groups" => "groups",
-    sid_players: "cr_players" => "players",
-}
-
-// ---------------------------------------------------------------------------
 // Opening the menu
 // ---------------------------------------------------------------------------
 
@@ -416,19 +356,6 @@ fn cmd_admin(ctx: &mut Ctx, p: Player) {
         csrs::ui::open_hub(p);
     } else {
         p.print_chat(ctx.t(Some(p), "admin_commands", &[]));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::steamids_as_64;
-
-    #[test]
-    fn console_steamids() {
-        assert_eq!(steamids_as_64("STEAM_1:0:1234567 1d cheating").as_deref(), Some("76561197962734862 1d cheating"));
-        assert_eq!(steamids_as_64("[U:1:2469134] perm \"very rude\"").as_deref(), Some("76561197962734862 perm \"very rude\""));
-        assert_eq!(steamids_as_64("76561197962734862 1d"), None);
-        assert_eq!(steamids_as_64("bob 1h"), None);
     }
 }
 

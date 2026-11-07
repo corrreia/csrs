@@ -15,6 +15,9 @@
 //! - [`records`]: personal bests, the record, top N, ranks and stage records
 //!   per map, track and style ([`Board`]), kept in the plugin's store, with a
 //!   per-map cache ([`Records`]).
+//! - [`course`]: the current map as a mode plays it ([`Course`]: zones,
+//!   records, the box tracker, kept by a [`CourseCache`]), a finished run
+//!   submitted, announced and published, and each player's HUD switch.
 //! - [`format`](mod@format): times and differences as text (`0:12.345`, `12.34`, `+0.530`).
 //! - [`speed`]: horizontal speed, a speed cap, and the speedometer numbers
 //!   (last jump, best speed, hop streak) per player.
@@ -54,6 +57,7 @@
 //! }
 //! ```
 
+pub mod course;
 pub mod format;
 pub mod game;
 pub mod jumps;
@@ -63,6 +67,7 @@ pub mod run;
 pub mod speed;
 pub mod zones;
 
+pub use course::{Course, CourseCache};
 pub use map::{BoxTracker, MapZones};
 pub use records::{Board, BoardId, Records, StageBest, Submitted, Time};
 pub use run::{Effect, Finish, Phase, Run, ZoneEvent};
@@ -93,7 +98,6 @@ pub fn secs_to_ticks(secs: f64) -> i64 {
 }
 
 pub use crate::time::unix_now;
-
 
 #[cfg(test)]
 mod tests {

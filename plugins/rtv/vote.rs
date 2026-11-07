@@ -1,7 +1,6 @@
-//! The map-vote engine: start a vote between up to five options, show it to
-//! everyone (a UI kit `Prompt` with live counts and percentages, a chat menu
-//! `!1`..`!5` for players without the kit), count the votes of the players
-//! still connected, break ties, and hand the result to whoever asked.
+//! The server's map vote: a vote between up to five options, drawn and
+//! counted by `csrs::vote`, with runoffs, and the result handed to whoever
+//! asked.
 //!
 //! It knows nothing about the rest of the rtv plugin: callers describe the vote
 //! with a [`Request`] (options with labels and pictures, length, tie rule) and
@@ -10,20 +9,18 @@
 //! (`start_vote`, `vote_state`, `cancel_vote`), so there is one map vote on the
 //! server, drawn the same way, whoever started it.
 //!
-//! State lives in the memory store (survives hot reloads); the once-a-second
-//! timer is map-scoped, and a map change drops a running vote. Time is game
-//! time (`ctx.curtime()`), so it follows the server and the fake test server.
-
-use std::collections::BTreeMap;
+//! State lives in the memory store (survives hot reloads); a map change drops
+//! a running vote.
 
 use csrs::prelude::*;
-use csrs::ui::{self, Accent, Banner, Prompt, act};
+use csrs::rng::Rng;
+use csrs::ui::{self, Accent, Banner};
+use csrs::vote::{Ballot, Card, Decision, Tie};
 
 const K_VOTE: &str = "vote.current";
 const K_RUNOFF: &str = "vote.runoff";
 const K_RESULT: &str = "vote.result";
-/// Most options a vote can have (the prompt shows 5).
-pub const MAX_OPTIONS: usize = 5;
+pub use csrs::vote::MAX_OPTIONS;
 /// Option id for "don't change" / "keep the current map" (label translated).
 pub const KEEP: &str = "@keep";
 /// Option id for "extend the current map" (label translated).
@@ -60,28 +57,6 @@ pub struct Notify {
     pub export: String,
 }
 
-/// How a tie is broken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Tie {
-    /// A second vote between the tied options; tied again = random.
-    #[default]
-    Runoff,
-    /// A random one of the tied options.
-    Random,
-    /// The earliest tied option.
-    First,
-}
-
-impl Tie {
-    pub fn parse(s: &str) -> Tie {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "random" => Tie::Random,
-            "first" => Tie::First,
-            _ => Tie::Runoff,
-        }
-    }
-}
-
 /// A vote to start.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -110,21 +85,9 @@ pub struct Request {
 #[serde(default)]
 pub struct Vote {
     pub req: Request,
-    /// Slot -> option index.
-    pub votes: BTreeMap<i32, usize>,
-    /// Game time (`curtime`) when it started and when it ends.
-    pub started: f32,
-    pub ends: f32,
-    pub timer: Option<TimerId>,
+    pub ballot: Ballot,
     /// This is the runoff of a tie (a second tie is broken at random).
     pub runoff: bool,
-}
-
-impl Vote {
-    /// Counts from players still connected.
-    pub fn counts(&self, connected: &[i32]) -> Vec<usize> {
-        tally(self.req.options.len(), self.votes.iter().filter(|(slot, _)| connected.contains(slot)).map(|(_, c)| *c))
-    }
 }
 
 /// How a vote ended.
@@ -175,53 +138,6 @@ pub struct VoteState {
 // Pure rules
 // ---------------------------------------------------------------------------
 
-/// Votes per option (`choices` = the option each voter picked).
-pub fn tally(options: usize, choices: impl IntoIterator<Item = usize>) -> Vec<usize> {
-    let mut counts = vec![0; options];
-    for c in choices {
-        if let Some(n) = counts.get_mut(c) {
-            *n += 1;
-        }
-    }
-    counts
-}
-
-/// Share of the votes, 0..=100.
-pub fn percent(count: usize, total: usize) -> f32 {
-    if total == 0 { 0.0 } else { count as f32 * 100.0 / total as f32 }
-}
-
-/// What the counts decide.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Decision {
-    NoVotes,
-    Winner(usize),
-    /// A tie broken at random.
-    RandomTie(usize),
-    /// A second vote between these options.
-    Runoff(Vec<usize>),
-}
-
-/// The option with the most votes; ties follow `tie` (a runoff only when
-/// `runoff_allowed`, else at random). `seed` picks the random one.
-pub fn decide(counts: &[usize], tie: Tie, runoff_allowed: bool, seed: u64) -> Decision {
-    let best = counts.iter().copied().max().unwrap_or(0);
-    if best == 0 {
-        return Decision::NoVotes;
-    }
-    let tied: Vec<usize> = counts.iter().enumerate().filter(|(_, c)| **c == best).map(|(i, _)| i).collect();
-    if tied.len() == 1 {
-        return Decision::Winner(tied[0]);
-    }
-    let random = || Decision::RandomTie(tied[(seed % tied.len() as u64) as usize]);
-    match tie {
-        Tie::First => Decision::Winner(tied[0]),
-        Tie::Random => random(),
-        Tie::Runoff if runoff_allowed => Decision::Runoff(tied.clone()),
-        Tie::Runoff => random(),
-    }
-}
-
 /// Options without duplicates (same id) or empty ids, at most `MAX_OPTIONS`.
 pub fn clean_options(options: &[VoteOption]) -> Vec<VoteOption> {
     let mut out: Vec<VoteOption> = Vec::new();
@@ -232,20 +148,6 @@ pub fn clean_options(options: &[VoteOption]) -> Vec<VoteOption> {
     }
     out.truncate(MAX_OPTIONS);
     out
-}
-
-/// A pseudo-random number (time based; good enough for ties and shuffles).
-pub fn seed(ctx: &Ctx) -> u64 {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-    splitmix(nanos ^ (ctx.curtime().to_bits() as u64) << 17)
-}
-
-/// One step of splitmix64 (spreads a seed over all bits).
-pub fn splitmix(x: u64) -> u64 {
-    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
 }
 
 // ---------------------------------------------------------------------------
@@ -265,23 +167,17 @@ pub fn running(ctx: &Ctx) -> bool {
 }
 
 fn save(ctx: &Ctx, v: &Vote) {
-    let _ = ctx.kv().set(K_VOTE, v);
+    if let Err(e) = ctx.kv().set(K_VOTE, v) {
+        warn!("saving the vote: {}", e.message());
+    }
 }
 
 fn humans(ctx: &Ctx) -> Vec<Player> {
     ctx.players().filter(|p| !p.is_bot()).collect()
 }
 
-fn connected_slots(ctx: &Ctx) -> Vec<i32> {
-    humans(ctx).iter().map(|p| p.slot).collect()
-}
-
-pub fn secs_left(ctx: &Ctx, v: &Vote) -> u32 {
-    (v.ends - ctx.curtime()).max(0.0).ceil() as u32
-}
-
 fn min_open_secs(ctx: &Ctx, v: &Vote) -> u32 {
-    let duration = (v.ends - v.started).max(0.0) as u32;
+    let duration = (v.ballot.ends - v.ballot.started).max(0.0) as u32;
     if duration < 3 { duration } else { crate::cfg(ctx).vote_min_secs.clamp(3, duration) }
 }
 
@@ -308,15 +204,23 @@ pub fn label(ctx: &Ctx, reader: Option<Player>, o: &VoteOption) -> String {
     }
 }
 
+/// The vote as `p` sees it.
+fn card(ctx: &Ctx, p: Player, v: &Vote) -> Card {
+    let q = title(ctx, Some(p), &v.req);
+    let question = ctx.t(Some(p), "ui_vote_question", &[("title", &q), ("secs", &v.ballot.secs_left(ctx).to_string())]);
+    let card = Card::new("on_vote_click", q).question(question).footer(ctx.t(Some(p), "ui_vote_footer", &[]), ctx.t(Some(p), "ui_vote_footer_voted", &[]));
+    v.req.options.iter().fold(card, |c, o| c.option(label(ctx, Some(p), o)))
+}
+
 /// Starts a vote. Fails if one is running or there are fewer than two options.
 pub fn start(ctx: &Ctx, req: Request) -> Result<(), String> {
     if running(ctx) {
-        return Err(ctx.t(ctx.caller().player(), "vote_running", &[]));
+        return Err(ctx.tr("vote_running", &[]));
     }
     let mut req = req;
     req.options = clean_options(&req.options);
     if req.options.len() < 2 {
-        return Err(ctx.t(ctx.caller().player(), "vote_few_options", &[]));
+        return Err(ctx.tr("vote_few_options", &[]));
     }
     begin(ctx, req, false);
     Ok(())
@@ -325,9 +229,8 @@ pub fn start(ctx: &Ctx, req: Request) -> Result<(), String> {
 fn begin(ctx: &Ctx, req: Request, runoff: bool) {
     ctx.kv().remove(K_RUNOFF);
     let secs = if req.secs == 0 { 20 } else { req.secs.clamp(5, 120) };
-    let timer = ctx.schedule_every_map(Duration::from_secs(1), "on_vote_tick", &()).ok();
-    let started = ctx.curtime();
-    let v = Vote { req, votes: BTreeMap::new(), started, ends: started + secs as f32, timer, runoff };
+    let ballot = Ballot::open(ctx, req.options.len(), secs, "on_vote_tick");
+    let v = Vote { req, ballot, runoff };
     save(ctx, &v);
     info!("vote '{}' started: {:?}", v.req.tag, v.req.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>());
     for p in humans(ctx) {
@@ -338,53 +241,33 @@ fn begin(ctx: &Ctx, req: Request, runoff: bool) {
             (false, true) => "vote_started",
             (false, false) => "vote_started_by",
         };
-        p.print_chat(ctx.t(Some(p), key, &[("title", &q), ("secs", &secs.to_string()), ("by", &v.req.by)]));
-        p.print_chat(ctx.t(Some(p), "vote_options", &[("list", &list.join("  "))]));
-        show(ctx, p, &v);
-    }
-}
-
-/// Shows the vote to one player: the prompt, or the chat menu without the kit.
-fn show(ctx: &Ctx, p: Player, v: &Vote) {
-    if ui::enabled(p) {
-        prompt(ctx, p, v);
-    } else {
-        menu(ctx, p, v);
+        ctx.tell(p, key, &[("title", &q), ("secs", &secs.to_string()), ("by", &v.req.by)]);
+        ctx.tell(p, "vote_options", &[("list", &list.join("  "))]);
+        card(ctx, p, &v).show(ctx, p, &v.ballot);
     }
 }
 
 /// Shows the running vote again to one player (so they can change their vote).
 pub fn reopen(ctx: &Ctx, p: Player) -> Result<(), String> {
     let Some(v) = active(ctx) else { return Err(ctx.t(Some(p), "vote_none", &[])) };
-    if ui::enabled(p) {
-        let mut v2 = v.clone();
-        v2.votes.remove(&p.slot);
-        prompt(ctx, p, &v2);
-    } else {
-        menu(ctx, p, &v);
-    }
+    card(ctx, p, &v).reopen(ctx, p, &v.ballot);
     Ok(())
 }
 
 /// A player votes for option `idx` (0-based). Returns the confirmation.
 pub fn cast(ctx: &Ctx, p: Player, idx: usize) -> Result<String, String> {
     let Some(mut v) = active(ctx) else { return Err(ctx.t(Some(p), "vote_none", &[])) };
-    if p.is_bot() {
-        return Err(ctx.t(Some(p), "vote_none", &[]));
-    }
     let Some(opt) = v.req.options.get(idx).cloned() else {
         return Err(ctx.t(Some(p), "vote_bad_option", &[("n", &v.req.options.len().to_string())]));
     };
-    v.votes.insert(p.slot, idx);
+    if !v.ballot.cast(p, idx) {
+        return Err(ctx.t(Some(p), "vote_none", &[]));
+    }
     save(ctx, &v);
-    let connected = connected_slots(ctx);
-    let min_secs = min_open_secs(ctx, &v);
-    if !v.req.full_time && ctx.curtime() >= v.started + min_secs as f32 && connected.iter().all(|s| v.votes.contains_key(s)) {
+    if !v.req.full_time && v.ballot.everyone_voted(ctx, min_open_secs(ctx, &v)) {
         finish(ctx, v);
     } else {
-        for q in humans(ctx).into_iter().filter(|q| ui::enabled(*q)) {
-            prompt(ctx, q, &v);
-        }
+        csrs::vote::refresh(ctx, &v.ballot, |q| card(ctx, q, &v));
     }
     Ok(ctx.t(Some(p), "vote_cast", &[("option", &label(ctx, Some(p), &opt))]))
 }
@@ -393,7 +276,7 @@ pub fn cast(ctx: &Ctx, p: Player, idx: usize) -> Result<String, String> {
 fn on_vote_click(ctx: &mut Ctx, idx: usize) {
     let Some(p) = ctx.caller().player() else { return };
     if !p.has_permission(PERMISSION) {
-        p.print_chat(ctx.t(Some(p), "vote_no_permission", &[]));
+        ctx.tell(p, "vote_no_permission", &[]);
         return;
     }
     match cast(ctx, p, idx) {
@@ -406,34 +289,23 @@ fn on_vote_click(ctx: &mut Ctx, idx: usize) {
 #[handler]
 fn on_vote_tick(ctx: &mut Ctx) {
     let Some(v) = active(ctx) else { return };
-    let connected = connected_slots(ctx);
-    let min_secs = min_open_secs(ctx, &v);
-    if ctx.curtime() >= v.ends
-        || (!v.req.full_time && ctx.curtime() >= v.started + min_secs as f32 && connected.iter().all(|s| v.votes.contains_key(s)))
-    {
+    if v.ballot.time_up(ctx) || (!v.req.full_time && v.ballot.everyone_voted(ctx, min_open_secs(ctx, &v))) {
         finish(ctx, v);
         return;
     }
-    for p in humans(ctx).into_iter().filter(|p| ui::enabled(*p)) {
-        prompt(ctx, p, &v);
-    }
+    csrs::vote::refresh(ctx, &v.ballot, |p| card(ctx, p, &v));
 }
 
 fn clear(ctx: &Ctx, v: &Vote) {
-    if let Some(t) = v.timer {
-        ctx.cancel(t);
-    }
+    v.ballot.close(ctx);
     ctx.kv().remove(K_VOTE);
-    for p in humans(ctx) {
-        ui::close_prompt(p);
-    }
 }
 
 fn finish(ctx: &Ctx, v: Vote) {
     clear(ctx, &v);
-    let counts = v.counts(&connected_slots(ctx));
+    let counts = v.ballot.counts(ctx);
     let total: usize = counts.iter().sum();
-    let decision = decide(&counts, Tie::parse(&v.req.tie), !v.runoff, seed(ctx));
+    let decision = csrs::vote::decide(&counts, Tie::parse(&v.req.tie), !v.runoff, &mut Rng::from_time());
     info!("vote '{}' over: {decision:?} (counts {counts:?})", v.req.tag);
     let (outcome, idx) = match decision {
         Decision::Runoff(tied) => {
@@ -442,7 +314,7 @@ fn finish(ctx: &Ctx, v: Vote) {
             let pause = crate::cfg(ctx).runoff_pause_secs.clamp(3, 30);
             for p in humans(ctx) {
                 let list: Vec<String> = req.options.iter().map(|o| label(ctx, Some(p), o)).collect();
-                p.print_chat(ctx.t(Some(p), "vote_tie_runoff", &[("list", &list.join(", ")), ("secs", &pause.to_string())]));
+                ctx.tell(p, "vote_tie_runoff", &[("list", &list.join(", ")), ("secs", &pause.to_string())]);
                 if ui::enabled(p) {
                     Banner::new(ctx.t(Some(p), "ui_vote_tie", &[]))
                         .subtitle(ctx.t(Some(p), "ui_vote_runoff_in", &[("list", &list.join(", ")), ("secs", &pause.to_string())]))
@@ -454,7 +326,9 @@ fn finish(ctx: &Ctx, v: Vote) {
             match ctx.schedule_in_map(Duration::from_secs(u64::from(pause)), "begin_vote_runoff", &req) {
                 Ok(timer) => {
                     let pending = PendingRunoff { timer: timer.0, tag: req.tag.clone(), notify: req.notify.clone() };
-                    let _ = ctx.kv().set(K_RUNOFF, &pending);
+                    if let Err(e) = ctx.kv().set(K_RUNOFF, &pending) {
+                        warn!("saving the runoff: {}", e.message());
+                    }
                 }
                 Err(_) => begin(ctx, req, true),
             }
@@ -466,6 +340,7 @@ fn finish(ctx: &Ctx, v: Vote) {
     };
     let won = idx.map(|i| v.req.options[i].clone());
     let votes = idx.map(|i| counts[i]).unwrap_or(0);
+    let hold = crate::cfg(ctx).result_hold_secs.clamp(3, 30);
     for p in humans(ctx) {
         let name = won.as_ref().map(|o| label(ctx, Some(p), o)).unwrap_or_default();
         let args = [("option", name.as_str()), ("votes", &votes.to_string()), ("total", &total.to_string())];
@@ -474,10 +349,9 @@ fn finish(ctx: &Ctx, v: Vote) {
             "tie_random" => "vote_won_tie",
             _ => "vote_no_votes",
         };
-        p.print_chat(ctx.t(Some(p), key, &args));
+        ctx.tell(p, key, &args);
         if ui::enabled(p) {
             let banner = if won.is_some() { name.clone() } else { ctx.t(Some(p), "ui_vote_no_votes", &[]) };
-            let hold = crate::cfg(ctx).result_hold_secs.clamp(3, 30);
             Banner::new(banner).subtitle(ctx.t(Some(p), "ui_vote_count", &args)).accent(Accent::Gold).secs(hold as f32).show(p);
         }
     }
@@ -490,11 +364,12 @@ fn finish(ctx: &Ctx, v: Vote) {
         total,
         counts: v.req.options.iter().zip(&counts).map(|(o, c)| (o.id.clone(), *c)).collect(),
     };
-    let hold = crate::cfg(ctx).result_hold_secs.clamp(3, 30);
     let job = Delivery { notify: v.req.notify.clone(), result };
     match ctx.schedule_in_map(Duration::from_secs(u64::from(hold)), "deliver_vote_result", &job) {
         Ok(_) => {
-            let _ = ctx.kv().set(K_RESULT, &true);
+            if let Err(e) = ctx.kv().set(K_RESULT, &true) {
+                warn!("saving the vote result: {}", e.message());
+            }
         }
         Err(_) => deliver(ctx, &job.notify, &job.result),
     }
@@ -517,9 +392,12 @@ fn deliver(ctx: &Ctx, n: &Notify, result: &VoteResult) {
     {
         warn!("vote result to {}: {}", n.handler, e.message());
     }
-    if !n.plugin.is_empty() && !n.export.is_empty() {
-        // The reply is not used; whatever the export returns is fine.
-        let _ = ctx.call::<VoteResult, bool>(&n.plugin, &n.export, result);
+    // Whatever the export returns is fine; a plugin that went away isn't.
+    if !n.plugin.is_empty()
+        && !n.export.is_empty()
+        && let Err(e) = ctx.call::<VoteResult, bool>(&n.plugin, &n.export, result)
+    {
+        warn!("vote result to {}.{}: {}", n.plugin, n.export, e.message());
     }
 }
 
@@ -553,46 +431,15 @@ pub fn state(ctx: &Ctx, reader: Option<Player>) -> Option<VoteState> {
         tag: v.req.tag.clone(),
         title: title(ctx, reader, &v.req),
         options: v.req.options.iter().map(|o| VoteOption { label: label(ctx, reader, o), ..o.clone() }).collect(),
-        counts: v.counts(&connected_slots(ctx)),
-        secs_left: secs_left(ctx, &v),
+        counts: v.ballot.counts(ctx),
+        secs_left: v.ballot.secs_left(ctx),
         runoff: v.runoff,
     })
 }
 
 /// Whether `p` has voted in the running vote.
 pub fn has_voted(ctx: &Ctx, p: Player) -> bool {
-    active(ctx).is_some_and(|v| v.votes.contains_key(&p.slot))
-}
-
-/// The vote card for one player: live counts, their choice lit, a countdown
-/// (cursor until they vote).
-fn prompt(ctx: &Ctx, p: Player, v: &Vote) {
-    let counts = v.counts(&connected_slots(ctx));
-    let total: usize = counts.iter().sum();
-    let mine = v.votes.get(&p.slot).copied();
-    let left = secs_left(ctx, v);
-    let q = ctx.t(Some(p), "ui_vote_question", &[("title", &title(ctx, Some(p), &v.req)), ("secs", &left.to_string())]);
-    let mut pr = Prompt::new(q).accent(Accent::Gold).secs(left as f32 + 1.0);
-    for (i, (o, count)) in v.req.options.iter().zip(&counts).enumerate() {
-        pr = pr.option_with(format!("{}. {}", i + 1, label(ctx, Some(p), o)), count.to_string(), percent(*count, total), mine == Some(i), act("on_vote_click", &i));
-    }
-    pr = match mine {
-        Some(_) => pr.footer(ctx.t(Some(p), "ui_vote_footer_voted", &[])).no_cursor(),
-        None => pr.footer(ctx.t(Some(p), "ui_vote_footer", &[])),
-    };
-    pr.show(p);
-}
-
-/// The vote as a chat menu (players without the UI kit).
-fn menu(ctx: &Ctx, p: Player, v: &Vote) {
-    let mut m = Menu::new(title(ctx, Some(p), &v.req)).timeout(secs_left(ctx, v) as f32);
-    for (i, o) in v.req.options.iter().enumerate() {
-        match m.item(label(ctx, Some(p), o), "on_vote_click", &i) {
-            Ok(next) => m = next,
-            Err(_) => return,
-        }
-    }
-    let _ = m.show(p);
+    active(ctx).is_some_and(|v| v.ballot.choice(p).is_some())
 }
 
 #[on_map_start]
@@ -638,37 +485,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ties_and_winners() {
-        assert_eq!(decide(&[0, 0, 0], Tie::Runoff, true, 1), Decision::NoVotes);
-        assert_eq!(decide(&[], Tie::Runoff, true, 1), Decision::NoVotes);
-        assert_eq!(decide(&[1, 3, 2], Tie::Runoff, true, 1), Decision::Winner(1));
-        assert_eq!(decide(&[2, 0, 2], Tie::First, true, 1), Decision::Winner(0));
-        assert_eq!(decide(&[2, 0, 2], Tie::Runoff, true, 1), Decision::Runoff(vec![0, 2]));
-        // A runoff that ties again is broken at random among the tied.
-        assert_eq!(decide(&[2, 0, 2], Tie::Runoff, false, 0), Decision::RandomTie(0));
-        assert_eq!(decide(&[2, 0, 2], Tie::Runoff, false, 1), Decision::RandomTie(2));
-        assert_eq!(decide(&[1, 1, 1], Tie::Random, true, 5), Decision::RandomTie(2));
-        assert_eq!(Tie::parse("RANDOM"), Tie::Random);
-        assert_eq!(Tie::parse("bogus"), Tie::Runoff);
-    }
-
-    #[test]
     fn options_are_cleaned() {
         let o = |id: &str| VoteOption::new(id, "", "");
         let got = clean_options(&[o("a"), o("A"), o(""), o("b"), o("c"), o("d"), o("e"), o("f")]);
         assert_eq!(got.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c", "d", "e"]);
-    }
-
-    #[test]
-    fn counts_skip_disconnected() {
-        let mut v = Vote { req: Request { options: vec![VoteOption::default(); 3], ..Default::default() }, ..Default::default() };
-        v.votes.insert(1, 0);
-        v.votes.insert(2, 1);
-        v.votes.insert(3, 1);
-        v.votes.insert(9, 0);
-        assert_eq!(v.counts(&[1, 2, 3]), vec![1, 2, 0]);
-        assert_eq!(v.counts(&[1, 9]), vec![2, 0, 0]);
-        assert_eq!(percent(1, 4), 25.0);
-        assert_eq!(percent(0, 0), 0.0);
     }
 }

@@ -45,7 +45,9 @@ so their client predicts the same), which the SDK doesn't offer.
 Each one is also `cr_<name>` in the console and `POST /api/bhop/<name>`. The
 admin switches last until the mode ends; the next start begins from the
 settings again. `!speed`, `!speedometer` and `!sr` are names other movement
-modes may share: they go to the mode that is running.
+modes may share: they go to the mode that is running. The fun plugin's admin
+`!speed <players> <x>` shares `!speed` too: while no mode runs it is fun's,
+so the speedometer outside bhop mode is `!speedo` (fun's is also `!setspeed`).
 
 Exports (the game-mode convention, `csrs::modes`): `mode_active(()) -> bool`,
 `mode_busy(()) -> bool` (only with `protect_mode`), `mode_stop(reason) ->

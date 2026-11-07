@@ -15,7 +15,7 @@ use crate::stats::{self, Export, Placed};
 use crate::text::{self, RankInfo};
 
 fn t(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(ctx.caller().player(), key, args)
+    ctx.tr(key, args)
 }
 
 fn viewer(ctx: &Ctx) -> Option<Player> {
@@ -317,7 +317,16 @@ fn restart_online(ctx: &Ctx) {
 /// Removes the records a reset left in the store, a batch per frame from the next one.
 fn remove_later(ctx: &Ctx, scope: String, sids: Vec<u64>) {
     if !sids.is_empty() {
-        let _ = ctx.post("ranks_remove_batch", &(scope, sids));
+        post_removal(ctx, scope, sids);
+    }
+}
+
+/// The next batch of [`ranks_remove_batch`], or all of it now if it can't be
+/// posted (the reset must finish, or its records stay doomed in memory).
+fn post_removal(ctx: &Ctx, scope: String, sids: Vec<u64>) {
+    if let Err(e) = ctx.post("ranks_remove_batch", &(scope.clone(), sids.clone())) {
+        warn!("ranks: removing records a batch at a time: {}; all at once instead", e.message());
+        stats::remove_records(ctx, &scope, &sids, true);
     }
 }
 
@@ -328,7 +337,7 @@ fn ranks_remove_batch(ctx: &mut Ctx, job: (String, Vec<u64>)) {
     let rest = sids.split_off(sids.len().min(BATCH));
     stats::remove_records(ctx, &scope, &sids, rest.is_empty());
     if !rest.is_empty() {
-        let _ = ctx.post("ranks_remove_batch", &(scope, rest));
+        post_removal(ctx, scope, rest);
     }
 }
 
@@ -433,12 +442,19 @@ fn ranks_import(
                 let records = export.records();
                 let n = records.len();
                 for chunk in records.chunks(BATCH) {
-                    let _ = poster.post("ranks_import_batch", &(scope.clone(), chunk.to_vec()));
+                    if let Err(e) = poster.post("ranks_import_batch", &(scope.clone(), chunk.to_vec())) {
+                        error!("ranks: import of {scope} stopped: {}", e.message());
+                        return;
+                    }
                 }
-                let _ = poster.post("ranks_import_done", &(slot, scope, n, String::new()));
+                if let Err(e) = poster.post("ranks_import_done", &(slot, scope, n, String::new())) {
+                    warn!("ranks: import done: {}", e.message());
+                }
             }
             Err(e) => {
-                let _ = poster.post("ranks_import_done", &(slot, String::new(), 0usize, e));
+                if let Err(err) = poster.post("ranks_import_done", &(slot, String::new(), 0usize, e)) {
+                    warn!("ranks: import failed: {}", err.message());
+                }
             }
         }
     });

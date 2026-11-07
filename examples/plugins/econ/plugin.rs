@@ -31,7 +31,7 @@ pub struct Add {
 /// econ::balance(steamid) -> i64
 #[export]
 fn balance(ctx: &mut Ctx, steamid: u64) -> Result<i64> {
-    Ok(ctx.store().get::<i64>(&steamid.to_string()).unwrap_or(0))
+    Ok(coins(ctx, steamid))
 }
 
 /// econ::add({steamid, amount}) -> new balance
@@ -96,9 +96,9 @@ fn show_balance(ctx: &mut Ctx, #[param(title = "Player")] player: Option<SteamId
 /// Give a player coins (a negative amount takes them).
 #[action(permission = "econ.give", image = "i-gift", confirm = "Give {amount} coins to {player}?", order = 1)]
 fn give(ctx: &mut Ctx, #[param(title = "Player")] player: SteamId, #[param(title = "Amount", presets = "10,50,100,500,1000,-100", min = "-1000000", max = 1000000)] amount: i64) -> Outcome {
-    // `min` / `max` guide the UI and the API schema; the value is checked here.
-    if amount == 0 || amount.abs() > 1_000_000 {
-        return Outcome::err("<amount> must be between -1000000 and 1000000, and not 0");
+    // `min` / `max` are checked on every surface before this runs.
+    if amount == 0 {
+        return Outcome::err("<amount> must not be 0");
     }
     let key = player.0.to_string();
     let now = match ctx.store().update(&key, |b: &mut i64| *b += amount) {
@@ -129,6 +129,7 @@ mod tests {
         assert_eq!((out.ok, out.message.as_str()), (true, "Bob now has 50 coins"));
         assert!(t.printed_to(bob).iter().any(|l| l.starts_with("+50 coins")), "Bob is told: {:?}", t.printed_to(bob));
         assert!(!t.action(alice, "give", &[&bob_ref, "0"]).ok, "0 is refused");
+        assert!(!t.action(alice, "give", &[&bob_ref, "2000000"]).ok, "past max: csrs refuses it before the action runs");
     }
 
     #[test]

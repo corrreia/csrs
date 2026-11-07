@@ -1,4 +1,4 @@
-//! `config.toml`, created from `Config::default()` on first load (next to plugin.rs).
+//! The settings (`config.toml`).
 
 use csrs::maps::{self, PoolEntry};
 use csrs::prelude::*;
@@ -83,11 +83,8 @@ impl Default for Config {
     }
 }
 
-/// The config, or the defaults (with a warning) if the file is broken, so a typo
-/// never disables admin commands.
+/// The config, or the defaults if the file is broken, so a typo never disables
+/// admin commands.
 pub fn get(ctx: &Ctx) -> Config {
-    ctx.config::<Config>().unwrap_or_else(|e| {
-        warn!("admin: bad config, using defaults: {}", e.message());
-        Config::default()
-    })
+    ctx.config_or_default()
 }

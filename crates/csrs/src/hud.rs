@@ -156,6 +156,38 @@ impl Hud {
     pub fn reset(&self, who: Option<&Player>) -> bool {
         unsafe { (host().hud_reset)(self.entity.as_ptr(), slot(who)) }
     }
+
+    /// What the entity holds for player `slot`, read back from the entity
+    /// itself (the networked state a client gets), as lines: `hud slot N
+    /// begin (slots: M)`, `capture = ..`, `on: #panel.class ...` (the classes
+    /// that are on, a few per line: console lines are cut when long), `var
+    /// name = "value"`, `hud slot N end`. `tools/panorama/preview.py` reads
+    /// this dump. A slot past the entity's states has only the two markers.
+    pub fn dump(&self, slot: usize) -> Vec<String> {
+        // SAFETY: a Hud's entity is a custom_hud_layout.
+        let e = unsafe { CCSCustomHudLayout::from_entity(self.entity) };
+        let panels: Vec<String> = e.panel_ids().iter().collect();
+        let classes: Vec<String> = e.class_names().iter().collect();
+        let vars: Vec<String> = e.dialog_variable_names().iter().collect();
+        let name = |v: &[String], i: u16| v.get(i as usize).cloned().unwrap_or_else(|| format!("?{i}"));
+        let mut out = vec![format!("hud slot {slot} begin (slots: {})", e.player_layout_states().iter().count())];
+        if let Some(s) = e.player_layout_states().iter().nth(slot) {
+            out.push(format!("capture = {}", s.input_capture_enabled()));
+            let on: Vec<String> =
+                s.has_classes().iter().filter(|c| c.class_status().0 == 1).map(|c| format!("#{}.{}", name(&panels, c.panel_id_index()), name(&classes, c.class_name_index()))).collect();
+            out.extend(on.chunks(8).map(|chunk| format!("on: {}", chunk.join(" "))));
+            out.extend(s.dialog_variable_strings().iter().filter(|d| d.is_set()).map(|d| format!("var {} = {:?}", name(&vars, d.dialog_variable_index()), d.value())));
+        }
+        out.push(format!("hud slot {slot} end"));
+        out
+    }
+
+    /// The player slots the entity holds something for (a class or a text).
+    pub fn used_slots(&self) -> Vec<usize> {
+        // SAFETY: a Hud's entity is a custom_hud_layout.
+        let e = unsafe { CCSCustomHudLayout::from_entity(self.entity) };
+        e.player_layout_states().iter().enumerate().filter(|(_, s)| !s.has_classes().is_empty() || !s.dialog_variable_strings().is_empty()).map(|(i, _)| i).collect()
+    }
 }
 
 fn slot(who: Option<&Player>) -> i32 {

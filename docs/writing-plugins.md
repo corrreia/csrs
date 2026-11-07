@@ -497,6 +497,9 @@ feature switched off in config). `min`/`max` are enforced on every surface.
 actions in place (for a custom window's buttons) with the checks csrs makes:
 the surface it is hidden on, the permission, and the mode gate (an action
 that would replace another running mode opens its form, which asks first).
+`action::run_in_window(ctx, p, "name", &args)` does that for a button of the
+plugin's own window: the message as a toast titled with the action, and true
+when the window should close (the action worked and is `close`).
 Translations: `action.<name>`, `action.<name>.summary`, `action.<name>.confirm`,
 `action.<name>.<param>` in the plugin's lang files.
 
@@ -612,7 +615,9 @@ language (keys in `crates/csrs-core/lang/en.toml`).
 For a plugin that ships its own Panorama layout (own addon): `Hud::get(layout)`
 finds or creates its `custom_hud_layout` entity; `set_class` / `set_text` /
 `capture` per player or for everyone; clicks arrive in `#[on_hud_click]`.
-csrs clears a slot's HUD state when a new player takes it.
+csrs clears a slot's HUD state when a new player takes it. `Hud::dump(slot)`
+reads a slot's state back from the entity (what clients get; the format
+`tools/panorama/preview.py` reads).
 
 Related: `Entity::spawn_with(&[("key", "value")])` spawns with keyvalues,
 `player.run_command("noclip")` runs a csrs command as that player (next frame),
@@ -674,7 +679,8 @@ Plugin ConVars are removed on unload and keep their value across hot reloads.
 ### Game access
 
 `ctx.players()`, `ctx.targets("@ct" | "@all" | "#3" | "name")` (respects
-immunity), `Player` (name, steamid, team, side, health, pawn, print_chat/center/alert/
+immunity; `ctx.find_targets` says why nobody was found: `TargetError::NoMatch`
+or `Immune`), `Player` (name, steamid, team, side, health, pawn, print_chat/center/alert/
 center_html/console, kick, client_command, language, give_item,
 remove_weapons, drop_active_weapon, switch_team, slay, replicate_convar,
 set_listen/set_voice_muted, play_sound, has_permission, immunity), `Pawn`
@@ -727,15 +733,18 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 | `csrs::bombmode` | the round flow the bomb modes share (retakes, executes): a `Lineup` of who plays and who waits (by `teams::stable_key`, kept across map changes), `next_round` for `round_prestart` (the queue fills the seats, the teams rotate, everyone is moved), `join_team` for the mode's `jointeam` listener, `round_ended`, the round's points the rotation ranks by; `setup_delay` after `round_start`, `alive_sides`, `equip` (each player's choices from a `weapons::alloc::Table`), `show_badges` (the site badge per side) |
 | `csrs::spawns` | spawn points (`Spot` with team, group and tags), the map's own spawns (`competitive_spawns`: where the game puts a 5v5 team), a per-map spawn file admins edit (through `csrs::mapfile`), picking (nearest, spread out, away from enemies and out of sight, clusters), editor markers |
 | `csrs::teams` | a player's `stable_key` (SteamID, or one per slot for bots: `is_slot_key`), who plays and who waits (`Roster` with priority places), T:CT ratios, rotating teams after a round (promote the winners, scramble after a streak), moving players, refusing manual team joins |
-| `csrs::timer` | timed movement modes: zones from map triggers and buttons or drawn boxes, runs in ticks with stages and checkpoints, records per map, track and style, time formatting, speeds and jump stats |
+| `csrs::timer` | timed movement modes: zones from map triggers and buttons or drawn boxes, runs in ticks with stages and checkpoints, records per map, track and style, time formatting, speeds and jump stats; `timer::course`: the current map's zones, records and box tracker in one cached `Course`, a finished run submitted (`Course::submit`), announced (`announce_or_tell`) and published (`publish_record`, `<plugin>.record`), and each player's HUD switch (`hud_on`) |
 | `csrs::grenades` | throwing a grenade from code through the game's projectile factories (signatures in the core's gamedata, checked with every CS2 update), working out a throw from where someone looks, reading a real throw back |
 | `csrs::glob` | name patterns (`*`, `#` numbers, any case) for hidden maps and zone entity names |
-| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures), finding a typed name or Workshop link, the running map, how to change to one, recently played maps |
+| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures), finding a typed name or Workshop link, the running map, how to change to one, recently played maps, a map's grid tile (`Map::tile`), a mode's maps by prefix (`has_prefix`: `surf_`, `kz_`) |
 | `csrs::rng` | a seedable random generator, so tests are deterministic |
+| `csrs::time` | wall-clock time: `unix_now`, the server's local time, `utc`, and lengths for people (`human`: `2d 3h`) |
+| `csrs::vote` | a vote on screen, drawn and counted the same everywhere: a `Ballot` (votes of the humans still connected, game-time clock, the once-a-second tick the plugin names), a `Card` per player (the plugin's texts; the UI kit prompt with live counts and percentages, a chat menu without the kit), `tally` / `percent` and `decide` (ties: runoff, random, first). The server's map vote is rtv's (below); this is how rtv and admin's fallback draw theirs |
 
 State that several plugins share lives in a plugin instead, which the others
 depend on and call: `ranks` (player points, ratings, `duel`, `top`), `rtv`
-(map votes and any other vote: `start_vote`, `start_map_vote`).
+(map votes and any other vote: `start_vote`, `start_map_vote` with your own
+`tag`, `cancel_vote`).
 
 ### The server: restarts, holds, notices, events
 

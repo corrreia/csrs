@@ -14,8 +14,8 @@
 //! - `!nextmap`, `!timeleft`, and a "Vote for a map" tile in the menu's Play section.
 //! - Idle while the match plugin runs a match (it picks maps itself).
 //!
-//! The vote itself (`vote.rs`) is a self-contained engine that other plugins
-//! use through exports (`start_vote`, `start_map_vote`, `vote_state`,
+//! The vote itself (`vote.rs`, drawn and counted by `csrs::vote`) is what other
+//! plugins use through exports (`start_vote`, `start_map_vote`, `vote_state`,
 //! `cancel_vote`), so the server has one map vote.
 //!
 //! Developed with inspiration from SourceMod's rockthevote, nominations and
@@ -149,12 +149,8 @@ impl Default for Settings {
     }
 }
 
-/// The settings, or the defaults (with a warning) if the file is broken.
 pub fn cfg(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("rtv: bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
+    ctx.config_or_default()
 }
 
 fn out(r: Result<String, String>) -> Outcome {
@@ -167,7 +163,6 @@ fn out(r: Result<String, String>) -> Outcome {
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{gold}[RTV]{default}");
-    let _ = cfg(ctx);
     if !ctx.is_reload() {
         flow::loaded_mid_map(ctx);
     }
@@ -259,7 +254,7 @@ fn cancelrtv(ctx: &mut Ctx) -> Outcome {
     if !vote::cancel(ctx, None) {
         return out(Err(ctx.t(reader, "vote_none", &[])));
     }
-    flow::tell_all(ctx, "vote_cancelled", &[("name", &ctx.caller().name())]);
+    ctx.announce("vote_cancelled", &[("name", &ctx.caller().name())]);
     out(Ok(ctx.t(reader, "ok_cancelled", &[])))
 }
 

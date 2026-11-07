@@ -1,40 +1,16 @@
-//! Small shared helpers: mode state, translated output.
+//! Small shared helpers: mode state, course names, action checks.
 
 use csrs::prelude::*;
 use csrs::timer::Track;
 
-/// kv key: whether KZ mode is on (memory: survives hot reloads, not restarts).
-const K_ACTIVE: &str = "active";
-
+/// Whether KZ mode is on.
 pub fn active(ctx: &Ctx) -> bool {
-    ctx.kv().get::<bool>(K_ACTIVE).unwrap_or(false)
+    csrs::modes::is_on(ctx)
 }
 
 pub fn set_active(ctx: &Ctx, on: bool) {
-    let _ = ctx.kv().set(K_ACTIVE, &on);
-}
-
-/// Text in the language of whoever runs the current action or command.
-pub fn tr(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(ctx.caller().player(), key, args)
-}
-
-/// Chat message to one player, in their language (bots are skipped).
-pub fn tell(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) {
-    if p.is_connected() && !p.is_bot() {
-        p.print_chat(ctx.t(Some(p), key, args));
-    }
-}
-
-/// Every human gets `key` in their own language.
-pub fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
-    announce_except(ctx, None, key, args);
-}
-
-/// Like [`announce`], but not to `except`.
-pub fn announce_except(ctx: &Ctx, except: Option<Player>, key: &str, args: &[(&str, &str)]) {
-    for p in ctx.players().filter(|p| !p.is_bot() && Some(*p) != except) {
-        p.print_chat(ctx.t(Some(p), key, args));
+    if let Err(e) = csrs::modes::set_on(ctx, on) {
+        warn!("kz: {}", e.message());
     }
 }
 
@@ -53,12 +29,13 @@ pub fn args<'a>(v: &'a [(&'a str, String)]) -> Vec<(&'a str, &'a str)> {
 
 /// Fails with "KZ mode is off" unless it is on.
 pub fn require_active(ctx: &Ctx) -> std::result::Result<(), String> {
-    if active(ctx) { Ok(()) } else { Err(tr(ctx, "err_not_active", &[])) }
+    if active(ctx) { Ok(()) } else { Err(ctx.tr("err_not_active", &[])) }
 }
 
-/// The player running the action, with KZ mode on.
+/// The player running a `player_only` action (csrs refuses anyone else
+/// before it runs), with KZ mode on.
 pub fn kz_player(ctx: &Ctx) -> std::result::Result<Player, String> {
-    let Some(p) = ctx.caller().player() else { return Err(tr(ctx, "err_only_players", &[])) };
+    let p = ctx.caller().player().ok_or_else(String::new)?;
     require_active(ctx)?;
     Ok(p)
 }

@@ -2,9 +2,9 @@
 //! keyed by SteamID64, and the audit log.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 
 use csrs::prelude::*;
+use csrs::time::unix_now;
 
 use crate::{config, util};
 
@@ -88,7 +88,7 @@ pub fn prune(records: &mut Records, now: u64) -> Vec<u64> {
 /// All active records of a kind.
 pub fn load(ctx: &Ctx, kind: Kind) -> Records {
     let mut r: Records = ctx.store().get(kind.key()).unwrap_or_default();
-    prune(&mut r, util::now());
+    prune(&mut r, unix_now());
     r
 }
 
@@ -104,7 +104,7 @@ pub fn get(ctx: &Ctx, kind: Kind, sid: u64) -> Option<Record> {
         return None;
     }
     let r: Records = ctx.store().get(kind.key()).unwrap_or_default();
-    r.get(&sid).filter(|r| r.active(util::now())).cloned()
+    r.get(&sid).filter(|r| r.active(unix_now())).cloned()
 }
 
 pub fn put(ctx: &Ctx, kind: Kind, sid: u64, rec: Record) {
@@ -123,7 +123,7 @@ pub fn take(ctx: &Ctx, kind: Kind, sid: u64) -> Option<Record> {
 
 /// Drops expired records of every kind; returns (kind, steamid) of what expired.
 pub fn expire_all(ctx: &Ctx) -> Vec<(Kind, u64)> {
-    let now = util::now();
+    let now = unix_now();
     let mut out = Vec::new();
     for kind in Kind::ALL {
         let mut r: Records = ctx.store().get(kind.key()).unwrap_or_default();
@@ -141,6 +141,8 @@ pub fn expire_all(ctx: &Ctx) -> Vec<(Kind, u64)> {
 // ---------------------------------------------------------------------------
 
 const K_LOG: &str = "log";
+/// Every admin action as a line of text, in the data folder (`log_file`).
+pub const AUDIT_LOG: &str = "audit.log";
 
 /// One admin action. Shown translated for the viewer (`log_<action>` keys).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -169,7 +171,7 @@ impl LogEntry {
     pub fn new(ctx: &Ctx, action: &str) -> LogEntry {
         let who = ctx.caller();
         LogEntry {
-            at: util::now(),
+            at: unix_now(),
             admin: who.name(),
             admin_sid: who.player().map(|p| p.steamid()).unwrap_or(0),
             action: action.into(),
@@ -209,7 +211,7 @@ impl LogEntry {
             (false, sid) => s.push_str(&format!(" {} ({sid})", self.target)),
         }
         if let Some(d) = self.duration {
-            s.push_str(&format!(" for {}", d.map(util::fmt_duration).unwrap_or_else(|| "permanent".into())));
+            s.push_str(&format!(" for {}", d.map(csrs::time::human).unwrap_or_else(|| "permanent".into())));
         }
         if !self.extra.is_empty() {
             s.push_str(&format!(" [{}]", self.extra));
@@ -220,19 +222,20 @@ impl LogEntry {
         s
     }
 
-    /// Saves it (capped list in the store), prints it and appends it to audit.log.
+    /// Saves it (capped list in the store), prints it and appends it to
+    /// audit.log (on a background thread: the game thread doesn't wait for the disk).
     pub fn write(self, ctx: &Ctx) {
         let cfg = config::get(ctx);
         let line = self.line();
         info!("{line}");
         if cfg.log_file {
-            let path = ctx.data_dir().join("audit.log");
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                let _ = writeln!(f, "{} UTC {line}", util::utc(self.at));
-            }
+            let files = ctx.files();
+            let text = format!("{} UTC {line}\n", util::utc(self.at));
+            ctx.spawn(move || {
+                if let Err(e) = files.append(AUDIT_LOG, text) {
+                    warn!("admin: {}", e.message());
+                }
+            });
         }
         let mut log: Vec<LogEntry> = ctx.store().get(K_LOG).unwrap_or_default();
         log.push(self);
@@ -240,7 +243,9 @@ impl LogEntry {
         if log.len() > keep {
             log.drain(..log.len() - keep);
         }
-        let _ = ctx.store().set(K_LOG, &log);
+        if let Err(e) = ctx.store().set(K_LOG, &log) {
+            error!("admin: could not save the audit log: {}", e.message());
+        }
     }
 }
 
