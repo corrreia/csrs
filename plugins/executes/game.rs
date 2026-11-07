@@ -501,7 +501,7 @@ mod tests {
     #[test]
     fn queue_fills_at_round_end() {
         let t = TestServer::start();
-        t.set_convar("crs_executes_max_players", "2");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "max_players"), "2");
         t.tick();
         assert!(t.console_action("executes", &[]).ok);
         let (a, b, c) = (t.player("A"), t.player("B"), t.player("C"));
@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn ct_streak_scrambles() {
         let t = TestServer::start();
-        t.set_convar("crs_executes_scramble_after_ct_wins", "2");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "scramble_after_ct_wins"), "2");
         t.tick();
         assert!(t.console_action("executes", &[]).ok);
         let (a, b) = (t.player("A"), t.player("B"));

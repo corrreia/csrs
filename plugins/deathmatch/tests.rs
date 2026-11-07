@@ -70,9 +70,13 @@ fn mode_exports() {
     let t = TestServer::start();
     let admin = t.player("Admin");
     t.op(admin);
-    // `dm` is the mode's start: the core handles other running modes.
-    let start_is_mode = t.run(|ctx| csrs::__private::ACTIONS.iter().find(|a| a.name == "dm").is_some_and(|a| (a.spec)(ctx, false).mode));
-    assert!(start_is_mode);
+    // Another mode being played (a match) refuses the start.
+    t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+    t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+    assert!(!t.action(admin, "dm", &[]).ok);
+    t.chat(admin, "!dm");
+    t.mock_export("match", csrs::modes::ACTIVE, |_: ()| false);
+    t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
     t.run(|ctx| {
         assert!(!csrs::modes::is_on(ctx));
     });

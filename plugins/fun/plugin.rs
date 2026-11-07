@@ -866,7 +866,6 @@ mod tests {
     #[test]
     fn toggles_switch_everyone_together() {
         let t = TestServer::start();
-        // Humans: the fake server keeps bots' player data under one SteamID (0).
         let (admin, a, b) = (t.player("Root"), t.player("Ann"), t.player("Ben"));
         t.op(admin);
         assert_eq!(t.chat(admin, "!beacon Ann"), ["Beacon on: Ann."]);

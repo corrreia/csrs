@@ -453,12 +453,23 @@ mod tests {
         assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
     }
 
-    /// Another running mode (a match) is the core's business: `executes` is a mode action.
+    /// Another mode being played (a match) refuses the start, typed or from the menu.
     #[test]
-    fn start_is_a_mode_action() {
+    fn start_waits_for_a_busy_mode() {
         let t = TestServer::start();
-        let spec = t.run(|ctx| csrs::__private::ACTIONS.iter().find(|a| a.name == "executes").map(|a| (a.spec)(ctx, false)));
-        assert!(spec.is_some_and(|s| s.mode));
+        t.change_map("cs_office");
+        let alice = t.player("Alice");
+        t.op(alice);
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(alice, "executes", &[]).ok);
+        t.chat(alice, "!executes");
+        assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
+        t.mock_export("match", csrs::modes::STOP, |_: String| true);
+        t.chat(alice, "!executes");
+        t.chat(alice, "!executes");
+        assert!(t.run(|ctx| super::mode_active(ctx, ()).unwrap()), "asked once, then the match was stopped");
     }
 
     #[test]

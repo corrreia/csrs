@@ -322,15 +322,20 @@ mod tests {
         assert!(!t.action(admin, "ggstop", &[]).ok);
     }
 
-    /// The core checks other modes (a match being played refuses) because
-    /// `!gungame` is a mode action; the plugin answers the mode exports.
+    /// Another mode being played (a match) refuses `!gungame`; the plugin
+    /// answers the mode exports.
     #[test]
     fn is_a_game_mode() {
         let t = TestServer::start();
         let admin = t.player("Admin");
         t.op(admin);
-        let spec = t.run(|ctx| csrs::__private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).find(|s| s.name == "gungame").unwrap());
-        assert!(spec.mode);
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(admin, "gungame", &[]).ok);
+        t.chat(admin, "!gungame");
+        assert!(!t.run(|ctx| crate::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| false);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
         let active = |t: &TestServer| t.run(|ctx| crate::mode_active(ctx, ()).unwrap());
         assert!(!active(&t));
         assert!(t.action(admin, "gungame", &[]).ok);

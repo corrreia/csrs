@@ -305,24 +305,30 @@ mod tests {
     #[test]
     fn started_by_hand_follows_keep_on_map_change() {
         let t = TestServer::start();
-        t.set_convar("crs_surf_auto_start", "0");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "auto_start"), "0");
         assert!(t.console_action("surf", &[]).ok);
         t.change_map("de_mirage");
         t.advance(4.0);
         assert!(t.run(|ctx| modes::is_on(ctx)), "kept on de_mirage");
-        t.set_convar("crs_surf_keep_on_map_change", "0");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "keep_on_map_change"), "0");
         t.change_map("de_nuke");
         t.advance(4.0);
         assert!(!t.run(|ctx| modes::is_on(ctx)), "left on de_nuke");
     }
 
-    /// Other modes (a match being played) are the core's business: `!surf` is
-    /// the mode's start action.
+    /// Another mode being played (a match) refuses `!surf`, typed or from the menu.
     #[test]
-    fn surf_is_the_mode_action() {
+    fn start_waits_for_a_busy_mode() {
         let t = TestServer::start();
-        let mode: Vec<&str> = csrs::__private::ACTIONS.iter().filter(|r| t.run(|ctx| (r.spec)(ctx, false)).mode).map(|r| r.name).collect();
-        assert_eq!(mode, ["surf"]);
+        let alice = t.player("Alice");
+        t.op(alice);
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(alice, "surf", &[]).ok);
+        t.chat(alice, "!surf");
+        assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| false);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
         assert!(t.console_action("surf", &[]).ok);
         assert!(t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
     }
@@ -356,7 +362,7 @@ mod tests {
         t.advance(4.0);
         assert!(!t.run(|ctx| modes::is_on(ctx)));
         // Off in the settings: nothing happens by itself.
-        t.set_convar("crs_surf_auto_start", "0");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "auto_start"), "0");
         t.change_map("surf_kitsune");
         t.advance(4.0);
         assert!(!t.run(|ctx| modes::is_on(ctx)));

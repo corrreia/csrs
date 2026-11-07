@@ -277,9 +277,9 @@ mod tests {
     /// Every button of the window runs an action that exists.
     #[test]
     fn window_buttons_are_actions() {
-        let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
+        let t = csrs::testing::TestServer::start();
         for a in CHECKPOINTS.iter().chain(&TIMER).chain(&MINE).chain(&["pb", "top", "kz", "kzoff"]) {
-            assert!(names.contains(a), "no action {a}");
+            assert!(t.run(|ctx| csrs::action::spec(ctx, a).is_some()), "no action {a}");
         }
     }
 }

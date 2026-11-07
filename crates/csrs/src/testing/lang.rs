@@ -124,9 +124,11 @@ impl Lang {
     }
 
     /// Keys the sources use (string literals starting with one of
-    /// `prefixes`) that neither English nor the SDK's own texts have.
+    /// `prefixes`) that neither English nor the SDK's own texts have. The
+    /// names of the plugin's settings are not texts.
     pub fn unknown_keys_in(&self, sources: &[&str], prefixes: &[&str]) -> Vec<String> {
-        let builtin: BTreeSet<&str> = crate::i18n::builtin_keys().collect();
+        let mut known: BTreeSet<String> = crate::i18n::builtin_keys().map(str::to_string).collect();
+        known.extend(crate::config::all_specs().into_iter().map(|s| s.key));
         let mut out = BTreeSet::new();
         for src in sources {
             for lit in src.split('"').skip(1).step_by(2) {
@@ -134,7 +136,7 @@ impl Lang {
                     && !lit.ends_with('_')
                     && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
                     && prefixes.iter().any(|p| lit.starts_with(p));
-                if looks_like_key && !self.english().contains_key(lit) && !builtin.contains(lit) {
+                if looks_like_key && !self.english().contains_key(lit) && !known.contains(lit) {
                     out.insert(format!("en: missing {lit} (used in the sources)"));
                 }
             }
@@ -216,6 +218,8 @@ mod tests {
         let lang = Lang::read(&dir);
         let src = r#"ctx.tell(p, "msg_hi", &[]); ctx.tell(p, "msg_gone", &[]); let k = "msg_"; ctx.tr("round_full", &[]); "Msg_Not_A_Key""#;
         assert_eq!(lang.unknown_keys_in(&[src], &["msg_", "round_"]), ["en: missing msg_gone (used in the sources)"], "the SDK's own texts count");
+        // The test settings in testing.rs have a `delay`.
+        assert!(lang.unknown_keys_in(&[r#"t.set_convar(&setting_convar(&t.key(), "delay"), "1")"#], &["del"]).is_empty(), "a setting's name is no text");
     }
 
     /// The keys the check wants for an action are the ones its texts are looked up by.

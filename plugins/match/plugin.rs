@@ -1324,8 +1324,9 @@ mod tests {
     /// The veto commands must not take the admin plugin's `ban` / `pick`.
     #[test]
     fn veto_actions_have_their_own_names() {
-        let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
-        assert!(names.contains(&"vban") && !names.contains(&"ban") && !names.contains(&"pick"));
+        let t = TestServer::start();
+        let exists = |a: &str| t.run(|ctx| csrs::action::spec(ctx, a).is_some());
+        assert!(exists("vban") && !exists("ban") && !exists("pick"));
     }
 
     /// Match mode off, a map start runs nothing of a match (the other game
@@ -1407,9 +1408,9 @@ mod tests {
     fn force_start_refuses_beside_a_busy_mode() {
         let t = TestServer::start();
         t.change_map("de_inferno");
-        t.mock_export("executes", "mode_active", |_: ()| true);
-        t.mock_export("executes", "mode_busy", |_: ()| true);
-        t.mock_export("executes", "mode_stop", |_: String| false);
+        t.mock_export("executes", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("executes", csrs::modes::BUSY, |_: ()| true);
+        t.mock_export("executes", csrs::modes::STOP, |_: String| false);
         assert!(!t.console_action("start", &[]).ok, "another mode is on");
         let out = t.console_action("start", &["force"]);
         assert!(!out.ok, "{}", out.message);

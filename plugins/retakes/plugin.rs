@@ -247,17 +247,23 @@ mod tests {
         assert!(!t.action(admin, "retakesoff", &[]).ok);
     }
 
-    /// Other modes are the core's business: `!retakes` is a mode action.
+    /// Another mode being played (a match) refuses `!retakes`; leaving isn't held up.
     #[test]
-    fn start_is_a_mode_action() {
+    fn start_waits_for_a_busy_mode() {
         let t = TestServer::start();
-        let spec = |name: &str| {
-            let r = csrs::__private::ACTIONS.iter().find(|r| r.name == name).unwrap();
-            t.run(|ctx| (r.spec)(ctx, false))
-        };
-        assert!(spec("retakes").mode);
-        assert!(!spec("retakesoff").mode);
+        let admin = t.player("Admin");
+        t.op(admin);
+        write_spawns(&t, &site_a());
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(admin, "retakes", &[]).ok);
+        t.chat(admin, "!retakes");
         assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| false);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
+        assert!(t.action(admin, "retakes", &[]).ok);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(t.action(admin, "retakesoff", &[]).ok, "not a mode start");
     }
 
     #[test]
