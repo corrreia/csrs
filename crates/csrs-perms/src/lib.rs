@@ -511,11 +511,16 @@ impl PermissionEngine {
 
     /// Full check for a player (`None` = server console, always allowed).
     pub fn check(&self, subject: Option<u64>, node: &str, ctx: &Contexts) -> Decision {
+        self.check_at(subject, node, ctx, csrs_util::time::unix_secs())
+    }
+
+    /// [`check`](Self::check) at Unix time `now`.
+    fn check_at(&self, subject: Option<u64>, node: &str, ctx: &Contexts, now: u64) -> Decision {
         let Some(steamid) = subject else {
             return Decision { value: true, source: Source::Console };
         };
         let key = node.trim().to_ascii_lowercase();
-        let resolved = self.resolve(Some(steamid), ctx);
+        let resolved = self.resolve(Some(steamid), ctx, now);
         if let Some(d) = lookup(&resolved, &key) {
             return d;
         }
@@ -532,16 +537,15 @@ impl PermissionEngine {
 
     /// Meta value (first found along the inheritance order).
     pub fn meta(&self, subject: Option<u64>, key: &str, ctx: &Contexts) -> Option<String> {
-        self.resolve(subject, ctx).meta.get(&key.to_ascii_lowercase()).cloned()
+        self.resolve(subject, ctx, csrs_util::time::unix_secs()).meta.get(&key.to_ascii_lowercase()).cloned()
     }
 
     /// Groups the subject inherits (in resolution order).
     pub fn groups_of(&self, subject: Option<u64>, ctx: &Contexts) -> Vec<String> {
-        self.resolve(subject, ctx).groups.clone()
+        self.resolve(subject, ctx, csrs_util::time::unix_secs()).groups.clone()
     }
 
-    fn resolve(&self, subject: Option<u64>, ctx: &Contexts) -> std::sync::Arc<Resolved> {
-        let now = csrs_util::time::unix_secs();
+    fn resolve(&self, subject: Option<u64>, ctx: &Contexts, now: u64) -> std::sync::Arc<Resolved> {
         let cache_key = (subject, ctx.clone());
         if let Some((generation, r)) = self.cache.lock().unwrap().get(&cache_key)
             && *generation == self.generation
@@ -838,7 +842,8 @@ mod tests {
     /// after it expired: only the user's own parents' expiries were tracked.
     #[test]
     fn inherited_temporary_parents_expire() {
-        let soon = csrs_util::time::unix_secs() + 2;
+        let now = csrs_util::time::unix_secs();
+        let soon = now + 2;
         let e = engine(&format!(
             r#"
             [groups.vip]
@@ -850,11 +855,8 @@ mod tests {
             "#
         ));
         let c = Contexts::new();
-        assert!(e.has(Some(ME), "fly.use", &c));
-        while csrs_util::time::unix_secs() < soon {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(!e.has(Some(ME), "fly.use", &c), "the cached answer ends when the inherited parent expires");
+        assert!(e.check_at(Some(ME), "fly.use", &c, now).value);
+        assert!(!e.check_at(Some(ME), "fly.use", &c, soon).value, "the cached answer ends when the inherited parent expires");
     }
 
     #[test]
