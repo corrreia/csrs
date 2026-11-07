@@ -42,18 +42,20 @@ def deploy_settings() -> dict[str, str]:
     """The DEPLOY_* settings as the Makefile resolves them; the environment's win."""
     given = ["%s=%s" % (k, v) for k, v in os.environ.items() if k.startswith("DEPLOY_")]
     out = subprocess.run(["make", "-s", "-C", os.path.join(HERE, ".."), "print-deploy"] + given, capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit("make print-deploy failed:\n" + out.stderr)
     return dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
 
 
 DEPLOY = deploy_settings()
-HOST = DEPLOY.get("DEPLOY_HOST", "")
-USER = DEPLOY.get("DEPLOY_USER", "cs2server")
+HOST = DEPLOY["DEPLOY_HOST"]
+USER = DEPLOY["DEPLOY_USER"]
 # The server runs under the csrs supervisor (csrs server run) in this home.
-CSRS_HOME = DEPLOY.get("DEPLOY_HOME", "/home/cs2server/csrs")
-INSTANCE = CSRS_HOME + "/instances/" + DEPLOY.get("DEPLOY_INSTANCE", "main")
+CSRS_HOME = DEPLOY["DEPLOY_HOME"]
+INSTANCE = CSRS_HOME + "/instances/" + DEPLOY["DEPLOY_INSTANCE"]
 CSRS_LOG_DIR = INSTANCE + "/logs"
 PLUGINS_DIR = INSTANCE + "/plugins"
-CSRS = "runuser -u %s -- csrs server --home %s --instance %s" % (USER, CSRS_HOME, DEPLOY.get("DEPLOY_INSTANCE", "main"))
+CSRS = "runuser -u %s -- csrs server --home %s --instance %s" % (USER, CSRS_HOME, DEPLOY["DEPLOY_INSTANCE"])
 # The instance's API (`[api] bind`), set once the server answers.
 API = ""
 
