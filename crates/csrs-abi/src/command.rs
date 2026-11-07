@@ -112,6 +112,6 @@ mod tests {
         assert_eq!(check(1, true, "", WHO_CONSOLE, 0, "", 0), Err(Refusal::ConsoleOnly));
         assert_eq!(check(1, true, "", WHO_ANY, 1, "<x>", 0), Err(Refusal::Usage { usage: "<x>" }));
         assert_eq!(check(1, true, "", WHO_ANY, 1, "<x>", 1), Ok(()));
-        assert_eq!(Refusal::Usage { usage: "<x>" }.text("slay"), "[csrs] usage: slay <x>");
+        assert_eq!(Refusal::Usage { usage: "<x>" }.args("slay"), [("name", "slay"), ("permission", ""), ("usage", "<x>")]);
     }
 }
