@@ -62,7 +62,13 @@ pub struct PluginInfo {
     pub version: &'static str,
     pub author: &'static str,
     pub description: &'static str,
+    /// The default of the plugin's `chat_prefix` setting (`""`: none).
+    pub chat_prefix: &'static str,
 }
+
+/// The plugin's `plugin!` declaration; `csrs::testing` reads it too.
+#[linkme::distributed_slice]
+pub static PLUGIN_INFO: [&'static PluginInfo];
 
 #[linkme::distributed_slice]
 pub static HANDLERS: [HandlerReg];

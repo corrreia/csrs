@@ -312,8 +312,10 @@ pub enum ConVarKind {
 /// Declares the plugin. Exactly one per plugin.
 ///
 /// `plugin! { name: "Slay", author: "me", description: "..." }` — `version`,
-/// `author` and `description` default to the Cargo.toml ones. It also embeds
-/// the Cargo.toml, whose `[package.metadata.csrs]` declares the plugin's
+/// `author` and `description` default to the Cargo.toml ones. `chat_prefix:
+/// "{red}[Slay]{default}"` is the default of the plugin's `chat_prefix`
+/// setting (see [`colors`]; none when left out). It also embeds the
+/// Cargo.toml, whose `[package.metadata.csrs]` declares the plugin's
 /// capabilities and dependencies (see `csrs_abi::manifest`).
 #[macro_export]
 macro_rules! plugin {
@@ -326,10 +328,16 @@ macro_rules! plugin {
                 version: env!("CARGO_PKG_VERSION"),
                 author: env!("CARGO_PKG_AUTHORS"),
                 description: env!("CARGO_PKG_DESCRIPTION"),
+                chat_prefix: "",
             };
             $( $crate::__plugin_field!(info, $key, $value); )*
             info
         };
+
+        #[doc(hidden)]
+        #[$crate::__private::linkme::distributed_slice($crate::__private::PLUGIN_INFO)]
+        #[linkme(crate = $crate::__private::linkme)]
+        static __CSRS_PLUGIN_INFO_REG: &$crate::__private::PluginInfo = &__CSRS_PLUGIN_INFO;
 
         #[doc(hidden)]
         #[$crate::__private::linkme::distributed_slice($crate::__private::MANIFESTS)]
@@ -369,6 +377,7 @@ macro_rules! __plugin_field {
     ($info:ident, version, $v:expr) => { $info.version = $v; };
     ($info:ident, author, $v:expr) => { $info.author = $v; };
     ($info:ident, description, $v:expr) => { $info.description = $v; };
+    ($info:ident, chat_prefix, $v:expr) => { $info.chat_prefix = $v; };
 }
 
 /// Declares the permission nodes this plugin uses. At most one per plugin.

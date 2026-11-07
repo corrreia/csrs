@@ -263,7 +263,8 @@ impl TestServer {
         });
         // A real load starts with fresh plugin memory; so does each test server.
         crate::config::reset();
-        static INFO: private::PluginInfo = private::PluginInfo { name: "test", version: "0.0.0", author: "", description: "" };
+        crate::colors::reset();
+        static INFO: private::PluginInfo = private::PluginInfo { name: "test", version: "0.0.0", author: "", description: "", chat_prefix: "" };
         let desc = unsafe { private::entry(api, 1, &INFO) };
         assert!(!desc.is_null(), "csrs::testing: the SDK refused the test host");
         let t = TestServer { _running: running };
