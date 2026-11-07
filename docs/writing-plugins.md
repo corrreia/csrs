@@ -27,10 +27,11 @@ and builds with the newest compatible versions instead; `csrs build --update`
 makes a new one.
 
 `csrs check` reads the code for calls that need a capability (`.kick(`,
-`#[event_pre]`, SDK helpers such as `cfgfile::exec` or `spawns::Markers`) and
-warns about undeclared ones; the list is the SDK's own
-(`crates/csrs/src/gated.rs`, next to the functions it names). It reads text,
-so a line can opt out with a `// csrs-check: ignore` comment. `csrs build` says which
+`#[event_pre]`, SDK helpers such as `cfgfile::exec`, `maps::change_to` or
+`bombmode::equip`) and warns about undeclared ones; the list is the SDK's own
+(`crates/csrs/src/gated.rs`, next to the functions it names; every function
+the server refuses has a row). Test code (`#[cfg(test)]`) isn't read. It reads
+text, so a line can opt out with a `// csrs-check: ignore` comment. `csrs build` says which
 glibc the library needs (a server with an older one can't load it).
 
 ### Unit tests against a fake server (`csrs::testing`)
@@ -63,7 +64,8 @@ mod tests {
 
 It follows the server's rules: permissions go through the server's permission
 engine (`op` grants `*`, `grant`/`deny` set one node, the plugin's
-`permissions!` defaults apply), refused commands get the server's messages, the
+`permissions!` defaults apply), refused commands get the server's messages (in
+the player's language, in chat when typed in chat), the
 capabilities in the plugin's Cargo.toml are enforced (an undeclared call is
 refused and shows in `t.logs()`), a kick disconnects the player once the
 handler is over, per-player data is cleared on disconnect, and requests to the
@@ -753,7 +755,7 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 | `csrs::bomb` | `Site` (A / B: `parse` what people type, `letter`, the game's `index`, `of_target` for a `func_bomb_target`); instant defuse and instant plant; `spawn_planted` for a round that starts with the bomb down; the site badge at the start of a round: `show_site` with `BadgeStyle::Overlay` (the default) shows `site_overlay`, the UI kit's overlay at the top of the screen (the site's letter big in the side's look, the plugin's title and line; the vanilla text for players without the kit); `BadgeStyle::Vanilla` sends the game's own localized "Retake Site A!" / "Defend Site A!" (`site_token`: a `#token` centre print the client translates), or `BadgeStyle::Html` draws the bombsite picture with the plugin's text |
 | `csrs::bombmode` | the round flow the bomb modes share (retakes, executes): a `Lineup` of who plays and who waits (by `teams::stable_key`, kept across map changes), `next_round` for `round_prestart` (the queue fills the seats, the teams rotate, everyone is moved), `join_team` for the mode's `jointeam` listener, `round_ended`, the round's points the rotation ranks by; `setup_delay` after `round_start`, `alive_sides`, `equip` (each player's choices from a `weapons::alloc::Table`), `show_badges` (the site badge per side) |
 | `csrs::spawns` | spawn points (`Spot` with team, group and tags), the map's own spawns (`competitive_spawns`: where the game puts a 5v5 team), a per-map spawn file admins edit (through `csrs::mapfile`), picking (nearest, spread out, away from enemies and out of sight, clusters), editor markers |
-| `csrs::teams` | a player's `stable_key` (SteamID, or one per slot for bots: `is_slot_key`), who plays and who waits (`Roster` with priority places), T:CT ratios, rotating teams after a round (promote the winners, scramble after a streak), moving players, refusing manual team joins |
+| `csrs::teams` | a player's `stable_key` (SteamID, or one per slot for bots: `is_slot_key`) and the player with one (`player_by_key`), who plays and who waits (`Roster` with priority places), T:CT ratios, rotating teams after a round (promote the winners, scramble after a streak), moving players, refusing manual team joins |
 | `csrs::timer` | timed movement modes: zones from map triggers and buttons or drawn boxes, runs in ticks with stages and checkpoints, records per map, track and style, time formatting, speeds and jump stats; `timer::course`: the current map's zones, records and box tracker in one cached `Course`, a finished run submitted (`Course::submit`), announced (`announce_or_tell`) and published (`publish_record`, `<plugin>.record`), and each player's HUD switch (`hud_on`) |
 | `csrs::grenades` | throwing a grenade from code through the game's projectile factories (signatures in the core's gamedata, checked with every CS2 update), working out a throw from where someone looks, reading a real throw back |
 | `csrs::glob` | name patterns (`*`, `#` numbers, any case) for hidden maps and zone entity names |
