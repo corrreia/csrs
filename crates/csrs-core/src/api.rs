@@ -211,7 +211,7 @@ fn openapi() -> Value {
             if !s.permission.is_empty() {
                 desc += &format!("\n\nIn game this needs the permission `{}`.", s.permission);
             }
-            desc += &format!("\n\nChat: `!{}` · console: `cr_{}`", s.usage(), s.usage());
+            desc += &format!("\n\nChat: `{}` · console: `{}`", crate::state::chat_command(&s.usage()), crate::state::console_command(&s.usage()));
             let responses = json!({
                 "200": {"description": "Done", "content": {"application/json": {"schema": outcome}}},
                 "422": {"description": "The action refused (see message)", "content": {"application/json": {"schema": outcome}}},

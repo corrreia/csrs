@@ -475,18 +475,24 @@ unsafe extern "C" fn h_convar_create(plugin: u32, name: Str, help: Str, default:
             crate::log::warn(&format!("plugin '{pk}': convar '{name}' already exists (engine or another plugin)"));
             return false;
         }
-        let (n, h, d) = (ffi::cstring(&name), ffi::cstring(help), ffi::cstring(default));
-        let handle = unsafe { ffi::shim_convar_create(n.as_ptr(), h.as_ptr(), flags, kind as i32, d.as_ptr()) };
-        if handle.is_null() {
-            return false;
-        }
-        if let Some(saved) = c.saved_convars.remove(&name) {
-            ffi::convar_set(&name, &saved);
-        }
-        c.convars.insert(name, state::PluginConVar { plugin_key: pk, handle });
-        true
+        create_convar(c, &pk, &name, help, default, kind, flags)
     })
     .unwrap_or(false)
+}
+
+/// Makes plugin `key`'s console variable `name`; after a hot reload it gets
+/// back the value it had (`plugins::unload` keeps it in `saved_convars`).
+pub(crate) fn create_convar(c: &mut state::Core, key: &str, name: &str, help: &str, default: &str, kind: u32, flags: u64) -> bool {
+    let (n, h, d) = (ffi::cstring(name), ffi::cstring(help), ffi::cstring(default));
+    let handle = unsafe { ffi::shim_convar_create(n.as_ptr(), h.as_ptr(), flags, kind as i32, d.as_ptr()) };
+    if handle.is_null() {
+        return false;
+    }
+    if let Some(saved) = c.saved_convars.remove(name) {
+        ffi::convar_set(name, saved.as_str());
+    }
+    c.convars.insert(name.to_string(), state::PluginConVar { plugin_key: key.to_string(), handle });
+    true
 }
 
 unsafe extern "C" fn h_convar_replicate(slot: i32, name: Str, value: Str) -> bool {

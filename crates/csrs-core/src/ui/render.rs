@@ -20,12 +20,10 @@ use csrs_abi::ui::*;
 use crate::state::{self, with_core};
 use crate::{blocks, caption, ffi};
 
-/// Owner name of what the host draws itself (the menu and its pages).
-pub const HOST: &str = "csrs";
+pub use crate::state::HOST;
 /// Root panel that carries every dialog variable.
 const ROOT: &str = "ui";
-/// The entity class of a Panorama HUD the server draws on.
-pub const HUD_LAYOUT_CLASS: &str = "custom_hud_layout";
+use csrs_abi::hud::LAYOUT_CLASSNAME as HUD_LAYOUT_CLASS;
 
 #[derive(Default, Clone)]
 struct Owned<T> {
@@ -1202,7 +1200,7 @@ fn to_packed(handle: u32) -> u32 {
 }
 
 fn packed_matches(packed: u32, handle: u32) -> bool {
-    packed != 0xFF_FFFF && to_packed(handle) == packed
+    packed != csrs_abi::hud::NO_LAYOUT && to_packed(handle) == packed
 }
 
 /// What of a slot ran out by `now` (toasts, banners, prompts, overlays): gone
@@ -1522,7 +1520,7 @@ mod tests {
         assert!(packed_matches(204 | (3 << 14), full));
         assert!(!packed_matches(205 | (3 << 14), full));
         assert!(!packed_matches(204 | (4 << 14), full));
-        assert!(!packed_matches(0xFF_FFFF, full));
+        assert!(!packed_matches(csrs_abi::hud::NO_LAYOUT, full));
         // serials wrap to 10 bits in the packed form
         let big = 7 | (1025 << 15);
         assert!(packed_matches(7 | (1 << 14), big));

@@ -134,15 +134,7 @@ pub fn run(plugin: &str, action: &str, args: Vec<String>, slot: i32, surface: &s
     }
 }
 
-/// What players type before a command in chat.
-fn chat_trigger() -> String {
-    with_core(|c| c.config.chat_trigger.clone()).unwrap_or_else(|| "!".into())
-}
-
-/// A command as typed in chat: `!help`.
-pub fn chat_command(name: &str) -> String {
-    format!("{}{name}", chat_trigger())
-}
+pub use crate::state::chat_command;
 
 /// How to run an action in chat: `!kick <player> [reason]`.
 pub fn chat_usage(spec: &ActionSpec) -> String {

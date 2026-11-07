@@ -23,7 +23,7 @@ use csrs_abi::settings::{CONFIG_CHANGE_PREFIX, SETTINGS_EXPORT, SettingSpec, nor
 use csrs_abi::{Bytes, HandlerKind, RawCall, Str};
 use csrs_util::fs::{Stamp, stamp};
 
-use crate::state::{Core, PluginConVar, Target, paths, with_core};
+use crate::state::{Core, Target, paths, with_core};
 
 /// One setting that is a console variable.
 pub struct Var {
@@ -50,16 +50,8 @@ pub struct PluginSettings {
 }
 
 fn create(core: &mut Core, key: &str, name: &str, kind: u32, value: &str, help: &str) -> bool {
-    // A hot reload keeps the value the variable had.
-    let value = core.saved_convars.remove(name).unwrap_or_else(|| value.to_string());
     let help = if help.is_empty() { format!("{key} setting (config.toml)") } else { help.to_string() };
-    let (n, h, d) = (crate::ffi::cstring(name), crate::ffi::cstring(&help), crate::ffi::cstring(&value));
-    let handle = unsafe { crate::ffi::shim_convar_create(n.as_ptr(), h.as_ptr(), 0, kind as i32, d.as_ptr()) };
-    if handle.is_null() {
-        return false;
-    }
-    core.convars.insert(name.to_string(), PluginConVar { plugin_key: key.to_string(), handle });
-    true
+    crate::host::create_convar(core, key, name, &help, value, kind, 0)
 }
 
 fn destroy(core: &mut Core, name: &str) {
@@ -162,24 +154,22 @@ pub fn preload(core: &mut Core) {
     }
 }
 
-/// After a plugin loaded: its own word on its settings.
+/// After a plugin loaded: its own word on its settings. Without one (a
+/// plugin built before settings existed, or a reply that can't be read) the
+/// variables are made from the file's guesses again (a reload destroyed them).
 pub fn adopt(key: &str) {
-    // No reply: a plugin built before settings existed (the file's guesses stay).
-    let Some(reply) = crate::dispatch::call_export(key, SETTINGS_EXPORT, &[], -1) else { return };
-    let specs = match rmp_serde::from_slice::<Vec<SettingSpec>>(&reply) {
-        Ok(s) => s,
-        Err(e) => {
-            crate::log::line("warning", key, &format!("its settings list can't be read ({e}); settings are guessed from config.toml"));
-            return;
-        }
-    };
+    let specs = crate::dispatch::call_export(key, SETTINGS_EXPORT, &[], -1).and_then(|reply| {
+        rmp_serde::from_slice::<Vec<SettingSpec>>(&reply)
+            .inspect_err(|e| crate::log::line("warning", key, &format!("its settings list can't be read ({e}); settings are guessed from config.toml")))
+            .ok()
+    });
     with_core(|core| {
         let Some(p) = core.plugins.get(key) else { return };
         let file = paths().plugin_config(&p.key);
-        if !file.exists() && specs.is_empty() {
+        if !file.exists() && specs.as_ref().is_none_or(Vec::is_empty) {
             return;
         }
-        register(core, key, file, Some(specs));
+        register(core, key, file, specs);
     });
 }
 

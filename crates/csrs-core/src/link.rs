@@ -438,7 +438,7 @@ fn handle(m: ToCore) {
                 return;
             }
             if let Some(q) = quarantined(&key) {
-                crate::plugins::mark_blocked(&key, &source, &format!("quarantined by the supervisor after crashes ({}; report {}); `cr_plugins release {key}` lets it load again", q.reason, q.report));
+                crate::plugins::mark_blocked(&key, &source, &format!("quarantined by the supervisor after crashes ({}; report {}); `{}` lets it load again", q.reason, q.report, crate::state::console_command(&format!("plugins release {key}"))));
                 return;
             }
             crate::plugins::building(&key, false);

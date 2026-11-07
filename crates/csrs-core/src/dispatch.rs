@@ -154,8 +154,8 @@ pub fn call_export(key: &str, name: &str, payload: &[u8], caller_slot: i32) -> O
     let mut call = RawCall::new(HandlerKind::Export);
     call.payload = Bytes::new(payload);
     call.caller_slot = caller_slot;
-    // The caller's key, as `h_call_export` passes it: here csrs itself.
-    call.event_name = Str::new("csrs");
+    // The caller's key, as `h_call_export` passes it.
+    call.event_name = Str::new(crate::state::HOST);
     call.reply = Some(collect_reply);
     call.reply_ud = &mut reply as *mut Vec<u8> as *mut std::ffi::c_void;
     invoke(&target, &mut call, &format!("export '{name}'")).then_some(reply)

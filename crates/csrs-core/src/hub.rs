@@ -758,7 +758,7 @@ fn draw(slot: i32, cfg: &MenuConfig, all: Vec<Entry>, tab: Option<String>, page:
         w.text = l.t("empty_tab");
     }
     w.pager = pager(page, pages, HostAction::Page);
-    w.footer = l.t("bind_hint");
+    w.footer = l.f("bind_hint", &[("command", &crate::state::console_command("menu"))]);
     show_page(slot, w);
 }
 

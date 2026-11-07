@@ -132,17 +132,16 @@ pub fn render(slot: i32) {
             crate::host::center_html(slot, &html, 3);
         }
         MENU_CONSOLE => {
-            let prefix = with_core(|c| c.config.command_prefix.clone()).unwrap_or_default();
             crate::host::print_to(slot, DEST_CONSOLE, &format!("--- {title} ---"));
             for (key, label, _) in rows {
-                crate::host::print_to(slot, DEST_CONSOLE, &format!("  {key}. {label}   ({prefix}{key})"));
+                crate::host::print_to(slot, DEST_CONSOLE, &format!("  {key}. {label}   ({})", crate::state::console_command(&key.to_string())));
             }
         }
         _ => {
             crate::host::print_to(slot, DEST_CHAT, &format!(" {CHAT_GREEN}{title}"));
             for (key, label, enabled) in rows {
                 let color = if enabled { CHAT_DEFAULT } else { CHAT_GREY };
-                crate::host::print_to(slot, DEST_CHAT, &format!(" {color}!{key} {label}"));
+                crate::host::print_to(slot, DEST_CHAT, &format!(" {color}{} {label}", crate::state::chat_command(&key.to_string())));
             }
         }
     }

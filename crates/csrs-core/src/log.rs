@@ -60,13 +60,13 @@ fn console(text: String) {
 fn console(_text: String) {}
 
 pub fn info(msg: &str) {
-    line("", "csrs", msg);
+    line("", crate::state::HOST, msg);
 }
 pub fn warn(msg: &str) {
-    line("warning", "csrs", msg);
+    line("warning", crate::state::HOST, msg);
 }
 pub fn error(msg: &str) {
-    line("error", "csrs", msg);
+    line("error", crate::state::HOST, msg);
 }
 
 /// Host work on the game thread slower than this is reported (`Timed`): a

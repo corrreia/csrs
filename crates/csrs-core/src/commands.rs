@@ -1,4 +1,9 @@
 //! Command dispatch (console `cr_*`, chat `!cmd` / `/cmd`) and built-in admin commands.
+//!
+//! What players get from the host's commands is in `lang/`. The admin tools
+//! (`plugins`, `perms`, `selftest`, `gamedata`, `crashes`, `settings`,
+//! `server`) answer in English: they are console reports for server owners,
+//! the same words as the logs and the docs they point to.
 
 use csrs_abi::command::tokenize;
 use csrs_abi::{DEST_CHAT, HandlerKind, RawCall, STEAMID64_BASE, Str, WHO_ANY};
@@ -14,7 +19,7 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("help", "", "list the commands you can use"),
     ("selftest", "csrs.selftest", "check gamedata, schema and engine access (run after CS2 updates)"),
     ("hud", "", "turn the on-screen UI (windows, status, toasts) off or on for you"),
-    ("menu", "", "open or close the menu (bind a key: bind n cr_menu); console: <slot> lists its tiles, <slot> time [runs] times collecting them"),
+    ("menu", "", "open or close the menu (bind a key to it); console: <slot> lists its tiles, <slot> time [runs] times collecting them"),
     ("uiversion", "", "show which copy of the UI addon your game has, and which one the server expects"),
     ("uiclick", "csrs.debug", "<slot> <button id>: simulate a UI kit click (testing)"),
     ("crashes", "csrs.plugins", "the last crash reports (logs/crash-*.txt)"),
@@ -36,7 +41,7 @@ pub fn register_builtins(core: &mut Core) {
             key.to_string(),
             Command {
                 plugin: None,
-                plugin_key: "csrs".into(),
+                plugin_key: crate::state::HOST.into(),
                 func: None,
                 permission: String::new(),
                 usage: String::new(),
@@ -55,7 +60,7 @@ pub fn register_builtins(core: &mut Core) {
             name.to_string(),
             Command {
                 plugin: None,
-                plugin_key: "csrs".into(),
+                plugin_key: crate::state::HOST.into(),
                 func: None,
                 permission: perm.to_string(),
                 usage: usage.to_string(),
@@ -306,12 +311,13 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
             };
             let reason = if rest.is_empty() { "asked in game".to_string() } else { rest.join(" ") };
             let by = if slot < 0 { "console".to_string() } else { with_core(|c| c.player(slot).map(|p| p.name.clone())).flatten().unwrap_or_else(|| format!("#{slot}")) };
+            let l = crate::lang::of(slot);
             if !crate::link::supervised() {
-                "[csrs] not started by the supervisor: nobody to restart the server".to_string()
+                l.t("restart_unsupervised")
             } else if crate::link::restart(when, &reason, &by) {
-                format!("[csrs] restart asked for ({}): {reason}", when.as_str())
+                l.f("restart_asked", &[("when", when.as_str()), ("reason", &reason)])
             } else {
-                "[csrs] the supervisor isn't linked right now; the request is sent when it is back".to_string()
+                l.t("restart_queued")
             }
         }
         "settings" => crate::settings::command(args),
@@ -333,19 +339,12 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
         },
         "uiversion" if slot >= 0 => {
             crate::ui::show_build(slot);
-            format!(
-                "[csrs] The server expects UI addon {}. Your game's copy is shown at the left edge of the screen for {} seconds; no code there, or another one, means an older copy: quit CS2, restart Steam, start CS2.",
-                crate::ui::ADDON_BUILD,
-                crate::ui::BUILD_SECS
-            )
+            crate::lang::of(slot).f("ui_version", &[("build", crate::ui::ADDON_BUILD), ("seconds", &crate::ui::BUILD_SECS.to_string())])
         }
         "uiversion" => format!("[csrs] The server expects UI addon {}.", crate::ui::ADDON_BUILD),
         "hud" if slot >= 0 => {
-            if crate::ui::toggle(slot) {
-                "[csrs] On-screen UI on. Type !hud to turn it off.".to_string()
-            } else {
-                "[csrs] On-screen UI off: plugins use chat menus for you. Type !hud to turn it back on.".to_string()
-            }
+            let key = if crate::ui::toggle(slot) { "hud_on" } else { "hud_off" };
+            crate::lang::of(slot).f(key, &[("command", &crate::state::chat_command("hud"))])
         }
         _ => String::new(),
     };
@@ -404,11 +403,12 @@ pub fn selftest() -> (String, u32) {
 }
 
 fn cmd_help(slot: i32) -> String {
+    let l = crate::lang::of(slot);
     with_core(|c| {
         let mut names: Vec<(&String, &Command)> =
             c.commands.iter().filter(|(n, cmd)| !MENU_KEYS.contains(&n.as_str()) && c.has_permission(slot, &cmd.permission)).collect();
         names.sort_by_key(|(n, _)| *n);
-        let mut out = format!("[csrs] commands (console: {}<name>, chat: {}<name>):", c.config.command_prefix, c.config.chat_trigger);
+        let mut out = l.f("help", &[("console", &c.config.console_command("<name>")), ("chat", &c.config.chat_command("<name>"))]);
         for (n, cmd) in names {
             let desc = if cmd.description.is_empty() { &cmd.usage } else { &cmd.description };
             out.push_str(&format!("\n  {n} [{}] {desc}", cmd.plugin_key));
@@ -506,14 +506,13 @@ fn cmd_plugins(args: &[String]) -> String {
         },
         ("errors", k) => with_core(|c| {
             let mut out = String::new();
-            for (key, e) in &c.plugins.errors {
-                if k.as_ref().is_none_or(|k| k == key) {
-                    out.push_str(&format!("[csrs] {key}:\n{e}\n"));
-                }
-            }
-            for (key, b) in &c.plugins.blocked {
-                if k.as_ref().is_none_or(|k| k == key) && !b.waiting {
-                    out.push_str(&format!("[csrs] {key}: not loaded: {}\n", b.reason));
+            let mut states: Vec<_> = c.plugins.states.iter().filter(|(key, _)| k.as_ref().is_none_or(|k| k == *key)).collect();
+            states.sort_by_key(|(key, _)| key.as_str());
+            for (key, state) in states {
+                match state {
+                    plugins::Lifecycle::Failed(e) => out.push_str(&format!("[csrs] {key}:\n{e}\n")),
+                    plugins::Lifecycle::Blocked(b) if !b.waiting => out.push_str(&format!("[csrs] {key}: not loaded: {}\n", b.reason)),
+                    _ => {}
                 }
             }
             if out.is_empty() { "[csrs] no errors".into() } else { out }
@@ -570,7 +569,7 @@ fn parse_node_options(args: &[String]) -> Result<(Contexts, Option<u64>), String
 pub fn save_perms(c: &mut Core) -> Result<(), String> {
     let path = paths().permissions();
     if let Some(e) = &c.perms_unreadable {
-        return Err(format!("permissions.toml was not saved: it couldn't be read ({e}); fix it, then cr_perms reload"));
+        return Err(format!("permissions.toml was not saved: it couldn't be read ({e}); fix it, then {}", c.config.console_command("perms reload")));
     }
     c.perms.data().save(&path).map_err(|e| format!("failed to save permissions: {e}"))?;
     c.perms_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();

@@ -118,11 +118,14 @@ fn write_default(path: &std::path::Path, text: &str) {
 }
 
 /// permissions.toml, or why it can't be read (then it must not be written over).
-fn load_permissions(path: &std::path::Path) -> (csrs_perms::Data, Option<String>) {
+fn load_permissions(path: &std::path::Path, config: &Config) -> (csrs_perms::Data, Option<String>) {
     match csrs_perms::Data::load(path) {
         Ok(d) => (d, None),
         Err(e) => {
-            log::error(&format!("permissions.toml: {e}; starting with no permissions, and the file is not written until it reads again (fix it, then cr_perms reload)"));
+            log::error(&format!(
+                "permissions.toml: {e}; starting with no permissions, and the file is not written until it reads again (fix it, then {})",
+                config.console_command("perms reload")
+            ));
             (csrs_perms::Data::default(), Some(e.to_string()))
         }
     }
@@ -154,7 +157,7 @@ fn init(late: bool) {
 
     let perms_path = paths.permissions();
     write_default(&perms_path, DEFAULT_PERMISSIONS);
-    let (perms_data, perms_unreadable) = load_permissions(&perms_path);
+    let (perms_data, perms_unreadable) = load_permissions(&perms_path, &config);
 
     let mut gamedata = gamedata::load_for_startup(&paths, &config);
     let cs2_build = gamedata::cs2_build(&paths.root);

@@ -18,6 +18,10 @@ use crate::plugins::Plugins;
 
 pub use csrs_abi::MAX_PLAYERS;
 
+/// The core's own name where a plugin key goes: its commands, the menu and
+/// pages it draws, its export calls and log lines. No plugin may be called this.
+pub const HOST: &str = "csrs";
+
 pub static CORE: Mutex<Option<Core>> = Mutex::new(None);
 /// Console lines logged from other threads, printed on the next frame.
 pub static PENDING_CONSOLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -174,6 +178,27 @@ impl Default for Config {
             ui_layout: "panorama/layout/custom_game/csrs_ui.xml".into(),
         }
     }
+}
+
+impl Config {
+    /// A csrs command as typed in the console: `cr_help`.
+    pub fn console_command(&self, name: &str) -> String {
+        format!("{}{name}", self.command_prefix)
+    }
+    /// A csrs command as typed in chat: `!help`.
+    pub fn chat_command(&self, name: &str) -> String {
+        format!("{}{name}", self.chat_trigger)
+    }
+}
+
+/// `Config::console_command` with the running core's prefix (not from inside `with_core`).
+pub fn console_command(name: &str) -> String {
+    with_core(|c| c.config.console_command(name)).unwrap_or_else(|| Config::default().console_command(name))
+}
+
+/// `Config::chat_command` with the running core's trigger (not from inside `with_core`).
+pub fn chat_command(name: &str) -> String {
+    with_core(|c| c.config.chat_command(name)).unwrap_or_else(|| Config::default().chat_command(name))
 }
 
 #[derive(Debug, Clone)]
@@ -588,6 +613,12 @@ mod store_tests {
 
     /// A store.json that wasn't valid UTF-8 (a damaged disk block) read as an
     /// empty store, and the next flush wrote that over it.
+    #[test]
+    fn commands_are_shown_with_the_configured_prefix_and_trigger() {
+        let c = Config { command_prefix: "sv_".into(), chat_trigger: ".".into(), ..Config::default() };
+        assert_eq!((c.console_command("menu"), c.chat_command("hud")), ("sv_menu".to_string(), ".hud".to_string()));
+    }
+
     #[test]
     fn a_damaged_store_is_never_written_over() {
         let dir = dir("damaged");
