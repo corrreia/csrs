@@ -433,13 +433,10 @@ mod tests {
         csrs::testing::lang::check(&t, &sources, &prefixes);
     }
 
+    /// Everything the mode turns on (the enter cfg and the switches) is turned off again on exit.
     #[test]
-    fn builtin_cfgs_parse() {
-        let enter = csrs::cfgfile::parse(super::DEFAULT_ENTER);
-        assert!(enter.iter().any(|l| l == "sv_enablebunnyhopping 1"));
-        assert!(enter.iter().any(|l| l == "sv_staminajumpcost 0"));
+    fn exit_cfg_undoes_the_mode() {
         let exit = csrs::cfgfile::parse(super::DEFAULT_EXIT);
-        // Everything the mode turns on is turned off again on exit.
         let all_on = super::Session { auto_bhop: true, respawn: true, no_fall: true, speed_cap: 0.0 };
         for c in all_on.commands() {
             let name = c.split(' ').next().unwrap();

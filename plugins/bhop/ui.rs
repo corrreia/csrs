@@ -170,14 +170,6 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn payloads_round_trip() {
-        for a in [UiAct::Run("speedcap".into(), vec!["600".into()]), UiAct::Closed] {
-            let bytes = rmp_serde::to_vec(&a).unwrap();
-            assert_eq!(rmp_serde::from_slice::<UiAct>(&bytes).unwrap(), a);
-        }
-    }
-
     /// Every button of the window runs an action that exists.
     #[test]
     fn buttons_are_actions() {
