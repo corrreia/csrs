@@ -21,8 +21,8 @@ use csrs::{Side, modes};
 use crate::logic::{self, MatchRecord, MatchState, Pause, PauseKind, Phase};
 use crate::{
     HISTORY_KEY, OVERRIDES_KEY, Overrides, Quiet, TEAM_NAME_MAX, announce, announced, apply_warmup_names, check_start, choose_side, coach, config, done, echo,
-    fail, game, is_admin, load_state, match_scores, other_mode, pause_kind_name, reset_to_warmup, roster, save_state, series, set_match_open, show_info, start_match,
-    stop_other_modes, stop_recording, team_index_of, veto,
+    fail, game, is_admin, load_state, match_scores, pause_kind_name, reset_to_warmup, roster, save_state, series, set_match_open, show_info, start_match,
+    stop_recording, team_index_of, veto,
 };
 
 /// A yes/no flag that also takes the words MatchZy uses (`!start force`).
@@ -49,7 +49,7 @@ impl Param for Force {
 fn ready_closed(ctx: &Ctx, s: &MatchState) -> Option<Outcome> {
     if s.phase != Phase::Warmup {
         Some(fail(ctx, "ready_unavailable", &[]))
-    } else if let Some(mode) = other_mode(ctx) {
+    } else if let Some(mode) = modes::active_title(ctx) {
         Some(fail(ctx, "ready_other_mode", &[("mode", &mode)]))
     } else if !s.open {
         Some(fail(ctx, "match_off", &[]))
@@ -291,23 +291,28 @@ fn start(ctx: &mut Ctx, #[param(title = "Force (end other game modes, ignore the
         return fail(ctx, "start_in_progress", &[]);
     }
     if !force.0
-        && let Some(mode) = other_mode(ctx)
+        && let Some(mode) = modes::active_title(ctx)
     {
         return fail(ctx, "start_other_mode", &[("mode", &mode)]);
     }
-    match veto::load(ctx).stage {
-        series::Stage::Setup => {
-            stop_other_modes(ctx);
-            set_match_open(ctx, true);
-            return veto::start_veto(ctx);
-        }
-        series::Stage::Veto => return fail(ctx, "veto_already", &[]),
-        _ => {}
+    let stage = veto::load(ctx).stage;
+    if stage == series::Stage::Veto {
+        return fail(ctx, "veto_already", &[]);
     }
     if !force.0
+        && stage != series::Stage::Setup
         && let Some(map) = veto::wrong_map(ctx)
     {
         return fail(ctx, "series_wrong_map", &[("map", &map)]);
+    }
+    if force.0
+        && let Err(busy) = modes::take_over(ctx)
+    {
+        return fail(ctx, "mode_busy", &[("plugin", &busy)]);
+    }
+    if stage == series::Stage::Setup {
+        set_match_open(ctx, true);
+        return veto::start_veto(ctx);
     }
     let out = announced(ctx, "start_admin", &[]);
     start_match(ctx);

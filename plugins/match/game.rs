@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use csrs::gamerules::{self, phase};
 use csrs::prelude::*;
 use csrs::rng::Rng;
-use csrs::schema::*;
 use csrs::Side;
 
 use crate::Config;
@@ -56,16 +55,6 @@ pub fn swaps(ctx: &Ctx, round: u32) -> u32 {
     let ot = ctx.convar_as::<f64>("mp_overtime_maxrounds").unwrap_or(6.0).max(0.0) as u32;
     let halftime = ctx.convar("mp_halftime").is_none() || ctx.convar_on("mp_halftime");
     logic::swaps_before_round(round, maxrounds, ot, halftime)
-}
-
-/// Score of the team entity playing `side`.
-pub fn side_score(ctx: &Ctx, side: Side) -> i32 {
-    ctx.entities_by_class("cs_team_manager")
-        .into_iter()
-        .find(|e| e.team_num() == side.team_num())
-        // SAFETY: "cs_team_manager" entities are CCSTeam.
-        .map(|e| unsafe { CCSTeam::from_entity(e) }.score())
-        .unwrap_or(0)
 }
 
 /// (alive players, total health) of CT and T, for the knife round.
