@@ -255,10 +255,6 @@ def decode_dxt5(data: bytes, blocks_w: int, blocks_h: int) -> bytes:
 # The resource
 # ---------------------------------------------------------------------------
 
-def _compress(data: bytes) -> bytes:
-    return lz4.compress_hc(data) if lz4.have_hc() else lz4.compress(data)
-
-
 def texture_data(width: int, height: int, rgba: bytes) -> tuple[bytes, bytes]:
     """(the DATA block, the pixel data that follows the resource)."""
     n = width * height
@@ -268,7 +264,7 @@ def texture_data(width: int, height: int, rgba: bytes) -> tuple[bytes, bytes]:
     bgra[0::4], bgra[2::4] = rgba[2::4], rgba[0::4]
     # Like Valve's files: small pictures are stored as they are, larger ones as one LZ4 block.
     compressed = len(bgra) >= COMPRESS_FROM
-    mip = _compress(bytes(bgra)) if compressed else bytes(bgra)
+    mip = lz4.compress_for_mode(bytes(bgra)) if compressed else bytes(bgra)
     # Average colour and alpha, 0..1 (what Valve's compiler writes as "reflectivity").
     reflectivity = [sum(rgba[c::4]) / (255.0 * n) for c in range(4)]
 

@@ -117,13 +117,13 @@ class KV3SampleTest(unittest.TestCase):
         """With LZ4 HC 12 (system liblz4) re-encoded blocks equal Valve's bytes."""
         if not lz4.have_hc():
             self.skipTest("liblz4 not installed")
-        old = kv3.LZ4_MODE
-        kv3.LZ4_MODE = "hc"
+        old = lz4.MODE
+        lz4.MODE = "hc"
         try:
             for name, b in sample_blocks():
                 self.assertEqual(kv3.encode(kv3.decode(b.data)), b.data, "%s %s" % (name, b.kind))
         finally:
-            kv3.LZ4_MODE = old
+            lz4.MODE = old
 
     def test_valve_lz4_is_hc12(self):
         if not lz4.have_hc():

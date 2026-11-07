@@ -112,6 +112,28 @@ def compress_hc(src: bytes, level: int = 12) -> bytes:
     return out.raw[:n]
 
 
+# How the compiler compresses what it writes (KV3 blocks, textures): "auto" =
+# LZ4 HC level 12 like Valve when the system liblz4 is available, else the
+# pure-Python LZ4_compress_default port; "hc" or "fast" pick one.
+MODE = "auto"
+
+
+def compress_for_mode(src: bytes) -> bytes:
+    """`src` compressed as MODE says."""
+    if MODE == "hc" or (MODE == "auto" and have_hc()):
+        return compress_hc(src, 12)
+    if MODE in ("auto", "fast"):
+        return compress(src)
+    raise LZ4Error("unknown LZ4 mode %r" % MODE)
+
+
+def mode_description() -> str:
+    """What MODE does on this machine, for people."""
+    if MODE == "auto":
+        return "hc (system liblz4, like Valve)" if have_hc() else "fast (pure Python; no liblz4 found)"
+    return MODE
+
+
 def decompress(src: bytes, uncompressed_size: int) -> bytes:
     """Decode one LZ4 block that expands to exactly `uncompressed_size` bytes."""
     out = bytearray()

@@ -131,6 +131,21 @@ class ContainerTests(unittest.TestCase):
         self.assertEqual((bgra[2], bgra[1], bgra[0], bgra[3]), tuple(rgba[:4]))
         self.assertEqual(texture.decode_texture(compiled), (200, 120, rgba))
 
+    def test_pixels_follow_the_lz4_mode(self):
+        """`build_addon.py --lz4` reaches textures as it reaches KV3 blocks."""
+        old = lz4.MODE
+        try:
+            lz4.MODE = "fast"
+            rgba, compiled = self.compile(200, 120)
+            _res, tail = blocks(compiled)
+            bgra = lz4.decompress(tail, 200 * 120 * 4)
+            self.assertEqual(tail, lz4.compress(bgra))
+            lz4.MODE = "no such mode"
+            with self.assertRaises(lz4.LZ4Error):
+                self.compile(200, 120)
+        finally:
+            lz4.MODE = old
+
     def test_small_pictures_are_stored_raw(self):
         rgba, compiled = self.compile(48, 48)
         res, tail = blocks(compiled)
