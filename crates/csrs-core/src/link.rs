@@ -37,6 +37,8 @@ static HELLO: Mutex<Option<FromCore>> = Mutex::new(None);
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// Messages kept while the link is down.
 const KEEP: usize = 2000;
+/// Messages are being dropped (`KEEP`), said once.
+static DROPPING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct State {
@@ -104,7 +106,9 @@ pub fn init(cs2_build: String) {
     }
     *HELLO.lock().unwrap() = Some(FromCore::Hello { protocol: csrs_ipc::PROTOCOL, pid: std::process::id(), game_tid: tid, csrs: env!("CARGO_PKG_VERSION").into(), abi: csrs_abi::ABI_VERSION, cs2_build });
     let path = std::path::PathBuf::from(path);
-    std::thread::Builder::new().name("csrs-link".into()).spawn(move || connect_loop(&path)).ok();
+    if let Err(e) = std::thread::Builder::new().name("csrs-link".into()).spawn(move || connect_loop(&path)) {
+        log::error(&format!("can't start the link to the supervisor ({e}): no plugins are loaded"));
+    }
     if safe_mode() {
         log::warn("SAFE MODE: the supervisor started the server without plugins after repeated crashes");
     }
@@ -197,11 +201,17 @@ pub fn send(msg: FromCore) -> bool {
         return false;
     }
     let mut q = OUT.lock().unwrap_or_else(|p| p.into_inner());
-    if q.len() >= KEEP {
+    let full = q.len() >= KEEP;
+    if full {
         q.pop_front();
     }
     q.push_back(msg);
     drop(q);
+    if full && !DROPPING.swap(true, Ordering::Relaxed) {
+        log::warn(&format!("the link to the supervisor is down and {KEEP} messages wait: the oldest are dropped"));
+    } else if !full {
+        DROPPING.store(false, Ordering::Relaxed);
+    }
     OUT_CV.notify_all();
     linked()
 }

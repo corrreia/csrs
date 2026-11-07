@@ -11,7 +11,6 @@ use super::process::{After, Run};
 use super::updates::Install;
 use super::{Ev, Job, Req, Sup};
 use crate::config::{Choice, Policy, duration};
-use crate::game;
 use crate::info;
 use csrs_util::time::unix_secs as unix_now;
 
@@ -67,7 +66,7 @@ impl Sup {
             Req::Update { check_only } => {
                 if check_only {
                     // Steam answers in a moment; the main loop doesn't wait for it.
-                    let pv = game::patch_version(&self.home().csgo()).unwrap_or_default();
+                    let pv = csrs_gamedata::patch_version(&self.home().game()).unwrap_or_default();
                     let app = self.home().cfg.steamcmd.app;
                     let (tx, reply) = (self.sh.tx.clone(), reply.clone());
                     std::thread::spawn(move || {
@@ -82,7 +81,7 @@ impl Sup {
                     });
                     return None;
                 }
-                let from = game::patch_version(&self.home().csgo()).unwrap_or_default();
+                let from = csrs_gamedata::patch_version(&self.home().game()).unwrap_or_default();
                 self.plan(NoticeKind::Update, When::Now, None, "CS2 update (asked by an admin)", "admin", StartReason::Update { from, to: String::new() });
                 ok("updating".into())
             }

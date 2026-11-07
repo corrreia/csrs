@@ -159,7 +159,7 @@ fn init(late: bool) {
     write_default(&perms_path, DEFAULT_PERMISSIONS);
     let (perms_data, perms_unreadable) = load_permissions(&perms_path, &config);
 
-    let mut gamedata = gamedata::load_for_startup(&paths, &config);
+    let mut gamedata = gamedata::load_for_startup(&paths);
     let cs2_build = gamedata::cs2_build(&paths.root);
     match gamedata.offset("GameEntitySystem") {
         Some(o) => unsafe { ffi::shim_set_entity_system_offset(o) },

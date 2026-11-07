@@ -470,7 +470,7 @@ fn check(root: &Path, inst: Option<&str>) -> Result<(), String> {
     let home = load(root, inst)?;
     let mut problems = home.cfg.problems();
     let mut ok = Vec::new();
-    let pv = crate::game::patch_version(&home.csgo());
+    let pv = csrs_gamedata::patch_version(&home.game());
     match &pv {
         Some(v) => ok.push(format!("CS2 {v} in {}", home.install.display())),
         None => problems.push(format!("CS2 is not installed in {} (csrs server install)", home.install.display())),
@@ -566,7 +566,7 @@ fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), Strin
                 last = std::time::Instant::now();
             }
         })?;
-        println!("CS2 {} installed", crate::game::patch_version(&home.csgo()).unwrap_or_default());
+        println!("CS2 {} installed", csrs_gamedata::patch_version(&home.game()).unwrap_or_default());
     }
     for c in crate::packages::ensure_game_packages(&home, &mut log)? {
         println!("installed {c}");

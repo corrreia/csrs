@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 
 use super::process::Run;
 use super::{Sup, now};
-use crate::game;
 use csrs_util::duration::compact as format_duration;
 
 /// `state` values other supervisors read (`super::updates::update_install`).
@@ -55,8 +54,8 @@ impl Sup {
                 "supervisor": env!("CARGO_PKG_VERSION"),
                 "csrs": crate::packages::csrs_current(home),
                 "csrs_previous": crate::packages::csrs_previous(home),
-                "cs2": game::patch_version(&home.csgo()),
-                "cs2_build": game::build_id(&home.install, home.cfg.steamcmd.app),
+                "cs2": csrs_gamedata::patch_version(&home.game()),
+                "cs2_build": csrs_gamedata::steam_build(&home.game(), home.cfg.steamcmd.app),
                 "metamod": crate::packages::installed(home, "metamod"),
                 "multiaddonmanager": crate::packages::installed(home, "multiaddonmanager"),
             },

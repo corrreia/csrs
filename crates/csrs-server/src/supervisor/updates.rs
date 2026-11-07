@@ -17,7 +17,6 @@ use super::process::Run;
 use super::status::{STATE_BUSY, STATE_STOPPED};
 use super::{Ev, Job, Shared, Sup, now};
 use crate::config::{Choice, Policy, duration};
-use crate::game;
 use crate::home::Home;
 use crate::{error, info, warn};
 use csrs_util::time::unix_secs as unix_now;
@@ -78,7 +77,7 @@ impl Sup {
         if !self.update_check.due() || matches!(self.run, Run::Busy(_)) {
             return;
         }
-        let Some(pv) = game::patch_version(&self.home().csgo()) else {
+        let Some(pv) = csrs_gamedata::patch_version(&self.home().game()) else {
             self.update_check.later(every);
             return;
         };
@@ -109,7 +108,7 @@ impl Sup {
     }
 
     pub(super) fn on_update_available(&mut self, to: String) {
-        let from = game::patch_version(&self.home().csgo()).unwrap_or_default();
+        let from = csrs_gamedata::patch_version(&self.home().game()).unwrap_or_default();
         if self.update_available.as_deref() != Some(to.as_str()) {
             info!("CS2 update available: {from} -> {to}");
             self.event(kind::UPDATE_AVAILABLE, &ev::Available { package: None, from: from.clone(), to: to.clone() });
@@ -337,7 +336,7 @@ impl Sup {
     }
 
     pub(super) fn on_update_done(&mut self, result: Result<(), String>, from: String) {
-        let to = game::patch_version(&self.home().csgo()).unwrap_or_default();
+        let to = csrs_gamedata::patch_version(&self.home().game()).unwrap_or_default();
         self.run = Run::Stopped(String::new());
         match result {
             Ok(()) => {

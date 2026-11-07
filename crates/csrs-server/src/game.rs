@@ -58,21 +58,6 @@ fn add_metamod(text: &str) -> Option<String> {
     done.then_some(out)
 }
 
-/// `PatchVersion` from `game/csgo/steam.inf` (what Steam's UpToDateCheck takes).
-pub fn patch_version(csgo: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(csgo.join("steam.inf")).ok()?;
-    text.lines().find_map(|l| l.trim().strip_prefix("PatchVersion=")).map(|v| v.trim().to_string())
-}
-
-/// SteamCMD's build id of the install (`steamapps/appmanifest_730.acf`).
-pub fn build_id(install: &Path, app: u32) -> Option<String> {
-    let text = std::fs::read_to_string(install.join(format!("steamapps/appmanifest_{app}.acf"))).ok()?;
-    text.lines().find_map(|l| {
-        let l = l.trim();
-        l.strip_prefix("\"buildid\"").map(|v| v.trim().trim_matches('"').to_string())
-    })
-}
-
 fn relink(link: &Path, target: &Path) -> std::io::Result<()> {
     if let Ok(cur) = std::fs::read_link(link)
         && cur == target
@@ -223,17 +208,6 @@ mod tests {
         assert!(!patch_gameinfo(&dir).unwrap());
         assert!(unpatch_gameinfo(&dir).unwrap());
         assert_eq!(std::fs::read_to_string(dir.join("gameinfo.gi")).unwrap(), GI);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn versions() {
-        let dir = std::env::temp_dir().join(format!("csrs-inf-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("steamapps")).unwrap();
-        std::fs::write(dir.join("steam.inf"), "ClientVersion=2000922\nPatchVersion=1.41.8.8\nProductName=cs2\n").unwrap();
-        assert_eq!(patch_version(&dir).as_deref(), Some("1.41.8.8"));
-        std::fs::write(dir.join("steamapps/appmanifest_730.acf"), "\"AppState\"\n{\n\t\"appid\"\t\t\"730\"\n\t\"buildid\"\t\t\"20514393\"\n}\n").unwrap();
-        assert_eq!(build_id(&dir, 730).as_deref(), Some("20514393"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
