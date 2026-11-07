@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 
 use csrs_ext::summary::{self, describe};
-use csrs_ext::{Client, Error, Event, OrExit, http::Http, log};
+use csrs_ext::http::{Http, Method};
+use csrs_ext::{Client, Error, Event, OrExit, log};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -19,7 +20,8 @@ struct Config {
     url: String,
     /// The URL itself, when it isn't secret.
     url_value: String,
-    method: String,
+    /// POST, PUT or PATCH: another is refused when the extension starts.
+    method: Method,
     /// Extra headers (values are not secret: use `header_secrets` for tokens).
     headers: BTreeMap<String, String>,
     /// Header name → name of a secret file holding its value.
@@ -36,7 +38,7 @@ impl Default for Config {
         Config {
             url: String::new(),
             url_value: String::new(),
-            method: "POST".into(),
+            method: Method::Post,
             headers: BTreeMap::new(),
             header_secrets: BTreeMap::new(),
             template: String::new(),
@@ -127,7 +129,7 @@ fn main() {
         let (content_type, body) = if cfg.template.is_empty() { ("application/json".to_string(), default_body(e).to_string()) } else { (cfg.content_type.clone(), render(&cfg.template, e)) };
         let mut h = vec![("Content-Type".to_string(), content_type)];
         h.extend(headers.iter().cloned());
-        csrs_ext::http::with_retries(4, || http.send(&cfg.method, &url, &h, body.as_bytes()))?.into_result("the endpoint").map(drop)
+        csrs_ext::http::with_retries(4, || http.send_with(cfg.method, &url, &h, body.as_bytes()))?.into_result("the endpoint").map(drop)
     }))
 }
 
@@ -161,6 +163,10 @@ mod tests {
     #[test]
     fn config_defaults() {
         let c: Config = serde_json::from_value(json!({"url": "hook"})).unwrap();
-        assert_eq!((c.method.as_str(), c.timeout, c.url.as_str()), ("POST", 15, "hook"));
+        assert_eq!((c.method, c.timeout, c.url.as_str()), (Method::Post, 15, "hook"));
+        let put: Config = serde_json::from_value(json!({"method": "put"})).unwrap();
+        assert_eq!(put.method, Method::Put);
+        let get = serde_json::from_value::<Config>(json!({"method": "GET"})).unwrap_err();
+        assert!(get.to_string().contains("method GET is not supported"), "refused at start, not at every event: {get}");
     }
 }

@@ -1,6 +1,7 @@
 //! Events in words: a title, a line of text, fields and how serious it is.
 //! Shared by the notifiers (Discord, ntfy, webhooks) so they say the same thing.
 
+use csrs_ipc::{StartReason, When};
 use serde_json::Value;
 
 use crate::Event;
@@ -46,17 +47,18 @@ pub const NOTABLE: &[&str] = {
     &[SERVER_CRASHED, SERVER_HUNG, SERVER_STARTED, SERVER_NOT_STARTED, CSRS_NOT_LOADED, PLUGIN_QUARANTINED, RESTART_SCHEDULED, UPDATE_AVAILABLE, UPDATE_FINISHED, UPGRADE_FINISHED, UPGRADE_ROLLED_BACK]
 };
 
-/// Readable start reasons (`server.started`'s `reason`: `StartReason`'s names).
+/// Readable start reasons (`server.started`'s `reason`: a [`StartReason::name`]).
 fn reason_words(r: &str) -> &str {
-    match r {
-        "fresh" => "first start",
-        "planned" => "planned restart",
-        "crash" => "after a crash",
-        "hang" => "after it froze",
-        "update" => "after a CS2 update",
-        "upgrade" => "after an upgrade",
-        other => other,
-    }
+    let none = String::new;
+    let words = [
+        (StartReason::Fresh, "first start"),
+        (StartReason::Planned { why: none() }, "planned restart"),
+        (StartReason::Crash { report: none(), plugin: none(), signal: none() }, "after a crash"),
+        (StartReason::Hang { report: none(), plugin: none() }, "after it froze"),
+        (StartReason::Update { from: none(), to: none() }, "after a CS2 update"),
+        (StartReason::Upgrade { package: none(), from: none(), to: none() }, "after an upgrade"),
+    ];
+    words.into_iter().find(|(reason, _)| reason.name() == r).map_or(r, |(_, w)| w)
 }
 
 /// Top-level body entries as fields (for events we don't know).
@@ -79,11 +81,8 @@ pub fn truncate(s: &str, max: usize) -> String {
 
 /// `server.started` after a plain first start (not worth a notification by default).
 pub fn routine_start(e: &Event) -> bool {
-    e.kind == csrs_ipc::event::kind::SERVER_STARTED && matches!(e.reason(), None | Some(FRESH))
+    e.kind == csrs_ipc::event::kind::SERVER_STARTED && e.reason().is_none_or(|r| r == StartReason::Fresh.name())
 }
-
-/// The name of `StartReason::Fresh`.
-const FRESH: &str = "fresh";
 
 /// The event as a plain-text message: the text, then `label: value` lines.
 pub fn plain_text(s: &Summary) -> String {
@@ -153,10 +152,10 @@ pub fn describe(e: &Event) -> Summary {
             let b: ev::RestartScheduled = e.body_as();
             add("reason", b.reason);
             add("by", b.by);
-            add("when", match b.when.as_str() {
-                "empty" => "when the server is empty".to_string(),
-                "free" => "when nothing holds it".to_string(),
-                other => other.to_string(),
+            add("when", match When::parse(&b.when) {
+                Some(When::Empty) => "when the server is empty".to_string(),
+                Some(When::Free) => "when nothing holds it".to_string(),
+                _ => b.when,
             });
             add("at", if b.at > 0 { crate::time::rfc3339(b.at * 1000) } else { String::new() });
             (format!("{} scheduled", capitalize(if b.kind.is_empty() { "restart" } else { &b.kind })), String::new(), Severity::Warning)
@@ -313,7 +312,7 @@ mod tests {
             let name = serde_json::to_value(&r).unwrap()["reason"].as_str().unwrap().to_string();
             assert_ne!(reason_words(&name), name, "no words for {name}");
         }
-        assert_eq!(reason_words(FRESH), "first start");
+        assert_eq!(reason_words("fresh"), "first start");
     }
 
     #[test]

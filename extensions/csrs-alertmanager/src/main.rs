@@ -12,7 +12,7 @@ use std::time::Duration;
 use csrs_ext::event::kind;
 use csrs_ext::summary::{self, Severity, describe};
 use csrs_ext::time::{now_ms, rfc3339};
-use csrs_ext::{Client, Event, OrExit, http::Http, log};
+use csrs_ext::{Client, Error, Event, OrExit, http::Http, log};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -192,12 +192,9 @@ fn save(client: &Client, alerts: &Alerts) {
 
 fn main() {
     let (client, cfg): (Client, Config) = csrs_ext::start();
-    if cfg.url.is_empty() {
-        log("config: `url` (Alertmanager's address) is missing");
-        std::process::exit(2);
-    }
+    let url = Some(cfg.url.trim_end_matches('/')).filter(|u| !u.is_empty()).ok_or_else(|| Error("config: `url` (Alertmanager's address) is missing".into())).or_exit();
     let headers: Vec<(String, String)> = client.optional_secret("token").or_exit().map(|t| csrs_ext::http::bearer(&t)).into_iter().collect();
-    let sender = Arc::new(Sender { http: Http::default(), url: format!("{}/api/v2/alerts", cfg.url.trim_end_matches('/')), headers, generator_url: cfg.generator_url.clone() });
+    let sender = Arc::new(Sender { http: Http::default(), url: format!("{url}/api/v2/alerts"), headers, generator_url: cfg.generator_url.clone() });
     let alerts = Arc::new(Mutex::new(client.load_state::<Alerts>(STATE)));
 
     {
