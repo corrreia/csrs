@@ -161,9 +161,8 @@ bool shim_hud_set_class(void *layout, int slot, const char *panel, const char *c
 bool shim_hud_set_text(void *layout, int slot, const char *panel, const char *var, const char *value, bool set);
 int shim_hud_capture(void *layout, int slot, int set);
 bool shim_hud_reset(void *layout, int slot);
-// Names interned on the layout, which: CSRS_HUD_COUNT_*.
-enum { CSRS_HUD_COUNT_PANELS = 0, CSRS_HUD_COUNT_CLASSES = 1, CSRS_HUD_COUNT_VARS = 2 };
-int shim_hud_count(void *layout, int which);
+// Class names interned on the layout; -1 if unknown.
+int shim_hud_class_count(void *layout);
 // After drawing: marks the layout's networked fields the shim writes as changed
 // (vfunc_index: SetStateChanged from gamedata).
 void shim_hud_mark_changed(void *layout, int vfunc_index);

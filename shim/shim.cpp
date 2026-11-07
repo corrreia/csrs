@@ -1228,14 +1228,13 @@ static int HudIntern(void *layout, int32_t offset, const char *s)
 	return v->AddToTail(CUtlString(s));
 }
 
-// Names interned on the layout entity (the game client keeps 1024 of each). -1 if unknown.
-int shim_hud_count(void *layout, int which)
+// Class names interned on the layout entity (the game client keeps 1024). -1 if unknown.
+int shim_hud_class_count(void *layout)
 {
 	const CsHudLayoutInfo &o = HudInfo();
-	if (!o.ok || !layout || which < CSRS_HUD_COUNT_PANELS || which > CSRS_HUD_COUNT_VARS)
+	if (!o.ok || !layout)
 		return -1;
-	int32_t off = which == CSRS_HUD_COUNT_PANELS ? o.panelIds : which == CSRS_HUD_COUNT_CLASSES ? o.classNames : o.varNames;
-	return reinterpret_cast<CUtlVector<CUtlString> *>(static_cast<char *>(layout) + off)->Count();
+	return reinterpret_cast<CUtlVector<CUtlString> *>(static_cast<char *>(layout) + o.classNames)->Count();
 }
 
 // The shim edits the layout's names and states in place, which the network
