@@ -119,11 +119,9 @@ dependencies = [
  "csrs-util",
  "libc",
  "rmp-serde",
- "semver",
  "serde",
  "serde_json",
  "toml",
- "toml_edit",
 ]
 
 [[package]]
