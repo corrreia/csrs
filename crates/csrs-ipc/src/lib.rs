@@ -81,19 +81,24 @@ pub enum PluginState {
 }
 
 impl PluginState {
+    const ALL: [PluginState; 6] = [PluginState::Loaded, PluginState::Compiling, PluginState::Waiting, PluginState::Blocked, PluginState::Error, PluginState::Unloaded];
+
     pub fn as_str(self) -> &'static str {
+        use csrs_abi::manifest::*;
         match self {
-            PluginState::Loaded => "loaded",
-            PluginState::Compiling => "compiling",
-            PluginState::Waiting => "waiting",
-            PluginState::Blocked => "blocked",
-            PluginState::Error => "error",
-            PluginState::Unloaded => "unloaded",
+            PluginState::Loaded => STATE_LOADED,
+            PluginState::Compiling => STATE_COMPILING,
+            PluginState::Waiting => STATE_WAITING,
+            PluginState::Blocked => STATE_BLOCKED,
+            PluginState::Error => STATE_ERROR,
+            PluginState::Unloaded => STATE_UNLOADED,
             PluginState::Unknown => "unknown",
         }
     }
+
+    /// The state the core spells `s` (`csrs_abi::manifest::STATE_*`).
     pub fn parse(s: &str) -> PluginState {
-        serde_json::from_value(Value::String(s.to_string())).unwrap_or(PluginState::Unknown)
+        PluginState::ALL.into_iter().find(|v| v.as_str() == s).unwrap_or(PluginState::Unknown)
     }
 }
 
@@ -230,6 +235,18 @@ pub enum ToCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The supervisor reads the core's `STATE_*` spelling into
+    /// `PluginState`: a rename on one side would make every plugin `Unknown`
+    /// (not loaded) to the supervisor.
+    #[test]
+    fn plugin_states_are_the_cores_spelling() {
+        for v in PluginState::ALL {
+            assert_eq!(PluginState::parse(v.as_str()), v);
+            assert_eq!(serde_json::to_value(v).unwrap(), Value::String(v.as_str().into()), "the wire spelling of {v:?}");
+        }
+        assert_eq!(PluginState::parse("later"), PluginState::Unknown);
+    }
 
     #[test]
     fn messages_round_trip() {
