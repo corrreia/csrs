@@ -505,7 +505,7 @@ fn check(root: &Path, inst: Option<&str>) -> Result<(), String> {
         } else {
             ok.push("gameinfo.gi lacks the Metamod line (it is added at every start)".into());
         }
-        let (lines, missing) = crate::gamedata::prepare(&home);
+        let (lines, missing) = crate::gamedata::prepare_report(&home);
         if missing > 0 {
             problems.push(format!("gamedata: {missing} signature(s) not usable:\n    {}", lines.join("\n    ")));
         } else {
@@ -631,7 +631,7 @@ fn instance_add(root: &Path, name: &str, port: Option<&str>, api: Option<&str>) 
         None => home.cfg.server.port + n,
     };
     let api = api.map(str::to_string).unwrap_or_else(|| {
-        let base: std::net::SocketAddr = home.cfg.api.bind.parse().or_else(|_| crate::config::Api::default().bind.parse()).unwrap_or_else(|_| ([127, 0, 0, 1], 27080).into());
+        let base: std::net::SocketAddr = home.cfg.api.bind.parse().unwrap_or_else(|_| crate::config::Api::default().bind.parse().expect("the default [api] bind is an address"));
         format!("{}:{}", base.ip(), base.port() + n)
     });
     let mut text = std::fs::read_to_string(&home.config_file).unwrap_or_default();
