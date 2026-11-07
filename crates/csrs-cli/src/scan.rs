@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use csrs_build::plugin::{SourceKind, rust_files};
+use csrs_build::plugin::{SourceKind, folder_entry, rust_files};
 
 /// The SDK's list of calls that need a capability, kept next to them in the
 /// SDK (crates/csrs/src/gated.rs, where each row's function is checked to exist).
@@ -58,14 +58,14 @@ fn code_only(text: &str) -> (String, Vec<String>) {
     (code, test_mods)
 }
 
-/// Where the modules a file declares live: next to it for a crate root or a
-/// `mod.rs`, in the folder named after it otherwise.
-fn module_dir(file: &Path) -> PathBuf {
+/// Where the modules a file declares live: next to it for the crate root
+/// (`root`) or a `mod.rs`, in the folder named after it otherwise.
+fn module_dir(file: &Path, root: &Path) -> PathBuf {
     let dir = file.parent().unwrap_or(Path::new(""));
     match file.file_stem().and_then(|s| s.to_str()) {
-        Some("plugin" | "lib" | "main" | "mod") => dir.to_path_buf(),
+        _ if file == root => dir.to_path_buf(),
+        Some("mod") | None => dir.to_path_buf(),
         Some(stem) => dir.join(stem),
-        None => dir.to_path_buf(),
     }
 }
 
@@ -78,8 +78,9 @@ pub fn capabilities(path: &Path, kind: SourceKind) -> Vec<(String, String)> {
             Some((f, code, test_mods))
         })
         .collect();
+    let root = if kind == SourceKind::Folder { folder_entry(path).unwrap_or_default() } else { path.to_path_buf() };
     // Out-of-line test modules are tests too.
-    let tests: Vec<PathBuf> = files.iter().flat_map(|(f, _, mods)| mods.iter().map(|m| module_dir(f).join(m))).collect();
+    let tests: Vec<PathBuf> = files.iter().flat_map(|(f, _, mods)| mods.iter().map(|m| module_dir(f, &root).join(m))).collect();
     let is_test = |f: &Path| tests.iter().any(|t| f.with_extension("") == *t || f.starts_with(t));
     let code: Vec<&str> = files.iter().filter(|(f, _, _)| !is_test(f)).map(|(_, c, _)| c.as_str()).collect();
     let mut out: Vec<(String, String)> = Vec::new();
@@ -106,7 +107,7 @@ mod tests {
         std::fs::write(&file, "fn a(ctx: &mut Ctx) { ctx.server().start(); ctx.server().hold(\"live\", \"x\"); ctx.events().publish(\"ended\", &1); }\n").unwrap();
         let caps: Vec<String> = capabilities(&file, SourceKind::SingleFile).into_iter().map(|(c, _)| c).collect();
         assert_eq!(caps, ["server", "events"], "reading why it started needs nothing");
-        // Calls the old hand-kept list missed: from the SDK's own list (gated.rs) now.
+        // Rows that exist only in the SDK's list (gated.rs).
         for code in ["fn a(e: Entity) { e.spawn_with(&[]); }", "fn b(ctx: &mut Ctx, t: Throw) { grenades::flash_entity(ctx, &t); }"] {
             std::fs::write(&file, code).unwrap();
             let caps: Vec<String> = capabilities(&file, SourceKind::SingleFile).into_iter().map(|(c, _)| c).collect();

@@ -11,7 +11,7 @@
 //! the key.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 type Table = HashMap<String, String>;
@@ -22,20 +22,30 @@ static CACHE: Mutex<Option<HashMap<String, Option<Arc<Table>>>>> = Mutex::new(No
 
 pub use csrs_abi::lang::{DEFAULT_LANGUAGE, language_code};
 
-fn load(dir: &Path, name: &str) -> Option<Table> {
-    for ext in ["toml", "json"] {
-        let path = dir.join(format!("{name}.{ext}"));
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let parsed: Option<Table> = match ext {
-            "toml" => toml::from_str(&text).ok(),
-            _ => serde_json::from_str(&text).ok(),
-        };
-        if parsed.is_none() {
-            crate::__log(csrs_abi::LOG_WARN, &format!("could not parse {}", path.display()));
-        }
-        return parsed;
+/// The extensions of translation files; a language with both reads the first.
+pub(crate) const FILE_EXTENSIONS: [&str; 2] = ["toml", "json"];
+
+/// The translation file of language `name` in `dir`, if there is one.
+pub(crate) fn lang_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    FILE_EXTENSIONS.iter().map(|ext| dir.join(format!("{name}.{ext}"))).find(|p| p.is_file())
+}
+
+/// A translation file's texts (TOML, or JSON by its extension).
+pub(crate) fn parse_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    match path.extension().and_then(|x| x.to_str()) {
+        Some("json") => serde_json::from_str(&text).map_err(|e| e.to_string()),
+        _ => toml::from_str(&text).map_err(|e| e.to_string()),
     }
-    None
+}
+
+fn load(dir: &Path, name: &str) -> Option<Table> {
+    let path = lang_file(dir, name)?;
+    let parsed = parse_file(&path);
+    if parsed.is_err() {
+        crate::__log(csrs_abi::LOG_WARN, &format!("could not parse {}", path.display()));
+    }
+    parsed.ok()
 }
 
 fn table(lang_dir: &Path, name: &str) -> Option<Arc<Table>> {

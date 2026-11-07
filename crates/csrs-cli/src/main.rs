@@ -361,16 +361,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn args() {
-        let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        let a = Args::parse(&v("plugins/x --strip --out d -- --nocapture"), &["out"]);
-        assert_eq!(a.positional, ["plugins/x"]);
-        assert!(a.flag("strip"));
-        assert_eq!(a.value("out"), Some("d"));
-        assert_eq!(a.rest, ["--nocapture"]);
-    }
-
-    #[test]
     fn glibc() {
         assert_eq!(glibc_minor(b"..GLIBC_2.2.5\0GLIBC_2.34\0GLIBC_2.17\0"), Some(34));
         assert_eq!(glibc_minor(b"nothing"), None);

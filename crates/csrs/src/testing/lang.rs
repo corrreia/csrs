@@ -41,16 +41,17 @@ impl Lang {
     /// Reads the `*.toml` and `*.json` files of a folder, as `csrs::i18n`
     /// loads them (see [`Lang::of`]).
     pub fn read(dir: &Path) -> Lang {
-        let mut languages = Vec::new();
         let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        for path in entries.flatten().map(|e| e.path()) {
-            let Some(ext) = path.extension().and_then(|x| x.to_str()).filter(|x| ["toml", "json"].contains(x)) else { continue };
-            let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let table: BTreeMap<String, String> = match ext {
-                "toml" => toml::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat table of texts (quote dotted keys): {e}", path.display())),
-                _ => serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat object of texts: {e}", path.display())),
-            };
+        let names: BTreeSet<String> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|x| x.to_str()).is_some_and(|x| crate::i18n::FILE_EXTENSIONS.contains(&x)))
+            .map(|p| p.file_stem().unwrap_or_default().to_string_lossy().into_owned())
+            .collect();
+        let mut languages = Vec::new();
+        for name in names {
+            let path = crate::i18n::lang_file(dir, &name).unwrap_or_else(|| panic!("{}: {name} went away", dir.display()));
+            let table: BTreeMap<String, String> = crate::i18n::parse_file(&path).unwrap_or_else(|e| panic!("{}: not a flat table of texts (quote dotted keys): {e}", path.display()));
             languages.push((name, table));
         }
         languages.sort_by_key(|(name, _)| (name != "en", name.clone()));
@@ -220,6 +221,15 @@ mod tests {
         let lang = Lang::read(&lang_dir(&[("en.json", r#"{"hi": "Hi {name}"}"#), ("pt.toml", "hi = \"Olá {name}\"\n")]));
         assert_eq!(lang.languages.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["en", "pt"]);
         assert!(lang.parity_problems().is_empty());
+    }
+
+    /// With both files for a language, the check reads the one the plugin reads.
+    #[test]
+    fn a_language_with_both_files_is_read_once() {
+        let dir = lang_dir(&[("en.toml", "hi = \"from toml\"\n"), ("en.json", r#"{"hi": "from json"}"#)]);
+        let lang = Lang::read(&dir);
+        assert_eq!(lang.languages.len(), 1);
+        assert_eq!(lang.languages[0].1["hi"], crate::i18n::Lookup::new(&dir, "english").get("hi").unwrap());
     }
 
     #[test]
