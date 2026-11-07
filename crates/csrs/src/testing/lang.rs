@@ -6,7 +6,8 @@
 //!   colour tag shows up here: only the tags of `colors::TAGS` are colours);
 //! - every action and view the plugin registers has its texts in every
 //!   language: `action.<name>`, `action.<name>.summary`, `group.<group>`,
-//!   `action.<name>.confirm` and `action.<name>.<param>`;
+//!   `action.<name>.confirm` (using only the action's parameters) and
+//!   `action.<name>.<param>`;
 //! - every key the sources use exists (string literals that start with one
 //!   of the plugin's key prefixes), in the plugin's files or the SDK's own.
 //!
@@ -29,27 +30,31 @@ pub struct Lang {
 }
 
 impl Lang {
-    /// Reads `lang/*.toml` in the plugin's folder.
+    /// Reads the `lang/` folder of the plugin's folder.
     ///
     /// # Panics
-    /// Without `lang/en.toml`, or with a file that isn't a flat table of texts.
+    /// Without an English file, or with a file that isn't a flat table of texts.
     pub fn of(t: &TestServer) -> Lang {
         Lang::read(&t.run(|ctx| ctx.plugin_dir()).join("lang"))
     }
 
-    /// Reads the `*.toml` files of a folder (see [`Lang::of`]).
+    /// Reads the `*.toml` and `*.json` files of a folder, as `csrs::i18n`
+    /// loads them (see [`Lang::of`]).
     pub fn read(dir: &Path) -> Lang {
         let mut languages = Vec::new();
         let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "toml")) {
+        for path in entries.flatten().map(|e| e.path()) {
+            let Some(ext) = path.extension().and_then(|x| x.to_str()).filter(|x| ["toml", "json"].contains(x)) else { continue };
             let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let table: BTreeMap<String, String> =
-                toml::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat table of texts (quote dotted keys): {e}", path.display()));
+            let table: BTreeMap<String, String> = match ext {
+                "toml" => toml::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat table of texts (quote dotted keys): {e}", path.display())),
+                _ => serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat object of texts: {e}", path.display())),
+            };
             languages.push((name, table));
         }
         languages.sort_by_key(|(name, _)| (name != "en", name.clone()));
-        assert!(languages.first().is_some_and(|(n, _)| n == "en"), "{}: no en.toml", dir.display());
+        assert!(languages.first().is_some_and(|(n, _)| n == "en"), "{}: no en.toml or en.json", dir.display());
         Lang { languages }
     }
 
@@ -79,11 +84,20 @@ impl Lang {
         out
     }
 
-    /// The keys every action and view needs, missing in some language.
+    /// The keys every action and view needs, missing in some language, and
+    /// confirmations (`action.<name>.confirm`) with placeholders that aren't
+    /// the action's parameters.
     pub fn action_problems(&self, t: &TestServer) -> Vec<String> {
         let specs = t.run(|ctx| crate::private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).collect::<Vec<_>>());
+        let mut out = Vec::new();
         let mut want = BTreeSet::new();
         for s in specs {
+            for (name, table) in &self.languages {
+                let Some(text) = table.get(&format!("action.{}.confirm", s.name)) else { continue };
+                for ph in placeholders(text).into_iter().filter(|ph| !s.params.iter().any(|p| &p.name == ph)) {
+                    out.push(format!("{name}: action.{}.confirm uses {{{ph}}}, which is not a parameter", s.name));
+                }
+            }
             want.insert(format!("action.{}", s.name));
             want.insert(format!("action.{}.summary", s.name));
             if !s.group.is_empty() {
@@ -96,7 +110,8 @@ impl Lang {
                 want.insert(format!("action.{}.{}", s.name, p.name));
             }
         }
-        self.missing(want.iter().map(String::as_str))
+        out.extend(self.missing(want.iter().map(String::as_str)));
+        out
     }
 
     /// `keys` missing in some language.
@@ -134,7 +149,7 @@ impl Lang {
 
 /// The `{names}` in a text that aren't colour tags.
 pub fn placeholders(text: &str) -> BTreeSet<String> {
-    text.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !crate::colors::is_tag(p)).collect()
+    csrs_abi::lang::placeholders(text).into_iter().map(str::to_string).collect()
 }
 
 /// Every check above at once: panics listing every problem.
@@ -183,6 +198,22 @@ mod tests {
         let lang = Lang::read(&dir);
         let src = r#"ctx.tell(p, "msg_hi", &[]); ctx.tell(p, "msg_gone", &[]); let k = "msg_"; ctx.tr("round_full", &[]); "Msg_Not_A_Key""#;
         assert_eq!(lang.unknown_keys_in(&[src], &["msg_", "round_"]), ["en: missing msg_gone (used in the sources)"], "the SDK's own texts count");
+    }
+
+    #[test]
+    fn confirmations_use_parameters() {
+        let t = TestServer::start();
+        let lang = Lang::read(&lang_dir(&[("en.toml", "\"action.test_count_to.confirm\" = \"Count to {n} by {step}?\"\n")]));
+        let p = lang.action_problems(&t);
+        assert!(p.contains(&"en: action.test_count_to.confirm uses {step}, which is not a parameter".to_string()), "{p:?}");
+        assert!(!p.iter().any(|x| x.contains("{n}")), "{p:?}");
+    }
+
+    #[test]
+    fn json_files_count_too() {
+        let lang = Lang::read(&lang_dir(&[("en.json", r#"{"hi": "Hi {name}"}"#), ("pt.toml", "hi = \"Olá {name}\"\n")]));
+        assert_eq!(lang.languages.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["en", "pt"]);
+        assert!(lang.parity_problems().is_empty());
     }
 
     #[test]

@@ -14,20 +14,12 @@ use crate::game;
 use crate::stats::{self, Export, Placed};
 use crate::text::{self, RankInfo};
 
-fn t(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.tr(key, args)
-}
-
-fn viewer(ctx: &Ctx) -> Option<Player> {
-    ctx.caller().player()
-}
-
 /// "#3 of 40" or "unranked".
 fn place(ctx: &Ctx, info: &RankInfo) -> String {
     if info.position == 0 {
-        t(ctx, "place_none", &[])
+        ctx.tr("place_none", &[])
     } else {
-        t(ctx, "place", &[("position", &info.position.to_string()), ("total", &info.ranked.to_string())])
+        ctx.tr("place", &[("position", &info.position.to_string()), ("total", &info.ranked.to_string())])
     }
 }
 
@@ -35,16 +27,11 @@ fn place(ctx: &Ctx, info: &RankInfo) -> String {
 fn next_text(ctx: &Ctx, info: &RankInfo) -> String {
     match text::next_of(info) {
         Some(next) if next.points > info.stats.points => {
-            t(ctx, "next_rank", &[("points", &(next.points - info.stats.points).to_string()), ("rank", &text::rank_name(ctx, viewer(ctx), Some(&next)))])
+            ctx.tr("next_rank", &[("points", &(next.points - info.stats.points).to_string()), ("rank", &text::rank_name(ctx, ctx.caller().player(), Some(&next)))])
         }
-        Some(next) => t(ctx, "next_rank_kills", &[("kills", &cfg().min_kills.saturating_sub(info.stats.kills).to_string()), ("rank", &text::rank_name(ctx, viewer(ctx), Some(&next)))]),
+        Some(next) => ctx.tr("next_rank_kills", &[("kills", &cfg().min_kills.saturating_sub(info.stats.kills).to_string()), ("rank", &text::rank_name(ctx, ctx.caller().player(), Some(&next)))]),
         None => String::new(),
     }
-}
-
-/// The online player with this SteamID.
-pub fn online(ctx: &Ctx, sid: u64) -> Option<Player> {
-    ctx.players().find(|p| !p.is_bot() && p.steamid() == sid)
 }
 
 // ---------------------------------------------------------------------------
@@ -55,15 +42,13 @@ pub fn online(ctx: &Ctx, sid: u64) -> Option<Player> {
 #[action(title = "My rank", image = "i-xp_rank", permission = "ranks.use", player_only, hidden = "ui,api", order = 1)]
 fn rank(ctx: &mut Ctx) -> Outcome {
     let ctx: &Ctx = ctx;
-    let Some(p) = viewer(ctx) else { return Outcome::err("") };
+    let p = ctx.caller().player_only();
     let scope = stats::current_scope(ctx);
     let info = text::info(ctx, &scope, p.steamid()).unwrap_or_else(|| {
         stats::touch(ctx, &scope, p.steamid(), &p.name());
         text::info(ctx, &scope, p.steamid()).expect("just made")
     });
-    let mut line = t(
-        ctx,
-        "rank_line",
+    let mut line = ctx.tr("rank_line",
         &[
             ("rank", &text::rank_chat(ctx, Some(p), text::rank_of(&info).as_ref())),
             ("place", &place(ctx, &info)),
@@ -84,9 +69,9 @@ fn stat_rows(ctx: &Ctx, info: &RankInfo) -> Vec<Row> {
     let s = &info.stats;
     let rank = text::rank_of(info);
     let mut rows = vec![
-        Row::new(text::rank_name(ctx, viewer(ctx), rank.as_ref()))
+        Row::new(text::rank_name(ctx, ctx.caller().player(), rank.as_ref()))
             .subtitle(place(ctx, info))
-            .meta(t(ctx, "ui_points", &[("points", &s.points.to_string())]))
+            .meta(ctx.tr("ui_points", &[("points", &s.points.to_string())]))
             .image("i-xp_rank")
             .tone(Tone::Info)
             .field("steamid", info.steamid)
@@ -97,13 +82,11 @@ fn stat_rows(ctx: &Ctx, info: &RankInfo) -> Vec<Row> {
     ];
     let next = next_text(ctx, info);
     if !next.is_empty() {
-        rows.push(Row::new(t(ctx, "ui_next", &[])).subtitle(next).image("i-icon_star_empty").field("next_rank", &info.next_rank_id).field("next_points", info.next_points));
+        rows.push(Row::new(ctx.tr("ui_next", &[])).subtitle(next).image("i-icon_star_empty").field("next_rank", &info.next_rank_id).field("next_points", info.next_points));
     }
     rows.push(
-        Row::new(t(ctx, "ui_combat", &[]))
-            .subtitle(t(
-                ctx,
-                "ui_combat_sub",
+        Row::new(ctx.tr("ui_combat", &[]))
+            .subtitle(ctx.tr("ui_combat_sub",
                 &[
                     ("kills", &s.kills.to_string()),
                     ("deaths", &s.deaths.to_string()),
@@ -119,10 +102,8 @@ fn stat_rows(ctx: &Ctx, info: &RankInfo) -> Vec<Row> {
             .field("headshots", s.headshots),
     );
     rows.push(
-        Row::new(t(ctx, "ui_objectives", &[]))
-            .subtitle(t(
-                ctx,
-                "ui_objectives_sub",
+        Row::new(ctx.tr("ui_objectives", &[]))
+            .subtitle(ctx.tr("ui_objectives_sub",
                 &[
                     ("mvps", &s.mvps.to_string()),
                     ("plants", &s.bomb_plants.to_string()),
@@ -137,10 +118,8 @@ fn stat_rows(ctx: &Ctx, info: &RankInfo) -> Vec<Row> {
             .field("hostages_rescued", s.hostages_rescued),
     );
     rows.push(
-        Row::new(t(ctx, "ui_rounds", &[]))
-            .subtitle(t(
-                ctx,
-                "ui_rounds_sub",
+        Row::new(ctx.tr("ui_rounds", &[]))
+            .subtitle(ctx.tr("ui_rounds_sub",
                 &[("won", &s.rounds_won.to_string()), ("lost", &s.rounds_lost.to_string()), ("teamkills", &s.teamkills.to_string()), ("suicides", &s.suicides.to_string())],
             ))
             .image("i-trophy")
@@ -156,12 +135,12 @@ fn stat_rows(ctx: &Ctx, info: &RankInfo) -> Vec<Row> {
 fn top_row(ctx: &Ctx, p: &Placed) -> Row {
     let c = cfg();
     let level = stats::level(&c.ranks, p.stats.points, p.stats.kills, c.min_kills);
-    let rank = text::rank_name(ctx, viewer(ctx), level.map(|i| &c.ranks[i]));
-    let me = viewer(ctx).is_some_and(|v| v.steamid() == p.steamid);
+    let rank = text::rank_name(ctx, ctx.caller().player(), level.map(|i| &c.ranks[i]));
+    let me = ctx.caller().player().is_some_and(|v| v.steamid() == p.steamid);
     let sid = p.steamid.to_string();
     let mut row = Row::new(format!("#{} {}", p.position, p.stats.name))
-        .subtitle(t(ctx, "ui_top_sub", &[("rank", &rank), ("kd", &text::kd(&p.stats)), ("hs", &p.stats.hs_percent().to_string()), ("kills", &p.stats.kills.to_string())]))
-        .meta(t(ctx, "ui_points", &[("points", &p.stats.points.to_string())]))
+        .subtitle(ctx.tr("ui_top_sub", &[("rank", &rank), ("kd", &text::kd(&p.stats)), ("hs", &p.stats.hs_percent().to_string()), ("kills", &p.stats.kills.to_string())]))
+        .meta(ctx.tr("ui_points", &[("points", &p.stats.points.to_string())]))
         .image(if p.position <= 3 { "i-trophy" } else { "i-player" })
         .field("position", p.position)
         .field("steamid", &sid)
@@ -169,7 +148,7 @@ fn top_row(ctx: &Ctx, p: &Placed) -> Row {
         .field("points", p.stats.points)
         .field("kills", p.stats.kills)
         .field("deaths", p.stats.deaths)
-        .open(Link::new(t(ctx, "ui_open_stats", &[]), "stats", &[&sid]));
+        .open(Link::new(ctx.tr("ui_open_stats", &[]), "stats", &[&sid]));
     if me {
         row = row.tone(Tone::Good);
     }
@@ -182,15 +161,15 @@ fn ranks(ctx: &mut Ctx) -> View {
     let ctx: &Ctx = ctx;
     let c = cfg();
     let scope = stats::current_scope(ctx);
-    let mut view = View::new(t(ctx, "view_ranks", &[]));
-    if let Some(p) = viewer(ctx) {
+    let mut view = View::new(ctx.tr("view_ranks", &[]));
+    if let Some(p) = ctx.caller().player() {
         stats::touch(ctx, &scope, p.steamid(), &p.name());
         if let Some(info) = text::info(ctx, &scope, p.steamid()) {
             view = view.rows(stat_rows(ctx, &info));
         }
     }
     let (best, total) = stats::top(ctx, &scope, 0, c.top_on_page.max(1) as usize, c.min_kills);
-    view = view.row(Row::new(t(ctx, "ui_top_heading", &[("total", &total.to_string())])).image("i-leader").link(Link::new(t(ctx, "ui_full_top", &[]), "top", &["1"]).primary()));
+    view = view.row(Row::new(ctx.tr("ui_top_heading", &[("total", &total.to_string())])).image("i-leader").link(Link::new(ctx.tr("ui_full_top", &[]), "top", &["1"]).primary()));
     view.rows(best.iter().map(|b| top_row(ctx, b)))
 }
 
@@ -204,18 +183,18 @@ fn top(ctx: &mut Ctx, #[param(title = "Page", default = "1", min = 1)] page: u32
     let page = page.max(1) as usize;
     let (rows, total) = stats::top(ctx, &scope, (page - 1) * per, per, c.min_kills);
     let pages = (total as usize).div_ceil(per).max(1);
-    let mut view = View::new(t(ctx, "view_top", &[("page", &page.to_string()), ("pages", &pages.to_string())])).empty(t(ctx, "ui_top_empty", &[]));
+    let mut view = View::new(ctx.tr("view_top", &[("page", &page.to_string()), ("pages", &pages.to_string())])).empty(ctx.tr("ui_top_empty", &[]));
     if rows.is_empty() && page > 1 {
         return view;
     }
     view = view.rows(rows.iter().map(|r| top_row(ctx, r)));
     if pages > 1 {
-        let mut nav = Row::new(t(ctx, "ui_page", &[("page", &page.to_string()), ("pages", &pages.to_string())])).image("i-stats_row").field("page", page).field("pages", pages).field("total", total);
+        let mut nav = Row::new(ctx.tr("ui_page", &[("page", &page.to_string()), ("pages", &pages.to_string())])).image("i-stats_row").field("page", page).field("pages", pages).field("total", total);
         if page > 1 {
-            nav = nav.link(Link::new(t(ctx, "ui_prev", &[]), "top", &[&(page - 1).to_string()]));
+            nav = nav.link(Link::new(ctx.tr("ui_prev", &[]), "top", &[&(page - 1).to_string()]));
         }
         if page < pages {
-            nav = nav.link(Link::new(t(ctx, "ui_next_page", &[]), "top", &[&(page + 1).to_string()]).primary());
+            nav = nav.link(Link::new(ctx.tr("ui_next_page", &[]), "top", &[&(page + 1).to_string()]).primary());
         }
         view = view.row(nav);
     }
@@ -227,14 +206,14 @@ fn top(ctx: &mut Ctx, #[param(title = "Page", default = "1", min = 1)] page: u32
 fn stats(ctx: &mut Ctx, #[param(title = "Player")] player: Option<SteamId>) -> View {
     let ctx: &Ctx = ctx;
     let scope = stats::current_scope(ctx);
-    let sid = match (player, viewer(ctx)) {
+    let sid = match (player, ctx.caller().player()) {
         (Some(s), _) => s.0,
         (None, Some(p)) => p.steamid(),
-        (None, None) => return View::new(t(ctx, "view_stats_nobody", &[])).empty(t(ctx, "ui_name_player", &[])),
+        (None, None) => return View::new(ctx.tr("view_stats_nobody", &[])).empty(ctx.tr("ui_name_player", &[])),
     };
     match text::info(ctx, &scope, sid) {
-        Some(info) => View::new(t(ctx, "view_stats", &[("name", &info.stats.name)])).rows(stat_rows(ctx, &info)),
-        None => View::new(t(ctx, "view_stats_nobody", &[])).empty(t(ctx, "ui_no_stats", &[("id", &sid.to_string())])),
+        Some(info) => View::new(ctx.tr("view_stats", &[("name", &info.stats.name)])).rows(stat_rows(ctx, &info)),
+        None => View::new(ctx.tr("view_stats_nobody", &[])).empty(ctx.tr("ui_no_stats", &[("id", &sid.to_string())])),
     }
 }
 
@@ -275,13 +254,13 @@ fn ranks_reset(ctx: &mut Ctx, #[param(title = "Player")] player: SteamId) -> Out
     let sid = player.0;
     let had = stats::remove_player(ctx, sid);
     game::forget_round(sid);
-    if let Some(p) = online(ctx, sid) {
+    if let Some(p) = ctx.player_by_steamid(sid) {
         stats::touch(ctx, &stats::current_scope(ctx), sid, &p.name());
         game::apply_tag(ctx, p);
         p.print_chat(ctx.t(Some(p), "you_were_reset", &[("admin", &ctx.caller().name())]));
     }
     info!("ranks: {} reset the stats of {sid}", ctx.caller().name());
-    if had { Outcome::ok(t(ctx, "ok_reset", &[("id", &sid.to_string())])) } else { Outcome::err(t(ctx, "ui_no_stats", &[("id", &sid.to_string())])) }
+    if had { Outcome::ok(ctx.tr("ok_reset", &[("id", &sid.to_string())])) } else { Outcome::err(ctx.tr("ui_no_stats", &[("id", &sid.to_string())])) }
 }
 
 /// Delete everyone's stats, in every scope. A backup export is written first.
@@ -301,7 +280,7 @@ fn ranks_resetall(ctx: &mut Ctx) -> Outcome {
     }
     restart_online(ctx);
     warn!("ranks: {} reset everyone's stats ({} scopes; backups: {})", ctx.caller().name(), scopes.len(), files.join(", "));
-    Outcome::ok(t(ctx, "ok_reset_all", &[("n", &n.to_string()), ("files", &files.join(", "))]))
+    Outcome::ok(ctx.tr("ok_reset_all", &[("n", &n.to_string()), ("files", &files.join(", "))]))
 }
 
 /// Online players start again in the current scope (after a reset).
@@ -362,11 +341,11 @@ pub fn reset_scope(ctx: &Ctx, scope: &str) -> (usize, String) {
 fn ranks_resetscope(ctx: &mut Ctx, #[param(title = "Scope", presets_from = "crate::actions::scope_choices")] scope: String) -> Outcome {
     let ctx: &Ctx = ctx;
     if scope.trim().is_empty() {
-        return Outcome::err(t(ctx, "bad_scope", &[]));
+        return Outcome::err(ctx.tr("bad_scope", &[]));
     }
     let scope = stats::clean_scope(&scope);
     let (n, file) = reset_scope(ctx, &scope);
-    Outcome::ok(t(ctx, "ok_reset_scope", &[("n", &n.to_string()), ("scope", &scope), ("file", &file)])).data(&serde_json::json!({ "scope": scope, "players": n, "backup": format!("exports/{file}") }))
+    Outcome::ok(ctx.tr("ok_reset_scope", &[("n", &n.to_string()), ("scope", &scope), ("file", &file)])).data(&serde_json::json!({ "scope": scope, "players": n, "backup": format!("exports/{file}") }))
 }
 
 /// Scopes with data, for the export form.
@@ -412,7 +391,7 @@ fn ranks_export(ctx: &mut Ctx, #[param(title = "Scope", presets_from = "crate::a
     let export = stats::export(ctx, &scope);
     let n = export.players.len();
     let file = write_export(ctx, export, "export");
-    Outcome::ok(t(ctx, "ok_export", &[("n", &n.to_string()), ("scope", &scope), ("file", &file)])).data(&serde_json::json!({ "file": format!("exports/{file}"), "players": n, "scope": scope }))
+    Outcome::ok(ctx.tr("ok_export", &[("n", &n.to_string()), ("scope", &scope), ("file", &file)])).data(&serde_json::json!({ "file": format!("exports/{file}"), "players": n, "scope": scope }))
 }
 
 /// Load stats from a JSON export in data/exports (replaces those players' stats).
@@ -426,12 +405,12 @@ fn ranks_import(
     let name = file.trim().trim_start_matches("exports/").to_string();
     let path = format!("exports/{name}");
     if !ctx.files().exists(&path) {
-        return Outcome::err(t(ctx, "bad_file", &[("file", &name)]));
+        return Outcome::err(ctx.tr("bad_file", &[("file", &name)]));
     }
     game::save(ctx);
     let files = ctx.files();
     let poster = ctx.poster();
-    let slot = viewer(ctx).map(|p| p.slot).unwrap_or(-1);
+    let slot = ctx.caller().player().map(|p| p.slot).unwrap_or(-1);
     let into = scope.map(|s| stats::clean_scope(&s));
     // Read and parsed in the background; written a batch per frame.
     ctx.spawn(move || {
@@ -458,7 +437,7 @@ fn ranks_import(
             }
         }
     });
-    Outcome::ok(t(ctx, "ok_import_started", &[("file", &name)]))
+    Outcome::ok(ctx.tr("ok_import_started", &[("file", &name)]))
 }
 
 #[handler]

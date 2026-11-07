@@ -7,8 +7,6 @@
 use std::collections::BTreeSet;
 
 use csrs::prelude::*;
-use csrs::schema::*;
-use csrs::ui::{self, Accent, Banner};
 
 use csrs::maps::{self, Map, Played};
 use csrs::gamerules;
@@ -90,6 +88,7 @@ fn edit<R>(ctx: &Ctx, f: impl FnOnce(&mut MapState) -> R) -> R {
     r
 }
 
+/// The players who vote and nominate (bots don't).
 pub fn humans(ctx: &Ctx) -> Vec<Player> {
     ctx.players().filter(|p| !p.is_bot()).collect()
 }
@@ -130,13 +129,7 @@ pub fn blocked(ctx: &Ctx, cfg: &Settings) -> Option<&'static str> {
 
 /// The higher of the two teams' scores.
 fn best_score(ctx: &Ctx) -> u32 {
-    ctx.entities_by_class("cs_team_manager")
-        .into_iter()
-        .filter(|e| matches!(e.team_num(), 2 | 3))
-        // SAFETY: "cs_team_manager" entities are CCSTeam.
-        .map(|e| unsafe { CCSTeam::from_entity(e) }.score().max(0) as u32)
-        .max()
-        .unwrap_or(0)
+    csrs::side::Side::BOTH.map(|side| csrs::side::score(ctx, side).max(0) as u32).into_iter().max().unwrap_or(0)
 }
 
 /// Time and rounds left on the map.
@@ -411,24 +404,15 @@ fn schedule_change(ctx: &Ctx, cfg: &Settings, id: &str, delay: u32) {
     if let Err(e) = ctx.kv().set(K_CHANGING_TO, &id.to_string()) {
         warn!("remembering the map we change to: {}", e.message());
     }
-    for p in humans(ctx) {
-        p.print_chat(ctx.t(Some(p), "changing_map", &[("map", &title), ("secs", &delay.to_string())]));
-        if ui::enabled(p) {
-            Banner::new(ctx.t(Some(p), "ui_changing_map", &[])).subtitle(title.clone()).accent(Accent::Gold).secs(delay.max(2) as f32).show(p);
-        }
-    }
     info!("changing map to {id} in {delay}s");
-    // Map-scoped: if the game changes the map first, this doesn't run on the next one.
-    if let Err(e) = ctx.schedule_in_map(Duration::from_secs(delay as u64), "do_changelevel", &id.to_string()) {
+    if let Err(e) = maps::announce_change(ctx, id, delay, |_| title.clone(), "do_changelevel") {
         warn!("map change timer: {}", e.message());
     }
 }
 
 #[handler]
 fn do_changelevel(ctx: &mut Ctx, id: String) {
-    if let Some(cmd) = maps::change_command(&id) {
-        ctx.server_command(cmd);
-    }
+    maps::change_to(ctx, &id);
 }
 
 /// The vote engine's report.
@@ -524,14 +508,9 @@ pub fn pool(cfg: &Settings) -> Vec<Map> {
     maps::pool(&cfg.maps)
 }
 
-/// A map's title for `reader`: its own, or "Workshop map <id>" translated.
-pub fn title_of(ctx: &Ctx, reader: Option<Player>, m: &Map) -> String {
-    if m.has_own_title() { m.title.clone() } else { ctx.t(reader, "map_workshop", &[("id", &m.id)]) }
-}
-
 /// The title of a map id: the pool's, else made from the id.
 pub fn map_title(ctx: &Ctx, cfg: &Settings, reader: Option<Player>, id: &str) -> String {
-    title_of(ctx, reader, &pool(cfg).into_iter().find(|m| m.is(id)).unwrap_or_else(|| Map::new(id)))
+    maps::label(ctx, reader, &pool(cfg).into_iter().find(|m| m.is(id)).unwrap_or_else(|| Map::new(id)))
 }
 
 /// The maps that can be nominated (`nominate_from`), the pool first: reads
@@ -540,7 +519,7 @@ pub fn candidates(ctx: &Ctx, cfg: &Settings) -> Vec<Map> {
     let list = if cfg.nominate_from.eq_ignore_ascii_case("pool") { pool(cfg) } else { maps::pool_first(&cfg.maps, maps::installed(ctx, &cfg.map_list_hide)) };
     list.into_iter()
         .map(|m| {
-            let title = title_of(ctx, None, &m);
+            let title = maps::label(ctx, None, &m);
             m.with_title(&title)
         })
         .collect()

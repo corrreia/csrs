@@ -19,8 +19,11 @@ static TABLES: OnceLock<HashMap<String, Table>> = OnceLock::new();
 
 fn tables() -> &'static HashMap<String, Table> {
     TABLES.get_or_init(|| {
-        let mut all: HashMap<String, Table> = BUILT_IN.iter().map(|(code, text)| (code.to_string(), toml::from_str(text).unwrap_or_default())).collect();
-        // The owner's files go on top, key by key.
+        let mut all: HashMap<String, Table> = HashMap::new();
+        // The words the SDK says too, then the core's own, then the owner's files.
+        for (code, text) in csrs_abi::lang::SHARED.iter().chain(&BUILT_IN) {
+            all.entry(code.to_string()).or_default().extend(toml::from_str::<Table>(text).unwrap_or_default());
+        }
         let dir = paths().configs.join("lang");
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -67,7 +70,9 @@ fn for_language(language: &str) -> Lang {
 /// English from the built-in table only (tests have no server around them).
 #[cfg(test)]
 pub fn english() -> Lang {
-    Lang(vec![Box::leak(Box::new(toml::from_str(BUILT_IN[0].1).unwrap()))])
+    let mut t: Table = toml::from_str(csrs_abi::lang::SHARED[0].1).unwrap();
+    t.extend(toml::from_str::<Table>(BUILT_IN[0].1).unwrap());
+    Lang(vec![Box::leak(Box::new(t))])
 }
 
 impl Lang {
@@ -102,8 +107,7 @@ mod tests {
             assert!(missing.is_empty(), "{code}: keys differ from en: {missing:?}");
             for (k, v) in &en {
                 // The same placeholders in every language.
-                let holes = |s: &str| -> Vec<String> { s.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(n, _)| n.to_string())).collect() };
-                let (mut a, mut b) = (holes(v), holes(&t[k]));
+                let (mut a, mut b) = (csrs_abi::lang::placeholders(v), csrs_abi::lang::placeholders(&t[k]));
                 a.sort();
                 b.sort();
                 assert_eq!(a, b, "{code}: placeholders of {k}");

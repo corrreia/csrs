@@ -73,8 +73,6 @@ you_are_gagged = "{red}O teu chat está bloqueado{default} ({time}): {reason}. O
 
 # --- mapas e votações ---
 unknown_map = "Mapa desconhecido '{map}' (não está na lista nem instalado)."
-workshop_map = "Workshop {id}"
-changing_map = "A mudar para o mapa {green}{map}{default} dentro de {secs}s..."
 ok_map = "A mudar para o mapa {map}."
 vote_keep = "Manter o mapa atual"
 vote_yes = "Sim, mudar para {map}"
@@ -194,7 +192,6 @@ ui_status_gagged = "Sem chat ({time}) por {admin}: {reason}"
 ui_no_group_defs = "Não há grupos de permissões definidos (configs/permissions.toml)."
 ui_log_empty = "Ainda não há ações de administração."
 ui_ago = "há {time}"
-ui_changing_map = "A MUDAR DE MAPA"
 ui_vote_question = "Votação de mapa · {secs}s"
 ui_vote_footer = "Clica numa opção ou escreve !vote <número>"
 ui_vote_footer_voted = "Obrigado! Muda o voto com !vote <número>"

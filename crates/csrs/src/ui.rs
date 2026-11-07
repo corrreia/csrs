@@ -738,6 +738,15 @@ impl Window {
         self.0.pager = Some(Pager { label: label.into(), prev, next });
         self
     }
+    /// The pager of page `page` of `pages` (0-based, as [`page`] gives them):
+    /// "2 / 5", `to(n)` opens page `n`; nothing with one page.
+    pub fn paged(self, page: usize, pages: usize, to: impl Fn(usize) -> Action) -> Window {
+        if pages <= 1 {
+            return self;
+        }
+        let (prev, next) = ((page > 0).then(|| to(page - 1)), (page + 1 < pages).then(|| to(page + 1)));
+        self.pager(format!("{} / {pages}", page + 1), prev, next)
+    }
     pub fn footer(mut self, s: impl Into<String>) -> Window {
         self.0.footer = s.into();
         self
@@ -1143,7 +1152,8 @@ impl MenuEntry {
         self.0.folder = name.into();
         self
     }
-    /// This tile starts a game mode: the `"modes"` folder ("Game mode").
+    /// This tile starts a game mode: the `"modes"` folder ("Game mode"). It is
+    /// left out while another mode is busy (starting one would be refused).
     pub fn mode(self) -> MenuEntry {
         self.folder(MODES)
     }
@@ -1151,12 +1161,25 @@ impl MenuEntry {
 
 #[doc(hidden)]
 pub fn __encode_entries(entries: Vec<MenuEntry>) -> Vec<spec::MenuEntry> {
-    entries.into_iter().map(|e| e.0).collect()
+    let starts_mode = |e: &MenuEntry| e.0.folder == MODES;
+    let shown = !entries.iter().any(starts_mode) || crate::modes::can_start();
+    entries.into_iter().filter(|e| shown || !starts_mode(e)).map(|e| e.0).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pagers() {
+        let page = |n: usize| act("page", &n);
+        assert!(Window::new("Maps").paged(0, 1, page).0.pager.is_none(), "one page: no pager");
+        let p = Window::new("Maps").paged(1, 3, page).0.pager.unwrap();
+        assert_eq!(p.label, "2 / 3");
+        assert!(p.prev.is_some() && p.next.is_some());
+        let last = Window::new("Maps").paged(2, 3, page).0.pager.unwrap();
+        assert!(last.prev.is_some() && last.next.is_none());
+    }
 
     #[test]
     fn builders_fill_the_spec() {

@@ -189,11 +189,7 @@ pub fn show_nominate(ctx: &Ctx, p: Player, page: usize) {
     for t in shown {
         w = w.tile(t.clone());
     }
-    if pages > 1 {
-        let to = |n: usize| act("open_grid", &n);
-        w = w.pager(format!("{} / {pages}", page + 1), (page > 0).then(|| to(page - 1)), (page + 1 < pages).then(|| to(page + 1)));
-    }
-    w.footer(ctx.t(Some(p), "ui_grid_footer", &[])).show(p);
+    w.paged(page, pages, |n| act("open_grid", &n)).footer(ctx.t(Some(p), "ui_grid_footer", &[])).show(p);
 }
 
 #[handler]

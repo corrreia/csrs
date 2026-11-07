@@ -8,7 +8,7 @@ use crate::stats::Stats;
 
 /// What a cfg file or the console does to a setting.
 fn set(t: &TestServer, name: &str, value: &str) {
-    t.set_convar(&csrs::manifest::setting_convar(&t.key(), name), value); // csrs-check: ignore
+    t.set_convar(&csrs::manifest::setting_convar(&t.key(), name), value);
 }
 
 fn kill(t: &TestServer, attacker: Player, victim: Player, headshot: bool) {
@@ -294,13 +294,7 @@ fn admin_reset_export_import() {
     let name = file.file_name().unwrap().to_string_lossy().to_string();
     let out = t.action(admin, "ranks_import", &[&name]);
     assert!(out.ok, "{}", out.message);
-    for _ in 0..200 {
-        if mem(&t, a).kills == 2 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        t.tick();
-    }
+    t.wait_for_jobs();
     assert_eq!(mem(&t, a).kills, 2, "imported");
     assert!(t.printed_to(admin).iter().any(|l| l.contains("Imported")));
     // Reset everyone.
@@ -427,16 +421,9 @@ fn admin_reset_scope() {
 
 /// The first export file, once the background thread wrote it.
 fn wait_for_file(t: &TestServer, dir: &std::path::Path) -> std::path::PathBuf {
-    for _ in 0..300 {
-        let found = walk(dir).into_iter().find(|p| p.extension().is_some_and(|e| e == "json") && p.to_string_lossy().contains("exports"));
-        if let Some(f) = found {
-            // Written atomically: once it's there, it's whole.
-            return f;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        t.tick();
-    }
-    panic!("no export file under {}", dir.display());
+    t.wait_for_jobs();
+    let found = walk(dir).into_iter().find(|p| p.extension().is_some_and(|e| e == "json") && p.to_string_lossy().contains("exports"));
+    found.unwrap_or_else(|| panic!("no export file under {}", dir.display()))
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

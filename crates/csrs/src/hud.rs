@@ -225,11 +225,10 @@ impl HudClick {
     }
 }
 
-/// The entity behind a handle in its network ("packed") form: index in the low 14
-/// bits, the low 10 bits of the serial above (CEntityHandle::ToPackedInt).
+/// The entity behind a handle in its network ("packed") form.
 fn from_packed(packed: u32) -> Option<Entity> {
-    let e = Entity::from_index((packed & 0x3FFF) as i32)?;
-    (((e.handle() >> 15) & 0x3FF) == (packed >> 14)).then_some(e)
+    let e = Entity::from_index(csrs_abi::hud::packed_index(packed) as i32)?;
+    (csrs_abi::hud::to_packed(e.handle()) == packed).then_some(e)
 }
 
 impl crate::private::FromCall for HudClick {

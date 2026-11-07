@@ -1,12 +1,33 @@
-# The SDK's own texts: the guns menu (csrs::guns), round types
-# (weapons::alloc::RoundType::key) and action refusals (csrs::action).
-# A plugin's own lang/en.toml overrides any of these.
+# The SDK's own texts: the guns menu (csrs::guns), map changes (csrs::maps), round types
+# (weapons::alloc::RoundType::key), what an action says about its arguments
+# and refusals (csrs::action) and target patterns (Ctx::targets). The words
+# the core says too (an action refused, a mode in the way) are in
+# csrs_abi::lang::SHARED. A plugin's own lang/en.toml overrides any of these.
 
-# Actions run in place (csrs::action::run_action), as csrs words them
-action_unavailable = "'{action}' is not available here"
-action_denied = "you don't have access to '{action}' (needs {permission})"
-action_mode_busy = "{mode} is in progress and can't be stopped now."
+# Actions (csrs::action)
+action_none = "no action '{action}'"
+action_players_only = "'{action}' can only be used by players"
 action_mode_running = "{mode} is running: start this from the menu, which asks before stopping it."
+action_arg_missing = "missing <{param}> (usage: {usage})"
+action_arg_choices = "<{param}> must be one of: {choices}"
+action_arg_between = "<{param}> must be between {min} and {max}"
+action_arg_at_least = "<{param}> must be at least {min}"
+action_arg_at_most = "<{param}> must be at most {max}"
+action_arg_bad = "<{param}>: {error}"
+action_arg_number = "'{value}' is not a number"
+action_arg_yes_no = "'{value}' is not yes/no"
+action_arg_duration = "'{value}' is not a duration (30m, 2h, 7d, perm)"
+action_arg_one_player = "'{value}' matches {n} players; be more specific"
+action_arg_no_steamid = "{name} has no SteamID (bot?)"
+
+# Target patterns (Ctx::targets)
+targets_no_match = "no player matches '{pattern}'"
+targets_immune = "you can't target '{pattern}' (immunity)"
+
+# Maps (csrs::maps)
+map_workshop = "Workshop map {id}"
+map_changing = "Changing the map to {green}{map}{default} in {secs}s."
+map_changing_title = "Changing map"
 
 # Round types
 round_pistol = "Pistol round"

@@ -223,12 +223,15 @@ const _: () = {
     assert!(core::mem::offset_of!(TraceResult, did_hit) == 77);
 };
 
+/// Entity indexes a `TransmitList` bit set covers (`CBitVec<16384>`).
+pub const TRANSMIT_ENTITIES: usize = 16384;
+
 /// Argument of CheckTransmit handlers.
 #[repr(C)]
 pub struct TransmitList {
     pub count: usize,
     pub slots: *const i32,
-    /// Each points at a `CBitVec<16384>` (512 `u32` words) indexed by entity index.
+    /// Each points at a `CBitVec<TRANSMIT_ENTITIES>` (512 `u32` words) indexed by entity index.
     pub bitvecs: *const *mut u32,
 }
 
@@ -672,6 +675,12 @@ pub struct HostApi {
     /// plugin's settings' console variables (`manifest::setting_convar`) and
     /// the events it publishes.
     pub plugin_key: unsafe extern "C" fn(plugin: u32, sink: Sink, ud: *mut c_void),
+
+    // --- chat commands ---
+    /// The core's chat trigger (`silent`: the one whose commands don't show in
+    /// chat): what starts a chat command, `!` and `/` by default (core.toml
+    /// `chat_trigger`, `silent_chat_trigger`).
+    pub chat_trigger: unsafe extern "C" fn(silent: bool, sink: Sink, ud: *mut c_void),
 }
 
 /// `HostApi::modes` queries.

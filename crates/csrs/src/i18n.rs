@@ -7,7 +7,7 @@
 //!
 //! `ctx.t(player, "welcome", &[("name", &player.name())])` picks the player's
 //! game language (`cl_language`), falling back to English, then to the SDK's
-//! own texts ([`builtin`]: the guns menu, round types, action refusals), then
+//! own texts ([`builtin`]: the guns menu, round types, what actions say), then
 //! the key.
 
 use std::collections::HashMap;
@@ -50,12 +50,23 @@ fn tables(lang_dir: &Path, language: &str) -> Vec<Arc<Table>> {
     csrs_abi::lang::fallbacks(language).into_iter().filter_map(|n| table(lang_dir, n)).collect()
 }
 
-/// The SDK's own texts by language code (`lang/` next to this file).
+/// The SDK's own texts by language code (`lang/` next to this file), on top
+/// of the words the core says too (`csrs_abi::lang::SHARED`).
 const BUILTIN: [(&str, &str); 2] = [("en", include_str!("lang/en.toml")), ("pt", include_str!("lang/pt.toml"))];
 
 fn builtin_tables() -> &'static [(&'static str, Table)] {
     static TABLES: std::sync::OnceLock<Vec<(&'static str, Table)>> = std::sync::OnceLock::new();
-    TABLES.get_or_init(|| BUILTIN.iter().map(|(code, text)| (*code, toml::from_str(text).expect("the SDK's lang files parse"))).collect())
+    TABLES.get_or_init(|| {
+        BUILTIN
+            .iter()
+            .map(|(code, text)| {
+                let shared = csrs_abi::lang::SHARED.iter().find(|(c, _)| c == code).map_or("", |(_, t)| t);
+                let mut table: Table = toml::from_str(shared).expect("the shared lang files parse");
+                table.extend(toml::from_str::<Table>(text).expect("the SDK's lang files parse"));
+                (*code, table)
+            })
+            .collect()
+    })
 }
 
 /// The SDK's own tables for a language, most specific first, English last.
@@ -122,9 +133,7 @@ mod tests {
     #[test]
     fn builtin_languages_agree() {
         let tables = super::builtin_tables();
-        let holes = |s: &str| -> std::collections::BTreeSet<String> {
-            s.split('{').skip(1).filter_map(|x| x.split_once('}')).map(|(h, _)| h.to_string()).filter(|h| !crate::colors::is_tag(h)).collect()
-        };
+        let holes = |s| -> std::collections::BTreeSet<&str> { csrs_abi::lang::placeholders(s).into_iter().collect() };
         let (en, rest) = tables.split_first().unwrap();
         for (code, t) in rest {
             let mut a: Vec<&String> = en.1.keys().collect();

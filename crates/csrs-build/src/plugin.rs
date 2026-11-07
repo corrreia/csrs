@@ -99,7 +99,7 @@ pub fn discover(dir: &Path) -> std::io::Result<HashMap<String, (PathBuf, SourceK
 
 /// Plugin id of a path: the file or folder name without extension.
 pub fn plugin_key(path: &Path) -> Option<String> {
-    path.file_stem().and_then(|s| s.to_str()).map(str::to_string)
+    path.file_name().and_then(|s| s.to_str()).map(|n| csrs_abi::manifest::plugin_key_of(n).to_string())
 }
 
 /// Does a change to this file (named `name`, `top`: at the top of the

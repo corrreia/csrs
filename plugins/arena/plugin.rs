@@ -206,7 +206,7 @@ fn map_ready(ctx: &mut Ctx, map: String) {
         round::save(ctx, &st);
         ctx.announce("arena_still_on", &[("count", &found.arenas.len().to_string())]);
     } else if cfg.autostart && cfg.is_arena_map(&map) {
-        if let Err(busy) = modes::take_over(ctx, &ctx.key(), "arena map") {
+        if let Err(busy) = modes::take_over(ctx) {
             info!("arena: not starting on {map}: {busy} is busy");
             return;
         }
@@ -228,7 +228,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let admin = MenuEntry::group(t("hub_admin", &[]), "manage").subtitle(t("hub_admin_sub", &[])).section("admin").icon("settings_sliders").order(60);
     if !st.active {
         // Another mode that can't be interrupted (a match being played).
-        if modes::busy(ctx, &ctx.key()).is_some() {
+        if modes::busy(ctx).is_some() {
             return vec![admin];
         }
         let arena_map = config::get(ctx).is_arena_map(&ctx.map_name());

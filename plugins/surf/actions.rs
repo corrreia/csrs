@@ -16,11 +16,8 @@ use crate::world;
 
 /// The player running a movement action while surf mode is on.
 fn surfer(ctx: &Ctx) -> std::result::Result<Player, String> {
-    let p = util::player(ctx)?;
-    if !world::active(ctx) {
-        return Err(ctx.tr("err_not_active", &[]));
-    }
-    Ok(p)
+    csrs::modes::require_on(ctx, || ctx.tr("err_not_active", &[]))?;
+    Ok(ctx.caller().player_only())
 }
 
 /// For `when`: checkpoints are switched on.
@@ -153,7 +150,7 @@ fn wr(ctx: &mut Ctx, #[param(presets = "main,b1,b2")] track: Option<String>) -> 
 /// Turn your speedometer and timer strip on or off.
 #[action(image = "i-timer", group = "play", permission = "surf.use", player_only, order = 9, title = "Speedometer")]
 fn speedometer(ctx: &mut Ctx) -> std::result::Result<String, String> {
-    let p = util::player(ctx)?;
+    let p = ctx.caller().player_only();
     let on = !course::hud_on(p);
     course::set_hud_on(p, on);
     if !on {

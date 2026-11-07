@@ -236,7 +236,7 @@ fn running_mode(ctx: &Ctx) -> Option<String> {
     {
         return mode.clone();
     }
-    let mode = csrs::modes::active(ctx, "ranks");
+    let mode = csrs::modes::active(ctx);
     *g = Some((now, mode.clone()));
     mode
 }

@@ -55,7 +55,7 @@ pub fn respawn(p: Player) -> bool {
 /// Protects `p` for `secs` from now (0 or less: no protection).
 pub fn protect(ctx: &Ctx, p: Player, secs: f32) {
     if secs > 0.0 {
-        let _ = p.data().set(PROTECTED_UNTIL, &(ctx.curtime() + secs));
+        crate::private::warn_failed("spawn protection", p.data().set(PROTECTED_UNTIL, &(ctx.curtime() + secs)));
     } else {
         unprotect(p);
     }
@@ -63,7 +63,7 @@ pub fn protect(ctx: &Ctx, p: Player, secs: f32) {
 
 /// Ends `p`'s protection now.
 pub fn unprotect(p: Player) {
-    let _ = p.data().set(PROTECTED_UNTIL, &0.0f32);
+    crate::private::warn_failed("spawn protection", p.data().set(PROTECTED_UNTIL, &0.0f32));
 }
 
 /// Seconds of protection `p` has left (0 when none).

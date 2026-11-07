@@ -62,7 +62,7 @@ pub fn apply(text: &str) -> String {
     out
 }
 
-/// Removes `{color}` tags (for console output).
+/// Removes the `{tag}`s (other `{words}` stay).
 pub fn strip(text: &str) -> String {
     let mut out = text.to_string();
     for (tag, _) in TAGS {
@@ -82,5 +82,6 @@ mod tests {
         // Outcome messages are written for chat; the UI and the API show them plain.
         assert_eq!(super::strip("{green}Kicked{default} bob {x"), "Kicked bob {x");
         assert_eq!(super::strip("a {1} b {name}"), "a {1} b {name}");
+        assert_eq!(super::strip("{red}x {name} {1}"), "x {name} {1}");
     }
 }

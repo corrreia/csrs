@@ -419,6 +419,11 @@ pub(crate) fn warn_once(message: &str) {
 }
 
 /// Logs a failure the caller has no one to report to (`what`: what failed).
+/// This plugin's key (what the host knows it by).
+pub fn plugin_key() -> String {
+    read_string(|sink, ud| unsafe { (host().plugin_key)(plugin_id(), sink, ud) })
+}
+
 pub(crate) fn warn_failed<T>(what: &str, r: crate::Result<T>) {
     if let Err(e) = r {
         warn_once(&format!("{what}: {}", e.message()));
@@ -428,9 +433,6 @@ pub(crate) fn warn_failed<T>(what: &str, r: crate::Result<T>) {
 /// The SDK calls that need a capability: `gated.rs` (also read by `csrs check`).
 macro_rules! gated {
     ($($pattern:literal => $cap:ident, $what:literal $(, $item:expr)?;)*) => {
-        /// (code pattern, capability, what to call it in messages).
-        pub const GATED_CALLS: &[(&str, &str, &str)] = &[$(($pattern, csrs_abi::manifest::$cap, $what)),*];
-
         /// Every row's SDK item still exists with that use.
         #[allow(dead_code, clippy::let_underscore_untyped)]
         fn gated_items_exist() {

@@ -10,12 +10,13 @@
 //! - Commands several mode plugins have (`!r`, `!guns`) go to the one whose
 //!   mode is running.
 //! - [`take_over`] is for starts that aren't an action (a mode that starts by
-//!   itself on its maps): it ends idle modes without asking.
+//!   itself on its maps): it ends idle modes without asking, telling them
+//!   "<this mode> is starting".
 //!
 //! ```ignore
 //! /// Is the mode running?
 //! #[export]
-//! fn mode_active(ctx: &mut Ctx, _: ()) -> Result<bool> { Ok(active(ctx)) }
+//! fn mode_active(ctx: &mut Ctx, _: ()) -> Result<bool> { Ok(modes::is_on(ctx)) }
 //!
 //! /// Something people care about is in progress: don't end it for another mode.
 //! #[export]
@@ -32,13 +33,15 @@
 //! ```
 //!
 //! Its menu tile that starts the mode is `MenuEntry::mode()` (the shared "Game
-//! mode" folder).
+//! mode" folder); the menu leaves it out while another mode is busy.
 //!
 //! The lifecycle every mode plugin follows has helpers too: the mode's on/off
 //! flag ([`is_on`], [`set_on`]), a map start ([`map_started`]: a running mode
 //! applies its settings again after the map's own configs, [`REAPPLY_DELAY`]
 //! later, or leaves) and an unload ([`unloading_while_on`]: a plugin that
-//! really goes away leaves its mode first).
+//! really goes away leaves its mode first). A mode that starts by itself on
+//! its maps decides a few seconds into each map instead ([`map_ready`], then
+//! [`on_map`]: start, re-apply, leave or nothing).
 //!
 //! ```ignore
 //! #[on_map_start]
@@ -66,43 +69,58 @@
 
 use std::time::Duration;
 
-use crate::{Ctx, TimerId};
+use crate::Ctx;
 use csrs_abi::manifest::STATE_LOADED;
 
 /// Export names of the convention.
 pub use csrs_abi::{MODE_ACTIVE_EXPORT as ACTIVE, MODE_BUSY_EXPORT as BUSY, MODE_STOP_EXPORT as STOP};
 
-/// Loaded plugins other than `me` (by key).
-fn others(ctx: &Ctx, me: &str) -> Vec<String> {
-    ctx.plugins().into_iter().filter(|p| p.state == STATE_LOADED && p.key != me).map(|p| p.key).collect()
-}
-
-/// The plugin (key) whose game mode is running, if any; `me` is skipped.
+/// The other plugin (key) whose game mode is running, if any.
 /// Cheap: the host asks each plugin at most once per tick.
-pub fn active(_ctx: &Ctx, me: &str) -> Option<String> {
-    ask(csrs_abi::MODES_ACTIVE, me)
+pub fn active(_ctx: &Ctx) -> Option<String> {
+    ask(csrs_abi::MODES_ACTIVE)
 }
 
 /// The first other mode plugin that is busy (`mode_busy` true), by key.
 /// Cheap: the host asks each plugin at most once per tick, so a menu tile
 /// can call it every time the menu opens.
-pub fn busy(_ctx: &Ctx, me: &str) -> Option<String> {
-    ask(csrs_abi::MODES_BUSY, me)
+pub fn busy(_ctx: &Ctx) -> Option<String> {
+    ask(csrs_abi::MODES_BUSY)
 }
 
-fn ask(query: u32, me: &str) -> Option<String> {
-    let key = crate::private::read_string(|sink, ud| unsafe { (crate::private::host().modes)(query, csrs_abi::Str::new(me), sink, ud) });
+fn ask(query: u32) -> Option<String> {
+    let me = crate::private::plugin_key();
+    let key = crate::private::read_string(|sink, ud| unsafe { (crate::private::host().modes)(query, csrs_abi::Str::new(&me), sink, ud) });
     (!key.is_empty()).then_some(key)
 }
 
-/// Ends every other running mode that isn't busy (`mode_stop`). Plugins
-/// without `mode_active` are not modes and are left alone.
-pub fn stop_others(ctx: &Ctx, me: &str, reason: &str) {
-    for k in others(ctx, me) {
+/// Whether a `!menu` tile that starts a mode (`MenuEntry::mode`) is shown
+/// now: not while another mode is busy, as starting it would be refused.
+pub(crate) fn can_start() -> bool {
+    ask(csrs_abi::MODES_BUSY).is_none()
+}
+
+/// A plugin's display name (its key if it has none).
+pub(crate) fn title(ctx: &Ctx, key: &str) -> String {
+    ctx.plugins().into_iter().find(|p| p.key == key).map(|p| p.name).filter(|n| !n.is_empty()).unwrap_or_else(|| key.to_string())
+}
+
+/// Ends every other running mode that isn't busy (`mode_stop`), telling them
+/// this plugin's mode is starting (csrs's words, in English: the reason each
+/// mode announces). Plugins without `mode_active` are not modes and are left
+/// alone.
+pub fn stop_others(ctx: &Ctx) {
+    let me = crate::private::plugin_key();
+    let reason = crate::i18n::format(
+        &crate::i18n::builtin(crate::i18n::DEFAULT_LANGUAGE, "mode_replaced_by").unwrap_or_default(),
+        &[("this", &title(ctx, &me))],
+    );
+    let others = ctx.plugins().into_iter().filter(|p| p.state == STATE_LOADED && p.key != me).map(|p| p.key);
+    for k in others {
         if !ctx.call::<(), bool>(&k, ACTIVE, &()).unwrap_or(false) {
             continue;
         }
-        match ctx.call::<String, bool>(&k, STOP, &reason.to_string()) {
+        match ctx.call::<String, bool>(&k, STOP, &reason) {
             Ok(true) => {}
             Ok(false) => crate::info!("{k} did not stop its mode"),
             Err(e) => crate::warn!("asking {k} to stop its mode: {}", e.message()),
@@ -110,13 +128,13 @@ pub fn stop_others(ctx: &Ctx, me: &str, reason: &str) {
     }
 }
 
-/// `me` is starting its mode: refuses with the busy plugin's key if another
-/// mode can't be interrupted, otherwise ends the others.
-pub fn take_over(ctx: &Ctx, me: &str, reason: &str) -> Result<(), String> {
-    if let Some(k) = busy(ctx, me) {
+/// This plugin's mode is starting: refuses with the busy plugin's key if
+/// another mode can't be interrupted, otherwise ends the others.
+pub fn take_over(ctx: &Ctx) -> Result<(), String> {
+    if let Some(k) = busy(ctx) {
         return Err(k);
     }
-    stop_others(ctx, me, reason);
+    stop_others(ctx);
     Ok(())
 }
 
@@ -126,7 +144,7 @@ pub fn take_over(ctx: &Ctx, me: &str, reason: &str) -> Result<(), String> {
 
 /// The `ctx.kv()` flag a mode plugin keeps while its mode is on.
 pub const ACTIVE_KEY: &str = "active";
-/// Where the pending re-apply after a map start is kept.
+/// Where the pending timer after a map start ([`map_started`], [`map_ready`]) is kept.
 const REAPPLY_KEY: &str = "mode_reapply_timer";
 
 /// How long after a map starts a running mode applies its settings again:
@@ -169,10 +187,56 @@ pub fn map_started(ctx: &Ctx, keep: bool, reapply: &str) -> crate::Result<MapSta
     if !keep {
         return Ok(MapStart::Leave);
     }
-    cancel_reapply(ctx);
-    let id = ctx.schedule_in_map(REAPPLY_DELAY, reapply, &())?;
-    ctx.kv().set(REAPPLY_KEY, &id)?;
+    map_ready(ctx, REAPPLY_DELAY, reapply)?;
     Ok(MapStart::Reapply)
+}
+
+/// For `#[on_map_start]` of a mode that starts by itself on its maps (and
+/// when loaded mid-map): schedules `#[handler] fn <handler>(ctx)` `delay`
+/// later, once the map's own configs have run, where it calls [`on_map`].
+/// The timer goes with the map, and a new map replaces it.
+pub fn map_ready(ctx: &Ctx, delay: Duration, handler: &str) -> crate::Result<()> {
+    ctx.keep_timer(REAPPLY_KEY, ctx.schedule_in_map(delay, handler, &())).map(|_| ())
+}
+
+/// What a mode that starts on its maps does a few seconds into a map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnMap {
+    Nothing,
+    /// Start the mode: the other modes were ended ([`take_over`]).
+    Start,
+    /// It stays on: apply its settings again (the map's configs ran since).
+    Reapply,
+    /// Leave the mode (not one of its maps).
+    Leave,
+}
+
+/// In the [`map_ready`] handler: what to do on this map. `its_map`: one of
+/// the mode's maps; `auto_start`: it starts by itself there (unless another
+/// mode is busy: [`take_over`]); `keep_elsewhere`: a running mode stays on
+/// other maps.
+pub fn on_map(ctx: &Ctx, its_map: bool, auto_start: bool, keep_elsewhere: bool) -> OnMap {
+    ctx.kv().remove(REAPPLY_KEY);
+    match decide(is_on(ctx), its_map, auto_start, keep_elsewhere) {
+        OnMap::Start => match take_over(ctx) {
+            Ok(()) => OnMap::Start,
+            Err(busy) => {
+                crate::info!("not starting on {}: {busy} is busy", ctx.map_name());
+                OnMap::Nothing
+            }
+        },
+        other => other,
+    }
+}
+
+/// [`on_map`]'s decision, before asking the other modes.
+pub fn decide(on: bool, its_map: bool, auto_start: bool, keep_elsewhere: bool) -> OnMap {
+    match (on, its_map) {
+        (true, false) if !keep_elsewhere => OnMap::Leave,
+        (true, _) => OnMap::Reapply,
+        (false, true) if auto_start => OnMap::Start,
+        (false, _) => OnMap::Nothing,
+    }
 }
 
 /// In the re-apply handler: forgets the pending re-apply; true if the mode is
@@ -184,10 +248,13 @@ pub fn reapplying(ctx: &Ctx) -> bool {
 
 /// Cancels a pending re-apply (the mode is ending).
 pub fn cancel_reapply(ctx: &Ctx) {
-    if let Some(id) = ctx.kv().get::<TimerId>(REAPPLY_KEY) {
-        ctx.cancel(id);
-        ctx.kv().remove(REAPPLY_KEY);
-    }
+    ctx.cancel_kept_timer(REAPPLY_KEY);
+}
+
+/// A mode's command refused while the mode is off: `Err(<the plugin's
+/// text>)` for an action, `Ok(())` when it is on.
+pub fn require_on(ctx: &Ctx, refusal: impl FnOnce() -> String) -> Result<(), String> {
+    if is_on(ctx) { Ok(()) } else { Err(refusal()) }
 }
 
 /// For `#[on_unload]`: the plugin really goes away (not a hot reload, not the
@@ -195,4 +262,19 @@ pub fn cancel_reapply(ctx: &Ctx) {
 /// on: leave the mode now, so the server isn't left in it.
 pub fn unloading_while_on(ctx: &Ctx) -> bool {
     !ctx.is_reload() && !ctx.is_shutdown() && is_on(ctx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_decisions() {
+        assert_eq!(decide(false, true, true, false), OnMap::Start);
+        assert_eq!(decide(false, true, false, false), OnMap::Nothing);
+        assert_eq!(decide(false, false, true, true), OnMap::Nothing);
+        assert_eq!(decide(true, true, true, false), OnMap::Reapply);
+        assert_eq!(decide(true, false, true, false), OnMap::Leave);
+        assert_eq!(decide(true, false, false, true), OnMap::Reapply);
+    }
 }

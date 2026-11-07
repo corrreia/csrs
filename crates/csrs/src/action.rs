@@ -53,6 +53,16 @@ impl Outcome {
     pub fn err(message: impl Into<String>) -> Outcome {
         Outcome(wire::Outcome { ok: false, message: message.into(), ..Default::default() })
     }
+    /// The action didn't run here: csrs took it to the player's UI, which asks
+    /// first ([`run_action`] of an action that starts a game mode). A failure
+    /// without a message, so no surface shows anything for it.
+    pub fn handed_to_ui() -> Outcome {
+        Outcome::err("")
+    }
+    /// Whether it is [`Outcome::handed_to_ui`]: nothing to show.
+    pub fn is_handed_to_ui(&self) -> bool {
+        !self.0.ok && self.0.message.is_empty()
+    }
     /// Adds machine-readable data for the API response (`data`).
     pub fn data<T: serde::Serialize>(mut self, data: &T) -> Outcome {
         match serde_json::to_string(data) {
@@ -234,7 +244,7 @@ impl Param for Player {
         let found = ctx.targets(raw).map_err(|e| e.message().to_string())?;
         match found.as_slice() {
             [p] => Ok(*p),
-            _ => Err(format!("'{raw}' matches {} players; be more specific", found.len())),
+            _ => Err(ctx.tr("action_arg_one_player", &[("value", raw), ("n", &found.len().to_string())])),
         }
     }
 }
@@ -307,7 +317,7 @@ impl Param for SteamId {
         }
         let p = Player::parse(ctx, raw)?;
         match p.steamid() {
-            0 => Err(format!("{} has no SteamID (bot?)", p.name())),
+            0 => Err(ctx.tr("action_arg_no_steamid", &[("name", &p.name())])),
             id => Ok(SteamId(id)),
         }
     }
@@ -354,8 +364,8 @@ macro_rules! numeric {
             fn describe(spec: &mut ParamSpec) {
                 spec.kind = $k.into();
             }
-            fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
-                raw.trim().parse::<$t>().map_err(|_| format!("'{raw}' is not a number"))
+            fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
+                raw.trim().parse::<$t>().map_err(|_| ctx.tr("action_arg_number", &[("value", raw)]))
             }
         }
     )*};
@@ -366,11 +376,11 @@ impl Param for bool {
     fn describe(spec: &mut ParamSpec) {
         spec.kind = kind::BOOL.into();
     }
-    fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
+    fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "1" | "on" | "yes" | "true" | "y" => Ok(true),
             "0" | "off" | "no" | "false" | "n" => Ok(false),
-            _ => Err(format!("'{raw}' is not yes/no")),
+            _ => Err(ctx.tr("action_arg_yes_no", &[("value", raw)])),
         }
     }
 }
@@ -396,8 +406,8 @@ impl Param for Span {
             spec.presets = ["30m", "1h", "1d", "7d", "30d", "perm"].iter().map(|v| Choice { value: v.to_string(), ..Default::default() }).collect();
         }
     }
-    fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
-        Span::parse_text(raw).ok_or_else(|| format!("'{raw}' is not a duration (30m, 2h, 7d, perm)"))
+    fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
+        Span::parse_text(raw).ok_or_else(|| ctx.tr("action_arg_duration", &[("value", raw)]))
     }
 }
 
@@ -453,7 +463,7 @@ pub fn arg<T: Param>(ctx: &Ctx, spec: &ActionSpec, args: &[String], i: usize) ->
         (Some(r), _) => r.to_string(),
         (None, false) => p.default.clone(),
         (None, true) => {
-            return T::missing().ok_or_else(|| format!("missing <{}> (usage: {})", p.name, spec.usage()));
+            return T::missing().ok_or_else(|| ctx.tr("action_arg_missing", &[("param", &p.name), ("usage", &spec.usage())]));
         }
     };
     let raw = if p.choices.is_empty() {
@@ -463,7 +473,7 @@ pub fn arg<T: Param>(ctx: &Ctx, spec: &ActionSpec, args: &[String], i: usize) ->
             Some(c) => c.value.clone(),
             None => {
                 let opts: Vec<&str> = p.choices.iter().map(|c| c.value.as_str()).collect();
-                return Err(format!("<{}> must be one of: {}", p.name, opts.join(", ")));
+                return Err(ctx.tr("action_arg_choices", &[("param", &p.name), ("choices", &opts.join(", "))]));
             }
         }
     };
@@ -471,16 +481,16 @@ pub fn arg<T: Param>(ctx: &Ctx, spec: &ActionSpec, args: &[String], i: usize) ->
         && let Ok(n) = raw.trim().parse::<f64>()
     {
         if p.min.is_some_and(|m| n < m) || p.max.is_some_and(|m| n > m) {
-            let range = match (p.min, p.max) {
-                (Some(a), Some(b)) => format!("between {a} and {b}"),
-                (Some(a), None) => format!("at least {a}"),
-                (None, Some(b)) => format!("at most {b}"),
-                _ => String::new(),
+            let (min, max) = (p.min.map(|m| m.to_string()).unwrap_or_default(), p.max.map(|m| m.to_string()).unwrap_or_default());
+            let key = match (p.min, p.max) {
+                (Some(_), Some(_)) => "action_arg_between",
+                (Some(_), None) => "action_arg_at_least",
+                _ => "action_arg_at_most",
             };
-            return Err(format!("<{}> must be {range}", p.name));
+            return Err(ctx.tr(key, &[("param", &p.name), ("min", &min), ("max", &max)]));
         }
     }
-    T::parse(ctx, &raw).map_err(|e| format!("<{}>: {e}", p.name))
+    T::parse(ctx, &raw).map_err(|e| ctx.tr("action_arg_bad", &[("param", &p.name), ("error", &e)]))
 }
 
 thread_local! {
@@ -561,39 +571,76 @@ pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
 }
 
 /// Runs one of this plugin's actions in place, as the other surfaces do (same
-/// parsing, defaults and checks: the surface it is hidden on, the permission,
-/// the mode gate): `action::run_action(ctx, "noclip", &[])`. A player runs it
-/// from the UI, the console from the console. Useful for custom windows whose
-/// buttons should do what the action does.
+/// parsing, defaults and checks, in csrs's order: the surface it is hidden on,
+/// the permission, the mode gate): `action::run_action(ctx, "noclip", &[])`.
+/// A player runs it from the UI, the console from the console. Useful for
+/// custom windows whose buttons should do what the action does.
 ///
 /// An action that starts a game mode while another mode is running goes to
-/// csrs instead, which asks first in the action's form (the outcome is then a
-/// failure without a message); without the UI it is refused, pointing at the menu.
+/// csrs instead, which asks first in the action's form
+/// ([`Outcome::handed_to_ui`]); without the UI it is refused, pointing at the menu.
 pub fn run_action(ctx: &mut Ctx, action: &str, args: &[&str]) -> Outcome {
+    let surface = if ctx.caller().player().is_some() { wire::SURFACE_UI } else { wire::SURFACE_CONSOLE };
+    run_gated(ctx, action, args, surface)
+}
+
+/// One of this plugin's actions as declared (untranslated): its permission,
+/// image, `danger`... (for a view's buttons that run it).
+pub fn spec(ctx: &Ctx, action: &str) -> Option<ActionSpec> {
+    crate::private::ACTIONS.iter().find(|r| r.name == action).map(|r| (r.spec)(ctx, false))
+}
+
+/// Whether the caller may run one of this plugin's actions (its permission;
+/// the console may run every one).
+pub fn allowed(ctx: &Ctx, action: &str) -> bool {
+    spec(ctx, action).is_some_and(|s| permitted(ctx, &s))
+}
+
+fn permitted(ctx: &Ctx, spec: &ActionSpec) -> bool {
+    spec.permission.is_empty() || ctx.caller().has_permission(&spec.permission)
+}
+
+/// [`run_action`] from `surface` (`csrs::testing` runs actions this way).
+pub(crate) fn run_gated(ctx: &mut Ctx, action: &str, args: &[&str], surface: &str) -> Outcome {
     let player = ctx.caller().player();
-    let surface = if player.is_some() { wire::SURFACE_UI } else { wire::SURFACE_CONSOLE };
-    if let Some(reg) = crate::private::ACTIONS.iter().find(|r| r.name == action) {
-        let spec = (reg.spec)(ctx, false);
-        if spec.hidden_on(surface) {
-            return Outcome::err(ctx.tr("action_unavailable", &[("action", action)]));
+    if let Some(spec) = spec(ctx, action) {
+        if let Err(refused) = wire::check(&spec, surface, permitted(ctx, &spec)) {
+            return Outcome::err(csrs_text(ctx, refused.text_key(), &refused.args(action)));
         }
         if spec.mode {
-            let me = ctx.key();
-            if let Some(other) = crate::modes::busy(ctx, &me) {
-                return Outcome::err(ctx.tr("action_mode_busy", &[("mode", &plugin_title(ctx, &other))]));
+            if let Some(other) = crate::modes::busy(ctx) {
+                return Outcome::err(csrs_text(ctx, "mode_busy", &[("mode", &crate::modes::title(ctx, &other))]));
             }
-            if let Some(other) = crate::modes::active(ctx, &me) {
+            if let Some(other) = crate::modes::active(ctx) {
                 if let Some(p) = player
                     && crate::ui::enabled(p)
                     && crate::ui::start_action(p, action, args)
                 {
-                    return Outcome::err("");
+                    return Outcome::handed_to_ui();
                 }
-                return Outcome::err(ctx.tr("action_mode_running", &[("mode", &plugin_title(ctx, &other))]));
+                return Outcome::err(ctx.tr("action_mode_running", &[("mode", &crate::modes::title(ctx, &other))]));
             }
         }
     }
-    run_permitted(ctx, action, args, surface)
+    Outcome(run(ctx, RunRequest { action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), surface: surface.into() }))
+}
+
+/// Words csrs says (`csrs_abi::lang::SHARED`), in the caller's language: the
+/// SDK's texts, never a plugin's key of the same name.
+fn csrs_text(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
+    let language = ctx.caller().player().map(|p| p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| crate::i18n::DEFAULT_LANGUAGE.into());
+    crate::i18n::format(&crate::i18n::builtin(&language, key).unwrap_or_else(|| key.to_string()), args)
+}
+
+/// An action's title for `reader` (a player, or `None`: the console):
+/// `action.<name>` in their language, the attribute's title without one.
+pub fn title(ctx: &Ctx, reader: impl Into<Option<Player>>, action: &str) -> String {
+    let key = format!("action.{action}");
+    let title = ctx.t(reader.into(), &key, &[]);
+    if title != key {
+        return title;
+    }
+    spec(ctx, action).map(|s| s.title).unwrap_or_default()
 }
 
 /// [`run_action`] for a button of the plugin's own window, as `p` clicked it:
@@ -602,43 +649,21 @@ pub fn run_action(ctx: &mut Ctx, action: &str, args: &[&str]) -> Outcome {
 /// `close` (or its outcome says so).
 pub fn run_in_window(ctx: &mut Ctx, p: Player, action: &str, args: &[&str]) -> bool {
     let out = run_action(ctx, action, args);
-    let spec = crate::private::ACTIONS.iter().find(|r| r.name == action).map(|r| (r.spec)(ctx, false));
+    let spec = spec(ctx, action);
     if !out.message().is_empty() {
-        let key = format!("action.{action}");
-        let mut title = ctx.t(Some(p), &key, &[]);
-        if title == key {
-            title = spec.as_ref().map(|s| s.title.clone()).unwrap_or_default();
-        }
         let tone = if out.is_ok() { crate::ui::Tone::Good } else { crate::ui::Tone::Bad };
-        crate::ui::Toast::new(title).text(crate::colors::strip(out.message())).tone(tone).show(p);
+        crate::ui::Toast::new(title(ctx, p, action)).text(crate::colors::strip(out.message())).tone(tone).show(p);
     }
     out.is_ok() && (out.0.close || spec.is_some_and(|s| s.close))
 }
 
-/// Runs an action after the permission check alone (`csrs::testing` runs
-/// actions this way, whatever surface they are hidden on).
-pub(crate) fn run_permitted(ctx: &mut Ctx, action: &str, args: &[&str], surface: &str) -> Outcome {
-    if let (Some(p), Some(reg)) = (ctx.caller().player(), crate::private::ACTIONS.iter().find(|r| r.name == action)) {
-        let spec = (reg.spec)(ctx, false);
-        if !spec.permission.is_empty() && !p.has_permission(&spec.permission) {
-            return Outcome::err(ctx.tr("action_denied", &[("action", action), ("permission", &spec.permission)]));
-        }
-    }
-    Outcome(run(ctx, RunRequest { action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), surface: surface.into() }))
-}
-
-/// A plugin's display name (its key if it has none).
-fn plugin_title(ctx: &Ctx, key: &str) -> String {
-    ctx.plugins().into_iter().find(|p| p.key == key).map(|p| p.name).filter(|n| !n.is_empty()).unwrap_or_else(|| key.to_string())
-}
-
 pub(crate) fn run(ctx: &mut Ctx, req: RunRequest) -> wire::Outcome {
     let Some(reg) = crate::private::ACTIONS.iter().find(|r| r.name == req.action) else {
-        return Outcome::err(format!("no action '{}'", req.action)).0;
+        return Outcome::err(ctx.tr("action_none", &[("action", &req.action)])).0;
     };
     let spec = (reg.spec)(ctx, false);
     if spec.player_only && ctx.caller().player().is_none() {
-        return Outcome::err(format!("'{}' can only be used by players", spec.name)).0;
+        return Outcome::err(ctx.tr("action_players_only", &[("action", &spec.name)])).0;
     }
     let args = split_args(&spec, &req.args);
     // An action run from inside another gets its own surface; the outer one's

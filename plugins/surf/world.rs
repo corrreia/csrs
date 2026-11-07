@@ -12,11 +12,6 @@ pub const STYLE: &str = "";
 
 static COURSE: CourseCache = CourseCache::new();
 
-/// Whether surf mode is on.
-pub fn active(ctx: &Ctx) -> bool {
-    csrs::modes::is_on(ctx)
-}
-
 /// Runs `f` with the current map's course (loaded as needed); `f` must not
 /// call `with` again.
 pub fn with<R>(ctx: &Ctx, f: impl FnOnce(&mut Course) -> R) -> R {

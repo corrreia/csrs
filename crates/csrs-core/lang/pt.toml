@@ -52,13 +52,11 @@ notice_when_empty = "{what} quando o servidor estiver vazio: {reason}"
 restart_cancelled = "O reinício planeado foi cancelado ({reason})."
 minutes = "{n} min"
 seconds = "{n} s"
-mode_busy = "{mode} está a decorrer e não pode ser parado agora."
 mode_replace_title = "Parar {mode}?"
 mode_replace_text = "{mode} está a decorrer. Parar e mudar para {this}?"
 mode_replace_button = "Parar {mode} e mudar"
 mode_again = "Volta a usar {command} nos próximos {seconds} segundos para o fazer."
 mode_again_api = "Envia \"replace\": true para o fazer."
-mode_replaced_by = "{this} vai começar"
 mode_stop_failed = "{mode} não parou."
 
 # Menus de chat (as teclas são os números).
@@ -71,8 +69,6 @@ team_t = "T"
 chat_command = "[csrs] {usage} — {title}"
 # Correr uma ação que não pode correr.
 action_unknown = "{plugin} não tem a ação '{action}'"
-action_unavailable = "'{action}' não está disponível aqui"
-action_denied = "não tens acesso a '{action}' (precisa de {permission})"
 action_failed = "'{action}' falhou (ver o registo do servidor)"
 # Um comando que não pode correr.
 command_no_access = "[csrs] Não tens acesso a '{name}' (precisa de {permission})."

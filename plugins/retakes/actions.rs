@@ -387,7 +387,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     if !on {
         // A game mode, not while another one is busy (a match being played).
         // Lit when the map has spawns and people to play.
-        if modes::busy(ctx, &ctx.key()).is_none() {
+        if modes::busy(ctx).is_none() {
             let set = state::spawn_set(ctx);
             let sites = state::playable_sites(&set);
             let sub = if sites.is_empty() { t("hub_start_no_spawns", &[]) } else { t("hub_start_sub", &[("sites", &sites.join(" + "))]) };

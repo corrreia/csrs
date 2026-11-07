@@ -291,10 +291,7 @@ mod tests {
 
     const START: ZoneKind = ZoneKind::Start(Track::Main);
     const END: ZoneKind = ZoneKind::End(Track::Main);
-    /// Ticks in `s` seconds.
-    fn t(s: f64) -> i64 {
-        (s * 64.0).round() as i64
-    }
+    use crate::timer::secs_to_ticks as t;
 
     #[test]
     fn linear_run() {

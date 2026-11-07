@@ -4,7 +4,7 @@
 //! `!menu` whose buttons run the actions with the player filled in, and
 //! `GET /api/admin/<name>` (rows carry machine-readable fields).
 
-use csrs::action::{Link, Rest, Row, SteamId, View};
+use csrs::action::{Link, Rest, Row, SteamId, View, allowed};
 use csrs::prelude::*;
 use csrs::ui::Tone;
 
@@ -13,17 +13,9 @@ use crate::params::One;
 use crate::store::{self, Kind, LogEntry};
 use crate::{groups, server, util};
 
-fn t(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.tr(key, args)
-}
-
-/// An action's (translated) title, for buttons that run it.
+/// An action's title for the reader, for buttons that run it.
 fn title_of(ctx: &Ctx, action: &str) -> String {
-    t(ctx, &format!("action.{action}"), &[])
-}
-
-fn can(ctx: &Ctx, node: &str) -> bool {
-    ctx.caller().has_permission(node)
+    csrs::action::title(ctx, ctx.caller().player(), action)
 }
 
 /// Order of the players list: CT, T, spectators, unassigned; then by name.
@@ -41,23 +33,23 @@ fn flags(ctx: &Ctx, q: Player) -> String {
     let sid = q.steamid();
     let mut f = Vec::new();
     if store::get(ctx, Kind::Mute, sid).is_some() {
-        f.push(t(ctx, "ui_flag_muted", &[]));
+        f.push(ctx.tr( "ui_flag_muted", &[]));
     }
     if store::get(ctx, Kind::Gag, sid).is_some() {
-        f.push(t(ctx, "ui_flag_gagged", &[]));
+        f.push(ctx.tr( "ui_flag_gagged", &[]));
     }
     if !q.is_alive() && q.team().is_playing() {
-        f.push(t(ctx, "ui_flag_dead", &[]));
+        f.push(ctx.tr( "ui_flag_dead", &[]));
     }
     f.join(" · ")
 }
 
 fn id_text(ctx: &Ctx, q: Player) -> String {
-    if q.is_bot() { t(ctx, "ui_bot", &[]) } else { SteamId(q.steamid()).steam2() }
+    if q.is_bot() { ctx.tr( "ui_bot", &[]) } else { SteamId(q.steamid()).steam2() }
 }
 
 fn team_text(ctx: &Ctx, team: Team) -> String {
-    t(ctx, actions::team_key(team), &[])
+    ctx.tr( actions::team_key(team), &[])
 }
 
 /// A connected player by `#slot`, SteamID or unique name (immunity doesn't hide
@@ -65,7 +57,7 @@ fn team_text(ctx: &Ctx, team: Team) -> String {
 fn find(ctx: &Ctx, raw: &str) -> Option<Player> {
     let raw = raw.trim();
     if let Some(SteamId(sid)) = SteamId::from_text(raw) {
-        return actions::online(ctx, sid);
+        return ctx.player_by_steamid(sid);
     }
     if let Some(slot) = raw.strip_prefix('#').and_then(|n| n.parse::<i32>().ok()) {
         return ctx.players().find(|p| p.slot == slot);
@@ -102,18 +94,18 @@ fn players(ctx: &mut Ctx, #[param(title = "Player")] target: Option<Rest>) -> Vi
             .field("team", q.team().short_name())
             .field("bot", q.is_bot())
             .field("alive", q.is_alive())
-            .open(Link::new(t(ctx, "ui_manage", &[]), "players", &[&slot]));
+            .open(Link::new(ctx.tr( "ui_manage", &[]), "players", &[&slot]));
         let mut links: Vec<Link> = Vec::new();
-        if can(ctx, "admin.kick") && other {
+        if allowed(ctx, "kick") && other {
             links.push(Link::new(title_of(ctx, "kick"), "kick", &[&slot]));
         }
-        if can(ctx, "admin.ban") && other && !q.is_bot() {
+        if allowed(ctx, "ban") && other && !q.is_bot() {
             links.push(Link::new(title_of(ctx, "ban"), "ban", &[&slot]).danger());
         }
-        if can(ctx, "admin.mute") && other && !q.is_bot() {
+        if allowed(ctx, "mute") && other && !q.is_bot() {
             links.push(Link::new(title_of(ctx, "mute"), "mute", &[&slot]));
         }
-        if can(ctx, "admin.team") && actions::may_touch(ctx, q, true) {
+        if allowed(ctx, "team") && actions::may_touch(ctx, q, true) {
             links.push(Link::new(title_of(ctx, "team"), "team", &[&slot]));
         }
         for l in links {
@@ -121,7 +113,7 @@ fn players(ctx: &mut Ctx, #[param(title = "Player")] target: Option<Rest>) -> Vi
         }
         row
     });
-    View::new(t(ctx, "view_players", &[("humans", &humans.to_string()), ("bots", &bots.to_string())])).empty(t(ctx, "ui_no_players", &[])).rows(rows)
+    View::new(ctx.tr( "view_players", &[("humans", &humans.to_string()), ("bots", &bots.to_string())])).empty(ctx.tr( "ui_no_players", &[])).rows(rows)
 }
 
 /// One player's page: who they are, then a row per action you may take on them.
@@ -138,7 +130,7 @@ fn player_page(ctx: &Ctx, q: Player) -> View {
     let reader = ctx.caller().player();
 
     let mut info = Row::new(format!("{} · {}", team_text(ctx, q.team()), id_text(ctx, q)))
-        .subtitle(t(ctx, "ui_immunity", &[("n", &q.immunity().to_string())]))
+        .subtitle(ctx.tr( "ui_immunity", &[("n", &q.immunity().to_string())]))
         .meta(flags(ctx, q))
         .image(if bot { "i-bot" } else { "i-player" })
         .field("slot", q.slot)
@@ -146,44 +138,45 @@ fn player_page(ctx: &Ctx, q: Player) -> View {
         .field("team", q.team().short_name())
         .field("immunity", q.immunity());
     if !other && reader != Some(q) {
-        info = info.subtitle(t(ctx, "ui_protected", &[])).tone(Tone::Warn);
+        info = info.subtitle(ctx.tr( "ui_protected", &[])).tone(Tone::Warn);
     }
     let mut rows = vec![info];
     for (rec, key) in [(&muted, "ui_status_muted"), (&gagged, "ui_status_gagged")] {
         if let Some(r) = rec {
-            let line = t(ctx, key, &[("time", &actions::left_text(ctx, reader, r)), ("reason", &actions::reason_text(ctx, reader, &r.reason)), ("admin", &r.admin)]);
+            let line = ctx.tr( key, &[("time", &actions::left_text(ctx, reader, r)), ("reason", &actions::reason_text(ctx, reader, &r.reason)), ("admin", &r.admin)]);
             rows.push(Row::new(line).tone(Tone::Warn).image("i-alert"));
         }
     }
 
-    // (action, image, allowed, danger, argument)
+    // (action, whether it fits this player, its argument); its permission,
+    // picture and `danger` are the action's own.
     let sid_arg = sid.to_string();
     let (slot, sid_arg) = (slot.as_str(), sid_arg.as_str());
-    let candidates: [(&str, &str, bool, bool, &str); 11] = [
-        ("slay", "i-kill", can(ctx, "admin.slay") && any && alive, false, slot),
-        ("respawn", "i-replay", can(ctx, "admin.respawn") && any && playing, false, slot),
-        ("team", "i-voteteamswitch", can(ctx, "admin.team") && any, false, slot),
-        ("kick", "i-votekick", can(ctx, "admin.kick") && other, true, slot),
-        ("ban", "i-ban_global", can(ctx, "admin.ban") && other && !bot, true, slot),
-        ("mute", "i-muted", can(ctx, "admin.mute") && other && !bot && muted.is_none(), false, slot),
-        ("unmute", "i-unmuted", can(ctx, "admin.mute") && muted.is_some(), false, sid_arg),
-        ("gag", "i-chatwheel_negative", can(ctx, "admin.gag") && other && !bot && gagged.is_none(), false, slot),
-        ("ungag", "i-chatwheel_affirmative", can(ctx, "admin.gag") && gagged.is_some(), false, sid_arg),
-        ("silence", "i-account_locked", can(ctx, "admin.mute") && can(ctx, "admin.gag") && other && !bot, false, slot),
-        ("groups", "i-key", can(ctx, "admin.perms") && !bot, false, sid_arg),
+    let candidates: [(&str, bool, &str); 11] = [
+        ("slay", any && alive, slot),
+        ("respawn", any && playing, slot),
+        ("team", any, slot),
+        ("kick", other, slot),
+        ("ban", other && !bot, slot),
+        ("mute", other && !bot && muted.is_none(), slot),
+        ("unmute", muted.is_some(), sid_arg),
+        ("gag", other && !bot && gagged.is_none(), slot),
+        ("ungag", gagged.is_some(), sid_arg),
+        // It gags too: both nodes.
+        ("silence", actions::has(ctx, "admin.gag") && other && !bot, slot),
+        ("groups", !bot, sid_arg),
     ];
-    for (action, image, allowed, danger, arg) in candidates {
-        if !allowed {
-            continue;
-        }
+    let trigger = ctx.chat_triggers().0;
+    for (action, fits, arg) in candidates {
+        let Some(spec) = csrs::action::spec(ctx, action).filter(|_| fits && allowed(ctx, action)) else { continue };
         let title = title_of(ctx, action);
         let link = Link::new(&title, action, &[arg]);
         let mut row = Row::new(&title)
-            .subtitle(t(ctx, &format!("action.{action}.summary"), &[]))
-            .meta(format!("!{action} {arg}"))
-            .image(image)
-            .open(if danger { link.danger() } else { link.primary() });
-        if danger {
+            .subtitle(ctx.tr(&format!("action.{action}.summary"), &[]))
+            .meta(format!("{trigger}{action} {arg}"))
+            .image(spec.image)
+            .open(if spec.danger { link.danger() } else { link.primary() });
+        if spec.danger {
             row = row.tone(Tone::Bad);
         }
         rows.push(row);
@@ -210,15 +203,14 @@ fn bans(ctx: &mut Ctx, #[param(title = "Kind", choices = "bans,mutes,gags")] kin
     let mut rows = Vec::new();
     for k in kinds {
         let lift = match k {
-            Kind::Ban => ("unban", "admin.unban"),
-            Kind::Mute => ("unmute", "admin.mute"),
-            Kind::Gag => ("ungag", "admin.gag"),
+            Kind::Ban => "unban",
+            Kind::Mute => "unmute",
+            Kind::Gag => "ungag",
         };
         for (sid, r) in store::load(ctx, k) {
-            let sub = t(
-                ctx,
+            let sub = ctx.tr(
                 "ui_record_sub",
-                &[("kind", &t(ctx, &format!("kind_{}", k.name()), &[])), ("reason", &actions::reason_text(ctx, reader, &r.reason)), ("admin", &r.admin), ("date", &util::utc(r.created))],
+                &[("kind", &ctx.tr(&format!("kind_{}", k.name()), &[])), ("reason", &actions::reason_text(ctx, reader, &r.reason)), ("admin", &r.admin), ("date", &util::utc(r.created))],
             );
             let mut row = Row::new(actions::label(&r.name, sid))
                 .subtitle(sub)
@@ -236,13 +228,13 @@ fn bans(ctx: &mut Ctx, #[param(title = "Kind", choices = "bans,mutes,gags")] kin
                 .field("admin", &r.admin)
                 .field("created", r.created)
                 .field("expires", r.expires.map(|e| e.to_string()).unwrap_or_default());
-            if can(ctx, lift.1) {
-                row = row.link(Link::new(title_of(ctx, lift.0), lift.0, &[&sid.to_string()]).primary());
+            if allowed(ctx, lift) {
+                row = row.link(Link::new(title_of(ctx, lift), lift, &[&sid.to_string()]).primary());
             }
             rows.push(row);
         }
     }
-    View::new(t(ctx, "view_bans", &[("bans", &counts[0]), ("mutes", &counts[1]), ("gags", &counts[2])])).empty(t(ctx, "ui_no_records", &[])).rows(rows)
+    View::new(ctx.tr( "view_bans", &[("bans", &counts[0]), ("mutes", &counts[1]), ("gags", &counts[2])])).empty(ctx.tr( "ui_no_records", &[])).rows(rows)
 }
 
 // ---------------------------------------------------------------------------
@@ -262,28 +254,28 @@ fn groups(ctx: &mut Ctx, #[param(title = "Player")] target: Option<One>) -> View
         let rows = humans.into_iter().map(|q| {
             Row::new(q.name())
                 .subtitle(groups::describe(ctx, reader, q.steamid()))
-                .meta(t(ctx, "ui_immunity", &[("n", &q.immunity().to_string())]))
+                .meta(ctx.tr( "ui_immunity", &[("n", &q.immunity().to_string())]))
                 .image("i-key")
                 .field("steamid", q.steamid())
                 .field("groups", ctx.user_groups(q.steamid()).join(","))
                 .open(Link::new(title_of(ctx, "groups"), "groups", &[&q.steamid().to_string()]))
         });
-        return View::new(t(ctx, "groups_all", &[("groups", &defs.join(", "))])).empty(t(ctx, "ui_no_players", &[])).rows(rows);
+        return View::new(ctx.tr( "groups_all", &[("groups", &defs.join(", "))])).empty(ctx.tr( "ui_no_players", &[])).rows(rows);
     };
     let sid = target.steamid();
     if sid == 0 {
-        return View::new(t(ctx, "not_for_bots", &[]));
+        return View::new(ctx.tr( "not_for_bots", &[]));
     }
     let name = match target.0 {
         Subject::Online(p) => p.name(),
-        Subject::Offline(_) => actions::online(ctx, sid).map(|p| p.name()).unwrap_or_else(|| sid.to_string()),
+        Subject::Offline(_) => ctx.player_by_steamid(sid).map(|p| p.name()).unwrap_or_else(|| sid.to_string()),
     };
     let mine = ctx.user_groups(sid);
     let is_self = reader.is_some_and(|me| me.steamid() == sid);
     let touchable = if is_self {
-        can(ctx, "admin.perms.any")
+        actions::has(ctx, "admin.perms.any")
     } else {
-        match actions::online(ctx, sid) {
+        match ctx.player_by_steamid(sid) {
             Some(p) => actions::may_touch(ctx, p, false),
             None => actions::touch_offline(ctx, sid).is_ok(),
         }
@@ -291,20 +283,20 @@ fn groups(ctx: &mut Ctx, #[param(title = "Player")] target: Option<One>) -> View
     let rows = all.into_iter().map(|(g, weight)| {
         let member = mine.iter().any(|m| m.eq_ignore_ascii_case(&g));
         let mut row = Row::new(&g)
-            .subtitle(t(ctx, if member { "ui_group_member" } else { "ui_group_not_member" }, &[("weight", &weight.to_string())]))
+            .subtitle(ctx.tr( if member { "ui_group_member" } else { "ui_group_not_member" }, &[("weight", &weight.to_string())]))
             .image("i-key")
             .tone(if member { Tone::Good } else { Tone::Muted })
             .field("group", &g)
             .field("weight", weight)
             .field("member", member);
         if touchable && groups::may_set(ctx, weight) {
-            let (label, state) = if member { (t(ctx, "choice_remove", &[]), "off") } else { (t(ctx, "choice_add", &[]), "on") };
+            let (label, state) = if member { (ctx.tr( "choice_remove", &[]), "off") } else { (ctx.tr( "choice_add", &[]), "on") };
             let link = Link::new(label, "setgroup", &[&sid.to_string(), &g, state]);
             row = row.link(if member { link.danger() } else { link.primary() });
         }
         row
     });
-    View::new(t(ctx, "groups_of", &[("id", &name), ("groups", &groups::describe(ctx, reader, sid))])).empty(t(ctx, "ui_no_group_defs", &[])).rows(rows)
+    View::new(ctx.tr( "groups_of", &[("id", &name), ("groups", &groups::describe(ctx, reader, sid))])).empty(ctx.tr( "ui_no_group_defs", &[])).rows(rows)
 }
 
 // ---------------------------------------------------------------------------
@@ -350,7 +342,7 @@ fn adminlog(ctx: &mut Ctx, #[param(title = "How many", default = "20", min = 1, 
     let rows = log.iter().take(n).map(|e| {
         Row::new(log_title(ctx, reader, e))
             .subtitle(log_detail(ctx, reader, e))
-            .meta(format!("{} UTC · {}", util::utc(e.at), t(ctx, "ui_ago", &[("time", &csrs::time::human(now.saturating_sub(e.at)))])))
+            .meta(format!("{} UTC · {}", util::utc(e.at), ctx.tr( "ui_ago", &[("time", &csrs::time::human(now.saturating_sub(e.at)))])))
             .field("at", e.at)
             .field("admin", &e.admin)
             .field("admin_steamid", e.admin_sid)
@@ -360,7 +352,7 @@ fn adminlog(ctx: &mut Ctx, #[param(title = "How many", default = "20", min = 1, 
             .field("reason", &e.reason)
             .field("extra", &e.extra)
     });
-    View::new(t(ctx, "log_title", &[("n", &n.to_string())])).empty(t(ctx, "ui_log_empty", &[])).rows(rows)
+    View::new(ctx.tr( "log_title", &[("n", &n.to_string())])).empty(ctx.tr( "ui_log_empty", &[])).rows(rows)
 }
 
 // ---------------------------------------------------------------------------
@@ -377,7 +369,7 @@ fn pluginlist(ctx: &mut Ctx) -> View {
     let n = list.len();
     let rows = list.into_iter().map(|info| {
         let loaded = server::is_loaded(&info);
-        let state = t(ctx, &format!("ui_plugin_{}", info.state), &[]);
+        let state = ctx.tr(&format!("ui_plugin_{}", info.state), &[]);
         let mut sub = if info.version.is_empty() { state } else { format!("{} · {state}", info.version) };
         if !info.reason.is_empty() {
             sub = format!("{sub}: {}", info.reason);
@@ -398,18 +390,18 @@ fn pluginlist(ctx: &mut Ctx) -> View {
             .field("version", &info.version)
             .field("reason", &info.reason);
         if loaded {
-            row = row.link(Link::new(t(ctx, "ui_reload", &[]), "reloadplugin", &[&info.key]).primary());
+            row = row.link(Link::new(ctx.tr( "ui_reload", &[]), "reloadplugin", &[&info.key]).primary());
             if info.key != own && info.required_by.is_empty() {
-                row = row.link(Link::new(t(ctx, "ui_unload", &[]), "unloadplugin", &[&info.key]).danger());
+                row = row.link(Link::new(ctx.tr( "ui_unload", &[]), "unloadplugin", &[&info.key]).danger());
             }
         } else if info.state != csrs::manifest::STATE_COMPILING {
-            row = row.link(Link::new(t(ctx, "ui_load", &[]), "loadplugin", &[&info.key]).primary());
+            row = row.link(Link::new(ctx.tr( "ui_load", &[]), "loadplugin", &[&info.key]).primary());
         }
         row
     });
-    let mut title = t(ctx, "ui_plugins_sub", &[("loaded", &loaded.to_string()), ("n", &n.to_string())]);
-    if !can(ctx, "csrs.plugins") {
-        title = format!("{title} · {}", t(ctx, "ui_plugins_need_csrs", &[]));
+    let mut title = ctx.tr( "ui_plugins_sub", &[("loaded", &loaded.to_string()), ("n", &n.to_string())]);
+    if !actions::has(ctx, "csrs.plugins") {
+        title = format!("{title} · {}", ctx.tr( "ui_plugins_need_csrs", &[]));
     }
     View::new(title).rows(rows)
 }
@@ -419,30 +411,30 @@ fn pluginlist(ctx: &mut Ctx) -> View {
 fn plugininfo(ctx: &mut Ctx, #[param(title = "Plugin", presets_from = "crate::params::all_plugins")] plugin: String) -> View {
     let ctx: &Ctx = ctx;
     let Some(p) = ctx.plugins().into_iter().find(|p| p.key == plugin) else {
-        return View::new(t(ctx, "ui_plugin_unknown", &[("name", &plugin)]));
+        return View::new(ctx.tr( "ui_plugin_unknown", &[("name", &plugin)]));
     };
     let mut rows = Vec::new();
-    let state = t(ctx, &format!("ui_plugin_{}", p.state), &[]);
+    let state = ctx.tr(&format!("ui_plugin_{}", p.state), &[]);
     let mut head = Row::new(if p.version.is_empty() { p.name.clone() } else { format!("{} {}", p.name, p.version) })
         .subtitle(if p.reason.is_empty() { state } else { format!("{state}: {}", p.reason) })
         .image("i-settings")
         .field("plugin", &p.key)
         .field("state", &p.state);
     if !p.authors.is_empty() {
-        head = head.meta(t(ctx, "ui_plugin_by", &[("authors", &p.authors)]));
+        head = head.meta(ctx.tr( "ui_plugin_by", &[("authors", &p.authors)]));
     }
     rows.push(head);
     if !p.description.is_empty() {
         rows.push(Row::new(&p.description).image("i-info"));
     }
     let built = if p.sdk.is_empty() {
-        t(ctx, "ui_plugin_built_unknown", &[])
+        ctx.tr( "ui_plugin_built_unknown", &[])
     } else {
         let rustc = p.rustc.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-        t(ctx, "ui_plugin_built", &[("sdk", &p.sdk), ("api", &p.api.to_string()), ("rustc", &rustc)])
+        ctx.tr( "ui_plugin_built", &[("sdk", &p.sdk), ("api", &p.api.to_string()), ("rustc", &rustc)])
     };
     rows.push(
-        Row::new(t(ctx, if p.binary { "ui_plugin_binary" } else { "ui_plugin_source" }, &[]))
+        Row::new(ctx.tr( if p.binary { "ui_plugin_binary" } else { "ui_plugin_source" }, &[]))
             .subtitle(built)
             .image("i-settings")
             .field("binary", p.binary)
@@ -451,16 +443,16 @@ fn plugininfo(ctx: &mut Ctx, #[param(title = "Plugin", presets_from = "crate::pa
     );
     for (label, value) in [("ui_plugin_license", &p.license), ("ui_plugin_repository", &p.repository)] {
         if !value.is_empty() {
-            rows.push(Row::new(value).subtitle(t(ctx, label, &[])).image("i-info"));
+            rows.push(Row::new(value).subtitle(ctx.tr( label, &[])).image("i-info"));
         }
     }
     match &p.capabilities {
-        None => rows.push(Row::new(t(ctx, "ui_plugin_caps_undeclared", &[])).image("i-alert").tone(Tone::Warn)),
-        Some(caps) if caps.is_empty() => rows.push(Row::new(t(ctx, "ui_plugin_caps_none", &[])).image("i-check").tone(Tone::Good)),
+        None => rows.push(Row::new(ctx.tr( "ui_plugin_caps_undeclared", &[])).image("i-alert").tone(Tone::Warn)),
+        Some(caps) if caps.is_empty() => rows.push(Row::new(ctx.tr( "ui_plugin_caps_none", &[])).image("i-check").tone(Tone::Good)),
         Some(caps) => {
             for c in caps {
                 rows.push(
-                    Row::new(t(ctx, "ui_plugin_cap", &[("cap", c)]))
+                    Row::new(ctx.tr( "ui_plugin_cap", &[("cap", c)]))
                         .subtitle(csrs::manifest::capability(c).unwrap_or(""))
                         .image("i-lock")
                         .field("capability", c),
@@ -473,8 +465,8 @@ fn plugininfo(ctx: &mut Ctx, #[param(title = "Plugin", presets_from = "crate::pa
         // "*" = any version: nothing to say.
         let version = if d.version == "*" { String::new() } else { format!(" {}", d.version) };
         rows.push(
-            Row::new(t(ctx, key, &[("name", &d.id), ("version", &version)]))
-                .subtitle(t(ctx, if d.satisfied { "ui_plugin_dep_ok" } else { "ui_plugin_dep_missing" }, &[]))
+            Row::new(ctx.tr( key, &[("name", &d.id), ("version", &version)]))
+                .subtitle(ctx.tr( if d.satisfied { "ui_plugin_dep_ok" } else { "ui_plugin_dep_missing" }, &[]))
                 .image("i-link")
                 .tone(if d.satisfied { Tone::Good } else if d.optional { Tone::Muted } else { Tone::Bad })
                 .open(Link::new(title_of(ctx, "plugininfo"), "plugininfo", &[&d.id]))
@@ -482,9 +474,9 @@ fn plugininfo(ctx: &mut Ctx, #[param(title = "Plugin", presets_from = "crate::pa
         );
     }
     if !p.required_by.is_empty() {
-        rows.push(Row::new(t(ctx, "ui_plugin_required_by", &[("names", &p.required_by.join(", "))])).image("i-link"));
+        rows.push(Row::new(ctx.tr( "ui_plugin_required_by", &[("names", &p.required_by.join(", "))])).image("i-link"));
     }
-    View::new(t(ctx, "ui_plugin_title", &[("name", &p.key)])).rows(rows)
+    View::new(ctx.tr( "ui_plugin_title", &[("name", &p.key)])).rows(rows)
 }
 
 #[cfg(test)]

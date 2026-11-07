@@ -11,6 +11,18 @@ pub const CLICK_MESSAGE: i32 = 390;
 /// The packed entity handle a click carries when it names no layout.
 pub const NO_LAYOUT: u32 = 0xFF_FFFF;
 
+/// An entity handle in its network ("packed") form (CEntityHandle::ToPackedInt):
+/// the index in the low 14 bits, the low 10 bits of the serial above. Full
+/// handles have a 15-bit index with the serial above it.
+pub fn to_packed(handle: u32) -> u32 {
+    (handle & 0x3FFF) | (((handle >> 15) & 0x3FF) << 14)
+}
+
+/// The entity index of a packed handle (see [`to_packed`]).
+pub fn packed_index(packed: u32) -> u32 {
+    packed & 0x3FFF
+}
+
 /// Appends a protobuf varint.
 pub fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
@@ -78,6 +90,14 @@ pub fn encode_click(layout: Option<u32>, button: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_handles() {
+        let handle = (5 << 15) | 300;
+        assert_eq!(to_packed(handle), (5 << 14) | 300);
+        assert_eq!(packed_index(to_packed(handle)), 300);
+        assert_ne!(to_packed((6 << 15) | 300), to_packed(handle), "another serial is another entity");
+    }
 
     #[test]
     fn decodes_click() {

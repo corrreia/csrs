@@ -85,9 +85,8 @@ pub fn refresh_zones() {
 
 /// Writes the zone file after an admin edit.
 pub fn save_zones(ctx: &Ctx, c: &mut Course) -> Result<()> {
-    c.zones.refresh();
-    c.tracker.clear();
-    c.zones.save(&ctx.files(), &format!("KZ zones of {} (!kzzone)", c.zones.map))
+    let header = format!("KZ zones of {} (!kzzone)", c.map());
+    c.save_zones(ctx, &header)
 }
 
 /// The zone the map entity `name` is (a timer button or trigger).
@@ -103,7 +102,9 @@ pub fn start_spot(ctx: &Ctx, track: Track) -> Option<(Vector, Option<Vector>)> {
 
 /// Forgets which drawn zones a player was in (death, teleport, leaving).
 pub fn forget_zones(ctx: &Ctx, p: Player) {
-    course(ctx, |c| c.tracker.forget(p.slot));
+    if csrs::modes::is_on(ctx) {
+        course(ctx, |c| c.tracker.forget(p.slot));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -119,7 +120,7 @@ fn here_is_start(p: Player, track: Track) {
 /// A zone event for a player: a button pressed, a trigger or drawn box
 /// entered or left. Starts, restarts and finishes their run.
 pub fn zone_event(ctx: &Ctx, p: Player, ev: ZoneEvent) {
-    if !util::active(ctx) || p.is_bot() {
+    if !csrs::modes::is_on(ctx) || p.is_bot() {
         return;
     }
     let mut run = player::run(p);

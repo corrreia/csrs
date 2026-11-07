@@ -37,12 +37,14 @@ pub fn reset_all(ctx: &Ctx) {
     for p in ctx.players() {
         save_run(p, &Run::default());
     }
-    world::with(ctx, |w| w.tracker.clear());
+    if csrs::modes::is_on(ctx) {
+        world::with(ctx, |w| w.tracker.clear());
+    }
 }
 
 /// One zone event for one player.
 pub fn zone_event(ctx: &Ctx, p: Player, ev: ZoneEvent) {
-    if !world::active(ctx) || p.is_bot() || !p.is_connected() {
+    if !csrs::modes::is_on(ctx) || p.is_bot() || !p.is_connected() {
         return;
     }
     let mut r = run_of(p);
@@ -196,7 +198,7 @@ pub fn record_event(map: &str, track: Track, steamid: u64, name: &str, time: u64
 
 /// A zone trigger was touched (`enter`) or left.
 fn trigger(ctx: &Ctx, out: &Output, enter: bool) -> HookResult {
-    if !world::active(ctx) {
+    if !csrs::modes::is_on(ctx) {
         return HookResult::Continue;
     }
     if let Some((p, kind)) = world::with(ctx, |w| game::output_zone(out, |n| w.zones.entity_kind(n))) {
@@ -218,7 +220,7 @@ fn trigger_left(ctx: &mut Ctx, out: Output) -> HookResult {
 /// Drawn zones: player positions against the boxes (only maps that have some).
 #[handler]
 fn tick_zones(ctx: &mut Ctx) {
-    if !world::active(ctx) {
+    if !csrs::modes::is_on(ctx) {
         return;
     }
     let players: Vec<Player> = ctx.players().filter(|p| !p.is_bot()).collect();
@@ -231,25 +233,32 @@ fn tick_zones(ctx: &mut Ctx) {
     }
 }
 
+/// `p` died, spawned or left: their run and drawn-zone state start again
+/// (the course, and its zone file, only while surf mode is on).
+fn forget(ctx: &Ctx, p: Player) {
+    reset(p);
+    if csrs::modes::is_on(ctx) {
+        world::with(ctx, |w| w.tracker.forget(p.slot));
+    }
+}
+
 #[event]
 fn run_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
     if let Some(p) = ev.userid() {
-        reset(p);
-        world::with(ctx, |w| w.tracker.forget(p.slot));
+        forget(ctx, p);
     }
 }
 
 #[event]
 fn run_player_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) {
     if let Some(p) = ev.userid() {
-        reset(p);
-        world::with(ctx, |w| w.tracker.forget(p.slot));
+        forget(ctx, p);
     }
 }
 
 #[on_player_disconnect]
 fn run_player_left(ctx: &mut Ctx, p: Player) {
-    world::with(ctx, |w| w.tracker.forget(p.slot));
+    forget(ctx, p);
     hud::forget(p);
 }
 

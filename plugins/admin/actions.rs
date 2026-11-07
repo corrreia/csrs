@@ -1,8 +1,7 @@
-//! The logic behind the admin actions (`commands.rs` declares them): permission
-//! and immunity checks, player actions (kick, slay, respawn, team), bans/mutes/
-//! gags and their enforcement. Every function checks the caller itself, so a
-//! click, a command or an API call from someone without the node (or on an
-//! immune player) does nothing.
+//! The logic behind the admin actions (`commands.rs` declares them): immunity
+//! checks and the permission nodes beyond the action's own (csrs checks that
+//! one before the action runs), player actions (kick, slay, respawn, team),
+//! bans/mutes/gags and their enforcement.
 
 use csrs::TargetError;
 use csrs::action::SteamId;
@@ -14,19 +13,11 @@ use crate::store::{self, Kind, LogEntry, Record};
 /// Result of one step: a message for whoever did it (already translated).
 pub type Done = std::result::Result<String, String>;
 
-/// One result as an action outcome (errors in red in chat).
-pub fn out(r: Done) -> csrs::action::Outcome {
-    match r {
-        Ok(m) => csrs::action::Outcome::ok(m),
-        Err(e) => csrs::action::Outcome::err(format!("{{red}}{e}")),
-    }
-}
-
 /// Results for several players as one outcome (a summary when there are many).
 /// Succeeds if anything was done.
 pub fn combine(ctx: &Ctx, results: Vec<Done>) -> csrs::action::Outcome {
     if results.len() == 1 {
-        return out(results.into_iter().next().unwrap_or(Ok(String::new())));
+        return results.into_iter().next().unwrap_or(Ok(String::new())).into();
     }
     let ok = results.iter().filter(|r| r.is_ok()).count();
     let errors: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
@@ -139,7 +130,8 @@ pub fn label(name: &str, sid: u64) -> String {
 // Checks
 // ---------------------------------------------------------------------------
 
-/// The caller has `node` (the console always has).
+/// The caller has `node` (the console always has). For nodes beyond the
+/// running action's own, which csrs checked before it ran.
 pub fn need(ctx: &Ctx, node: &str) -> Result<(), String> {
     if ctx.caller().has_permission(node) { Ok(()) } else { Err(tr(ctx, "no_access", &[("node", s(node))])) }
 }
@@ -168,11 +160,6 @@ pub fn touch(ctx: &Ctx, target: Player, allow_self: bool) -> Result<(), String> 
     }
 }
 
-/// The connected human with this SteamID.
-pub fn online(ctx: &Ctx, sid: u64) -> Option<Player> {
-    (sid != 0).then(|| ctx.players().find(|p| !p.is_bot() && p.steamid() == sid)).flatten()
-}
-
 /// Heaviest group weight of a SteamID (direct groups).
 pub fn weight_of(ctx: &Ctx, sid: u64) -> i32 {
     crate::util::max_weight(&ctx.user_groups(sid), &ctx.permission_groups())
@@ -181,7 +168,7 @@ pub fn weight_of(ctx: &Ctx, sid: u64) -> i32 {
 /// The caller may act on an offline SteamID: their heaviest group must weigh at
 /// least as much as the target's (immunity isn't known for offline players).
 pub fn touch_offline(ctx: &Ctx, sid: u64) -> Result<(), String> {
-    if let Some(p) = online(ctx, sid) {
+    if let Some(p) = ctx.player_by_steamid(sid) {
         return touch(ctx, p, false);
     }
     let Some(me) = ctx.caller().player() else { return Ok(()) };
@@ -195,7 +182,7 @@ pub fn touch_offline(ctx: &Ctx, sid: u64) -> Result<(), String> {
 /// player). Immune players are left out for player callers.
 pub fn targets(ctx: &Ctx, pattern: &str) -> Result<Vec<Player>, String> {
     if let Some(SteamId(sid)) = SteamId::from_text(pattern) {
-        return online(ctx, sid).map(|p| vec![p]).ok_or_else(|| tr(ctx, "not_online", &[("id", s(sid.to_string()))]));
+        return ctx.player_by_steamid(sid).map(|p| vec![p]).ok_or_else(|| tr(ctx, "not_online", &[("id", s(sid.to_string()))]));
     }
     ctx.find_targets(pattern).map_err(|e| {
         let key = match e {
@@ -217,7 +204,6 @@ pub fn one_target(ctx: &Ctx, pattern: &str) -> Result<Player, String> {
 // ---------------------------------------------------------------------------
 
 pub fn slay(ctx: &Ctx, p: Player) -> Done {
-    need(ctx, "admin.slay")?;
     touch(ctx, p, true)?;
     if !p.is_alive() {
         return Err(tr(ctx, "not_alive", &[("name", s(p.name()))]));
@@ -229,7 +215,6 @@ pub fn slay(ctx: &Ctx, p: Player) -> Done {
 }
 
 pub fn respawn(ctx: &Ctx, p: Player) -> Done {
-    need(ctx, "admin.respawn")?;
     touch(ctx, p, true)?;
     if !p.team().is_playing() {
         return Err(tr(ctx, "respawn_team", &[("name", s(p.name()))]));
@@ -252,7 +237,6 @@ pub fn team_key(t: Team) -> &'static str {
 }
 
 pub fn set_team(ctx: &Ctx, p: Player, team: Team) -> Done {
-    need(ctx, "admin.team")?;
     touch(ctx, p, true)?;
     let Some(c) = p.controller() else { return Err(tr(ctx, "failed", &[])) };
     let from = p.team();
@@ -272,7 +256,6 @@ pub fn set_team(ctx: &Ctx, p: Player, team: Team) -> Done {
 }
 
 pub fn kick(ctx: &Ctx, p: Player, reason: &str) -> Done {
-    need(ctx, "admin.kick")?;
     touch(ctx, p, false)?;
     let name = p.name();
     LogEntry::new(ctx, "kick").target(p).reason(reason).write(ctx);
@@ -297,7 +280,7 @@ pub enum Subject {
 /// Bans, mutes or gags a player for `dur` seconds (`None` = permanent).
 pub fn punish(ctx: &Ctx, kind: Kind, who: Subject, dur: Option<u64>, reason: &str) -> Done {
     let who = match who {
-        Subject::Offline(sid) => online(ctx, sid).map(Subject::Online).unwrap_or(who),
+        Subject::Offline(sid) => ctx.player_by_steamid(sid).map(Subject::Online).unwrap_or(who),
         o => o,
     };
     let (sid, name, player) = match who {
@@ -359,9 +342,9 @@ pub fn lift(ctx: &Ctx, kind: Kind, sid: u64) -> Done {
     };
     let action = format!("un{}", kind.name());
     LogEntry::new(ctx, &action).target_sid(&rec.name, sid).write(ctx);
-    let shown = online(ctx, sid).map(|p| p.name()).unwrap_or_else(|| label(&rec.name, sid));
+    let shown = ctx.player_by_steamid(sid).map(|p| p.name()).unwrap_or_else(|| label(&rec.name, sid));
     let args = [("admin", s(ctx.caller().name())), ("name", s(&shown))];
-    if let Some(p) = online(ctx, sid) {
+    if let Some(p) = ctx.player_by_steamid(sid) {
         if kind == Kind::Mute {
             p.set_voice_muted(false);
         }
@@ -372,7 +355,7 @@ pub fn lift(ctx: &Ctx, kind: Kind, sid: u64) -> Done {
         };
         tell(ctx, p, key, &args);
     }
-    if kind != Kind::Ban && online(ctx, sid).is_some() {
+    if kind != Kind::Ban && ctx.player_by_steamid(sid).is_some() {
         announce(ctx, &format!("did_{action}"), &args);
     }
     Ok(tr(ctx, &format!("ok_{action}"), &args[1..]))

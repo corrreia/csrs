@@ -71,6 +71,15 @@ impl Course {
         true
     }
 
+    /// Writes the zone file after an admin's edit (`header`: its leading
+    /// comment) and uses the edited zones from now on: everyone's drawn-zone
+    /// state starts again.
+    pub fn save_zones(&mut self, ctx: &Ctx, header: &str) -> crate::Result<()> {
+        self.zones.refresh();
+        self.tracker.clear();
+        self.zones.save(&ctx.files(), header)
+    }
+
     /// The drawn zones player `slot` entered or left, now at `pos` (`None`:
     /// dead or gone, which leaves them all). Nothing on maps without drawn zones.
     pub fn box_events(&mut self, slot: i32, pos: Option<Vector>) -> Vec<ZoneEvent> {

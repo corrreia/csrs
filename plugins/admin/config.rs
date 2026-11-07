@@ -20,8 +20,11 @@ pub struct Config {
     /// Preset announcements for the Server tab (ids with an `announce_<id>`
     /// translation are translated; any other text is shown as written).
     pub announcements: Vec<String>,
-    /// Chat triggers a gagged player may still use for commands.
-    pub chat_triggers: Vec<String>,
+    /// No longer used: gagged players may still use the server's chat
+    /// triggers (core.toml `chat_trigger`, `silent_chat_trigger`). Still read,
+    /// so older files load.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_triggers: Option<Vec<String>>,
     /// Seconds between the "changing map" announcement and the change.
     pub map_change_delay_secs: u32,
     /// Seconds to show a map-vote result before starting its map-change countdown.
@@ -32,6 +35,8 @@ pub struct Config {
     pub announcement_secs: u32,
     /// Map vote length in seconds.
     pub vote_secs: u32,
+    /// Seconds a map vote stays open at least before it ends because everyone voted.
+    pub vote_min_secs: u32,
     /// Add a "keep the current map" option to map votes between several maps.
     pub vote_keep_option: bool,
     /// Actions kept in the audit log shown in the admin window.
@@ -54,30 +59,17 @@ impl Default for Config {
             comm_durations: ["10m", "30m", "1h", "1d", "7d", "perm"].map(String::from).to_vec(),
             default_comm_duration: "1h".into(),
             announcements: ["restart_soon", "last_round", "behave", "no_cheats"].map(String::from).to_vec(),
-            chat_triggers: vec!["!".into(), "/".into()],
+            chat_triggers: None,
             map_change_delay_secs: 7,
             vote_result_hold_secs: 4,
             disruptive_action_delay_secs: 5,
             announcement_secs: 6,
             vote_secs: 25,
+            vote_min_secs: 5,
             vote_keep_option: true,
             log_size: 200,
             log_file: true,
-            maps: [
-                "de_ancient",
-                "de_anubis",
-                "de_dust2",
-                "de_inferno",
-                "de_mirage",
-                "de_nuke",
-                "de_train",
-                "de_overpass",
-                "de_vertigo",
-                "cs_office",
-                "cs_italy",
-            ]
-            .map(PoolEntry::new)
-            .to_vec(),
+            maps: maps::DEFAULT_POOL.map(PoolEntry::new).to_vec(),
             map_list_hide: maps::DEFAULT_HIDE.map(String::from).to_vec(),
         }
     }

@@ -28,14 +28,6 @@ pub enum UiAct {
     Closed,
 }
 
-fn t(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(Some(p), key, args)
-}
-
-fn title(ctx: &Ctx, p: Player, action: &str) -> String {
-    t(ctx, p, &format!("action.{action}"), &[])
-}
-
 fn run(name: &str, args: &[&str]) -> ui::Action {
     act("bhop_ui", &UiAct::Run(name.to_string(), args.iter().map(|a| a.to_string()).collect()))
 }
@@ -48,39 +40,39 @@ pub fn has_kit(ctx: &Ctx, p: Player) -> bool {
 fn window(ctx: &Ctx, p: Player) -> Window {
     let cfg = config::get(ctx);
     let s = session(ctx);
-    let on_off = |b: bool| t(ctx, p, if b { "ui_on" } else { "ui_off" }, &[]);
+    let on_off = |b: bool| ctx.t(Some(p), if b { "ui_on" } else { "ui_off" }, &[]);
     let cap = if s.speed_cap > 0.0 { speed::units(s.speed_cap) } else { on_off(false) };
-    let mut w = Window::new(t(ctx, p, "ui_title", &[]))
-        .subtitle(t(ctx, p, "ui_subtitle", &[("auto", &on_off(s.auto_bhop)), ("cap", &cap)]))
+    let mut w = Window::new(ctx.t(Some(p), "ui_title", &[]))
+        .subtitle(ctx.t(Some(p), "ui_subtitle", &[("auto", &on_off(s.auto_bhop)), ("cap", &cap)]))
         .accent(Accent::Teal)
         .on_close(act("bhop_ui", &UiAct::Closed))
         .grid(
-            t(ctx, p, "ui_you", &[]),
+            ctx.t(Some(p), "ui_you", &[]),
             [
-                Cell::new(title(ctx, p, "speed")).active(speed::enabled(p, cfg.speedometer_default)).on_click(run("speed", &[])),
-                Cell::new(title(ctx, p, "speedreset")).on_click(run("speedreset", &[])),
+                Cell::new(csrs::action::title(ctx, p, "speed")).active(speed::enabled(p, cfg.speedometer_default)).on_click(run("speed", &[])),
+                Cell::new(csrs::action::title(ctx, p, "speedreset")).on_click(run("speedreset", &[])),
             ],
         );
     if p.has_permission("bhop.toggle") {
         w = w
             .grid(
-                t(ctx, p, "ui_server", &[]),
+                ctx.t(Some(p), "ui_server", &[]),
                 [
-                    Cell::new(title(ctx, p, "autobhop")).active(s.auto_bhop).on_click(run("autobhop", &[])),
-                    Cell::new(title(ctx, p, "bhoprespawn")).active(s.respawn).on_click(run("bhoprespawn", &[])),
-                    Cell::new(title(ctx, p, "nofall")).active(s.no_fall).on_click(run("nofall", &[])),
+                    Cell::new(csrs::action::title(ctx, p, "autobhop")).active(s.auto_bhop).on_click(run("autobhop", &[])),
+                    Cell::new(csrs::action::title(ctx, p, "bhoprespawn")).active(s.respawn).on_click(run("bhoprespawn", &[])),
+                    Cell::new(csrs::action::title(ctx, p, "nofall")).active(s.no_fall).on_click(run("nofall", &[])),
                 ],
             )
             .grid(
-                t(ctx, p, "ui_speed_cap", &[]),
+                ctx.t(Some(p), "ui_speed_cap", &[]),
                 CAP_PRESETS.map(|c| {
                     let label = if c == 0 { on_off(false) } else { c.to_string() };
                     Cell::new(label).active(s.speed_cap.round() as u32 == c).on_click(run("speedcap", &[&c.to_string()]))
                 }),
             )
-            .grid("", [Cell::new(title(ctx, p, "exitbhop")).danger().on_click(run("exitbhop", &[]))]);
+            .grid("", [Cell::new(csrs::action::title(ctx, p, "exitbhop")).danger().on_click(run("exitbhop", &[]))]);
     }
-    w.footer(t(ctx, p, "ui_footer", &[]))
+    w.footer(ctx.t(Some(p), "ui_footer", &[]))
 }
 
 fn set_open(p: Player, open: bool) {
@@ -128,7 +120,7 @@ pub fn redraw_all(ctx: &Ctx) {
 #[handler]
 fn bhop_window(ctx: &mut Ctx) {
     let Some(p) = ctx.caller().player() else { return };
-    if crate::active(ctx) {
+    if csrs::modes::is_on(ctx) {
         open(ctx, p);
     }
 }
@@ -147,7 +139,7 @@ fn bhop_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
             // The action's own permission check and parsing (as every surface).
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let close_it = csrs::action::run_in_window(ctx, p, &name, &args);
-            if crate::active(ctx) && !close_it {
+            if csrs::modes::is_on(ctx) && !close_it {
                 open(ctx, p);
             } else {
                 close(p);
@@ -161,13 +153,9 @@ fn bhop_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
 /// is off, one lit "Bhop" tile while it is on.
 #[menu_entries]
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
-    let name = t(ctx, p, "hub_bhop", &[]);
-    if !crate::active(ctx) {
-        // Not while another mode can't be interrupted (a match being played).
-        if csrs::modes::busy(ctx, &ctx.key()).is_some() {
-            return Vec::new();
-        }
-        return vec![MenuEntry::action(name, "bhop").id("bhop").subtitle(t(ctx, p, "hub_bhop_off", &[])).icon("exojump").mode().order(20)];
+    let name = ctx.t(Some(p), "hub_bhop", &[]);
+    if !csrs::modes::is_on(ctx) {
+        return vec![MenuEntry::action(name, "bhop").id("bhop").subtitle(ctx.t(Some(p), "hub_bhop_off", &[])).icon("exojump").mode().order(20)];
     }
     let tile = if has_kit(ctx, p) {
         MenuEntry::new(name, act("bhop_window", &())).permission("bhop.use")
@@ -175,7 +163,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         // No kit: the generated page of the bhop actions (chat menu).
         MenuEntry::group(name, "bhop")
     };
-    vec![tile.id("bhop").subtitle(t(ctx, p, "hub_bhop_on", &[])).icon("exojump").highlight(true).order(20)]
+    vec![tile.id("bhop").subtitle(ctx.t(Some(p), "hub_bhop_on", &[])).icon("exojump").highlight(true).order(20)]
 }
 
 #[cfg(test)]

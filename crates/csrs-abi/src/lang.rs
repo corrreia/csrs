@@ -2,6 +2,10 @@
 //! `brazilian`); translation files use either that name or the ISO code.
 //! The core translates its own words with these rules, the SDK a plugin's.
 
+/// Texts the core and the SDK both use, by language code (`lang/` next to
+/// this file); each side puts its own table on top.
+pub const SHARED: [(&str, &str); 2] = [("en", include_str!("lang/en.toml")), ("pt", include_str!("lang/pt.toml"))];
+
 /// The language when a player's is unknown (and for the console).
 pub const DEFAULT_LANGUAGE: &str = "english";
 
@@ -64,6 +68,17 @@ pub fn fill(template: &str, args: &[(&str, &str)]) -> String {
     out
 }
 
+/// The `{names}` a text fills in, colour tags left out, in order of appearance.
+pub fn placeholders(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for name in text.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p) {
+        if !crate::colors::is_tag(name) && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +98,21 @@ mod tests {
     fn fills_placeholders() {
         assert_eq!(fill("hi {name}, {n}", &[("name", "bob"), ("n", "3")]), "hi bob, 3");
         assert_eq!(fill("{missing}", &[]), "{missing}");
+        assert_eq!(placeholders("{green}{n} of {total}{default}, {n}"), ["n", "total"]);
+    }
+
+    #[test]
+    fn shared_texts_agree() {
+        let tables: Vec<(&str, std::collections::BTreeMap<String, String>)> = SHARED.iter().map(|(code, text)| (*code, toml::from_str(text).unwrap())).collect();
+        let (en, rest) = tables.split_first().unwrap();
+        for (code, t) in rest {
+            assert_eq!(en.1.keys().collect::<Vec<_>>(), t.keys().collect::<Vec<_>>(), "{code}");
+            for (k, v) in &en.1 {
+                assert_eq!(placeholders(v), placeholders(&t[k]), "{code}: {k}");
+            }
+        }
+        for key in [crate::actions::Refused::Unavailable.text_key(), crate::actions::Refused::Denied { permission: "" }.text_key()] {
+            assert!(en.1.contains_key(key), "{key}");
+        }
     }
 }

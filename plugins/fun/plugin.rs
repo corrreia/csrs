@@ -261,7 +261,7 @@ fn tell_targets(ctx: &Ctx, players: &[Player], action: &str) {
     let me = ctx.caller().player();
     let admin = ctx.caller().name();
     for p in players.iter().copied().filter(|p| Some(*p) != me) {
-        let what = ctx.t(Some(p), &format!("action.{action}"), &[]);
+        let what = csrs::action::title(ctx, p, action);
         ctx.tell(p, "by_admin", &[("name", &admin), ("action", &what)]);
     }
 }
@@ -361,7 +361,7 @@ fn bigheadkd(ctx: &mut Ctx, on: Option<bool>) -> Outcome {
     if let Err(e) = ctx.kv().set(K_KD, &on) {
         return Outcome::err(e.message());
     }
-    let who = ctx.caller().player().map(|p| p.name()).unwrap_or_else(|| "console".into());
+    let who = ctx.caller().name();
     ctx.announce(if on { "kd_on" } else { "kd_off" }, &[("name", &who)]);
     Outcome::ok(ctx.tr(if on { "kd_on" } else { "kd_off" }, &[("name", &who)]))
 }
@@ -697,7 +697,7 @@ fn mutator(ctx: &mut Ctx, on: bool) {
     let proxy = match ctx.kv().get::<u32>(K_RULES).and_then(Entity::from_handle) {
         Some(e) => e,
         None => {
-            let Some(e) = Entity::iter().find(|e| e.classname() == "cs_gamerules") else { return };
+            let Some(e) = ctx.entities_by_class(csrs::gamerules::PROXY_CLASS).into_iter().next() else { return };
             let _ = ctx.kv().set(K_RULES, &e.handle());
             e
         }

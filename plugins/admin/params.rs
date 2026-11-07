@@ -103,7 +103,7 @@ pub fn comm_lengths(ctx: &Ctx) -> Vec<Choice> {
 pub fn map_pool(ctx: &Ctx) -> Vec<Choice> {
     maps::pool(ctx)
         .into_iter()
-        .map(|m| Choice { label: maps::label(ctx, reader(ctx), &m), image: m.image(), value: m.id })
+        .map(|m| Choice { label: csrs::maps::label(ctx, reader(ctx), &m), image: m.image(), value: m.id })
         .collect()
 }
 

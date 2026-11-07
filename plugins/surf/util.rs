@@ -31,11 +31,6 @@ pub fn parse_track(ctx: &Ctx, s: Option<&str>) -> std::result::Result<Track, Str
     }
 }
 
-/// The player running a `player_only` action (csrs refuses anyone else before it runs).
-pub fn player(ctx: &Ctx) -> std::result::Result<Player, String> {
-    ctx.caller().player().ok_or_else(String::new)
-}
-
 #[cfg(test)]
 mod tests {
     #[test]

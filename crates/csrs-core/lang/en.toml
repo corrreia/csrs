@@ -56,13 +56,11 @@ notice_when_empty = "{what} when the server is empty: {reason}"
 restart_cancelled = "The planned restart was called off ({reason})."
 minutes = "{n} min"
 seconds = "{n} s"
-mode_busy = "{mode} is in progress and can't be stopped now."
 mode_replace_title = "Stop {mode}?"
 mode_replace_text = "{mode} is running. Stop it and switch to {this}?"
 mode_replace_button = "Stop {mode} and switch"
 mode_again = "Run {command} again within {seconds} seconds to do it."
 mode_again_api = "Send \"replace\": true to do it."
-mode_replaced_by = "{this} is starting"
 mode_stop_failed = "{mode} didn't stop."
 
 # Chat menus (the keys are the numbers).
@@ -75,8 +73,6 @@ team_t = "T"
 chat_command = "[csrs] {usage} — {title}"
 # Running an action that can't run.
 action_unknown = "{plugin} has no action '{action}'"
-action_unavailable = "'{action}' is not available here"
-action_denied = "you don't have access to '{action}' (needs {permission})"
 action_failed = "'{action}' failed (see the server log)"
 # A command that can't run.
 command_no_access = "[csrs] You don't have access to '{name}' (needs {permission})."

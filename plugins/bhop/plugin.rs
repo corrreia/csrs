@@ -80,10 +80,6 @@ impl Session {
     }
 }
 
-pub fn active(ctx: &Ctx) -> bool {
-    modes::is_on(ctx)
-}
-
 pub fn session(ctx: &Ctx) -> Session {
     ctx.kv().get(K_SESSION).unwrap_or_else(|| Session::from_settings(&config::get(ctx)))
 }
@@ -133,7 +129,7 @@ fn enter(ctx: &Ctx) {
 
 /// Leaves bhop mode (exit cfg). Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return false;
     }
     if let Err(e) = modes::set_on(ctx, false) {
@@ -155,7 +151,7 @@ fn leave(ctx: &Ctx) -> bool {
 /// Runs the speedometer update while it is needed, at the configured rate.
 fn ensure_timer(ctx: &Ctx) {
     let cfg = config::get(ctx);
-    let want = (active(ctx) || cfg.speedometer_outside_mode).then(|| cfg.update_interval_ms.max(50));
+    let want = (modes::is_on(ctx) || cfg.speedometer_outside_mode).then(|| cfg.update_interval_ms.max(50));
     let have: Option<(TimerId, u64)> = ctx.kv().get(K_TIMER);
     if have.map(|h| h.1) == want {
         return;
@@ -193,7 +189,7 @@ fn labels(ctx: &Ctx, p: Player) -> speedo::Labels {
 #[handler]
 fn bhop_tick(ctx: &mut Ctx) {
     let cfg = config::get(ctx);
-    let on = active(ctx);
+    let on = modes::is_on(ctx);
     if !on && !cfg.speedometer_outside_mode {
         ensure_timer(ctx);
         return;
@@ -226,22 +222,18 @@ fn bhop_tick(ctx: &mut Ctx) {
 // ---------------------------------------------------------------------------
 
 fn is_off(ctx: &Ctx) -> bool {
-    !active(ctx)
+    !modes::is_on(ctx)
 }
 
 fn speedometer_available(ctx: &Ctx) -> bool {
-    active(ctx) || config::get(ctx).speedometer_outside_mode
-}
-
-fn require_active(ctx: &Ctx) -> Result<()> {
-    if active(ctx) { Ok(()) } else { Err(ctx.tr("err_not_active", &[]).into()) }
+    modes::is_on(ctx) || config::get(ctx).speedometer_outside_mode
 }
 
 /// Start bunny hop mode for everyone: auto bhop, air strafing, no stamina, speedometer.
 #[action(mode, group = "bhop", permission = "bhop.toggle", image = "i-exojump", order = 1, when = "is_off",
          title = "Start bhop", confirm = "Start bunny hop mode for everyone?")]
 fn bhop(ctx: &mut Ctx) -> Result<String> {
-    if active(ctx) {
+    if modes::is_on(ctx) {
         return Err(ctx.tr("err_already_active", &[]).into());
     }
     enter(ctx);
@@ -252,7 +244,7 @@ fn bhop(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Leave bunny hop mode and restore the normal server settings.
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-exit", order = 2, danger, when = "active",
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-exit", order = 2, danger, when = "modes::is_on",
          title = "Exit bhop", confirm = "Turn bunny hop mode off for everyone?")]
 fn exitbhop(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {
@@ -267,7 +259,7 @@ fn exitbhop(ctx: &mut Ctx) -> Result<String> {
 #[action(group = "bhop", permission = "bhop.use", image = "i-settings_sliders", order = 3, player_only,
          aliases = "speedo,speedometer", when = "speedometer_available", title = "Speedometer")]
 fn speed(ctx: &mut Ctx, #[param(title = "On")] on: Option<bool>) -> Result<String> {
-    let p = ctx.caller().player().ok_or_else(|| Error::msg(""))?;
+    let p = ctx.caller().player_only();
     if !speedometer_available(ctx) {
         return Err(ctx.tr("err_not_active", &[]).into());
     }
@@ -281,14 +273,14 @@ fn speed(ctx: &mut Ctx, #[param(title = "On")] on: Option<bool>) -> Result<Strin
 #[action(group = "bhop", permission = "bhop.use", image = "i-refresh", order = 4, player_only,
          aliases = "sr", when = "speedometer_available", title = "Reset best speed")]
 fn speedreset(ctx: &mut Ctx) -> Result<String> {
-    let p = ctx.caller().player().ok_or_else(|| Error::msg(""))?;
+    let p = ctx.caller().player_only();
     speedo::reset(p);
     Ok(ctx.tr("msg_speedo_reset", &[]))
 }
 
 /// Changes one switch of the running mode and tells everyone.
 fn switch(ctx: &Ctx, key: &str, on: Option<bool>, get: fn(&Session) -> bool, set: fn(&mut Session, bool)) -> Result<String> {
-    require_active(ctx)?;
+    modes::require_on(ctx, || ctx.tr("err_not_active", &[]))?;
     let mut s = session(ctx);
     let on = on.unwrap_or(!get(&s));
     set(&mut s, on);
@@ -303,27 +295,27 @@ fn switch(ctx: &Ctx, key: &str, on: Option<bool>, get: fn(&Session) -> bool, set
 }
 
 /// Turn auto bunny hopping (hold jump) on or off for everyone.
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-exojump", order = 5, when = "active", title = "Auto bhop")]
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-exojump", order = 5, when = "modes::is_on", title = "Auto bhop")]
 fn autobhop(ctx: &mut Ctx, #[param(title = "On")] on: Option<bool>) -> Result<String> {
     switch(ctx, "msg_autobhop", on, |s| s.auto_bhop, |s, v| s.auto_bhop = v)
 }
 
 /// Turn respawning right after death on or off.
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-refresh", order = 6, when = "active", title = "Respawn on death")]
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-refresh", order = 6, when = "modes::is_on", title = "Respawn on death")]
 fn bhoprespawn(ctx: &mut Ctx, #[param(title = "On")] on: Option<bool>) -> Result<String> {
     switch(ctx, "msg_respawn", on, |s| s.respawn, |s, v| s.respawn = v)
 }
 
 /// Turn fall damage off or on again.
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-settings", order = 7, when = "active", title = "No fall damage")]
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-settings", order = 7, when = "modes::is_on", title = "No fall damage")]
 fn nofall(ctx: &mut Ctx, #[param(title = "On")] on: Option<bool>) -> Result<String> {
     switch(ctx, "msg_nofall", on, |s| s.no_fall, |s, v| s.no_fall = v)
 }
 
 /// Cap everyone's horizontal speed (0 = no cap).
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-settings_sliders", order = 8, when = "active", title = "Speed cap")]
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-settings_sliders", order = 8, when = "modes::is_on", title = "Speed cap")]
 fn speedcap(ctx: &mut Ctx, #[param(title = "Units per second", presets_from = "crate::ui::cap_presets", min = 0, max = 100000)] cap: u32) -> Result<String> {
-    require_active(ctx)?;
+    modes::require_on(ctx, || ctx.tr("err_not_active", &[]))?;
     let mut s = session(ctx);
     s.speed_cap = cap as f32;
     set_session(ctx, &s);
@@ -338,8 +330,8 @@ fn speedcap(ctx: &mut Ctx, #[param(title = "Units per second", presets_from = "c
 #[action(group = "bhop", permission = "bhop.use", image = "i-menu", order = 9, player_only, aliases = "bm",
          hidden = "ui,api", title = "Bhop window")]
 fn bhopmenu(ctx: &mut Ctx) -> Result<String> {
-    let p = ctx.caller().player().ok_or_else(|| Error::msg(""))?;
-    require_active(ctx)?;
+    let p = ctx.caller().player_only();
+    modes::require_on(ctx, || ctx.tr("err_not_active", &[]))?;
     if !ui::has_kit(ctx, p) {
         return Ok(ctx.tr("msg_help", &[]));
     }
@@ -354,7 +346,7 @@ fn bhopmenu(ctx: &mut Ctx) -> Result<String> {
 #[event]
 fn on_jump(ctx: &mut Ctx, ev: events::EventPlayerJump) -> Result<()> {
     let Some(p) = ev.userid() else { return Ok(()) };
-    let on = active(ctx);
+    let on = modes::is_on(ctx);
     if !on && !config::get(ctx).speedometer_outside_mode {
         return Ok(());
     }
@@ -373,7 +365,7 @@ fn on_jump(ctx: &mut Ctx, ev: events::EventPlayerJump) -> Result<()> {
 #[handler]
 fn bhop_cap(ctx: &mut Ctx, slot: i32) {
     let cap = session(ctx).speed_cap;
-    if !active(ctx) || cap <= 0.0 {
+    if !modes::is_on(ctx) || cap <= 0.0 {
         return;
     }
     game::enforce_cap(Player::from_slot(slot), cap);
@@ -406,33 +398,28 @@ fn bhop_reapply(ctx: &mut Ctx) {
 /// `bhop::mode_active(()) -> bool`: is bhop mode on?
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 /// `bhop::mode_busy(()) -> bool`: only with `protect_mode` on (free roam
 /// loses nothing when it ends).
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(active(ctx) && config::get(ctx).protect_mode)
+    Ok(modes::is_on(ctx) && config::get(ctx).protect_mode)
 }
 
 /// `bhop::mode_stop(reason) -> bool`: another mode is starting; ends bhop
 /// mode unless it is protected. True if bhop mode is off afterwards.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return Ok(true);
     }
     if config::get(ctx).protect_mode {
         return Ok(false);
     }
     leave(ctx);
-    let reason = reason.trim();
-    if reason.is_empty() {
-        ctx.announce("msg_off_other", &[]);
-    } else {
-        ctx.announce("msg_off_reason", &[("reason", reason)]);
-    }
+    ctx.announce("msg_off_reason", &[("reason", reason.trim())]);
     Ok(true)
 }
 
@@ -468,12 +455,7 @@ mod tests {
             let name = c.split(' ').next().unwrap();
             assert!(exit.iter().any(|l| l.starts_with(&format!("{name} "))), "exit cfg doesn't reset {name}");
         }
-        for l in &enter {
-            let name = l.split(' ').next().unwrap();
-            if !["mp_warmup_end", "mp_restartgame"].contains(&name) {
-                assert!(exit.iter().any(|e| e.split(' ').next() == Some(name)), "exit cfg doesn't reset {name}");
-            }
-        }
+        assert_eq!(csrs::cfgfile::not_restored(&[super::DEFAULT_ENTER], super::DEFAULT_EXIT, &["mp_restartgame"]), Vec::<String>::new());
     }
 
     #[test]
@@ -569,14 +551,14 @@ mod tests {
         let admin = started(&t);
         assert!(!t.run(|ctx| super::mode_busy(ctx, ()).unwrap()), "free roam is never busy by default");
         assert!(t.run(|ctx| super::mode_stop(ctx, "retakes starting".into()).unwrap()));
-        assert!(!t.run(|ctx| super::active(ctx)));
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
         assert!(t.printed_to(admin).iter().any(|l| l.contains("retakes starting")));
         // Protected: other modes can't replace it.
         t.set_convar("crs_bhop_protect_mode", "1");
         t.action(admin, "bhop", &[]);
         assert!(t.run(|ctx| super::mode_busy(ctx, ()).unwrap()));
         assert!(!t.run(|ctx| super::mode_stop(ctx, "x".into()).unwrap()));
-        assert!(t.run(|ctx| super::active(ctx)));
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
     }
 
     #[test]
@@ -588,6 +570,6 @@ mod tests {
         t.advance(4.0);
         let after = t.server_commands();
         assert!(after[before..].iter().any(|l| l == "sv_enablebunnyhopping 1"), "{:?}", &after[before..]);
-        assert!(t.run(|ctx| super::active(ctx)));
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
     }
 }

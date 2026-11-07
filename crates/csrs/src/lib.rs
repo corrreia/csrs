@@ -264,8 +264,7 @@ pub struct Transmit {
     pub(crate) list: *const TransmitList,
 }
 
-/// Entity indexes a transmit bit set covers (`CBitVec<16384>`, see `TransmitList`).
-const TRANSMIT_ENTITIES: i32 = 16384;
+const TRANSMIT_ENTITIES: i32 = csrs_abi::TRANSMIT_ENTITIES as i32;
 
 /// One player's visibility set for this tick.
 pub struct Visibility {
@@ -739,7 +738,6 @@ impl Player {
     }
 }
 
-/// Who ran a command.
 /// Why a target pattern found nobody ([`Ctx::find_targets`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetError {
@@ -749,6 +747,7 @@ pub enum TargetError {
     Immune,
 }
 
+/// Who ran a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Caller {
     Console,
@@ -761,6 +760,14 @@ impl Caller {
             Caller::Player(p) => Some(*p),
             Caller::Console => None,
         }
+    }
+    /// The player who runs a `#[action(player_only)]`: csrs refuses everyone
+    /// else before the action runs.
+    ///
+    /// # Panics
+    /// Called from the console (an action that isn't `player_only`).
+    pub fn player_only(&self) -> Player {
+        self.player().expect("Caller::player_only in an action that isn't player_only")
     }
     pub fn has_permission(&self, node: &str) -> bool {
         match self {
@@ -996,13 +1003,17 @@ impl<'a> Ctx<'a> {
         let p = Player::from_slot(slot);
         p.is_connected().then_some(p)
     }
+    /// The connected human with this SteamID64 (none for 0).
+    pub fn player_by_steamid(&self, steamid: u64) -> Option<Player> {
+        (steamid != 0).then(|| self.players().find(|p| !p.is_bot() && p.steamid() == steamid)).flatten()
+    }
     /// Resolves a target pattern: `@all`, `@bots`, `@humans`, `@alive`, `@dead`,
     /// `@ct`, `@t`, `@me`, `#<slot>`, or part of a name. Players the caller
     /// cannot target (immunity) are filtered out.
     pub fn targets(&self, pattern: &str) -> Result<Vec<Player>> {
         self.find_targets(pattern).map_err(|e| match e {
-            TargetError::NoMatch => Error(format!("no player matches '{pattern}'")),
-            TargetError::Immune => Error(format!("you can't target '{pattern}' (immunity)")),
+            TargetError::NoMatch => Error(self.tr("targets_no_match", &[("pattern", pattern)])),
+            TargetError::Immune => Error(self.tr("targets_immune", &[("pattern", pattern)])),
         })
     }
     /// [`Ctx::targets`], saying why nobody was found (for the plugin's own text).
@@ -1090,6 +1101,31 @@ impl<'a> Ctx<'a> {
     }
     pub fn cancel(&self, id: TimerId) -> bool {
         unsafe { (host().cancel)(private::plugin_id(), id.0) }
+    }
+    /// Keeps a timer under `key` in [`Ctx::kv`], so it can be found again
+    /// after a hot reload, replacing (cancelling) the one kept there before:
+    /// `ctx.keep_timer("hints", ctx.schedule_every(every, "hint", &()))`.
+    /// When it can't be kept it is cancelled at once (it could never be
+    /// stopped).
+    pub fn keep_timer(&self, key: &str, timer: Result<TimerId>) -> Result<TimerId> {
+        self.cancel_kept_timer(key);
+        let id = timer?;
+        if let Err(e) = self.kv().set(key, &id) {
+            self.cancel(id);
+            return Err(e);
+        }
+        Ok(id)
+    }
+    /// The timer kept under `key` ([`Ctx::keep_timer`]).
+    pub fn kept_timer(&self, key: &str) -> Option<TimerId> {
+        self.kv().get(key)
+    }
+    /// Cancels the timer kept under `key` ([`Ctx::keep_timer`]); true if there was one.
+    pub fn cancel_kept_timer(&self, key: &str) -> bool {
+        let Some(id) = self.kept_timer(key) else { return false };
+        self.cancel(id);
+        self.kv().remove(key);
+        true
     }
     /// Queues a named handler for the next frame.
     pub fn post<P: Serialize>(&self, handler: &str, payload: &P) -> Result<()> {
@@ -1224,6 +1260,13 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// The server's chat command triggers: (public, silent), `("!", "/")` by
+    /// default (the core's `chat_trigger` and `silent_chat_trigger`).
+    pub fn chat_triggers(&self) -> (String, String) {
+        let trigger = |silent| private::read_string(|sink, ud| unsafe { (host().chat_trigger)(silent, sink, ud) });
+        (trigger(false), trigger(true))
+    }
+
     // --- translations ---
     /// This plugin's folder (folder plugins) or data dir (single-file plugins).
     pub fn plugin_dir(&self) -> std::path::PathBuf {
@@ -1232,9 +1275,9 @@ impl<'a> Ctx<'a> {
     /// This plugin's id: its file or folder name in `plugins/` (it names the
     /// plugin's console variables, `crs_<id>_<setting>`, and its events).
     pub fn key(&self) -> String {
-        private::read_string(|sink, ud| unsafe { (host().plugin_key)(private::plugin_id(), sink, ud) })
+        private::plugin_key()
     }
-    /// Translated text for a player (or the server language for the console)
+    /// Translated text for a player (English for the console)
     /// from `lang/<language>.toml|json`, with `{name}` args filled in.
     pub fn t(&self, player: Option<Player>, key: &str, args: &[(&str, &str)]) -> String {
         let lang = player.map(|p| p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| i18n::DEFAULT_LANGUAGE.into());
@@ -1243,13 +1286,12 @@ impl<'a> Ctx<'a> {
         i18n::format(&template, args)
     }
     /// Sends each player their own translation of `key` in chat.
+    #[deprecated(note = "use `announce`, which skips bots")]
     pub fn print_all_t(&self, key: &str, args: &[(&str, &str)]) {
-        for p in self.players() {
-            p.print_chat(self.t(Some(p), key, args));
-        }
+        self.announce(key, args);
     }
     /// [`Ctx::t`] in the language of whoever runs the current command,
-    /// action or click (the server's for the console).
+    /// action or click (English for the console).
     pub fn tr(&self, key: &str, args: &[(&str, &str)]) -> String {
         self.t(self.caller().player(), key, args)
     }

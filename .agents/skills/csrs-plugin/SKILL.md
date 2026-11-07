@@ -41,9 +41,9 @@ the primitives you use. This file is the map and the rules.
 | `#[handler]` | named targets for timers, menu or UI clicks and `ctx.post` | "Handlers" |
 | state | `ctx.kv()` (survives reloads), `ctx.store()` (disk, journaled, survives crashes), `player.data()` (until disconnect), `ctx.files()` (own folder, atomic writes) | "State" |
 | settings | `#[derive(Serialize, Deserialize, Config)] #[serde(default)]` struct, doc comment on every field; `ctx.config::<T>()` (cached, cheap), `ctx.config_or_default::<T>()` where defaults will do; every plain field is also `crs_<plugin>_<field>` for server.cfg; `#[config(secret)]` for tokens; `#[on_config_change]` | "Settings" |
-| timers | `ctx.schedule_in` / `schedule_every` with a handler **name** and a payload; they survive reloads | "State" |
+| timers | `ctx.schedule_in` / `schedule_every` with a handler **name** and a payload; they survive reloads; `ctx.keep_timer(key, ..)` / `cancel_kept_timer(key)` for one you stop later | "State" |
 | plugin-to-plugin | `#[export] fn x(ctx, req) -> Result<R>` and `ctx.call::<Req, R>("other", "x", &req)`, which fails quietly when the other plugin is missing. Declare it as an optional dependency | "ConVars and plugin-to-plugin calls" |
-| game modes | `#[action(mode)]`, the `mode_active` / `mode_busy` / `mode_stop` exports, `csrs::modes::take_over` / `active`; the lifecycle helpers `modes::{is_on, set_on, map_started, reapplying, unloading_while_on}`; `MenuEntry::mode()` | "The `!menu` hub", "Shared building blocks" |
+| game modes | `#[action(mode)]`, the `mode_active` / `mode_busy` / `mode_stop` exports, `csrs::modes::take_over` / `active`; the lifecycle helpers `modes::{is_on, set_on, require_on, map_started, reapplying, map_ready, on_map, unloading_while_on}`; `MenuEntry::mode()` (hidden while another mode is busy) | "The `!menu` hub", "Shared building blocks" |
 | shared building blocks | `csrs::{cfgfile, weapons, spawns, teams, bombmode, timer, grenades, maps, rng, pawns, gamerules, mapfile, glob, respawn, stats}`: use them instead of writing your own; layer plugins `ranks` (stats, ratings) and `rtv` (votes) for shared state | "Shared building blocks" |
 | translations | `lang/en.toml` + `lang/pt.toml`, `ctx.t(Some(p), "key", &[("name", v)])`, `ctx.tr` (the caller's language), `ctx.tell` / `announce` / `announce_except` (humans, each in their language), colour tags `{green}` | "Menus, translations, colours" |
 | the supervisor | `ctx.server().start()` (why this process started, including after a crash), `hold` / `release` (no planned restart mid-match), `restart(When::Empty, ..)`, `#[on_restart_notice]`, `ctx.events().publish(kind, json)` (extensions see `<plugin>.<kind>`) | "The server: restarts, holds, notices, events" |
@@ -78,7 +78,8 @@ the primitives you use. This file is the map and the rules.
   `mode_busy` and `mode_stop(reason)` and marks its start action
   `#[action(mode)]`: the core asks the person before stopping another
   running mode, and refuses while it's busy. Auto-starts (on the mode's
-  maps) use `csrs::modes::take_over(ctx, "<key>", reason)`.
+  maps) use `csrs::modes::map_ready` and `on_map`, which call
+  `csrs::modes::take_over(ctx)`.
 - **Short command names for modes.** `!r`, `!cp`, `!guns`, `!top`: several
   mode plugins may share a name and the running mode gets it, so use the
   names players know instead of prefixing them.

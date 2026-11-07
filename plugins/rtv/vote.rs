@@ -13,9 +13,8 @@
 //! a running vote.
 
 use csrs::prelude::*;
-use csrs::rng::Rng;
-use csrs::ui::{self, Accent, Banner};
-use csrs::vote::{Ballot, Card, Decision, Tie};
+use csrs::ui;
+use csrs::vote::{Ballot, Card, Decision, ResultLines, Tie};
 
 const K_VOTE: &str = "vote.current";
 const K_RUNOFF: &str = "vote.runoff";
@@ -172,13 +171,9 @@ fn save(ctx: &Ctx, v: &Vote) {
     }
 }
 
-fn humans(ctx: &Ctx) -> Vec<Player> {
-    ctx.players().filter(|p| !p.is_bot()).collect()
-}
-
-fn min_open_secs(ctx: &Ctx, v: &Vote) -> u32 {
-    let duration = (v.ballot.ends - v.ballot.started).max(0.0) as u32;
-    if duration < 3 { duration } else { crate::cfg(ctx).vote_min_secs.clamp(3, duration) }
+/// The vote ended: time up, or everyone voted (unless it runs its full time).
+fn over(ctx: &Ctx, v: &Vote) -> bool {
+    v.ballot.over(ctx, crate::cfg(ctx).vote_min_secs, v.req.full_time)
 }
 
 /// The question for one reader.
@@ -233,18 +228,17 @@ fn begin(ctx: &Ctx, req: Request, runoff: bool) {
     let v = Vote { req, ballot, runoff };
     save(ctx, &v);
     info!("vote '{}' started: {:?}", v.req.tag, v.req.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>());
-    for p in humans(ctx) {
+    let key = match (runoff, v.req.by.is_empty()) {
+        (true, _) => "vote_started_runoff",
+        (false, true) => "vote_started",
+        (false, false) => "vote_started_by",
+    };
+    let tell = |p: Player| {
         let list: Vec<String> = v.req.options.iter().enumerate().map(|(i, o)| format!("{}. {}", i + 1, label(ctx, Some(p), o))).collect();
-        let q = title(ctx, Some(p), &v.req);
-        let key = match (runoff, v.req.by.is_empty()) {
-            (true, _) => "vote_started_runoff",
-            (false, true) => "vote_started",
-            (false, false) => "vote_started_by",
-        };
-        ctx.tell(p, key, &[("title", &q), ("secs", &secs.to_string()), ("by", &v.req.by)]);
+        ctx.tell(p, key, &[("title", &title(ctx, Some(p), &v.req)), ("secs", &secs.to_string()), ("by", &v.req.by)]);
         ctx.tell(p, "vote_options", &[("list", &list.join("  "))]);
-        card(ctx, p, &v).show(ctx, p, &v.ballot);
-    }
+    };
+    csrs::vote::announce_open(ctx, &v.ballot, tell, |p| card(ctx, p, &v));
 }
 
 /// Shows the running vote again to one player (so they can change their vote).
@@ -264,7 +258,7 @@ pub fn cast(ctx: &Ctx, p: Player, idx: usize) -> Result<String, String> {
         return Err(ctx.t(Some(p), "vote_none", &[]));
     }
     save(ctx, &v);
-    if !v.req.full_time && v.ballot.everyone_voted(ctx, min_open_secs(ctx, &v)) {
+    if over(ctx, &v) {
         finish(ctx, v);
     } else {
         csrs::vote::refresh(ctx, &v.ballot, |q| card(ctx, q, &v));
@@ -289,7 +283,7 @@ fn on_vote_click(ctx: &mut Ctx, idx: usize) {
 #[handler]
 fn on_vote_tick(ctx: &mut Ctx) {
     let Some(v) = active(ctx) else { return };
-    if v.ballot.time_up(ctx) || (!v.req.full_time && v.ballot.everyone_voted(ctx, min_open_secs(ctx, &v))) {
+    if over(ctx, &v) {
         finish(ctx, v);
         return;
     }
@@ -302,27 +296,20 @@ fn clear(ctx: &Ctx, v: &Vote) {
 }
 
 fn finish(ctx: &Ctx, v: Vote) {
-    clear(ctx, &v);
-    let counts = v.ballot.counts(ctx);
-    let total: usize = counts.iter().sum();
-    let decision = csrs::vote::decide(&counts, Tie::parse(&v.req.tie), !v.runoff, &mut Rng::from_time());
-    info!("vote '{}' over: {decision:?} (counts {counts:?})", v.req.tag);
-    let (outcome, idx) = match decision {
+    ctx.kv().remove(K_VOTE);
+    let tally = csrs::vote::close_and_count(ctx, &v.ballot, Tie::parse(&v.req.tie), !v.runoff);
+    let (counts, total) = (&tally.counts, tally.total);
+    info!("vote '{}' over: {:?} (counts {counts:?})", v.req.tag, tally.decision);
+    let (outcome, idx) = match &tally.decision {
         Decision::Runoff(tied) => {
             let mut req = v.req.clone();
             req.options = tied.iter().map(|i| v.req.options[*i].clone()).collect();
             let pause = crate::cfg(ctx).runoff_pause_secs.clamp(3, 30);
-            for p in humans(ctx) {
-                let list: Vec<String> = req.options.iter().map(|o| label(ctx, Some(p), o)).collect();
-                ctx.tell(p, "vote_tie_runoff", &[("list", &list.join(", ")), ("secs", &pause.to_string())]);
-                if ui::enabled(p) {
-                    Banner::new(ctx.t(Some(p), "ui_vote_tie", &[]))
-                        .subtitle(ctx.t(Some(p), "ui_vote_runoff_in", &[("list", &list.join(", ")), ("secs", &pause.to_string())]))
-                        .accent(Accent::Gold)
-                        .secs(pause as f32)
-                        .show(p);
-                }
-            }
+            csrs::vote::announce_result(ctx, pause, |p| {
+                let list = req.options.iter().map(|o| label(ctx, Some(p), o)).collect::<Vec<_>>().join(", ");
+                let args = [("list", list.as_str()), ("secs", &pause.to_string())];
+                ResultLines { chat: ctx.t(Some(p), "vote_tie_runoff", &args), banner: ctx.t(Some(p), "ui_vote_tie", &[]), banner_sub: ctx.t(Some(p), "ui_vote_runoff_in", &args) }
+            });
             match ctx.schedule_in_map(Duration::from_secs(u64::from(pause)), "begin_vote_runoff", &req) {
                 Ok(timer) => {
                     let pending = PendingRunoff { timer: timer.0, tag: req.tag.clone(), notify: req.notify.clone() };
@@ -335,26 +322,23 @@ fn finish(ctx: &Ctx, v: Vote) {
             return;
         }
         Decision::NoVotes => ("no_votes", None),
-        Decision::Winner(i) => ("won", Some(i)),
-        Decision::RandomTie(i) => ("tie_random", Some(i)),
+        Decision::Winner(i) => ("won", Some(*i)),
+        Decision::RandomTie(i) => ("tie_random", Some(*i)),
     };
     let won = idx.map(|i| v.req.options[i].clone());
-    let votes = idx.map(|i| counts[i]).unwrap_or(0);
+    let votes = tally.votes();
     let hold = crate::cfg(ctx).result_hold_secs.clamp(3, 30);
-    for p in humans(ctx) {
+    let key = match outcome {
+        "won" => "vote_won",
+        "tie_random" => "vote_won_tie",
+        _ => "vote_no_votes",
+    };
+    csrs::vote::announce_result(ctx, hold, |p| {
         let name = won.as_ref().map(|o| label(ctx, Some(p), o)).unwrap_or_default();
         let args = [("option", name.as_str()), ("votes", &votes.to_string()), ("total", &total.to_string())];
-        let key = match outcome {
-            "won" => "vote_won",
-            "tie_random" => "vote_won_tie",
-            _ => "vote_no_votes",
-        };
-        ctx.tell(p, key, &args);
-        if ui::enabled(p) {
-            let banner = if won.is_some() { name.clone() } else { ctx.t(Some(p), "ui_vote_no_votes", &[]) };
-            Banner::new(banner).subtitle(ctx.t(Some(p), "ui_vote_count", &args)).accent(Accent::Gold).secs(hold as f32).show(p);
-        }
-    }
+        let banner = if won.is_some() { name.clone() } else { ctx.t(Some(p), "ui_vote_no_votes", &[]) };
+        ResultLines { chat: ctx.t(Some(p), key, &args), banner, banner_sub: ctx.t(Some(p), "ui_vote_count", &args) }
+    });
     let result = VoteResult {
         tag: v.req.tag.clone(),
         outcome: outcome.into(),
@@ -362,7 +346,7 @@ fn finish(ctx: &Ctx, v: Vote) {
         label: won.map(|o| o.label).unwrap_or_default(),
         votes,
         total,
-        counts: v.req.options.iter().zip(&counts).map(|(o, c)| (o.id.clone(), *c)).collect(),
+        counts: v.req.options.iter().zip(counts).map(|(o, c)| (o.id.clone(), *c)).collect(),
     };
     let job = Delivery { notify: v.req.notify.clone(), result };
     match ctx.schedule_in_map(Duration::from_secs(u64::from(hold)), "deliver_vote_result", &job) {

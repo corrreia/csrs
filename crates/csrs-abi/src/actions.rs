@@ -71,6 +71,46 @@ pub const SURFACE_CHAT: &str = "chat";
 pub const SURFACE_UI: &str = "ui";
 pub const SURFACE_API: &str = "api";
 
+/// Why an action is refused before it runs. The core and the SDK
+/// (`action::run_action`) check in the same order ([`check`]), then the game
+/// mode gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused<'a> {
+    /// It is hidden on the surface it was run from.
+    Unavailable,
+    /// The caller lacks its permission.
+    Denied { permission: &'a str },
+}
+
+impl<'a> Refused<'a> {
+    /// The key of its text in [`crate::lang::SHARED`].
+    pub fn text_key(&self) -> &'static str {
+        match self {
+            Refused::Unavailable => "action_unavailable",
+            Refused::Denied { .. } => "action_denied",
+        }
+    }
+    /// The placeholders of its text, for `action`.
+    pub fn args(&self, action: &'a str) -> Vec<(&'static str, &'a str)> {
+        match *self {
+            Refused::Unavailable => vec![("action", action)],
+            Refused::Denied { permission } => vec![("action", action), ("permission", permission)],
+        }
+    }
+}
+
+/// The checks before an action runs: the surface (`hidden`), then the
+/// permission (`allowed`: the caller has `spec.permission`).
+pub fn check<'a>(spec: &'a ActionSpec, surface: &str, allowed: bool) -> Result<(), Refused<'a>> {
+    if spec.hidden_on(surface) {
+        return Err(Refused::Unavailable);
+    }
+    if !allowed {
+        return Err(Refused::Denied { permission: &spec.permission });
+    }
+    Ok(())
+}
+
 /// A parameter kind: decides parsing everywhere, the UI picker and the API schema.
 pub mod kind {
     /// One online player (`#slot`, name, `@me`).
@@ -286,4 +326,18 @@ pub struct Outcome {
     /// In the UI: close the window afterwards instead of returning to the page
     /// it was started from (e.g. after a teleport).
     pub close: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_before_permission() {
+        let spec = ActionSpec { name: "kick".into(), permission: "admin.kick".into(), hidden: vec![SURFACE_API.into()], ..Default::default() };
+        assert_eq!(check(&spec, SURFACE_API, false), Err(Refused::Unavailable));
+        assert_eq!(check(&spec, SURFACE_UI, false), Err(Refused::Denied { permission: "admin.kick" }));
+        assert_eq!(check(&spec, SURFACE_UI, true), Ok(()));
+        assert_eq!(Refused::Denied { permission: "admin.kick" }.args("kick"), [("action", "kick"), ("permission", "admin.kick")]);
+    }
 }

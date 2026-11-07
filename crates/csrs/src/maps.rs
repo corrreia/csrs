@@ -50,6 +50,10 @@ const PREFIXES: [&str; 8] = ["de_", "cs_", "ar_", "dz_", "gd_", "aim_", "awp_", 
 /// (`*` matches any run of characters, see [`glob`]).
 pub const DEFAULT_HIDE: [&str; 4] = ["*_vanity", "workshop_preview_*", "graphics_settings", "lobby_mapveto"];
 
+/// The active duty maps and two classics: a default pool for a plugin that
+/// changes maps (`DEFAULT_POOL.map(PoolEntry::new).to_vec()`).
+pub const DEFAULT_POOL: [&str; 11] = ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train", "de_overpass", "de_vertigo", "cs_office", "cs_italy"];
+
 /// A map the server can load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Map {
@@ -167,6 +171,37 @@ pub fn change_command(id: &str) -> Option<String> {
         return None;
     }
     Some(if is_workshop(id) { format!("host_workshop_map {id}") } else { format!("changelevel {id}") })
+}
+
+/// A map's title for `reader`: its own, or "Workshop map <id>" in their
+/// language (the SDK's `map_workshop` text).
+pub fn label(ctx: &Ctx, reader: Option<crate::Player>, m: &Map) -> String {
+    if m.has_own_title() { m.title.clone() } else { ctx.t(reader, "map_workshop", &[("id", &m.id)]) }
+}
+
+/// Tells every human the map changes to `id` in `delay` seconds (a chat line,
+/// and a banner with the UI kit; `title`: the map's name for each), then runs
+/// the plugin's `#[handler] fn <handler>(ctx, id: String)`, which calls
+/// [`change_to`]. The timer goes with the map: if the map changes first, it
+/// doesn't run on the next one. Fails if `id` isn't a map or the timer can't
+/// be set.
+pub fn announce_change(ctx: &Ctx, id: &str, delay: u32, title: impl Fn(crate::Player) -> String, handler: &str) -> crate::Result<()> {
+    if change_command(id).is_none() {
+        return Err(crate::Error::msg(format!("not a map: {id}")));
+    }
+    for p in ctx.players().filter(|p| !p.is_bot()) {
+        let name = title(p);
+        ctx.tell(p, "map_changing", &[("map", &name), ("secs", &delay.to_string())]);
+        if crate::ui::enabled(p) {
+            crate::ui::Banner::new(ctx.t(Some(p), "map_changing_title", &[])).subtitle(name).accent(crate::ui::Accent::Gold).secs(delay.max(2) as f32).show(p);
+        }
+    }
+    ctx.schedule_in_map(std::time::Duration::from_secs(u64::from(delay)), handler, &id.to_string()).map(|_| ())
+}
+
+/// Changes to the map `id` now ([`change_command`]); false if it isn't a map.
+pub fn change_to(ctx: &Ctx, id: &str) -> bool {
+    change_command(id).map(|cmd| ctx.server_command(cmd)).is_some()
 }
 
 /// A title made from an id, without reading anything: "de_dust2" -> "Dust2",

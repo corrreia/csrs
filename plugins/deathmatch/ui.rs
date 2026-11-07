@@ -367,7 +367,7 @@ pub fn stop(ctx: &Ctx) {
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     if !modes::is_on(ctx) {
         // A game mode, not while another can't be interrupted (a match being played).
-        if modes::busy(ctx, &ctx.key()).is_some() {
+        if modes::busy(ctx).is_some() {
             return Vec::new();
         }
         return vec![MenuEntry::action(t(ctx, p, "hub_dm", &[]), "dm").id("deathmatch").subtitle(t(ctx, p, "hub_dm_off", &[])).icon("deathmatch").mode().order(20)];

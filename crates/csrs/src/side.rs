@@ -109,6 +109,18 @@ impl Side {
     }
 }
 
+/// The score of the team playing `side` (its `cs_team_manager` entity; 0
+/// without one).
+pub fn score(ctx: &crate::Ctx, side: Side) -> i32 {
+    use crate::schema::{CCSTeam, EntityClass};
+    ctx.entities_by_class("cs_team_manager")
+        .into_iter()
+        .find(|e| e.team_num() == side.team_num())
+        // SAFETY: "cs_team_manager" entities are CCSTeam.
+        .map(|e| unsafe { CCSTeam::from_entity(e) }.score())
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

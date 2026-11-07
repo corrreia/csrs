@@ -469,7 +469,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         // A game mode, for whoever may start it (the `prac` action's permission);
         // not while another mode can't be interrupted (a match being played).
         // Lit for someone alone on the server.
-        if modes::busy(ctx, &ctx.key()).is_some() {
+        if modes::busy(ctx).is_some() {
             return Vec::new();
         }
         let alone = ctx.players().filter(|q| !q.is_bot()).count() == 1;

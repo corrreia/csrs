@@ -78,7 +78,7 @@ fn show_balance(ctx: &mut Ctx, #[param(title = "Player")] player: Option<SteamId
     let me = ctx.caller().player();
     let admin = me.is_none_or(|p| p.has_permission("econ.give"));
     if let Some(SteamId(id)) = player {
-        let online = ctx.players().find(|p| p.steamid() == id);
+        let online = ctx.player_by_steamid(id);
         let name = online.map(|p| p.name()).unwrap_or_else(|| id.to_string());
         return Outcome::from(View::new("Balance").row(balance_row(ctx, name, id, online, admin))).data(&Balance { steamid: id.to_string(), balance: coins(ctx, id) });
     }
@@ -105,7 +105,7 @@ fn give(ctx: &mut Ctx, #[param(title = "Player")] player: SteamId, #[param(title
         Ok(v) => v,
         Err(e) => return Outcome::err(e.message()),
     };
-    let online = ctx.players().find(|p| p.steamid() == player.0 && !p.is_bot());
+    let online = ctx.player_by_steamid(player.0);
     if let Some(p) = online {
         p.print_chat(format!("{{green}}{amount:+}{{default}} coins (balance: {now})"));
     }

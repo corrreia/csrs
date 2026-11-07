@@ -117,11 +117,8 @@ pub fn run(plugin: &str, action: &str, args: Vec<String>, slot: i32, surface: &s
     let Some(spec) = spec(plugin, action, slot) else {
         return refuse("action_unknown", &[("plugin", plugin), ("action", action)]);
     };
-    if spec.hidden_on(surface) {
-        return refuse("action_unavailable", &[("action", action)]);
-    }
-    if !allowed(slot, &spec) {
-        return refuse("action_denied", &[("action", action), ("permission", &spec.permission)]);
+    if let Err(r) = csrs_abi::actions::check(&spec, surface, allowed(slot, &spec)) {
+        return refuse(r.text_key(), &r.args(action));
     }
     if let Err(refused) = gate::gate_or_ask(plugin, &spec, slot, surface) {
         return refused;

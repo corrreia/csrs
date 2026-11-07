@@ -110,6 +110,12 @@ impl Settings {
         NamePatterns::from_lists(&self.start_triggers, &self.end_triggers, &self.stage_triggers, &self.checkpoint_triggers, &self.bonus_start_triggers, &self.bonus_end_triggers)
     }
 
+    /// Whether a running surf mode stays on a map without a surf prefix
+    /// (`csrs::modes::on_map`): only with `auto_start` off and `keep_on_map_change`.
+    pub fn stays_on_other_maps(&self) -> bool {
+        !self.auto_start && self.keep_on_map_change
+    }
+
     /// Whether `map` is a surf map (`auto_map_prefixes`, comma-separated).
     pub fn is_surf_map(&self, map: &str) -> bool {
         csrs::maps::has_prefix(map, self.auto_map_prefixes.split(','))

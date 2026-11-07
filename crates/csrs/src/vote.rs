@@ -10,11 +10,16 @@
 //! a map change ends it, so drop the vote in `#[on_map_start]`). Texts are the
 //! plugin's: it describes the vote to each player as a [`Card`].
 //!
+//! The lifecycle around it is the same for every vote: [`announce_open`]
+//! (each player's chat lines, then the card), a tick that ends the vote when
+//! [`Ballot::over`] (time up, or everyone voted), [`close_and_count`] and
+//! [`announce_result`] (a chat line and a banner).
+//!
 //! ```ignore
 //! #[handler]
 //! fn my_vote_tick(ctx: &mut Ctx) {
 //!     let Some(v) = my_vote(ctx) else { return };
-//!     if v.ballot.time_up(ctx) {
+//!     if v.ballot.over(ctx, settings(ctx).vote_min_secs, false) {
 //!         finish(ctx, v);
 //!     } else {
 //!         vote::refresh(ctx, &v.ballot, |p| card(ctx, p, &v));
@@ -36,8 +41,8 @@ use crate::rng::Rng;
 use crate::ui::{self, Accent, Prompt, Tone};
 use crate::{Ctx, Player, TimerId};
 
-/// Most options a vote shows (the prompt has room for 5).
-pub const MAX_OPTIONS: usize = 5;
+/// Most options a vote shows (what the prompt has room for).
+pub const MAX_OPTIONS: usize = csrs_abi::ui::PROMPT_OPTIONS;
 
 /// Votes per option (`choices` = the option each voter picked; out of range is ignored).
 pub fn tally(options: usize, choices: impl IntoIterator<Item = usize>) -> Vec<usize> {
@@ -162,6 +167,15 @@ impl Ballot {
     /// Every human connected has voted, and the vote has been open `min_secs`.
     pub fn everyone_voted(&self, ctx: &Ctx, min_secs: u32) -> bool {
         ctx.curtime() >= self.started + min_secs as f32 && humans(ctx).all(|p| self.votes.contains_key(&p.slot))
+    }
+
+    /// The vote is over: its time is up, or (unless `full_time`) every human
+    /// connected voted and it has been open `min_secs` (3 at least, its whole
+    /// length at most), so a quick vote still lets late voters see it.
+    pub fn over(&self, ctx: &Ctx, min_secs: u32, full_time: bool) -> bool {
+        let length = (self.ends - self.started).max(0.0) as u32;
+        let min_secs = if length < 3 { length } else { min_secs.clamp(3, length) };
+        self.time_up(ctx) || (!full_time && self.everyone_voted(ctx, min_secs))
     }
 
     /// `p` votes for option `idx` (0-based); false (nothing counted) for a bot
@@ -303,6 +317,68 @@ pub fn refresh(ctx: &Ctx, b: &Ballot, card: impl Fn(Player) -> Card) {
 pub fn show_all(ctx: &Ctx, b: &Ballot, card: impl Fn(Player) -> Card) {
     for p in humans(ctx) {
         card(p).show(ctx, p, b);
+    }
+}
+
+/// Opens a vote for every human: `tell(p)` sends them the plugin's chat lines
+/// about it (who started it, the numbered options), then they get its card.
+pub fn announce_open(ctx: &Ctx, b: &Ballot, tell: impl Fn(Player), card: impl Fn(Player) -> Card) {
+    for p in humans(ctx) {
+        tell(p);
+        card(p).show(ctx, p, b);
+    }
+}
+
+/// How an ended vote counted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tally {
+    /// Votes per option (humans still connected).
+    pub counts: Vec<usize>,
+    pub total: usize,
+    pub decision: Decision,
+}
+
+impl Tally {
+    /// The winning option (won, or a tie broken at random).
+    pub fn winner(&self) -> Option<usize> {
+        match self.decision {
+            Decision::Winner(i) | Decision::RandomTie(i) => Some(i),
+            Decision::NoVotes | Decision::Runoff(_) => None,
+        }
+    }
+    /// The winner's votes (0 without one).
+    pub fn votes(&self) -> usize {
+        self.winner().map_or(0, |i| self.counts[i])
+    }
+}
+
+/// Ends a vote: takes it off every screen ([`Ballot::close`]), counts it and
+/// decides ([`decide`]).
+pub fn close_and_count(ctx: &Ctx, b: &Ballot, tie: Tie, runoff_allowed: bool) -> Tally {
+    b.close(ctx);
+    let counts = b.counts(ctx);
+    let total = counts.iter().sum();
+    let decision = decide(&counts, tie, runoff_allowed, &mut Rng::from_time());
+    Tally { counts, total, decision }
+}
+
+/// A vote's result for one player: the chat line, and the banner's title and
+/// subtitle for players with the kit.
+pub struct ResultLines {
+    pub chat: String,
+    pub banner: String,
+    pub banner_sub: String,
+}
+
+/// Shows a vote's result to every human ([`ResultLines`] in their language),
+/// the banner for `hold_secs`.
+pub fn announce_result(ctx: &Ctx, hold_secs: u32, lines: impl Fn(Player) -> ResultLines) {
+    for p in humans(ctx) {
+        let l = lines(p);
+        p.print_chat(&l.chat);
+        if ui::enabled(p) {
+            crate::ui::Banner::new(l.banner).subtitle(l.banner_sub).accent(Accent::Gold).secs(hold_secs as f32).show(p);
+        }
     }
 }
 
