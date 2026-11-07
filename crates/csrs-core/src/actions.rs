@@ -158,24 +158,6 @@ pub fn fill(template: &str, spec: &ActionSpec, shown: &[String]) -> String {
     out
 }
 
-/// An outcome's message without its `{green}`-style chat colour tags (messages
-/// are written for chat; the UI and the API show them plain).
-pub fn strip_colors(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(i) = rest.find('{') {
-        out += &rest[..i];
-        match rest[i..].find('}') {
-            Some(j) if rest[i + 1..i + j].chars().all(|c| c.is_ascii_alphabetic() || c == '_') && j > 1 => rest = &rest[i + j + 1..],
-            _ => {
-                out.push('{');
-                rest = &rest[i + 1..];
-            }
-        }
-    }
-    out + rest
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,12 +171,6 @@ mod tests {
         };
         assert_eq!(fill("Kick {target} ({reason})?", &spec, &["Bob".into()]), "Kick Bob (-)?");
         assert_eq!(label("map_vote"), "Map vote");
-    }
-
-    #[test]
-    fn strips_tags_only() {
-        assert_eq!(strip_colors("{green}Kicked{default} bob {x"), "Kicked bob {x");
-        assert_eq!(strip_colors("a {1} b"), "a {1} b");
     }
 
     /// A plugin that failed one request is asked properly again later, not

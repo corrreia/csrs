@@ -14,6 +14,9 @@ pub mod ui;
 /// Action spec wire format (with the `wire` feature).
 #[cfg(feature = "wire")]
 pub mod actions;
+/// Chat colour codes and `{tags}` (with the `wire` feature).
+#[cfg(feature = "wire")]
+pub mod colors;
 /// How a command line is split and the texts of refused commands (with the `wire` feature).
 #[cfg(feature = "wire")]
 pub mod command;

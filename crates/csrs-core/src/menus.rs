@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use csrs_abi::ui::{ChatMenu, ChatMenuItem, MENU_CENTER, MENU_CHAT, MENU_CONSOLE};
-use csrs_abi::{DEST_CHAT, DEST_CONSOLE};
+use csrs_abi::{DEST_CHAT, DEST_CONSOLE, colors};
 
 use crate::dispatch;
 use crate::state::{self, with_core};
@@ -102,11 +102,6 @@ const KEY_BACK: u32 = 8;
 const KEY_NEXT: u32 = 9;
 const KEY_EXIT: u32 = 0;
 
-// Chat colour codes (the SDK's `colors` names them).
-const CHAT_GREEN: char = '\x04';
-const CHAT_DEFAULT: char = '\x01';
-const CHAT_GREY: char = '\x08';
-
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
@@ -138,10 +133,10 @@ pub fn render(slot: i32) {
             }
         }
         _ => {
-            crate::host::print_to(slot, DEST_CHAT, &format!(" {CHAT_GREEN}{title}"));
+            crate::host::print_to(slot, DEST_CHAT, &format!("{}{title}", colors::GREEN));
             for (key, label, enabled) in rows {
-                let color = if enabled { CHAT_DEFAULT } else { CHAT_GREY };
-                crate::host::print_to(slot, DEST_CHAT, &format!(" {color}{} {label}", crate::state::chat_command(&key.to_string())));
+                let color = if enabled { colors::DEFAULT } else { colors::GREY };
+                crate::host::print_to(slot, DEST_CHAT, &format!("{color}{} {label}", crate::state::chat_command(&key.to_string())));
             }
         }
     }

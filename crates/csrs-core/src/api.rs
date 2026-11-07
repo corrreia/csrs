@@ -121,7 +121,7 @@ fn outcome_json(o: &Outcome) -> Value {
             })).collect::<Vec<_>>(),
         })
     });
-    json!({"ok": o.ok, "message": crate::actions::strip_colors(&o.message), "data": data, "view": view})
+    json!({"ok": o.ok, "message": csrs_abi::colors::strip(&o.message), "data": data, "view": view})
 }
 
 fn spec_json(s: &ActionSpec) -> Value {

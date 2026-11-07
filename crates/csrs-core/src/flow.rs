@@ -363,7 +363,7 @@ fn draw_view(slot: i32, plugin: &str, action: &str, args: Vec<String>, page: usi
     let mut w = frame(&title, crumb(&l, &[&name, &group, &spec.title]));
     draw_rows(&mut w, &l, plugin, &view, page);
     if !out.message.is_empty() {
-        let msg = actions::strip_colors(&out.message);
+        let msg = csrs_abi::colors::strip(&out.message);
         w.text = if w.text.is_empty() { msg } else { format!("{msg}\n\n{}", w.text) };
     }
     w.footer = chat_usage(&spec);
@@ -709,13 +709,13 @@ fn show_outcome(slot: i32, plugin: &str, spec: &ActionSpec, out: &Outcome) {
     // nothing unless the action did.
     if out.ok && ui::plugin_window_open(slot, plugin) {
         if !out.message.is_empty() {
-            ui::host_toast(slot, &spec.title, &actions::strip_colors(&out.message), "good");
+            ui::host_toast(slot, &spec.title, &csrs_abi::colors::strip(&out.message), "good");
         }
         forget_slot(slot);
         return;
     }
     hub::set_launched(slot, None);
-    let msg = if out.message.is_empty() { l.t(if out.ok { "done" } else { "failed" }) } else { actions::strip_colors(&out.message) };
+    let msg = if out.message.is_empty() { l.t(if out.ok { "done" } else { "failed" }) } else { csrs_abi::colors::strip(&out.message) };
     ui::host_toast(slot, &spec.title, &msg, if out.ok { "good" } else { "bad" });
     if out.ok && (out.close || spec.close) {
         ui::close_host_window(slot);
