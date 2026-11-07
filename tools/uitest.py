@@ -744,7 +744,8 @@ def _(s: Server):
     expect(ok and state() == "warmup", "match mode on: %s" % msg)
     try:
         ok, msg = post("practice", "prac")
-        expect(not ok and "Match mode is on" in msg, "practice must not start while match mode is on: %s" % msg)
+        # Match mode is a running game mode: starting another one asks first (csrs::modes).
+        expect(not ok and "Match" in msg, "practice must not start while match mode is on: %s" % msg)
         ok, msg = post("match", "matchmode")
         expect(not ok, "match mode can't be turned on twice")
     finally:
@@ -755,7 +756,7 @@ def _(s: Server):
     try:
         for action, body in (("matchmode", None), ("series", {"format": "bo3"}), ("veto", None), ("skipveto", {"maps": "de_mirage"})):
             ok, msg = post("match", action, body)
-            expect(not ok and "Practice mode is on" in msg, "%s must be refused in practice mode: %s" % (action, msg))
+            expect(not ok and "Practice" in msg, "%s must be refused in practice mode: %s" % (action, msg))
         ok, msg = post("match", "forceready")
         expect(not ok and "practice mode" in msg, "no ready-up in practice mode: %s" % msg)
         eq(state(), "idle", "the match plugin stays idle")
@@ -781,8 +782,9 @@ def _(s: Server):
     m = by["match"]
     eq(m["state"], "loaded", "match state")
     expect("hooks" in (m["capabilities"] or []), "match declares hooks: %s" % m["capabilities"])
-    dep = [x for x in m["dependencies"] if x["id"] == "practice"]
-    expect(dep and dep[0]["optional"], "match optionally uses practice: %s" % m["dependencies"])
+    expect("rtv" in by, "rtv is listed: %s" % sorted(by))
+    dep = [x for x in by["rtv"]["dependencies"] if x["id"] == "match"]
+    expect(dep and dep[0]["optional"], "rtv optionally uses match: %s" % by["rtv"]["dependencies"])
     eq(by["admin"]["authors"], "csrs", "admin's authors from Cargo.toml")
     eq(m["binary"], False, "match is installed as source")
     expect(m["sdk"] and m["api"] > 0 and m["rustc"].startswith("rustc"), "match records how it was built: %r %r %r" % (m["sdk"], m["api"], m["rustc"]))

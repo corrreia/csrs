@@ -37,6 +37,13 @@ class ExitCfgs(unittest.TestCase):
                 seen.setdefault(name, (value, f))
         self.assertEqual(disagree, [])
 
+    def test_no_mode_sets_what_the_supervisor_owns(self):
+        # The supervisor launches the game with these from csrs.toml; a mode's
+        # cfg setting them would override the admin's choice.
+        owned = {"sv_hibernate_when_empty"}
+        setters = [f"{f.relative_to(PLUGINS)}: {n}" for f in sorted(PLUGINS.glob("*/cfg/*.cfg")) for n in settings(f) if n in owned]
+        self.assertEqual(setters, [])
+
 
 if __name__ == "__main__":
     unittest.main()
