@@ -18,7 +18,9 @@ use csrs::prelude::*;
 use csrs::spawns::{self, Spot};
 
 use crate::scenario::{Grenade, MapScenarios, Scenario, Site};
-use crate::{fail, scenarios, store, tell, tr};
+use csrs::mapfile::{Loaded, Source};
+
+use crate::{SCENARIOS, fail, scenarios, store};
 
 const K_EDITING: &str = "editing";
 const K_EDITING_CONSOLE: &str = "editing_console";
@@ -37,10 +39,13 @@ fn selected(ctx: &Ctx) -> Option<String> {
 
 fn select(ctx: &Ctx, name: &str) {
     let name = name.to_string();
-    let _ = match ctx.caller().player() {
+    let kept = match ctx.caller().player() {
         Some(p) => p.data().set(K_EDITING, &name),
         None => ctx.kv().set(K_EDITING_CONSOLE, &name),
     };
+    if let Err(e) = kept {
+        warn!("the scenario being edited ({name}) was not kept: {}", e.message());
+    }
 }
 
 /// The map's scenarios and the index of the caller's one.
@@ -58,12 +63,11 @@ fn editing(ctx: &Ctx) -> Result<(MapScenarios, usize)> {
 
 /// Saves, or the reason it can't, in the caller's language.
 fn save(ctx: &Ctx, data: MapScenarios) -> Result<()> {
-    store(ctx, data).map_err(|e| tr(ctx, "file_broken", &[("why", &e)]).into())
+    store(ctx, data).map_err(|e| ctx.tr("file_broken", &[("why", &e)]).into())
 }
 
 fn summary(ctx: &Ctx, s: &Scenario) -> String {
-    tr(
-        ctx,
+    ctx.tr(
         "scenario_summary",
         &[
             ("site", s.site.letter()),
@@ -106,7 +110,7 @@ fn exnew(ctx: &mut Ctx, #[param(title = "Site", choices = "A,B")] site: String, 
     data.scenarios.push(Scenario::new(&name, site));
     save(ctx, data)?;
     select(ctx, &name);
-    Ok(tr(ctx, "created", &[("name", &name), ("site", site.letter())]))
+    Ok(ctx.tr("created", &[("name", &name), ("site", site.letter())]))
 }
 
 /// Pick the scenario you edit.
@@ -116,7 +120,7 @@ fn exedit(ctx: &mut Ctx, #[param(title = "Scenario", presets_from = "crate::scen
     let Some(i) = l.data.find(&name) else { return fail(ctx, "no_such_scenario", &[("name", name.trim())]) };
     let s = &l.data.scenarios[i];
     select(ctx, &s.name);
-    Ok(tr(ctx, "selected", &[("name", &s.name), ("summary", &summary(ctx, s))]))
+    Ok(ctx.tr("selected", &[("name", &s.name), ("summary", &summary(ctx, s))]))
 }
 
 /// Add a spawn where you stand (and look) to the scenario you edit.
@@ -135,7 +139,7 @@ fn exspawn(ctx: &mut Ctx, #[param(title = "Team", choices = "t,ct")] team: Strin
     let n = list.len().to_string();
     let name = s.name.clone();
     save(ctx, data)?;
-    Ok(tr(ctx, "spawn_added", &[("team", side), ("n", &n), ("name", &name)]))
+    Ok(ctx.tr("spawn_added", &[("team", side), ("n", &n), ("name", &name)]))
 }
 
 /// A throw being waited for.
@@ -160,7 +164,7 @@ fn exnade(
     ctx.kv().update(K_ARMED, |m: &mut BTreeMap<i32, Armed>| {
         m.insert(p.slot, armed.clone());
     })?;
-    Ok(tr(ctx, "nade_armed", &[("name", &armed.scenario), ("secs", &(ARMED_FOR as u32).to_string())]))
+    Ok(ctx.tr("nade_armed", &[("name", &armed.scenario), ("secs", &(ARMED_FOR as u32).to_string())]))
 }
 
 #[on_entity_spawned]
@@ -183,14 +187,14 @@ fn record_throw(ctx: &mut Ctx, handle: u32) -> Result<()> {
     let Some(a) = armed.remove(&p.slot) else { return Ok(()) };
     ctx.kv().set(K_ARMED, &armed)?;
     if ctx.curtime() - a.at > ARMED_FOR || ctx.curtime() < a.at {
-        tell(ctx, p, "nade_expired", &[]);
+        ctx.tell(p, "nade_expired", &[]);
         return Ok(());
     }
     let kind = rec.kind;
     let g = Grenade::from_flight(kind, &rec.flight, a.delay, a.name);
     let l = scenarios(ctx);
     let Some(i) = l.data.find(&a.scenario) else {
-        tell(ctx, p, "no_such_scenario", &[("name", &a.scenario)]);
+        ctx.tell(p, "no_such_scenario", &[("name", &a.scenario)]);
         return Ok(());
     };
     let mut data = l.data;
@@ -198,8 +202,8 @@ fn record_throw(ctx: &mut Ctx, handle: u32) -> Result<()> {
     let n = data.scenarios[i].grenades.len().to_string();
     let kind_txt = ctx.t(Some(p), &kind_key(kind), &[]);
     match store(ctx, data) {
-        Ok(()) => tell(ctx, p, "nade_recorded", &[("kind", &kind_txt), ("n", &n), ("name", &a.scenario)]),
-        Err(why) => tell(ctx, p, "file_broken", &[("why", &why)]),
+        Ok(()) => ctx.tell(p, "nade_recorded", &[("kind", &kind_txt), ("n", &n), ("name", &a.scenario)]),
+        Err(why) => ctx.tell(p, "file_broken", &[("why", &why)]),
     }
     Ok(())
 }
@@ -228,8 +232,8 @@ fn exnadehere(
     let n = s.grenades.len().to_string();
     let name = s.name.clone();
     save(ctx, data)?;
-    let kind_txt = tr(ctx, &kind_key(kind), &[]);
-    Ok(tr(ctx, "nade_added", &[("kind", &kind_txt), ("n", &n), ("name", &name)]))
+    let kind_txt = ctx.tr(&kind_key(kind), &[]);
+    Ok(ctx.tr("nade_added", &[("kind", &kind_txt), ("n", &n), ("name", &name)]))
 }
 
 /// Remove the last T spawn, CT spawn or grenade of the scenario you edit.
@@ -248,7 +252,7 @@ fn exundo(ctx: &mut Ctx, #[param(title = "What", choices = "t,ct,nade")] what: S
     }
     let sum = summary(ctx, s);
     save(ctx, data)?;
-    Ok(tr(ctx, "undone", &[("summary", &sum)]))
+    Ok(ctx.tr("undone", &[("summary", &sum)]))
 }
 
 fn parse_bool(v: &str) -> Option<bool> {
@@ -268,19 +272,19 @@ fn exset(
 ) -> Result<String> {
     let (mut data, i) = editing(ctx)?;
     let v = value.trim().to_string();
-    let number = |ctx: &Ctx| v.parse::<u32>().map_err(|_| csrs::Error::from(tr(ctx, "bad_value", &[("value", &v)])));
+    let number = |ctx: &Ctx| v.parse::<u32>().map_err(|_| csrs::Error::from(ctx.tr("bad_value", &[("value", &v)])));
     let setting = setting.trim().to_ascii_lowercase();
     match setting.as_str() {
         "weight" => data.scenarios[i].weight = number(ctx)?.min(1000),
         "min_players" => data.scenarios[i].min_players = number(ctx)?.min(64),
         "max_players" => data.scenarios[i].max_players = number(ctx)?.min(64),
         "round_time" => data.scenarios[i].round_time = number(ctx)?.min(3600),
-        "enabled" => data.scenarios[i].enabled = parse_bool(&v).ok_or_else(|| tr(ctx, "bad_value", &[("value", &v)]))?,
-        "site" => data.scenarios[i].site = Site::parse(&v).ok_or_else(|| tr(ctx, "bad_site", &[]))?,
+        "enabled" => data.scenarios[i].enabled = parse_bool(&v).ok_or_else(|| ctx.tr("bad_value", &[("value", &v)]))?,
+        "site" => data.scenarios[i].site = Site::parse(&v).ok_or_else(|| ctx.tr("bad_site", &[]))?,
         "other_site" => {
             data.scenarios[i].disable_other_site = match v.to_ascii_lowercase().as_str() {
                 "default" | "" => None,
-                other => Some(!parse_bool(other).ok_or_else(|| tr(ctx, "bad_value", &[("value", &v)]))?),
+                other => Some(!parse_bool(other).ok_or_else(|| ctx.tr("bad_value", &[("value", &v)]))?),
             }
         }
         "name" => {
@@ -295,7 +299,7 @@ fn exset(
     }
     let name = data.scenarios[i].name.clone();
     save(ctx, data)?;
-    Ok(tr(ctx, "setting_changed", &[("setting", &setting), ("value", &v), ("name", &name)]))
+    Ok(ctx.tr("setting_changed", &[("setting", &setting), ("value", &v), ("name", &name)]))
 }
 
 /// Delete a scenario of this map.
@@ -310,7 +314,7 @@ fn exdelete(ctx: &mut Ctx, #[param(title = "Scenario", presets_from = "crate::sc
     let mut data = l.data;
     let gone = data.scenarios.remove(i);
     save(ctx, data)?;
-    Ok(tr(ctx, "deleted", &[("name", &gone.name)]))
+    Ok(ctx.tr("deleted", &[("name", &gone.name)]))
 }
 
 /// The scenarios of this map.
@@ -318,25 +322,25 @@ fn exdelete(ctx: &mut Ctx, #[param(title = "Scenario", presets_from = "crate::sc
 fn exlist(ctx: &mut Ctx) -> View {
     let l = scenarios(ctx);
     let current = selected(ctx);
-    let mut v = View::new(tr(ctx, "view_list_title", &[("map", &l.map)])).empty(tr(ctx, "view_list_empty", &[]));
+    let mut v = View::new(ctx.tr("view_list_title", &[("map", &l.map)])).empty(ctx.tr("view_list_empty", &[]));
     if let Some(src) = source_text(ctx, &l) {
         v = v.text(src);
     }
     if let Some(e) = &l.error {
-        v = v.text(tr(ctx, "file_broken", &[("why", e)]));
+        v = v.text(ctx.tr("file_broken", &[("why", e)]));
     }
     // Edited scenarios of a map the plugin ships scenarios for: the way back.
-    if let (crate::Source::Edited, true) = (l.source, l.has_bundled) {
-        v = v.row(Row::new(tr(ctx, "view_list_reset", &[])).subtitle(tr(ctx, "view_list_reset_sub", &[])).image("i-undo").link(Link::new(tr(ctx, "view_list_reset", &[]), "exreset", &[]).danger()));
+    if let (Source::Edited, true) = (l.source, l.has_bundled) {
+        v = v.row(Row::new(ctx.tr("view_list_reset", &[])).subtitle(ctx.tr("view_list_reset_sub", &[])).image("i-undo").link(Link::new(ctx.tr("view_list_reset", &[]), "exreset", &[]).danger()));
     }
     v.rows(l.data.scenarios.iter().map(|s| {
         let mut row = Row::new(s.name.clone()).subtitle(summary(ctx, s)).image(format!("i-map_bombzone_{}", s.site.letter().to_ascii_lowercase()));
         if !s.enabled {
-            row = row.meta(tr(ctx, "view_list_off", &[]));
+            row = row.meta(ctx.tr("view_list_off", &[]));
         } else if current.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&s.name)) {
-            row = row.meta(tr(ctx, "view_list_editing", &[]));
+            row = row.meta(ctx.tr("view_list_editing", &[]));
         }
-        row.link(Link::new(tr(ctx, "view_list_edit", &[]), "exedit", &[&s.name]).primary()).link(Link::new(tr(ctx, "view_list_delete", &[]), "exdelete", &[&s.name]).danger())
+        row.link(Link::new(ctx.tr("view_list_edit", &[]), "exedit", &[&s.name]).primary()).link(Link::new(ctx.tr("view_list_delete", &[]), "exdelete", &[&s.name]).danger())
     }))
 }
 
@@ -345,12 +349,12 @@ fn exlist(ctx: &mut Ctx) -> View {
 fn exshow(ctx: &mut Ctx) -> View {
     let (data, i) = match editing(ctx) {
         Ok(x) => x,
-        Err(e) => return View::new(tr(ctx, "view_show_title", &[("name", "-")])).text(e.message().to_string()),
+        Err(e) => return View::new(ctx.tr("view_show_title", &[("name", "-")])).text(e.message().to_string()),
     };
     let s = &data.scenarios[i];
-    let mut v = View::new(tr(ctx, "view_show_title", &[("name", &s.name)])).text(summary(ctx, s));
+    let mut v = View::new(ctx.tr("view_show_title", &[("name", &s.name)])).text(summary(ctx, s));
     let spot_row = |team: &str, n: usize, sp: &Spot| {
-        Row::new(format!("{team} {n}")).subtitle(format!("{:.0} {:.0} {:.0}", sp.pos.x, sp.pos.y, sp.pos.z)).link(Link::new(tr(ctx, "view_show_goto", &[]), "exgoto", &[&team.to_ascii_lowercase(), &n.to_string()]))
+        Row::new(format!("{team} {n}")).subtitle(format!("{:.0} {:.0} {:.0}", sp.pos.x, sp.pos.y, sp.pos.z)).link(Link::new(ctx.tr("view_show_goto", &[]), "exgoto", &[&team.to_ascii_lowercase(), &n.to_string()]))
     };
     for (n, sp) in s.t_spawns.iter().enumerate() {
         v = v.row(spot_row("T", n + 1, sp).image("i-map_t_onmap"));
@@ -359,13 +363,13 @@ fn exshow(ctx: &mut Ctx) -> View {
         v = v.row(spot_row("CT", n + 1, sp).image("i-map_ct_onmap"));
     }
     for (n, g) in s.grenades.iter().enumerate() {
-        let kind = tr(ctx, &kind_key(g.kind), &[]);
+        let kind = ctx.tr(&kind_key(g.kind), &[]);
         let title = if g.name.is_empty() { format!("{kind} {}", n + 1) } else { format!("{kind} {}: {}", n + 1, g.name) };
         v = v.row(
             Row::new(title)
-                .subtitle(tr(ctx, "view_show_nade", &[("delay", &format!("{:.1}", g.delay))]))
-                .image(format!("w-{}", g.kind.item_name_of(g.item_def, Team::Terrorist)))
-                .link(Link::new(tr(ctx, "view_show_goto", &[]), "exgoto", &["nade", &(n + 1).to_string()])),
+                .subtitle(ctx.tr("view_show_nade", &[("delay", &format!("{:.1}", g.delay))]))
+                .image(csrs::weapons::picture(g.kind.item_name_of(g.item_def, Team::Terrorist)))
+                .link(Link::new(ctx.tr("view_show_goto", &[]), "exgoto", &["nade", &(n + 1).to_string()])),
         );
     }
     v
@@ -392,7 +396,7 @@ fn exgoto(ctx: &mut Ctx, #[param(title = "What", choices = "t,ct,nade")] what: S
     if !spawns::teleport(p, &spot) {
         return fail(ctx, "must_be_alive", &[]);
     }
-    Ok(tr(ctx, "teleported", &[("what", &format!("{} {n}", what.to_ascii_uppercase()))]))
+    Ok(ctx.tr("teleported", &[("what", &format!("{} {n}", what.to_ascii_uppercase()))]))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,7 +416,7 @@ fn extest(ctx: &mut Ctx) -> Result<String> {
     for (index, g) in s.grenades.iter().enumerate() {
         ctx.schedule_in_map(Duration::from_secs_f32(g.delay.clamp(0.0, 60.0)), "preview_nade", &Preview { scenario: s.name.clone(), index })?;
     }
-    Ok(tr(ctx, "testing", &[("n", &s.grenades.len().to_string()), ("name", &s.name)]))
+    Ok(ctx.tr("testing", &[("n", &s.grenades.len().to_string()), ("name", &s.name)]))
 }
 
 #[handler]
@@ -422,20 +426,20 @@ fn preview_nade(ctx: &mut Ctx, job: Preview) {
     if let Err(e) = grenades::spawn(ctx, &g.throw(Team::Terrorist)) {
         warn!("test throw of '{}' grenade {} failed: {e}", job.scenario, job.index + 1);
         for p in ctx.players().filter(|p| p.has_permission("executes.edit")) {
-            tell(ctx, p, "throw_failed", &[("n", &(job.index + 1).to_string())]);
+            ctx.tell(p, "throw_failed", &[("n", &(job.index + 1).to_string())]);
         }
     }
 }
 
 /// Where the map's scenarios come from, for the list and `!exreload`.
-fn source_text(ctx: &Ctx, l: &crate::Loaded) -> Option<String> {
+fn source_text(ctx: &Ctx, l: &Loaded<MapScenarios>) -> Option<String> {
     let key = match (l.source, l.has_bundled) {
-        (crate::Source::Bundled, _) => "source_bundled",
-        (crate::Source::Edited, true) => "source_edited_bundled",
-        (crate::Source::Edited, false) => "source_edited",
-        (crate::Source::None, _) => return None,
+        (Source::Bundled, _) => "source_bundled",
+        (Source::Edited, true) => "source_edited_bundled",
+        (Source::Edited, false) => "source_edited",
+        (Source::None, _) => return None,
     };
-    Some(tr(ctx, key, &[("map", &l.map)]))
+    Some(ctx.tr(key, &[("map", &l.map)]))
 }
 
 /// Go back to the scenarios that come with the plugin for this map (this map's edited ones are deleted).
@@ -443,26 +447,26 @@ fn source_text(ctx: &Ctx, l: &crate::Loaded) -> Option<String> {
          confirm = "Delete this map's edited scenarios and use the ones bundled with the plugin?")]
 fn exreset(ctx: &mut Ctx) -> Result<String> {
     let map = ctx.map_name();
-    if !crate::edited(ctx, &map) {
+    if !SCENARIOS.edited(ctx, &map) {
         let has = scenarios(ctx).has_bundled;
         return fail(ctx, if has { "reset_already" } else { "reset_none" }, &[("map", &map)]);
     }
-    let l = match crate::reset(ctx) {
+    let l = match SCENARIOS.reset::<MapScenarios>(ctx) {
         Ok(Some(l)) => l,
         Ok(None) => return fail(ctx, "reset_none", &[("map", &map)]),
         Err(e) => return fail(ctx, "file_broken", &[("why", &e)]),
     };
-    Ok(tr(ctx, "reset_done", &[("map", &map), ("n", &l.data.scenarios.len().to_string())]))
+    Ok(ctx.tr("reset_done", &[("map", &map), ("n", &l.data.scenarios.len().to_string())]))
 }
 
 /// Read this map's scenario file again (after editing it by hand).
 #[action(group = "admin", permission = "executes.edit", image = "i-refresh", order = 22, title = "Reload scenarios")]
 fn exreload(ctx: &mut Ctx) -> Result<String> {
-    let l = crate::reload(ctx);
+    let l = SCENARIOS.reload::<MapScenarios>(ctx);
     if let Some(e) = l.error {
         return fail(ctx, "file_broken", &[("why", &e)]);
     }
-    let msg = tr(ctx, "reloaded", &[("n", &l.data.scenarios.len().to_string()), ("map", &l.map)]);
+    let msg = ctx.tr("reloaded", &[("n", &l.data.scenarios.len().to_string()), ("map", &l.map)]);
     Ok(match source_text(ctx, &l) {
         Some(src) => format!("{msg} {src}"),
         None => msg,

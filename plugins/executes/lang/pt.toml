@@ -30,9 +30,6 @@ ct_streak = "Os Contra-Terroristas defenderam {n} rondas seguidas."
 scramble = "Os Contra-Terroristas defenderam {n} rondas seguidas: {green}as equipas são baralhadas{default}."
 
 # rondas
-round_pistol = "Ronda de pistolas"
-round_force = "Meia compra"
-round_full = "Compra completa"
 round_t = "{gold}Executa o {site}:{default} {name} ({kind}). As granadas entram quando a ronda começar."
 round_ct = "{blue}Defende os bombsites{default} ({kind}). Os Terroristas estão a chegar."
 round_ct_site = "{blue}Defende o {site}{default} ({kind}). Os Terroristas estão a chegar."
