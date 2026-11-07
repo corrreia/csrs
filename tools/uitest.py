@@ -758,7 +758,7 @@ def _(s: Server):
             ok, msg = post("match", action, body)
             expect(not ok and "Practice" in msg, "%s must be refused in practice mode: %s" % (action, msg))
         ok, msg = post("match", "forceready")
-        expect(not ok and "practice mode" in msg, "no ready-up in practice mode: %s" % msg)
+        expect(not ok and "Practice" in msg, "no ready-up in practice mode: %s" % msg)
         eq(state(), "idle", "the match plugin stays idle")
     finally:
         ok, msg = post("practice", "exitprac")
