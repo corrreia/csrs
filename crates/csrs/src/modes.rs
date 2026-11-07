@@ -467,26 +467,105 @@ mod lifecycle_tests {
         assert_eq!(next_map, OnMap::Leave);
     }
 
-    const HINTS: Hints = Hints { keys: &["a", "b"], min_every_secs: 15, handler: "hint", timer_key: "hints_timer", turn_key: "hints_n" };
+    const HINTS: Hints = Hints { keys: &["tip_a", "tip_b"], min_every_secs: 15, handler: "test_show_hint", timer_key: "hints_timer", turn_key: "hints_n" };
 
-    /// Tips take turns while the mode is on; once it is off the timer stops.
+    #[crate::handler]
+    fn test_show_hint(ctx: &mut Ctx) {
+        HINTS.show_next(ctx).unwrap();
+    }
+
+    /// Tips take turns while the mode is on, never more often than the
+    /// minimum; once it is off they stop.
     #[test]
     fn hints_take_turns_while_on() {
         let t = TestServer::start();
+        let p = t.player("Ana");
         t.run(|ctx| {
             turn_on(ctx);
-            HINTS.start(ctx, 30).unwrap();
-            assert!(ctx.kept_timer("hints_timer").is_some());
-            HINTS.show_next(ctx).unwrap();
-            HINTS.show_next(ctx).unwrap();
-            assert_eq!(ctx.kv().get::<i64>("hints_n"), Some(2));
+            HINTS.start(ctx, 1).unwrap();
+        });
+        t.advance(14.0);
+        assert!(t.printed_to(p).is_empty(), "at most one tip every 15 s");
+        t.advance(16.5);
+        let mut shown = t.printed_to(p);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert_ne!(shown[0], shown[1], "they take turns");
+        shown.sort();
+        assert_eq!(shown, ["tip_a", "tip_b"]);
+
+        t.run(|ctx| {
             assert!(turn_off(ctx));
             assert!(!turn_off(ctx), "already off");
-            HINTS.show_next(ctx).unwrap();
-            assert!(ctx.kept_timer("hints_timer").is_none());
-            assert_eq!(ctx.kv().get::<i64>("hints_n"), Some(2));
-            HINTS.start(ctx, 0).unwrap();
-            assert!(ctx.kept_timer("hints_timer").is_none(), "0: no tips");
         });
+        t.take_printed();
+        t.advance(60.0);
+        assert!(t.printed_to(p).is_empty(), "off: no tips");
+
+        t.run(|ctx| {
+            turn_on(ctx);
+            HINTS.start(ctx, 0).unwrap();
+        });
+        t.advance(60.0);
+        assert!(t.printed_to(p).is_empty(), "0: no tips");
+    }
+
+    #[test]
+    fn mocked_plugins_are_game_modes_to_csrs_modes() {
+        let t = TestServer::start();
+        assert_eq!(t.run(|ctx| busy(ctx)), None, "no plugins yet");
+        t.mock_export(&t.key(), "mode_busy", |_: ()| true);
+        assert_eq!(t.run(|ctx| busy(ctx)), None, "a plugin isn't busy for itself");
+        t.mock_export("match", "mode_busy", |_: ()| true);
+        t.mock_export("match", "mode_active", |_: ()| true);
+        t.mock_export("practice", "mode_busy", |_: ()| false);
+        assert_eq!(t.run(|ctx| busy(ctx)).as_deref(), Some("match"));
+        assert_eq!(t.run(|ctx| active(ctx)).as_deref(), Some("match"));
+        assert_eq!(t.run(|ctx| take_over(ctx)), Err("match".into()));
+    }
+
+    /// Modes stopped for another get its name as the reason, never nothing.
+    #[test]
+    fn stopped_modes_hear_who_starts() {
+        let t = TestServer::start();
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let h = heard.clone();
+        t.mock_export("practice", "mode_active", |_: ()| true);
+        t.mock_export("practice", "mode_busy", |_: ()| false);
+        t.mock_export("practice", "mode_stop", move |reason: String| {
+            *h.lock().unwrap() = reason;
+            true
+        });
+        assert_eq!(t.run(|ctx| take_over(ctx)), Ok(()));
+        assert_eq!(*heard.lock().unwrap(), crate::i18n::builtin_text("english", "mode_replaced_by", &[("this", &t.key())]));
+    }
+
+    static REAPPLIED: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+
+    #[crate::handler]
+    fn test_mode_reapply(ctx: &mut crate::Ctx) {
+        if reapplying(ctx) {
+            *REAPPLIED.lock().unwrap() += 1;
+        }
+    }
+
+    #[test]
+    fn a_mode_reapplies_after_a_map_start() {
+        let t = TestServer::start();
+        *REAPPLIED.lock().unwrap() = 0;
+        assert_eq!(t.run(|ctx| map_started(ctx, true, "test_mode_reapply").unwrap()), MapStart::Off);
+        t.run(|ctx| set_on(ctx, true).unwrap());
+        assert!(t.run(|ctx| is_on(ctx)));
+        assert_eq!(t.run(|ctx| map_started(ctx, false, "test_mode_reapply").unwrap()), MapStart::Leave);
+        assert_eq!(t.run(|ctx| map_started(ctx, true, "test_mode_reapply").unwrap()), MapStart::Reapply);
+        t.advance(REAPPLY_DELAY.as_secs_f32() - 0.5);
+        assert_eq!(*REAPPLIED.lock().unwrap(), 0, "the map's own configs run first");
+        t.advance(1.0);
+        assert_eq!(*REAPPLIED.lock().unwrap(), 1);
+        // Leaving cancels a pending re-apply.
+        t.run(|ctx| map_started(ctx, true, "test_mode_reapply").unwrap());
+        t.run(|ctx| set_on(ctx, false).unwrap());
+        t.advance(5.0);
+        assert_eq!(*REAPPLIED.lock().unwrap(), 1);
+        assert!(!t.run(|ctx| unloading_while_on(ctx)));
     }
 }

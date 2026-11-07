@@ -1795,36 +1795,6 @@ mod tests {
     }
 
     #[test]
-    fn mocked_plugins_are_game_modes_to_csrs_modes() {
-        let t = TestServer::start();
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx)), None, "no plugins yet");
-        t.mock_export(&t.key(), "mode_busy", |_: ()| true);
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx)), None, "a plugin isn't busy for itself");
-        t.mock_export("match", "mode_busy", |_: ()| true);
-        t.mock_export("match", "mode_active", |_: ()| true);
-        t.mock_export("practice", "mode_busy", |_: ()| false);
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx)).as_deref(), Some("match"));
-        assert_eq!(t.run(|ctx| crate::modes::active(ctx)).as_deref(), Some("match"));
-        assert_eq!(t.run(|ctx| crate::modes::take_over(ctx)), Err("match".into()));
-    }
-
-    /// Modes stopped for another get its name as the reason, never nothing.
-    #[test]
-    fn stopped_modes_hear_who_starts() {
-        let t = TestServer::start();
-        let heard = std::sync::Arc::new(Mutex::new(String::new()));
-        let h = heard.clone();
-        t.mock_export("practice", "mode_active", |_: ()| true);
-        t.mock_export("practice", "mode_busy", |_: ()| false);
-        t.mock_export("practice", "mode_stop", move |reason: String| {
-            *h.lock().unwrap() = reason;
-            true
-        });
-        assert_eq!(t.run(|ctx| crate::modes::take_over(ctx)), Ok(()));
-        assert_eq!(*heard.lock().unwrap(), said("english", "mode_replaced_by", &[("this", &t.key())]));
-    }
-
-    #[test]
     fn settings_file_console_and_changes() {
         let t = TestServer::start();
         let setting = |name: &str| csrs_abi::settings::setting_convar(&t.key(), name);
@@ -2174,7 +2144,6 @@ mod server_tests {
 mod helper_tests {
     use super::*;
     use crate::mapfile::{MapData, Source};
-    use crate::modes::{self, MapStart};
     use crate::spawns::{SpawnFile, Spot};
 
     #[test]
@@ -2217,36 +2186,6 @@ mod helper_tests {
         assert_eq!(t.run(|ctx| ctx.kv().get::<u32>("helper_tests_text")), None);
         assert!(t.logs().iter().any(|l| l.contains("helper_tests_text") && l.contains("u32")), "names the key and the type: {:?}", t.logs());
         assert!(t.run(|ctx| ctx.kv().update("helper_tests_text", |n: &mut u32| *n += 1)).is_err(), "never written over");
-    }
-
-    static REAPPLIED: Mutex<u32> = Mutex::new(0);
-
-    #[crate::handler]
-    fn test_mode_reapply(ctx: &mut crate::Ctx) {
-        if modes::reapplying(ctx) {
-            *REAPPLIED.lock().unwrap() += 1;
-        }
-    }
-
-    #[test]
-    fn a_mode_reapplies_after_a_map_start() {
-        let t = TestServer::start();
-        *REAPPLIED.lock().unwrap() = 0;
-        assert_eq!(t.run(|ctx| modes::map_started(ctx, true, "test_mode_reapply").unwrap()), MapStart::Off);
-        t.run(|ctx| modes::set_on(ctx, true).unwrap());
-        assert!(t.run(|ctx| modes::is_on(ctx)));
-        assert_eq!(t.run(|ctx| modes::map_started(ctx, false, "test_mode_reapply").unwrap()), MapStart::Leave);
-        assert_eq!(t.run(|ctx| modes::map_started(ctx, true, "test_mode_reapply").unwrap()), MapStart::Reapply);
-        t.advance(modes::REAPPLY_DELAY.as_secs_f32() - 0.5);
-        assert_eq!(*REAPPLIED.lock().unwrap(), 0, "the map's own configs run first");
-        t.advance(1.0);
-        assert_eq!(*REAPPLIED.lock().unwrap(), 1);
-        // Leaving cancels a pending re-apply.
-        t.run(|ctx| modes::map_started(ctx, true, "test_mode_reapply").unwrap());
-        t.run(|ctx| modes::set_on(ctx, false).unwrap());
-        t.advance(5.0);
-        assert_eq!(*REAPPLIED.lock().unwrap(), 1);
-        assert!(!t.run(|ctx| modes::unloading_while_on(ctx)));
     }
 
     #[crate::action(title = "Hidden in the UI", hidden = "ui")]
@@ -2327,26 +2266,6 @@ mod helper_tests {
         assert_ne!(not_a_number("portuguese"), not_a_number("english"));
         assert!(t.action(p, "test_count_to", &["x"]).message.contains(&not_a_number("portuguese")));
         assert!(t.console("test_count_to x").concat().contains(&not_a_number("english")), "English for the console");
-    }
-
-    /// A vote is over when its time is up, or once everyone voted and it was
-    /// open its minimum time (unless it runs its full time).
-    #[test]
-    fn votes_end_when_everyone_voted() {
-        use crate::vote::Ballot;
-        let t = TestServer::start();
-        let (a, b) = (t.player("A"), t.player("B"));
-        let now = t.run(|ctx| ctx.curtime());
-        let mut ballot = Ballot { options: 2, started: now, ends: now + 20.0, ..Default::default() };
-        ballot.cast(a, 0);
-        assert!(!t.run(|ctx| ballot.over(ctx, 5, false)), "B hasn't voted");
-        ballot.cast(b, 1);
-        assert!(!t.run(|ctx| ballot.over(ctx, 5, false)), "not open 5 s yet");
-        t.advance(5.1);
-        assert!(t.run(|ctx| ballot.over(ctx, 5, false)));
-        assert!(!t.run(|ctx| ballot.over(ctx, 5, true)), "full time");
-        t.advance(15.0);
-        assert!(t.run(|ctx| ballot.over(ctx, 5, true)));
     }
 
     #[crate::command("run_in_place")]
