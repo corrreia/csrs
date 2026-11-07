@@ -45,9 +45,9 @@ fn hello(ctx: &mut Ctx, #[param(title = "Name")] name: Option<String>) -> Outcom
         Err(e) => return Outcome::err(e.message()),
     };
     if ctx.config::<Settings>().is_ok_and(|s| s.announce) {
-        ctx.print_all(format!("{who} says hello"));
+        // Texts come from lang/<language>.toml, in each player's game language.
+        ctx.announce("announced", &[("name", &who)]);
     }
-    // Texts come from lang/<language>.toml, in each player's game language.
     Outcome::ok(ctx.t(me, "hello", &[("name", &who), ("count", &count.to_string())]))
 }
 

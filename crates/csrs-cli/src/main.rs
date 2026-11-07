@@ -169,7 +169,8 @@ fn new_in(base: &Path, args: &[String]) -> Result<(), String> {
             .replacen("use csrs::action::Outcome;", &format!("//!\n//! ```cargo\n{block}//! ```\nuse csrs::action::Outcome;"), 1)
             .replace("ctx.t(me, \"hello\", &[(\"name\", &who), (\"count\", &count.to_string())])", "format!(\"Hello, {who}! ({count} so far)\")")
             .replace("ctx.t(ctx.caller().player(), \"reset\", &[])", "\"The hello counter starts again.\"")
-            .replace("    // Texts come from lang/<language>.toml, in each player's game language.\n", "");
+            .replace("ctx.announce(\"announced\", &[(\"name\", &who)])", "ctx.announce_with(None, |_| format!(\"{who} says hello\"))")
+            .replace("        // Texts come from lang/<language>.toml, in each player's game language.\n", "");
         std::fs::write(&file, code).map_err(|e| e.to_string())?;
         println!("created {}\n  next: csrs test {0}", file.display());
         return Ok(());
@@ -390,7 +391,7 @@ mod tests {
         let block = plugin::manifest_block(&code).unwrap().expect("a ```cargo block");
         assert!(Manifest::parse("hello-x", &block).unwrap().declared);
         // It has no lang/ folder: every text is written in the code.
-        assert!(!code.contains("ctx.t("), "a translated text is left:\n{code}");
+        assert!(!code.contains("ctx.t(") && !code.contains("ctx.announce("), "a translated text is left:\n{code}");
         assert!(!code.contains("{{") && code.contains("configs/plugins/hello-x.toml") && code.contains("this file"), "{code}");
         std::fs::remove_dir_all(&dir).ok();
     }
