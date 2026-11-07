@@ -822,7 +822,12 @@ impl Markers {
     pub fn show<S: Borrow<Spot>>(&self, ctx: &Ctx, spots: &[S], style: impl Fn(&Spot) -> MarkerStyle) -> usize {
         self.hide(ctx);
         let handles = show_markers(ctx, spots, style);
-        let _ = ctx.kv().set(self.key, &handles);
+        if let Err(e) = ctx.kv().set(self.key, &handles) {
+            // Without their handles they could never be hidden: take them down now.
+            crate::warn!("spawn markers not kept: {}", e.message());
+            hide_markers(&handles);
+            return 0;
+        }
         handles.len()
     }
 

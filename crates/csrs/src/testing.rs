@@ -1998,6 +1998,16 @@ mod helper_tests {
         assert!(t.printed().is_empty(), "not to a player who left");
     }
 
+    /// A stored value of another type reads as none, and says so in the log.
+    #[test]
+    fn a_stored_value_of_another_type_is_logged() {
+        let t = TestServer::start();
+        t.run(|ctx| ctx.kv().set("helper_tests_text", "text").unwrap());
+        assert_eq!(t.run(|ctx| ctx.kv().get::<u32>("helper_tests_text")), None);
+        assert!(t.logs().iter().any(|l| l.contains("stored 'helper_tests_text' is not a u32")), "{:?}", t.logs());
+        assert!(t.run(|ctx| ctx.kv().update("helper_tests_text", |n: &mut u32| *n += 1)).is_err(), "never written over");
+    }
+
     static REAPPLIED: Mutex<u32> = Mutex::new(0);
 
     #[crate::handler]

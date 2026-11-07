@@ -55,7 +55,10 @@ impl Outcome {
     }
     /// Adds machine-readable data for the API response (`data`).
     pub fn data<T: serde::Serialize>(mut self, data: &T) -> Outcome {
-        self.0.json = serde_json::to_string(data).unwrap_or_default();
+        match serde_json::to_string(data) {
+            Ok(json) => self.0.json = json,
+            Err(e) => crate::warn!("action data for the API not encoded: {e}"),
+        }
         self
     }
     /// In the UI, close the window afterwards instead of going back to the page

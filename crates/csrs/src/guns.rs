@@ -422,7 +422,7 @@ fn view(g: &Guns, p: Player) -> View {
 }
 
 fn save_view(g: &Guns, p: Player, v: &View) {
-    let _ = p.data().set(&view_key(g), v);
+    crate::private::warn_failed("guns: the menu's view", p.data().set(&view_key(g), v));
 }
 
 fn act(g: &Guns, c: Click) -> ui::Action {
@@ -810,12 +810,12 @@ fn chat(ctx: &Ctx, p: Player, g: &Guns, v: &View) {
         m = match c {
             Some(c) => match m.item(label, &g.handler, &c) {
                 Ok(next) => next,
-                Err(_) => return,
+                Err(e) => return crate::private::warn_failed("guns: the chat menu", Err::<(), _>(e)),
             },
             None => m.disabled(label),
         };
     }
-    let _ = m.show(p);
+    crate::private::warn_failed("guns: the chat menu", m.show(p));
 }
 
 fn mark(label: String, on: bool) -> String {

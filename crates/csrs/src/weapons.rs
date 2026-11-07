@@ -1239,13 +1239,13 @@ impl Prefs {
             return v;
         }
         let v = if p.is_bot() || p.steamid() == 0 { Prefs::default() } else { Prefs::load_id(ctx, namespace, p.steamid()) };
-        let _ = p.data().set(&cache, &v);
+        crate::private::warn_failed("weapon prefs", p.data().set(&cache, &v));
         v
     }
 
     /// Saves a player's prefs (the player-data cache, and the store unless a bot).
     pub fn save(&self, ctx: &Ctx, namespace: &str, p: Player) {
-        let _ = p.data().set(&Prefs::cache_key(namespace), self);
+        crate::private::warn_failed("weapon prefs", p.data().set(&Prefs::cache_key(namespace), self));
         if !p.is_bot() && p.steamid() != 0 {
             self.save_id(ctx, namespace, p.steamid());
         }

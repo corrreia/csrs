@@ -417,6 +417,22 @@ pub fn build_info() -> Str {
     Str::new(info)
 }
 
+/// Logs `message` as a warning the first time it comes up (a broken file or
+/// value is met again on every read until it is fixed).
+pub(crate) fn warn_once(message: &str) {
+    static SEEN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+    if SEEN.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).insert(message.to_string()) {
+        crate::warn!("{message}");
+    }
+}
+
+/// Logs a failure the caller has no one to report to (`what`: what failed).
+pub(crate) fn warn_failed<T>(what: &str, r: crate::Result<T>) {
+    if let Err(e) = r {
+        warn_once(&format!("{what}: {}", e.message()));
+    }
+}
+
 pub fn read_bytes(f: impl FnOnce(Sink, *mut c_void) -> bool) -> Option<Vec<u8>> {
     let mut v: Vec<u8> = Vec::new();
     f(sink_vec, &mut v as *mut Vec<u8> as *mut c_void).then_some(v)

@@ -784,10 +784,19 @@ fn decode_stored<T: DeserializeOwned>(key: &str, bytes: Option<Vec<u8>>) -> Resu
     bytes.map(|b| rmp_serde::from_slice(&b).map_err(|e| Error(format!("stored '{key}' is not a {}: {e}", std::any::type_name::<T>())))).transpose()
 }
 
+/// A stored value read for `get`: one that isn't a `T` is logged (once) and read as none.
+fn logged<T>(r: Result<Option<T>>) -> Option<T> {
+    r.unwrap_or_else(|e| {
+        private::warn_once(e.message());
+        None
+    })
+}
+
 impl Kv {
-    /// The value, `None` if there is none or it isn't a `T`.
+    /// The value, `None` if there is none or it isn't a `T` (logged: saving
+    /// over it loses what was there; [`Kv::update`] refuses to).
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        self.read(key).ok().flatten()
+        logged(self.read(key))
     }
     fn read<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         decode_stored(key, private::read_bytes(|sink, ud| unsafe { (host().store_get)(private::plugin_id(), self.scope, Str::new(key), sink, ud) }))
@@ -821,9 +830,9 @@ pub struct PlayerData {
 }
 
 impl PlayerData {
-    /// The value, `None` if there is none or it isn't a `T`.
+    /// The value, `None` if there is none or it isn't a `T` (logged, like [`Kv::get`]).
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        self.read(key).ok().flatten()
+        logged(self.read(key))
     }
     fn read<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         decode_stored(key, private::read_bytes(|sink, ud| unsafe { (host().player_data_get)(private::plugin_id(), self.slot, Str::new(key), sink, ud) }))
@@ -862,6 +871,15 @@ fn schedule_raw<P: Serialize>(delay: Duration, interval: Option<Duration>, handl
         )
     };
     if id == 0 { Err(Error::msg("schedule failed")) } else { Ok(TimerId(id)) }
+}
+
+/// A host reply as `T`; one that doesn't decode (a host this SDK doesn't
+/// match) is logged and read as `T::default()`.
+fn decode_reply<T: DeserializeOwned + Default>(what: &str, bytes: &[u8]) -> T {
+    rmp_serde::from_slice(bytes).unwrap_or_else(|e| {
+        private::warn_once(&format!("{what} from the host don't decode: {e}"));
+        T::default()
+    })
 }
 
 /// Handle for sending work back to the game thread from background threads.
@@ -1014,7 +1032,7 @@ impl<'a> Ctx<'a> {
     /// broken file, a bad value): logged once per distinct error, naming the plugin.
     pub fn config_or_default<T: Config>(&self) -> T {
         self.config::<T>().unwrap_or_else(|e| {
-            config::warn_once(&format!("{}: bad settings, using the defaults: {}", self.key(), e.message()));
+            private::warn_once(&format!("{}: bad settings, using the defaults: {}", self.key(), e.message()));
             T::default()
         })
     }
@@ -1129,8 +1147,9 @@ impl<'a> Ctx<'a> {
             unsafe { (host().perms_groups)(steamid, sink, ud) };
             true
         })
-            .and_then(|b| rmp_serde::from_slice(&b).ok())
-            .unwrap_or_default()
+        .filter(|b| !b.is_empty())
+        .map(|b| decode_reply("permission groups", &b))
+        .unwrap_or_default()
     }
 
     // --- the server process ---
@@ -1153,7 +1172,8 @@ impl<'a> Ctx<'a> {
             unsafe { (host().plugins_info)(sink, ud) };
             true
         })
-        .and_then(|b| rmp_serde::from_slice(&b).ok())
+        .filter(|b| !b.is_empty())
+        .map(|b| decode_reply("the plugin list", &b))
         .unwrap_or_default()
     }
 

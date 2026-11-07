@@ -543,7 +543,7 @@ pub fn recent(ctx: &Ctx) -> Vec<Played> {
 
 /// Saves the list [`recent`] reads.
 pub fn save_recent(ctx: &Ctx, list: &[Played]) {
-    let _ = ctx.store().set(RECENT_KEY, list);
+    crate::private::warn_failed("maps: the recent maps", ctx.store().set(RECENT_KEY, list));
 }
 
 /// Remembers that `played` started (at map start: `Played::of(&current(ctx))`),
