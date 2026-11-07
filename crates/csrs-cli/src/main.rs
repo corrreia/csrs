@@ -170,7 +170,7 @@ fn new_in(base: &Path, args: &[String]) -> Result<(), String> {
         let block: String = manifest.lines().map(|l| if l.is_empty() { "//!\n".to_string() } else { format!("//! {l}\n") }).collect();
         let code = code
             .replacen("use csrs::action::Outcome;", &format!("//!\n//! ```cargo\n{block}//! ```\nuse csrs::action::Outcome;"), 1)
-            .replace("ctx.t(me, \"hello\", &[(\"name\", &who), (\"count\", &count.to_string())])", "format!(\"Hello, {who}! ({count} so far)\")")
+            .replace("ctx.t(ctx.caller().player(), \"hello\", &[(\"name\", &who), (\"count\", &count.to_string())])", "format!(\"Hello, {who}! ({count} so far)\")")
             .replace("ctx.t(ctx.caller().player(), \"reset\", &[])", "\"The hello counter starts again.\"")
             .replace("ctx.announce(\"announced\", &[(\"name\", &who)])", "ctx.announce_with(None, |_| format!(\"{who} says hello\"))")
             .replace("        // Texts come from lang/<language>.toml, in each player's game language.\n", "");
@@ -359,16 +359,6 @@ fn build(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn args() {
-        let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        let a = Args::parse(&v("plugins/x --strip --out d -- --nocapture"), &["out"]);
-        assert_eq!(a.positional, ["plugins/x"]);
-        assert!(a.flag("strip"));
-        assert_eq!(a.value("out"), Some("d"));
-        assert_eq!(a.rest, ["--nocapture"]);
-    }
 
     #[test]
     fn glibc() {

@@ -701,6 +701,9 @@ pub const MODE_ACTIVE_EXPORT: &str = "mode_active";
 pub const MODE_BUSY_EXPORT: &str = "mode_busy";
 /// Payload: the reason (`String`); reply: whether the mode is off afterwards.
 pub const MODE_STOP_EXPORT: &str = "mode_stop";
+/// How long the same mode-starting command again stops the running mode
+/// (the first try only asks).
+pub const MODE_APPROVAL_SECS: u64 = 15;
 
 #[cfg(all(test, feature = "serde"))]
 mod tests {

@@ -715,9 +715,14 @@ mod tests {
         let bytes = rmp_serde::to_vec_named(&Old { name: "a", points: 1200, kills: 3 }).unwrap();
         let s: Stats = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!((s.points, s.kills, s.deaths), (1200, 3, 0));
-        // JSON exports round trip.
-        let e = Export { version: 1, scope: "global".into(), exported_at: 5, players: vec![ExportedPlayer { steamid: "76561198000000001".into(), stats: s.clone() }] };
-        let back: Export = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
-        assert_eq!(back.records(), vec![(76561198000000001, s)]);
+    }
+
+    /// The export file admins keep and import: its field names are a contract.
+    #[test]
+    fn export_files_read() {
+        let file = r#"{"version": 1, "scope": "global", "exported_at": 5, "players": [{"steamid": "76561198000000001", "name": "a", "points": 1200, "kills": 3, "last_seen": 9}]}"#;
+        let e: Export = serde_json::from_str(file).unwrap();
+        let want = Stats { name: "a".into(), points: 1200, kills: 3, last_seen: 9, ..Default::default() };
+        assert_eq!(e.records(), vec![(76561198000000001, want)]);
     }
 }

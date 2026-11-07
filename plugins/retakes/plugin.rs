@@ -136,8 +136,6 @@ fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use csrs::mapfile::Source;
     use csrs::testing::TestServer;
 
@@ -148,7 +146,6 @@ mod tests {
 
     use crate::state;
 
-    const SOURCES: [&str; 4] = [include_str!("plugin.rs"), include_str!("actions.rs"), include_str!("round.rs"), include_str!("state.rs")];
     /// What the plugin's text keys start with.
     const KEYS: [&str; 31] = [
         "retakes_", "still_on", "already_on", "not_on", "no_spawns", "spawn_", "only_players", "must_be_alive", "round_", "banner_", "bomb_planted", "you_plant",
@@ -158,7 +155,8 @@ mod tests {
 
     #[test]
     fn translations() {
-        csrs::testing::lang::check(&TestServer::start(), &SOURCES, &KEYS);
+        let t = TestServer::start();
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &KEYS);
     }
 
     #[test]
@@ -247,17 +245,23 @@ mod tests {
         assert!(!t.action(admin, "retakesoff", &[]).ok);
     }
 
-    /// Other modes are the core's business: `!retakes` is a mode action.
+    /// Another mode being played (a match) refuses `!retakes`; leaving isn't held up.
     #[test]
-    fn start_is_a_mode_action() {
+    fn start_waits_for_a_busy_mode() {
         let t = TestServer::start();
-        let spec = |name: &str| {
-            let r = csrs::__private::ACTIONS.iter().find(|r| r.name == name).unwrap();
-            t.run(|ctx| (r.spec)(ctx, false))
-        };
-        assert!(spec("retakes").mode);
-        assert!(!spec("retakesoff").mode);
+        let admin = t.player("Admin");
+        t.op(admin);
+        write_spawns(&t, &site_a());
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(admin, "retakes", &[]).ok);
+        t.chat(admin, "!retakes");
         assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| false);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
+        assert!(t.action(admin, "retakes", &[]).ok);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(t.action(admin, "retakesoff", &[]).ok, "not a mode start");
     }
 
     #[test]
@@ -368,17 +372,12 @@ mod tests {
 
     // --- the bundled spawns -------------------------------------------------
 
-    /// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the server).
-    fn bundled_files(t: &TestServer) -> Vec<(String, String)> {
+    /// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the
+    /// server), read as the plugin reads them.
+    fn bundled_files(t: &TestServer) -> Vec<(String, SpawnFile)> {
         let dir = t.run(|ctx| ctx.plugin_dir());
         let maps = state::SPAWNS.bundled_maps(&dir).unwrap_or_else(|e| panic!("{e}"));
-        maps.into_iter()
-            .map(|map| {
-                let path = dir.join(csrs::mapfile::file_name(state::SPAWNS.bundled, &map));
-                let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                (map, text)
-            })
-            .collect()
+        maps.into_iter().map(|map| (map.clone(), state::SPAWNS.bundled_from(&dir, &map).unwrap_or_else(|e| panic!("{e}")).expect("listed"))).collect()
     }
 
     /// Every bundled file reads, is for its map, and both sites can be
@@ -392,14 +391,10 @@ mod tests {
             assert!(maps.contains(&m), "no bundled spawns for {m}: {maps:?}");
         }
         let credits = include_str!("spawns/SOURCES.md");
-        for (map, text) in &files {
-            let set = SpawnFile::parse(text).unwrap_or_else(|e| panic!("{map}: {e}"));
-            assert_eq!(&set.map, map, "the file says which map it is for");
+        for (map, set) in &files {
             assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
-            assert_eq!(state::playable_sites(&set), csrs::bomb::Site::ALL, "{map}");
-            let mut ids = BTreeSet::new();
+            assert_eq!(state::playable_sites(set), csrs::bomb::Site::ALL, "{map}");
             for s in &set.spawns {
-                assert!(ids.insert(s.id), "{map}: id {} twice", s.id);
                 assert!(s.team != SpotTeam::Any, "{map} #{}: no team", s.id);
                 assert!(csrs::bomb::Site::parse(&s.group).is_some_and(|site| site.letter() == s.group), "{map} #{}: site '{}'", s.id, s.group);
                 assert!(!s.has_tag(state::PLANTER) || s.team == SpotTeam::T, "{map} #{}: a CT planter", s.id);

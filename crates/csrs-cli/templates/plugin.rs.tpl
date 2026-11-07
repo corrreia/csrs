@@ -37,8 +37,7 @@ impl Default for Settings {
 /// console, a form in `!menu` (Commands) and `POST /api/{{name}}/hello`.
 #[action(permission = "{{name}}.use", title = "Hello", image = "i-chatwheel_affirmative")]
 fn hello(ctx: &mut Ctx, #[param(title = "Name")] name: Option<String>) -> Outcome {
-    let me = ctx.caller().player();
-    let who = name.or_else(|| me.map(|p| p.name())).unwrap_or_else(|| "console".into());
+    let who = name.unwrap_or_else(|| ctx.caller().name());
     // The persistent store: saved by the server, survives restarts (ctx.kv() is in memory).
     let count = match ctx.store().update("hellos", |n: &mut u64| *n += 1) {
         Ok(n) => n,
@@ -48,7 +47,7 @@ fn hello(ctx: &mut Ctx, #[param(title = "Name")] name: Option<String>) -> Outcom
         // Texts come from lang/<language>.toml, in each player's game language.
         ctx.announce("announced", &[("name", &who)]);
     }
-    Outcome::ok(ctx.t(me, "hello", &[("name", &who), ("count", &count.to_string())]))
+    Outcome::ok(ctx.t(ctx.caller().player(), "hello", &[("name", &who), ("count", &count.to_string())]))
 }
 
 /// Start counting again.

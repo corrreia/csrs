@@ -73,7 +73,7 @@ fn ff(ctx: &mut Ctx) -> Result<String> {
     ctx.kv().set(K_FF, &frozen)?;
     ctx.server_command(format!("host_timescale {scale}"));
     // Timers run on real time: `secs` of game time take secs/scale seconds.
-    ctx.schedule_in(Duration::from_secs_f32(secs / scale), "fast_forward_over", &())?;
+    ctx.schedule_in(csrs::time::delay(secs / scale, 0.0), "fast_forward_over", &())?;
     let (name, secs) = (p.name(), format!("{secs:.0}"));
     ctx.announce_except(Some(p), "ff_started", &[("player", &name), ("secs", &secs)]);
     Ok(ctx.tr("ff_started", &[("player", &name), ("secs", &secs)]))

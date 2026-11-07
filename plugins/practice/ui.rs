@@ -572,14 +572,15 @@ mod tests {
     /// Every button of the window runs an action that exists.
     #[test]
     fn window_buttons_are_actions() {
-        let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
+        let t = csrs::testing::TestServer::start();
+        let exists = |a: &str| t.run(|ctx| csrs::action::spec(ctx, a).is_some());
         let toggles = TOGGLES.iter().flat_map(|k| [toggle_action(k, true), toggle_action(k, false)]);
         let fixed = [&TOOLS[..], &BOTS[..], &MODE[..], &["back", "last", "forward", "loadnade", "delnade", "savenade", "throwindex"][..]].concat();
         for a in toggles.chain(fixed.iter().map(|s| s.to_string())) {
-            assert!(names.contains(&a.as_str()), "no action {a}");
+            assert!(exists(&a), "no action {a}");
         }
         for a in CLOSING {
-            assert!(names.contains(&a), "no action {a}");
+            assert!(exists(a), "no action {a}");
         }
     }
 }

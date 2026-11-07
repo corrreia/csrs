@@ -790,6 +790,8 @@ impl Caller {
             Caller::Player(p) => p == target || p.immunity() >= target.immunity(),
         }
     }
+    /// The player's name; the console is `Console` in every language, the
+    /// name the game gives it in chat too.
     pub fn name(&self) -> String {
         match self {
             Caller::Console => "Console".into(),

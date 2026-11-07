@@ -252,7 +252,7 @@ fn gg_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<()> {
         return Ok(());
     }
     let s = config::get(ctx);
-    ctx.schedule_in(Duration::from_secs_f32(s.respawn_delay_secs.max(0.1)), "bring_back", &victim.slot)?;
+    ctx.schedule_in(csrs::time::delay(s.respawn_delay_secs, 0.1), "bring_back", &victim.slot)?;
     if g.ended {
         return Ok(());
     }
@@ -341,7 +341,7 @@ fn react(ctx: &Ctx, s: &Settings, lad: &[Level], killer: Player, kill: Kill, cha
             let name = killer.name();
             ctx.announce("gg_winner", &[("name", &name)]);
             ui::banner_all(ctx, "ui_banner_win", "ui_banner_win_sub", &[("name", &name)], None, csrs::ui::Accent::Gold);
-            ctx.schedule_in(Duration::from_secs_f32(s.end_delay_secs.max(1.0)), "after_win", &number)?;
+            ctx.schedule_in(csrs::time::delay(s.end_delay_secs, 1.0), "after_win", &number)?;
         }
     }
     Ok(())
@@ -390,7 +390,7 @@ fn after_win(ctx: &mut Ctx, number: u32) -> Result<()> {
     if s.end_action.trim().eq_ignore_ascii_case("mapvote") && start_map_vote(ctx) {
         ctx.announce("gg_mapvote", &[]);
         // If the map changes, the map start begins a new game; if it doesn't, this does.
-        ctx.schedule_in_map(Duration::from_secs_f32(s.map_vote_wait_secs.max(5.0)), "vote_over", &number)?;
+        ctx.schedule_in_map(csrs::time::delay(s.map_vote_wait_secs, 5.0), "vote_over", &number)?;
     } else {
         new_game(ctx);
         ctx.announce("gg_new_game", &[]);
@@ -440,8 +440,8 @@ fn gg_thrown(ctx: &mut Ctx, ev: events::EventGrenadeThrown) -> Result<()> {
     let held: Vec<String> = p.data().get(K_HELD).unwrap_or_default();
     let thrown = ev.weapon();
     if let Some(item) = held.iter().find(|h| weapons::is_grenade(h) && weapons::same(h, &thrown)) {
-        let secs = config::get(ctx).nade_refill_secs.max(0.05);
-        ctx.schedule_in(Duration::from_secs_f32(secs), "refill_grenade", &(p.slot, item.clone(), load(ctx).number))?;
+        let secs = csrs::time::delay(config::get(ctx).nade_refill_secs, 0.05);
+        ctx.schedule_in(secs, "refill_grenade", &(p.slot, item.clone(), load(ctx).number))?;
     }
     Ok(())
 }

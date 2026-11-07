@@ -134,17 +134,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        let sources = [
-            include_str!("actions.rs"),
-            include_str!("commands.rs"),
-            include_str!("enforce.rs"),
-            include_str!("groups.rs"),
-            include_str!("maps.rs"),
-            include_str!("params.rs"),
-            include_str!("plugin.rs"),
-            include_str!("server.rs"),
-            include_str!("views.rs"),
-        ];
+        let sources = csrs::testing::lang::sources(&t);
         // Not "vote_" or "admin_": audit-log actions ("vote_cancel") and handlers start so too.
         let prefixes = [
             "ui_", "ok_", "hub_", "not_", "did_", "you_", "srv_", "log_", "bad_", "team_", "view_", "choice_", "kind_", "admin_commands", "vote_keep", "vote_yes", "vote_no",

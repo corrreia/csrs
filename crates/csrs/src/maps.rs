@@ -50,9 +50,21 @@ const PREFIXES: [&str; 8] = ["de_", "cs_", "ar_", "dz_", "gd_", "aim_", "awp_", 
 /// (`*` matches any run of characters, see [`glob`]).
 pub const DEFAULT_HIDE: [&str; 4] = ["*_vanity", "workshop_preview_*", "graphics_settings", "lobby_mapveto"];
 
-/// The active duty maps and two classics: a default pool for a plugin that
-/// changes maps (`DEFAULT_POOL.map(PoolEntry::new).to_vec()`).
-pub const DEFAULT_POOL: [&str; 11] = ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train", "de_overpass", "de_vertigo", "cs_office", "cs_italy"];
+/// Valve's Active Duty pool: the maps of competitive play (a match's veto).
+pub const ACTIVE_DUTY: [&str; 7] = ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train"];
+
+/// [`ACTIVE_DUTY`], two former ones and two hostage classics: a default pool
+/// for a plugin that changes maps (`DEFAULT_POOL.map(PoolEntry::new).to_vec()`).
+pub const DEFAULT_POOL: [&str; 11] = {
+    let more = ["de_overpass", "de_vertigo", "cs_office", "cs_italy"];
+    let mut pool = [""; 11];
+    let mut i = 0;
+    while i < pool.len() {
+        pool[i] = if i < ACTIVE_DUTY.len() { ACTIVE_DUTY[i] } else { more[i - ACTIVE_DUTY.len()] };
+        i += 1;
+    }
+    pool
+};
 
 /// A map the server can load.
 #[derive(Debug, Clone, PartialEq, Eq)]

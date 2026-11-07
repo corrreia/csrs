@@ -15,7 +15,7 @@
 //! #[test]
 //! fn translations() {
 //!     let t = TestServer::start();
-//!     csrs::testing::lang::check(&t, &[include_str!("plugin.rs"), include_str!("ui.rs")], &["msg_", "err_"]);
+//!     csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["msg_", "err_"]);
 //! }
 //! ```
 
@@ -41,16 +41,17 @@ impl Lang {
     /// Reads the `*.toml` and `*.json` files of a folder, as `csrs::i18n`
     /// loads them (see [`Lang::of`]).
     pub fn read(dir: &Path) -> Lang {
-        let mut languages = Vec::new();
         let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        for path in entries.flatten().map(|e| e.path()) {
-            let Some(ext) = path.extension().and_then(|x| x.to_str()).filter(|x| ["toml", "json"].contains(x)) else { continue };
-            let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let table: BTreeMap<String, String> = match ext {
-                "toml" => toml::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat table of texts (quote dotted keys): {e}", path.display())),
-                _ => serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: not a flat object of texts: {e}", path.display())),
-            };
+        let names: BTreeSet<String> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|x| x.to_str()).is_some_and(|x| crate::i18n::FILE_EXTENSIONS.contains(&x)))
+            .map(|p| p.file_stem().unwrap_or_default().to_string_lossy().into_owned())
+            .collect();
+        let mut languages = Vec::new();
+        for name in names {
+            let path = crate::i18n::lang_file(dir, &name).unwrap_or_else(|| panic!("{}: {name} went away", dir.display()));
+            let table: BTreeMap<String, String> = crate::i18n::parse_file(&path).unwrap_or_else(|e| panic!("{}: not a flat table of texts (quote dotted keys): {e}", path.display()));
             languages.push((name, table));
         }
         languages.sort_by_key(|(name, _)| (name != "en", name.clone()));
@@ -106,9 +107,11 @@ impl Lang {
     }
 
     /// Keys the sources use (string literals starting with one of
-    /// `prefixes`) that neither English nor the SDK's own texts have.
+    /// `prefixes`) that neither English nor the SDK's own texts have. The
+    /// names of the plugin's settings are not texts.
     pub fn unknown_keys_in(&self, sources: &[&str], prefixes: &[&str]) -> Vec<String> {
-        let builtin: BTreeSet<&str> = crate::i18n::builtin_keys().collect();
+        let mut known: BTreeSet<String> = crate::i18n::builtin_keys().map(str::to_string).collect();
+        known.extend(crate::config::all_specs().into_iter().map(|s| s.key));
         let mut out = BTreeSet::new();
         for src in sources {
             for lit in src.split('"').skip(1).step_by(2) {
@@ -116,7 +119,7 @@ impl Lang {
                     && !lit.ends_with('_')
                     && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
                     && prefixes.iter().any(|p| lit.starts_with(p));
-                if looks_like_key && !self.english().contains_key(lit) && !builtin.contains(lit) {
+                if looks_like_key && !self.english().contains_key(lit) && !known.contains(lit) {
                     out.insert(format!("en: missing {lit} (used in the sources)"));
                 }
             }
@@ -130,12 +133,34 @@ pub fn placeholders(text: &str) -> BTreeSet<String> {
     csrs_abi::lang::placeholders(text).into_iter().map(str::to_string).collect()
 }
 
+/// The text of every `.rs` file in a folder plugin's folder and below (not
+/// `target/`), for [`check`]: a file added later is checked too.
+pub fn sources(t: &TestServer) -> Vec<String> {
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if path.is_dir() {
+                if name != "target" && !name.starts_with('.') {
+                    walk(&path, out);
+                }
+            } else if name.ends_with(".rs") {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&t.run(|ctx| ctx.plugin_dir()), &mut files);
+    files.sort();
+    files.iter().map(|f| std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()))).collect()
+}
+
 /// Every check above at once: panics listing every problem.
-pub fn check(t: &TestServer, sources: &[&str], key_prefixes: &[&str]) {
+pub fn check<S: AsRef<str>>(t: &TestServer, sources: &[S], key_prefixes: &[&str]) {
     let lang = Lang::of(t);
     let mut problems = lang.parity_problems();
     problems.extend(lang.action_problems(t));
-    problems.extend(lang.unknown_keys_in(sources, key_prefixes));
+    let sources: Vec<&str> = sources.iter().map(AsRef::as_ref).collect();
+    problems.extend(lang.unknown_keys_in(&sources, key_prefixes));
     assert!(problems.is_empty(), "translations:\n  {}", problems.join("\n  "));
 }
 
@@ -176,6 +201,8 @@ mod tests {
         let lang = Lang::read(&dir);
         let src = r#"ctx.tell(p, "msg_hi", &[]); ctx.tell(p, "msg_gone", &[]); let k = "msg_"; ctx.tr("round_full", &[]); "Msg_Not_A_Key""#;
         assert_eq!(lang.unknown_keys_in(&[src], &["msg_", "round_"]), ["en: missing msg_gone (used in the sources)"], "the SDK's own texts count");
+        // The test settings in testing.rs have a `delay`.
+        assert!(lang.unknown_keys_in(&[r#"t.set_convar(&setting_convar(&t.key(), "delay"), "1")"#], &["del"]).is_empty(), "a setting's name is no text");
     }
 
     /// The keys the check wants for an action are the ones its texts are looked up by.
@@ -203,6 +230,15 @@ mod tests {
         let lang = Lang::read(&lang_dir(&[("en.json", r#"{"hi": "Hi {name}"}"#), ("pt.toml", "hi = \"Olá {name}\"\n")]));
         assert_eq!(lang.languages.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["en", "pt"]);
         assert!(lang.parity_problems().is_empty());
+    }
+
+    /// With both files for a language, the check reads the one the plugin reads.
+    #[test]
+    fn a_language_with_both_files_is_read_once() {
+        let dir = lang_dir(&[("en.toml", "hi = \"from toml\"\n"), ("en.json", r#"{"hi": "from json"}"#)]);
+        let lang = Lang::read(&dir);
+        assert_eq!(lang.languages.len(), 1);
+        assert_eq!(lang.languages[0].1["hi"], crate::i18n::Lookup::new(&dir, "english").get("hi").unwrap());
     }
 
     #[test]

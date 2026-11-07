@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        let sources = [include_str!("plugin.rs"), include_str!("ui.rs"), include_str!("speedo.rs"), include_str!("config.rs")];
+        let sources = csrs::testing::lang::sources(&t);
         // Not "speedo_" alone: the player data key "speedo_shown" starts so too.
         let prefixes = ["msg_", "err_", "ui_", "hub_", "speedo_badge", "speedo_speed", "speedo_jump", "speedo_max", "speedo_hops", "speedo_center"];
         csrs::testing::lang::check(&t, &sources, &prefixes);
@@ -466,23 +466,27 @@ mod tests {
     #[test]
     fn settings_decide_the_switches() {
         let t = TestServer::start();
-        t.set_convar("crs_bhop_auto_bhop", "0");
-        t.set_convar("crs_bhop_respawn_on_death", "0");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "auto_bhop"), "0");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "respawn_on_death"), "0");
         started(&t);
         let cmds = t.server_commands();
         assert!(cmds.iter().any(|l| l == "sv_autobunnyhopping 0"), "{cmds:?}");
         assert!(cmds.iter().any(|l| l == "mp_respawn_on_death_ct 0"), "{cmds:?}");
     }
 
-    /// `!bhop` is the mode action: the core asks before replacing another
-    /// mode and refuses during a match (not simulated by the test server).
+    /// Another mode being played (a match) refuses `!bhop`, typed or from the menu.
     #[test]
-    fn start_is_the_mode_action() {
+    fn start_waits_for_a_busy_mode() {
         let t = TestServer::start();
-        let specs = t.run(|ctx| csrs::__private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).collect::<Vec<_>>());
-        let modes: Vec<&str> = specs.iter().filter(|s| s.mode).map(|s| s.name.as_str()).collect();
-        assert_eq!(modes, ["bhop"]);
+        let alice = t.player("Alice");
+        t.op(alice);
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(alice, "bhop", &[]).ok);
+        t.chat(alice, "!bhop");
         assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| false);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
         started(&t);
         assert!(t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
     }
@@ -524,7 +528,7 @@ mod tests {
     #[test]
     fn speedometer_outside_mode() {
         let t = TestServer::start();
-        t.set_convar("crs_bhop_speedometer_outside_mode", "1");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "speedometer_outside_mode"), "1");
         t.advance(0.5);
         let alice = t.player("Alice");
         assert!(t.action(alice, "speed", &[]).ok);
@@ -537,11 +541,11 @@ mod tests {
         let t = TestServer::start();
         let kept = || t.run(|ctx| (ctx.kept_timer(super::K_TIMER), ctx.kv().get::<u64>(super::K_TIMER_MS)));
         assert_eq!(kept(), (None, None), "off, and no speedometer outside the mode");
-        t.set_convar("crs_bhop_speedometer_outside_mode", "1");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "speedometer_outside_mode"), "1");
         t.advance(0.5);
         let (first, ms) = kept();
         assert_eq!(ms, Some(100));
-        t.set_convar("crs_bhop_update_interval_ms", "200");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "update_interval_ms"), "200");
         t.advance(0.5);
         let (second, ms) = kept();
         assert!(second.is_some() && second != first);
@@ -567,7 +571,7 @@ mod tests {
         assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
         assert!(t.printed_to(admin).iter().any(|l| l.contains("retakes starting")));
         // Protected: other modes can't replace it.
-        t.set_convar("crs_bhop_protect_mode", "1");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "protect_mode"), "1");
         t.action(admin, "bhop", &[]);
         assert!(t.run(|ctx| super::mode_busy(ctx, ()).unwrap()));
         assert!(!t.run(|ctx| super::mode_stop(ctx, "x".into()).unwrap()));

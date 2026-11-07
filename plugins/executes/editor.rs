@@ -408,7 +408,7 @@ fn extest(ctx: &mut Ctx) -> Result<String> {
         return fail(ctx, "no_grenades", &[]);
     }
     for (index, g) in s.grenades.iter().enumerate() {
-        ctx.schedule_in_map(Duration::from_secs_f32(g.delay.clamp(0.0, 60.0)), "preview_nade", &Preview { scenario: s.name.clone(), index })?;
+        ctx.schedule_in_map(csrs::time::delay(g.delay.min(60.0), 0.0), "preview_nade", &Preview { scenario: s.name.clone(), index })?;
     }
     Ok(ctx.tr("testing", &[("n", &s.grenades.len().to_string()), ("name", &s.name)]))
 }

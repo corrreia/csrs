@@ -656,6 +656,10 @@ mod tests {
         assert_eq!(a.value("when"), Some("free"));
         assert!(a.flag("f"));
         assert_eq!(a.positional, vec!["map", "pool"]);
+        let a = Args::parse(&["plugins/x".into(), "--".into(), "--nocapture".into(), "--when".into()], &["when"]);
+        assert_eq!(a.positional, ["plugins/x"]);
+        assert_eq!(a.rest, ["--nocapture", "--when"], "after --: passed on as typed");
+        assert_eq!(a.value("when"), None);
     }
 
     /// `csrs server events` prints an event as the supervisor sends it.

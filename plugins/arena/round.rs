@@ -67,7 +67,7 @@ pub fn save(ctx: &Ctx, st: &State) {
 
 /// Ends the round `delay` seconds from now (`end_round`).
 fn end_round_in(ctx: &Ctx, delay: f32, round: u32) {
-    if let Err(e) = ctx.schedule_in_map(Duration::from_secs_f32(delay.max(0.0)), "end_round", &round) {
+    if let Err(e) = ctx.schedule_in_map(csrs::time::delay(delay, 0.0), "end_round", &round) {
         error!("arena: the round won't end by itself: {}", e.message());
     }
 }
@@ -304,7 +304,7 @@ fn end_round(ctx: &mut Ctx, round: u32) {
     }
     let cfg = config::get(ctx);
     force_end(ctx);
-    if let Err(e) = ctx.schedule_in_map(Duration::from_secs_f32(cfg.force_end_fallback_secs.max(0.5)), "force_end_check", &round) {
+    if let Err(e) = ctx.schedule_in_map(csrs::time::delay(cfg.force_end_fallback_secs, 0.5), "force_end_check", &round) {
         error!("arena: nothing will end the round if the clock doesn't: {}", e.message());
     }
 }
@@ -651,7 +651,7 @@ fn on_round_end(ctx: &mut Ctx, _ev: events::EventRoundEnd) -> Result<()> {
     st.ending = false;
     finalize(ctx, &mut st, &cfg);
     save(ctx, &st);
-    ctx.schedule_in_map(Duration::from_secs_f32(cfg.team_switch_delay_secs.max(0.0)), "plan_round", &())?;
+    ctx.schedule_in_map(csrs::time::delay(cfg.team_switch_delay_secs, 0.0), "plan_round", &())?;
     Ok(())
 }
 

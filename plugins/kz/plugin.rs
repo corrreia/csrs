@@ -400,15 +400,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        let sources = [
-            include_str!("plugin.rs"),
-            include_str!("actions.rs"),
-            include_str!("game.rs"),
-            include_str!("ui.rs"),
-            include_str!("util.rs"),
-            include_str!("player.rs"),
-            include_str!("config.rs"),
-        ];
+        let sources = csrs::testing::lang::sources(&t);
         csrs::testing::lang::check(&t, &sources, &["msg_", "err_", "ui_", "hud_", "hub_", "view_", "jump_", "hint_", "help_"]);
         let lang = csrs::testing::lang::Lang::of(&t);
         assert!(lang.missing(super::HELP.iter().chain(super::HINTS.keys).copied()).is_empty());

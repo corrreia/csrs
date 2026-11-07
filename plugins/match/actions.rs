@@ -937,11 +937,11 @@ mod tests {
         assert_eq!(dot_action("ban", Some("mirage")), Some(("vban", true)));
         assert_eq!(dot_action("hello", None), None);
         // Every dot command names one of the plugin's actions.
-        let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
+        let t = csrs::testing::TestServer::start();
         for word in ["ready", "unready", "pause", "tech", "fp", "unpause", "fup", "stay", "switch", "coach", "uncoach", "ban", "pick"] {
             for first in [None, Some("admin")] {
                 let (a, _) = dot_action(word, first).unwrap();
-                assert!(names.contains(&a), "{a}");
+                assert!(t.run(|ctx| csrs::action::spec(ctx, a).is_some()), "{a}");
             }
         }
     }

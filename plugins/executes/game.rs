@@ -398,9 +398,9 @@ fn schedule_utility(ctx: &Ctx, r: &Round, extra: f32) -> Result<()> {
     let cfg = config::get(ctx);
     let ts = bombmode::alive_sides(ctx, &lineup(ctx).roster).0.len();
     for i in s.utility(ts, cfg.utility_per_terrorist) {
-        let delay = (extra + cfg.utility_delay_secs + s.grenades[i].delay).clamp(0.0, 120.0);
+        let delay = csrs::time::delay((extra + cfg.utility_delay_secs + s.grenades[i].delay).min(120.0), 0.0);
         let job = NadeJob { round: r.id, scenario: s.name.clone(), index: i };
-        ctx.schedule_in_map(Duration::from_secs_f32(delay), "throw_nade", &job)?;
+        ctx.schedule_in_map(delay, "throw_nade", &job)?;
     }
     Ok(())
 }
@@ -501,7 +501,7 @@ mod tests {
     #[test]
     fn queue_fills_at_round_end() {
         let t = TestServer::start();
-        t.set_convar("crs_executes_max_players", "2");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "max_players"), "2");
         t.tick();
         assert!(t.console_action("executes", &[]).ok);
         let (a, b, c) = (t.player("A"), t.player("B"), t.player("C"));
@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn ct_streak_scrambles() {
         let t = TestServer::start();
-        t.set_convar("crs_executes_scramble_after_ct_wins", "2");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "scramble_after_ct_wins"), "2");
         t.tick();
         assert!(t.console_action("executes", &[]).ok);
         let (a, b) = (t.player("A"), t.player("B"));

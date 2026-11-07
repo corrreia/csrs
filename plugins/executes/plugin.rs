@@ -370,11 +370,11 @@ mod tests {
 
     use super::{MapScenarios, Site};
 
-    const SOURCES: [&str; 3] = [include_str!("plugin.rs"), include_str!("game.rs"), include_str!("editor.rs")];
-    /// What the plugin's text keys start with.
-    const KEYS: [&str; 44] = [
+    /// What the plugin's text keys start with (not "round_" alone: settings
+    /// values and event names start so too).
+    const KEYS: [&str; 46] = [
         "must_be_alive", "already_", "not_on", "off_", "still_", "no_", "starting", "save_failed", "queued", "seated", "left_game", "teams_auto",
-        "moved_", "t_win_rotate", "ct_streak", "scramble", "round_", "center_", "kind_", "bad_", "name_taken", "scenario_", "next_set", "site_forced", "site_any",
+        "moved_", "t_win_rotate", "ct_streak", "scramble", "round_t", "round_ct", "round_spec", "center_", "kind_", "bad_", "name_taken", "scenario_", "next_set", "site_forced", "site_any",
         "select_first", "file_broken", "source_", "reset_", "created", "selected", "spawn_added", "nade_", "nothing_to_undo", "undone", "setting_changed",
         "deleted", "teleported", "testing", "throw_failed", "reloaded", "view_", "ui_hub_", "teams_",
     ];
@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        csrs::testing::lang::check(&t, &SOURCES, &KEYS);
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &KEYS);
         // Keys made from the SDK's grenade kinds.
         let kinds: Vec<String> = GrenadeKind::ALL.iter().map(|k| super::editor::kind_key(*k)).collect();
         let missing = csrs::testing::lang::Lang::of(&t).missing(kinds.iter().map(String::as_str));
@@ -453,12 +453,23 @@ mod tests {
         assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
     }
 
-    /// Another running mode (a match) is the core's business: `executes` is a mode action.
+    /// Another mode being played (a match) refuses the start, typed or from the menu.
     #[test]
-    fn start_is_a_mode_action() {
+    fn start_waits_for_a_busy_mode() {
         let t = TestServer::start();
-        let spec = t.run(|ctx| csrs::__private::ACTIONS.iter().find(|a| a.name == "executes").map(|a| (a.spec)(ctx, false)));
-        assert!(spec.is_some_and(|s| s.mode));
+        t.change_map("cs_office");
+        let alice = t.player("Alice");
+        t.op(alice);
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(alice, "executes", &[]).ok);
+        t.chat(alice, "!executes");
+        assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
+        t.mock_export("match", csrs::modes::STOP, |_: String| true);
+        t.chat(alice, "!executes");
+        t.chat(alice, "!executes");
+        assert!(t.run(|ctx| super::mode_active(ctx, ()).unwrap()), "asked once, then the match was stopped");
     }
 
     #[test]

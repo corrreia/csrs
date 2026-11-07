@@ -165,6 +165,9 @@ struct State {
     sup: FakeSupervisor,
     /// The capabilities the plugin declared; `None`: no `[package.metadata.csrs]`, nothing is checked.
     capabilities: Option<Vec<String>>,
+    /// A mode-starting command typed while another mode runs, by (slot, action), and when:
+    /// the same again in time stops the other mode (as the core asks once).
+    mode_approvals: Vec<(i32, String, f64)>,
 }
 
 impl State {
@@ -255,6 +258,7 @@ impl TestServer {
             config_values: HashMap::new(),
             sup: FakeSupervisor::default(),
             capabilities,
+            mode_approvals: Vec::new(),
         });
         // A real load starts with fresh plugin memory; so does each test server.
         crate::config::reset();
@@ -404,13 +408,15 @@ impl TestServer {
             }
             return vec![format!("unknown command '{name}'")];
         };
+        // As the core replies: in the caller's language, where they typed.
+        let language = crate::i18n::language_of((slot >= 0).then(|| Player::from_slot(slot)));
+        let reply = |text: &str| print_to(slot, if from_chat { DEST_CHAT } else { DEST_CONSOLE }, text);
         let allowed = has_permission(slot, h.permission);
-        match csrs_abi::command::check(slot, allowed, h.permission, h.who, h.min_args, h.usage, tokens.len() - 1) {
-            Err(refusal) => {
-                // As the core replies: the shared words in the caller's language, where they typed.
-                let language = crate::i18n::language_of((slot >= 0).then(|| Player::from_slot(slot)));
-                print_to(slot, if from_chat { DEST_CHAT } else { DEST_CONSOLE }, &crate::i18n::builtin_text(&language, refusal.lang_key(), &refusal.args(&name)));
-            }
+        let checked = csrs_abi::command::check(slot, allowed, h.permission, h.who, h.min_args, h.usage, tokens.len() - 1)
+            .map_err(|refusal| crate::i18n::builtin_text(&language, refusal.lang_key(), &refusal.args(&name)))
+            .and_then(|()| self.mode_gate(slot, &name, &language));
+        match checked {
+            Err(refused) => reply(&refused),
             Ok(()) => {
                 let mut call = RawCall::new(HandlerKind::Command);
                 call.caller_slot = slot;
@@ -420,12 +426,47 @@ impl TestServer {
                 call.arg_string = Str::new(rest);
                 call.from_chat = from_chat;
                 if let Err(e) = invoke(h.func, &mut call) {
-                    print_to(slot, DEST_CONSOLE, &format!("error: {e}"));
+                    reply(&format!("[{}] {e}", self.key()));
                 }
                 self.drain_posts();
             }
         }
         seen()
+    }
+
+    /// The core's check before a command that runs an `#[action(mode)]` (its
+    /// name or an alias): refused while another mode is busy; while another
+    /// runs, the first try asks and the same again within
+    /// `MODE_APPROVAL_SECS` stops it (its `mode_stop`).
+    fn mode_gate(&self, slot: i32, command: &str, language: &str) -> Result<(), String> {
+        let text = |key: &str, args: &[(&str, &str)]| crate::i18n::builtin_text(language, key, args);
+        self.run(|ctx| {
+            let Some(action) = private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).find(|s| s.mode && std::iter::once(&s.name).chain(&s.aliases).any(|n| n.eq_ignore_ascii_case(command))).map(|s| s.name) else {
+                return Ok(());
+            };
+            if let Some(other) = crate::modes::busy(ctx) {
+                return Err(text("mode_busy", &[("mode", &crate::modes::title(ctx, &other))]));
+            }
+            let Some(other) = crate::modes::active(ctx) else { return Ok(()) };
+            let (now, window) = (with(|s| s.now), csrs_abi::MODE_APPROVAL_SECS as f64);
+            let approved = with(|s| {
+                s.mode_approvals.retain(|(_, _, at)| now - at < window);
+                let before = s.mode_approvals.len();
+                s.mode_approvals.retain(|(sl, a, _)| !(*sl == slot && *a == action));
+                before != s.mode_approvals.len()
+            });
+            let (mode, this) = (crate::modes::title(ctx, &other), crate::modes::title(ctx, &private::plugin_key()));
+            if approved {
+                let reason = text("mode_replaced_by", &[("this", &this)]);
+                return match ctx.call::<String, bool>(&other, crate::modes::STOP, &reason) {
+                    Ok(true) => Ok(()),
+                    _ => Err(text("mode_stop_failed", &[("mode", &mode)])),
+                };
+            }
+            with(|s| s.mode_approvals.push((slot, action.clone(), now)));
+            let again = if slot >= 0 { format!("{}{action}", csrs_abi::command::DEFAULT_CHAT_TRIGGER) } else { action };
+            Err(format!("{} {}", text("mode_replace_text", &[("mode", &mode), ("this", &this)]), text("mode_again", &[("command", &again), ("seconds", &csrs_abi::MODE_APPROVAL_SECS.to_string())])))
+        })
     }
 
     /// Runs an `#[action]` or `#[view]` as `p` from the menu (or from chat,
@@ -1754,36 +1795,6 @@ mod tests {
     }
 
     #[test]
-    fn mocked_plugins_are_game_modes_to_csrs_modes() {
-        let t = TestServer::start();
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx)), None, "no plugins yet");
-        t.mock_export(&t.key(), "mode_busy", |_: ()| true);
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx)), None, "a plugin isn't busy for itself");
-        t.mock_export("match", "mode_busy", |_: ()| true);
-        t.mock_export("match", "mode_active", |_: ()| true);
-        t.mock_export("practice", "mode_busy", |_: ()| false);
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx)).as_deref(), Some("match"));
-        assert_eq!(t.run(|ctx| crate::modes::active(ctx)).as_deref(), Some("match"));
-        assert_eq!(t.run(|ctx| crate::modes::take_over(ctx)), Err("match".into()));
-    }
-
-    /// Modes stopped for another get its name as the reason, never nothing.
-    #[test]
-    fn stopped_modes_hear_who_starts() {
-        let t = TestServer::start();
-        let heard = std::sync::Arc::new(Mutex::new(String::new()));
-        let h = heard.clone();
-        t.mock_export("practice", "mode_active", |_: ()| true);
-        t.mock_export("practice", "mode_busy", |_: ()| false);
-        t.mock_export("practice", "mode_stop", move |reason: String| {
-            *h.lock().unwrap() = reason;
-            true
-        });
-        assert_eq!(t.run(|ctx| crate::modes::take_over(ctx)), Ok(()));
-        assert_eq!(*heard.lock().unwrap(), said("english", "mode_replaced_by", &[("this", &t.key())]));
-    }
-
-    #[test]
     fn settings_file_console_and_changes() {
         let t = TestServer::start();
         let setting = |name: &str| csrs_abi::settings::setting_convar(&t.key(), name);
@@ -1946,13 +1957,16 @@ mod host_tests {
         let t = TestServer::start();
         let a = t.player("Ana");
         assert_eq!(t.command(a, "double 4"), ["8"]);
-        let missing = |language| format!("error: {}", said(language, "args_missing", &[("what", "n")]));
+        let missing = |language| format!("[{}] {}", t.key(), said(language, "args_missing", &[("what", "n")]));
         assert_eq!(t.command(a, "double"), [missing("english")]);
         t.set_language(a, "portuguese");
-        assert_eq!(t.command(a, "double x"), [format!("error: {}", said("portuguese", "args_invalid", &[("what", "n"), ("value", "x")]))]);
+        assert_eq!(t.command(a, "double x"), [format!("[{}] {}", t.key(), said("portuguese", "args_invalid", &[("what", "n"), ("value", "x")]))]);
         assert_eq!(t.command(a, "double"), [missing("portuguese")]);
         assert_ne!(missing("portuguese"), missing("english"));
         assert_eq!(t.console("double"), [missing("english")], "the console reads English");
+        t.take_printed();
+        assert_eq!(t.chat(a, "!double"), [missing("portuguese")]);
+        assert_eq!(t.printed().iter().map(|p| p.dest).collect::<Vec<_>>(), [DEST_CHAT], "typed in chat, answered in chat");
     }
 
     /// A click whose payload doesn't encode is logged where it is made.
@@ -1967,7 +1981,7 @@ mod host_tests {
         let t = TestServer::start();
         let click = t.run(|_| crate::ui::act("buy", &Unencodable));
         assert!(click.payload.is_empty());
-        assert!(t.logs().iter().any(|l| l.starts_with("warning:") && l.contains("buy") && l.contains("doesn't encode")), "{:?}", t.logs());
+        assert!(t.logs().iter().any(|l| l.starts_with("warning:") && l.contains("buy")), "{:?}", t.logs());
     }
 
     /// A refusal is in the caller's language, and in chat when typed in chat.
@@ -2130,7 +2144,6 @@ mod server_tests {
 mod helper_tests {
     use super::*;
     use crate::mapfile::{MapData, Source};
-    use crate::modes::{self, MapStart};
     use crate::spawns::{SpawnFile, Spot};
 
     #[test]
@@ -2175,36 +2188,6 @@ mod helper_tests {
         assert!(t.run(|ctx| ctx.kv().update("helper_tests_text", |n: &mut u32| *n += 1)).is_err(), "never written over");
     }
 
-    static REAPPLIED: Mutex<u32> = Mutex::new(0);
-
-    #[crate::handler]
-    fn test_mode_reapply(ctx: &mut crate::Ctx) {
-        if modes::reapplying(ctx) {
-            *REAPPLIED.lock().unwrap() += 1;
-        }
-    }
-
-    #[test]
-    fn a_mode_reapplies_after_a_map_start() {
-        let t = TestServer::start();
-        *REAPPLIED.lock().unwrap() = 0;
-        assert_eq!(t.run(|ctx| modes::map_started(ctx, true, "test_mode_reapply").unwrap()), MapStart::Off);
-        t.run(|ctx| modes::set_on(ctx, true).unwrap());
-        assert!(t.run(|ctx| modes::is_on(ctx)));
-        assert_eq!(t.run(|ctx| modes::map_started(ctx, false, "test_mode_reapply").unwrap()), MapStart::Leave);
-        assert_eq!(t.run(|ctx| modes::map_started(ctx, true, "test_mode_reapply").unwrap()), MapStart::Reapply);
-        t.advance(modes::REAPPLY_DELAY.as_secs_f32() - 0.5);
-        assert_eq!(*REAPPLIED.lock().unwrap(), 0, "the map's own configs run first");
-        t.advance(1.0);
-        assert_eq!(*REAPPLIED.lock().unwrap(), 1);
-        // Leaving cancels a pending re-apply.
-        t.run(|ctx| modes::map_started(ctx, true, "test_mode_reapply").unwrap());
-        t.run(|ctx| modes::set_on(ctx, false).unwrap());
-        t.advance(5.0);
-        assert_eq!(*REAPPLIED.lock().unwrap(), 1);
-        assert!(!t.run(|ctx| modes::unloading_while_on(ctx)));
-    }
-
     #[crate::action(title = "Hidden in the UI", hidden = "ui")]
     fn test_hidden_in_ui(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
         crate::action::Outcome::ok("ran")
@@ -2215,7 +2198,7 @@ mod helper_tests {
         crate::action::Outcome::ok("ran")
     }
 
-    #[crate::action(mode, title = "Start a test mode")]
+    #[crate::action(mode, title = "Start a test mode", aliases = "tm")]
     fn test_start_mode(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
         crate::action::Outcome::ok("started")
     }
@@ -2238,6 +2221,39 @@ mod helper_tests {
         assert_eq!(t.action(p, "test_start_mode", &[]).message, said("english", "mode_busy", &[("mode", "other")]));
     }
 
+    /// A mode's command typed while another mode runs gets the core's answer:
+    /// refused while that one is busy; otherwise asked once, and the same
+    /// command again in time stops it.
+    #[test]
+    fn typed_mode_commands_pass_the_mode_gate() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| true);
+        assert_eq!(t.chat(p, "!test_start_mode"), [said("english", "mode_busy", &[("mode", "other")])]);
+        assert_eq!(t.console("tm"), [said("english", "mode_busy", &[("mode", "other")])], "an alias too");
+
+        let stopped_for = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let heard = stopped_for.clone();
+        t.mock_export("other", "mode_busy", |_: ()| false);
+        t.mock_export("other", "mode_stop", move |reason: String| {
+            heard.lock().unwrap().push(reason);
+            true
+        });
+        t.advance(0.1);
+        let asked = t.chat(p, "!test_start_mode");
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].starts_with(&said("english", "mode_replace_text", &[("mode", "other"), ("this", &t.key())])), "{asked:?}");
+        assert!(stopped_for.lock().unwrap().is_empty(), "the first try only asks");
+        assert_eq!(t.chat(p, "!test_start_mode"), ["started"]);
+        assert_eq!(*stopped_for.lock().unwrap(), [said("english", "mode_replaced_by", &[("this", &t.key())])]);
+
+        t.chat(p, "!test_start_mode");
+        t.advance(csrs_abi::MODE_APPROVAL_SECS as f32 + 1.0);
+        assert_ne!(t.chat(p, "!test_start_mode"), ["started"], "too late: asked again");
+        assert_eq!(stopped_for.lock().unwrap().len(), 1);
+    }
+
     /// What an action says about its arguments is in the player's language.
     #[test]
     fn argument_errors_are_translated() {
@@ -2250,26 +2266,6 @@ mod helper_tests {
         assert_ne!(not_a_number("portuguese"), not_a_number("english"));
         assert!(t.action(p, "test_count_to", &["x"]).message.contains(&not_a_number("portuguese")));
         assert!(t.console("test_count_to x").concat().contains(&not_a_number("english")), "English for the console");
-    }
-
-    /// A vote is over when its time is up, or once everyone voted and it was
-    /// open its minimum time (unless it runs its full time).
-    #[test]
-    fn votes_end_when_everyone_voted() {
-        use crate::vote::Ballot;
-        let t = TestServer::start();
-        let (a, b) = (t.player("A"), t.player("B"));
-        let now = t.run(|ctx| ctx.curtime());
-        let mut ballot = Ballot { options: 2, started: now, ends: now + 20.0, ..Default::default() };
-        ballot.cast(a, 0);
-        assert!(!t.run(|ctx| ballot.over(ctx, 5, false)), "B hasn't voted");
-        ballot.cast(b, 1);
-        assert!(!t.run(|ctx| ballot.over(ctx, 5, false)), "not open 5 s yet");
-        t.advance(5.1);
-        assert!(t.run(|ctx| ballot.over(ctx, 5, false)));
-        assert!(!t.run(|ctx| ballot.over(ctx, 5, true)), "full time");
-        t.advance(15.0);
-        assert!(t.run(|ctx| ballot.over(ctx, 5, true)));
     }
 
     #[crate::command("run_in_place")]

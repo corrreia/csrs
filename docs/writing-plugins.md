@@ -64,8 +64,9 @@ mod tests {
 
 It follows the server's rules: permissions go through the server's permission
 engine (`op` grants `*`, `grant`/`deny` set one node, the plugin's
-`permissions!` defaults apply), refused commands get the server's messages (in
-the player's language, in chat when typed in chat), the
+`permissions!` defaults apply), refused and failed commands get the server's messages (in
+the player's language, in chat when typed in chat; a mode's command typed
+while another mode runs is refused or asked once, as on a server), the
 capabilities in the plugin's Cargo.toml are enforced (an undeclared call is
 refused and shows in `t.logs()`), a kick disconnects the player once the
 handler is over, per-player data is cleared on disconnect, and requests to the
@@ -84,9 +85,13 @@ Every plugin checks its translations the same way, with one call:
 #[test]
 fn translations() {
     let t = TestServer::start();
-    csrs::testing::lang::check(&t, &[include_str!("plugin.rs"), include_str!("ui.rs")], &["msg_", "err_"]);
+    csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["msg_", "err_"]);
 }
 ```
+
+`lang::sources(&t)` is every `.rs` file in the plugin's folder (tests too), so a
+file added later is checked as well; give prefixes that only text keys start
+with (`"live_banner"` rather than `"live_"` when a cfg name starts so too).
 
 It reads `lang/*.toml` and `lang/*.json` (flat tables; quote dotted keys), checks that every
 language has English's keys and the same `{placeholders}` (only the tags of
@@ -761,9 +766,9 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 | `csrs::timer` | timed movement modes: zones from map triggers and buttons or drawn boxes, runs in ticks with stages and checkpoints, records per map, track and style, time formatting, speeds and jump stats; `timer::course`: the current map's zones, records and box tracker in one cached `Course`, a finished run submitted (`Course::submit`), announced (`announce_or_tell`) and published (`publish_record`, `<plugin>.record`), and each player's HUD switch (`hud_on`) |
 | `csrs::grenades` | throwing a grenade from code through the game's projectile factories (signatures in the core's gamedata, checked with every CS2 update), working out a throw from where someone looks, reading a real throw back |
 | `csrs::glob` | name patterns (`*`, `#` numbers, any case) for hidden maps and zone entity names |
-| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures; `label`: the title in a reader's language), finding a typed name or Workshop link, the running map, changing to one (`announce_change`: the chat line and banner, then the plugin's handler calls `change_to`), `DEFAULT_POOL`, recently played maps, a map's grid tile (`Map::tile`), a mode's maps by prefix (`has_prefix`: `surf_`, `kz_`) |
+| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures; `label`: the title in a reader's language), finding a typed name or Workshop link, the running map, changing to one (`announce_change`: the chat line and banner, then the plugin's handler calls `change_to`), `ACTIVE_DUTY` and `DEFAULT_POOL`, recently played maps, a map's grid tile (`Map::tile`), a mode's maps by prefix (`has_prefix`: `surf_`, `kz_`) |
 | `csrs::rng` | a seedable random generator, so tests are deterministic |
-| `csrs::time` | wall-clock time: `unix_now`, the server's local time, `utc`, and lengths for people (`human`: `2d 3h`) |
+| `csrs::time` | wall-clock time: `unix_now`, the server's local time, `utc`, lengths for people (`human`: `2d 3h`), and `delay(secs, min_secs)`: a timer's delay from a seconds setting (floored, at most a day; never a panic on a negative, huge or NaN value) |
 | `csrs::vote` | a vote on screen, drawn and counted the same everywhere: a `Ballot` (votes of the humans still connected, game-time clock, the once-a-second tick the plugin names), a `Card` per player (the plugin's texts; the UI kit prompt with live counts and percentages, a chat menu without the kit), `tally` / `percent` and `decide` (ties: runoff, random, first), and the lifecycle every vote has: `announce_open`, `Ballot::over` (time up, or everyone voted after a minimum time), `close_and_count` (a `Tally`), `announce_result` (a chat line and a banner). The server's map vote is rtv's (below); this is how rtv and admin's fallback run theirs |
 
 State that several plugins share lives in a plugin instead, which the others
