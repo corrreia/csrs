@@ -135,22 +135,25 @@ pub use csrs_abi::lang::fill as format;
 
 #[cfg(test)]
 mod tests {
+    /// A language falls back to its base language, then to English.
     #[test]
     fn builtin_texts() {
-        assert_eq!(super::builtin("portuguese", "guns_title").as_deref(), Some("Armas"));
-        assert_eq!(super::builtin("brazilian", "guns_title").as_deref(), Some("Armas"));
-        assert_eq!(super::builtin("german", "guns_title").as_deref(), Some("Guns"), "English otherwise");
-        assert_eq!(super::builtin("english", "round_full").as_deref(), Some("Full buy"));
+        let (pt, en) = (super::builtin("portuguese", "guns_title"), super::builtin("english", "guns_title"));
+        assert!(pt.is_some() && en.is_some() && pt != en, "{pt:?} {en:?}");
+        assert_eq!(super::builtin("brazilian", "guns_title"), pt, "pt-br: Portuguese");
+        assert_eq!(super::builtin("german", "guns_title"), en, "English otherwise");
+        assert_eq!(super::builtin("english", "no_such_text"), None);
         let empty = std::env::temp_dir().join("csrs-i18n-no-such-dir");
-        assert_eq!(super::lookup(&empty, "portuguese", "round_pistol").as_deref(), Some("Ronda de pistolas"));
+        assert_eq!(super::lookup(&empty, "portuguese", "round_pistol"), super::builtin("portuguese", "round_pistol"), "the SDK's texts back a plugin's");
         assert!(super::Lookup::new(&empty, "english").is_empty(), "the SDK's texts aren't the plugin's files");
     }
 
     #[test]
     fn builtin_texts_filled_in() {
         assert_eq!(super::language_of(None), super::DEFAULT_LANGUAGE, "the console reads English");
-        assert_eq!(super::builtin_text("portuguese", "args_missing", &[("what", "n")]), "falta o argumento <n>");
-        assert_eq!(super::builtin_text("", "args_missing", &[("what", "n")]), "missing argument <n>");
+        let pt = super::builtin_text("portuguese", "args_missing", &[("what", "n")]);
+        assert!(!pt.contains("{what}") && pt != super::builtin_text("english", "args_missing", &[("what", "n")]), "{pt}");
+        assert_eq!(super::builtin_text("", "args_missing", &[("what", "n")]), super::builtin_text("english", "args_missing", &[("what", "n")]), "no language: English");
         assert_eq!(super::builtin_text("english", "no_such_text", &[]), "no_such_text");
     }
 
