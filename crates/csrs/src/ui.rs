@@ -29,20 +29,14 @@
 //! ```
 //!
 //! Each pool of the published layout has a fixed size, a const in
-//! [`csrs_abi::ui`] (extra items are dropped): tabs [`TABS`](csrs_abi::ui::TABS),
-//! chips [`CHIPS`](csrs_abi::ui::CHIPS), tiles [`TILES`](csrs_abi::ui::TILES),
-//! rows [`ROWS`](csrs_abi::ui::ROWS) with [`ROW_ACTIONS`](csrs_abi::ui::ROW_ACTIONS)
-//! buttons each, grid rows [`GRID_ROWS`](csrs_abi::ui::GRID_ROWS) of
-//! [`GRID_COLS`](csrs_abi::ui::GRID_COLS) cells, columns
-//! [`COLUMNS`](csrs_abi::ui::COLUMNS) of [`COLUMN_ITEMS`](csrs_abi::ui::COLUMN_ITEMS)
-//! pictures, header switch segments [`SWITCHES`](csrs_abi::ui::SWITCHES), status
-//! segments [`STATUS_SEGS`](csrs_abi::ui::STATUS_SEGS), info lines
-//! [`INFO_LINES`](csrs_abi::ui::INFO_LINES), toasts [`TOASTS`](csrs_abi::ui::TOASTS),
-//! prompt options [`PROMPT_OPTIONS`](csrs_abi::ui::PROMPT_OPTIONS); blocks:
-//! [`BLOCK_ROWS`](csrs_abi::ui::BLOCK_ROWS) rows of [`BLOCK_COLS`](csrs_abi::ui::BLOCK_COLS)
-//! in the window, and [`OVERLAY_SLOTS`](csrs_abi::ui::OVERLAY_SLOTS) overlays of
-//! [`OVERLAY_ROWS`](csrs_abi::ui::OVERLAY_ROWS) rows of
-//! [`OVERLAY_COLS`](csrs_abi::ui::OVERLAY_COLS).
+//! [`csrs_abi::ui`] (extra items are dropped): tabs [`TABS`], chips [`CHIPS`],
+//! tiles [`TILES`], rows [`ROWS`] with [`ROW_ACTIONS`] buttons each, grid rows
+//! [`GRID_ROWS`] of [`GRID_COLS`] cells, columns [`COLUMNS`] of
+//! [`COLUMN_ITEMS`] pictures, header switch segments [`SWITCHES`], status
+//! segments [`STATUS_SEGS`], info lines [`INFO_LINES`], toasts [`TOASTS`],
+//! prompt options [`PROMPT_OPTIONS`]; blocks: [`BLOCK_ROWS`] rows of
+//! [`BLOCK_COLS`] in the window, and [`OVERLAY_SLOTS`] overlays of
+//! [`OVERLAY_ROWS`] rows of [`OVERLAY_COLS`].
 //!
 //! A window, banner or prompt can take a side's look with `.team(Side::T)`:
 //! warm sand and the T emblem, or steel blue and the CT one. Weapon pictures
