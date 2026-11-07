@@ -211,7 +211,8 @@ pub enum ToCore {
     /// Answered with a [`CheckReport`].
     Check { id: u64, what: Check },
     /// The server is about to stop: run `#[on_server_stopping]`, flush stores, reply.
-    /// After `grace_ms` the supervisor sends `quit` to the console.
+    /// After `grace_ms` the supervisor sends `quit` to the console
+    /// (`u64::MAX`: no limit, `stop_grace` is off).
     Stopping { id: u64, grace_ms: u64 },
     /// Load (or hot-reload) a plugin the supervisor built; `reload`: even the
     /// same build that is already loaded (its gamedata got fixes).

@@ -7,7 +7,7 @@ use csrs_ipc::{FromCore, PluginBrief, PluginState, ToCore};
 
 use csrs_ipc::NoticeKind;
 use super::process::{CoreHello, Run, StopStep};
-use super::{Ev, Sup, now, reason_name};
+use super::{Ev, Sup, now};
 use csrs_ipc::StartReason;
 use crate::{info, warn};
 
@@ -78,7 +78,7 @@ impl Sup {
                 }
                 if first_ready {
                     let (map, reason, start) = match self.proc() {
-                        Some(p) => (p.game.map.clone(), reason_name(&p.game.start.reason), p.game.start.clone()),
+                        Some(p) => (p.game.map.clone(), p.game.start.reason.name().into(), p.game.start.clone()),
                         None => return,
                     };
                     let bad: Vec<&PluginBrief> = plugins.iter().filter(|p| p.state != PluginState::Loaded).collect();

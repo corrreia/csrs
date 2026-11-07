@@ -55,10 +55,10 @@ impl Sup {
             }
             Req::Cancel { by } => match self.planned.take() {
                 Some(p) => {
-                    let kind = p.kind.as_str();
+                    let kind = p.kind;
                     info!("{kind} cancelled by {by}");
                     self.send(&ToCore::NoticeCancelled { reason: format!("cancelled by {by}") });
-                    self.event(kind::RESTART_CANCELLED, &ev::RestartCancelled { kind: kind.into(), reason: format!("cancelled by {by}") });
+                    self.event(kind::RESTART_CANCELLED, &ev::RestartCancelled { kind, reason: format!("cancelled by {by}") });
                     ok(format!("{kind} cancelled"))
                 }
                 None => ok("nothing was planned".into()),

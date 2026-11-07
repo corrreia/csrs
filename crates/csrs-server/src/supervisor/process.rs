@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use csrs_ipc::NoticeKind;
-use super::{Ev, Job, Sup, now, reason_name};
+use super::{Ev, Job, Sup, now};
 use crate::config::{Choice, HangDump, IfBroken, duration};
 use crate::crashes::{self, Crash, CrashKind};
 use crate::game::{self, LaunchOptions};
@@ -219,9 +219,9 @@ impl Sup {
             })
             .ok();
         let start = StartInfo { reason: reason.clone(), previous_map: self.saved.last_map.clone(), previous_uptime: self.last_uptime, safe_mode };
-        self.event(kind::SERVER_STARTING, &ev::ServerStarting { reason: reason_name(&reason), map: map.clone(), safe_mode, vanilla });
+        self.event(kind::SERVER_STARTING, &ev::ServerStarting { reason: reason.name().into(), map: map.clone(), safe_mode, vanilla });
         if vanilla {
-            self.event(kind::SERVER_STARTED, &ev::ServerStarted { map: map.clone(), reason: reason_name(&reason), vanilla: true, start: None });
+            self.event(kind::SERVER_STARTED, &ev::ServerStarted { map: map.clone(), reason: reason.name().into(), vanilla: true, start: None });
         }
         let game = GameInfo { pid, started_unix: unix_now(), start, map, vanilla, safe_mode, hello: None, ready: false, plugins: Vec::new() };
         self.run = Run::Running(Box::new(Proc::new(game, spawned.input, Instant::now(), beat, Phase::Loading)));

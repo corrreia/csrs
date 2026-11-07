@@ -234,11 +234,6 @@ fn next_backup(home: &Home) -> u64 {
     crate::util::parse_clock(&home.cfg.backups.daily).map(|c| crate::util::next_clock(unix_now(), c)).unwrap_or(u64::MAX)
 }
 
-/// A start reason's name (`fresh`, `crash`...), as `StartReason` serializes it.
-fn reason_name(r: &StartReason) -> String {
-    serde_json::to_value(r).ok().and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or_default()
-}
-
 impl Sup {
     pub fn new(sh: Arc<Shared>, rx: Receiver<Ev>) -> Sup {
         let saved = SavedState::load(sh.home.state_file());

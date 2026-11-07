@@ -419,7 +419,7 @@ fn handle(m: ToCore) {
                 let l = crate::lang::of(slot);
                 crate::host::print_to(slot, csrs_abi::DEST_CHAT, &l.f("restart_cancelled", &[("reason", &reason)]));
             }
-            let payload = serde_json::to_vec(&json!({"reason": reason})).unwrap_or_default();
+            let payload = serde_json::to_vec(&csrs_abi::server::NoticeCancelled { reason }).expect("plain struct");
             crate::dispatch::broadcast(
                 HandlerKind::NoticeCancelled,
                 || {
@@ -437,7 +437,8 @@ fn handle(m: ToCore) {
         ToCore::Check { id, what } => reply(id, 200, ev::body(&check(what))),
         ToCore::Stopping { id, grace_ms } => {
             set_phase(Phase::Stopping);
-            log::info(&format!("the supervisor is stopping the server (it quits in {}s at the latest)", grace_ms.div_ceil(1000)));
+            let limit = if grace_ms == u64::MAX { String::new() } else { format!(" (it quits in {}s at the latest)", grace_ms.div_ceil(1000)) };
+            log::info(&format!("the supervisor is stopping the server{limit}"));
             crate::dispatch::broadcast(HandlerKind::ServerStopping, || csrs_abi::RawCall::new(HandlerKind::ServerStopping), "on_server_stopping");
             crate::state::with_stores(|s| s.flush());
             reply(id, 200, json!({"ok": true}));
