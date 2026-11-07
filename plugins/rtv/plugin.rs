@@ -12,7 +12,7 @@
 //!   is nearly up (with an "extend" option), and its map loads when the match
 //!   ends, instead of the game's own next map.
 //! - `!nextmap`, `!timeleft`, and a "Vote for a map" tile in the menu's Play section.
-//! - Idle while a game mode is busy (a match being played picks its maps itself).
+//! - Idle while the match plugin runs a match (it picks maps itself).
 //!
 //! The vote itself (`vote.rs`, drawn and counted by `csrs::vote`) is what other
 //! plugins use through exports (`start_vote`, `start_map_vote`, `vote_state`,
@@ -52,7 +52,7 @@ permissions! {
 pub struct Settings {
     /// Turn the plugin on or off.
     pub enabled: bool,
-    /// Do nothing while a game mode is busy (a match being played, a veto...): it picks its own maps.
+    /// Do nothing while the match plugin runs a match (ready-up, knife, live, paused): match mode picks its own maps.
     pub pause_during_match: bool,
     /// Let players rock the vote (!rtv).
     pub rock_the_vote: bool,

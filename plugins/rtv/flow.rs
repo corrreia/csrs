@@ -106,12 +106,21 @@ pub fn text(ctx: &Ctx, reader: Option<Player>, r: &Refusal) -> String {
 // The game
 // ---------------------------------------------------------------------------
 
-/// Why the plugin is idle right now (a translation key), if it is: a game
-/// mode that is busy (a match being played) picks its own maps.
+/// The match plugin's `state` export while a match runs, ready-up included
+/// (match mode picks its own maps). Not `modes::busy`: match isn't busy
+/// during its ready-up, and other busy modes don't pick maps.
+const MATCH_RUNNING: [&str; 5] = ["warmup", "knife", "side_choice", "live", "paused"];
+
+/// True while the match plugin runs a match.
+pub fn match_running(ctx: &Ctx) -> bool {
+    ctx.call::<(), String>("match", "state", &()).is_ok_and(|s| MATCH_RUNNING.contains(&s.as_str()))
+}
+
+/// Why the plugin is idle right now (a translation key), if it is.
 pub fn blocked(ctx: &Ctx, cfg: &Settings) -> Option<&'static str> {
     if !cfg.enabled {
         Some("err_disabled")
-    } else if cfg.pause_during_match && csrs::modes::busy(ctx, &ctx.key()).is_some() {
+    } else if cfg.pause_during_match && match_running(ctx) {
         Some("err_match")
     } else {
         None

@@ -10,4 +10,7 @@ license = "MIT"
 # server_commands: changelevel / host_workshop_map; convars: extend mp_timelimit / mp_maxrounds.
 capabilities = ["server_commands", "convars"]
 
+[package.metadata.csrs.dependencies]
+match = { version = "*", optional = true }  # idle while a match is played
+
 [dependencies]

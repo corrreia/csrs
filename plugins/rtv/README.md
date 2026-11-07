@@ -29,8 +29,8 @@ Players choose the next map.
   you haven't. It opens a window with rock the vote (with the count), your
   nomination and the nominated maps, and the button to the nominate grid.
   While a vote runs, it shows the vote.
-- **Game modes**: while a game mode is busy (`mode_busy`: a match being
-  played, a veto) the plugin does nothing (`pause_during_match`).
+- **Match mode**: while the match plugin runs a match (ready-up, knife, side
+  choice, live, paused) the plugin does nothing (`pause_during_match`).
 - Ties: a runoff between the tied maps (a second tie is drawn at random), or
   `tie = "random"` / `"first"`.
 
@@ -59,7 +59,7 @@ plain setting is `crs_rtv_<setting>` for server.cfg and the console.
 | Setting | Default | |
 |---|---|---|
 | `enabled` | `true` | the whole plugin |
-| `pause_during_match` | `true` | idle while a game mode is busy (a match being played) |
+| `pause_during_match` | `true` | idle while the match plugin runs a match |
 | `rock_the_vote` | `true` | allow `!rtv` |
 | `ratio` | `0.6` | share of the players who must `!rtv` |
 | `min_players` | `1` | `!rtv` needs this many players connected |

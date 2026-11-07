@@ -353,22 +353,22 @@ fn rtv_after_the_end_vote_goes_to_the_chosen_map() {
 #[test]
 fn idle_during_a_match() {
     let (t, p) = server(1);
-    let busy = Arc::new(Mutex::new(true));
-    let b = busy.clone();
-    t.mock_export("match", "mode_busy", move |_: ()| *b.lock().unwrap());
-    assert!(said(&t.chat(p[0], "!rtv"), "game is in progress"));
-    assert!(said(&t.chat(p[0], "!nominate mirage"), "game is in progress"));
+    let phase = Arc::new(Mutex::new("live".to_string()));
+    let ph = phase.clone();
+    t.mock_export("match", "state", move |_: ()| ph.lock().unwrap().clone());
+    assert!(said(&t.chat(p[0], "!rtv"), "match is being played"));
+    assert!(said(&t.chat(p[0], "!nominate mirage"), "match is being played"));
     t.set_convar("mp_maxrounds", "2");
     t.event("round_start", &[]);
     assert!(active(&t).is_none(), "no end-of-map vote either");
     // Match mode off (or the match is over): back to normal.
-    *busy.lock().unwrap() = false;
+    *phase.lock().unwrap() = "idle".into();
     t.chat(p[0], "!rtv");
     assert!(active(&t).is_some());
     // The setting turns this off.
     vote_cancel(&t);
-    *busy.lock().unwrap() = true;
-    assert!(said(&t.chat(p[0], "!rtv"), "game is in progress"));
+    *phase.lock().unwrap() = "live".into();
+    assert!(said(&t.chat(p[0], "!rtv"), "match is being played"));
     t.set_convar("crs_rtv_pause_during_match", "0");
     t.chat(p[0], "!rtv");
     assert!(active(&t).is_some());
