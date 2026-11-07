@@ -826,12 +826,16 @@ fn logged<T>(r: Result<Option<T>>) -> Option<T> {
 }
 
 impl Kv {
-    /// The value, `None` if there is none or it isn't a `T` (logged: saving
-    /// over it loses what was there; [`Kv::update`] refuses to).
+    /// The value, `None` if there is none or it isn't a `T` (logged). For
+    /// reading only: to change a stored value use [`Kv::update`], or
+    /// [`Kv::try_get`] when it is loaded now and saved later.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        logged(self.read(key))
+        logged(self.try_get(key))
     }
-    fn read<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+    /// The value: `Ok(None)` if there is none, `Err` if what is stored isn't
+    /// a `T` (another version of the plugin wrote it). Don't save over a
+    /// value that gave `Err`: what was there would be lost.
+    pub fn try_get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         decode_stored(key, private::read_bytes(|sink, ud| unsafe { (host().store_get)(private::plugin_id(), self.scope, Str::new(key), sink, ud) }))
     }
     pub fn set<T: Serialize + ?Sized>(&self, key: &str, value: &T) -> Result<()> {
@@ -845,7 +849,7 @@ impl Kv {
     /// Reads, modifies and writes back a value (default if missing). A stored
     /// value that isn't a `T` is an error and stays as it is.
     pub fn update<T: Serialize + DeserializeOwned + Default>(&self, key: &str, f: impl FnOnce(&mut T)) -> Result<T> {
-        let mut v: T = self.read(key)?.unwrap_or_default();
+        let mut v: T = self.try_get(key)?.unwrap_or_default();
         f(&mut v);
         self.set(key, &v)?;
         Ok(v)

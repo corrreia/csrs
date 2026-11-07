@@ -213,8 +213,14 @@ remap any command's permission node in `configs/command_overrides.toml`.
 | `ctx.spawn(..)` + `ctx.poster().post("handler", &v)` | background work; joined on unload |
 
 Values are MessagePack-encoded serde types, so a new plugin version can read
-what the old one stored. Globals/statics are wiped on every reload, as with
-Workers.
+what the old one stored as long as the types still match (new fields with
+`#[serde(default)]`). A stored value that doesn't decode as the type asked
+for reads as none in `get` (logged), so never change a value with
+`get().unwrap_or_default()` then `set`: that saves over, and loses, what was
+there. Use `update(key, |v| ..)` (refuses a value it can't read and leaves it
+as it is); a value loaded now and saved later (a cache) is read with
+`try_get`, which returns `Err` for such a value, and is not saved after an
+`Err`. Globals/statics are wiped on every reload, as with Workers.
 
 ### Settings: `config.toml`, and `crs_<plugin>_<setting>` for server.cfg
 

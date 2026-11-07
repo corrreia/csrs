@@ -2186,6 +2186,9 @@ mod helper_tests {
         assert_eq!(t.run(|ctx| ctx.kv().get::<u32>("helper_tests_text")), None);
         assert!(t.logs().iter().any(|l| l.contains("helper_tests_text") && l.contains("u32")), "names the key and the type: {:?}", t.logs());
         assert!(t.run(|ctx| ctx.kv().update("helper_tests_text", |n: &mut u32| *n += 1)).is_err(), "never written over");
+        assert_eq!(t.run(|ctx| ctx.kv().get::<String>("helper_tests_text")).as_deref(), Some("text"));
+        assert!(t.run(|ctx| ctx.kv().try_get::<u32>("helper_tests_text")).is_err(), "try_get tells another type from none");
+        assert_eq!(t.run(|ctx| ctx.kv().try_get::<u32>("helper_tests_missing")).unwrap(), None);
     }
 
     #[crate::action(title = "Hidden in the UI", hidden = "ui")]
