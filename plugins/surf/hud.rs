@@ -158,7 +158,7 @@ pub fn clear_all(ctx: &Ctx) {
 
 #[handler]
 fn tick_hud(ctx: &mut Ctx) {
-    if !world::active(ctx) {
+    if !csrs::modes::is_on(ctx) {
         return;
     }
     let cfg = config::get(ctx);

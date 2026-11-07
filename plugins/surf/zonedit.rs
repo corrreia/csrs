@@ -33,17 +33,13 @@ fn fmt_pos(p: Vector) -> String {
 /// Saves the map's zone file and re-reads what depends on it.
 fn save(ctx: &Ctx) -> std::result::Result<(), String> {
     let header = ctx.tr("zone_file_header", &[("map", &ctx.map_name())]);
-    world::with(ctx, |w| {
-        w.zones.refresh();
-        w.tracker.clear();
-        w.zones.save(&ctx.files(), &header).map_err(|e| e.message().to_string())
-    })
+    world::with(ctx, |w| w.save_zones(ctx, &header)).map_err(|e| e.message().to_string())
 }
 
 /// Mark a corner of a new zone where you stand (first, then second).
 #[action(image = "i-buyzone", group = "zones", permission = "surf.zones", player_only, order = 1, title = "Zone corner")]
 fn zonecorner(ctx: &mut Ctx, #[param(choices = "1,2")] corner: Option<u32>) -> std::result::Result<String, String> {
-    let p = util::player(ctx)?;
+    let p = ctx.caller().player_only();
     let pos = game::position(p).ok_or_else(|| ctx.tr("err_dead", &[]))?;
     let mut c: Corners = p.data().get(K_CORNERS).unwrap_or_default();
     let which = corner.unwrap_or(if c.a.is_some() && c.b.is_none() { 2 } else { 1 });
@@ -66,7 +62,7 @@ fn zoneadd(
     #[param(choices_from = "crate::zonedit::kinds")] kind: String,
     #[param(default = "0", min = 0, max = 99)] number: u32,
 ) -> std::result::Result<String, String> {
-    let p = util::player(ctx)?;
+    let p = ctx.caller().player_only();
     let k = ZoneKind::from_parts(&kind, number).ok_or_else(|| ctx.tr("zone_bad_kind", &[("kind", &kind), ("kinds", &zones::KINDS.join(", "))]))?;
     let c: Corners = p.data().get(K_CORNERS).unwrap_or_default();
     let (Some(a), Some(b)) = (c.a, c.b) else { return Err(ctx.tr("zone_need_corners", &[])) };
@@ -74,7 +70,7 @@ fn zoneadd(
     let bx = Aabb::from_corners(a, b, height);
     let replaced = world::with(ctx, |w| w.zones.file.set_box(k, bx));
     save(ctx)?;
-    let _ = p.data().set(K_CORNERS, &Corners::default());
+    p.data().set(K_CORNERS, &Corners::default()).map_err(|e| e.message().to_string())?;
     let size = bx.size();
     let (kn, num) = k.parts();
     Ok(ctx.tr(
@@ -153,7 +149,7 @@ fn zoneclear(ctx: &mut Ctx) -> std::result::Result<String, String> {
 /// Make where you stand (and look) the start position of a track.
 #[action(image = "i-map_onmap", group = "zones", permission = "surf.zones", player_only, order = 6, title = "Set start")]
 fn setstart(ctx: &mut Ctx, #[param(presets = "main,b1,b2")] track: Option<String>) -> std::result::Result<String, String> {
-    let p = util::player(ctx)?;
+    let p = ctx.caller().player_only();
     let t = util::parse_track(ctx, track.as_deref())?;
     let pos = game::position(p).ok_or_else(|| ctx.tr("err_dead", &[]))?;
     let ang = game::angles(p).unwrap_or_default();

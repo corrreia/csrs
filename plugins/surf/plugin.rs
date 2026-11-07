@@ -36,8 +36,8 @@ mod world;
 mod zonedit;
 
 use csrs::cfgfile;
+use csrs::modes::{self, OnMap};
 use csrs::timer::{Time, Track, records};
-
 
 plugin! {
     name: "Surf",
@@ -52,15 +52,11 @@ permissions! {
     "surf.records" => { default: op, description: "Delete players' times" },
 }
 
-/// This plugin's key (its folder name), for `csrs::modes`.
-pub const KEY: &str = "surf";
-
 const BUILTIN_ENTER: &str = include_str!("cfg/surf.cfg");
 const BUILTIN_EXIT: &str = include_str!("cfg/surf_exit.cfg");
 
 const K_HUD_TIMER: &str = "hud_timer";
 const K_ZONE_TIMER: &str = "zone_timer";
-const K_READY_PENDING: &str = "ready_pending";
 /// The map surf mode was (re)applied on.
 const K_STARTED_ON: &str = "started_on";
 
@@ -72,7 +68,7 @@ const K_STARTED_ON: &str = "started_on";
 fn loaded(ctx: &mut Ctx) -> Result<()> {
     colors::set_prefix("{blue}[Surf]{default}");
     world::reset();
-    if world::active(ctx) {
+    if modes::is_on(ctx) {
         start_timers(ctx);
         // Hot reload mid-map: the map's entities exist, find its zone triggers again.
         world::with(ctx, |w| w.ensure_scanned(ctx));
@@ -85,7 +81,7 @@ fn loaded(ctx: &mut Ctx) -> Result<()> {
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    if csrs::modes::unloading_while_on(ctx) && leave(ctx) {
+    if modes::unloading_while_on(ctx) && leave(ctx) {
         ctx.announce("surf_off_unload", &[]);
     }
 }
@@ -98,61 +94,28 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
 }
 
 fn schedule_ready(ctx: &Ctx) -> Result<()> {
-    if ctx.kv().get::<bool>(K_READY_PENDING).unwrap_or(false) {
-        return Ok(());
-    }
-    ctx.kv().set(K_READY_PENDING, &true)?;
     let secs = config::get(ctx).map_start_delay_secs.clamp(0.0, 60.0);
-    ctx.schedule_in(Duration::from_secs_f32(secs), "map_ready", &())?;
-    Ok(())
-}
-
-/// What a new map means for the mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnMap {
-    Start,
-    Reapply,
-    Stop,
-    Nothing,
-}
-
-/// `started_here`: surf was started on this map already (by an admin, or this
-/// same decision): nothing to do.
-pub fn on_map(active: bool, started_here: bool, auto_start: bool, keep: bool, surf_map: bool) -> OnMap {
-    if started_here {
-        return OnMap::Nothing;
-    }
-    match (active, surf_map) {
-        (false, true) if auto_start => OnMap::Start,
-        (false, _) => OnMap::Nothing,
-        (true, true) => OnMap::Reapply,
-        (true, false) if auto_start || !keep => OnMap::Stop,
-        (true, false) => OnMap::Reapply,
-    }
+    modes::map_ready(ctx, Duration::from_secs_f32(secs), "map_ready")
 }
 
 /// A few seconds into a map (after its own cfgs): start, re-apply or end surf mode.
 #[handler]
 fn map_ready(ctx: &mut Ctx) -> Result<()> {
-    ctx.kv().remove(K_READY_PENDING);
     let cfg = config::get(ctx);
     let map = ctx.map_name();
-    let active = world::active(ctx);
-    let started_here = active && ctx.kv().get::<String>(K_STARTED_ON).is_some_and(|m| m == map);
-    match on_map(active, started_here, cfg.auto_start, cfg.keep_on_map_change, cfg.is_surf_map(&map)) {
-        // Not an action: ends idle modes itself, and waits while one is busy (a match).
-        OnMap::Start => match csrs::modes::take_over(ctx, KEY, "surf map") {
-            Ok(()) => {
-                enter(ctx);
-                ctx.announce("surf_on_auto", &[("map", &map)]);
-            }
-            Err(busy) => info!("surf: not starting on {map}: {busy} is busy"),
-        },
+    // Started on this map already (by an admin before this ran): nothing to decide.
+    let started_here = modes::is_on(ctx) && ctx.kv().get::<String>(K_STARTED_ON).is_some_and(|m| m == map);
+    match modes::on_map(ctx, cfg.is_surf_map(&map), cfg.auto_start, cfg.stays_on_other_maps()) {
+        _ if started_here => {}
+        OnMap::Start => {
+            enter(ctx);
+            ctx.announce("surf_on_auto", &[("map", &map)]);
+        }
         OnMap::Reapply => {
             enter(ctx);
             ctx.announce("surf_still_on", &[]);
         }
-        OnMap::Stop => {
+        OnMap::Leave => {
             leave(ctx);
             ctx.announce("surf_off_map", &[("map", &map)]);
         }
@@ -169,7 +132,7 @@ fn settings_changed(ctx: &mut Ctx, _changed: Vec<String>) {
         world::reset();
     }
     // With the intervals the settings have now.
-    if world::active(ctx) {
+    if modes::is_on(ctx) {
         stop_timers(ctx);
         start_timers(ctx);
     }
@@ -182,34 +145,24 @@ fn settings_changed(ctx: &mut Ctx, _changed: Vec<String>) {
 fn start_timers(ctx: &Ctx) {
     let cfg = config::get(ctx);
     for (key, handler, ms) in [(K_HUD_TIMER, "tick_hud", cfg.hud_interval_ms.max(50)), (K_ZONE_TIMER, "tick_zones", cfg.zone_check_ms.max(15))] {
-        if ctx.kv().get::<TimerId>(key).is_some() {
+        if ctx.kept_timer(key).is_some() {
             continue;
         }
-        match ctx.schedule_every(Duration::from_millis(ms), handler, &()) {
-            Ok(id) => {
-                if let Err(e) = ctx.kv().set(key, &id) {
-                    // It couldn't be stopped later: stop it now.
-                    ctx.cancel(id);
-                    warn!("surf: {handler} timer: {}", e.message());
-                }
-            }
-            Err(e) => warn!("surf: {handler} timer: {}", e.message()),
+        if let Err(e) = ctx.keep_timer(key, ctx.schedule_every(Duration::from_millis(ms), handler, &())) {
+            warn!("surf: {handler} timer: {}", e.message());
         }
     }
 }
 
 fn stop_timers(ctx: &Ctx) {
     for key in [K_HUD_TIMER, K_ZONE_TIMER] {
-        if let Some(id) = ctx.kv().get::<TimerId>(key) {
-            ctx.cancel(id);
-            ctx.kv().remove(key);
-        }
+        ctx.cancel_kept_timer(key);
     }
 }
 
 /// Turns surf on (or re-applies it): cfg, fresh runs, timers, the map's zones.
 fn enter(ctx: &Ctx) {
-    if let Err(e) = csrs::modes::set_on(ctx, true).and_then(|_| ctx.kv().set(K_STARTED_ON, &ctx.map_name())) {
+    if let Err(e) = modes::set_on(ctx, true).and_then(|_| ctx.kv().set(K_STARTED_ON, &ctx.map_name())) {
         warn!("surf: {}", e.message());
     }
     let cfg = config::get(ctx);
@@ -226,10 +179,10 @@ fn enter(ctx: &Ctx) {
 
 /// Turns surf off. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !world::active(ctx) {
+    if !modes::is_on(ctx) {
         return false;
     }
-    if let Err(e) = csrs::modes::set_on(ctx, false) {
+    if let Err(e) = modes::set_on(ctx, false) {
         warn!("surf: {}", e.message());
     }
     stop_timers(ctx);
@@ -244,7 +197,7 @@ fn leave(ctx: &Ctx) -> bool {
 /// before ending another running mode, and refuses while one is busy.
 #[action(mode, image = "i-exojump", group = "mode", permission = "surf.toggle", order = 1, confirm = "Start surf mode for everyone?", title = "Start surf")]
 fn surf(ctx: &mut Ctx) -> std::result::Result<String, String> {
-    if world::active(ctx) {
+    if modes::is_on(ctx) {
         return Err(ctx.tr("err_already", &[]));
     }
     enter(ctx);
@@ -271,7 +224,7 @@ fn exitsurf(ctx: &mut Ctx) -> std::result::Result<String, String> {
 /// `surf::mode_active(()) -> bool`: surf mode is on.
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(world::active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 /// `surf::mode_busy(()) -> bool`: never; surf is a casual mode any other may replace.
@@ -285,8 +238,7 @@ fn mode_busy(_ctx: &mut Ctx, _req: ()) -> Result<bool> {
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
     if leave(ctx) {
-        let reason = if reason.trim().is_empty() { "-".to_string() } else { reason.trim().to_string() };
-        ctx.announce("surf_off_reason", &[("reason", &reason)]);
+        ctx.announce("surf_off_reason", &[("reason", reason.trim())]);
     }
     Ok(true)
 }
@@ -314,8 +266,6 @@ fn times(ctx: &mut Ctx, req: TimesRequest) -> Result<Vec<Time>> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use csrs::testing::TestServer;
 
     use super::*;
@@ -352,31 +302,24 @@ mod tests {
     #[test]
     fn builtin_cfgs() {
         let enter = cfgfile::parse(BUILTIN_ENTER);
-        let exit = cfgfile::parse(BUILTIN_EXIT);
         assert!(enter.contains(&"sv_airaccelerate 150".to_string()));
         assert!(enter.contains(&"sv_maxvelocity 3500".to_string()));
-        // Everything the enter cfg sets, the exit cfg sets back (commands without a value aside).
-        let name = |l: &String| l.split_whitespace().next().unwrap().to_string();
-        let exit_names: BTreeSet<String> = exit.iter().map(name).collect();
-        for l in enter.iter().filter(|l| l.split_whitespace().count() > 1) {
-            let n = name(l);
-            if n != "bot_quota" {
-                assert!(exit_names.contains(&n), "surf_exit.cfg doesn't reset {n}");
-            }
-        }
+        assert_eq!(cfgfile::not_restored(&[BUILTIN_ENTER], BUILTIN_EXIT, &["bot_quota"]), Vec::<String>::new());
     }
 
     #[test]
     fn map_changes() {
-        assert_eq!(on_map(false, false, true, true, true), OnMap::Start);
-        assert_eq!(on_map(false, false, false, true, true), OnMap::Nothing);
-        assert_eq!(on_map(false, false, true, true, false), OnMap::Nothing);
-        assert_eq!(on_map(true, false, true, true, false), OnMap::Stop);
-        assert_eq!(on_map(true, false, false, true, false), OnMap::Reapply);
-        assert_eq!(on_map(true, false, false, false, false), OnMap::Stop);
-        assert_eq!(on_map(true, false, true, true, true), OnMap::Reapply);
-        // An admin started it on this map: a non-surf map with auto_start keeps it.
-        assert_eq!(on_map(true, true, true, true, false), OnMap::Nothing);
+        let on_map = |active, auto_start, keep_on_map_change, surf_map| {
+            let cfg = config::Settings { auto_start, keep_on_map_change, ..Default::default() };
+            modes::decide(active, surf_map, cfg.auto_start, cfg.stays_on_other_maps())
+        };
+        assert_eq!(on_map(false, true, true, true), OnMap::Start);
+        assert_eq!(on_map(false, false, true, true), OnMap::Nothing);
+        assert_eq!(on_map(false, true, true, false), OnMap::Nothing);
+        assert_eq!(on_map(true, true, true, false), OnMap::Leave);
+        assert_eq!(on_map(true, false, true, false), OnMap::Reapply);
+        assert_eq!(on_map(true, false, false, false), OnMap::Leave);
+        assert_eq!(on_map(true, true, true, true), OnMap::Reapply);
     }
 
     // --- against the fake server -------------------------------------------
@@ -390,15 +333,15 @@ mod tests {
         let out = t.action(alice, "surf", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "sv_airaccelerate 150"));
-        assert!(t.run(|ctx| world::active(ctx)));
+        assert!(t.run(|ctx| modes::is_on(ctx)));
         // Started by hand on a non-surf map: the map-start check leaves it on.
         t.advance(4.0);
-        assert!(t.run(|ctx| world::active(ctx)));
+        assert!(t.run(|ctx| modes::is_on(ctx)));
         assert!(!t.action(alice, "surf", &[]).ok, "already on");
         let out = t.action(alice, "exitsurf", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "sv_airaccelerate 12"));
-        assert!(!t.run(|ctx| world::active(ctx)));
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
         assert!(!t.action(alice, "exitsurf", &[]).ok);
     }
 
@@ -422,7 +365,7 @@ mod tests {
         assert!(!busy);
         let off = t.run(|ctx| super::mode_stop(ctx, "retakes starting".into()).unwrap());
         assert!(off);
-        assert!(!t.run(|ctx| world::active(ctx)));
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
         assert!(t.server_commands().iter().any(|c| c == "sv_airaccelerate 12"));
         // Already off: still "off afterwards".
         assert!(t.run(|ctx| super::mode_stop(ctx, String::new()).unwrap()));
@@ -433,19 +376,39 @@ mod tests {
         let t = TestServer::start();
         let bob = t.player("Bob");
         t.advance(4.0);
-        assert!(!t.run(|ctx| world::active(ctx)), "de_dust2 is not a surf map");
+        assert!(!t.run(|ctx| modes::is_on(ctx)), "de_dust2 is not a surf map");
         t.change_map("surf_beginner");
         t.advance(4.0);
-        assert!(t.run(|ctx| world::active(ctx)));
+        assert!(t.run(|ctx| modes::is_on(ctx)));
         assert!(t.printed_to(bob).iter().any(|l| l.contains("surf_beginner")), "{:?}", t.printed_to(bob));
         t.change_map("de_mirage");
         t.advance(4.0);
-        assert!(!t.run(|ctx| world::active(ctx)));
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
         // Off in the settings: nothing happens by itself.
         t.set_convar("crs_surf_auto_start", "0");
         t.change_map("surf_kitsune");
         t.advance(4.0);
-        assert!(!t.run(|ctx| world::active(ctx)));
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
+    }
+
+    /// Each map gets its own decision, its delay after its own start (a map
+    /// changed again quickly was decided early, or not at all).
+    #[test]
+    fn quick_map_changes_wait_for_the_last_map() {
+        let t = TestServer::start();
+        t.advance(4.0);
+        t.change_map("surf_beginner");
+        t.advance(2.0);
+        t.change_map("surf_kitsune");
+        t.advance(1.5);
+        assert!(!t.run(|ctx| modes::is_on(ctx)), "surf_kitsune's own configs haven't run yet");
+        t.advance(2.0);
+        assert!(t.run(|ctx| modes::is_on(ctx)));
+        t.change_map("de_mirage");
+        t.advance(1.0);
+        t.change_map("surf_beginner");
+        t.advance(4.0);
+        assert!(t.run(|ctx| modes::is_on(ctx)), "decided on surf_beginner, not on de_mirage");
     }
 
     #[test]
