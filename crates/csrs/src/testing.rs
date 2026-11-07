@@ -420,10 +420,11 @@ impl TestServer {
         seen()
     }
 
-    /// Runs an `#[action]` or `#[view]` as `p` from the UI, with its arguments
-    /// as typed: `t.action(p, "give", &["#2", "100"])`. Checked as csrs checks
-    /// it: hidden in the UI, the permission, and for an action that starts a
-    /// game mode, another mode busy or running (see `mock_export`).
+    /// Runs an `#[action]` or `#[view]` as `p` from the menu (or from chat,
+    /// for an action hidden in the UI), with its arguments as typed:
+    /// `t.action(p, "give", &["#2", "100"])`. Checked as csrs checks it:
+    /// hidden there, the permission, and for an action that starts a game
+    /// mode, another mode busy or running (see `mock_export`).
     pub fn action(&self, p: Player, name: &str, args: &[&str]) -> Outcome {
         self.run_action(p.slot, name, args)
     }
@@ -440,7 +441,15 @@ impl TestServer {
         let mut out = None;
         let code = unsafe {
             private::run_handler(&mut call, |ctx, _| {
-                let surface = if slot >= 0 { csrs_abi::actions::SURFACE_UI } else { csrs_abi::actions::SURFACE_CONSOLE };
+                use csrs_abi::actions::{SURFACE_CHAT, SURFACE_CONSOLE, SURFACE_UI};
+                let chat_only = || crate::action::spec(ctx, name).is_some_and(|s| s.hidden_on(SURFACE_UI) && !s.hidden_on(SURFACE_CHAT));
+                let surface = if slot < 0 {
+                    SURFACE_CONSOLE
+                } else if chat_only() {
+                    SURFACE_CHAT
+                } else {
+                    SURFACE_UI
+                };
                 out = Some(crate::action::run_gated(ctx, name, args, surface).0);
                 Ok(HOOK_CONTINUE)
             })
@@ -2091,6 +2100,11 @@ mod helper_tests {
         crate::action::Outcome::ok("ran")
     }
 
+    #[crate::action(title = "Hidden from players", hidden = "ui,chat")]
+    fn test_hidden_for_players(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
+        crate::action::Outcome::ok("ran")
+    }
+
     #[crate::action(mode, title = "Start a test mode")]
     fn test_start_mode(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
         crate::action::Outcome::ok("started")
@@ -2106,8 +2120,9 @@ mod helper_tests {
     fn test_actions_pass_the_gates() {
         let t = TestServer::start();
         let p = t.player("Ana");
-        assert_eq!(t.action(p, "test_hidden_in_ui", &[]).message, "'test_hidden_in_ui' is not available here");
-        assert!(t.console_action("test_hidden_in_ui", &[]).ok, "only hidden in the UI");
+        assert_eq!(t.action(p, "test_hidden_for_players", &[]).message, "'test_hidden_for_players' is not available here");
+        assert!(t.console_action("test_hidden_for_players", &[]).ok, "only hidden from players");
+        assert!(t.action(p, "test_hidden_in_ui", &[]).ok, "from chat");
         t.mock_export("other", "mode_active", |_: ()| true);
         t.mock_export("other", "mode_busy", |_: ()| true);
         assert_eq!(t.action(p, "test_start_mode", &[]).message, "other is in progress and can't be stopped now.");

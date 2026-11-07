@@ -15,11 +15,6 @@ fn kill(t: &TestServer, attacker: Player, victim: Player, headshot: bool) {
     t.event("player_death", &[("userid", victim.into()), ("attacker", attacker.into()), ("headshot", headshot.into())]);
 }
 
-/// What `!rank` says to `p` (a chat command: hidden in the UI).
-fn rank(t: &TestServer, p: Player) -> String {
-    t.chat(p, "!rank").join("\n")
-}
-
 fn mem(t: &TestServer, p: Player) -> Stats {
     t.run(|ctx| crate::stats::get(ctx, "global", p.steamid())).expect("has stats")
 }
@@ -163,16 +158,17 @@ fn ranks_and_rank_ups() {
     let up = ev.iter().find(|(k, _)| k.ends_with("rank_up")).expect("rank_up published");
     assert_eq!(up.1["rank"], "s2");
     assert_eq!(up.1["steamid"], a.steamid().to_string());
-    let out = rank(&t, a);
-    assert!(out.contains("Silver II") && out.contains("#1 of 2") && out.contains("1060"), "{out}");
+    let out = t.action(a, "rank", &[]);
+    assert!(out.ok, "{}", out.message);
+    assert!(out.message.contains("Silver II") && out.message.contains("#1 of 2") && out.message.contains("1060"), "{}", out.message);
     // Dropping a rank tells the player.
     set(&t, "points_death", "-100");
     kill(&t, b, a, false);
     assert!(t.printed_to(a).iter().any(|l| l.contains("dropped to Silver I")));
     // Portuguese.
     t.set_language(b, "portuguese");
-    let out = rank(&t, b);
-    assert!(out.contains("Prata I") && out.contains("pontos"), "{out}");
+    let out = t.action(b, "rank", &[]);
+    assert!(out.message.contains("Prata I") && out.message.contains("pontos"), "{}", out.message);
 }
 
 #[test]
@@ -181,11 +177,11 @@ fn min_kills_to_be_ranked() {
     let (a, b) = (t.player("Alice"), t.player("Bob"));
     set(&t, "min_kills", "2");
     kill(&t, a, b, false);
-    assert!(rank(&t, a).contains("Unranked"));
+    assert!(t.action(a, "rank", &[]).message.contains("Unranked"));
     kill(&t, a, b, false);
-    let out = rank(&t, a);
-    assert!(out.contains("Silver I") && out.contains("#1 of 1"), "{out}");
-    assert!(rank(&t, b).contains("not ranked yet"));
+    let out = t.action(a, "rank", &[]);
+    assert!(out.message.contains("Silver I") && out.message.contains("#1 of 1"), "{}", out.message);
+    assert!(t.action(b, "rank", &[]).message.contains("not ranked yet"));
 }
 
 #[test]
