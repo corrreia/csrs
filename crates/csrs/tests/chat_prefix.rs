@@ -1,6 +1,7 @@
 //! A plugin that only states its default chat prefix in `plugin!`: the SDK
 //! makes the `chat_prefix` setting, applies it and follows its changes.
 //! (Its own test binary: `plugin!` is one per plugin.)
+#![cfg(feature = "testing")]
 
 use csrs::testing::TestServer;
 

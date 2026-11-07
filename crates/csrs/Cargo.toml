@@ -22,7 +22,3 @@ toml_edit = "0.25.15"
 [features]
 # csrs::testing: a fake server for plugin unit tests (`csrs test` turns it on).
 testing = ["dep:csrs-perms"]
-
-[[test]]
-name = "chat_prefix"
-required-features = ["testing"]

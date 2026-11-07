@@ -38,6 +38,14 @@ class FixSdkManifests(unittest.TestCase):
                     if isinstance(dep, dict) and "path" in dep:
                         self.assertIn(pathlib.PurePath(dep["path"]).name, crates, f"{c} depends on {name}: add it to SDK_CRATES in the Makefile")
 
+    def test_the_sdk_manifests_name_only_what_the_package_ships(self):
+        # make package copies each SDK crate's Cargo.toml and src/ only: a manifest
+        # naming tests, benches, examples or binaries can't be parsed on a server.
+        for c in sdk_crates():
+            manifest = tomllib.loads((REPO / "crates" / c / "Cargo.toml").read_text())
+            for target in ("test", "bench", "example", "bin"):
+                self.assertNotIn(target, manifest, f"{c}'s Cargo.toml has [[{target}]], which the package doesn't ship")
+
     def test_another_inherited_key_fails(self):
         code, err, _ = self.run_on({"x": '[package]\nversion.workspace = true\n[dependencies]\nserde = { workspace = true }\n'})
         self.assertNotEqual(code, 0)
