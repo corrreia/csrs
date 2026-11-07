@@ -2,6 +2,11 @@
 # (weapons::alloc::RoundType::key) e as recusas de ações (csrs::action).
 # O lang/pt.toml de um plugin substitui qualquer um destes.
 
+# Ações corridas no sítio (csrs::action::run_action), como o csrs as diz
+action_unavailable = "'{action}' não está disponível aqui"
+action_denied = "não tens acesso a '{action}' (precisa de {permission})"
+action_mode_busy = "{mode} está a decorrer e não pode ser parado agora."
+
 # Tipos de ronda
 round_pistol = "Ronda de pistolas"
 round_force = "Meia compra"

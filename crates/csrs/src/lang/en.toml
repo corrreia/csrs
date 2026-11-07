@@ -2,6 +2,11 @@
 # (weapons::alloc::RoundType::key) and action refusals (csrs::action).
 # A plugin's own lang/en.toml overrides any of these.
 
+# Actions run in place (csrs::action::run_action), as csrs words them
+action_unavailable = "'{action}' is not available here"
+action_denied = "you don't have access to '{action}' (needs {permission})"
+action_mode_busy = "{mode} is in progress and can't be stopped now."
+
 # Round types
 round_pistol = "Pistol round"
 round_force = "Half buy"

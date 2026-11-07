@@ -434,7 +434,8 @@ impl TestServer {
         let mut out = None;
         let code = unsafe {
             private::run_handler(&mut call, |ctx, _| {
-                out = Some(crate::action::run_action(ctx, name, args).0);
+                let surface = if slot >= 0 { csrs_abi::actions::SURFACE_UI } else { csrs_abi::actions::SURFACE_CONSOLE };
+                out = Some(crate::action::run_permitted(ctx, name, args, surface).0);
                 Ok(HOOK_CONTINUE)
             })
         };
@@ -2025,6 +2026,39 @@ mod helper_tests {
         t.advance(5.0);
         assert_eq!(*REAPPLIED.lock().unwrap(), 1);
         assert!(!t.run(|ctx| modes::unloading_while_on(ctx)));
+    }
+
+    #[crate::action(title = "Hidden in the UI", hidden = "ui")]
+    fn test_hidden_in_ui(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
+        crate::action::Outcome::ok("ran")
+    }
+
+    #[crate::action(mode, title = "Start a test mode")]
+    fn test_start_mode(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
+        crate::action::Outcome::ok("started")
+    }
+
+    #[crate::command("run_in_place")]
+    fn run_in_place(ctx: &mut crate::Ctx, args: crate::Args) -> crate::CmdResult {
+        let out = crate::action::run_action(ctx, args.req(0, "action")?, &[]);
+        ctx.reply(format!("{} [{}]", out.is_ok(), out.message()));
+        Ok(())
+    }
+
+    /// `run_action` applies the gates csrs applies: the surface, the mode gate.
+    #[test]
+    fn actions_run_in_place_pass_the_gates() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        assert_eq!(t.command(p, "run_in_place test_hidden_in_ui"), ["false ['test_hidden_in_ui' is not available here]"]);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["true [started]"]);
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| false);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["false []"], "csrs asks first");
+        assert_eq!(t.ran_commands(), [(p.slot, "test_start_mode".to_string())]);
+        t.mock_export("other", "mode_busy", |_: ()| true);
+        t.advance(0.1);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["false [other is in progress and can't be stopped now.]"]);
     }
 
     const SPAWNS: MapData = MapData::new("spawns", "test_spawn_cache").note("Bundled ones exist.");
