@@ -5,6 +5,7 @@
 //! `server`) answer in English: they are console reports for server owners,
 //! the same words as the logs and the docs they point to.
 
+use csrs_abi::actions::{SURFACE_CHAT, SURFACE_CONSOLE};
 use csrs_abi::command::tokenize;
 use csrs_abi::{DEST_CHAT, HandlerKind, RawCall, STEAMID64_BASE, Str, WHO_ANY};
 use csrs_perms::{Contexts, Node};
@@ -279,7 +280,7 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
         Some(func) => {
             // An action that starts a game mode while another runs (`modes`).
             if let Some(spec) = crate::actions::spec_for_command(&cmd.plugin_key, name, slot)
-                && let Err(refused) = crate::actions::gate_or_ask(&cmd.plugin_key, &spec, slot, if from_chat || slot >= 0 { "chat" } else { "console" })
+                && let Err(refused) = crate::actions::gate_or_ask(&cmd.plugin_key, &spec, slot, if from_chat || slot >= 0 { SURFACE_CHAT } else { SURFACE_CONSOLE })
             {
                 reply(slot, from_chat, &refused.message);
                 return;

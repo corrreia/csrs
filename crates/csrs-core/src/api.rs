@@ -17,7 +17,7 @@
 //! Replies are JSON: `{"ok": true, "message": "...", "data": ..., "view": ...}`.
 //! Calls run as the server console.
 
-use csrs_abi::actions::{ActionSpec, Outcome, SKIPPED_ARG, kind};
+use csrs_abi::actions::{ActionSpec, Outcome, SKIPPED_ARG, SURFACE_API, kind};
 use csrs_ipc::api::core as routes;
 use serde_json::{Value, json};
 
@@ -51,15 +51,15 @@ fn route(req: &Request) -> (u16, String) {
             if !actions::plugin_keys().iter().any(|k| k == plugin) {
                 return not_found(&format!("plugin '{plugin}'"));
             }
-            let specs: Vec<ActionSpec> = actions::specs(plugin, -1).into_iter().filter(|s| !s.hidden_on("api")).collect();
+            let specs: Vec<ActionSpec> = actions::specs(plugin, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)).collect();
             (200, json!({"plugin": plugin, "actions": specs.iter().map(spec_json).collect::<Vec<_>>()}).to_string())
         }
-        ("GET", ["api", plugin, action, "spec"]) => match actions::spec(plugin, action, -1).filter(|s| !s.hidden_on("api")) {
+        ("GET", ["api", plugin, action, "spec"]) => match actions::spec(plugin, action, -1).filter(|s| !s.hidden_on(SURFACE_API)) {
             Some(spec) => (200, spec_json(&spec).to_string()),
             None => not_found(&format!("action '{plugin}/{action}'")),
         },
         (m @ ("GET" | "POST"), ["api", plugin, action]) => {
-            let Some(spec) = actions::spec(plugin, action, -1).filter(|s| !s.hidden_on("api")) else {
+            let Some(spec) = actions::spec(plugin, action, -1).filter(|s| !s.hidden_on(SURFACE_API)) else {
                 return not_found(&format!("action '{plugin}/{action}'"));
             };
             if m == "GET" && !spec.is_view() {
@@ -78,7 +78,7 @@ fn route(req: &Request) -> (u16, String) {
             if matches!(values.get("replace"), Some(Value::Bool(true))) || values.get("replace").and_then(Value::as_str) == Some("true") {
                 crate::modes::approve(-1, plugin, action);
             }
-            let out = actions::run(plugin, action, args, -1, csrs_abi::actions::SURFACE_API);
+            let out = actions::run(plugin, action, args, -1, SURFACE_API);
             let reply = outcome_json(&out);
             // Another game mode is running (`data.conflict`: which); `"replace": true` stops it.
             let conflict = !out.ok && reply["data"].get("conflict").is_some();
@@ -148,7 +148,7 @@ fn index() -> Value {
         "csrs": env!("CARGO_PKG_VERSION"),
         "docs": "/api/openapi.json",
         "plugins": plugins().into_iter().map(|(key, name, version)| {
-            let names: Vec<String> = actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on("api")).map(|s| s.name).collect();
+            let names: Vec<String> = actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)).map(|s| s.name).collect();
             json!({"key": key, "name": name, "version": version, "actions": names})
         }).collect::<Vec<_>>(),
     })
@@ -204,7 +204,7 @@ fn openapi() -> Value {
     let mut paths = serde_json::Map::new();
     let outcome = json!({"$ref": "#/components/schemas/Outcome"});
     for (key, name, _) in plugins() {
-        for s in actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on("api")) {
+        for s in actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)) {
             let props: serde_json::Map<String, Value> = s.params.iter().map(|p| (p.name.clone(), param_schema(p))).collect();
             let required: Vec<&String> = s.params.iter().filter(|p| !p.optional).map(|p| &p.name).collect();
             let mut desc = s.summary.clone();

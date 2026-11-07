@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use csrs_abi::actions::BriefSpec;
+use csrs_abi::actions::{BriefSpec, SURFACE_CHAT, SURFACE_UI};
 use csrs_abi::ui::*;
 use csrs_util::fs::Watched;
 use serde::de::DeserializeOwned;
@@ -520,7 +520,7 @@ fn collect_entries(slot: i32, warn: bool) -> Vec<Entry> {
         seen.entry(plugin.to_string())
             .or_insert_with(|| {
                 let t = Instant::now();
-                let v = actions::visible_brief(plugin, slot, "ui");
+                let v = actions::visible_brief(plugin, slot, SURFACE_UI);
                 costs.entry(plugin.to_string()).or_default().1 += ms_since(t);
                 v
             })
@@ -850,13 +850,13 @@ fn chat_pick(slot: i32, a: &Action) {
             if spec.params.iter().filter(|p| !p.optional).count() > args.len() {
                 return say(&l.f("chat_type", &[("title", &spec.title), ("usage", &actions::chat_usage(&spec))]));
             }
-            let out = actions::run(&plugin, &action, args, slot, "chat");
+            let out = actions::run(&plugin, &action, args, slot, SURFACE_CHAT);
             if !out.message.is_empty() {
                 say(&out.message);
             }
         }
         Ok(HostAction::Group { plugin, group }) => {
-            for s in actions::visible(&plugin, slot, "chat").iter().filter(|s| s.group == group) {
+            for s in actions::visible(&plugin, slot, SURFACE_CHAT).iter().filter(|s| s.group == group) {
                 say(&l.f("chat_command", &[("usage", &actions::chat_usage(s)), ("title", &s.title)]));
             }
         }
