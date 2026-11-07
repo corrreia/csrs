@@ -69,7 +69,7 @@ pub fn center_html(slot: i32, html: &str, duration: i32) -> bool {
 
 /// A connected person (not a bot) in a valid slot.
 fn is_human(slot: i32) -> bool {
-    (0..MAX_PLAYERS as i32).contains(&slot) && with_core(|c| c.player(slot).is_some_and(|p| !p.bot)).unwrap_or(false)
+    with_core(|c| c.is_human(slot)).unwrap_or(false)
 }
 
 /// CNETMsg_SetConVar { CMsg_CVars convars = 1 { repeated CVar cvars = 1 { name = 1; value = 2 } } }
@@ -91,10 +91,7 @@ pub fn encode_set_convar(name: &str, value: &str) -> Vec<u8> {
 }
 
 fn in_game_mask() -> u64 {
-    with_core(|c| {
-        c.players.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| p.in_game && !p.bot)).fold(0u64, |m, (i, _)| m | (1u64 << i))
-    })
-    .unwrap_or(0)
+    with_core(|c| c.humans_in_game().fold(0u64, |m, i| m | (1u64 << i))).unwrap_or(0)
 }
 
 // --- implementations ----------------------------------------------------------
@@ -578,15 +575,7 @@ unsafe extern "C" fn h_menu_close(slot: i32) {
 unsafe extern "C" fn h_call_export(plugin: u32, target: Str, func: Str, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
     let (target, func) = (unsafe { s(target) }, unsafe { s(func) });
     let caller = state::plugin_key(plugin).unwrap_or_default();
-    let Some(t) = with_core(|c| c.plugins.handler(target, HandlerKind::Export, func)).flatten() else {
-        return CALL_NOT_FOUND;
-    };
-    let mut call = RawCall::new(HandlerKind::Export);
-    call.payload = payload;
-    call.event_name = Str::new(&caller);
-    call.reply = Some(sink);
-    call.reply_ud = ud;
-    if crate::dispatch::invoke(&t, &mut call, &format!("export '{func}' (called by '{caller}')")) { CALL_OK } else { CALL_FAILED }
+    crate::dispatch::export(target, func, &caller, payload, -1, sink, ud)
 }
 
 unsafe extern "C" fn h_plugin_dir(plugin: u32, sink: Sink, ud: *mut c_void) {

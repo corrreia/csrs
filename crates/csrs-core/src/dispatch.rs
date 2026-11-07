@@ -1,6 +1,6 @@
 //! Calling plugin handlers. Never called with the core lock held.
 
-use csrs_abi::{Bytes, HandlerKind, RESULT_OK, RawCall, Str};
+use csrs_abi::{Bytes, CALL_FAILED, CALL_NOT_FOUND, CALL_OK, HandlerKind, RESULT_OK, RawCall, Sink, Str};
 
 use crate::log;
 use crate::state::{Target, with_core};
@@ -137,17 +137,26 @@ unsafe extern "C" fn collect_reply(ud: *mut std::ffi::c_void, data: Bytes) {
     out.extend_from_slice(unsafe { data.as_slice() });
 }
 
-/// Calls export `name` of plugin `key` as `caller_slot` (-1 = console) with a
-/// msgpack payload; returns the reply bytes (None if missing or failed).
-pub fn call_export(key: &str, name: &str, payload: &[u8], caller_slot: i32) -> Option<Vec<u8>> {
-    let target = with_core(|c| c.plugins.handler(key, HandlerKind::Export, name)).flatten()?;
-    let mut reply: Vec<u8> = Vec::new();
+/// Calls export `name` of plugin `key` for `caller` (a plugin's key, or the
+/// host's) as `caller_slot` (-1 = console); the reply goes to `sink`.
+/// Returns a `CALL_*` code.
+pub fn export(key: &str, name: &str, caller: &str, payload: Bytes, caller_slot: i32, sink: Sink, ud: *mut std::ffi::c_void) -> i32 {
+    let Some(target) = with_core(|c| c.plugins.handler(key, HandlerKind::Export, name)).flatten() else {
+        return CALL_NOT_FOUND;
+    };
     let mut call = RawCall::new(HandlerKind::Export);
-    call.payload = Bytes::new(payload);
+    call.payload = payload;
     call.caller_slot = caller_slot;
-    // The caller's key, as `h_call_export` passes it.
-    call.event_name = Str::new(crate::state::HOST);
-    call.reply = Some(collect_reply);
-    call.reply_ud = &mut reply as *mut Vec<u8> as *mut std::ffi::c_void;
-    invoke(&target, &mut call, &format!("export '{name}'")).then_some(reply)
+    call.event_name = Str::new(caller);
+    call.reply = Some(sink);
+    call.reply_ud = ud;
+    let what = if caller == crate::state::HOST { format!("export '{name}'") } else { format!("export '{name}' (called by '{caller}')") };
+    if invoke(&target, &mut call, &what) { CALL_OK } else { CALL_FAILED }
+}
+
+/// [`export`] for the host, with a msgpack payload; the reply bytes (None if missing or failed).
+pub fn call_export(key: &str, name: &str, payload: &[u8], caller_slot: i32) -> Option<Vec<u8>> {
+    let mut reply: Vec<u8> = Vec::new();
+    let code = export(key, name, crate::state::HOST, Bytes::new(payload), caller_slot, collect_reply, &mut reply as *mut Vec<u8> as *mut std::ffi::c_void);
+    (code == CALL_OK).then_some(reply)
 }

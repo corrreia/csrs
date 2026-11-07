@@ -312,6 +312,17 @@ impl Core {
         self.players.get(usize::try_from(slot).ok()?)?.as_ref()
     }
 
+    /// A connected person (not a bot) in `slot`.
+    pub fn is_human(&self, slot: i32) -> bool {
+        self.player(slot).is_some_and(|p| !p.bot)
+    }
+
+    /// The slots of the people in the game (connected and past loading:
+    /// messages reach them).
+    pub fn humans_in_game(&self) -> impl Iterator<Item = i32> + '_ {
+        self.players.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| p.in_game && !p.bot)).map(|(i, _)| i as i32)
+    }
+
     pub fn steamid_of(&self, slot: i32) -> Option<u64> {
         self.player(slot).map(|p| p.steamid)
     }

@@ -286,7 +286,7 @@ pub fn frame() {
 
 fn report_state() {
     let (humans, bots) = with_core(|c| {
-        let humans = c.players.iter().flatten().filter(|p| !p.bot && p.in_game).count() as u32;
+        let humans = c.humans_in_game().count() as u32;
         let bots = c.players.iter().flatten().filter(|p| p.bot).count() as u32;
         (humans, bots)
     })
@@ -461,7 +461,6 @@ fn handle(m: ToCore) {
             if crate::plugins::load(&key, std::path::Path::new(&lib), std::path::Path::new(&source)).is_ok() {
                 with_state(|s| s.loaded.insert(key.clone(), (lib, stamp)));
             }
-            crate::plugins::retry_blocked();
         }
         ToCore::Unload { key } => {
             log::info(&format!("plugin '{key}' was removed from plugins/, unloading"));
@@ -516,7 +515,7 @@ fn describe_start(s: &StartInfo) -> String {
 }
 
 fn human_slots() -> Vec<i32> {
-    with_core(|c| c.players.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| !p.bot && p.in_game)).map(|(i, _)| i as i32).collect()).unwrap_or_default()
+    with_core(|c| c.humans_in_game().collect()).unwrap_or_default()
 }
 
 fn tell_players(n: &Notice) {
