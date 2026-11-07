@@ -158,7 +158,7 @@ fn run_listeners(slot: i32, first: &str, argv: &[String], arg_string: &str) -> b
             call.event_name = Str::new(first);
             call
         },
-        &format!("command listener '{first}'"),
+        Some(first),
     )
 }
 
@@ -286,7 +286,7 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
             call.from_chat = from_chat;
             call.silent = silent;
             let target = crate::state::Target { plugin: cmd.plugin.unwrap_or(0), plugin_key: cmd.plugin_key.clone(), func };
-            if !dispatch::invoke(&target, &mut call, &format!("command '{name}'")) {
+            if !dispatch::invoke(&target, &mut call, Some(name)) {
                 let err = unsafe { call.error.as_str() }.to_string();
                 reply(slot, from_chat, &format!("[{}] {err}", cmd.plugin_key));
             }

@@ -743,7 +743,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
         call.reload = is_reload;
         // A plugin whose on_load failed (outdated gamedata, a missing file)
         // is half set up: take it out and report it failed, like a bad build.
-        if let Err(e) = dispatch::try_invoke(&t, &mut call, "on_load") {
+        if let Err(e) = dispatch::try_invoke(&t, &mut call, None) {
             let e = format!("on_load failed: {e}");
             log::error(&format!("plugin '{key}' unloaded: {e}"));
             report_failed(key, &e);
@@ -865,7 +865,7 @@ pub fn unload(key: &str, reload: bool) -> bool {
     for t in unload_targets {
         let mut call = RawCall::new(HandlerKind::Unload);
         call.reload = reload;
-        dispatch::invoke(&t, &mut call, "on_unload");
+        dispatch::invoke(&t, &mut call, None);
     }
 
     let Some(plugin) = with_core(|core| {

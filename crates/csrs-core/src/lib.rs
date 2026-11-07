@@ -360,7 +360,7 @@ fn poll_authorized() {
     for slot in newly {
         for t in dispatch::targets(HandlerKind::PlayerAuthorized) {
             let mut call = dispatch::player_call(HandlerKind::PlayerAuthorized, slot);
-            dispatch::invoke(&t, &mut call, "on_player_authorized");
+            dispatch::invoke(&t, &mut call, None);
         }
     }
 }
@@ -482,7 +482,7 @@ pub extern "C" fn rs_on_take_damage(victim: *mut c_void, info: *mut c_void) -> b
                 call.extra = info;
                 call
             },
-            "on_take_damage",
+            None,
         )
     })
 }
@@ -518,7 +518,7 @@ pub extern "C" fn rs_on_entity_output(output: *const c_char, caller: *mut c_void
                 call.event_name = csrs_abi::Str::new(&name);
                 call
             },
-            "entity output",
+            Some(&name),
         )
     })
 }
@@ -569,7 +569,7 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
                 call.event_name = csrs_abi::Str::new(&name);
                 call
             },
-            "client usermessage",
+            Some(&name),
         )
     })
 }
@@ -585,7 +585,7 @@ pub extern "C" fn rs_on_check_transmit(slots: *const i32, bitvecs: *const *mut c
         for t in targets {
             let mut call = RawCall::new(HandlerKind::CheckTransmit);
             call.extra = &list as *const _ as *mut c_void;
-            dispatch::invoke(&t, &mut call, "check_transmit");
+            dispatch::invoke(&t, &mut call, None);
         }
     })
 }

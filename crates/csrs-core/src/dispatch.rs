@@ -31,19 +31,20 @@ pub fn current() -> Option<u32> {
     Some(CURRENT.with(|c| c.get())).filter(|id| *id != 0)
 }
 
-/// Calls a handler; a failure is logged (`what` names the call there).
-pub fn invoke(target: &Target, call: &mut RawCall, what: &str) -> bool {
-    match try_invoke(target, call, what) {
+/// Calls a handler; a failure is logged.
+pub fn invoke(target: &Target, call: &mut RawCall, name: Option<&str>) -> bool {
+    match try_invoke(target, call, name) {
         Ok(()) => true,
         Err(err) => {
-            log::line(log::Level::Error, &target.plugin_key, &format!("{what} failed: {err}"));
+            log::line(log::Level::Error, &target.plugin_key, &format!("{} failed: {err}", label(call.kind, name)));
             false
         }
     }
 }
 
-/// Calls a handler; the plugin's error on failure (not logged).
-pub fn try_invoke(target: &Target, call: &mut RawCall, what: &str) -> Result<(), String> {
+/// Calls a handler; the plugin's error on failure (not logged). `name` is
+/// what it runs for (the command, event, handler...), for the log.
+pub fn try_invoke(target: &Target, call: &mut RawCall, name: Option<&str>) -> Result<(), String> {
     let started = std::time::Instant::now();
     let rc = as_plugin(target.plugin, || unsafe { (target.func)(call) });
     // Handlers run on the game thread: one that eats most of a tick (15.6 ms)
@@ -51,12 +52,21 @@ pub fn try_invoke(target: &Target, call: &mut RawCall, what: &str) -> Result<(),
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let slow_is_fine = HandlerKind::from_u32(call.kind).is_some_and(HandlerKind::may_be_slow);
     if ms >= log::SLOW_MS && !slow_is_fine {
-        log::line(log::Level::Warning, &target.plugin_key, &format!("slow handler: {what} took {ms:.1} ms"));
+        log::line(log::Level::Warning, &target.plugin_key, &format!("slow handler: {} took {ms:.1} ms", label(call.kind, name)));
     }
     if rc == RESULT_OK {
         return Ok(());
     }
     Err(unsafe { call.error.as_str() }.to_string())
+}
+
+/// A call in the log: its handler kind, and what it runs for.
+fn label(kind: u32, name: Option<&str>) -> String {
+    let kind = HandlerKind::from_u32(kind).map_or("handler", HandlerKind::name);
+    match name {
+        Some(name) => format!("{kind} '{name}'"),
+        None => kind.to_string(),
+    }
 }
 
 /// Every loaded plugin's handlers of `kind`, in load order (from the
@@ -70,7 +80,7 @@ pub fn broadcast(kind: HandlerKind, mut prepare: impl FnMut(&mut RawCall)) {
     for t in targets(kind) {
         let mut call = RawCall::new(kind);
         prepare(&mut call);
-        invoke(&t, &mut call, kind.name());
+        invoke(&t, &mut call, None);
     }
 }
 
@@ -89,19 +99,19 @@ pub fn run_named_for(key: &str, handler: &str, payload: &[u8], slot: i32) {
             call.event_name = Str::new(handler);
             call.caller_slot = slot;
             call.player_slot = slot;
-            invoke(&t, &mut call, &format!("handler '{handler}'"));
+            invoke(&t, &mut call, Some(handler));
         }
         None => log::line(log::Level::Warning, key, &format!("no handler named '{handler}' (plugin not loaded or handler removed)")),
     }
 }
 
 /// Runs handlers that can intervene (pre-hooks, listeners, damage, outputs).
-/// Returns true if one of them asked to block.
-pub fn run_interceptors(targets: &[Target], mut make: impl FnMut() -> RawCall, what: &str) -> bool {
+/// Returns true if one of them asked to block. `name`: as in [`try_invoke`].
+pub fn run_interceptors(targets: &[Target], mut make: impl FnMut() -> RawCall, name: Option<&str>) -> bool {
     let mut block = false;
     for t in targets {
         let mut call = make();
-        if invoke(t, &mut call, what) {
+        if invoke(t, &mut call, name) {
             if call.result >= csrs_abi::HOOK_HANDLED {
                 block = true;
             }
@@ -156,8 +166,14 @@ pub fn export(key: &str, name: &str, caller: &str, payload: Bytes, caller_slot: 
     call.event_name = Str::new(caller);
     call.reply = Some(sink);
     call.reply_ud = ud;
-    let what = if caller == crate::state::HOST { format!("export '{name}'") } else { format!("export '{name}' (called by '{caller}')") };
-    if invoke(&target, &mut call, &what) { CALL_OK } else { CALL_FAILED }
+    match try_invoke(&target, &mut call, Some(name)) {
+        Ok(()) => CALL_OK,
+        Err(err) => {
+            let by = if caller == crate::state::HOST { String::new() } else { format!(" (called by '{caller}')") };
+            log::line(log::Level::Error, &target.plugin_key, &format!("{}{by} failed: {err}", label(call.kind, Some(name))));
+            CALL_FAILED
+        }
+    }
 }
 
 /// [`export`] for the host, with a msgpack payload; the reply bytes (None if missing or failed).

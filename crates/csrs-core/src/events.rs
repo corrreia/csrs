@@ -55,7 +55,7 @@ pub fn on_event_pre(name: &str, event: *mut std::ffi::c_void) -> bool {
             call.event_name = Str::new(name);
             call
         },
-        &format!("event pre-hook '{name}'"),
+        Some(name),
     )
 }
 
@@ -69,6 +69,6 @@ pub fn on_game_event(name: &str, event: *mut std::ffi::c_void) {
         let mut call = RawCall::new(HandlerKind::Event);
         call.event = event;
         call.event_name = Str::new(name);
-        dispatch::invoke(&t, &mut call, &format!("event '{name}'"));
+        dispatch::invoke(&t, &mut call, Some(name));
     }
 }
