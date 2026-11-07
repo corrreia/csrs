@@ -198,6 +198,19 @@ pub mod crash {
         name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?.parse().ok()
     }
 
+    const SEEN_SUFFIX: &str = ".seen";
+
+    /// The empty file the core writes next to report `unix` once it has told
+    /// about it; it goes with its report.
+    pub fn seen_name(unix: u64) -> String {
+        format!("{PREFIX}{unix}{SEEN_SUFFIX}")
+    }
+
+    /// The Unix time in a [`seen_name`].
+    pub fn seen_time_of(name: &str) -> Option<u64> {
+        name.strip_prefix(PREFIX)?.strip_suffix(SEEN_SUFFIX)?.parse().ok()
+    }
+
     /// What a report says.
     #[derive(Debug, Clone, PartialEq, Default)]
     pub struct Summary {
@@ -220,7 +233,7 @@ pub mod crash {
     /// `path(+0x1234)[...]` line.
     pub fn frames(text: &str) -> Vec<(&str, &str)> {
         text.lines()
-            .skip_while(|l| !l.starts_with("backtrace"))
+            .skip_while(|l| !l.starts_with(BACKTRACE))
             .skip(1)
             .take_while(|l| !l.trim().is_empty())
             .filter_map(|l| {
@@ -280,5 +293,7 @@ mod tests {
         assert_eq!(ours, ["0x10", "0x30"]);
         assert_eq!(crash::time_of(&crash::file_name(17)), Some(17));
         assert_eq!(crash::time_of("crash-x.txt"), None);
+        assert_eq!(crash::seen_time_of(&crash::seen_name(17)), Some(17));
+        assert_eq!(crash::time_of(&crash::seen_name(17)), None, "a marker is not a report");
     }
 }

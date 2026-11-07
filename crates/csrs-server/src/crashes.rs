@@ -169,7 +169,8 @@ pub fn prune(history: &mut Vec<Crash>, rules: &Rules, now: u64) {
     }
 }
 
-/// Deletes crash reports and hang dumps beyond the newest `keep` of each.
+/// Deletes crash reports and hang dumps beyond the newest `keep` of each,
+/// and the core's "seen" markers of reports that are gone.
 pub fn prune_reports(logs: &Path, keep: usize) {
     let Ok(rd) = std::fs::read_dir(logs) else { return };
     let names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -178,6 +179,11 @@ pub fn prune_reports(logs: &Path, keep: usize) {
         files.sort();
         for (_, f) in files.iter().take(files.len().saturating_sub(keep)) {
             let _ = std::fs::remove_file(logs.join(f));
+        }
+    }
+    for (t, seen) in names.iter().filter_map(|n| Some((crash::seen_time_of(n)?, n))) {
+        if !logs.join(crash::file_name(t)).exists() {
+            let _ = std::fs::remove_file(logs.join(seen));
         }
     }
 }
@@ -192,20 +198,23 @@ mod tests {
 
     #[test]
     fn report_parsing() {
-        let text = "csrs crash report\n\nsignal:  SIGSEGV (invalid memory access)\naddress: 0x0\nplugin running on this thread: match\n\nbacktrace (...):\n";
-        let r = parse_report(Path::new("/x/crash-1.txt"), text);
+        let text = format!("{}\n\n{}  SIGSEGV (invalid memory access)\n{} 0x0\n{} match\n\n{}\n", crash::TITLE, crash::SIGNAL, crash::ADDRESS, crash::PLUGIN, crash::BACKTRACE);
+        let r = parse_report(Path::new("/x/crash-1.txt"), &text);
         assert_eq!((r.signal.as_str(), r.plugin.as_str()), ("SIGSEGV (invalid memory access)", "match"));
-        let r = parse_report(Path::new("x"), "plugin running on this thread: none (the core, the game, or a plugin's own thread)\n");
+        let r = parse_report(Path::new("x"), &format!("{} {}\n", crash::PLUGIN, crash::NO_PLUGIN));
         assert_eq!(r.plugin, "");
         let dir = crate::home::temp_dir("crashes");
-        std::fs::write(dir.join("crash-100.txt"), "plugin running on this thread: old\n").unwrap();
-        std::fs::write(dir.join("crash-200.txt"), "plugin running on this thread: new\n").unwrap();
+        std::fs::write(dir.join(crash::file_name(100)), format!("{} old\n", crash::PLUGIN)).unwrap();
+        std::fs::write(dir.join(crash::file_name(200)), format!("{} new\n", crash::PLUGIN)).unwrap();
+        std::fs::write(dir.join(crash::seen_name(100)), "").unwrap();
+        std::fs::write(dir.join(crash::seen_name(200)), "").unwrap();
         assert_eq!(newest_report(&dir, 150).unwrap().plugin, "new");
         assert!(newest_report(&dir, 300).is_none(), "older than this process");
         std::fs::write(dir.join(hang_file_name(100)), "").unwrap();
         std::fs::write(dir.join(hang_file_name(200)), "").unwrap();
         prune_reports(&dir, 1);
         assert!(!dir.join("crash-100.txt").exists() && dir.join("crash-200.txt").exists());
+        assert!(!dir.join(crash::seen_name(100)).exists() && dir.join(crash::seen_name(200)).exists(), "a marker goes with its report");
         assert!(!dir.join("hang-100.txt").exists() && dir.join("hang-200.txt").exists(), "hang dumps are pruned too");
         std::fs::remove_dir_all(&dir).ok();
     }
