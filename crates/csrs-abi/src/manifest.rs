@@ -116,6 +116,7 @@ pub fn capability(name: &str) -> Option<&'static str> {
 
 /// What a host logs (as a warning) when it refuses `function` to a plugin
 /// that did not declare `capability`.
+#[cfg(feature = "wire")]
 pub fn refused_text(function: &str, capability: &str) -> String {
     format!("refused {function}: the plugin did not declare capability '{capability}'; add it to capabilities in [package.metadata.csrs] of its Cargo.toml")
 }
