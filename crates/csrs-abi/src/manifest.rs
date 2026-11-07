@@ -44,6 +44,8 @@ pub mod folder {
     pub const GAMEDATA: &str = "gamedata.json";
     /// What it keeps at runtime (its store, files it writes).
     pub const DATA: &str = "data";
+    /// Its texts, `<language>.toml|json`.
+    pub const LANG: &str = "lang";
 }
 
 /// Optional symbol: `extern "C" fn() -> Str` describing how the plugin was

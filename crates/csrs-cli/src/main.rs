@@ -178,7 +178,7 @@ fn new_in(base: &Path, args: &[String]) -> Result<(), String> {
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
-    std::fs::create_dir_all(dir.join("lang")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir.join(csrs_abi::manifest::folder::LANG)).map_err(|e| e.to_string())?;
     let files = [
         ("Cargo.toml", manifest),
         ("plugin.rs", code),

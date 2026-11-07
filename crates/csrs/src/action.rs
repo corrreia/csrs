@@ -561,7 +561,7 @@ pub(crate) fn briefs(ctx: &Ctx) -> Vec<wire::BriefSpec> {
 
 pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
     let lang = (req.slot >= 0).then(|| Player::from_slot(req.slot).language()).filter(|l| !l.is_empty()).unwrap_or_else(|| crate::i18n::DEFAULT_LANGUAGE.into());
-    let lang = crate::i18n::Lookup::new(&ctx.plugin_dir().join("lang"), &lang);
+    let lang = crate::i18n::Lookup::new(&ctx.plugin_dir().join(csrs_abi::manifest::folder::LANG), &lang);
     let all = crate::private::ACTIONS.iter();
     match req.action.as_str() {
         "" => all.map(|r| translated(ctx, &lang, r, false)).collect(),

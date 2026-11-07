@@ -33,7 +33,7 @@ impl SourceKind {
 /// Folders at the top of a folder plugin that are never its sources: build
 /// output, and what the server and the plugin keep there at runtime (`data/`
 /// stores, `lang/` texts, `cfg/` files).
-pub const RUNTIME_DIRS: &[&str] = &["target", folder::DATA, "lang", "cfg"];
+pub const RUNTIME_DIRS: &[&str] = &["target", folder::DATA, folder::LANG, "cfg"];
 
 /// Entry source file of a folder plugin.
 pub fn folder_entry(dir: &Path) -> Option<PathBuf> {
