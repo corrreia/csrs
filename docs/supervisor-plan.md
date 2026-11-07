@@ -66,7 +66,7 @@ The unknowns of §13, and what the live tests on the dev VM (CS2 1.41.8.8) showe
 
 | Question | Answer |
 |---|---|
-| CS2 under a plain pty | works: console input, `quit` (graceful stop in 2 s); `tools/uitest.py` passes 27/27 through `csrs server exec` |
+| CS2 under a plain pty | works: console input, `quit` (graceful stop in 2 s); `tools/uitest.py` passes through `csrs server exec` |
 | Steam's UpToDateCheck | takes `PatchVersion` from `steam.inf` as is (`1.41.8.8`) |
 | `servercfgfile` | exists in CS2 |
 | Frames while hibernating, `ServerHibernationUpdate` | no frames while hibernating; the hook fires both ways; the supervisor shows `hibernating` and doesn't restart (a false hang on waking was found and fixed: a phase change restarts the hang clock) |

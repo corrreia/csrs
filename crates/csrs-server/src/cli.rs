@@ -651,6 +651,27 @@ mod tests {
         assert_eq!(a.positional, vec!["map", "pool"]);
     }
 
+    /// docs/server-admin.md's commands table has every command of the
+    /// usage, with its options.
+    #[test]
+    fn the_docs_table_has_every_command() {
+        let docs = include_str!("../../../docs/server-admin.md");
+        let words = |s: &str| -> Vec<String> { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).filter(|w| !w.is_empty()).map(str::to_string).collect() };
+        let cells: Vec<Vec<String>> = docs.lines().filter(|l| l.starts_with("| `") && !l.starts_with("| `[")).map(|l| words(l[2..].split(" | ").next().unwrap())).collect();
+        let mut checked = 0;
+        for line in USAGE.lines().filter(|l| l.strip_prefix("  ").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_lowercase()))) {
+            for alternative in line.split(" | ").map(str::trim) {
+                let w = words(alternative.split("  ").next().unwrap());
+                let cell = cells.iter().find(|c| c[0] == w[0]).or_else(|| cells.iter().find(|c| c.contains(&w[0]))).unwrap_or_else(|| panic!("docs/server-admin.md: no row for `{}`", w[0]));
+                for flag in w.iter().filter(|x| x.starts_with("--")) {
+                    assert!(cell.contains(flag), "docs/server-admin.md: `{}` lacks {flag}", w[0]);
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 25, "only {checked} commands found in the usage");
+    }
+
     #[test]
     fn status_reads_well() {
         let v = json!({"instance": "main", "detail": "running for 1h", "map": "de_dust2", "humans": 3, "bots": 0, "frame_ms": 15.6, "phase": "running",
