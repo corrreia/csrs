@@ -1,19 +1,36 @@
 //! Equipped-inventory data from the Inventory Simulator API (`/api/equipped/v5/<steamid>.json`).
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
+use csrs::Team;
+use csrs::weapons::Slot;
 use serde::{Deserialize, Serialize};
 
-pub const TEAM_T: u8 = 2;
-pub const TEAM_CT: u8 = 3;
+/// The website keys items by the game's team numbers.
+pub const TEAM_T: u8 = Team::Terrorist as u8;
+pub const TEAM_CT: u8 = Team::CounterTerrorist as u8;
 
 // loadout_slot_t values.
 pub const SLOT_MELEE: i32 = 0;
+pub const SLOTS_SECONDARY: RangeInclusive<i32> = 2..=7;
+pub const SLOTS_PRIMARY: RangeInclusive<i32> = 8..=25;
 pub const SLOT_EQUIPMENT5: i32 = 37;
 pub const SLOT_AGENT: i32 = 38;
 pub const SLOT_GLOVES: i32 = 41;
 pub const SLOT_MUSICKIT: i32 = 54;
 pub const SLOT_PIN: i32 = 55;
+
+/// Where a weapon of a loadout slot is held: guns and the knife (grenades,
+/// the C4 and equipment are `None`: they keep their default look).
+pub fn held_in(loadout_slot: i32) -> Option<Slot> {
+    match loadout_slot {
+        SLOT_MELEE => Some(Slot::Melee),
+        s if SLOTS_SECONDARY.contains(&s) => Some(Slot::Secondary),
+        s if SLOTS_PRIMARY.contains(&s) => Some(Slot::Primary),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Sticker {
