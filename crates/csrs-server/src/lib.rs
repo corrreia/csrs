@@ -117,19 +117,7 @@ pub fn run(home: Home) -> Result<(), String> {
                 let cors = !admin_token.is_empty();
                 std::thread::Builder::new()
                     .name("api".into())
-                    .spawn(move || {
-                        for s in l.incoming().flatten() {
-                            let sh = sha.clone();
-                            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(10)));
-                            std::thread::spawn(move || http::serve(s, cors, |req| match req {
-                                Some(r) => match api::caller(&sh, &r) {
-                                    Ok(who) => api::route(&sh, r, who),
-                                    Err(reply) => reply,
-                                },
-                                None => http::err(400, "bad request"),
-                            }));
-                        }
-                    })
+                    .spawn(move || api::serve_tcp(l, sha, cors))
                     .map_err(|e| e.to_string())?;
             }
             Err(e) => error!("HTTP API not started: {e}"),

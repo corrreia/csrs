@@ -218,6 +218,7 @@ version = "0.1.0"
 dependencies = [
  "csrs-abi",
  "csrs-build",
+ "csrs-ext",
  "csrs-gamedata",
  "csrs-ipc",
  "csrs-util",

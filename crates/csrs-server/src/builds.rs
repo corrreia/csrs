@@ -547,8 +547,7 @@ mod tests {
 
     #[test]
     fn runtime_folders_dont_trigger_rebuilds() {
-        let dir = std::env::temp_dir().join(format!("csrs-builds-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::home::temp_dir("builds");
         std::fs::create_dir_all(dir.join("a")).unwrap();
         std::fs::write(dir.join("a/plugin.rs"), "").unwrap();
         let f1 = fingerprint(&dir.join("a"), SourceKind::Folder);

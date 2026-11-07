@@ -847,8 +847,8 @@ mod tests {
     fn empty_file_is_valid() {
         let c: Config = toml::from_str("").unwrap();
         assert!(c.problems().is_empty(), "{:?}", c.problems());
-        assert_eq!(c.server.port, 27015);
-        assert_eq!(c.updates.cs2.policy, "when_empty");
+        // What the docs table is checked against is what a file that sets nothing gets.
+        assert_eq!(toml::Table::try_from(&c).unwrap(), toml::Table::try_from(Config::default()).unwrap());
         assert!(Api::default().bind.parse::<std::net::SocketAddr>().is_ok(), "`instance add` counts ports from it");
         let t: Config = toml::from_str(TEMPLATE).unwrap();
         assert!(t.problems().is_empty());
@@ -910,8 +910,7 @@ mod tests {
 
     #[test]
     fn instances_inherit_and_override() {
-        let dir = std::env::temp_dir().join(format!("csrs-inst-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::home::temp_dir("inst");
         let f = dir.join("csrs.toml");
         std::fs::write(&f, "[server]\nmaxplayers = 10\n[watchdog]\nhang = \"20s\"\n[instances.retake.server]\nport = 27016\nmap = \"de_inferno\"\n[instances.retake.api]\nbind = \"127.0.0.1:27081\"\n").unwrap();
         let main = Config::load_instance(&f, None).unwrap();
@@ -926,8 +925,7 @@ mod tests {
 
     #[test]
     fn explain_marks_defaults() {
-        let dir = std::env::temp_dir().join(format!("csrs-cfg-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::home::temp_dir("cfg");
         let f = dir.join("csrs.toml");
         std::fs::write(&f, "[server]\nport = 27016\n").unwrap();
         let c = Config::load(&f).unwrap();

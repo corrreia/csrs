@@ -55,6 +55,10 @@ enabled = false
     write(package::gamedata(&pkg), "{}");
     write(pkg.join(package::METAMOD_VDF), "x");
     write(pkg.join(package::VERSION), "0.0.1");
+    // A bundled supervisor, which CSRS_NO_BUNDLE (set in `lifecycle`) keeps from running.
+    let bundled = pkg.join(package::SUPERVISOR);
+    write(bundled.clone(), "#!/bin/sh\necho 'the package supervisor ran: CSRS_NO_BUNDLE was not honoured' >&2\nexit 1\n");
+    std::fs::set_permissions(&bundled, <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755)).unwrap();
     csrs_server::packages::install_csrs(&home, &pkg).unwrap();
     home
 }
@@ -103,6 +107,10 @@ fn running(v: &Value) -> bool {
 
 #[test]
 fn lifecycle() {
+    // The only test in this process, and no thread runs yet: nothing reads
+    // the environment meanwhile. Without it the supervisor would exec the
+    // package's (fake) supervisor in place of this test.
+    unsafe { std::env::set_var(csrs_server::bundle::ENV_NO_BUNDLE, "1") };
     let home = setup();
     let sock: PathBuf = home.control_socket();
     let h2 = home.clone();
@@ -149,7 +157,7 @@ fn lifecycle() {
         });
         got
     });
-    std::thread::sleep(Duration::from_millis(200));
+    // The stream starts after `last`, so it gets the event whenever it connects.
     exec(&sock, "event hello");
     assert_eq!(stream.join().unwrap(), vec!["fake.hello"]);
 
@@ -208,14 +216,25 @@ fn lifecycle() {
     let (s, _) = post(&sock, "/api/supervisor/stop", json!({"reason": "test"}));
     assert_eq!(s, 200);
     wait(&sock, "stopped", 10, |v| v["state"] == "stopped");
-    let state = std::fs::read_to_string(home.state_file()).unwrap();
-    assert!(state.contains("\"stopped\": true"), "remembered across supervisor restarts");
+
+    // A new supervisor (after a reboot, say) leaves the stopped server stopped.
+    unsafe { libc::raise(libc::SIGTERM) };
+    sup.join().unwrap().unwrap();
+    let h3 = home.clone();
+    let sup = std::thread::spawn(move || csrs_server::run(h3));
+    wait(&sock, "the new supervisor, the server stopped", 10, |v| v["state"] == "stopped");
+    stays(&sock, "still stopped", 1000, |v| v["state"] == "stopped");
     post(&sock, "/api/supervisor/start", json!({}));
     let v2 = wait(&sock, "started again", 15, running);
     assert_ne!(v2["pid"], v["pid"]);
 
-    // The console log has everything.
-    let log = std::fs::read_to_string(home.logs().join(format!("console-{}.log", csrs_util::time::local_now().compact_date()))).unwrap();
+    // The console log has everything (in more than one file if the day changed meanwhile).
+    let mut log = String::new();
+    for f in std::fs::read_dir(home.logs()).unwrap().flatten() {
+        if f.file_name().to_string_lossy().starts_with(csrs_server::util::CONSOLE_LOG.prefix) {
+            log += &std::fs::read_to_string(f.path()).unwrap();
+        }
+    }
     assert!(log.contains("fakegame: starting on de_dust2") && log.contains("> status"), "{log}");
 
     // Shutdown: SIGTERM stops the game, then the supervisor.

@@ -197,8 +197,7 @@ mod tests {
         assert_eq!((r.signal.as_str(), r.plugin.as_str()), ("SIGSEGV (invalid memory access)", "match"));
         let r = parse_report(Path::new("x"), "plugin running on this thread: none (the core, the game, or a plugin's own thread)\n");
         assert_eq!(r.plugin, "");
-        let dir = std::env::temp_dir().join(format!("csrs-crashes-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::home::temp_dir("crashes");
         std::fs::write(dir.join("crash-100.txt"), "plugin running on this thread: old\n").unwrap();
         std::fs::write(dir.join("crash-200.txt"), "plugin running on this thread: new\n").unwrap();
         assert_eq!(newest_report(&dir, 150).unwrap().plugin, "new");

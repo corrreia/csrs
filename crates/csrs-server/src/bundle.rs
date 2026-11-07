@@ -59,22 +59,19 @@ pub fn trampoline(home: &Home) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// `CSRS_NO_BUNDLE` keeps a reload on the running binary too.
+    /// A package that carries a supervisor: a reload runs that one. (That
+    /// `CSRS_NO_BUNDLE` turns this off is checked by tests/supervisor.rs, the
+    /// only test in its process, so no other test reads the variable meanwhile.)
     #[test]
-    fn no_bundle_execs_the_running_binary() {
+    fn a_reload_execs_the_package_supervisor() {
         use std::os::unix::fs::PermissionsExt;
         let home = crate::home::temp_home("bundle");
         let b = home.csrs_current().join(csrs_ipc::layout::package::SUPERVISOR);
         std::fs::create_dir_all(b.parent().unwrap()).unwrap();
         std::fs::write(&b, "").unwrap();
         std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let bundled = std::fs::canonicalize(&b).unwrap();
-        assert_eq!(binary_to_exec(&home), bundled);
-        unsafe { std::env::set_var(ENV_NO_BUNDLE, "1") };
-        let (newer, exec) = (newer(&home), binary_to_exec(&home));
-        unsafe { std::env::remove_var(ENV_NO_BUNDLE) };
-        assert!(!newer);
-        assert_ne!(exec, bundled);
+        assert!(newer(&home));
+        assert_eq!(binary_to_exec(&home), std::fs::canonicalize(&b).unwrap());
         std::fs::remove_dir_all(&home.root).ok();
     }
 }

@@ -205,8 +205,7 @@ mod tests {
         let new = add_metamod(GI).unwrap();
         assert!(new.contains("\t\t\tGame\tcsgo/addons/metamod\r\n\t\t\tGame\tcsgo\r\n"), "{new:?}");
         assert!(add_metamod(&new).is_none(), "only once");
-        let dir = std::env::temp_dir().join(format!("csrs-gi-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::home::temp_dir("gi");
         std::fs::write(dir.join("gameinfo.gi"), GI).unwrap();
         assert!(patch_gameinfo(&dir).unwrap());
         assert!(!patch_gameinfo(&dir).unwrap());

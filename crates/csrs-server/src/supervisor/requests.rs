@@ -253,7 +253,8 @@ mod tests {
         sup.run = Run::Busy("updating CS2".into());
         let (tx, _rx) = std::sync::mpsc::channel();
         let (status, answer) = sup.on_req(Req::Start, &tx).unwrap();
-        assert_eq!((status, answer["message"].as_str().unwrap()), (200, "starts once done (updating CS2)"));
+        assert_eq!(status, 200);
+        assert!(answer["message"].as_str().unwrap().contains("updating CS2"), "the answer says what it waits for: {answer}");
         sup.on_update_done(Ok(()), "1".into());
         assert!(!matches!(sup.run, Run::Stopped(_)) && !sup.saved.stopped, "started: {}", sup.state_text());
         std::fs::remove_dir_all(&sup.home().root).ok();
