@@ -57,8 +57,6 @@ const BUILTIN_EXIT: &str = include_str!("cfg/surf_exit.cfg");
 
 const K_HUD_TIMER: &str = "hud_timer";
 const K_ZONE_TIMER: &str = "zone_timer";
-/// The map surf mode was (re)applied on.
-const K_STARTED_ON: &str = "started_on";
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -103,10 +101,7 @@ fn schedule_ready(ctx: &Ctx) -> Result<()> {
 fn map_ready(ctx: &mut Ctx) -> Result<()> {
     let cfg = config::get(ctx);
     let map = ctx.map_name();
-    // Started on this map already (by an admin before this ran): nothing to decide.
-    let started_here = modes::is_on(ctx) && ctx.kv().get::<String>(K_STARTED_ON).is_some_and(|m| m == map);
     match modes::on_map(ctx, cfg.is_surf_map(&map), cfg.auto_start, cfg.stays_on_other_maps()) {
-        _ if started_here => {}
         OnMap::Start => {
             enter(ctx);
             ctx.announce("surf_on_auto", &[("map", &map)]);
@@ -162,7 +157,7 @@ fn stop_timers(ctx: &Ctx) {
 
 /// Turns surf on (or re-applies it): cfg, fresh runs, timers, the map's zones.
 fn enter(ctx: &Ctx) {
-    if let Err(e) = modes::set_on(ctx, true).and_then(|_| ctx.kv().set(K_STARTED_ON, &ctx.map_name())) {
+    if let Err(e) = modes::set_on(ctx, true) {
         warn!("surf: {}", e.message());
     }
     let cfg = config::get(ctx);
@@ -237,10 +232,7 @@ fn mode_busy(_ctx: &mut Ctx, _req: ()) -> Result<bool> {
 /// True: surf is off afterwards.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    if leave(ctx) {
-        ctx.announce("surf_off_reason", &[("reason", reason.trim())]);
-    }
-    Ok(true)
+    Ok(modes::stop(ctx, false, |ctx| _ = leave(ctx), "surf_off_reason", &reason))
 }
 
 /// `surf::times(TimesRequest) -> Vec<Time>`: the fastest times of a map's

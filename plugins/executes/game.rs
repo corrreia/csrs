@@ -140,7 +140,7 @@ fn admit(ctx: &Ctx, p: Player, requested: Team) -> (JoinTeam, Option<String>) {
 #[command_listener("jointeam")]
 fn on_jointeam(ctx: &mut Ctx, args: Args) -> HookResult {
     let Some(p) = ctx.caller().player() else { return HookResult::Continue };
-    if !crate::active(ctx) || !config::get(ctx).seating().counts(p) {
+    if !csrs::modes::is_on(ctx) || !config::get(ctx).seating().counts(p) {
         return HookResult::Continue;
     }
     let (choice, msg) = admit(ctx, p, teams::requested_team(args.get(0)));
@@ -154,7 +154,7 @@ fn on_jointeam(ctx: &mut Ctx, args: Args) -> HookResult {
 /// like a team choice, on the next frame (not inside the team event).
 #[event]
 fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) -> Result<()> {
-    if !crate::active(ctx) || ev.disconnect() {
+    if !csrs::modes::is_on(ctx) || ev.disconnect() {
         return Ok(());
     }
     let Some(p) = ev.userid() else { return Ok(()) };
@@ -167,7 +167,7 @@ fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) -> Result<()> {
 #[handler]
 fn admit_player(ctx: &mut Ctx, slot: i32) {
     let p = Player::from_slot(slot);
-    if crate::active(ctx) && config::get(ctx).seating().counts(p) && !lineup(ctx).roster.is_playing(&stable_key(p)) {
+    if csrs::modes::is_on(ctx) && config::get(ctx).seating().counts(p) && !lineup(ctx).roster.is_playing(&stable_key(p)) {
         let team = p.side().map_or(Team::None, Side::team);
         if let (_, Some(msg)) = admit(ctx, p, team)
             && !p.is_bot()
@@ -191,7 +191,7 @@ fn disconnected(ctx: &mut Ctx, p: Player) {
 
 #[event]
 fn on_round_prestart(ctx: &mut Ctx, _ev: events::EventRoundPrestart) {
-    if crate::active(ctx) {
+    if csrs::modes::is_on(ctx) {
         prepare_round(ctx);
     }
 }
@@ -283,7 +283,7 @@ fn set_round_time(ctx: &Ctx, secs: u32) {
 
 #[event]
 fn on_round_start(ctx: &mut Ctx, _ev: events::EventRoundStart) -> Result<()> {
-    if !crate::active(ctx) {
+    if !csrs::modes::is_on(ctx) {
         return Ok(());
     }
     let r = round(ctx);
@@ -300,7 +300,7 @@ fn on_round_start(ctx: &mut Ctx, _ev: events::EventRoundStart) -> Result<()> {
 
 #[event]
 fn on_freeze_end(ctx: &mut Ctx, _ev: events::EventRoundFreezeEnd) -> Result<()> {
-    if !crate::active(ctx) || config::get(ctx).utility_at_round_start() {
+    if !csrs::modes::is_on(ctx) || config::get(ctx).utility_at_round_start() {
         return Ok(());
     }
     let r = round(ctx);
@@ -319,7 +319,7 @@ fn current_scenario(ctx: &Ctx, r: &Round) -> Option<Scenario> {
 #[handler]
 fn setup_round(ctx: &mut Ctx, id: u64) {
     let r = round(ctx);
-    if !crate::active(ctx) || r.id != id {
+    if !csrs::modes::is_on(ctx) || r.id != id {
         return;
     }
     let Some(s) = current_scenario(ctx, &r) else { return };
@@ -408,7 +408,7 @@ fn schedule_utility(ctx: &Ctx, r: &Round, extra: f32) -> Result<()> {
 #[handler]
 fn throw_nade(ctx: &mut Ctx, job: NadeJob) {
     let r = round(ctx);
-    if !crate::active(ctx) || r.id != job.round || r.scenario.as_deref() != Some(job.scenario.as_str()) {
+    if !csrs::modes::is_on(ctx) || r.id != job.round || r.scenario.as_deref() != Some(job.scenario.as_str()) {
         return;
     }
     let Some(s) = current_scenario(ctx, &r) else { return };
@@ -425,7 +425,7 @@ fn throw_nade(ctx: &mut Ctx, job: NadeJob) {
 
 #[event]
 fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
-    if !crate::active(ctx) {
+    if !csrs::modes::is_on(ctx) {
         return;
     }
     let (Some(victim), Some(attacker)) = (ev.userid(), ev.attacker()) else { return };
@@ -439,7 +439,7 @@ fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
 
 #[event]
 fn on_round_end(ctx: &mut Ctx, ev: events::EventRoundEnd) {
-    if crate::active(ctx) {
+    if csrs::modes::is_on(ctx) {
         end_round(ctx, ev.winner());
     }
 }
@@ -545,7 +545,7 @@ mod tests {
         t.command(a, "jointeam 2");
         t.change_map("de_inferno");
         t.advance(csrs::modes::REAPPLY_DELAY.as_secs_f32() + 1.0);
-        assert!(t.run(|ctx| crate::active(ctx)));
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
         assert!(t.run(|ctx| super::lineup(ctx).roster.is_playing(&key)), "still seated after the map change");
     }
 }

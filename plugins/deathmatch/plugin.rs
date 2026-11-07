@@ -113,10 +113,6 @@ fn life(p: Player) -> u32 {
     p.data().get::<u32>(P_LIFE).unwrap_or(0)
 }
 
-pub fn require_active(ctx: &Ctx) -> std::result::Result<(), String> {
-    if modes::is_on(ctx) { Ok(()) } else { Err(ctx.tr("not_active", &[])) }
-}
-
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
@@ -141,19 +137,16 @@ fn unloading(ctx: &mut Ctx) {
 }
 
 fn start_tick(ctx: &Ctx) {
-    if ctx.kv().get::<TimerId>(K_TICK).is_some() {
+    if ctx.kept_timer(K_TICK).is_some() {
         return;
     }
-    if let Ok(id) = ctx.schedule_every(Duration::from_secs(1), "clock_tick", &()) {
-        let _ = ctx.kv().set(K_TICK, &id);
+    if let Err(e) = ctx.keep_timer(K_TICK, ctx.schedule_every(Duration::from_secs(1), "clock_tick", &())) {
+        warn!("deathmatch: no clock (rotation, HUD): {}", e.message());
     }
 }
 
 fn stop_tick(ctx: &Ctx) {
-    if let Some(id) = ctx.kv().get::<TimerId>(K_TICK) {
-        ctx.cancel(id);
-        ctx.kv().remove(K_TICK);
-    }
+    ctx.cancel_kept_timer(K_TICK);
 }
 
 /// Runs the configs and resets what a fresh deathmatch needs.
@@ -289,7 +282,7 @@ fn dmstop(ctx: &mut Ctx) -> Result<String> {
 /// Free for all (everyone is an enemy) or team deathmatch.
 #[action(group = "dm", permission = "deathmatch.toggle", image = "i-settings", order = 3, title = "Mode", when = "csrs::modes::is_on")]
 fn dmmode(ctx: &mut Ctx, #[param(title = "Mode", choices = "ffa,team")] mode: String) -> Result<String> {
-    require_active(ctx)?;
+    modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     let m = Mode::parse(&mode).ok_or_else(|| ctx.tr("mode_unknown", &[("mode", &mode)]))?;
     ctx.kv().set(K_MODE, &m)?;
     apply_mode(ctx, &settings(ctx), m);
@@ -302,7 +295,7 @@ fn dmmode(ctx: &mut Ctx, #[param(title = "Mode", choices = "ffa,team")] mode: St
 /// Switch the weapon preset now: normal, headshots only, pistols, rifles or random weapons.
 #[action(group = "dm", permission = "deathmatch.toggle", image = "i-kill_headshot", order = 4, title = "Preset", when = "csrs::modes::is_on")]
 fn dmpreset(ctx: &mut Ctx, #[param(title = "Preset", choices = "normal,headshot,pistols,rifles,random")] preset: String) -> Result<String> {
-    require_active(ctx)?;
+    modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     let p = Preset::parse(&preset).ok_or_else(|| ctx.tr("preset_unknown", &[("preset", &preset)]))?;
     set_preset(ctx, p);
     Ok(ctx.tr("preset_now", &[("preset", &preset_name(ctx, ctx.caller().player(), p))]))
@@ -311,7 +304,7 @@ fn dmpreset(ctx: &mut Ctx, #[param(title = "Preset", choices = "normal,headshot,
 /// Go to the next preset of the rotation now.
 #[action(group = "dm", permission = "deathmatch.toggle", image = "i-refresh", order = 5, title = "Next preset", when = "csrs::modes::is_on")]
 fn dmnext(ctx: &mut Ctx) -> Result<String> {
-    require_active(ctx)?;
+    modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     let p = upcoming(ctx);
     set_preset(ctx, p);
     Ok(ctx.tr("preset_now", &[("preset", &preset_name(ctx, ctx.caller().player(), p))]))
@@ -320,7 +313,7 @@ fn dmnext(ctx: &mut Ctx) -> Result<String> {
 /// Change presets every N minutes (0 = no rotation) until deathmatch ends.
 #[action(group = "dm", permission = "deathmatch.toggle", image = "i-random", order = 6, title = "Rotation", when = "csrs::modes::is_on")]
 fn dmrotation(ctx: &mut Ctx, #[param(title = "Minutes (0 = off)", presets = "0,5,10,15,30", min = 0, max = 600)] minutes: u32) -> Result<String> {
-    require_active(ctx)?;
+    modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     ctx.kv().set(K_ROT_MIN, &minutes)?;
     reset_rotation(ctx);
     ui::render_all(ctx);
@@ -344,7 +337,7 @@ fn dmreset(ctx: &mut Ctx) -> Result<String> {
 #[action(group = "player", permission = "deathmatch.use", image = "i-crosshair", order = 10, player_only, title = "Weapons", aliases = "weapons,dmguns,dmweapons", when = "csrs::modes::is_on")]
 fn guns(ctx: &mut Ctx) -> Result<String> {
     let p = ctx.caller().player_only();
-    require_active(ctx)?;
+    modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     ui::open_weapons(ctx, p);
     Ok(String::new())
 }

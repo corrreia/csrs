@@ -620,10 +620,6 @@ fn heads(ctx: &mut Ctx, _t: Transmit) {
 
 #[on_take_damage]
 fn god_damage(_ctx: &mut Ctx, dmg: Damage) -> HookResult {
-    // Only player pawns have a controller to look up.
-    if dmg.victim.classname() != "player" {
-        return HookResult::Continue;
-    }
     match dmg.victim_player() {
         Some(p) if p.data().get::<Effects>(K_FX).is_some_and(|fx| fx.god) => HookResult::Handled,
         _ => HookResult::Continue,

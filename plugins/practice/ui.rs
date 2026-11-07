@@ -139,10 +139,6 @@ pub fn toggle_action(key: &str, on: bool) -> String {
 // Drawing
 // ---------------------------------------------------------------------------
 
-fn t(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(Some(p), key, args)
-}
-
 fn click(a: UiAct) -> ui::Action {
     act("window_click", &a)
 }
@@ -150,11 +146,6 @@ fn click(a: UiAct) -> ui::Action {
 /// A click that runs action `name` in place.
 fn run(name: &str, args: &[&str]) -> ui::Action {
     click(UiAct::Run(name.to_string(), args.iter().map(|a| a.to_string()).collect()))
-}
-
-/// An action's title in the player's language (`action.<name>` in lang/).
-fn title(ctx: &Ctx, p: Player, name: &str) -> String {
-    t(ctx, p, &format!("action.{name}"), &[])
 }
 
 fn shown(ctx: &Ctx) -> bool {
@@ -222,7 +213,7 @@ fn open(ctx: &Ctx, p: Player, tab: Option<Tab>) {
 /// to tell that is easy to forget or needed at a glance: a toggle that is on
 /// (noclip, god mode, no flash) or a running stopwatch. Otherwise there is none.
 fn status(ctx: &Ctx, p: Player) -> Option<Status> {
-    let flags: Vec<String> = ["noclip", "god", "noflash"].iter().filter(|k| toggle_on(ctx, p, k)).map(|k| title(ctx, p, k)).collect();
+    let flags: Vec<String> = ["noclip", "god", "noflash"].iter().filter(|k| toggle_on(ctx, p, k)).map(|k| csrs::action::title(ctx, p, k)).collect();
     let watch = tools::stopwatch(ctx, p).unwrap_or_default();
     if flags.is_empty() && watch.is_empty() {
         return None;
@@ -233,13 +224,13 @@ fn status(ctx: &Ctx, p: Player) -> Option<Status> {
 fn window(ctx: &Ctx, p: Player, v: &mut View, h: &history::History) -> Window {
     let map = ctx.map_name();
     let lineups = nades::load_all(ctx, &map);
-    let mut w = Window::new(t(ctx, p, "ui_title", &[]))
-        .subtitle(t(ctx, p, "ui_subtitle", &[("map", &map), ("lineups", &lineups.len().to_string()), ("throws", &h.throws.len().to_string())]))
+    let mut w = Window::new(ctx.t(Some(p), "ui_title", &[]))
+        .subtitle(ctx.t(Some(p), "ui_subtitle", &[("map", &map), ("lineups", &lineups.len().to_string()), ("throws", &h.throws.len().to_string())]))
         .accent(Accent::Teal)
         .position(Position::Right)
         .on_close(click(UiAct::Closed));
     for tab in Tab::ALL {
-        w = w.tab(t(ctx, p, tab.key(), &[]), tab == v.tab, click(UiAct::Tab(tab)));
+        w = w.tab(ctx.t(Some(p), tab.key(), &[]), tab == v.tab, click(UiAct::Tab(tab)));
     }
     match v.tab {
         Tab::Nades => nades_page(ctx, p, w, v, &lineups),
@@ -249,20 +240,20 @@ fn window(ctx: &Ctx, p: Player, v: &mut View, h: &history::History) -> Window {
                 keys.iter()
                     .map(|k| {
                         let on = toggle_on(ctx, p, k);
-                        let label = if *k == "spawns" { t(ctx, p, "ui_l_spawns", &[]) } else { title(ctx, p, k) };
+                        let label = if *k == "spawns" { ctx.t(Some(p), "ui_l_spawns", &[]) } else { csrs::action::title(ctx, p, k) };
                         Cell::new(label).active(on).on_click(run(&toggle_action(k, on), &[]))
                     })
                     .collect()
             };
-            w.grid(t(ctx, p, "ui_toggles", &[]), toggles(&TOGGLES[..4]))
+            w.grid(ctx.t(Some(p), "ui_toggles", &[]), toggles(&TOGGLES[..4]))
                 .grid("", toggles(&TOGGLES[4..]))
-                .grid(t(ctx, p, "ui_actions", &[]), cells(ctx, p, &TOOLS[..4]))
+                .grid(ctx.t(Some(p), "ui_actions", &[]), cells(ctx, p, &TOOLS[..4]))
                 .grid("", cells(ctx, p, &TOOLS[4..]))
         }
         Tab::Bots => w
-            .grid(t(ctx, p, "ui_bots", &[]), cells(ctx, p, &BOTS[..3]))
+            .grid(ctx.t(Some(p), "ui_bots", &[]), cells(ctx, p, &BOTS[..3]))
             .grid("", cells(ctx, p, &BOTS[3..]))
-            .grid(t(ctx, p, "ui_mode", &[]), cells(ctx, p, &MODE[..3]))
+            .grid(ctx.t(Some(p), "ui_mode", &[]), cells(ctx, p, &MODE[..3]))
             .grid("", cells(ctx, p, &MODE[3..])),
     }
 }
@@ -271,7 +262,7 @@ fn window(ctx: &Ctx, p: Player, v: &mut View, h: &history::History) -> Window {
 fn cells(ctx: &Ctx, p: Player, keys: &[&str]) -> Vec<Cell> {
     keys.iter()
         .map(|k| {
-            let c = Cell::new(title(ctx, p, k)).on_click(run(k, &[]));
+            let c = Cell::new(csrs::action::title(ctx, p, k)).on_click(run(k, &[]));
             if *k == "exitprac" || *k == "nobots" { c.danger() } else { c }
         })
         .collect()
@@ -279,7 +270,7 @@ fn cells(ctx: &Ctx, p: Player, keys: &[&str]) -> Vec<Cell> {
 
 fn nades_page(ctx: &Ctx, p: Player, mut w: Window, v: &mut View, all: &[Lineup]) -> Window {
     for (key, kind) in FILTERS {
-        w = w.chip(t(ctx, p, key, &[]), kind == v.filter, click(UiAct::Filter(kind)));
+        w = w.chip(ctx.t(Some(p), key, &[]), kind == v.filter, click(UiAct::Filter(kind)));
     }
     let list = filtered(all, v.filter);
     let (rows, page, pages) = ui::page(&list, v.page, ROWS);
@@ -289,7 +280,7 @@ fn nades_page(ctx: &Ctx, p: Player, mut w: Window, v: &mut View, all: &[Lineup])
         let desc = if l.description.is_empty() { kind_name(ctx, Some(p), l.grenade) } else { l.description.clone() };
         let mut meta = Vec::new();
         if l.crouch {
-            meta.push(t(ctx, p, "ui_crouch", &[]));
+            meta.push(ctx.t(Some(p), "ui_crouch", &[]));
         }
         if !l.author.is_empty() {
             meta.push(l.author.clone());
@@ -300,18 +291,18 @@ fn nades_page(ctx: &Ctx, p: Player, mut w: Window, v: &mut View, all: &[Lineup])
         }
         if nades::may_delete(Some(p), l) {
             // Confirmed on the generated page, like everywhere else.
-            row = row.danger_button(t(ctx, p, "ui_l_delete", &[]), ui::run_action("delnade", &[&l.name]));
+            row = row.danger_button(ctx.t(Some(p), "ui_l_delete", &[]), ui::run_action("delnade", &[&l.name]));
         }
         w = w.row(row);
     }
     if list.is_empty() {
-        w = w.text(t(ctx, p, if all.is_empty() { "ui_no_lineups" } else { "ui_no_lineups_filter" }, &[]));
+        w = w.text(ctx.t(Some(p), if all.is_empty() { "ui_no_lineups" } else { "ui_no_lineups_filter" }, &[]));
     }
     // Asks for the name (and notes) on the generated page.
-    w = w.grid("", [Cell::new(title(ctx, p, "savenade")).on_click(ui::run_action("savenade", &[]))]);
+    w = w.grid("", [Cell::new(csrs::action::title(ctx, p, "savenade")).on_click(ui::run_action("savenade", &[]))]);
     let prev = (page > 0).then(|| click(UiAct::Page(page - 1)));
     let next = (page + 1 < pages).then(|| click(UiAct::Page(page + 1)));
-    w.pager(format!("{} / {pages}", page + 1), prev, next).footer(t(ctx, p, "ui_nades_hint", &[]))
+    w.pager(format!("{} / {pages}", page + 1), prev, next).footer(ctx.t(Some(p), "ui_nades_hint", &[]))
 }
 
 fn throws_page(ctx: &Ctx, p: Player, mut w: Window, h: &history::History) -> Window {
@@ -320,25 +311,25 @@ fn throws_page(ctx: &Ctx, p: Player, mut w: Window, h: &history::History) -> Win
     for i in 0..ROWS {
         let Some(n) = throw_number(h.throws.len(), i) else { break };
         let th = &h.throws[n - 1];
-        let mut meta = t(ctx, p, "ui_ago", &[("ago", &ago(now - th.at))]);
+        let mut meta = ctx.t(Some(p), "ui_ago", &[("ago", &ago(now - th.at))]);
         if th.delay > 0.0 {
-            meta = format!("{meta} · {}", t(ctx, p, "ui_delay", &[("secs", &format!("{:.1}", th.delay))]));
+            meta = format!("{meta} · {}", ctx.t(Some(p), "ui_delay", &[("secs", &format!("{:.1}", th.delay))]));
         }
         let mut row = Row::new(format!("#{n} {}", kind_name(ctx, Some(p), th.kind)))
             .subtitle(meta)
             .active(h.cursor == Some(n - 1))
-            .button(t(ctx, p, "ui_l_goto", &[]), run("back", &[&n.to_string()]))
-            .primary_button(title(ctx, p, "rethrow"), run("throwindex", &[&n.to_string()]));
+            .button(ctx.t(Some(p), "ui_l_goto", &[]), run("back", &[&n.to_string()]))
+            .primary_button(csrs::action::title(ctx, p, "rethrow"), run("throwindex", &[&n.to_string()]));
         if let Some(wpn) = th.kind.map(|k| k.item_name_of(th.projectile.map_or(0, |pr| pr.item_def), team)) {
             row = row.weapon(wpn);
         }
         w = w.row(row);
     }
     if h.throws.is_empty() {
-        w = w.text(t(ctx, p, "ui_no_throws", &[]));
+        w = w.text(ctx.t(Some(p), "ui_no_throws", &[]));
     }
-    let nav = ["back", "last", "forward"].map(|k| Cell::new(t(ctx, p, &format!("ui_l_{k}"), &[])).on_click(run(k, &[])));
-    w.grid("", nav).footer(t(ctx, p, "ui_throws_hint", &[]))
+    let nav = ["back", "last", "forward"].map(|k| Cell::new(ctx.t(Some(p), &format!("ui_l_{k}"), &[])).on_click(run(k, &[])));
+    w.grid("", nav).footer(ctx.t(Some(p), "ui_throws_hint", &[]))
 }
 
 fn toggle_on(ctx: &Ctx, p: Player, key: &str) -> bool {
@@ -378,21 +369,18 @@ pub fn toast(title: &str, text: &str, p: Player) {
 
 /// Starts the once-a-second redraw (practice start, plugin load while active).
 pub fn start(ctx: &Ctx) {
-    if !util::config(ctx).ui_enabled || ctx.kv().get::<TimerId>(K_TICK).is_some() {
+    if !util::config(ctx).ui_enabled || ctx.kept_timer(K_TICK).is_some() {
         return;
     }
-    if let Ok(id) = ctx.schedule_every(Duration::from_secs(1), "redraw_tick", &()) {
-        let _ = ctx.kv().set(K_TICK, &id);
+    if let Err(e) = ctx.keep_timer(K_TICK, ctx.schedule_every(Duration::from_secs(1), "redraw_tick", &())) {
+        warn!("practice: the window and strip won't refresh: {}", e.message());
     }
     render_all(ctx);
 }
 
 /// Hides everything and stops the redraw (practice end).
 pub fn stop(ctx: &Ctx) {
-    if let Some(id) = ctx.kv().get::<TimerId>(K_TICK) {
-        ctx.cancel(id);
-        ctx.kv().remove(K_TICK);
-    }
+    ctx.cancel_kept_timer(K_TICK);
     for p in ctx.players().filter(|p| !p.is_bot()) {
         ui::clear_status(p);
         ui::close(p);
@@ -464,17 +452,13 @@ fn pracmenu(ctx: &mut Ctx) -> Result<String> {
 
 #[menu_entries]
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
-    let title = t(ctx, p, "ui_hub_practice", &[]);
+    let title = ctx.t(Some(p), "ui_hub_practice", &[]);
     if !modes::is_on(ctx) {
-        // A game mode, for whoever may start it (the `prac` action's permission);
-        // not while another mode can't be interrupted (a match being played).
+        // A game mode, for whoever may start it (the `prac` action's permission).
         // Lit for someone alone on the server.
-        if modes::busy(ctx).is_some() {
-            return Vec::new();
-        }
         let alone = ctx.players().filter(|q| !q.is_bot()).count() == 1;
         return vec![
-            MenuEntry::action(title, "prac").id("practice").subtitle(t(ctx, p, "ui_hub_practice_off", &[])).weapon("smokegrenade").mode().highlight(alone).order(10),
+            MenuEntry::action(title, "prac").id("practice").subtitle(ctx.t(Some(p), "ui_hub_practice_off", &[])).weapon("smokegrenade").mode().highlight(alone).order(10),
         ];
     }
     if util::dryrun(ctx) || !util::config(ctx).ui_enabled {
@@ -484,7 +468,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     vec![
         MenuEntry::new(title, act("open_window", &()))
             .id("practice")
-            .subtitle(t(ctx, p, "ui_hub_practice_on", &[]))
+            .subtitle(ctx.t(Some(p), "ui_hub_practice_on", &[]))
             .weapon("smokegrenade")
             .permission("practice.use")
             .highlight(true)
@@ -547,7 +531,7 @@ fn window_click(ctx: &mut Ctx, a: UiAct) -> Result<()> {
             let out = run_here(ctx, &name, &args);
             if !out.message().is_empty() {
                 let tone = if out.is_ok() { Tone::Good } else { Tone::Bad };
-                Toast::new(title(ctx, p, &name)).text(colors::strip(out.message())).tone(tone).show(p);
+                Toast::new(csrs::action::title(ctx, p, &name)).text(colors::strip(out.message())).tone(tone).show(p);
             }
             if out.is_ok() && CLOSING.contains(&name.as_str()) {
                 v.open = false;

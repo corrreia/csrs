@@ -500,15 +500,8 @@ mod tests {
         let s = t.run(|ctx| crate::scenarios(ctx).data.scenarios[0].clone());
         assert_eq!((s.weight, s.site, s.disable_other_site), (3, csrs::bomb::Site::B, Some(false)));
         // The file is written in the background.
-        let path = t.temp_dir().join("data");
-        let file = std::iter::repeat_with(|| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            t.run(|ctx| ctx.files().read_string("scenarios/cs_office.toml").ok().flatten())
-        })
-        .take(100)
-        .flatten()
-        .next()
-        .unwrap_or_else(|| panic!("no file under {}", path.display()));
+        t.wait_for_jobs();
+        let file = t.run(|ctx| ctx.files().read_string("scenarios/cs_office.toml").ok().flatten()).expect("the scenarios file");
         assert!(file.contains("B rush"), "{file}");
         // Reading it back gives the same scenarios.
         assert!(t.action(admin, "exreload", &[]).ok);

@@ -17,7 +17,7 @@
 //! - Game-mode contract (`csrs::modes`): `mode_active`, `mode_busy`,
 //!   `mode_stop(reason)`; `!arena` is `#[action(mode)]`, so the core asks
 //!   before stopping another mode and refuses while one is busy (a match);
-//!   the autostart on arena maps uses `take_over`.
+//!   the autostart on arena maps is `modes::map_ready` and `on_map`.
 //! - From the SDK: `csrs::spawns` (map spawns, clusters, the per-map file of
 //!   custom arenas, teleport), `csrs::weapons` (catalog, loadouts),
 //!   `csrs::cfgfile`. Ratings and records live in the `ranks` plugin (scope
@@ -176,49 +176,43 @@ fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) -> Result<()> {
     let cfg = config::get(ctx);
-    let mut st = round::load(ctx);
-    let on = modes::is_on(ctx);
-    if on {
+    if modes::is_on(ctx) {
+        let mut st = round::load(ctx);
         st.fights.clear();
         st.waiting.clear();
         st.running = false;
         st.finalized = true;
         round::save(ctx, &st);
     }
-    if on || (cfg.autostart && cfg.is_arena_map(&ctx.map_name())) {
-        // After the map's own configs have run and its entities exist.
-        ctx.schedule_in(Duration::from_secs_f32(cfg.map_start_delay_secs.max(0.5)), "map_ready", &ctx.map_name())?;
-    }
-    Ok(())
+    // After the map's own configs have run and its entities exist.
+    modes::map_ready(ctx, Duration::from_secs_f32(cfg.map_start_delay_secs.max(0.5)), "map_ready")
 }
 
+/// A few seconds into a map: start the mode on an arena map, or keep it with
+/// this map's arenas.
 #[handler]
-fn map_ready(ctx: &mut Ctx, map: String) {
-    if ctx.map_name() != map {
-        return;
-    }
+fn map_ready(ctx: &mut Ctx) {
     let cfg = config::get(ctx);
-    let mut st = round::load(ctx);
-    if modes::is_on(ctx) {
-        let found = arenas::refresh(ctx, &cfg);
-        if found.arenas.len() < cfg.min_arenas.max(1) as usize {
-            leave(ctx);
-            ctx.announce("arena_off_no_arenas", &[("map", &map)]);
-            return;
-        }
-        cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
-        round::plan_next(ctx, &mut st, &cfg);
-        round::save(ctx, &st);
-        ctx.announce("arena_still_on", &[("count", &found.arenas.len().to_string())]);
-    } else if cfg.autostart && cfg.is_arena_map(&map) {
-        if let Err(busy) = modes::take_over(ctx) {
-            info!("arena: not starting on {map}: {busy} is busy");
-            return;
-        }
-        match enter(ctx) {
+    let map = ctx.map_name();
+    match modes::on_map(ctx, cfg.is_arena_map(&map), cfg.autostart, true) {
+        modes::OnMap::Start => match enter(ctx) {
             Ok(n) => ctx.announce("arena_auto", &[("map", &map), ("count", &n.to_string())]),
             Err(why) => info!("arena: not starting on {map}: {}", colors::strip(&why)),
+        },
+        modes::OnMap::Reapply => {
+            let found = arenas::refresh(ctx, &cfg);
+            if found.arenas.len() < cfg.min_arenas.max(1) as usize {
+                leave(ctx);
+                ctx.announce("arena_off_no_arenas", &[("map", &map)]);
+                return;
+            }
+            cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
+            let mut st = round::load(ctx);
+            round::plan_next(ctx, &mut st, &cfg);
+            round::save(ctx, &st);
+            ctx.announce("arena_still_on", &[("count", &found.arenas.len().to_string())]);
         }
+        modes::OnMap::Leave | modes::OnMap::Nothing => {}
     }
 }
 
@@ -232,10 +226,6 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let st = round::load(ctx);
     let admin = MenuEntry::group(t("hub_admin", &[]), "manage").subtitle(t("hub_admin_sub", &[])).section("admin").icon("settings_sliders").order(60);
     if !modes::is_on(ctx) {
-        // Another mode that can't be interrupted (a match being played).
-        if modes::busy(ctx).is_some() {
-            return vec![admin];
-        }
         let arena_map = config::get(ctx).is_arena_map(&ctx.map_name());
         return vec![
             MenuEntry::action(t("hub_arena", &[]), "arena").id("arena").subtitle(t("hub_arena_sub", &[])).weapon("awp").mode().highlight(arena_map).order(12),
@@ -316,6 +306,21 @@ mod tests {
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "mp_ignore_round_win_conditions 0"));
         assert!(!t.action(admin, "arenastop", &[]).ok);
+    }
+
+    /// Arena maps start the mode a few seconds in; a map without arenas ends it.
+    #[test]
+    fn arena_maps_start_it() {
+        let t = TestServer::start();
+        t.change_map("am_test");
+        define_arenas(&t, 2);
+        t.advance(2.0);
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)), "map_start_delay_secs first");
+        t.advance(2.0);
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)), "started on am_ maps");
+        t.change_map("de_nuke");
+        t.advance(4.0);
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)), "no arenas on this map");
     }
 
     #[test]

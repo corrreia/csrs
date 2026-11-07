@@ -102,13 +102,13 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
 
 /// True while a round is being played and `busy_while_playing` is on.
 fn busy(ctx: &Ctx) -> bool {
-    state::active(ctx) && state::load(ctx).live && settings::get(ctx).busy_while_playing
+    modes::is_on(ctx) && state::load(ctx).live && settings::get(ctx).busy_while_playing
 }
 
 
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(state::active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 #[export]
@@ -132,7 +132,7 @@ fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
 /// `retakes::is_active(()) -> bool`
 #[export]
 fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(state::active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 #[cfg(test)]
@@ -241,14 +241,14 @@ mod tests {
         let out = t.action(admin, "retakes", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "mp_give_player_c4 0"), "enter cfg ran");
-        assert!(t.run(|ctx| state::active(ctx)));
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
         assert!(!t.action(admin, "retakes", &[]).ok, "already on");
         // Everyone present is queued for the first round.
         assert_eq!(t.run(|ctx| state::load(ctx).lineup.roster.waiting.len()), 1);
         let out = t.action(admin, "retakesoff", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "mp_give_player_c4 1"), "exit cfg ran");
-        assert!(!t.run(|ctx| state::active(ctx)));
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
         assert!(!t.action(admin, "retakesoff", &[]).ok);
     }
 
@@ -274,7 +274,7 @@ mod tests {
         assert!(t.action(admin, "retakes", &[]).ok);
         assert!(!t.run(|ctx| super::busy(ctx)));
         assert!(t.run(|ctx| super::mode_stop(ctx, "practice starting".into()).unwrap()));
-        assert!(!t.run(|ctx| state::active(ctx)));
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
         assert!(t.printed_to(admin).iter().any(|l| l.contains("practice starting")));
         assert!(t.run(|ctx| super::mode_stop(ctx, String::new()).unwrap()), "already off");
     }
@@ -346,9 +346,9 @@ mod tests {
         assert!(summary.contains('9'));
         assert!(t.action(p, "retakes", &[]).ok);
         t.change_map("de_inferno");
-        assert!(t.run(|ctx| state::active(ctx)), "the plugin ships spawns for de_inferno: retakes stays on");
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)), "the plugin ships spawns for de_inferno: retakes stays on");
         t.change_map("cs_office");
-        assert!(!t.run(|ctx| state::active(ctx)), "no spawns on the new map: retakes ends");
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)), "no spawns on the new map: retakes ends");
     }
 
     /// The cache (kept across hot reloads) follows the files on disk.

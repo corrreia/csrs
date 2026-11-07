@@ -254,6 +254,9 @@ fn save_state(ctx: &Ctx, s: &MatchState) {
     if let Err(e) = ctx.kv().set(STATE_KEY, s) {
         error!("could not save match state: {}", e.message());
     }
+    // Match mode's on/off is `MatchState::open` (the pure match logic and the
+    // crash-recovery snapshot need it); `csrs::modes`' flag mirrors it, written
+    // only here.
     if modes::is_on(ctx) != s.open
         && let Err(e) = modes::set_on(ctx, s.open)
     {
@@ -329,21 +332,10 @@ pub(crate) fn set_match_open(ctx: &Ctx, open: bool) {
     }
 }
 
-/// The game mode running instead of match mode, by title.
-fn other_mode(ctx: &Ctx) -> Option<String> {
-    let key = modes::active(ctx)?;
-    Some(ctx.plugins().into_iter().find(|p| p.key == key).map(|p| p.name).filter(|n| !n.is_empty()).unwrap_or(key))
-}
-
 /// Another game mode and a match have nothing to do with each other: while
 /// one is on, nothing of a match may start. The refusal, if so.
 pub(crate) fn other_mode_blocks(ctx: &Ctx) -> Option<Outcome> {
-    other_mode(ctx).map(|mode| fail(ctx, "match_other_mode", &[("mode", &mode)]))
-}
-
-/// The match is starting: every other game mode ends (`csrs::modes`).
-fn stop_other_modes(ctx: &Ctx) {
-    modes::stop_others(ctx);
+    modes::active_title(ctx).map(|mode| fail(ctx, "match_other_mode", &[("mode", &mode)]))
 }
 
 /// The series is kept on disk, match mode in memory: after a restart or a hot
@@ -477,7 +469,7 @@ fn pause_kind_name(ctx: &Ctx, p: Option<Player>, kind: PauseKind) -> String {
 /// Scores (team1, team2) using the sides of round `round` (0-based).
 fn match_scores(ctx: &Ctx, s: &MatchState, round: u32) -> (i32, i32) {
     let t1ct = logic::team1_is_ct(s.team1_starts_ct, game::swaps(ctx, round));
-    (game::side_score(ctx, logic::side_of_team(0, t1ct)), game::side_score(ctx, logic::side_of_team(1, t1ct)))
+    (csrs::side::score(ctx, logic::side_of_team(0, t1ct)), csrs::side::score(ctx, logic::side_of_team(1, t1ct)))
 }
 
 /// Human players on CT / T with their ready counts.
@@ -652,7 +644,6 @@ fn start_match(ctx: &Ctx) -> bool {
         let (ct, t) = if s.team1_starts_ct { (&s.team1, &s.team2) } else { (&s.team2, &s.team1) };
         game::set_team_names(ctx, ct, t);
     }
-    stop_other_modes(ctx);
     if swap {
         ctx.server_command("mp_swapteams");
     }
@@ -672,7 +663,6 @@ fn start_match(ctx: &Ctx) -> bool {
 
 /// Everything needed when the match goes live (state must already be Live).
 fn go_live(ctx: &Ctx, s: &mut MatchState, c: &Config, swapped: bool) {
-    stop_other_modes(ctx);
     game::exec_live_cfg(ctx);
     if c.backups_enabled {
         ctx.server_command(format!("mp_backup_round_file \"{}\"", s.backup_prefix));
@@ -742,7 +732,7 @@ fn check_start(ctx: &Ctx) {
     if ser.stage == series::Stage::Veto {
         return;
     }
-    if let Some(mode) = other_mode(ctx) {
+    if let Some(mode) = modes::active_title(ctx) {
         announce(ctx, "start_other_mode", &[("mode", &mode)]);
         return;
     }
@@ -809,18 +799,9 @@ fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
         }
     }
     sync_series(ctx);
-    // One repeating reminder timer; timers survive hot reloads, so replace the old one.
-    if let Some(id) = ctx.kv().get::<u64>(REMINDER_KEY) {
-        ctx.cancel(TimerId(id));
-    }
     let every = Duration::from_secs(u64::from(c.reminder_interval_secs.max(5)));
-    let id = ctx.schedule_every(every, "reminder", &())?;
-    ctx.kv().set(REMINDER_KEY, &id.0)?;
-    if let Some(id) = ctx.kv().get::<u64>(INFO_TICK_KEY) {
-        ctx.cancel(TimerId(id));
-    }
-    let id = ctx.schedule_every(Duration::from_secs(2), "info_tick", &())?;
-    ctx.kv().set(INFO_TICK_KEY, &id.0)?;
+    ctx.keep_timer(REMINDER_KEY, ctx.schedule_every(every, "reminder", &()))?;
+    ctx.keep_timer(INFO_TICK_KEY, ctx.schedule_every(Duration::from_secs(2), "info_tick", &()))?;
     info!("match plugin loaded (state: {})", load_state(ctx).export_name());
     Ok(())
 }
@@ -1203,7 +1184,10 @@ thread_local! {
 
 /// While alive, an action's announcements aren't echoed back to the caller as
 /// its result: a dot command or a click on the plugin's own menus prints the
-/// result in chat, where the player already sees the announcement.
+/// result in chat, where the player already sees the announcement. A scoped
+/// flag because those callers reach the action through
+/// `csrs::action::run_action` (for its permission checks), which hands the
+/// action nothing but its arguments.
 struct Quiet(bool);
 
 impl Quiet {
@@ -1403,6 +1387,21 @@ mod tests {
         let before = t.server_commands().len();
         assert!(t.console_action("endmatch", &[]).ok);
         assert!(t.server_commands()[before..].iter().any(|c| c == "mp_warmup_pausetimer 0"), "{:?}", &t.server_commands()[before..]);
+    }
+
+    /// `!start force` ends other modes, but doesn't go live beside a busy one.
+    #[test]
+    fn force_start_refuses_beside_a_busy_mode() {
+        let t = TestServer::start();
+        t.change_map("de_inferno");
+        t.mock_export("executes", "mode_active", |_: ()| true);
+        t.mock_export("executes", "mode_busy", |_: ()| true);
+        t.mock_export("executes", "mode_stop", |_: String| false);
+        assert!(!t.console_action("start", &[]).ok, "another mode is on");
+        let out = t.console_action("start", &["force"]);
+        assert!(!out.ok, "{}", out.message);
+        assert_eq!(t.run(|ctx| load_state(ctx).phase), Phase::Warmup);
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
     }
 
     /// The live team names are set again after the countdown's restart, not during it.

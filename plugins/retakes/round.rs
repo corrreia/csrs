@@ -85,7 +85,7 @@ pub fn place(t: &[u64], ct: &[u64], set: &SpawnFile, site: Site, rng: &mut Rng) 
 /// Before the game respawns everyone: queue, rotation, team moves.
 #[event]
 fn on_round_prestart(ctx: &mut Ctx, _ev: events::EventRoundPrestart) {
-    if state::active(ctx) {
+    if csrs::modes::is_on(ctx) {
         prepare_round(ctx);
     }
 }
@@ -133,7 +133,7 @@ pub fn apply_freeze(ctx: &Ctx, cfg: &Settings) {
 
 #[event]
 fn on_round_start(ctx: &mut Ctx, _ev: events::EventRoundStart) -> Result<()> {
-    if !state::active(ctx) {
+    if !csrs::modes::is_on(ctx) {
         return Ok(());
     }
     let mut s = state::load(ctx);
@@ -150,7 +150,7 @@ const K_BOMB_SPOT: &str = "bomb_spot";
 #[handler]
 fn setup_round(ctx: &mut Ctx, round_id: u64) {
     let mut s = state::load(ctx);
-    if !state::active(ctx) || s.round_id != round_id || s.set_up {
+    if !csrs::modes::is_on(ctx) || s.round_id != round_id || s.set_up {
         return;
     }
     let cfg = settings::get(ctx);
@@ -276,7 +276,7 @@ fn site_tick(ctx: &mut Ctx, tick: (u64, u32)) {
     let (round_id, left) = tick;
     let s = state::load(ctx);
     let cfg = settings::get(ctx);
-    if !state::active(ctx) || s.round_id != round_id || !cfg.site_center {
+    if !csrs::modes::is_on(ctx) || s.round_id != round_id || !cfg.site_center {
         return;
     }
     if let (Some(site), Some(rt)) = (s.site, s.round_type) {
@@ -292,7 +292,7 @@ fn site_tick(ctx: &mut Ctx, tick: (u64, u32)) {
 #[event]
 fn on_freeze_end(ctx: &mut Ctx, _ev: events::EventRoundFreezeEnd) {
     let s = state::load(ctx);
-    if state::active(ctx) && s.set_up && !s.planted && settings::get(ctx).auto_plant() {
+    if csrs::modes::is_on(ctx) && s.set_up && !s.planted && settings::get(ctx).auto_plant() {
         plant(ctx);
     }
 }
@@ -324,7 +324,7 @@ fn plant(ctx: &Ctx) {
 #[event]
 fn on_bomb_planted(ctx: &mut Ctx, _ev: events::EventBombPlanted) {
     let mut s = state::load(ctx);
-    if state::active(ctx) && !s.planted {
+    if csrs::modes::is_on(ctx) && !s.planted {
         s.planted = true;
         state::save(ctx, &s);
     }
@@ -332,7 +332,7 @@ fn on_bomb_planted(ctx: &mut Ctx, _ev: events::EventBombPlanted) {
 
 /// While a round is being played (retakes on, setup done).
 fn playing(ctx: &Ctx, s: &Session) -> bool {
-    s.live && state::active(ctx)
+    s.live && csrs::modes::is_on(ctx)
 }
 
 #[event]
@@ -417,7 +417,7 @@ fn on_begin_plant(ctx: &mut Ctx, ev: events::EventBombBeginplant) {
 
 #[handler]
 fn bomb_plant(ctx: &mut Ctx, slot: i32) {
-    if state::active(ctx) {
+    if csrs::modes::is_on(ctx) {
         bomb::instant_plant(ctx, Player::from_slot(slot));
     }
 }
@@ -466,7 +466,7 @@ fn on_round_end(ctx: &mut Ctx, ev: events::EventRoundEnd) {
 #[on_player_disconnect]
 fn on_disconnect(ctx: &mut Ctx, p: Player) {
     let mut s = state::load(ctx);
-    if state::active(ctx) && s.lineup.roster.leave(&key(p)) {
+    if csrs::modes::is_on(ctx) && s.lineup.roster.leave(&key(p)) {
         state::save(ctx, &s);
     }
 }

@@ -33,7 +33,7 @@ const NEAR: f32 = 128.0;
 /// Starts retakes: checks the spawns, runs the enter cfg. Another running
 /// mode was already stopped (or refused) by the core: `start` is a mode action.
 pub fn start(ctx: &Ctx) -> Result<String, String> {
-    if state::active(ctx) {
+    if modes::is_on(ctx) {
         return Err(ctx.tr("already_on", &[]));
     }
     let map = ctx.map_name();
@@ -67,7 +67,7 @@ fn enter(ctx: &Ctx) {
 
 /// Ends retakes (exit cfg). False if it wasn't on.
 pub fn stop(ctx: &Ctx) -> bool {
-    if !state::active(ctx) {
+    if !modes::is_on(ctx) {
         return false;
     }
     if let Err(e) = modes::set_on(ctx, false) {
@@ -112,7 +112,7 @@ fn retakesoff(ctx: &mut Ctx) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 
 fn require_on(ctx: &Ctx) -> Result<Session, String> {
-    if state::active(ctx) { Ok(state::load(ctx)) } else { Err(ctx.tr("not_on", &[])) }
+    if modes::is_on(ctx) { Ok(state::load(ctx)) } else { Err(ctx.tr("not_on", &[])) }
 }
 
 /// The guns menu of retakes (`csrs::guns`): a profile per side and round
@@ -178,7 +178,7 @@ fn zeus(ctx: &mut Ctx, #[param(title = "On (skip: switch it)")] on: Option<bool>
 // ---------------------------------------------------------------------------
 
 /// Retake this site from the next round on (random: back to the setting).
-#[action(group = "admin", permission = "retakes.admin", image = "i-map_bombzone_a", order = 30, title = "Force a site", when = "crate::state::active")]
+#[action(group = "admin", permission = "retakes.admin", image = "i-map_bombzone_a", order = 30, title = "Force a site", when = "csrs::modes::is_on")]
 fn retakesite(ctx: &mut Ctx, #[param(title = "Site", choices = "a,b,random")] site: String) -> Result<String, String> {
     let mut s = require_on(ctx)?;
     let forced = Site::parse(&site);
@@ -195,7 +195,7 @@ fn retakesite(ctx: &mut Ctx, #[param(title = "Site", choices = "a,b,random")] si
 }
 
 /// Scramble the teams at the next round.
-#[action(group = "admin", permission = "retakes.admin", image = "i-voteteamswitch", order = 31, title = "Scramble teams", when = "crate::state::active")]
+#[action(group = "admin", permission = "retakes.admin", image = "i-voteteamswitch", order = 31, title = "Scramble teams", when = "csrs::modes::is_on")]
 fn retakescramble(ctx: &mut Ctx) -> Result<String, String> {
     let mut s = require_on(ctx)?;
     s.lineup.scramble_next = true;
@@ -379,18 +379,15 @@ fn retakespawns(ctx: &mut Ctx) -> View {
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let t = |k: &str, a: &[(&str, &str)]| ctx.t(Some(p), k, a);
     let s = state::load(ctx);
-    let on = state::active(ctx);
+    let on = modes::is_on(ctx);
     let mut v = Vec::new();
     if !on {
-        // A game mode, not while another one is busy (a match being played).
-        // Lit when the map has spawns and people to play.
-        if modes::busy(ctx).is_none() {
-            let set = state::spawn_set(ctx);
-            let sites = state::playable_sites(&set);
-            let sub = if sites.is_empty() { t("hub_start_no_spawns", &[]) } else { t("hub_start_sub", &[("sites", &state::site_list(&sites, " + "))]) };
-            let people = ctx.players().filter(|q| !q.is_bot()).count();
-            v.push(MenuEntry::action(t("hub_start", &[]), "retakes").id("retakes").subtitle(sub).icon("bomb_c4").mode().highlight(!sites.is_empty() && people >= 2).order(12));
-        }
+        // A game mode, lit when the map has spawns and people to play.
+        let set = state::spawn_set(ctx);
+        let sites = state::playable_sites(&set);
+        let sub = if sites.is_empty() { t("hub_start_no_spawns", &[]) } else { t("hub_start_sub", &[("sites", &state::site_list(&sites, " + "))]) };
+        let people = ctx.players().filter(|q| !q.is_bot()).count();
+        v.push(MenuEntry::action(t("hub_start", &[]), "retakes").id("retakes").subtitle(sub).icon("bomb_c4").mode().highlight(!sites.is_empty() && people >= 2).order(12));
     } else {
         // The guns menu; the subtitle says where you are and what you get.
         let id = key(p);
@@ -425,7 +422,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 fn jointeam(ctx: &mut Ctx, args: Args) -> HookResult {
     let Some(p) = ctx.caller().player() else { return HookResult::Continue };
     let seating = settings::get(ctx).seating();
-    if !state::active(ctx) || !seating.counts(p) {
+    if !modes::is_on(ctx) || !seating.counts(p) {
         return HookResult::Continue;
     }
     let mut s = state::load(ctx);
