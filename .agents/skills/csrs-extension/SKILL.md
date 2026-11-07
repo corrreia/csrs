@@ -33,7 +33,7 @@ extensions, never built into the supervisor. The references are
 | `client.load_state::<T>(name)` / `save_state` | a JSON file in the state folder, written atomically; one that can't be read is set aside, never overwritten |
 | `csrs_ext::http::Http`, `with_retries`, `Reply::into_result("Service")` | calls to outside services: retries 429/5xx as the service asks (`Retry-After`), within a time budget; a non-2xx answer as an error. A configurable method is an `http::Method` in the config struct, so a bad one stops the extension at start |
 | `csrs_ext::server::{listen, serve}` | a small HTTP server for extensions that listen (metrics, a panel) |
-| `client.get` / `client.post` / `status` / `hold` / `release` | the API, limited to the token's scopes; its paths are `csrs_ext::api::*` |
+| `client.get` / `client.post` / `status` / `hold` / `release` | the API, limited to the token's scopes; its paths are `csrs_ext::api::*`; `status()` is the typed `csrs_ext::status::Status` |
 | `csrs_ext::log` | a line in the supervisor's log under the extension's name (the supervisor adds the name) |
 | `csrs_ext::glob` | the same glob matching the supervisor uses for event types (it lives in `csrs-ipc`) |
 
