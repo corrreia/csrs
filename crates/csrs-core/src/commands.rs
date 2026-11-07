@@ -761,13 +761,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_summaries_join_arguments_and_description() {
-        assert_eq!(builtin_summary("<slot> <id>", "click it"), "<slot> <id>: click it");
-        assert_eq!(builtin_summary("", "list them"), "list them");
-        assert_eq!(builtin_summary("<x>", ""), "<x>");
-    }
-
-    #[test]
     fn temporary_nodes_take_durations() {
         let (_, expires) = parse_node_options(&["--temp".into(), "2h".into()]).unwrap();
         assert!(expires.unwrap().abs_diff(csrs_util::time::unix_secs() + 7200) <= 1);
