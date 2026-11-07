@@ -7,6 +7,7 @@
 //! editor). Joining and sitting out are the game's own team menu (`jointeam`).
 
 use csrs::action::{Choice, Link, Row, View};
+use csrs::bomb::Site;
 use csrs::bombmode::{JoinTeam, Lineup};
 use csrs::mapfile::{Loaded, Source};
 use csrs::prelude::*;
@@ -16,7 +17,7 @@ use csrs::ui::{Image, MenuEntry};
 use csrs::{cfgfile, guns, modes};
 
 use crate::settings;
-use crate::state::{self, MARKERS, PLANTER, PREFS, SITES, SPAWNS, Session};
+use crate::state::{self, MARKERS, PLANTER, PREFS, SPAWNS, Session};
 
 /// Built-in copies of the cfg files, used if they were deleted.
 const DEFAULT_ENTER: &str = include_str!("cfg/retakes.cfg");
@@ -49,7 +50,7 @@ pub fn start(ctx: &Ctx) -> Result<String, String> {
     }
     enter(ctx);
     let by = ctx.caller().name();
-    let sites = state::playable_sites(&spawns.data).join(", ");
+    let sites = state::site_list(&state::playable_sites(&spawns.data), ", ");
     ctx.announce_except(ctx.caller().player(), "retakes_on", &[("name", &by), ("sites", &sites)]);
     Ok(ctx.tr("retakes_on", &[("name", &by), ("sites", &sites)]))
 }
@@ -110,10 +111,6 @@ fn retakesoff(ctx: &mut Ctx) -> Result<String, String> {
 // Players
 // ---------------------------------------------------------------------------
 
-fn me(ctx: &Ctx) -> Result<Player, String> {
-    ctx.caller().player().ok_or_else(|| ctx.tr("only_players", &[]))
-}
-
 fn require_on(ctx: &Ctx) -> Result<Session, String> {
     if state::active(ctx) { Ok(state::load(ctx)) } else { Err(ctx.tr("not_on", &[])) }
 }
@@ -134,7 +131,7 @@ pub fn gun_choices(ctx: &Ctx) -> Vec<Choice> {
 /// Your weapons per side and round type: pistol round, half buy, full buy, sniper.
 #[action(group = "play", permission = "retakes.use", image = "i-loadout", order = 10, player_only, close, title = "Guns", aliases = "retakeguns,weapons")]
 fn guns(ctx: &mut Ctx) -> Result<String, String> {
-    let p = me(ctx)?;
+    let p = ctx.caller().player_only();
     guns::open(ctx, p, &guns_menu(ctx));
     Ok(String::new())
 }
@@ -147,7 +144,7 @@ fn gun(
     #[param(title = "Weapon", presets_from = "gun_choices")] weapon: String,
     #[param(title = "Side (skip: both)", choices = "t,ct")] side: Option<String>,
 ) -> Result<String, String> {
-    let p = me(ctx)?;
+    let p = ctx.caller().player_only();
     let side = side.as_deref().and_then(Side::parse);
     let set = guns::set_by_name(ctx, p, &guns_menu(ctx), &weapon, side);
     guns::describe(ctx, p, &set)
@@ -165,14 +162,14 @@ fn guns_click(ctx: &mut Ctx, c: guns::Click) {
 /// The sniper rifle you want when one is handed out (one per team on full buys).
 #[action(group = "play", permission = "retakes.use", image = "w-awp", order = 12, player_only, title = "Sniper", aliases = "retakeawp,sniper", hidden = "ui")]
 fn awp(ctx: &mut Ctx, #[param(title = "Sniper (skip: switch the AWP)", choices = "none,awp,ssg08,any")] choice: Option<String>) -> Result<String, String> {
-    let p = me(ctx)?;
+    let p = ctx.caller().player_only();
     guns::sniper(ctx, p, &guns_menu(ctx), choice.as_deref())
 }
 
 /// The Zeus on every round type with money: bought when the money allows.
 #[action(group = "play", permission = "retakes.use", image = "w-taser", order = 13, player_only, title = "Zeus", hidden = "ui")]
 fn zeus(ctx: &mut Ctx, #[param(title = "On (skip: switch it)")] on: Option<bool>) -> Result<String, String> {
-    let p = me(ctx)?;
+    let p = ctx.caller().player_only();
     guns::zeus(ctx, p, &guns_menu(ctx), on)
 }
 
@@ -184,15 +181,15 @@ fn zeus(ctx: &mut Ctx, #[param(title = "On (skip: switch it)")] on: Option<bool>
 #[action(group = "admin", permission = "retakes.admin", image = "i-map_bombzone_a", order = 30, title = "Force a site", when = "crate::state::active")]
 fn retakesite(ctx: &mut Ctx, #[param(title = "Site", choices = "a,b,random")] site: String) -> Result<String, String> {
     let mut s = require_on(ctx)?;
-    let forced = state::parse_site(&site);
-    if let Some(f) = &forced
-        && !state::playable_sites(&state::spawn_set(ctx)).contains(f)
+    let forced = Site::parse(&site);
+    if let Some(f) = forced
+        && !state::playable_sites(&state::spawn_set(ctx)).contains(&f)
     {
-        return Err(ctx.tr("site_not_playable", &[("site", f)]));
+        return Err(ctx.tr("site_not_playable", &[("site", f.letter())]));
     }
-    s.forced_site = forced.clone();
+    s.forced_site = forced;
     state::save(ctx, &s);
-    let shown = forced.unwrap_or_else(|| ctx.tr("site_random", &[]));
+    let shown = forced.map_or_else(|| ctx.tr("site_random", &[]), |f| f.letter().to_string());
     ctx.announce_except(ctx.caller().player(), "site_forced", &[("site", &shown)]);
     Ok(ctx.tr("site_forced", &[("site", &shown)]))
 }
@@ -238,8 +235,8 @@ fn retakeedit(ctx: &mut Ctx, #[param(title = "Markers on (skip: switch)")] on: O
     }
     let set = state::spawn_set(ctx);
     MARKERS.show(ctx, &set.spawns, marker_style);
-    let count = |site: &str, team| set.of(site, Some(team)).len();
-    let sites: Vec<String> = SITES.iter().map(|site| format!("{site}: {}T/{}CT", count(site, Team::Terrorist), count(site, Team::CounterTerrorist))).collect();
+    let count = |site: Site, team| set.of(site.letter(), Some(team)).len();
+    let sites: Vec<String> = Site::ALL.into_iter().map(|site| format!("{site}: {}T/{}CT", count(site, Team::Terrorist), count(site, Team::CounterTerrorist))).collect();
     let msg = ctx.tr("editor_on", &[("count", &set.len().to_string()), ("sites", &sites.join(", "))]);
     Ok(match source_text(ctx, &state::spawns(ctx)) {
         Some(src) => format!("{msg} {src}"),
@@ -255,14 +252,14 @@ fn retakeaddspawn(
     #[param(title = "Site", choices = "a,b")] site: String,
     #[param(title = "Planter (T only: the bomb is planted here)", default = "no")] planter: bool,
 ) -> Result<String, String> {
-    let p = me(ctx)?;
+    let p = ctx.caller().player_only();
     let side = Side::parse(&team).ok_or_else(|| ctx.tr("bad_side", &[]))?;
-    let site = state::parse_site(&site).ok_or_else(|| ctx.tr("bad_site", &[]))?;
+    let site = Site::parse(&site).ok_or_else(|| ctx.tr("bad_site", &[]))?;
     if planter && side != Side::T {
         return Err(ctx.tr("planter_t_only", &[]));
     }
     let spawn = spawns::capture(p).ok_or_else(|| ctx.tr("must_be_alive", &[]))?.level();
-    let spawn = spawn.with_team(SpotTeam::of(side.team())).with_group(site);
+    let spawn = spawn.with_team(SpotTeam::of(side.team())).with_group(site.letter());
     let spawn = if planter { spawn.with_tag(PLANTER) } else { spawn };
     let mut set = state::spawn_set(ctx);
     let id = set.add(spawn);
@@ -285,7 +282,7 @@ fn retakedelspawn(ctx: &mut Ctx, #[param(title = "Spawn id (skip: the closest to
     let id = match id {
         Some(id) => id,
         None => {
-            let p = me(ctx)?;
+            let p = ctx.caller().player().ok_or_else(|| ctx.tr("only_players", &[]))?;
             let pos = p.pawn().and_then(|pw| pw.origin()).ok_or_else(|| ctx.tr("must_be_alive", &[]))?;
             set.nearest(pos, NEAR).map(|s| s.id).ok_or_else(|| ctx.tr("spawn_none_near", &[]))?
         }
@@ -299,7 +296,7 @@ fn retakedelspawn(ctx: &mut Ctx, #[param(title = "Spawn id (skip: the closest to
 /// Go to a saved spawn.
 #[action(group = "admin", permission = "retakes.admin", image = "i-map_direction_indicator", order = 43, player_only, close, title = "Go to a spawn")]
 fn retakegoto(ctx: &mut Ctx, #[param(title = "Spawn id", min = 1)] id: u32) -> Result<String, String> {
-    let p = me(ctx)?;
+    let p = ctx.caller().player_only();
     let set = state::spawn_set(ctx);
     let s = set.get(id).ok_or_else(|| ctx.tr("spawn_unknown", &[("id", &id.to_string())]))?;
     if !spawns::teleport(p, s) {
@@ -323,7 +320,7 @@ fn retakeresetspawns(ctx: &mut Ctx) -> Result<String, String> {
         .ok_or_else(|| ctx.tr("reset_no_bundled", &[("map", &map)]))?
         .data;
     refresh_markers(ctx);
-    let sites = state::playable_sites(&set).join(", ");
+    let sites = state::site_list(&state::playable_sites(&set), ", ");
     Ok(ctx.tr("spawns_reset", &[("map", &map), ("count", &set.len().to_string()), ("sites", &sites)]))
 }
 
@@ -346,7 +343,7 @@ fn retakespawns(ctx: &mut Ctx) -> View {
     let set = &spawns.data;
     let mut v = View::new(ctx.tr("view_spawns", &[("map", &map)]));
     let playable = state::playable_sites(set);
-    v = v.text(if playable.is_empty() { ctx.tr("view_spawns_unplayable", &[]) } else { ctx.tr("view_spawns_playable", &[("sites", &playable.join(", "))]) });
+    v = v.text(if playable.is_empty() { ctx.tr("view_spawns_unplayable", &[]) } else { ctx.tr("view_spawns_playable", &[("sites", &state::site_list(&playable, ", "))]) });
     if let Some(src) = source_text(ctx, &spawns) {
         v = v.text(src);
     }
@@ -390,7 +387,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         if modes::busy(ctx, &ctx.key()).is_none() {
             let set = state::spawn_set(ctx);
             let sites = state::playable_sites(&set);
-            let sub = if sites.is_empty() { t("hub_start_no_spawns", &[]) } else { t("hub_start_sub", &[("sites", &sites.join(" + "))]) };
+            let sub = if sites.is_empty() { t("hub_start_no_spawns", &[]) } else { t("hub_start_sub", &[("sites", &state::site_list(&sites, " + "))]) };
             let people = ctx.players().filter(|q| !q.is_bot()).count();
             v.push(MenuEntry::action(t("hub_start", &[]), "retakes").id("retakes").subtitle(sub).icon("bomb_c4").mode().highlight(!sites.is_empty() && people >= 2).order(12));
         }
@@ -398,8 +395,8 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         // The guns menu; the subtitle says where you are and what you get.
         let id = key(p);
         let mut parts = Vec::new();
-        if let Some(site) = &s.site {
-            parts.push(t("hub_site", &[("site", site)]));
+        if let Some(site) = s.site {
+            parts.push(t("hub_site", &[("site", site.letter())]));
         }
         if let Some(pos) = s.lineup.roster.position(&id) {
             parts.push(t("hub_queue", &[("pos", &pos.to_string())]));
@@ -427,11 +424,12 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 #[command_listener("jointeam")]
 fn jointeam(ctx: &mut Ctx, args: Args) -> HookResult {
     let Some(p) = ctx.caller().player() else { return HookResult::Continue };
-    if !state::active(ctx) {
+    let seating = settings::get(ctx).seating();
+    if !state::active(ctx) || !seating.counts(p) {
         return HookResult::Continue;
     }
     let mut s = state::load(ctx);
-    let choice = s.lineup.join_team(ctx, p, teams::requested_team(args.get(0)), &settings::get(ctx).seating());
+    let choice = s.lineup.join_team(ctx, p, teams::requested_team(args.get(0)), &seating);
     state::save(ctx, &s);
     match choice {
         JoinTeam::Watch | JoinTeam::Seated => {}

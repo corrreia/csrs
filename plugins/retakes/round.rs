@@ -17,7 +17,7 @@
 //! - instant defuse and instant plant (`csrs::bomb`): with every T dead, a
 //!   defuse that would make it is done at once, one that can't blows the bomb.
 
-use csrs::bomb::{self, SiteRole, Verdict};
+use csrs::bomb::{self, Site, SiteRole, Verdict};
 use csrs::bombmode::{self, player};
 use csrs::gamerules::{self, round_end};
 use csrs::prelude::*;
@@ -36,15 +36,9 @@ use crate::state::{self, PLANTER, PREFS, Session};
 
 /// The site to play: the admin's forced one, the setting's ("a" / "b"), or a
 /// random playable one. None if no site can be played.
-pub fn choose_site(playable: &[String], forced: Option<&str>, setting: &str, rng: &mut Rng) -> Option<String> {
-    let fits = |s: &str| playable.iter().find(|p| p.eq_ignore_ascii_case(s)).cloned();
-    if let Some(f) = forced.and_then(fits) {
-        return Some(f);
-    }
-    if let Some(f) = fits(setting.trim()) {
-        return Some(f);
-    }
-    rng.pick(playable).cloned()
+pub fn choose_site(playable: &[Site], forced: Option<Site>, setting: &str, rng: &mut Rng) -> Option<Site> {
+    let fits = |s: Option<Site>| s.filter(|s| playable.contains(s));
+    fits(forced).or_else(|| fits(Site::parse(setting))).or_else(|| rng.pick(playable).copied())
 }
 
 /// Where everyone starts.
@@ -56,8 +50,8 @@ pub struct Placement {
 
 /// Puts the Ts on the site's T spawns (one of them, the planter, on a planter
 /// spawn) and the CTs on its CT spawns.
-pub fn place(t: &[u64], ct: &[u64], set: &SpawnFile, site: &str, rng: &mut Rng) -> Placement {
-    let t_spawns = set.of(site, Some(Team::Terrorist));
+pub fn place(t: &[u64], ct: &[u64], set: &SpawnFile, site: Site, rng: &mut Rng) -> Placement {
+    let t_spawns = set.of(site.letter(), Some(Team::Terrorist));
     let planter_spawns: Vec<&Spot> = t_spawns.iter().copied().filter(|s| s.has_tag(PLANTER)).collect();
     let mut out = Placement::default();
     let mut rest_t: Vec<u64> = t.to_vec();
@@ -80,7 +74,7 @@ pub fn place(t: &[u64], ct: &[u64], set: &SpawnFile, site: &str, rng: &mut Rng) 
     } else {
         out.spots.extend(spawns::distribute(&rest_t, &t_spawns, rng));
     }
-    out.spots.extend(spawns::distribute(ct, &set.of(site, Some(Team::CounterTerrorist)), rng));
+    out.spots.extend(spawns::distribute(ct, &set.of(site.letter(), Some(Team::CounterTerrorist)), rng));
     out
 }
 
@@ -168,14 +162,14 @@ fn setup_round(ctx: &mut Ctx, round_id: u64) {
     }
     let set = state::spawn_set(ctx);
     let mut rng = Rng::from_time();
-    let Some(site) = choose_site(&state::playable_sites(&set), s.forced_site.as_deref(), &cfg.sites, &mut rng) else {
+    let Some(site) = choose_site(&state::playable_sites(&set), s.forced_site, &cfg.sites, &mut rng) else {
         ctx.announce("no_spawns_round", &[("map", &ctx.map_name())]);
         return;
     };
     let rt = alloc::round_type(s.rounds, cfg.pistol_rounds, &cfg.round_types, [cfg.weight_pistol, cfg.weight_force, cfg.weight_full], &mut rng);
     s.rounds += 1;
     let keys = |side: &[Player]| side.iter().map(|p| key(*p)).collect::<Vec<u64>>();
-    let placement = place(&keys(&t), &keys(&ct), &set, &site, &mut rng);
+    let placement = place(&keys(&t), &keys(&ct), &set, site, &mut rng);
     for (id, spot) in &placement.spots {
         if let Some(p) = t.iter().chain(&ct).find(|p| key(**p) == *id) {
             spawns::teleport(*p, spot);
@@ -187,7 +181,7 @@ fn setup_round(ctx: &mut Ctx, round_id: u64) {
         }
     }
     bombmode::equip(ctx, &cfg.table(), rt, &t, &ct, PREFS, false, &mut rng);
-    s.site = Some(site.clone());
+    s.site = Some(site);
     s.round_type = Some(rt);
     s.planter = placement.planter;
     s.set_up = true;
@@ -199,9 +193,9 @@ fn setup_round(ctx: &mut Ctx, round_id: u64) {
         && let Some(pawn) = p.pawn()
     {
         pawn.give_item("weapon_c4");
-        ctx.tell(p, "you_plant", &[("site", &site)]);
+        ctx.tell(p, "you_plant", &[("site", site.letter())]);
     }
-    announce_round(ctx, &s, &cfg, &site, rt);
+    announce_round(ctx, &s, &cfg, site, rt);
     if cfg.auto_plant() && (!cfg.plant_on_freeze_end || freeze_over(ctx)) {
         plant(ctx);
     }
@@ -215,12 +209,13 @@ fn round_type_name(ctx: &Ctx, p: Option<Player>, rt: RoundType) -> String {
     ctx.t(p, rt.key(), &[])
 }
 
-fn announce_round(ctx: &Ctx, s: &Session, cfg: &Settings, site: &str, rt: RoundType) {
+fn announce_round(ctx: &Ctx, s: &Session, cfg: &Settings, site: Site, rt: RoundType) {
+    let site_letter = site.letter();
     let on = |w: Side| s.lineup.roster.playing.iter().filter(|id| player(ctx, **id).and_then(|p| p.side()) == Some(w)).count().to_string();
     let (t_count, ct_count) = (on(Side::T), on(Side::Ct));
     for p in ctx.players().filter(|p| !p.is_bot()) {
         let kind = round_type_name(ctx, Some(p), rt);
-        let args = [("site", site), ("type", kind.as_str()), ("t", &t_count), ("ct", &ct_count)];
+        let args = [("site", site_letter), ("type", kind.as_str()), ("t", &t_count), ("ct", &ct_count)];
         p.print_chat(ctx.t(Some(p), "round_announce", &args));
         if cfg.site_center {
             // The site badge in the middle of the screen says it.
@@ -231,7 +226,7 @@ fn announce_round(ctx: &Ctx, s: &Session, cfg: &Settings, site: &str, rt: RoundT
             Some(Side::Ct) => ("banner_retake", Accent::Blue),
             None => ("banner_watch", Accent::Grey),
         };
-        let title = ctx.t(Some(p), title, &[("site", site)]);
+        let title = ctx.t(Some(p), title, &[("site", site_letter)]);
         if ui::enabled(p) {
             let banner = Banner::new(title).subtitle(kind).accent(accent).secs(cfg.round_banner_secs.clamp(3.0, 30.0));
             // In the player's side's look (watchers keep the plain one).
@@ -254,7 +249,7 @@ fn announce_round(ctx: &Ctx, s: &Session, cfg: &Settings, site: &str, rt: RoundT
 
 /// The site badge in the middle of everyone's screen (`site_style`): "Defend
 /// B" for the Ts, "Retake B" for the CTs, the round type and the players alive.
-fn show_site(ctx: &Ctx, cfg: &Settings, site: &str, rt: RoundType) {
+fn show_site(ctx: &Ctx, cfg: &Settings, site: Site, rt: RoundType) {
     let (t, ct) = bombmode::alive_sides(ctx, &state::load(ctx).lineup.roster);
     let (t, ct) = (t.len().to_string(), ct.len().to_string());
     let role = |side: Option<Side>| {
@@ -264,14 +259,14 @@ fn show_site(ctx: &Ctx, cfg: &Settings, site: &str, rt: RoundType) {
             None => SiteRole::Watch,
         })
     };
-    bombmode::show_badges(ctx, cfg.badge_style(), site, &cfg.site_image, 2, role, |p, r| {
+    bombmode::show_badges(ctx, cfg.badge_style(), site.letter(), &cfg.site_image, 2, role, |p, r| {
         let title = match r {
             SiteRole::Defend => "banner_defend",
             SiteRole::Retake => "banner_retake",
             _ => "banner_watch",
         };
         let sub = ctx.t(Some(p), "center_sub", &[("type", &round_type_name(ctx, Some(p), rt)), ("t", &t), ("ct", &ct)]);
-        (ctx.t(Some(p), title, &[("site", site)]), sub)
+        (ctx.t(Some(p), title, &[("site", site.letter())]), sub)
     });
 }
 
@@ -284,8 +279,8 @@ fn site_tick(ctx: &mut Ctx, tick: (u64, u32)) {
     if !state::active(ctx) || s.round_id != round_id || !cfg.site_center {
         return;
     }
-    if let (Some(site), Some(rt)) = (s.site.clone(), s.round_type) {
-        show_site(ctx, &cfg, &site, rt);
+    if let (Some(site), Some(rt)) = (s.site, s.round_type) {
+        show_site(ctx, &cfg, site, rt);
     }
     if left > 0
         && let Err(e) = ctx.schedule_in_map(Duration::from_secs(1), "site_tick", &(round_id, left - 1))
@@ -309,13 +304,12 @@ fn plant(ctx: &Ctx) {
     if s.planted {
         return;
     }
-    let (Some(site), Some(spot)) = (s.site.clone(), ctx.kv().get::<Vector>(K_BOMB_SPOT)) else { return };
-    let index = if site == "B" { 1 } else { 0 };
+    let (Some(site), Some(spot)) = (s.site, ctx.kv().get::<Vector>(K_BOMB_SPOT)) else { return };
     s.planted = true;
     state::save(ctx, &s);
-    if bomb::spawn_planted(ctx, spot, index) {
+    if bomb::spawn_planted(ctx, spot, site.index()) {
         ctx.kv().remove(K_BOMB_SPOT);
-        ctx.announce("bomb_planted", &[("site", &site)]);
+        ctx.announce("bomb_planted", &[("site", site.letter())]);
         return;
     }
     warn!("could not create planted_c4; the planter gets the C4");
@@ -323,7 +317,7 @@ fn plant(ctx: &Ctx) {
         && let Some(pawn) = p.pawn()
     {
         pawn.give_item("weapon_c4");
-        ctx.tell(p, "you_plant", &[("site", &site)]);
+        ctx.tell(p, "you_plant", &[("site", site.letter())]);
     }
 }
 
@@ -458,26 +452,14 @@ fn on_round_end(ctx: &mut Ctx, ev: events::EventRoundEnd) {
         }
     }
     state::save(ctx, &s);
-    let site = s.site.clone().unwrap_or_default();
+    let site = s.site.map(Site::letter).unwrap_or_default();
     match winner {
         Some(Side::T) => {
             let scramble = cfg.scramble_after_t_wins > 0 && t_streak >= cfg.scramble_after_t_wins;
-            ctx.announce(if scramble { "won_t_scramble" } else { "won_t" }, &[("site", &site), ("streak", &t_streak.to_string())]);
+            ctx.announce(if scramble { "won_t_scramble" } else { "won_t" }, &[("site", site), ("streak", &t_streak.to_string())]);
         }
-        Some(Side::Ct) => ctx.announce("won_ct", &[("site", &site)]),
+        Some(Side::Ct) => ctx.announce("won_ct", &[("site", site)]),
         None => {}
-    }
-}
-
-#[on_player_connect]
-fn on_connect(ctx: &mut Ctx, p: Player) {
-    if !state::active(ctx) || !settings::get(ctx).auto_queue {
-        return;
-    }
-    let mut s = state::load(ctx);
-    if !s.lineup.roster.knows(&key(p)) {
-        s.lineup.roster.join(key(p), false);
-        state::save(ctx, &s);
     }
 }
 
@@ -513,19 +495,19 @@ mod tests {
 
     #[test]
     fn sites_need_a_planter_and_a_ct_spawn() {
-        assert_eq!(state::playable_sites(&set()), vec!["A".to_string()]);
+        assert_eq!(state::playable_sites(&set()), vec![Site::A]);
         assert!(state::playable_sites(&SpawnFile::default()).is_empty());
     }
 
     #[test]
     fn site_choice() {
-        let both = vec!["A".to_string(), "B".to_string()];
+        let both = Site::ALL;
         let mut r = Rng::new(1);
-        assert_eq!(choose_site(&both, Some("b"), "random", &mut r).as_deref(), Some("B"));
-        assert_eq!(choose_site(&both, None, "a", &mut r).as_deref(), Some("A"));
-        assert_eq!(choose_site(&["A".to_string()], Some("B"), "b", &mut r).as_deref(), Some("A"), "forced site not playable");
+        assert_eq!(choose_site(&both, Some(Site::B), "random", &mut r), Some(Site::B));
+        assert_eq!(choose_site(&both, None, "a", &mut r), Some(Site::A));
+        assert_eq!(choose_site(&[Site::A], Some(Site::B), "b", &mut r), Some(Site::A), "forced site not playable");
         assert!(choose_site(&[], None, "random", &mut r).is_none());
-        let picks: std::collections::BTreeSet<String> = (0..50).filter_map(|_| choose_site(&both, None, "random", &mut r)).collect();
+        let picks: std::collections::BTreeSet<&str> = (0..50).filter_map(|_| choose_site(&both, None, "random", &mut r)).map(Site::letter).collect();
         assert_eq!(picks.len(), 2);
     }
 
@@ -533,7 +515,7 @@ mod tests {
     fn placement_has_one_planter_on_a_planter_spawn() {
         let set = set();
         for seed in 0..20 {
-            let p = place(&[1, 2, 3], &[4, 5], &set, "A", &mut Rng::new(seed));
+            let p = place(&[1, 2, 3], &[4, 5], &set, Site::A, &mut Rng::new(seed));
             let planter = p.planter.expect("a planter");
             assert!([1, 2, 3].contains(&planter));
             let spot = &p.spots.iter().find(|s| s.0 == planter).unwrap().1;
@@ -546,6 +528,6 @@ mod tests {
             assert!(p.spots.iter().filter(|s| s.0 >= 4).all(|s| s.1.team == SpotTeam::Ct));
         }
         // Site B has no planter spawn: no planter.
-        assert!(place(&[1], &[2], &set, "B", &mut Rng::new(1)).planter.is_none());
+        assert!(place(&[1], &[2], &set, Site::B, &mut Rng::new(1)).planter.is_none());
     }
 }
