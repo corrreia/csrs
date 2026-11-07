@@ -10,7 +10,7 @@ use csrs_ipc::{BeatPage, Phase, PluginBrief, Quarantine, StartInfo, StartReason,
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::planner::PlanKind;
+use csrs_ipc::NoticeKind;
 use super::{Ev, Job, Sup, now, reason_name};
 use crate::config::{Choice, HangDump, IfBroken, duration};
 use crate::crashes::{self, Crash, CrashKind};
@@ -398,7 +398,7 @@ impl Sup {
             self.on_not_loaded();
         }
         if (line.contains("MasterRequestRestart") || line.contains("Your server needs to be restarted in order to receive the latest update"))
-            && self.planned.as_ref().is_none_or(|p| p.kind != PlanKind::Update)
+            && self.planned.as_ref().is_none_or(|p| p.kind != NoticeKind::Update)
         {
             info!("Steam says the server is out of date: checking for the update now");
             self.update_check.soon();

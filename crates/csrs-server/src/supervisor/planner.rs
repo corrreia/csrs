@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use csrs_ipc::event::{self as ev, kind};
-use csrs_ipc::{Notice, StartReason, ToCore, When};
+use csrs_ipc::{Notice, NoticeKind, StartReason, ToCore, When};
 use serde::{Deserialize, Serialize};
 
 use super::Sup;
@@ -15,32 +15,10 @@ use crate::{info, warn};
 use csrs_util::duration::compact as format_duration;
 use csrs_util::time::unix_secs as unix_now;
 
-/// What a planned restart is for.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum PlanKind {
-    Restart,
-    /// A CS2 update: the server stops, SteamCMD updates it, it starts again.
-    Update,
-    /// Another csrs package.
-    Upgrade,
-}
-
-impl PlanKind {
-    /// Also the restart notice's `kind`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PlanKind::Restart => "restart",
-            PlanKind::Update => "update",
-            PlanKind::Upgrade => "upgrade",
-        }
-    }
-}
-
 /// A planned restart; a re-executed supervisor carries it on (`super::handoff`).
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Planned {
-    pub kind: PlanKind,
+    pub kind: NoticeKind,
     pub when: When,
     /// Unix time it happens at the latest.
     pub deadline: Option<u64>,
@@ -60,8 +38,8 @@ impl Planned {
     /// What happens once the server stopped for it.
     pub fn after(&self) -> After {
         match (&self.kind, &self.start) {
-            (PlanKind::Update, StartReason::Update { from, .. }) => After::Update { from: from.clone() },
-            (PlanKind::Update, _) => After::Update { from: String::new() },
+            (NoticeKind::Update, StartReason::Update { from, .. }) => After::Update { from: from.clone() },
+            (NoticeKind::Update, _) => After::Update { from: String::new() },
             _ => After::Restart(self.start.clone()),
         }
     }
@@ -105,21 +83,21 @@ impl Sup {
 
     pub(super) fn notice_for(&self, p: &Planned) -> Notice {
         let left = p.deadline.map(|d| d.saturating_sub(unix_now())).unwrap_or(0);
-        Notice { kind: p.kind.as_str().into(), at: p.deadline.unwrap_or(0), reason: p.reason.clone(), seconds: left }
+        Notice { kind: p.kind, at: p.deadline.unwrap_or(0), reason: p.reason.clone(), seconds: left }
     }
 
     /// Plans a restart of `kind`: when `when` holds (or at `deadline`), the
     /// server stops and starts again with `start`.
-    pub(super) fn plan(&mut self, kind: PlanKind, when: When, deadline: Option<u64>, reason: &str, by: &str, start: StartReason) {
+    pub(super) fn plan(&mut self, kind: NoticeKind, when: When, deadline: Option<u64>, reason: &str, by: &str, start: StartReason) {
         self.plan_window(kind, when, "", deadline, reason, by, start);
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn plan_window(&mut self, kind: PlanKind, when: When, window: &str, deadline: Option<u64>, reason: &str, by: &str, start: StartReason) {
+    pub(super) fn plan_window(&mut self, kind: NoticeKind, when: When, window: &str, deadline: Option<u64>, reason: &str, by: &str, start: StartReason) {
         // An update replaces a plain restart (it restarts too); otherwise the newest wins.
         if let Some(p) = &self.planned
-            && p.kind == PlanKind::Update
-            && kind == PlanKind::Restart
+            && p.kind == NoticeKind::Update
+            && kind == NoticeKind::Restart
         {
             info!("a restart was asked for while an update is planned: the update restarts the server");
             return;
@@ -189,7 +167,7 @@ impl Sup {
             let left = d.saturating_sub(now_u);
             let steps: Vec<u64> = self.home().cfg.notice_steps().iter().map(|s| s.as_secs()).collect();
             if let Some(s) = steps.iter().copied().filter(|s| left <= *s && !p.sent.contains(s)).min() {
-                let n = Notice { kind: p.kind.as_str().into(), at: d, reason: p.reason.clone(), seconds: left };
+                let n = Notice { kind: p.kind, at: d, reason: p.reason.clone(), seconds: left };
                 if let Some(pm) = self.planned.as_mut() {
                     // Every larger step is past too.
                     pm.sent.extend(steps.into_iter().filter(|x| *x >= s));
@@ -202,7 +180,7 @@ impl Sup {
             let why = format!("{} ({}, asked by {})", p.reason, p.kind.as_str(), p.by);
             if humans > 0 {
                 // A last word to the players still on.
-                self.send(&ToCore::Notice { notice: Notice { kind: p.kind.as_str().into(), at: now_u, reason: p.reason.clone(), seconds: 0 } });
+                self.send(&ToCore::Notice { notice: Notice { kind: p.kind, at: now_u, reason: p.reason.clone(), seconds: 0 } });
             }
             self.begin_stop(&why, p.after());
         }
@@ -221,7 +199,7 @@ impl Sup {
             let when = When::parse(&s.when).unwrap_or(When::Empty);
             let deadline = duration(&s.max_wait).map(|d| now_u + d.as_secs());
             if self.planned.is_none() {
-                self.plan(PlanKind::Restart, when, deadline, &format!("scheduled restart ({})", s.at), "schedule", StartReason::Planned { why: format!("scheduled restart ({})", s.at) });
+                self.plan(NoticeKind::Restart, when, deadline, &format!("scheduled restart ({})", s.at), "schedule", StartReason::Planned { why: format!("scheduled restart ({})", s.at) });
             }
         }
     }

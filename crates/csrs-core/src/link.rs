@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use csrs_abi::HandlerKind;
 use csrs_ipc::event::{self as ev, kind};
-use csrs_ipc::{BeatPage, BuildState, Check, CheckReport, FromCore, Notice, Phase, PluginBrief, PluginState, Quarantine, StartInfo, ToCore, When};
+use csrs_ipc::{BeatPage, BuildState, Check, CheckReport, FromCore, Notice, NoticeKind, Phase, PluginBrief, PluginState, Quarantine, StartInfo, ToCore, When};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -497,6 +497,7 @@ fn describe_start(s: &StartInfo) -> String {
         Hang { plugin, report } => format!("after a hang{} ({report})", if plugin.is_empty() { String::new() } else { format!(" in plugin '{plugin}'") }),
         Update { from, to } => format!("after a CS2 update ({from} -> {to})"),
         Upgrade { package, from, to } => format!("after upgrading {package} ({from} -> {to})"),
+        Unknown => "for a reason this csrs doesn't know".to_string(),
     };
     if s.safe_mode {
         out += ", SAFE MODE";
@@ -511,7 +512,8 @@ fn human_slots() -> Vec<i32> {
 fn tell_players(n: &Notice) {
     for slot in human_slots() {
         let l = crate::lang::of(slot);
-        let what = l.t(&format!("notice_{}", if n.kind.is_empty() { "restart" } else { &n.kind }));
+        let kind = if n.kind == NoticeKind::Unknown { NoticeKind::Restart } else { n.kind };
+        let what = l.t(&format!("notice_{kind}"));
         let text = if n.seconds == 0 && n.at == 0 {
             l.f("notice_when_empty", &[("what", &what), ("reason", &n.reason)])
         } else if n.seconds == 0 {

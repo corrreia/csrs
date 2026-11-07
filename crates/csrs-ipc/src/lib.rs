@@ -48,7 +48,7 @@ pub const ENV_INSTANCE: &str = "CSRS_INSTANCE";
 pub const ENV_SAFE_MODE: &str = "CSRS_SAFE_MODE";
 
 // Plugins see these too (the core passes them on), so they live in csrs-abi.
-pub use csrs_abi::server::{Notice, NoticeCancelled, StartInfo, StartReason, When};
+pub use csrs_abi::server::{Notice, NoticeCancelled, NoticeKind, StartInfo, StartReason, When};
 
 /// A plugin the supervisor keeps from loading after it crashed the server.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

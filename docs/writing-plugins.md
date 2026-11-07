@@ -697,7 +697,7 @@ coming, and send events to the supervisor's extensions (Discord, webhooks,
 alerting):
 
 ```rust
-use csrs::server::{RestartNotice, StartReason, When};
+use csrs::server::{NoticeKind, RestartNotice, StartReason, When};
 
 #[on_load]
 fn load(ctx: &mut Ctx) -> CmdResult {
@@ -724,7 +724,7 @@ fn end(ctx: &mut Ctx) -> CmdResult {
 
 #[on_restart_notice]                       // when it's planned, then at each countdown step
 fn notice(ctx: &mut Ctx, n: &RestartNotice) {
-    // n.kind: "restart" | "update" | "upgrade" | "stop"; n.seconds = 0 while waiting for empty/free
+    // n.kind: NoticeKind::{Restart, Update, Upgrade, Stop}; n.seconds = 0 while waiting for empty/free
 }
 
 #[on_notice_cancelled]
