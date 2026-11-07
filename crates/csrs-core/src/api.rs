@@ -81,7 +81,7 @@ fn route(req: &Request) -> (u16, String) {
             let out = actions::run(plugin, action, args, -1, SURFACE_API);
             let reply = outcome_json(&out);
             // Another game mode is running (`data.conflict`: which); `"replace": true` stops it.
-            let conflict = !out.ok && reply["data"].get("conflict").is_some();
+            let conflict = !out.ok && reply["data"].get(actions::gate::CONFLICT).is_some();
             (if out.ok { 200 } else if conflict { 409 } else { 422 }, reply.to_string())
         }
         (_, ["api", ..]) => (405, json!({"ok": false, "message": "use GET or POST"}).to_string()),
@@ -146,7 +146,7 @@ fn plugins() -> Vec<(String, String, String)> {
 fn index() -> Value {
     json!({
         "csrs": env!("CARGO_PKG_VERSION"),
-        "docs": "/api/openapi.json",
+        "docs": format!("/api/{}", routes::OPENAPI),
         "plugins": plugins().into_iter().map(|(key, name, version)| {
             let names: Vec<String> = actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)).map(|s| s.name).collect();
             json!({"key": key, "name": name, "version": version, "actions": names})
@@ -213,10 +213,14 @@ fn openapi() -> Value {
                 desc += &format!("\n\nIn game this needs the permission `{}`.", s.permission);
             }
             desc += &format!("\n\nChat: `{}` · console: `{}`", crate::state::chat_command(&s.usage()), crate::state::console_command(&s.usage()));
-            let responses = json!({
+            let mut responses = json!({
                 "200": {"description": "Done", "content": {"application/json": {"schema": outcome}}},
                 "422": {"description": "The action refused (see message)", "content": {"application/json": {"schema": outcome}}},
             });
+            if s.mode {
+                let conflict = format!("Another game mode is running (`data.{}` names it); send `\"replace\": true` to stop it", actions::gate::CONFLICT);
+                responses["409"] = json!({"description": conflict, "content": {"application/json": {"schema": outcome}}});
+            }
             let op = if s.is_view() {
                 json!({
                     "operationId": format!("{key}_{}", s.name), "tags": [name], "summary": s.title, "description": desc,

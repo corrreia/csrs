@@ -860,7 +860,7 @@ fn chat_pick(slot: i32, a: &Action) {
                 say(&l.f("chat_command", &[("usage", &actions::chat_usage(s)), ("title", &s.title)]));
             }
         }
-        Ok(HostAction::Commands) => say(&l.f("chat_help", &[("usage", &actions::chat_command("help"))])),
+        Ok(HostAction::Commands) => say(&l.f("chat_help", &[("usage", &crate::state::chat_command("help"))])),
         Ok(_) => {}
         Err(e) => crate::log::warn(&format!("hub: bad chat menu pick {}: {e}", a.handler)),
     }

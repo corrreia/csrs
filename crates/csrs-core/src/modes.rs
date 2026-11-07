@@ -19,7 +19,7 @@ use crate::dispatch;
 use crate::state::with_core;
 
 /// How long "run it again to confirm" waits.
-const APPROVAL: Duration = Duration::from_secs(15);
+pub const APPROVAL: Duration = Duration::from_secs(15);
 
 fn ask(key: &str, export: &str, payload: &[u8]) -> Option<bool> {
     dispatch::call_export(key, export, payload, -1).and_then(|b| rmp_serde::from_slice::<bool>(&b).ok())

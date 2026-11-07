@@ -134,11 +134,10 @@ pub fn run(plugin: &str, action: &str, args: Vec<String>, slot: i32, surface: &s
     }
 }
 
-pub use crate::state::chat_command;
 
 /// How to run an action in chat: `!kick <player> [reason]`.
 pub fn chat_usage(spec: &ActionSpec) -> String {
-    chat_command(&spec.usage())
+    crate::state::chat_command(&spec.usage())
 }
 
 /// An id as a name: `map_vote` -> "Map vote" (groups, sections, folders).
