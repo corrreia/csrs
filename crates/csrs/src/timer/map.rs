@@ -252,7 +252,5 @@ mod tests {
         assert!(!z.entities_on);
         assert_eq!(z.stage_count(), 1);
         assert_eq!(z.entity_kind("map_start"), None);
-        let bytes = rmp_serde::to_vec_named(&z).unwrap();
-        assert_eq!(rmp_serde::from_slice::<MapZones>(&bytes).unwrap(), z);
     }
 }

@@ -128,6 +128,7 @@ mod tests {
     #[test]
     fn stays_inside() {
         let root = std::env::temp_dir().join(format!("csrs-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         let f = Files::new(root.clone());
         for bad in ["", "../x", "/etc/passwd", "a/../../b", "./a"] {
             assert!(f.path(bad).is_err(), "{bad} should be refused");

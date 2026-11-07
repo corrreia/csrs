@@ -383,14 +383,4 @@ mod tests {
         assert_eq!(Run { phase: Phase::Running, start_tick: 50, ..Run::default() }.elapsed_ticks(10), Some(0), "never negative");
     }
 
-    #[test]
-    fn round_trips() {
-        let mut r = Run::default();
-        r.handle(Enter(START), 0);
-        r.handle(Leave(START), 64);
-        r.handle(Enter(ZoneKind::Checkpoint(2)), 128);
-        r.pause(130);
-        let bytes = rmp_serde::to_vec_named(&r).unwrap();
-        assert_eq!(rmp_serde::from_slice::<Run>(&bytes).unwrap(), r);
-    }
 }

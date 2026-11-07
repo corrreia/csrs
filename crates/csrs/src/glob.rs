@@ -43,8 +43,22 @@ mod tests {
         assert!(matches("*_vanity", "de_dust2_vanity") && !matches("*_vanity", "de_dust2"));
         assert!(matches("workshop_preview_*", "workshop_preview_ancient") && matches("graphics_settings", "Graphics_Settings"));
         assert!(matches("de_*_night", "de_ancient_night") && !matches("de_*_night", "de_night") && !matches("a*b*c", "acb"));
+    }
+
+    /// `#` captures a number, as the zone name patterns use it.
+    #[test]
+    fn captures() {
         assert_eq!(capture("b#_start", "B12_Start"), Some(Some(12)));
         assert_eq!(capture("s#_start", "s_start"), None, "# is at least one digit");
+        assert_eq!(capture("s#_start", "sx1_start"), None);
         assert_eq!(capture("map_start", "map_start"), Some(None));
+        assert_eq!(capture("cp#", "cp3"), Some(Some(3)));
+        assert_eq!(capture("cp#", "cp3a"), None);
+        assert_eq!(capture("climb_start*", "climb_startbutton"), Some(None));
+        assert_eq!(capture("climb_start*", "climb_start"), Some(None));
+        assert_eq!(capture("*timer_start*", "bob2_timer_start"), Some(None));
+        assert_eq!(capture("climb_bonus#_start*", "climb_bonus12_startzone"), Some(Some(12)));
+        assert_eq!(capture("*_#_*", "a_7_b"), Some(Some(7)));
+        assert_eq!(capture("*", ""), Some(None));
     }
 }

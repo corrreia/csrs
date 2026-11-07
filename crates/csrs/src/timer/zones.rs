@@ -522,22 +522,6 @@ mod tests {
     }
 
     #[test]
-    fn patterns() {
-        assert_eq!(crate::glob::capture("map_start", "map_start"), Some(None));
-        assert_eq!(crate::glob::capture("s#_start", "s12_start"), Some(Some(12)));
-        assert_eq!(crate::glob::capture("s#_start", "s_start"), None);
-        assert_eq!(crate::glob::capture("s#_start", "sx1_start"), None);
-        assert_eq!(crate::glob::capture("cp#", "cp3"), Some(Some(3)));
-        assert_eq!(crate::glob::capture("cp#", "cp3a"), None);
-        assert_eq!(crate::glob::capture("climb_start*", "climb_startbutton"), Some(None));
-        assert_eq!(crate::glob::capture("climb_start*", "climb_start"), Some(None));
-        assert_eq!(crate::glob::capture("*timer_start*", "bob2_timer_start"), Some(None));
-        assert_eq!(crate::glob::capture("climb_bonus#_start*", "climb_bonus12_startzone"), Some(Some(12)));
-        assert_eq!(crate::glob::capture("*_#_*", "a_7_b"), Some(Some(7)));
-        assert_eq!(crate::glob::capture("*", ""), Some(None));
-    }
-
-    #[test]
     fn surf_names() {
         let p = NamePatterns::default();
         assert_eq!(p.classify("map_start"), Some(ZoneKind::Start(Track::Main)));

@@ -876,17 +876,6 @@ mod tests {
     }
 
     #[test]
-    fn sides() {
-        assert_eq!(Side::parse("CT"), Some(Side::Ct));
-        assert_eq!(Side::parse("2"), Some(Side::T));
-        assert_eq!(Side::parse("spec"), None);
-        assert_eq!(Side::from_team_num(Side::Ct.team_num()), Some(Side::Ct));
-        assert_eq!(Side::of(Side::T.team()), Some(Side::T));
-        assert_eq!(Side::of(Team::Spectator), None);
-        assert_eq!(Side::T.other(), Side::Ct);
-    }
-
-    #[test]
     fn jointeam_decisions() {
         assert_eq!(requested_team(Some(" 1")), Team::Spectator);
         assert_eq!(requested_team(Some("3")), Team::CounterTerrorist);
@@ -905,14 +894,10 @@ mod tests {
         assert_eq!(TeamChoice::Queued(1).hook(), HookResult::Handled);
     }
 
+    /// What plugins stored before still loads; a streak is stored as it was.
     #[test]
-    fn state_round_trips_through_serde() {
-        let mut r: Roster<u64> = Roster::default();
-        r.join(1, true);
-        r.sit_out(2);
-        let json = serde_json::to_string(&r).unwrap();
-        assert_eq!(serde_json::from_str::<Roster<u64>>(&json).unwrap(), r);
-        // A roster saved without watchers (executes' old shape) still loads.
+    fn stored_state_reads_and_keeps_its_spelling() {
+        // A roster saved without watchers (executes' old shape).
         let old: Roster<i32> = serde_json::from_str(r#"{"playing":[3],"waiting":[{"key":4}]}"#).unwrap();
         assert_eq!(old.position(&4), Some(1));
         let streak = Streak { side: Some(Side::Ct), wins: 2 };

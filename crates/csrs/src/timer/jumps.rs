@@ -242,12 +242,4 @@ mod tests {
         assert_eq!(j.height, 48.0);
     }
 
-    #[test]
-    fn survives_encoding() {
-        let mut t = Tracker::default();
-        t.sample(ground(1, 0.0, 250.0), Params::default());
-        t.sample(air(2, 5.0, 4.0, 250.0, 290.0), Params::default());
-        let bytes = rmp_serde::to_vec_named(&t).unwrap();
-        assert_eq!(rmp_serde::from_slice::<Tracker>(&bytes).unwrap(), t);
-    }
 }

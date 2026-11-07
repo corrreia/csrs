@@ -541,8 +541,9 @@ mod tests {
     fn site_html_badge() {
         let h = site_html("b", false, "RETAKE B", "3 vs 4 · <full>", "file://{images}/icons/ui/map_bombzone_{site}.svg");
         assert!(h.starts_with("<img src='file://{images}/icons/ui/map_bombzone_b.svg'"), "{h}");
-        assert!(h.contains("#5fa8ff") && h.contains("RETAKE B") && h.contains("&lt;full&gt;"), "{h}");
+        assert!(h.contains("RETAKE B") && h.contains("&lt;full&gt;"), "{h}");
         assert!(!site_html("a", true, "DEFEND A", "", "").contains("<img"));
+        assert_ne!(site_html("a", true, "A", "", ""), site_html("a", false, "A", "", ""), "defending and retaking in their own colours");
     }
 
     #[test]
@@ -554,7 +555,7 @@ mod tests {
         assert_eq!(site_token("C", SiteRole::Retake), None);
         assert_eq!(site_badge(BadgeStyle::Vanilla, "B", SiteRole::Retake, "Retake B", "x", ""), Badge::Center("#GameUI_Retake_RetakeB".into()));
         assert_eq!(site_badge(BadgeStyle::Vanilla, "C", SiteRole::Retake, "Retake C", "x", ""), Badge::Center("Retake C".into()), "no token: our text");
-        assert!(matches!(site_badge(BadgeStyle::Html, "A", SiteRole::Defend, "Defend A", "", ""), Badge::Html(h) if h.contains("#ff9b26")));
+        assert_eq!(site_badge(BadgeStyle::Html, "A", SiteRole::Defend, "Defend A", "", ""), Badge::Html(site_html("A", true, "Defend A", "", "")), "defending: the defenders' colour");
         assert_eq!(BadgeStyle::parse(" Vanilla "), Some(BadgeStyle::Vanilla));
         assert_eq!(BadgeStyle::parse("html"), Some(BadgeStyle::Html));
         assert_eq!(BadgeStyle::parse("x"), None);

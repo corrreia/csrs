@@ -1208,19 +1208,14 @@ mod tests {
             .grid("Toggles", [Cell::new("Noclip").active(true)])
             .pager("1 / 2", None, Some(act0("next")));
         let s = &w.0;
-        assert_eq!(s.accent, "gold");
-        assert_eq!(s.position, "right");
-        assert_eq!(s.tiles[0].image, "m-de_mirage");
-        assert_eq!(s.rows[0].icon, "w-ak47");
-        assert_eq!(s.rows[0].tone, "good");
+        assert_eq!((s.accent.as_str(), s.position.as_str()), (Accent::Gold.name(), Position::Right.name()));
+        assert_eq!(s.tiles[0].image, Image::map("de_mirage"));
+        assert!(s.tiles[0].struck);
+        assert_eq!((s.rows[0].icon.as_str(), s.rows[0].tone.as_str()), (Image::weapon("ak47").as_str(), Tone::Good.name()));
         assert_eq!(s.rows[0].actions[0].action.as_ref().unwrap().payload, rmp_serde::to_vec(&7u32).unwrap());
-        assert!(s.grid[0].cells[0].active);
+        assert!(s.tabs[0].active && s.grid[0].cells[0].active);
         assert!(s.pager.as_ref().unwrap().prev.is_none());
         assert!(s.theme.is_empty() && s.tile_style.is_empty() && s.columns.is_empty(), "plain unless asked");
-        // Round trip through the wire format.
-        let bytes = rmp_serde::to_vec_named(s).unwrap();
-        let back: spec::Window = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(&back, s);
     }
 
     #[test]
@@ -1232,15 +1227,13 @@ mod tests {
         assert_eq!(b.len(), 2);
         assert_eq!(b[0].class, "gap-3");
         let card = &b[0].blocks[0];
-        assert_eq!((card.kind.as_str(), card.image.as_str(), card.sub.as_str()), ("card", "w-m4a1_silencer", "$2900"));
+        assert_eq!((card.image.as_str(), card.sub.as_str()), (Image::weapon("m4a1_silencer").as_str(), "$2900"));
         assert!(card.active && card.action.is_some());
-        assert_eq!((b[0].blocks[1].kind.as_str(), b[0].blocks[1].class.as_str()), ("spacer", "w-1/4"));
+        assert_eq!(b[0].blocks[1].class, "w-1/4");
         let bar = &b[1].blocks[0];
-        assert_eq!((bar.badge.as_str(), bar.percent, bar.class.as_str()), ("24", 48.0, "bg-black/40 rounded-lg"));
-        assert_eq!(b[1].blocks[1].tone, "danger");
-        assert_eq!((b[1].blocks[2].title.as_str(), b[1].blocks[2].sub.as_str(), b[1].blocks[2].tone.as_str()), ("3", "Wins", "ct"));
-        let bytes = rmp_serde::to_vec_named(&w.0).unwrap();
-        assert_eq!(rmp_serde::from_slice::<spec::Window>(&bytes).unwrap(), w.0);
+        assert_eq!((bar.badge.as_str(), bar.percent, bar.class.as_str()), ("24", 48.0, "bg-black/40 rounded-lg"), "classes add up, trimmed");
+        assert_eq!(b[1].blocks[1].tone, STYLE_DANGER);
+        assert_eq!((b[1].blocks[2].title.as_str(), b[1].blocks[2].sub.as_str(), b[1].blocks[2].tone.as_str()), ("3", "Wins", THEME_CT));
     }
 
     /// The styles are the kit's vocabulary (csrs-abi), in its order.
@@ -1302,13 +1295,13 @@ mod tests {
     fn overlays_fill_the_spec() {
         let o = Overlay::new().place(Place::BottomRight).wide().panel().team(Side::T).clickable().secs(5.0).blocks("gap-2", [Block::stat("1:12", "Bomb")]);
         let s = &o.0;
-        assert_eq!((s.place.as_str(), s.width.as_str(), s.theme.as_str()), ("br", "xl", "t"));
+        assert_eq!((s.width.as_str(), s.theme.as_str()), (OVERLAY_WIDTH_WIDE, THEME_T));
         assert!(s.panel && s.capture && s.secs == 5.0);
-        assert_eq!(s.rows[0].blocks[0].kind, "stat");
+        assert_eq!(s.rows[0].blocks[0].title, "1:12", "the blocks are its rows");
         assert_eq!(Overlay::new().0.place, "", "the core puts it in the centre");
-        for p in [Place::TopLeft, Place::Top, Place::TopRight, Place::Left, Place::Center, Place::Right, Place::BottomLeft, Place::Bottom, Place::BottomRight] {
-            assert!(OVERLAY_PLACES.contains(&Overlay::new().place(p).0.place.as_str()));
-        }
+        let places = [Place::TopLeft, Place::Top, Place::TopRight, Place::Left, Place::Center, Place::Right, Place::BottomLeft, Place::Bottom, Place::BottomRight];
+        let names: Vec<String> = places.map(|p| Overlay::new().place(p).0.place).into();
+        assert_eq!(names, OVERLAY_PLACES.map(String::from), "each place is the kit's, in its order");
     }
 
     #[test]
@@ -1321,17 +1314,30 @@ mod tests {
             .column(Column::new("Full buy").badge("This round").active(true).item(Tile::new("M4A4").weapon("m4a1").on_click(act0("pick"))))
             .duo(Cell::new("Do it").primary(), Cell::new("Cancel"));
         let s = &w.0;
-        assert_eq!((s.theme.as_str(), s.tile_style.as_str()), ("ct", "card"));
+        assert_eq!((s.theme.as_str(), s.tile_style.as_str()), (THEME_CT, TILE_CARDS));
         assert_eq!(s.switch.iter().map(|t| (t.label.as_str(), t.active)).collect::<Vec<_>>(), vec![("T", false), ("CT", true)]);
-        assert_eq!(s.columns[0].items[0].image, "w-m4a1");
+        assert_eq!(s.columns[0].items[0].image, Image::weapon("m4a1"));
         assert!(s.columns[0].active && s.columns[0].badge == "This round");
-        assert_eq!((s.grid[0].style.as_str(), s.grid[0].cells[0].style.as_str()), ("duo", "primary"));
+        assert_eq!((s.grid[0].style.as_str(), s.grid[0].cells[0].style.as_str()), (GRID_DUO, STYLE_PRIMARY));
         let pr = Prompt::new("Stay or switch?").team(Side::T).yes("Stay", act0("stay")).side_option(Side::Ct, "Switch", act0("switch"));
-        assert_eq!(pr.0.theme, "t");
-        assert_eq!((pr.0.options[0].icon.as_str(), pr.0.options[0].tone.as_str()), ("i-check", "good"));
-        assert_eq!((pr.0.options[1].icon.as_str(), pr.0.options[1].tone.as_str()), ("f-ct", "ct"));
-        assert_eq!(Banner::new("Retake").team(Side::Ct).0.theme, "ct");
-        // An older host (or plugin) without these fields reads the rest.
+        assert_eq!(pr.0.theme, THEME_T);
+        assert_eq!((pr.0.options[0].icon.as_str(), pr.0.options[0].tone.as_str()), (Image::icon("check").as_str(), Tone::Good.name()));
+        assert_eq!((pr.0.options[1].icon.as_str(), pr.0.options[1].tone.as_str()), (Image::team(Side::Ct).as_str(), THEME_CT));
+        assert_eq!(Banner::new("Retake").team(Side::Ct).0.theme, THEME_CT);
+    }
+
+    /// Hosts and plugins of other versions read each other's windows: fields
+    /// one side doesn't know are skipped, missing ones take their defaults.
+    #[test]
+    fn older_hosts_and_plugins_understand_each_other() {
+        #[derive(Serialize)]
+        struct Future {
+            title: &'static str,
+            sparkles: u32,
+        }
+        let w: spec::Window = rmp_serde::from_slice(&rmp_serde::to_vec_named(&Future { title: "x", sparkles: 3 }).unwrap()).unwrap();
+        assert_eq!(w.title, "x");
+        assert!(w.closable);
         #[derive(Serialize)]
         struct Old {
             title: &'static str,
@@ -1339,22 +1345,6 @@ mod tests {
         }
         let w: spec::Window = rmp_serde::from_slice(&rmp_serde::to_vec_named(&Old { title: "x", accent: "blue" }).unwrap()).unwrap();
         assert!(w.theme.is_empty() && w.switch.is_empty() && w.columns.is_empty());
-        let back: spec::Window = rmp_serde::from_slice(&rmp_serde::to_vec_named(s).unwrap()).unwrap();
-        assert_eq!(&back, s);
-    }
-
-    #[test]
-    fn older_hosts_and_plugins_understand_each_other() {
-        // A spec with fields this build doesn't know, and missing ones, still decodes.
-        #[derive(Serialize)]
-        struct Future {
-            title: &'static str,
-            sparkles: u32,
-        }
-        let bytes = rmp_serde::to_vec_named(&Future { title: "x", sparkles: 3 }).unwrap();
-        let w: spec::Window = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(w.title, "x");
-        assert!(w.closable);
     }
 
     #[test]

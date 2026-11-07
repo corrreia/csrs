@@ -1642,6 +1642,13 @@ fn host_api(capabilities: Option<&[String]>) -> &'static HostApi {
     api
 }
 
+/// What the SDK (or the core: the shared words) says for `key` in a
+/// language: tests compare against the text table, not its wording.
+#[cfg(test)]
+fn said(language: &str, key: &str, args: &[(&str, &str)]) -> String {
+    crate::i18n::builtin_text(language, key, args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1713,8 +1720,8 @@ mod tests {
             let s: Settings = t.run(|ctx| ctx.config_or_default());
             assert_eq!(s.delay, 5);
         }
-        let warned: Vec<String> = t.logs().into_iter().filter(|l| l.contains("bad settings, using the defaults")).collect();
-        assert_eq!(warned.len(), 1, "{warned:?}");
+        let warned: Vec<String> = t.logs().into_iter().filter(|l| l.starts_with("warning:") && l.contains("soon")).collect();
+        assert_eq!(warned.len(), 1, "once: {:?}", t.logs());
         assert!(warned[0].contains(&t.key()), "names the plugin: {warned:?}");
     }
 
@@ -1728,9 +1735,10 @@ mod tests {
         let load = |t: &TestServer| t.run(|ctx| crate::config::load::<Pool>(ctx, &path).map(|p| p.maps.len()).unwrap());
         assert_eq!(load(&t), 2);
         let once = std::fs::read_to_string(&path).unwrap();
-        for _ in 0..3 {
-            // Each read of an edited file goes through the comment check.
-            std::fs::write(&path, format!("{once}\n")).unwrap();
+        for edit in 1..=3 {
+            // Each edit has its own length, so it is read again whatever the
+            // file system's timestamp granularity, and goes through the comment check.
+            std::fs::write(&path, format!("{once}{}", "\n".repeat(edit))).unwrap();
             assert_eq!(load(&t), 2);
         }
         let after = std::fs::read_to_string(&path).unwrap();
@@ -1772,7 +1780,7 @@ mod tests {
             true
         });
         assert_eq!(t.run(|ctx| crate::modes::take_over(ctx)), Ok(()));
-        assert_eq!(*heard.lock().unwrap(), format!("{} is starting", t.key()));
+        assert_eq!(*heard.lock().unwrap(), said("english", "mode_replaced_by", &[("this", &t.key())]));
     }
 
     #[test]
@@ -1806,16 +1814,17 @@ mod tests {
         assert!(saved.contains("# Seconds before it starts.\ndelay = 30"), "{saved}");
         assert!(changes().is_empty(), "saving changes no value");
 
-        // An edit of the file applies the edited setting (and only it).
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // An edit of the file applies the edited setting (and only it). The
+        // edit changes the file's length, so it is seen whatever the file
+        // system's timestamp granularity.
         t.set_convar(&setting("enabled"), "0");
         changes();
-        std::fs::write(&path, saved.replace("delay = 30", "delay = 12")).unwrap();
+        std::fs::write(&path, saved.replace("delay = 30", "delay = 120")).unwrap();
         t.tick();
         assert_eq!(changes(), ["delay"]);
-        assert_eq!(t.convar(&setting("delay")).as_deref(), Some("12"));
+        assert_eq!(t.convar(&setting("delay")).as_deref(), Some("120"));
         let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
-        assert_eq!((s.delay, s.enabled), (12, false), "the console's enabled=0 stays");
+        assert_eq!((s.delay, s.enabled), (120, false), "the console's enabled=0 stays");
     }
 
     #[test]
@@ -1919,13 +1928,13 @@ mod host_tests {
     fn commands_are_refused_like_on_the_server() {
         let t = TestServer::start();
         let a = t.player("Alice");
-        assert_eq!(t.command(a, "secret x"), ["[csrs] You don't have access to 'secret' (needs test.secret)."]);
+        assert_eq!(t.command(a, "secret x"), [said("english", "command_no_access", &[("name", "secret"), ("permission", "test.secret")])]);
         t.grant(a, "test.*");
-        assert_eq!(t.command(a, "secret"), ["[csrs] usage: secret <what>"]);
+        assert_eq!(t.command(a, "secret"), [said("english", "command_usage", &[("name", "secret"), ("usage", "<what>")])]);
         assert_eq!(t.command(a, "secret x"), ["the secret"]);
         t.deny(a, "test.secret");
         assert_eq!(t.command(a, "secret x").len(), 1, "a denied node beats the wildcard");
-        assert_eq!(t.console("kickme"), ["[csrs] 'kickme' can only be used by players."]);
+        assert_eq!(t.console("kickme"), [said("english", "command_players_only", &[("name", "kickme")])]);
         let b = t.player("Bob");
         t.op(b);
         assert_eq!(t.command(b, "secret x"), ["the secret"]);
@@ -1937,10 +1946,13 @@ mod host_tests {
         let t = TestServer::start();
         let a = t.player("Ana");
         assert_eq!(t.command(a, "double 4"), ["8"]);
-        assert_eq!(t.command(a, "double"), ["error: missing argument <n>"]);
+        let missing = |language| format!("error: {}", said(language, "args_missing", &[("what", "n")]));
+        assert_eq!(t.command(a, "double"), [missing("english")]);
         t.set_language(a, "portuguese");
-        assert_eq!(t.command(a, "double x"), ["error: <n> inválido: 'x'"]);
-        assert_eq!(t.console("double"), ["error: missing argument <n>"], "the console reads English");
+        assert_eq!(t.command(a, "double x"), [format!("error: {}", said("portuguese", "args_invalid", &[("what", "n"), ("value", "x")]))]);
+        assert_eq!(t.command(a, "double"), [missing("portuguese")]);
+        assert_ne!(missing("portuguese"), missing("english"));
+        assert_eq!(t.console("double"), [missing("english")], "the console reads English");
     }
 
     /// A click whose payload doesn't encode is logged where it is made.
@@ -1965,7 +1977,9 @@ mod host_tests {
         let a = t.player("Ana");
         t.set_language(a, "portuguese");
         t.take_printed();
-        assert_eq!(t.chat(a, "!secret x"), ["[csrs] Não tens acesso a 'secret' (precisa de test.secret)."]);
+        let refused = said("portuguese", "command_no_access", &[("name", "secret"), ("permission", "test.secret")]);
+        assert_ne!(refused, said("english", "command_no_access", &[("name", "secret"), ("permission", "test.secret")]));
+        assert_eq!(t.chat(a, "!secret x"), [refused]);
         assert_eq!(t.printed().iter().map(|p| p.dest).collect::<Vec<_>>(), [DEST_CHAT], "typed in chat, answered in chat");
         t.take_printed();
         t.command(a, "secret x");
@@ -1988,7 +2002,7 @@ mod host_tests {
         let t = TestServer::start_with(Some(vec!["server".into()]));
         t.run(|ctx| ctx.server_command("mp_restartgame 1"));
         assert!(t.server_commands().is_empty());
-        assert!(t.logs().iter().any(|l| l.contains("refused server_command") && l.contains("'server_commands'")), "{:?}", t.logs());
+        assert!(t.logs().iter().any(|l| l.contains(CAP_SERVER_COMMANDS)), "logged, naming the capability: {:?}", t.logs());
         assert!(t.run(|ctx| ctx.server().restart(crate::server::When::Now, "x")).is_ok(), "declared");
         assert!(t.run(|ctx| ctx.events().publish("x", &1)).is_err(), "events not declared");
         drop(t);
@@ -2014,7 +2028,14 @@ mod host_tests {
         t.run(|ctx| ctx.store().set("n", "not a number").unwrap());
         assert!(t.run(|ctx| ctx.store().incr("n")).is_err());
         assert_eq!(t.run(|ctx| ctx.store().get::<String>("n")).as_deref(), Some("not a number"));
-        assert_eq!(t.key(), "csrs", "the package folder's name under cargo test");
+    }
+
+    /// Under plain `cargo test` the plugin is the package's folder: its key
+    /// names the convars and files a test looks at.
+    #[test]
+    fn the_key_is_the_package_folder_under_cargo_test() {
+        let t = TestServer::start();
+        assert_eq!(t.key(), "csrs");
         assert_eq!(t.run(|ctx| ctx.key()), t.key());
     }
 
@@ -2122,21 +2143,22 @@ mod helper_tests {
             ctx.tell(ana, "round_full", &[]);
             ctx.tell(bot, "round_full", &[]);
         });
-        assert_eq!(t.printed_to(ana), ["Compra completa"]);
+        assert_eq!(t.printed_to(ana), [said("portuguese", "round_full", &[])]);
         assert!(t.printed_to(bot).is_empty(), "bots get nothing");
         t.take_printed();
         t.run(|ctx| ctx.announce("round_pistol", &[]));
-        assert_eq!((t.printed_to(ana), t.printed_to(bob)), (vec!["Ronda de pistolas".to_string()], vec!["Pistol round".to_string()]));
+        assert_eq!((t.printed_to(ana), t.printed_to(bob)), (vec![said("portuguese", "round_pistol", &[])], vec![said("english", "round_pistol", &[])]));
+        assert_ne!(t.printed_to(ana), t.printed_to(bob), "each in their language");
         assert!(t.printed_to(bot).is_empty());
         t.take_printed();
         t.run(|ctx| ctx.announce_except(ana, "round_force", &[]));
         assert!(t.printed_to(ana).is_empty());
-        assert_eq!(t.printed_to(bob), ["Half buy"]);
+        assert_eq!(t.printed_to(bob), [said("english", "round_force", &[])]);
         t.take_printed();
         t.run(|ctx| ctx.announce_with(None, |p| if p == ana { String::new() } else { format!("hi {}", p.name()) }));
         assert!(t.printed_to(ana).is_empty(), "an empty line isn't sent");
         assert_eq!(t.printed_to(bob), ["hi Bob"]);
-        assert_eq!(t.run(|ctx| ctx.tr("round_full", &[])), "Full buy", "the console reads English");
+        assert_eq!(t.run(|ctx| ctx.tr("round_full", &[])), said("english", "round_full", &[]), "the console reads English");
         t.disconnect(bob);
         t.take_printed();
         t.run(|ctx| ctx.tell(bob, "round_full", &[]));
@@ -2149,7 +2171,7 @@ mod helper_tests {
         let t = TestServer::start();
         t.run(|ctx| ctx.kv().set("helper_tests_text", "text").unwrap());
         assert_eq!(t.run(|ctx| ctx.kv().get::<u32>("helper_tests_text")), None);
-        assert!(t.logs().iter().any(|l| l.contains("stored 'helper_tests_text' is not a u32")), "{:?}", t.logs());
+        assert!(t.logs().iter().any(|l| l.contains("helper_tests_text") && l.contains("u32")), "names the key and the type: {:?}", t.logs());
         assert!(t.run(|ctx| ctx.kv().update("helper_tests_text", |n: &mut u32| *n += 1)).is_err(), "never written over");
     }
 
@@ -2208,12 +2230,12 @@ mod helper_tests {
     fn test_actions_pass_the_gates() {
         let t = TestServer::start();
         let p = t.player("Ana");
-        assert_eq!(t.action(p, "test_hidden_for_players", &[]).message, "'test_hidden_for_players' is not available here");
+        assert_eq!(t.action(p, "test_hidden_for_players", &[]).message, said("english", "action_unavailable", &[("action", "test_hidden_for_players")]));
         assert!(t.console_action("test_hidden_for_players", &[]).ok, "only hidden from players");
         assert!(t.action(p, "test_hidden_in_ui", &[]).ok, "from chat");
         t.mock_export("other", "mode_active", |_: ()| true);
         t.mock_export("other", "mode_busy", |_: ()| true);
-        assert_eq!(t.action(p, "test_start_mode", &[]).message, "other is in progress and can't be stopped now.");
+        assert_eq!(t.action(p, "test_start_mode", &[]).message, said("english", "mode_busy", &[("mode", "other")]));
     }
 
     /// What an action says about its arguments is in the player's language.
@@ -2221,11 +2243,13 @@ mod helper_tests {
     fn argument_errors_are_translated() {
         let t = TestServer::start();
         let p = t.player("Ana");
-        assert_eq!(t.action(p, "test_count_to", &["x"]).message, "<n>: 'x' is not a number");
-        assert_eq!(t.action(p, "test_count_to", &[]).message, "missing <n> (usage: test_count_to <n>)");
+        let not_a_number = |language| said(language, "action_arg_number", &[("value", "x")]);
+        assert!(t.action(p, "test_count_to", &["x"]).message.contains(&not_a_number("english")));
+        assert_eq!(t.action(p, "test_count_to", &[]).message, said("english", "action_arg_missing", &[("param", "n"), ("usage", "test_count_to <n>")]));
         t.set_language(p, "portuguese");
-        assert_eq!(t.action(p, "test_count_to", &["x"]).message, "<n>: 'x' não é um número");
-        assert_eq!(t.console("test_count_to x"), ["<n>: 'x' is not a number"], "English for the console");
+        assert_ne!(not_a_number("portuguese"), not_a_number("english"));
+        assert!(t.action(p, "test_count_to", &["x"]).message.contains(&not_a_number("portuguese")));
+        assert!(t.console("test_count_to x").concat().contains(&not_a_number("english")), "English for the console");
     }
 
     /// A vote is over when its time is up, or once everyone voted and it was
@@ -2260,14 +2284,14 @@ mod helper_tests {
     fn actions_run_in_place_pass_the_gates() {
         let t = TestServer::start();
         let p = t.player("Ana");
-        assert_eq!(t.command(p, "run_in_place test_hidden_in_ui"), ["false ['test_hidden_in_ui' is not available here]"]);
+        assert_eq!(t.command(p, "run_in_place test_hidden_in_ui"), [format!("false [{}]", said("english", "action_unavailable", &[("action", "test_hidden_in_ui")]))]);
         assert_eq!(t.command(p, "run_in_place test_start_mode"), ["true [started]"]);
         t.mock_export("other", "mode_active", |_: ()| true);
         t.mock_export("other", "mode_busy", |_: ()| false);
-        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["false [other is running: start this from the menu, which asks before stopping it.]"], "csrs asks first, in the menu");
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), [format!("false [{}]", said("english", "action_mode_running", &[("mode", "other")]))], "csrs asks first, in the menu");
         t.mock_export("other", "mode_busy", |_: ()| true);
         t.advance(0.1);
-        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["false [other is in progress and can't be stopped now.]"]);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), [format!("false [{}]", said("english", "mode_busy", &[("mode", "other")]))]);
     }
 
     const SPAWNS: MapData = MapData::new("spawns", "test_spawn_cache").note("Bundled ones exist.");
