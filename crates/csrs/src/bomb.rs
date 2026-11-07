@@ -63,6 +63,53 @@ use crate::grenades::GrenadeKind;
 use crate::schema::{CC4, CCSPlayerController, CCSPlayerPawn, CPlantedC4, EntityClass};
 use crate::{Ctx, Player};
 
+/// A bomb site. Stored as "A" / "B".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Site {
+    A,
+    B,
+}
+
+impl Site {
+    pub const ALL: [Site; 2] = [Site::A, Site::B];
+
+    /// From what people type: "a", "B", "siteb"...
+    pub fn parse(s: &str) -> Option<Site> {
+        let s = s.trim().to_ascii_uppercase();
+        match s.trim_start_matches("SITE").trim() {
+            "A" => Some(Site::A),
+            "B" => Some(Site::B),
+            _ => None,
+        }
+    }
+
+    pub fn letter(self) -> &'static str {
+        match self {
+            Site::A => "A",
+            Site::B => "B",
+        }
+    }
+
+    /// The game's number for it (`CPlantedC4.m_nBombSite`, [`spawn_planted`]).
+    pub fn index(self) -> i32 {
+        match self {
+            Site::A => 0,
+            Site::B => 1,
+        }
+    }
+
+    /// The site a `func_bomb_target` is.
+    pub fn of_target(target: crate::schema::CBombTarget) -> Site {
+        if target.is_bomb_site_b() { Site::B } else { Site::A }
+    }
+}
+
+impl std::fmt::Display for Site {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.letter())
+    }
+}
+
 /// Seconds to defuse with a kit.
 pub const DEFUSE_KIT: f32 = 5.0;
 /// Seconds to defuse without one.
@@ -250,7 +297,7 @@ pub fn instant_plant(ctx: &Ctx, p: Player) -> bool {
 /// The bomb timer when `mp_c4timer` can't be read (the game's default).
 pub const DEFAULT_C4_TIMER: f32 = 40.0;
 
-/// Spawns a ticking `planted_c4` at `pos` on bomb site `site` (0 = A, 1 = B),
+/// Spawns a ticking `planted_c4` at `pos` on bomb site `site` ([`Site::index`]),
 /// as if it had just been planted (`mp_c4timer` seconds to go), and tells the
 /// game rules a bomb is planted: a round that starts with the bomb down. The
 /// game's events for it (`bomb_planted`) don't fire. Needs the `entities`
@@ -430,6 +477,15 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sites_read_and_store_as_letters() {
+        assert_eq!(Site::parse(" b "), Some(Site::B));
+        assert_eq!(Site::parse("siteA"), Some(Site::A));
+        assert_eq!(Site::parse("c"), None);
+        assert_eq!((Site::B.letter(), Site::B.index(), Site::A.index()), ("B", 1, 0));
+        assert_eq!(serde_json::to_string(&Site::B).unwrap(), "\"B\"");
+    }
 
     /// Every threat is a projectile the game makes (the incendiary's is the molotov's).
     #[test]

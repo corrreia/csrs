@@ -23,7 +23,9 @@
 //!
 //! /// Another mode is starting: end yours if it isn't busy. True if it's off now.
 //! #[export]
-//! fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> { Ok(stop(ctx, &reason)) }
+//! fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
+//!     Ok(modes::stop(ctx, round_running(ctx), leave, "retakes_off_reason", &reason))
+//! }
 //!
 //! #[action(mode, title = "Start retakes")]
 //! fn retakes(ctx: &mut Ctx) -> Outcome {
@@ -195,4 +197,27 @@ pub fn cancel_reapply(ctx: &Ctx) {
 /// on: leave the mode now, so the server isn't left in it.
 pub fn unloading_while_on(ctx: &Ctx) -> bool {
     !ctx.is_reload() && !ctx.is_shutdown() && is_on(ctx)
+}
+
+/// The usual `mode_stop` (another mode is starting): true when this
+/// plugin's mode is off. While `busy` it stays on (false); otherwise `leave`
+/// ends it and everyone is told why: `off_key` with `{reason}` (what the
+/// starting mode sent, already in words).
+///
+/// ```ignore
+/// #[export]
+/// fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
+///     Ok(modes::stop(ctx, round_running(ctx), leave, "dm_off_reason", &reason))
+/// }
+/// ```
+pub fn stop(ctx: &Ctx, busy: bool, leave: impl FnOnce(&Ctx), off_key: &str, reason: &str) -> bool {
+    if !is_on(ctx) {
+        return true;
+    }
+    if busy {
+        return false;
+    }
+    leave(ctx);
+    ctx.announce(off_key, &[("reason", reason.trim())]);
+    true
 }

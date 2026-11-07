@@ -488,7 +488,8 @@ minutes), `Option<T>` (optional). `#[param(...)]`: `title`, `desc`,
 `default`, `choices = "a,b"` (only those), `presets = "a,b"` (suggestions),
 `min`, `max`. Action options: `group`, `permission`, `image`, `confirm`
 (`{param}` placeholders), `danger`, `aliases`, `hidden = "ui,api,chat,console"`,
-`order`, `player_only`, `title`, `summary` (default: the doc comment),
+`order`, `player_only` (csrs refuses the console; the action takes its
+player with `ctx.caller().player_only()`), `title`, `summary` (default: the doc comment),
 `when = "fn"` (`fn(&Ctx) -> bool`: shown in the UI/API only while true, e.g. a
 feature switched off in config). `min`/`max` are enforced on every surface.
 `csrs::action::surface()` tells an action where it was run from (`console`,
@@ -550,7 +551,8 @@ tile there. That keeps it small however many plugins are loaded.
   Stop it and switch to Match?" as a page in the UI, the same command again
   within 15 s in chat or the console, `"replace": true` in the API (409
   otherwise); a busy mode refuses. No plugin needs to know which other modes
-  are installed. `csrs::modes::take_over` is for starts that aren't an action
+  are installed. `csrs::modes::stop` is the usual `mode_stop` (stays on while
+  busy, otherwise leaves and tells everyone why). `csrs::modes::take_over` is for starts that aren't an action
   (a mode starting by itself on its maps), `csrs::modes::active` tells which
   mode runs.
 - **Commands a mode shares with others.** Several plugins may have the same
@@ -664,6 +666,7 @@ files override them). Chat text accepts colour tags: `"{green}+100{default} coin
 ```rust
 ctx.create_convar("slay_max", ConVarKind::Int, 3, "max slays per round")?;   // in #[on_load]
 let max: i32 = ctx.convar_as("slay_max").unwrap_or(3);
+let tv = ctx.convar_on("tv_enable");                 // a non-zero number, or true / yes / on
 ctx.set_convar("mp_roundtime", 2.5);
 player.replicate_convar("sv_cheats", "1");           // only that client
 
@@ -729,7 +732,7 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 | `csrs::stats` | kills, deaths, headshots and streaks for a session (`Session` in kv, by `teams::stable_key`, with a leaderboard), `milestone` streaks, and the numbers shown from them computed one way: `hs_percent` (rounded), `kd` / `kd_text` |
 | `csrs::weapons` | every CS2 weapon and item (class, item definition, title, category, clip and reserve, side, price), the names people type, giving a whole `Loadout`, ammo refills, per-player weapon `Prefs`, a weapon's UI picture (`picture`); `weapons::alloc` hands out pistol / half (force) / full-buy rounds from a `Table` (a primary and a pistol list per side and round type, sniper rifles per team, armour, grenades, kits) and the players' choices (`default_utility` for those who chose none, `effective_sniper`) |
 | `csrs::guns` | the shared `!guns` menu for modes that hand out loadouts by round type (retakes, executes): a profile per side and round type plus a sniper choice, as a UI kit window of blocks in the side's look (the loadout: a column of small weapon cards per round type, the gear line, the sniper switch, a T / CT switch; a weapon opens its picker of weapon cards, four a row) with chat menus as the fallback; `weapon_line` is a card's "$2700 · Rifle"; on round types with money (`Tier::money`) a utility screen per round type (armour, kit, Zeus, grenades bought with the money left after the weapons: `weapons::alloc::buy`, the same function the allocator uses), `zeus` for `!zeus`; `SideTier::team_grenades` caps a side's grenades in all; `set_by_name` for `!gun <weapon> [t\|ct]`, `sniper` for `!awp`, `weapon_choices` for the `!gun` form. It offers exactly the `Table` the allocator uses. Its text is built in (en, pt); a plugin's `lang/` overrides any `guns_*` key. The plugin names one `#[handler]` that calls `guns::click` |
-| `csrs::bomb` | instant defuse and instant plant; `spawn_planted` for a round that starts with the bomb down; the site badge at the start of a round: `show_site` with `BadgeStyle::Overlay` (the default) shows `site_overlay`, the UI kit's overlay at the top of the screen (the site's letter big in the side's look, the plugin's title and line; the vanilla text for players without the kit); `BadgeStyle::Vanilla` sends the game's own localized "Retake Site A!" / "Defend Site A!" (`site_token`: a `#token` centre print the client translates), or `BadgeStyle::Html` draws the bombsite picture with the plugin's text |
+| `csrs::bomb` | `Site` (A / B: `parse` what people type, `letter`, the game's `index`, `of_target` for a `func_bomb_target`); instant defuse and instant plant; `spawn_planted` for a round that starts with the bomb down; the site badge at the start of a round: `show_site` with `BadgeStyle::Overlay` (the default) shows `site_overlay`, the UI kit's overlay at the top of the screen (the site's letter big in the side's look, the plugin's title and line; the vanilla text for players without the kit); `BadgeStyle::Vanilla` sends the game's own localized "Retake Site A!" / "Defend Site A!" (`site_token`: a `#token` centre print the client translates), or `BadgeStyle::Html` draws the bombsite picture with the plugin's text |
 | `csrs::bombmode` | the round flow the bomb modes share (retakes, executes): a `Lineup` of who plays and who waits (by `teams::stable_key`, kept across map changes), `next_round` for `round_prestart` (the queue fills the seats, the teams rotate, everyone is moved), `join_team` for the mode's `jointeam` listener, `round_ended`, the round's points the rotation ranks by; `setup_delay` after `round_start`, `alive_sides`, `equip` (each player's choices from a `weapons::alloc::Table`), `show_badges` (the site badge per side) |
 | `csrs::spawns` | spawn points (`Spot` with team, group and tags), the map's own spawns (`competitive_spawns`: where the game puts a 5v5 team), a per-map spawn file admins edit (through `csrs::mapfile`), picking (nearest, spread out, away from enemies and out of sight, clusters), editor markers |
 | `csrs::teams` | a player's `stable_key` (SteamID, or one per slot for bots: `is_slot_key`), who plays and who waits (`Roster` with priority places), T:CT ratios, rotating teams after a round (promote the winners, scramble after a streak), moving players, refusing manual team joins |

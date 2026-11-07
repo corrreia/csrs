@@ -579,6 +579,10 @@ impl Player {
     pub fn steamid(&self) -> u64 {
         unsafe { (host().player_steamid)(self.slot) }
     }
+    /// The Steam account id: the low 32 bits of the SteamID64 (`[U:1:<id>]`).
+    pub fn account_id(&self) -> u32 {
+        self.steamid() as u32
+    }
     pub fn is_bot(&self) -> bool {
         unsafe { (host().player_is_bot)(self.slot) }
     }
@@ -762,6 +766,11 @@ impl Caller {
             Caller::Console => None,
         }
     }
+    /// The player running a `player_only` action (csrs refuses those to the
+    /// console before they run). Panics anywhere else without a player.
+    pub fn player_only(&self) -> Player {
+        self.player().expect("Caller::player_only outside a player_only action")
+    }
     pub fn has_permission(&self, node: &str) -> bool {
         match self {
             Caller::Console => true,
@@ -897,6 +906,26 @@ fn decode_reply<T: DeserializeOwned + Default>(what: &str, bytes: &[u8]) -> T {
         private::warn_once(&format!("{what} from the host don't decode: {e}"));
         T::default()
     })
+}
+
+/// [`Ctx::convar_on`] for a value.
+fn convar_value_on(v: &str) -> bool {
+    let v = v.trim().trim_matches('"').trim().to_ascii_lowercase();
+    match v.parse::<f64>() {
+        Ok(n) => n != 0.0,
+        Err(_) => matches!(v.as_str(), "true" | "yes" | "on"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn convar_values_that_are_on() {
+    for on in ["1", "2", "0.5", "true", "\"True\"", "yes", "on"] {
+        assert!(convar_value_on(on), "{on}");
+    }
+    for off in ["0", "0.0", "false", "no", "off", ""] {
+        assert!(!convar_value_on(off), "{off}");
+    }
 }
 
 /// Handle for sending work back to the game thread from background threads.
@@ -1134,6 +1163,10 @@ impl<'a> Ctx<'a> {
     /// Parsed value of any convar.
     pub fn convar_as<T: std::str::FromStr>(&self, name: &str) -> Option<T> {
         self.convar(name)?.trim().parse().ok()
+    }
+    /// Whether a convar is on: a non-zero number, or "true" / "yes" / "on".
+    pub fn convar_on(&self, name: &str) -> bool {
+        self.convar(name).is_some_and(|v| convar_value_on(&v))
     }
     pub fn set_convar(&self, name: &str, value: impl std::fmt::Display) -> bool {
         config::convars_changed();
