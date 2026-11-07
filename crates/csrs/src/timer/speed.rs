@@ -30,7 +30,7 @@ const K_STATS: &str = "speedo_stats";
 
 /// Horizontal speed (units per second) of a velocity.
 pub fn horizontal(v: Vector) -> f32 {
-    (v.x * v.x + v.y * v.y).sqrt()
+    v.horizontal()
 }
 
 /// `v` with its horizontal part scaled down to `cap` (vertical speed kept),

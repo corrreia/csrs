@@ -188,7 +188,7 @@ pub fn threat_near(ctx: &Ctx, pos: Vector, rules: &Rules) -> bool {
         return true;
     }
     rules.fire_radius > 0.0
-        && ctx.entities_by_class("inferno").into_iter().filter_map(|e| e.origin()).any(|o| Vector::new(o.x - pos.x, o.y - pos.y, o.z - pos.z).length() <= rules.fire_radius)
+        && ctx.entities_by_class("inferno").into_iter().filter_map(|e| e.origin()).any(|o| o.distance(pos) <= rules.fire_radius)
 }
 
 /// Queues `handler` for the next frame, where it calls [`check_defuse`]
@@ -335,7 +335,7 @@ pub fn site_badge(style: BadgeStyle, site: &str, role: SiteRole, title: &str, su
 #[allow(clippy::too_many_arguments)]
 pub fn show_site(p: crate::Player, style: BadgeStyle, site: &str, role: SiteRole, title: &str, sub: &str, image: &str, secs: i32) {
     if style == BadgeStyle::Overlay && crate::ui::enabled(p) {
-        site_overlay(site, crate::teams::side_of(p), title, sub).secs(secs.max(1) as f32).show(p);
+        site_overlay(site, p.side(), title, sub).secs(secs.max(1) as f32).show(p);
         return;
     }
     match site_badge(style, site, role, title, sub, image) {
@@ -349,8 +349,8 @@ pub fn show_site(p: crate::Player, style: BadgeStyle, site: &str, role: SiteRole
 /// The site at the top of the screen, in the UI kit: the letter big in the
 /// side's colour beside `title` ("Retake B") and `sub` (the round type, the
 /// players), on the side's look (`side`: the player's side, `None` watching).
-pub fn site_overlay(site: &str, side: Option<crate::teams::Side>, title: &str, sub: &str) -> crate::ui::Overlay {
-    use crate::teams::Side;
+pub fn site_overlay(site: &str, side: Option<crate::side::Side>, title: &str, sub: &str) -> crate::ui::Overlay {
+    use crate::side::Side;
     use crate::ui::{Block, Overlay, Place, Width};
     let letter = site.trim().to_ascii_uppercase();
     let colour = match side {

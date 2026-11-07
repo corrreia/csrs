@@ -50,7 +50,7 @@ pub const MODES: &str = FOLDER_MODES;
 use csrs_abi::ui::{self as spec, *};
 use serde::Serialize;
 
-use crate::teams::Side;
+use crate::side::Side;
 use crate::{Player, host, private};
 
 /// An action for a click: runs `#[handler] fn <handler>(ctx, payload)`.

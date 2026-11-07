@@ -465,7 +465,7 @@ fn act(g: &Guns, c: Click) -> ui::Action {
 
 /// Opens the menu on the player's own side (T if watching) and this round's type.
 pub fn open(ctx: &Ctx, p: Player, g: &Guns) {
-    let v = View { open: true, side: Some(crate::teams::side_of(p).unwrap_or(Side::T)), round: Some(first_round(g)), ..View::default() };
+    let v = View { open: true, side: Some(p.side().unwrap_or(Side::T)), round: Some(first_round(g)), ..View::default() };
     save_view(g, p, &v);
     show(ctx, p, g, &v);
 }

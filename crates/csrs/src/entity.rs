@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use csrs_abi::Str;
 
 use crate::private::{self, host};
+pub use crate::side::Team;
 
 /// Schema offsets resolved at runtime by name, cached per plugin load.
 static OFFSETS: Mutex<Option<HashMap<(String, String), i32>>> = Mutex::new(None);
@@ -54,6 +55,44 @@ impl Vector {
     }
     pub fn length(&self) -> f32 {
         (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
+    }
+    /// Length on the ground plane (z left out): a horizontal speed.
+    pub fn horizontal(&self) -> f32 {
+        self.x.hypot(self.y)
+    }
+    /// Straight-line distance to `to`.
+    pub fn distance(&self, to: Vector) -> f32 {
+        (*self - to).length()
+    }
+    /// Squared distance to `to` (cheaper, for comparisons).
+    pub fn distance2(&self, to: Vector) -> f32 {
+        let d = *self - to;
+        d.x * d.x + d.y * d.y + d.z * d.z
+    }
+    /// Distance to `to` on the ground plane.
+    pub fn horizontal_distance(&self, to: Vector) -> f32 {
+        (*self - to).horizontal()
+    }
+}
+
+impl std::ops::Add for Vector {
+    type Output = Vector;
+    fn add(self, o: Vector) -> Vector {
+        Vector::new(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+}
+
+impl std::ops::Sub for Vector {
+    type Output = Vector;
+    fn sub(self, o: Vector) -> Vector {
+        Vector::new(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+}
+
+impl std::ops::Mul<f32> for Vector {
+    type Output = Vector;
+    fn mul(self, k: f32) -> Vector {
+        Vector::new(self.x * k, self.y * k, self.z * k)
     }
 }
 
@@ -273,33 +312,6 @@ impl Entity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Team {
-    None = 0,
-    Spectator = 1,
-    Terrorist = 2,
-    CounterTerrorist = 3,
-}
-
-impl Team {
-    pub fn from_num(n: u8) -> Team {
-        match n {
-            1 => Team::Spectator,
-            2 => Team::Terrorist,
-            3 => Team::CounterTerrorist,
-            _ => Team::None,
-        }
-    }
-    pub fn short_name(&self) -> &'static str {
-        match self {
-            Team::None => "none",
-            Team::Spectator => "spec",
-            Team::Terrorist => "t",
-            Team::CounterTerrorist => "ct",
-        }
-    }
-}
-
 /// `CCSPlayerController`: the persistent per-slot player entity.
 #[derive(Debug, Clone, Copy)]
 pub struct Controller(pub Entity);
@@ -312,6 +324,11 @@ impl std::ops::Deref for Controller {
 }
 
 impl Controller {
+    /// The player of this controller (its entity index is the slot + 1).
+    pub fn player(&self) -> Option<crate::Player> {
+        let slot = self.index() - 1;
+        (0..csrs_abi::MAX_PLAYERS as i32).contains(&slot).then(|| crate::Player::from_slot(slot))
+    }
     pub fn player_name(&self) -> String {
         self.0.get_string("CBasePlayerController", "m_iszPlayerName", 128).unwrap_or_default()
     }
@@ -379,6 +396,10 @@ impl Pawn {
     pub fn controller(&self) -> Option<Controller> {
         self.0.get_handle("CBasePlayerPawn", "m_hController").map(Controller)
     }
+    /// The player controlling this pawn.
+    pub fn player(&self) -> Option<crate::Player> {
+        self.controller()?.player()
+    }
     fn item_services(&self) -> Option<Entity> {
         self.0.get_ptr("CBasePlayerPawn", "m_pItemServices").map(Entity::from_ptr)
     }
@@ -425,5 +446,21 @@ pub(crate) fn gamedata_fn(name: &str) -> Option<*mut c_void> {
         None
     } else {
         Some(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Vector;
+
+    #[test]
+    fn vector_maths() {
+        let (a, b) = (Vector::new(1.0, 2.0, 3.0), Vector::new(4.0, 6.0, 15.0));
+        assert_eq!(a.distance(b), 13.0);
+        assert_eq!(a.distance2(b), 169.0);
+        assert_eq!(a.horizontal_distance(b), 5.0);
+        assert_eq!(Vector::new(3.0, 4.0, 100.0).horizontal(), 5.0);
+        assert_eq!(a + b - b, a);
+        assert_eq!(a * 2.0, Vector::new(2.0, 4.0, 6.0));
     }
 }

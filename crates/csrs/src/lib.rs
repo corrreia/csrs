@@ -37,8 +37,10 @@ pub mod maps;
 pub mod menu;
 pub mod rng;
 pub mod modes;
+pub mod pawns;
 pub mod schema;
 pub mod server;
+pub mod side;
 pub mod spawns;
 pub mod teams;
 pub mod time;
@@ -75,7 +77,8 @@ pub use files::Files;
 pub use menu::{Menu, MenuStyle};
 /// Plugin manifests: capabilities, dependencies, `PluginStatus` (see `Ctx::plugins`).
 pub use csrs_abi::manifest;
-pub use entity::{Controller, Entity, Pawn, Team, Vector};
+pub use entity::{Controller, Entity, Pawn, Vector};
+pub use side::{Side, Team};
 pub use serde;
 
 pub mod prelude {
@@ -209,20 +212,21 @@ impl Damage {
     }
     /// The victim as a player, if it is a player pawn.
     pub fn victim_player(&self) -> Option<Player> {
-        Pawn(self.victim).controller().map(|c| Player::from_slot(c.index() - 1))
+        player_pawn(self.victim)?.player()
     }
     /// The attacker as a player, if it is a player pawn.
     pub fn attacker_player(&self) -> Option<Player> {
-        let a = self.attacker()?;
-        if a.classname() != "player" {
-            return None;
-        }
-        Pawn(a).controller().map(|c| Player::from_slot(c.index() - 1))
+        player_pawn(self.attacker()?)?.player()
     }
     /// Raw `CTakeDamageInfo*` (see `schema::CTakeDamageInfo` for every field).
     pub fn info_ptr(&self) -> *mut c_void {
         self.info
     }
+}
+
+/// `e` as a pawn if it is a player's.
+fn player_pawn(e: Entity) -> Option<Pawn> {
+    (e.classname() == "player").then_some(Pawn(e))
 }
 
 /// An entity output about to fire (`#[entity_output]`).
@@ -603,6 +607,10 @@ impl Player {
     }
     pub fn team(&self) -> Team {
         self.controller().map(|c| c.team()).unwrap_or(Team::None)
+    }
+    /// The side the player plays on (spectators: none).
+    pub fn side(&self) -> Option<Side> {
+        Side::of(self.team())
     }
     /// Chat message; `{green}`-style colour tags are applied.
     pub fn print_chat(&self, msg: impl AsRef<str>) {

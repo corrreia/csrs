@@ -60,85 +60,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::rng::Rng;
+pub use crate::side::Side;
 use crate::{Ctx, HookResult, Player, Team};
 
 // ---------------------------------------------------------------------------
-// Sides and ratios
+// Ratios
 // ---------------------------------------------------------------------------
-
-/// A playing side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    /// Terrorists (team 2).
-    T,
-    /// Counter-terrorists (team 3).
-    Ct,
-}
-
-impl Side {
-    /// Both sides, T first.
-    pub const BOTH: [Side; 2] = [Side::T, Side::Ct];
-
-    /// The game's team number (2 = T, 3 = CT).
-    pub fn team_num(self) -> u8 {
-        match self {
-            Side::T => 2,
-            Side::Ct => 3,
-        }
-    }
-
-    /// The side of a team number (2 or 3; anything else is no side).
-    pub fn from_team_num(n: u8) -> Option<Side> {
-        match n {
-            2 => Some(Side::T),
-            3 => Some(Side::Ct),
-            _ => None,
-        }
-    }
-
-    /// The SDK's [`Team`] of this side.
-    pub fn team(self) -> Team {
-        match self {
-            Side::T => Team::Terrorist,
-            Side::Ct => Team::CounterTerrorist,
-        }
-    }
-
-    /// The side of a [`Team`] (spectators and none: no side).
-    pub fn of(team: Team) -> Option<Side> {
-        match team {
-            Team::Terrorist => Some(Side::T),
-            Team::CounterTerrorist => Some(Side::Ct),
-            _ => None,
-        }
-    }
-
-    /// "t" / "ct" (also accepts "terrorist", "counterterrorist", "2", "3").
-    pub fn parse(raw: &str) -> Option<Side> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "t" | "tr" | "terrorist" | "terrorists" | "2" => Some(Side::T),
-            "ct" | "counterterrorist" | "counter-terrorist" | "counterterrorists" | "counter-terrorists" | "3" => Some(Side::Ct),
-            _ => None,
-        }
-    }
-
-    /// "t" or "ct".
-    pub fn short(self) -> &'static str {
-        match self {
-            Side::T => "t",
-            Side::Ct => "ct",
-        }
-    }
-
-    /// The opposite side.
-    pub fn other(self) -> Side {
-        match self {
-            Side::T => Side::Ct,
-            Side::Ct => Side::T,
-        }
-    }
-}
 
 /// T:CT ratio, as two weights (4:5 = 4 T and 5 CT with 9 players).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -585,9 +512,9 @@ pub fn stable_key(p: Player) -> u64 {
     }
 }
 
-/// The player's side (spectators: none).
+/// The player's side (spectators: none); [`Player::side`].
 pub fn side_of(p: Player) -> Option<Side> {
-    Side::of(p.team())
+    p.side()
 }
 
 /// Moves a player to `side`: a switch (no death) from the other side, a join

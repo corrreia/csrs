@@ -589,9 +589,7 @@ pub fn thrower(projectile: Entity) -> Option<Player> {
 }
 
 fn player_of(proj: CBaseCSGrenadeProjectile) -> Option<Player> {
-    let ctrl = crate::entity::Pawn::from(proj.thrower()?).controller()?;
-    let slot = ctrl.index() - 1;
-    (0..64).contains(&slot).then(|| Player::from_slot(slot))
+    crate::entity::Pawn::from(proj.thrower()?).player()
 }
 
 #[cfg(test)]

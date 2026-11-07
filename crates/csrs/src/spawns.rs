@@ -56,7 +56,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::entity::{Entity, Team, Vector};
+use crate::entity::{Entity, Vector};
+use crate::side::{Side, Team};
 use crate::files::Files;
 use crate::rng::Rng;
 use crate::schema::{CBaseEntity, CBeam, Color, EntityClass, SpawnPoint};
@@ -78,7 +79,8 @@ pub const CHEST_HEIGHT: f32 = 48.0;
 // Spots
 // ---------------------------------------------------------------------------
 
-/// Which team a spot is for. Written `t`, `ct` or `any` (any case) in files.
+/// Which side a spot is for: a [`Side`] or any. Written `t`, `ct` or `any`
+/// (any case) in files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SpotTeam {
     /// Both teams (and the default).
@@ -91,42 +93,52 @@ pub enum SpotTeam {
 }
 
 impl SpotTeam {
-    /// `t`, `ct`, `any` (also `terrorist`, `counterterrorist`, `both`, and ""
-    /// for any), in any case.
+    /// `t`, `ct` (any name of [`Side::parse`]) or `any` (also `both`, `all`
+    /// and ""), in any case.
     pub fn parse(s: &str) -> Option<SpotTeam> {
         match s.trim().to_ascii_lowercase().as_str() {
             "" | "any" | "both" | "all" => Some(SpotTeam::Any),
-            "t" | "tt" | "terrorist" | "terrorists" => Some(SpotTeam::T),
-            "ct" | "counterterrorist" | "counter-terrorist" | "counterterrorists" | "counter-terrorists" => Some(SpotTeam::Ct),
-            _ => None,
+            other => Side::parse(other).map(SpotTeam::from),
         }
     }
 
     /// `"t"`, `"ct"` or `"any"`.
     pub fn as_str(self) -> &'static str {
+        self.side().map_or("any", Side::short)
+    }
+
+    /// The side it is for (any: none).
+    pub fn side(self) -> Option<Side> {
         match self {
-            SpotTeam::Any => "any",
-            SpotTeam::T => "t",
-            SpotTeam::Ct => "ct",
+            SpotTeam::Any => None,
+            SpotTeam::T => Some(Side::T),
+            SpotTeam::Ct => Some(Side::Ct),
         }
     }
 
     /// The spot team of a game team (spectators and none: any).
     pub fn of(team: Team) -> SpotTeam {
-        match team {
-            Team::Terrorist => SpotTeam::T,
-            Team::CounterTerrorist => SpotTeam::Ct,
-            _ => SpotTeam::Any,
-        }
+        Side::of(team).into()
     }
 
     /// Whether someone of `team` may use it: its own team, or any.
     pub fn fits(self, team: Team) -> bool {
-        match self {
-            SpotTeam::Any => true,
-            SpotTeam::T => team == Team::Terrorist,
-            SpotTeam::Ct => team == Team::CounterTerrorist,
+        self.side().is_none_or(|s| s.team() == team)
+    }
+}
+
+impl From<Side> for SpotTeam {
+    fn from(side: Side) -> SpotTeam {
+        match side {
+            Side::T => SpotTeam::T,
+            Side::Ct => SpotTeam::Ct,
         }
+    }
+}
+
+impl From<Option<Side>> for SpotTeam {
+    fn from(side: Option<Side>) -> SpotTeam {
+        side.map_or(SpotTeam::Any, SpotTeam::from)
     }
 }
 
@@ -227,13 +239,12 @@ impl Spot {
 
     /// Distance to a point, in units.
     pub fn distance(&self, to: Vector) -> f32 {
-        dist(self.pos, to)
+        self.pos.distance(to)
     }
 
     /// Squared distance to a point (cheaper, for comparisons).
     pub fn distance2(&self, to: Vector) -> f32 {
-        let (dx, dy, dz) = (self.pos.x - to.x, self.pos.y - to.y, self.pos.z - to.z);
-        dx * dx + dy * dy + dz * dz
+        self.pos.distance2(to)
     }
 }
 
@@ -339,9 +350,9 @@ impl TryFrom<RawSpot> for Spot {
     }
 }
 
-/// Straight-line distance between two points.
+/// Straight-line distance between two points ([`Vector::distance`]).
 pub fn dist(a: Vector, b: Vector) -> f32 {
-    Vector::new(a.x - b.x, a.y - b.y, a.z - b.z).length()
+    a.distance(b)
 }
 
 // ---------------------------------------------------------------------------

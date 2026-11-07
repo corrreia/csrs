@@ -92,10 +92,7 @@ pub fn secs_to_ticks(secs: f64) -> i64 {
     (secs * TICK_RATE as f64).round() as i64
 }
 
-/// Unix seconds now (when a record was set).
-pub fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
+pub use crate::time::unix_now;
 
 pub(crate) use crate::maps::{safe_key, safe_name as safe_map};
 

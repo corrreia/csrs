@@ -57,8 +57,7 @@ use crate::{Ctx, Entity, Player};
 // Sides and categories
 // ---------------------------------------------------------------------------
 
-/// A playing side (`"t"` / `"ct"`): the same type as [`crate::teams::Side`].
-pub use crate::teams::Side;
+pub use crate::side::Side;
 
 /// What kind of weapon or item it is. Serialized lowercase (`"rifle"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1195,7 +1194,7 @@ impl Prefs {
     }
 
     fn utility_key(side: Side, rt: alloc::RoundType) -> String {
-        format!("{}_{}", if side == Side::T { "t" } else { "ct" }, rt.name())
+        format!("{}_{}", side.short(), rt.name())
     }
 
     /// The utility chosen for a side and round type (`None`: the round's own).
