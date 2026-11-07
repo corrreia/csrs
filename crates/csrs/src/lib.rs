@@ -260,6 +260,9 @@ pub struct Transmit {
     pub(crate) list: *const TransmitList,
 }
 
+/// Entity indexes a transmit bit set covers (`CBitVec<16384>`, see `TransmitList`).
+const TRANSMIT_ENTITIES: i32 = 16384;
+
 /// One player's visibility set for this tick.
 pub struct Visibility {
     pub player: Player,
@@ -268,19 +271,19 @@ pub struct Visibility {
 
 impl Visibility {
     pub fn is_visible(&self, entity_index: i32) -> bool {
-        if !(0..16384).contains(&entity_index) {
+        if !(0..TRANSMIT_ENTITIES).contains(&entity_index) {
             return false;
         }
         unsafe { *self.bits.add((entity_index >> 5) as usize) & (1 << (entity_index & 31)) != 0 }
     }
     /// Hide an entity (by index) from this player for this tick.
     pub fn hide(&self, entity_index: i32) {
-        if (0..16384).contains(&entity_index) {
+        if (0..TRANSMIT_ENTITIES).contains(&entity_index) {
             unsafe { *self.bits.add((entity_index >> 5) as usize) &= !(1u32 << (entity_index & 31)) }
         }
     }
     pub fn show(&self, entity_index: i32) {
-        if (0..16384).contains(&entity_index) {
+        if (0..TRANSMIT_ENTITIES).contains(&entity_index) {
             unsafe { *self.bits.add((entity_index >> 5) as usize) |= 1u32 << (entity_index & 31) }
         }
     }

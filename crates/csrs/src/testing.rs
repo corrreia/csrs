@@ -196,7 +196,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(g.as_mut().expect("csrs::testing: no TestServer is running"))
 }
 
-const TICK: f64 = 1.0 / 64.0;
+const TICK: f64 = 1.0 / crate::timer::TICK_RATE as f64;
 
 /// The fake server. Dropping it unloads the plugin (runs `#[on_unload]`).
 pub struct TestServer {

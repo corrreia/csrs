@@ -962,6 +962,25 @@ pub struct Utility {
     pub grenades: Vec<String>,
 }
 
+/// The field of [`Prefs`] for a (side, round-type slot), borrowed with `$borrow`.
+macro_rules! slot_field {
+    ($prefs:expr, $side:expr, $slot:expr, $($borrow:tt)+) => {{
+        use alloc::GunSlot::*;
+        match ($side, $slot) {
+            (Side::T, PistolRound) => $($borrow)+ $prefs.pistol_t,
+            (Side::Ct, PistolRound) => $($borrow)+ $prefs.pistol_ct,
+            (Side::T, Force) => $($borrow)+ $prefs.force_t,
+            (Side::Ct, Force) => $($borrow)+ $prefs.force_ct,
+            (Side::T, Full) => $($borrow)+ $prefs.full_t,
+            (Side::Ct, Full) => $($borrow)+ $prefs.full_ct,
+            (Side::T, ForcePistol) => $($borrow)+ $prefs.force_pistol_t,
+            (Side::Ct, ForcePistol) => $($borrow)+ $prefs.force_pistol_ct,
+            (Side::T, FullPistol) => $($borrow)+ $prefs.full_pistol_t,
+            (Side::Ct, FullPistol) => $($borrow)+ $prefs.full_pistol_ct,
+        }
+    }};
+}
+
 /// A player's remembered weapons. A choice is a weapon name or `""` /
 /// [`RANDOM`] (no particular one); a per-side choice overrides the any-side
 /// one. Plugins without sides use `None` as the side.
@@ -1156,36 +1175,11 @@ impl Prefs {
 
     /// Sets the weapon of a round-type slot on `side` ([`RANDOM`] or `""`: no preference).
     pub fn set_gun(&mut self, side: Side, slot: alloc::GunSlot, weapon: impl Into<String>) {
-        use alloc::GunSlot::*;
-        let field = match (side, slot) {
-            (Side::T, PistolRound) => &mut self.pistol_t,
-            (Side::Ct, PistolRound) => &mut self.pistol_ct,
-            (Side::T, Force) => &mut self.force_t,
-            (Side::Ct, Force) => &mut self.force_ct,
-            (Side::T, Full) => &mut self.full_t,
-            (Side::Ct, Full) => &mut self.full_ct,
-            (Side::T, ForcePistol) => &mut self.force_pistol_t,
-            (Side::Ct, ForcePistol) => &mut self.force_pistol_ct,
-            (Side::T, FullPistol) => &mut self.full_pistol_t,
-            (Side::Ct, FullPistol) => &mut self.full_pistol_ct,
-        };
-        *field = weapon.into();
+        *slot_field!(self, side, slot, &mut) = weapon.into();
     }
 
     fn slot_field(&self, side: Side, slot: alloc::GunSlot) -> &str {
-        use alloc::GunSlot::*;
-        match (side, slot) {
-            (Side::T, PistolRound) => &self.pistol_t,
-            (Side::Ct, PistolRound) => &self.pistol_ct,
-            (Side::T, Force) => &self.force_t,
-            (Side::Ct, Force) => &self.force_ct,
-            (Side::T, Full) => &self.full_t,
-            (Side::Ct, Full) => &self.full_ct,
-            (Side::T, ForcePistol) => &self.force_pistol_t,
-            (Side::Ct, ForcePistol) => &self.force_pistol_ct,
-            (Side::T, FullPistol) => &self.full_pistol_t,
-            (Side::Ct, FullPistol) => &self.full_pistol_ct,
-        }
+        slot_field!(self, side, slot, &)
     }
 
     /// The sniper rifle wanted (an older record's `awp: true` is the AWP).
@@ -1704,11 +1698,8 @@ pub mod alloc {
     pub fn allocate(table: &Table, rt: RoundType, seats: &[Seat], rng: &mut Rng) -> Vec<(u64, Loadout)> {
         let tier = table.tier(rt);
         let snipers = choose_snipers(table, tier, seats, rng);
-        let (primary_slot, pistol_slot) = match rt {
-            RoundType::Pistol => (None, GunSlot::PistolRound),
-            RoundType::Force => (Some(GunSlot::Force), GunSlot::ForcePistol),
-            RoundType::Full => (Some(GunSlot::Full), GunSlot::FullPistol),
-        };
+        let primary_slot = GunSlot::of(rt, true);
+        let pistol_slot = GunSlot::of(rt, false).expect("every round type has a pistol");
         let mut out: Vec<(u64, Side, Loadout, Vec<String>)> = seats
             .iter()
             .map(|s| {
