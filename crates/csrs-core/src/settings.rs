@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 use csrs_abi::settings::{CONFIG_CHANGE_PREFIX, SETTINGS_EXPORT, SettingSpec, normalize as norm, read_file, save_values, setting_convar};
 use csrs_abi::{Bytes, HandlerKind, RawCall, Str};
-use csrs_util::fs::{Stamp, stamp};
+use csrs_util::fs::Watched;
 
 use crate::state::{Core, Target, paths, with_core};
 
@@ -36,8 +36,8 @@ pub struct Var {
 
 /// A plugin's settings.
 pub struct PluginSettings {
-    pub file: PathBuf,
-    stamp: Option<Stamp>,
+    /// Its config.toml.
+    pub file: Watched,
     /// Plain values in the file (console text), by key.
     pub file_values: BTreeMap<String, String>,
     pub vars: BTreeMap<String, Var>,
@@ -73,16 +73,14 @@ fn register(core: &mut Core, key: &str, file: PathBuf, specs: Option<Vec<Setting
     let adopted = specs.is_some();
     let specs: HashMap<String, SettingSpec> = specs.unwrap_or_default().into_iter().map(|s| (s.key.clone(), s)).collect();
     let mut entry = core.settings.remove(key).unwrap_or(PluginSettings {
-        file: file.clone(),
-        stamp: None,
+        file: Watched::new(file.clone()),
         file_values: BTreeMap::new(),
         vars: BTreeMap::new(),
         secrets: Vec::new(),
         error: None,
         adopted: false,
     });
-    entry.file = file.clone();
-    entry.stamp = stamp(&file);
+    entry.file = Watched::new(file);
     entry.error = error;
     entry.adopted = adopted;
     entry.file_values = settings.iter().map(|s| (s.key.clone(), s.value.clone())).collect();
@@ -140,8 +138,12 @@ fn register(core: &mut Core, key: &str, file: PathBuf, specs: Option<Vec<Setting
 
 /// At server start: every installed plugin's settings, from the files.
 pub fn preload(core: &mut Core) {
+    let plugins = csrs_build::plugin::discover(&paths().plugins).unwrap_or_else(|e| {
+        crate::log::error(&format!("settings: {}: {e} (no settings console variables before the plugins load)", paths().plugins.display()));
+        Default::default()
+    });
     let mut n = 0;
-    for key in csrs_build::plugin::discover(&paths().plugins).unwrap_or_default().into_keys() {
+    for key in plugins.into_keys() {
         let file = paths().plugin_config(&key);
         if !file.exists() {
             continue;
@@ -193,9 +195,8 @@ pub fn watch() {
             let mut changed = Vec::new();
             let Some(s) = core.settings.get_mut(&key) else { continue };
             // The file was edited: the edited settings apply.
-            if stamp(&s.file) != s.stamp {
-                s.stamp = stamp(&s.file);
-                match std::fs::read_to_string(&s.file).map_err(|e| e.to_string()).and_then(|t| read_file(&t)) {
+            if s.file.changed() {
+                match std::fs::read_to_string(s.file.path()).map_err(|e| e.to_string()).and_then(|t| read_file(&t)) {
                     Ok(settings) => {
                         s.error = None;
                         let new: BTreeMap<String, String> = settings.into_iter().map(|x| (x.key, x.value)).collect();
@@ -215,7 +216,7 @@ pub fn watch() {
                     }
                     Err(e) => {
                         if s.error.as_deref() != Some(e.as_str()) {
-                            crate::log::error(&format!("settings: {}: {e} (keeping the current values)", s.file.display()));
+                            crate::log::error(&format!("settings: {}: {e} (keeping the current values)", s.file.path().display()));
                         }
                         s.error = Some(e);
                     }
@@ -294,7 +295,7 @@ pub fn command(args: &[String]) -> String {
 
 fn describe(core: &Core, key: &str) -> String {
     let Some(s) = core.settings.get(key) else { return format!("[csrs] no settings for '{key}' (plugin without settings, or no config.toml yet)") };
-    let mut out = format!("[csrs] {key} settings ({}):", s.file.display());
+    let mut out = format!("[csrs] {key} settings ({}):", s.file.path().display());
     if let Some(e) = &s.error {
         out.push_str(&format!("\n  config.toml has an error, the plugin uses its defaults for it: {e}"));
     }
@@ -322,25 +323,25 @@ fn describe(core: &Core, key: &str) -> String {
 /// Writes the current values into config.toml, keeping everything else in it.
 fn save(core: &mut Core, key: &str) -> String {
     let Some(s) = core.settings.get_mut(key) else { return format!("[csrs] no settings for '{key}'") };
-    let text = match std::fs::read_to_string(&s.file) {
+    let text = match std::fs::read_to_string(s.file.path()) {
         Ok(t) => t,
-        Err(e) => return format!("[csrs] {}: {e}", s.file.display()),
+        Err(e) => return format!("[csrs] {}: {e}", s.file.path().display()),
     };
     let current: Vec<(String, String)> = s.vars.iter().filter_map(|(k, v)| Some((k.clone(), crate::ffi::convar_get(&v.convar)?))).collect();
     let (text, saved) = match save_values(&text, current.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
         Ok(r) => r,
-        Err(e) => return format!("[csrs] {}: {e}", s.file.display()),
+        Err(e) => return format!("[csrs] {}: {e}", s.file.path().display()),
     };
     if saved.is_empty() {
         return format!("[csrs] {key}: nothing to save, config.toml already has the current values");
     }
-    if let Err(e) = csrs_util::fs::write_atomic(&s.file, text.as_bytes()) {
-        return format!("[csrs] {}: {e}", s.file.display());
+    if let Err(e) = csrs_util::fs::write_atomic(s.file.path(), text.as_bytes()) {
+        return format!("[csrs] {}: {e}", s.file.path().display());
     }
     if let Ok(settings) = read_file(&text) {
         s.file_values = settings.into_iter().map(|x| (x.key, x.value)).collect();
     }
-    s.stamp = stamp(&s.file);
+    s.file.seen();
     format!("[csrs] {key}: saved to config.toml: {}", saved.join(", "))
 }
 
