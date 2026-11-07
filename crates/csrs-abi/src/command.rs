@@ -48,7 +48,7 @@ pub enum Refusal<'a> {
 }
 
 impl<'a> Refusal<'a> {
-    /// Its text's key in the core's `lang/*.toml`.
+    /// Its text's key in [`crate::lang::SHARED`].
     pub fn lang_key(&self) -> &'static str {
         match self {
             Refusal::NoAccess { .. } => "command_no_access",
@@ -66,18 +66,6 @@ impl<'a> Refusal<'a> {
             _ => ("", ""),
         };
         [("name", name), ("permission", permission), ("usage", usage)]
-    }
-
-    /// What the caller is told about command `name`, in English: the test
-    /// server's words (the core's `lang/en.toml` has the same, tested there).
-    pub fn text(&self, name: &str) -> String {
-        let english = match self {
-            Refusal::NoAccess { .. } => "[csrs] You don't have access to '{name}' (needs {permission}).",
-            Refusal::PlayersOnly => "[csrs] '{name}' can only be used by players.",
-            Refusal::ConsoleOnly => "[csrs] '{name}' can only be used from the server console.",
-            Refusal::Usage { .. } => "[csrs] usage: {name} {usage}",
-        };
-        crate::lang::fill(english, &self.args(name))
     }
 }
 

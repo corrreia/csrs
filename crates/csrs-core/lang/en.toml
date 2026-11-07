@@ -74,11 +74,6 @@ chat_command = "[csrs] {usage} — {title}"
 # Running an action that can't run.
 action_unknown = "{plugin} has no action '{action}'"
 action_failed = "'{action}' failed (see the server log)"
-# A command that can't run.
-command_no_access = "[csrs] You don't have access to '{name}' (needs {permission})."
-command_players_only = "[csrs] '{name}' can only be used by players."
-command_console_only = "[csrs] '{name}' can only be used from the server console."
-command_usage = "[csrs] usage: {name} {usage}"
 
 # The host's own commands.
 help = "[csrs] commands (console: {console}, chat: {chat}):"

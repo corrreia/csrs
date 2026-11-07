@@ -402,7 +402,12 @@ impl TestServer {
         };
         let allowed = has_permission(slot, h.permission);
         match csrs_abi::command::check(slot, allowed, h.permission, h.who, h.min_args, h.usage, tokens.len() - 1) {
-            Err(refusal) => print_to(slot, DEST_CONSOLE, &refusal.text(&name)),
+            Err(refusal) => {
+                // As the core replies: the shared words in the caller's language, where they typed.
+                let language = player(slot, |p| p.language.clone()).unwrap_or_default();
+                let text = crate::i18n::builtin(&language, refusal.lang_key()).unwrap_or_else(|| refusal.lang_key().to_string());
+                print_to(slot, if from_chat { DEST_CHAT } else { DEST_CONSOLE }, &crate::i18n::format(&text, &refusal.args(&name)));
+            }
             Ok(()) => {
                 let mut call = RawCall::new(HandlerKind::Command);
                 call.caller_slot = slot;
@@ -1882,6 +1887,20 @@ mod host_tests {
         let b = t.player("Bob");
         t.op(b);
         assert_eq!(t.command(b, "secret x"), ["the secret"]);
+    }
+
+    /// A refusal is in the caller's language, and in chat when typed in chat.
+    #[test]
+    fn command_refusals_reply_where_and_how_the_core_does() {
+        let t = TestServer::start();
+        let a = t.player("Ana");
+        t.set_language(a, "portuguese");
+        t.take_printed();
+        assert_eq!(t.chat(a, "!secret x"), ["[csrs] Não tens acesso a 'secret' (precisa de test.secret)."]);
+        assert_eq!(t.printed().iter().map(|p| p.dest).collect::<Vec<_>>(), [DEST_CHAT], "typed in chat, answered in chat");
+        t.take_printed();
+        t.command(a, "secret x");
+        assert_eq!(t.printed().iter().map(|p| p.dest).collect::<Vec<_>>(), [DEST_CONSOLE]);
     }
 
     #[test]
