@@ -141,7 +141,7 @@ fn register(core: &mut Core, key: &str, file: PathBuf, specs: Option<Vec<Setting
 /// At server start: every installed plugin's settings, from the files.
 pub fn preload(core: &mut Core) {
     let mut n = 0;
-    for key in csrs_build::plugin::discover(&paths().plugins).into_keys() {
+    for key in csrs_build::plugin::discover(&paths().plugins).unwrap_or_default().into_keys() {
         let file = paths().plugin_config(&key);
         if !file.exists() {
             continue;

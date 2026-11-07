@@ -65,7 +65,7 @@ impl Builder {
         // rebuilt (`start_with_last_builds`) loads them right away.
         {
             let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
-            for (key, (path, _)) in plugin::discover(&home.plugins()) {
+            for (key, (path, _)) in plugin::discover(&home.plugins()).unwrap_or_default() {
                 if let Some(lib) = last_build(&home, &key) {
                     s.good.entry(key).or_insert(Good { lib, source: path });
                 }
@@ -446,7 +446,17 @@ fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>
         if !watch && !first && !all_now && forced.is_empty() {
             continue;
         }
-        let found = plugin::discover(&plugins);
+        let found = match plugin::discover(&plugins) {
+            Ok(found) => found,
+            Err(e) => {
+                // Skip the round: an empty list would unload every plugin.
+                log("warn", &format!("can't read {}: {e}", plugins.display()));
+                for w in waiters.drain(..) {
+                    w(format!("plugins/ unreadable: {e}"));
+                }
+                continue;
+            }
+        };
         let mut todo = Vec::new();
         for (key, (path, kind)) in &found {
             let fp = fingerprint(path, *kind);

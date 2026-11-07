@@ -205,13 +205,21 @@ pub use crate::settings::{CONFIG_CHANGE_PREFIX, SECRET_MARK, SETTINGS_EXPORT, Se
 
 /// The capabilities a plugin's Cargo.toml declares (`[package.metadata.csrs]
 /// capabilities`); `None` without a `[package.metadata.csrs]` table: such a
-/// plugin is not checked (everything allowed).
+/// plugin is not checked (everything allowed). As strict as the core's
+/// manifest reading, so `csrs test` refuses what the server refuses.
 #[cfg(feature = "serde")]
 pub fn declared_capabilities(cargo_toml: &str) -> Result<Option<Vec<String>>, String> {
     let doc: toml::Table = toml::from_str(cargo_toml).map_err(|e| format!("invalid Cargo.toml: {e}"))?;
     let Some(csrs) = doc.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("csrs")) else { return Ok(None) };
-    let list = csrs.get("capabilities").map(|v| v.as_array().ok_or("metadata.csrs.capabilities must be a list of names")).transpose()?;
-    Ok(Some(list.into_iter().flatten().filter_map(|c| c.as_str()).map(str::to_string).collect()))
+    let csrs = csrs.as_table().ok_or("[package.metadata.csrs] must be a table")?;
+    Ok(Some(csrs.get("capabilities").map(capability_names).transpose()?.unwrap_or_default()))
+}
+
+/// The names in a `capabilities` value, as written.
+#[cfg(feature = "serde")]
+pub fn capability_names(value: &toml::Value) -> Result<Vec<String>, String> {
+    const NOT_A_LIST: &str = "metadata.csrs.capabilities must be a list of names";
+    value.as_array().ok_or(NOT_A_LIST)?.iter().map(|c| c.as_str().map(str::to_string).ok_or(NOT_A_LIST.to_string())).collect()
 }
 
 #[cfg(feature = "serde")]
@@ -291,5 +299,18 @@ mod tests {
         let sdk = Build::of_sdk("0.2.0", "rustc 1.99.0");
         assert_eq!(sdk.text(), format!("sdk=0.2.0\napi={host}\nrustc=rustc 1.99.0\n"));
         assert_eq!(Build::parse(&sdk.text()), sdk);
+    }
+
+    /// The test fake read capabilities more loosely than the core: a
+    /// non-string entry was dropped and a non-table `csrs` key passed.
+    #[test]
+    fn declared_capabilities_are_as_strict_as_the_core() {
+        let declared = |t: &str| declared_capabilities(&format!("[package]\nname = \"x\"\n{t}"));
+        assert_eq!(declared("").unwrap(), None);
+        assert_eq!(declared("[package.metadata.csrs]\n").unwrap(), Some(vec![]));
+        assert_eq!(declared("[package.metadata.csrs]\ncapabilities = [\"hooks\"]\n").unwrap(), Some(vec!["hooks".to_string()]));
+        assert!(declared("[package.metadata.csrs]\ncapabilities = [\"hooks\", 1]\n").is_err());
+        assert!(declared("[package.metadata.csrs]\ncapabilities = \"hooks\"\n").is_err());
+        assert!(declared("[package.metadata]\ncsrs = 1\n").is_err());
     }
 }

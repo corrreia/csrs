@@ -114,7 +114,7 @@ impl Sup {
         }
         if !self.saved.vanilla && !self.saved.safe_mode && self.home().cfg.plugins.build_before_start {
             // Every plugin has a build from before: start with those, rebuild behind.
-            let plugins = csrs_build::plugin::discover(&self.home().plugins());
+            let plugins = csrs_build::plugin::discover(&self.home().plugins()).unwrap_or_default();
             if self.home().cfg.plugins.start_with_last_builds && !plugins.is_empty() && plugins.iter().all(|(k, (_, kind))| kind.is_prebuilt() || crate::builds::last_build(self.home(), k).is_some()) {
                 info!("starting with the last plugin builds; anything that changed is rebuilt in the background and hot-reloads");
                 self.builds.build_all(|_| {});

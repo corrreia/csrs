@@ -72,14 +72,12 @@ impl Manifest {
                     m.csrs = Some(req.to_string());
                 }
                 "capabilities" => {
-                    let list = v.as_array().ok_or("metadata.csrs.capabilities must be a list of names")?;
-                    for c in list {
-                        let c = c.as_str().ok_or("metadata.csrs.capabilities must be a list of names")?;
-                        if csrs_abi::manifest::capability(c).is_none() {
+                    for c in csrs_abi::manifest::capability_names(v)? {
+                        if csrs_abi::manifest::capability(&c).is_none() {
                             let known: Vec<&str> = csrs_abi::manifest::CAPABILITIES.iter().map(|(n, _)| *n).collect();
                             m.warnings.push(format!("unknown capability '{c}' (this csrs knows: {})", known.join(", ")));
-                        } else if !m.capabilities.iter().any(|x| x == c) {
-                            m.capabilities.push(c.to_string());
+                        } else if !m.capabilities.contains(&c) {
+                            m.capabilities.push(c);
                         }
                     }
                 }
