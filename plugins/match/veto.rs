@@ -3,15 +3,15 @@
 //! is kept in the persistent store so it survives map changes, hot reloads
 //! and restarts.
 
-use csrs::action::{Choice, Link, Outcome, Row, View};
+use csrs::action::{Choice, Link, Outcome, Rest, Row, View};
+use csrs::maps;
 use csrs::prelude::*;
+use csrs::teams::stable_key;
+use csrs::Side;
 
-use crate::logic::{self, Phase, TEAM_CT, TEAM_T};
+use crate::logic::{self, Phase};
 use crate::series::{self, Format, Progress, Series, SideMode, Stage, Turn, VetoError, VetoKind};
-use crate::{
-    Config, announce, announced, coach, config, echo_text, fail, game, is_admin, load_state, pick_team_name, practice_blocks, quietly, ready_key, set_match_open, side_of,
-    text,
-};
+use crate::{Config, Quiet, announce, announced, coach, config, echo_text, fail, game, is_admin, load_state, numbered_team, other_mode_blocks, pick_team_name, set_match_open};
 
 const SERIES_KEY: &str = "series";
 
@@ -45,30 +45,30 @@ pub fn warmup_team1_ct(ctx: &Ctx) -> bool {
 
 /// Team (0/1) of a player: series roster, coach role, then the warmup side.
 fn team_of_player(ctx: &Ctx, ser: &Series, p: Player) -> Option<usize> {
-    let key = ready_key(p);
+    let key = stable_key(p);
     ser.team_of(key)
         .or_else(|| coach::load(ctx).team_of(key))
-        .or_else(|| logic::team_index_for_side(side_of(p), warmup_team1_ct(ctx)))
+        .or_else(|| Some(logic::team_index_for_side(p.side()?, warmup_team1_ct(ctx))))
 }
 
 fn team_name(ser: &Series, t: usize) -> &str {
     &ser.teams[t.min(1)]
 }
 
-fn ct_t(ctx: &Ctx, p: Option<Player>, side: u8) -> String {
-    ctx.t(p, if side == TEAM_CT { "side_ct" } else { "side_t" }, &[])
+fn ct_t(ctx: &Ctx, p: Option<Player>, side: Side) -> String {
+    ctx.t(p, if side == Side::Ct { "side_ct" } else { "side_t" }, &[])
 }
 
 /// Human, non-coach players on CT/T become the rosters (CT = team 1).
 fn rosters_from_sides(ctx: &Ctx, ser: &mut Series, team1_ct: bool) {
     let coaches = coach::load(ctx);
     for p in ctx.players().filter(|p| !p.is_bot()) {
-        let key = ready_key(p);
+        let key = stable_key(p);
         if coaches.team_of(key).is_some() {
             continue;
         }
-        if let Some(t) = logic::team_index_for_side(side_of(p), team1_ct) {
-            ser.set_roster(key, t);
+        if let Some(side) = p.side() {
+            ser.set_roster(key, logic::team_index_for_side(side, team1_ct));
         }
     }
 }
@@ -87,9 +87,9 @@ pub fn update_rosters(ctx: &Ctx, team1_ct: bool) {
 pub fn team1_on_ct_now(ctx: &Ctx, ser: &Series) -> bool {
     let (mut ct, mut t) = (0, 0);
     for p in ctx.players().filter(|p| !p.is_bot()) {
-        match (ser.team_of(ready_key(p)), side_of(p)) {
-            (Some(0), TEAM_CT) | (Some(1), TEAM_T) => ct += 1,
-            (Some(0), TEAM_T) | (Some(1), TEAM_CT) => t += 1,
+        match (ser.team_of(stable_key(p)), p.side()) {
+            (Some(0), Some(Side::Ct)) | (Some(1), Some(Side::T)) => ct += 1,
+            (Some(0), Some(Side::T)) | (Some(1), Some(Side::Ct)) => t += 1,
             _ => {}
         }
     }
@@ -139,7 +139,7 @@ pub fn start_veto(ctx: &Ctx) -> Outcome {
     }
     let s = load_state(ctx);
     let teams = [pick_team_name(ctx, &s, &c, 0), pick_team_name(ctx, &s, &c, 1)];
-    let mut pool: Vec<String> = c.map_pool.iter().map(|m| series::clean_map_name(m)).filter(|m| !m.is_empty()).collect();
+    let mut pool = series::parse_map_list(&c.map_pool.join(","));
     if pool.is_empty() {
         pool = series::DEFAULT_POOL.iter().map(|m| m.to_string()).collect();
     }
@@ -208,11 +208,11 @@ struct VetoChoice {
 /// Players who act this turn: the captain, or the whole team without one.
 fn acting_players(ctx: &Ctx, ser: &Series) -> Vec<Player> {
     let Some(team) = ser.turn().team() else { return Vec::new() };
-    let captain = ser.captains[team].filter(|c| ctx.players().any(|x| ready_key(x) == *c));
+    let captain = ser.captains[team].filter(|c| ctx.players().any(|x| stable_key(x) == *c));
     ctx.players()
         .filter(|p| !p.is_bot())
         .filter(|p| match captain {
-            Some(c) => ready_key(*p) == c,
+            Some(c) => stable_key(*p) == c,
             None => team_of_player(ctx, ser, *p) == Some(team),
         })
         .collect()
@@ -245,8 +245,7 @@ fn show_boards(ctx: &Ctx, ser: &Series) -> Vec<Player> {
             let banned = ser.log.iter().find(|l| l.kind == VetoKind::Ban && l.map.eq_ignore_ascii_case(map));
             let chosen = ser.maps.iter().position(|m| m.map.eq_ignore_ascii_case(map));
             let open = ser.remaining.iter().any(|m| m.eq_ignore_ascii_case(map));
-            let short = map.strip_prefix("de_").unwrap_or(map).to_string();
-            let mut tile = Tile::new(short).map(map);
+            let mut tile = Tile::new(maps::title(map)).map(map);
             if let Some(b) = banned {
                 tile = tile.struck(true).subtitle(ctx.t(Some(p), "ui_veto_banned_by", &[("team", team_name(ser, b.team))]));
             } else if let Some(i) = chosen {
@@ -266,8 +265,8 @@ fn show_boards(ctx: &Ctx, ser: &Series) -> Vec<Player> {
         if let (Turn::Side { map, .. }, true) = (turn, acts) {
             Prompt::new(ctx.t(Some(p), "veto_menu_side", &[("map", &ser.maps[map].map)]))
                 .accent(Accent::Gold)
-                .side_option(csrs::teams::Side::Ct, ct_t(ctx, Some(p), TEAM_CT), ui::act("veto_menu", &choice("ct", "")))
-                .side_option(csrs::teams::Side::T, ct_t(ctx, Some(p), TEAM_T), ui::act("veto_menu", &choice("t", "")))
+                .side_option(Side::Ct, ct_t(ctx, Some(p), Side::Ct), ui::act("veto_menu", &choice("ct", "")))
+                .side_option(Side::T, ct_t(ctx, Some(p), Side::T), ui::act("veto_menu", &choice("t", "")))
                 .show(p);
         } else {
             ui::close_prompt(p);
@@ -284,8 +283,9 @@ fn board_after_flow(ctx: &Ctx) {
         && !ctx.from_chat()
         && !crate::echo_quiet()
         && csrs::ui::enabled(p)
+        && let Err(e) = ctx.schedule_in(Duration::from_millis(300), "veto_board_again", &())
     {
-        let _ = ctx.schedule_in(Duration::from_millis(300), "veto_board_again", &());
+        warn!("the veto board won't come back after the menu: {}", e.message());
     }
 }
 
@@ -312,20 +312,17 @@ pub fn is_my_turn(ctx: &Ctx, p: Player) -> bool {
     ser.stage == Stage::Veto && acting_players(ctx, &ser).contains(&p)
 }
 
-/// Series stage name ("off", "setup", "veto", "playing", "finished").
-pub fn stage_name(ctx: &Ctx) -> &'static str {
-    load(ctx).stage.name()
-}
-
 /// Maps for the board: the configured pool order, plus anything else the veto used.
 fn board_maps(ctx: &Ctx, ser: &Series) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let used = ser.log.iter().map(|l| l.map.clone()).chain(ser.remaining.iter().cloned()).chain(ser.maps.iter().map(|m| m.map.clone()));
     let in_veto: Vec<String> = used.collect();
+    let veto_maps: Vec<maps::Map> = in_veto.iter().map(|m| maps::Map::new(m)).collect();
     for m in config(ctx).map_pool.iter().chain(in_veto.iter()) {
-        let full = if m.contains('_') { m.clone() } else { format!("de_{m}") };
-        if in_veto.iter().any(|x| x.eq_ignore_ascii_case(&full)) && !out.iter().any(|x| x.eq_ignore_ascii_case(&full)) {
-            out.push(full);
+        if let Some(found) = maps::find_in(&veto_maps, m)
+            && !out.iter().any(|x| x.eq_ignore_ascii_case(&found.id))
+        {
+            out.push(found.id.clone());
         }
     }
     out
@@ -361,15 +358,17 @@ fn show_menus(ctx: &Ctx, ser: &Series) {
             }
             Turn::Side { map, .. } => {
                 let title = ctx.t(Some(p), "veto_menu_side", &[("map", &ser.maps[map].map)]);
-                let m = Menu::new(title).item(ct_t(ctx, Some(p), TEAM_CT), "veto_menu", &choice("ct", ""));
-                match m.and_then(|m| m.item(ct_t(ctx, Some(p), TEAM_T), "veto_menu", &choice("t", ""))) {
+                let m = Menu::new(title).item(ct_t(ctx, Some(p), Side::Ct), "veto_menu", &choice("ct", ""));
+                match m.and_then(|m| m.item(ct_t(ctx, Some(p), Side::T), "veto_menu", &choice("t", ""))) {
                     Ok(m) => m,
                     Err(_) => return,
                 }
             }
             Turn::Done => return,
         };
-        let _ = menu.show(p);
+        if let Err(e) = menu.show(p) {
+            warn!("veto menu for {}: {}", p.name(), e.message());
+        }
     }
 }
 
@@ -383,17 +382,21 @@ fn veto_menu(ctx: &mut Ctx, choice: VetoChoice) {
         "ban" => Action::Ban(choice.map),
         "pick" => Action::Pick(choice.map),
         "ct" => Action::Side(true),
-        _ => Action::Side(false),
+        "t" => Action::Side(false),
+        other => return warn!("veto menu: unknown choice '{other}'"),
     };
     // Board / chat menu clicks: announcements are in chat; show only a refusal.
-    let out = quietly(|| act(ctx, action));
+    let out = {
+        let _quiet = Quiet::new();
+        act(ctx, action)
+    };
     if let Some(p) = ctx.caller().player()
         && !out.is_ok()
         && !out.message().is_empty()
     {
         p.print_chat(out.message());
         if csrs::ui::enabled(p) {
-            csrs::ui::Toast::new(text(ctx, "ui_veto_title_short", &[])).text(csrs::colors::strip(out.message())).tone(csrs::ui::Tone::Bad).show(p);
+            csrs::ui::Toast::new(ctx.tr("ui_veto_title_short", &[])).text(csrs::colors::strip(out.message())).tone(csrs::ui::Tone::Bad).show(p);
         }
     }
 }
@@ -411,7 +414,7 @@ fn act(ctx: &Ctx, action: Action) -> Outcome {
     if ser.stage != Stage::Veto {
         return fail(ctx, "veto_not_running", &[]);
     }
-    if let Some(out) = practice_blocks(ctx) {
+    if let Some(out) = other_mode_blocks(ctx) {
         return out;
     }
     let turn = ser.turn();
@@ -422,12 +425,12 @@ fn act(ctx: &Ctx, action: Action) -> Outcome {
         Caller::Player(p) => {
             let mine = team_of_player(ctx, &ser, p);
             if mine == Some(turn_team) {
-                let key = ready_key(p);
+                let key = stable_key(p);
                 // A captain who left can be replaced by any teammate.
-                let captain_here = |c: u64| ctx.players().any(|x| ready_key(x) == c);
+                let captain_here = |c: u64| ctx.players().any(|x| stable_key(x) == c);
                 match ser.captains[turn_team] {
                     Some(c) if c != key && !admin && captain_here(c) => {
-                        let captain = ctx.players().find(|x| ready_key(*x) == c).map(|x| x.name()).unwrap_or_else(|| "?".into());
+                        let captain = ctx.players().find(|x| stable_key(*x) == c).map(|x| x.name()).unwrap_or_else(|| "?".into());
                         return fail(ctx, "veto_not_captain", &[("captain", &captain)]);
                     }
                     Some(c) if c == key || admin => {}
@@ -450,7 +453,7 @@ fn act(ctx: &Ctx, action: Action) -> Outcome {
         Action::Pick(m) => ser.pick(team, &m).map(|map| announced(ctx, "veto_picked", &[("team", &name), ("map", &map)])),
         Action::Side(ct) => ser.choose_side(team, ct).map(|i| {
             let map = ser.maps[i].map.clone();
-            let side = if ct { TEAM_CT } else { TEAM_T };
+            let side = if ct { Side::Ct } else { Side::T };
             let line = |p: Option<Player>| ctx.t(p, "veto_side_chosen", &[("team", &name), ("side", &ct_t(ctx, p, side)), ("map", &map)]);
             announce_each(ctx, line);
             echo_text(ctx, line(ctx.caller().player()))
@@ -504,7 +507,7 @@ fn finish_veto(ctx: &Ctx, ser: &Series) {
     close_boards(ctx);
     for p in ctx.players().filter(|p| !p.is_bot()) {
         csrs::ui::Banner::new(ctx.t(Some(p), "ui_banner_veto", &[]))
-            .subtitle(ser.maps.iter().map(|m| m.map.strip_prefix("de_").unwrap_or(&m.map).to_string()).collect::<Vec<_>>().join(" · "))
+            .subtitle(ser.maps.iter().map(|m| maps::title(&m.map)).collect::<Vec<_>>().join(" · "))
             .accent(csrs::ui::Accent::Gold)
             .secs(config(ctx).veto_result_hold_secs.clamp(3, 30) as f32)
             .show(p);
@@ -517,11 +520,15 @@ fn go_to_current_map(ctx: &Ctx, ser: &Series, delay: u32) {
     let Some(m) = ser.current_map() else { return };
     if m.map.eq_ignore_ascii_case(&ctx.map_name()) {
         let hold = config(ctx).veto_result_hold_secs.clamp(3, 30);
-        let _ = ctx.schedule_in(Duration::from_secs(u64::from(hold)), "series_current_map_ready", &(ser.id.clone(), ser.current));
+        if let Err(e) = ctx.schedule_in(Duration::from_secs(u64::from(hold)), "series_current_map_ready", &(ser.id.clone(), ser.current)) {
+            error!("series: the match on {} won't start by itself: {}", m.map, e.message());
+        }
         return;
     }
     announce(ctx, "series_changing_map", &[("map", &m.map), ("seconds", &delay.to_string())]);
-    let _ = ctx.schedule_in(Duration::from_secs(u64::from(delay)), "series_change_map", &(ser.id.clone(), ser.current));
+    if let Err(e) = ctx.schedule_in(Duration::from_secs(u64::from(delay)), "series_change_map", &(ser.id.clone(), ser.current)) {
+        error!("series: the map won't change to {}: {}", m.map, e.message());
+    }
 }
 
 #[handler]
@@ -547,11 +554,11 @@ fn series_change_map(ctx: &mut Ctx, target: (String, usize)) {
     }
 }
 
-/// Map result for the series; returns what happens next (None: no series).
-pub fn map_finished(ctx: &Ctx, score1: i32, score2: i32, demo: Option<String>) -> Option<Progress> {
+/// Map result for the series, and what happens next.
+pub fn map_finished(ctx: &Ctx, score1: i32, score2: i32, demo: Option<String>) {
     let mut ser = load(ctx);
     if ser.stage != Stage::Playing {
-        return None;
+        return;
     }
     let played = ser.current;
     let progress = ser.record_result(score1, score2, demo);
@@ -568,7 +575,6 @@ pub fn map_finished(ctx: &Ctx, score1: i32, score2: i32, demo: Option<String>) -
             announce(ctx, "series_next_map", &[("map", &map), ("n", &(i + 1).to_string())]);
         }
     }
-    Some(progress)
 }
 
 /// After the post-match delay: load the next series map.
@@ -606,14 +612,13 @@ pub fn enforce_sides(ctx: &Ctx) {
     let t1ct = ser.team1_ct_for_current();
     let coaches = coach::load(ctx);
     for p in ctx.players().filter(|p| !p.is_bot()) {
-        let key = ready_key(p);
+        let key = stable_key(p);
         let Some(team) = ser.team_of(key).or_else(|| coaches.team_of(key)) else { continue };
         let want = logic::side_of_team(team, t1ct);
-        let side = side_of(p);
-        if (side == TEAM_CT || side == TEAM_T) && side != want
+        if p.side().is_some_and(|side| side != want)
             && let Some(ctrl) = p.controller()
         {
-            ctrl.change_team(Team::from_num(want));
+            ctrl.change_team(want.team());
             p.print_chat(ctx.t(Some(p), "series_moved", &[("team", team_name(&ser, team)), ("side", &ct_t(ctx, Some(p), want))]));
         }
     }
@@ -630,15 +635,12 @@ pub fn auto_ready(ctx: &Ctx) -> bool {
 #[command_listener("jointeam")]
 fn jointeam_lock(ctx: &mut Ctx, args: Args) -> HookResult {
     let Some(p) = ctx.caller().player() else { return HookResult::Continue };
-    let Some(target) = args.get(0).and_then(|a| a.parse::<u8>().ok()) else { return HookResult::Continue };
-    if target != TEAM_CT && target != TEAM_T {
-        return HookResult::Continue;
-    }
+    let Some(target) = Side::of(csrs::teams::requested_team(args.get(0))) else { return HookResult::Continue };
     let ser = load(ctx);
     if !config(ctx).series_lock_teams || ser.stage != Stage::Playing {
         return HookResult::Continue;
     }
-    let key = ready_key(p);
+    let key = stable_key(p);
     let Some(team) = ser.team_of(key).or_else(|| coach::load(ctx).team_of(key)) else { return HookResult::Continue };
     let want = coach::current_side_of_team(ctx, team);
     if target == want {
@@ -678,7 +680,7 @@ pub fn status_line(ctx: &Ctx, p: Option<Player>) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// What the series / veto actions do (declared in actions.rs)
+// The series and veto actions
 // ---------------------------------------------------------------------------
 
 fn match_running(ctx: &Ctx) -> Option<Outcome> {
@@ -686,26 +688,25 @@ fn match_running(ctx: &Ctx) -> Option<Outcome> {
 }
 
 /// A series that hasn't started is called off (match mode ended while it was
-/// being set up or vetoed).
+/// being set up or vetoed, or `!series off`).
 pub fn cancel(ctx: &Ctx) {
     save(ctx, &Series::default());
     close_boards(ctx);
     coach::clear(ctx);
 }
 
-/// `series <bo1|bo2|bo3|bo5|off>`.
-pub fn do_series(ctx: &Ctx, format: &str) -> Outcome {
+/// Set up a series (then !veto, or everyone !ready), or cancel it.
+#[action(group = "series", title = "Series", image = "i-trophy", permission = "match.admin", order = 200)]
+fn series(ctx: &mut Ctx, #[param(title = "Format", choices = "bo1,bo2,bo3,bo5,off")] format: String) -> Outcome {
     let arg = format.trim().to_ascii_lowercase();
     if arg == "off" {
-        save(ctx, &Series::default());
-        close_boards(ctx);
-        coach::clear(ctx);
+        cancel(ctx);
         return announced(ctx, "series_off", &[]);
     }
     let Some(format) = Format::parse(&arg) else {
         return fail(ctx, "series_usage", &[]);
     };
-    if let Some(out) = match_running(ctx).or_else(|| practice_blocks(ctx)) {
+    if let Some(out) = match_running(ctx).or_else(|| other_mode_blocks(ctx)) {
         return out;
     }
     let c = config(ctx);
@@ -715,9 +716,10 @@ pub fn do_series(ctx: &Ctx, format: &str) -> Outcome {
     announced(ctx, "series_set", &[("format", format.name())])
 }
 
-/// `veto`: start the map veto now.
-pub fn do_veto(ctx: &Ctx) -> Outcome {
-    if let Some(out) = match_running(ctx).or_else(|| practice_blocks(ctx)) {
+/// Start the map veto of the series now.
+#[action(group = "series", title = "Start the veto", image = "i-votechangelevel", permission = "match.admin", order = 201)]
+fn veto(ctx: &mut Ctx) -> Outcome {
+    if let Some(out) = match_running(ctx).or_else(|| other_mode_blocks(ctx)) {
         return out;
     }
     set_match_open(ctx, true);
@@ -735,13 +737,14 @@ pub fn do_veto(ctx: &Ctx) -> Outcome {
     }
 }
 
-/// `skipveto <map1,map2,...>`: the series maps without a veto.
-pub fn do_skipveto(ctx: &Ctx, list: &str) -> Outcome {
-    if let Some(out) = match_running(ctx).or_else(|| practice_blocks(ctx)) {
+/// Set the series maps directly (knife on every map).
+#[action(group = "series", title = "Skip the veto", image = "i-votenextmap", permission = "match.admin", order = 202)]
+fn skipveto(ctx: &mut Ctx, #[param(title = "Maps, comma-separated (de_mirage,de_inferno,de_nuke)")] maps: Rest) -> Outcome {
+    if let Some(out) = match_running(ctx).or_else(|| other_mode_blocks(ctx)) {
         return out;
     }
     set_match_open(ctx, true);
-    let maps = series::parse_map_list(list);
+    let maps = series::parse_map_list(&maps);
     let c = config(ctx);
     let mut ser = load(ctx);
     if !matches!(ser.stage, Stage::Setup | Stage::Veto) {
@@ -764,35 +767,38 @@ pub fn do_skipveto(ctx: &Ctx, list: &str) -> Outcome {
     out
 }
 
-/// `seriescaptain <1|2> <player>`.
-pub fn do_captain(ctx: &Ctx, team: usize, p: Player) -> Outcome {
+/// Assign the veto captain of team 1 or 2.
+#[action(group = "series", title = "Veto captain", image = "i-pro_player", permission = "match.admin", order = 203)]
+fn seriescaptain(ctx: &mut Ctx, #[param(title = "Team", choices_from = "captain_teams", min = 1, max = 2)] team: u32, player: Player) -> Outcome {
     let mut ser = load(ctx);
     if !matches!(ser.stage, Stage::Setup | Stage::Veto) {
         return fail(ctx, "veto_no_series", &[]);
     }
-    let team = team.min(1);
-    ser.captains[team] = Some(ready_key(p));
+    let team = (team.clamp(1, 2) - 1) as usize;
+    ser.captains[team] = Some(stable_key(player));
     save(ctx, &ser);
-    let name = if ser.teams[team].is_empty() { format!("Team {}", team + 1) } else { ser.teams[team].clone() };
-    announced(ctx, "veto_captain", &[("name", &p.name()), ("team", &name)])
+    let name = if ser.teams[team].is_empty() { numbered_team(ctx, team) } else { ser.teams[team].clone() };
+    announced(ctx, "veto_captain", &[("name", &player.name()), ("team", &name)])
 }
 
-/// `vban <map>`.
-pub fn do_ban(ctx: &Ctx, map: &str) -> Outcome {
+/// Veto: ban a map (captains; also .ban).
+#[action(group = "veto", title = "Ban a map", image = "i-ban_competitive", order = 100)]
+fn vban(ctx: &mut Ctx, #[param(title = "Map", choices_from = "ban_choices")] map: String) -> Outcome {
     act(ctx, Action::Ban(map.trim().to_string()))
 }
 
-/// `vpick <map|ct|t>`.
-pub fn do_pick(ctx: &Ctx, arg: &str) -> Outcome {
-    match arg.trim().to_ascii_lowercase().as_str() {
+/// Veto: pick a map, or your starting side (captains; also .pick).
+#[action(group = "veto", title = "Pick a map or side", image = "i-vote_check", order = 101)]
+fn vpick(ctx: &mut Ctx, #[param(title = "Map or side", choices_from = "pick_choices")] map: String) -> Outcome {
+    match map.trim().to_ascii_lowercase().as_str() {
         "ct" => act(ctx, Action::Side(true)),
         "t" => act(ctx, Action::Side(false)),
-        _ => act(ctx, Action::Pick(arg.trim().to_string())),
+        _ => act(ctx, Action::Pick(map.trim().to_string())),
     }
 }
 
 fn map_choice(map: &str) -> Choice {
-    Choice { value: map.to_string(), label: map.strip_prefix("de_").unwrap_or(map).to_string(), image: csrs::ui::Image::map(map) }
+    Choice { value: map.to_string(), label: maps::title(map), image: csrs::ui::Image::map(map) }
 }
 
 /// Maps still in the veto (the `vban` choices).
@@ -811,7 +817,7 @@ pub fn pick_choices(ctx: &Ctx) -> Vec<Choice> {
         return Vec::new();
     }
     if let Turn::Side { .. } = ser.turn() {
-        return [("ct", TEAM_CT), ("t", TEAM_T)]
+        return [("ct", Side::Ct), ("t", Side::T)]
             .iter()
             .map(|(v, side)| Choice { value: v.to_string(), label: ct_t(ctx, None, *side), image: String::new() })
             .collect();
@@ -824,7 +830,7 @@ pub fn captain_teams(ctx: &Ctx) -> Vec<Choice> {
     let ser = load(ctx);
     (0..2)
         .map(|t| {
-            let name = if ser.teams[t].is_empty() { format!("Team {}", t + 1) } else { format!("{} ({})", ser.teams[t], t + 1) };
+            let name = if ser.teams[t].is_empty() { numbered_team(ctx, t) } else { format!("{} ({})", ser.teams[t], t + 1) };
             Choice { value: (t + 1).to_string(), label: name, image: String::new() }
         })
         .collect()
@@ -866,7 +872,7 @@ pub fn status_view(ctx: &Ctx) -> View {
     }
     if ser.stage == Stage::Veto || ser.stage == Stage::Setup {
         let captains: Vec<String> = (0..2)
-            .map(|c| ser.captains[c].and_then(|k| ctx.players().find(|x| ready_key(*x) == k).map(|x| x.name())).unwrap_or_else(|| "-".into()))
+            .map(|c| ser.captains[c].and_then(|k| ctx.players().find(|x| stable_key(*x) == k).map(|x| x.name())).unwrap_or_else(|| "-".into()))
             .collect();
         let mut row = Row::new(t("series_captains", &[("c1", &captains[0]), ("c2", &captains[1])])).image(csrs::ui::Image::icon("pro_player"));
         if is_admin(ctx.caller()) {
