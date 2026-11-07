@@ -933,7 +933,7 @@ fn has_permission(slot: i32, node: &str) -> bool {
                 Err((None, e)) => panic!("csrs::testing: permission '{}': {e:?}", r.node),
             }
         }
-        let contexts = csrs_perms::Contexts::new().with("server", "main").with("map", &s.map);
+        let contexts = csrs_perms::Contexts::live("main", &s.map);
         engine.has(Some(if p.bot { 0 } else { p.steamid }), node, &contexts)
     })
 }

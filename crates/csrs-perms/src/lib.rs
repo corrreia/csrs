@@ -92,6 +92,12 @@ impl Contexts {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+    /// Where a running server checks: `server` (the instance's name) and
+    /// `map` (the running map; none between maps).
+    pub fn live(server: &str, map: &str) -> Self {
+        let c = Contexts::new().with("server", server);
+        if map.is_empty() { c } else { c.with("map", map) }
+    }
     pub fn with(mut self, key: &str, value: &str) -> Self {
         self.0.insert(key.to_ascii_lowercase(), value.to_ascii_lowercase());
         self
@@ -775,9 +781,15 @@ mod tests {
             parents = [{ group = "vip", context = { MAP = "De_Dust2" } }]
             "#,
         );
-        let live = Contexts::new().with("server", "main").with("map", "de_dust2");
-        assert!(e.has(Some(ME), "fly", &live));
-        assert!(!e.has(Some(ME), "fly", &Contexts::new().with("server", "main").with("map", "de_mirage")));
+        assert!(e.has(Some(ME), "fly", &Contexts::live("Main", "de_dust2")));
+        assert!(!e.has(Some(ME), "fly", &Contexts::live("main", "de_mirage")));
+        assert!(!e.has(Some(ME), "fly", &Contexts::live("main", "")), "between maps there is no map");
+    }
+
+    #[test]
+    fn live_contexts() {
+        assert_eq!(Contexts::live("Main", "De_Dust2"), Contexts::new().with("server", "main").with("map", "de_dust2"));
+        assert_eq!(Contexts::live("main", ""), Contexts::new().with("server", "main"));
     }
 
     #[test]

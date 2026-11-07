@@ -328,12 +328,7 @@ unsafe impl Send for Core {}
 
 impl Core {
     pub fn contexts(&self) -> Contexts {
-        let mut c = Contexts::new().with("server", &self.config.server_name);
-        let map = crate::ffi::map_name();
-        if !map.is_empty() {
-            c = c.with("map", &map);
-        }
-        c
+        Contexts::live(&self.config.server_name, &crate::ffi::map_name())
     }
 
     pub fn player(&self, slot: i32) -> Option<&PlayerInfo> {
@@ -361,9 +356,8 @@ impl Core {
             return true;
         }
         let Some(info) = self.player(slot) else { return false };
-        // Bots have no identity: only defaults apply.
-        let subject = if info.bot { Some(0) } else { Some(info.steamid) };
-        let d = self.perms.check(subject, node, &self.contexts());
+        // A bot's steamid is 0, no identity: only defaults apply.
+        let d = self.perms.check(Some(info.steamid), node, &self.contexts());
         if self.config.verbose_permissions {
             crate::log::info(&format!("perm check {} ({}) {node} -> {} via {:?}", info.name, info.steamid, d.value, d.source));
         }
