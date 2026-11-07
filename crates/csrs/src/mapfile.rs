@@ -356,16 +356,6 @@ mod tests {
         assert_eq!(file_name("s", ".."), "s/__.toml");
     }
 
-    #[test]
-    fn saves_land_in_order() {
-        let first = begin_write("k");
-        let second = begin_write("k");
-        assert!(second > first);
-        assert_eq!(write_if_latest("k", second, || 2), Some(2));
-        assert_eq!(write_if_latest("k", first, || 1), None);
-        assert_eq!(write_if_latest("other", first, || 1), None, "unknown file");
-    }
-
     #[derive(Serialize)]
     struct Unwritable {
         // A map with non-text keys can't be TOML.
@@ -395,5 +385,45 @@ mod tests {
         assert_eq!(data.bundled_maps(&dir).unwrap(), ["de_dust2", "de_mirage"]);
         assert!(MapData::new("none", "cache").bundled_maps(&dir).is_err(), "no folder: an error");
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Saves on background threads against the fake server.
+#[cfg(all(test, feature = "testing"))]
+mod background {
+    use super::*;
+    use crate::testing::TestServer;
+
+    #[derive(Serialize, Deserialize)]
+    struct Count {
+        n: u32,
+    }
+
+    fn on_disk(t: &TestServer) -> Option<u32> {
+        let text = t.run(|ctx| ctx.files().read_string(&file_name("counts", "de_x")).unwrap())?;
+        Some(toml::from_str::<Count>(&text).unwrap().n)
+    }
+
+    /// Whatever order the writer threads run in, the newest save is what
+    /// stays on disk, and a delete wins over saves still being written.
+    #[test]
+    fn the_newest_save_lands_and_a_delete_wins() {
+        let t = TestServer::start();
+        for round in 0..20 {
+            t.run(|ctx| {
+                for n in 0..5 {
+                    save_in_background(ctx, "counts", "de_x", &Count { n: round * 10 + n }, "", "save_failed").unwrap();
+                }
+            });
+            t.wait_for_jobs();
+            assert_eq!(on_disk(&t), Some(round * 10 + 4), "round {round}");
+            t.run(|ctx| {
+                save_in_background(ctx, "counts", "de_x", &Count { n: 999 }, "", "save_failed").unwrap();
+                delete(&ctx.files(), "counts", "de_x").unwrap();
+            });
+            t.wait_for_jobs();
+            assert_eq!(on_disk(&t), None, "round {round}: deleted");
+        }
+        assert!(!t.logs().iter().any(|l| l.contains("save_failed")), "{:?}", t.logs());
     }
 }

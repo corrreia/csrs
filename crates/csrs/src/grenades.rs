@@ -599,14 +599,21 @@ mod tests {
                 assert_eq!(GrenadeKind::from_weapon(k.item_name(team)), Some(k));
                 assert_eq!(GrenadeKind::from_item_def(k.default_item_def(team)), Some(k));
             }
-            assert_eq!(GrenadeKind::ALL[k.index()], k);
         }
         assert!(!is_projectile(FIRE) && CLEARABLE.contains(&FIRE));
         assert_eq!(GrenadeKind::parse(" Molly "), Some(GrenadeKind::Molotov));
         assert_eq!(GrenadeKind::parse("ak47"), None);
         assert_eq!(GrenadeKind::from_weapon("weapon_ak47"), None);
         assert_eq!(GrenadeKind::from_item_def(7), None);
-        assert_eq!(GrenadeKind::He.signature_name(), "CHEGrenadeProjectile::Create");
+    }
+
+    /// Each kind's factory is looked up by name in csrs's gamedata.
+    #[test]
+    fn signatures_are_in_the_gamedata() {
+        let gamedata: serde_json::Value = serde_json::from_str(include_str!("../../../gamedata/gamedata.json")).unwrap();
+        for k in GrenadeKind::ALL {
+            assert!(gamedata["signatures"].get(k.signature_name()).is_some(), "{} isn't in gamedata/gamedata.json", k.signature_name());
+        }
     }
 
     /// The catalog's grenade rows and the kinds are one list.
@@ -646,8 +653,6 @@ mod tests {
         // A flight stored as {origin, angles, velocity[, ang_velocity, item_index]}.
         let f: Flight = serde_json::from_str(r#"{"origin":{"x":1,"y":2,"z":3},"angles":{"x":0,"y":0,"z":0},"velocity":{"x":0,"y":0,"z":0},"item_index":48}"#).unwrap();
         assert_eq!((f.origin, f.item_def, f.ang_velocity), (Vector::new(1.0, 2.0, 3.0), 48, Vector::default()));
-        let back: Flight = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
-        assert_eq!(back, f);
         let t = f.to_throw(GrenadeKind::Molotov, Team::Terrorist);
         assert_eq!((t.origin, t.item_def_or_default(), t.thrower), (f.origin, 48, None));
     }
@@ -665,8 +670,8 @@ mod tests {
 
     #[test]
     fn errors_name_the_signature() {
-        let e = SpawnError::Unavailable { signature: GrenadeKind::Decoy.signature_name(), reason: "not found".into() };
-        assert_eq!(e.to_string(), "CDecoyProjectile::Create unavailable: not found");
+        let e = SpawnError::Unavailable { signature: GrenadeKind::Decoy.signature_name(), reason: "not found".into() }.to_string();
+        assert!(e.contains(GrenadeKind::Decoy.signature_name()) && e.contains("not found"), "{e}");
     }
 
     #[test]

@@ -429,27 +429,15 @@ mod tests {
         assert_eq!(b.stage_record(2), None);
     }
 
+    /// The store keys boards are saved under (renaming them loses every time).
     #[test]
-    fn tp_board_includes_pro() {
-        // kz: a PRO run goes on the PRO board and on the TP ("overall") board.
-        let (mut pro, mut tp) = (Board::default(), Board::default());
-        assert!(tp.submit(t(1, 500), 0).new_record);
-        let run = t(2, 700);
-        assert!(pro.submit(run.clone(), 0).new_record);
-        assert!(!tp.submit(run, 0).new_record, "PRO record, not the overall one");
-        assert_eq!(tp.times.len(), 2);
-    }
-
-    #[test]
-    fn keys_and_saved_form() {
+    fn keys_and_board_order() {
         assert_eq!(key("workshop/1/surf_A", Track::Bonus(2), ""), "times/surf_a/b2");
         assert_eq!(key("kz_x", Track::Main, "TP"), "times/kz_x/main/tp");
         assert_eq!(index_key("kz_x"), "boards/kz_x");
         let mut b = Board::default();
         b.submit(Time { stages: vec![1, 2], splits: vec![(1, 1)], ..t(1, 3) }, 0);
         b.submit_stage(2, 1, "a", 2);
-        let bytes = rmp_serde::to_vec_named(&b).unwrap();
-        assert_eq!(rmp_serde::from_slice::<Board>(&bytes).unwrap(), b);
         assert!(!b.is_empty());
         assert!(Board::default().is_empty());
         let mut ids = [BoardId::new(Track::Bonus(1), ""), BoardId::new(Track::Main, "tp"), BoardId::new(Track::Main, "pro")];

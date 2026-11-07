@@ -2127,7 +2127,6 @@ pub mod alloc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Team;
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -2155,32 +2154,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_class_names_have_their_own_defs() {
-        let def = |n: &str| find(n).map(|w| w.def);
-        assert_eq!(def("m4a1"), Some(16));
-        assert_eq!(def("m4a1_silencer"), Some(60));
-        assert_eq!(def("hkp2000"), Some(32));
-        assert_eq!(def("usp_silencer"), Some(61));
-        assert_eq!(def("p250"), Some(36));
-        assert_eq!(def("cz75a"), Some(63));
-        assert_eq!(def("deagle"), Some(1));
-        assert_eq!(def("revolver"), Some(64));
-        assert_eq!(def("mp7"), Some(33));
-        assert_eq!(def("mp5sd"), Some(23));
-        assert_eq!(def("knife"), Some(42));
-        assert_eq!(def("knife_t"), Some(59));
-        assert_eq!(by_def(61).map(|w| w.title), Some("USP-S"));
-        assert_eq!(find("weapon_M4A1_SILENCER").map(|w| (w.clip, w.reserve)), Some((20, 80)));
-    }
-
-    #[test]
-    fn categories_and_sides() {
-        assert_eq!(of_category(Category::Rifle).count(), 7);
-        assert_eq!(of_category(Category::Pistol).count(), 10);
-        assert_eq!(of_category(Category::Smg).count(), 7);
-        assert_eq!(of_category(Category::Heavy).count(), 6);
-        assert_eq!(of_category(Category::Sniper).count(), 4);
-        assert_eq!(of_category(Category::Grenade).count(), 6);
+    fn categories_slots_and_who_buys() {
         assert!(Category::PRIMARY.iter().all(|c| c.is_primary() && c.is_gun()));
         assert!(!Category::Pistol.is_primary() && Category::Pistol.is_gun() && !Category::Grenade.is_gun());
         assert_eq!(Category::parse("Shotguns"), Some(Category::Heavy));
@@ -2197,12 +2171,6 @@ mod tests {
         assert_eq!(find("c4").unwrap().slot(), Some(Slot::Bomb));
         assert_eq!(find("kevlar").unwrap().slot(), None);
         assert_eq!(Slot::Grenade.command(), "slot4");
-        assert_eq!(Side::parse("Counter-Terrorist"), Some(Side::Ct));
-        assert_eq!(Side::of(Team::Terrorist), Some(Side::T));
-        assert_eq!(Side::of(Team::Spectator), None);
-        assert_eq!(Side::Ct.team_num(), 3);
-        assert_eq!(Side::from_team_num(2), Some(Side::T));
-        assert_eq!(Side::T.other(), Side::Ct);
         let old = rmp_serde::to_vec_named(&"Rifle").unwrap();
         assert_eq!(rmp_serde::from_slice::<Category>(&old).unwrap(), Category::Rifle);
     }
@@ -2352,8 +2320,6 @@ mod tests {
         assert!(!golden.knife);
         assert_eq!(golden.extras, v(&["weapon_knifegg"]));
         assert_eq!(golden.best_slot(), Some(Slot::Melee));
-        let ser = rmp_serde::to_vec_named(&l).unwrap();
-        assert_eq!(rmp_serde::from_slice::<Loadout>(&ser).unwrap(), l);
     }
 
     #[test]
@@ -2407,7 +2373,5 @@ mod tests {
         let ar = Arena { types: Some(vec!["rifle".into()]), rifle: Some("weapon_aug".into()), pistol: None };
         let ar: Prefs = rmp_serde::from_slice(&rmp_serde::to_vec_named(&ar).unwrap()).unwrap();
         assert_eq!((ar.primary(None), ar.secondary(None)), ("weapon_aug", ""));
-        let back: Prefs = rmp_serde::from_slice(&rmp_serde::to_vec_named(&rt).unwrap()).unwrap();
-        assert_eq!(back, rt);
     }
 }

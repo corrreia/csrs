@@ -87,12 +87,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_host_reads_what_a_menu_sends() {
-        let m = Menu::new("Pick").center().no_exit().timeout(5.0).item("AK-47", "give", &"weapon_ak47").unwrap().disabled("AWP");
-        let bytes = rmp_serde::to_vec_named(&m.0).unwrap();
-        let read: ChatMenu = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!((read.title.as_str(), read.style, read.exit, read.timeout), ("Pick", MENU_CENTER, false, 5.0));
-        assert_eq!((read.items[0].handler.as_str(), read.items[1].disabled), ("give", true));
-        assert_eq!(rmp_serde::from_slice::<String>(&read.items[0].payload).unwrap(), "weapon_ak47");
+    fn builders_fill_the_menu() {
+        let m = Menu::new("Pick").center().no_exit().timeout(5.0).item("AK-47", "give", &"weapon_ak47").unwrap().disabled("AWP").0;
+        assert_eq!((m.title.as_str(), m.style, m.exit, m.timeout), ("Pick", MENU_CENTER, false, 5.0));
+        assert_eq!((m.items[0].handler.as_str(), m.items[1].disabled), ("give", true));
+        assert_eq!(rmp_serde::from_slice::<String>(&m.items[0].payload).unwrap(), "weapon_ak47", "the handler's payload");
     }
 }
