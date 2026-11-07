@@ -9,6 +9,7 @@ user=${3:-cs2server}
 instance=${4:-main}
 csrs() { runuser -u "$user" -- csrs server --home "$home" --instance "$instance" "$@"; }
 pid=$(pidof cs2)
+# The core's log of today: csrs_ipc::layout::core_log (csrs-<local YYYYMMDD>.log in the instance's logs).
 L=$home/instances/$instance/logs/csrs-$(date +%Y%m%d).log
 rss() { grep VmRSS /proc/$pid/status | awk "{print \$2}"; }
 before=$(rss); pinned0=$(grep -a -c pinned "$L")

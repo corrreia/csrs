@@ -1,5 +1,4 @@
-# Runs tools/ci.sh: workspace build + unit tests, every plugin's `csrs check`
-# and `csrs test` (fake server), and the Python tools' tests.
+# Runs tools/ci.sh (its header lists the checks).
 name: ci
 on:
   push:

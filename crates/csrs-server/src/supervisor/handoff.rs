@@ -23,6 +23,8 @@ pub(super) struct Carried {
     pub checks: Option<Checks>,
     /// No game was running: start it with this reason.
     pub start: Option<StartReason>,
+    /// The rest of the crash backoff to wait before that start, in milliseconds.
+    pub wait_ms: Option<u64>,
 }
 
 /// What a re-executed supervisor needs to take over the running game.
@@ -57,6 +59,8 @@ impl Sup {
         }
         self.checks = h.carried.checks;
         self.carried_start = h.carried.start;
+        self.carried_wait = h.carried.wait_ms.map(Duration::from_millis);
+        self.holds.extend(h.holds);
         let pid = h.game.pid;
         if pid == 0 {
             return Ok(());
@@ -87,7 +91,6 @@ impl Sup {
             .ok();
         let beat = BeatPage::open(&self.home().beat_file()).ok();
         let started = Instant::now().checked_sub(Duration::from_secs(h.uptime)).unwrap_or_else(Instant::now);
-        self.holds.extend(h.holds);
         info!("took over the running game (pid {pid}, up {})", format_duration(Duration::from_secs(h.uptime)));
         self.run = Run::Running(Box::new(Proc::new(h.game, input, started, beat, Phase::Running)));
         Ok(())
@@ -141,12 +144,12 @@ impl Sup {
     /// an error while the game is between states (the report stays here).
     fn handoff(&mut self, start: Option<StartReason>) -> Result<(Handoff, Option<i32>), String> {
         use std::os::fd::AsRawFd;
-        // The start the crash backoff waits for keeps its reason.
-        let start = match &self.run {
-            Run::Waiting { reason, .. } => start.or_else(|| Some(reason.clone())),
-            _ => start,
+        // The start the crash backoff waits for keeps its reason and the rest of the wait.
+        let (start, wait_ms) = match (&self.run, start) {
+            (Run::Waiting { until, reason }, None) => (Some(reason.clone()), Some(until.saturating_duration_since(Instant::now()).as_millis() as u64)),
+            (_, start) => (start, None),
         };
-        let carried = Carried { planned: self.planned.clone(), checks: self.checks.take(), start };
+        let carried = Carried { planned: self.planned.clone(), checks: self.checks.take(), start, wait_ms };
         let holds: Vec<Hold> = self.holds.iter().filter(|h| !h.from_core).cloned().collect();
         match &self.run {
             Run::Running(p) if p.stopping.is_none() => {
@@ -198,7 +201,38 @@ mod tests {
         let crash = StartReason::Crash { report: "crash-1.txt".into(), plugin: "match".into(), signal: "SIGSEGV".into() };
         sup.run = Run::Waiting { until: Instant::now() + Duration::from_secs(5), reason: crash.clone() };
         let (h, fd) = sup.handoff(None).unwrap();
-        assert_eq!((h.carried.start, h.fd, fd), (Some(crash), -1, None));
+        assert_eq!((&h.carried.start, h.fd, fd), (&Some(crash.clone()), -1, None));
+        // The new supervisor waits out the rest of the backoff, then starts it.
+        let path = sup.home().run.join("handoff.json");
+        std::fs::write(&path, serde_json::to_string(&h).unwrap()).unwrap();
+        let mut next = Sup::for_tests("handoff-next");
+        next.adopt(&path).unwrap();
+        next.first_start();
+        match &next.run {
+            Run::Waiting { until, reason } => {
+                assert_eq!(reason, &crash);
+                assert!(*until > Instant::now() + Duration::from_secs(3), "the rest of the backoff is waited out");
+            }
+            _ => panic!("started without the rest of the backoff: {}", next.state_text()),
+        }
         std::fs::remove_dir_all(&sup.home().root).ok();
+        std::fs::remove_dir_all(&next.home().root).ok();
+    }
+
+    /// The admin's and the extensions' holds go on in the new supervisor,
+    /// also when no game was running.
+    #[test]
+    fn a_reload_without_a_game_keeps_the_holds() {
+        let mut sup = Sup::for_tests("handoff-holds");
+        sup.run = Run::Stopped("stopped by admin".into());
+        sup.hold("live", "ext:matches", "a match is live", false);
+        let (h, _) = sup.handoff(None).unwrap();
+        let path = sup.home().run.join("handoff.json");
+        std::fs::write(&path, serde_json::to_string(&h).unwrap()).unwrap();
+        let mut next = Sup::for_tests("handoff-holds-next");
+        next.adopt(&path).unwrap();
+        assert_eq!(next.holds.iter().map(|h| (h.id.as_str(), h.by.as_str())).collect::<Vec<_>>(), [("live", "ext:matches")]);
+        std::fs::remove_dir_all(&sup.home().root).ok();
+        std::fs::remove_dir_all(&next.home().root).ok();
     }
 }

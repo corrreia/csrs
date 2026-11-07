@@ -3,8 +3,8 @@
 //! scopes in their `allow`. They read the event log and call the API; a
 //! broken one can't take the supervisor down.
 //!
-//! The environment each gets is `csrs_ipc::event::env`. Its stderr lines go
-//! to the supervisor's log under its name.
+//! The environment each gets is `csrs_ipc::event::env`. Its output (stdout
+//! and stderr) goes to the supervisor's log under its name.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};

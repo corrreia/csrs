@@ -221,6 +221,8 @@ pub struct Sup {
     gamedata_check: Periodic,
     /// The previous supervisor process (a reload) wants the game started like this.
     carried_start: Option<StartReason>,
+    /// The rest of the crash backoff before that start.
+    carried_wait: Option<Duration>,
     /// A re-exec to do once the answer that asked for it went out.
     reexec_at: Option<(Instant, Option<StartReason>)>,
 }
@@ -264,6 +266,7 @@ impl Sup {
             channel_check: Periodic::after(Duration::from_secs(60)),
             gamedata_check: Periodic::after(Duration::from_secs(120)),
             carried_start: None,
+            carried_wait: None,
             reexec_at: None,
         }
     }
@@ -342,13 +345,17 @@ impl Sup {
     }
 
     /// The start with the supervisor: what a previous supervisor process
-    /// carried on, else a fresh one, unless the game runs or an admin stopped it.
+    /// carried on (after the rest of its crash backoff), else a fresh one,
+    /// unless the game runs or an admin stopped it.
     fn first_start(&mut self) {
         if matches!(self.run, Run::Running(_)) {
             return;
         }
         let reason = self.carried_start.take().unwrap_or(StartReason::Fresh);
-        self.start_unless_stopped(reason);
+        match self.carried_wait.take() {
+            Some(wait) if !self.saved.stopped => self.run = Run::Waiting { until: Instant::now() + wait, reason },
+            _ => self.start_unless_stopped(reason),
+        }
     }
 
     fn handle(&mut self, ev: Ev) {
@@ -449,12 +456,13 @@ impl Sup {
             Job::Installed(job, result) => self.on_installed(job, result),
             Job::Prepared { reason, result } => self.on_prepared(reason, result),
             Job::UpdateLockFree(reason) => {
-                if !matches!(self.run, Run::Busy(_)) {
-                } else if self.saved.stopped {
-                    self.stay_stopped();
-                } else {
-                    self.run = Run::Stopped(String::new());
-                    self.start_now(reason);
+                if let Run::Busy(_) = self.run {
+                    if self.saved.stopped {
+                        self.stay_stopped();
+                    } else {
+                        self.run = Run::Stopped(String::new());
+                        self.start_now(reason);
+                    }
                 }
             }
             Job::BuiltForStart(summary) => {

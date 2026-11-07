@@ -18,11 +18,17 @@ pub struct Report {
     pub plugin: String,
 }
 
-/// Hang dumps (gdb's backtraces of every thread): `logs/hang-<unix time>.txt`.
+/// Hang dumps (gdb's backtraces of every thread): `logs/hang-<unix time>.txt`,
+/// named like crash reports.
 const HANG_PREFIX: &str = "hang-";
 
 pub fn hang_file_name(unix: u64) -> String {
-    format!("{HANG_PREFIX}{unix}.txt")
+    format!("{HANG_PREFIX}{unix}{}", crash::SUFFIX)
+}
+
+/// The Unix time in a hang dump's file name.
+fn hang_time_of(name: &str) -> Option<u64> {
+    name.strip_prefix(HANG_PREFIX)?.strip_suffix(crash::SUFFIX)?.parse().ok()
 }
 
 /// The newest crash report written at or after `since` (the process's start, unix time).
@@ -167,8 +173,8 @@ pub fn prune(history: &mut Vec<Crash>, rules: &Rules, now: u64) {
 pub fn prune_reports(logs: &Path, keep: usize) {
     let Ok(rd) = std::fs::read_dir(logs) else { return };
     let names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    for prefix in [crash::PREFIX, HANG_PREFIX] {
-        let mut files: Vec<(u64, &String)> = names.iter().filter_map(|n| Some((n.strip_prefix(prefix)?.strip_suffix(".txt")?.parse().ok()?, n))).collect();
+    for time_of in [crash::time_of, hang_time_of] {
+        let mut files: Vec<(u64, &String)> = names.iter().filter_map(|n| Some((time_of(n)?, n))).collect();
         files.sort();
         for (_, f) in files.iter().take(files.len().saturating_sub(keep)) {
             let _ = std::fs::remove_file(logs.join(f));

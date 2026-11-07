@@ -91,8 +91,8 @@ impl SavedState {
 mod tests {
     use super::*;
 
-    /// An unreadable state file used to become an empty state, written over
-    /// at the next save: crash history, quarantines and failed versions lost.
+    /// An unreadable state file is set aside, never written over: the crash
+    /// history, quarantines and failed versions stay recoverable.
     #[test]
     fn an_unreadable_state_is_set_aside() {
         let dir = std::env::temp_dir().join(format!("csrs-saved-{}", std::process::id()));

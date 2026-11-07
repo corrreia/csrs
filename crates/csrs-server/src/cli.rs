@@ -7,6 +7,7 @@ use std::path::Path;
 
 use csrs_ipc::PluginState;
 use csrs_ipc::api as path;
+use csrs_ipc::event::Event;
 use csrs_ipc::status::{Crashes, Extensions, PluginBuilds, Status};
 use serde_json::{Value, json};
 
@@ -332,12 +333,13 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let types = a.value("types").unwrap_or("");
             let n: usize = a.value("n").and_then(|n| n.parse().ok()).unwrap_or(30);
             let v = call(&home, "GET", &format!("{}?n={n}&types={}", path::EVENTS_RECENT, csrs_ipc::url::encode(types)), None)?;
-            for e in v["events"].as_array().into_iter().flatten() {
+            let recent: Vec<Event> = serde_json::from_value(v["events"].clone()).map_err(|e| format!("events: {e}"))?;
+            for e in &recent {
                 println!("{}", event_line(e));
             }
             if a.flag("f") || a.flag("follow") {
                 unix_stream(&home.control_socket(), &format!("{}?types={}", path::EVENTS, csrs_ipc::url::encode(types)), |_, d| {
-                    if let Ok(e) = serde_json::from_str::<Value>(d) {
+                    if let Ok(e) = serde_json::from_str::<Event>(d) {
                         println!("{}", event_line(&e));
                     }
                     true
@@ -365,9 +367,8 @@ fn print_list<T>(items: &[T], f: impl Fn(&T) -> String, empty: &str) {
     }
 }
 
-fn event_line(e: &Value) -> String {
-    let t = e["time"].as_u64().unwrap_or(0) / 1000;
-    format!("{}  #{:<5} {:<24} {}", crate::util::timestamp(t), e["seq"], e["type"].as_str().unwrap_or(""), e["body"])
+fn event_line(e: &Event) -> String {
+    format!("{}  #{:<5} {:<24} {}", crate::util::timestamp(e.time / 1000), e.seq, e.kind, e.body)
 }
 
 pub fn status_text(st: &Status) -> String {
@@ -655,6 +656,14 @@ mod tests {
         assert_eq!(a.value("when"), Some("free"));
         assert!(a.flag("f"));
         assert_eq!(a.positional, vec!["map", "pool"]);
+    }
+
+    /// `csrs server events` prints an event as the supervisor sends it.
+    #[test]
+    fn an_event_line() {
+        let e: Event = serde_json::from_str(r#"{"seq":7,"time":0,"type":"server.crashed","instance":"main","body":{"plugin":"match"}}"#).unwrap();
+        let line = event_line(&e);
+        assert!(line.ends_with(r#"  #7     server.crashed           {"plugin":"match"}"#), "{line}");
     }
 
     /// docs/server-admin.md's commands table has every command of the

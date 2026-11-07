@@ -4,7 +4,7 @@
 //! load the result. Before a start every plugin is built first, so the game
 //! comes up with them ready.
 //!
-//! Plugin forms (as before): `name.so`, `name.rs`, `name/` (cargo project or a
+//! Plugin forms: `name.so`, `name.rs`, `name/` (cargo project or a
 //! folder with a prebuilt `name.so`). `plugins/disabled/` is ignored.
 
 use std::collections::{HashMap, HashSet};
@@ -247,9 +247,10 @@ fn keep_built(home: &Home, key: &str, lib: &Path) -> Result<PathBuf, String> {
     if !lib.exists() {
         return Err(format!("build succeeded but {} is missing (is crate-type = [\"cdylib\"] set?)", lib.display()));
     }
-    let out_dir = home.cache().join("built");
-    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    let out = out_dir.join(format!("{key}.so"));
+    let out = built_path(home, key);
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
     let same = |a: &Path, b: &Path| -> bool {
         let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
         x.len() == y.len() && x.modified().ok() <= y.modified().ok()
@@ -264,9 +265,14 @@ fn keep_built(home: &Home, key: &str, lib: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// The last good build of a plugin, if there is one (`cache/built/<key>.so`).
+/// Where a plugin's last good build is kept.
+fn built_path(home: &Home, key: &str) -> PathBuf {
+    home.cache().join("built").join(format!("{key}.so"))
+}
+
+/// The last good build of a plugin, if there is one.
 pub fn last_build(home: &Home, key: &str) -> Option<PathBuf> {
-    Some(home.cache().join("built").join(format!("{key}.so"))).filter(|p| p.is_file())
+    Some(built_path(home, key)).filter(|p| p.is_file())
 }
 
 /// One plugin to build: key, source path, kind.

@@ -25,7 +25,8 @@ impl Sup {
                 self.saved.edit().stopped = false;
                 match &self.run {
                     Run::Running(_) => ok("already running".into()),
-                    Run::Busy(w) => bad(409, format!("busy: {w}")),
+                    // SteamCMD (or another instance's update) goes on; the server starts after it.
+                    Run::Busy(w) => ok(format!("starts once done ({w})")),
                     _ => {
                         self.start_game(StartReason::Planned { why: "started by an admin".into() });
                         ok("starting".into())
@@ -52,10 +53,14 @@ impl Sup {
                 let deadline = delay.map(|d| unix_now() + d.as_secs());
                 let when = if delay.is_some() && when == When::Now { When::Empty } else { when };
                 let reason = if reason.is_empty() { "restart".to_string() } else { reason };
-                self.saved.edit().stopped = false;
+                // An admin's restart starts a stopped server, if it can be planned at all.
+                let stopped = std::mem::replace(&mut self.saved.edit().stopped, false);
                 match self.plan(NoticeKind::Restart, when, deadline, &reason, &by, StartReason::Planned { why: reason.clone() }) {
                     Ok(()) => ok(format!("restart planned ({})", when.as_str())),
-                    Err(e) => bad(409, e),
+                    Err(e) => {
+                        self.saved.edit().stopped = stopped;
+                        bad(409, e)
+                    }
                 }
             }
             Req::Cancel { by } => match self.planned.take() {
@@ -237,6 +242,35 @@ mod tests {
         assert!(matches!(&sup.run, Run::Busy(w) if w == "updating CS2"), "the update goes on");
         sup.on_update_done(Ok(()), "1".into());
         assert!(matches!(sup.run, Run::Stopped(_)) && sup.saved.stopped);
+        std::fs::remove_dir_all(&sup.home().root).ok();
+    }
+
+    /// A start while SteamCMD runs is taken: the server starts after it.
+    #[test]
+    fn start_while_updating_starts_after_the_update() {
+        let mut sup = Sup::for_tests("start-busy");
+        sup.saved.edit().stopped = true;
+        sup.run = Run::Busy("updating CS2".into());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (status, answer) = sup.on_req(Req::Start, &tx).unwrap();
+        assert_eq!((status, answer["message"].as_str().unwrap()), (200, "starts once done (updating CS2)"));
+        sup.on_update_done(Ok(()), "1".into());
+        assert!(!matches!(sup.run, Run::Stopped(_)) && !sup.saved.stopped, "started: {}", sup.state_text());
+        std::fs::remove_dir_all(&sup.home().root).ok();
+    }
+
+    /// A restart refused while SteamCMD runs leaves an admin's stop in place.
+    #[test]
+    fn a_refused_restart_keeps_the_server_stopped() {
+        let mut sup = Sup::for_tests("restart-busy");
+        sup.saved.edit().stopped = true;
+        sup.run = Run::Busy("updating CS2".into());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let restart = Req::Restart { when: When::Now, reason: String::new(), by: "admin".into(), delay: None };
+        let (status, _) = sup.on_req(restart, &tx).unwrap();
+        assert_eq!(status, 409);
+        sup.on_update_done(Ok(()), "1".into());
+        assert!(matches!(sup.run, Run::Stopped(_)) && sup.saved.stopped, "still stopped");
         std::fs::remove_dir_all(&sup.home().root).ok();
     }
 }

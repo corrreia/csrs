@@ -7,7 +7,7 @@
 //! - an extension's token: the scopes in its `allow`;
 //! - no token, when no admin token is configured: everything, but only on a
 //!   loopback address, never from a web browser (`Origin`) and never for
-//!   another host name (DNS rebinding). These are the rules the in-game API had.
+//!   another host name (DNS rebinding).
 
 use std::io::{BufRead, BufReader, Read, Write};
 
@@ -38,7 +38,7 @@ impl Caller {
     pub fn by(&self) -> String {
         if self.name == ANONYMOUS { "api".into() } else { self.name.clone() }
     }
-    /// `scope` is allowed (admin allows everything; `actions:match.*` allows `actions` on match).
+    /// `scope` is allowed (an admin caller has every scope).
     pub fn may(&self, scope: &str) -> bool {
         self.scopes.iter().any(|s| s == SCOPE_ADMIN || s == scope)
     }
@@ -97,7 +97,7 @@ pub fn serve<S: Read + Write>(stream: S, cors: bool, route: impl FnOnce(Option<R
 }
 
 // ---------------------------------------------------------------------------
-// Auth (the rules the in-game API had)
+// Auth
 // ---------------------------------------------------------------------------
 
 /// May the API listen on `bind` with this admin token?
