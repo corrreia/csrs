@@ -355,7 +355,7 @@ fn react(ctx: &Ctx, s: &Settings, lad: &[Level], killer: Player, kill: Kill, cha
 /// `MapVoteRequest` (plugins share types by copy; the test `a_win_starts_rtvs_map_vote`
 /// reads it the way rtv does).
 #[derive(Debug, Default, Serialize)]
-pub(crate) struct MapVoteRequest {
+struct MapVoteRequest {
     maps: Vec<String>,
     title: String,
     keep: bool,
@@ -366,7 +366,7 @@ pub(crate) struct MapVoteRequest {
 }
 
 /// The part of rtv's `VoteResult` this plugin reads.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct VoteResult {
     /// The winning option: a map id, or one of rtv's own options, which start
