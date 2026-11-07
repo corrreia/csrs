@@ -127,11 +127,7 @@ impl Sup {
         let p = Planned { deadline, ..p };
         info!(
             "{kind} planned ({}{}): {reason}",
-            match when {
-                When::Now => "now",
-                When::Empty => "when the server is empty",
-                When::Free => "when nothing holds it",
-            },
+            when.describe(),
             deadline.map(|d| format!(", at the latest in {}", format_duration(Duration::from_secs(d.saturating_sub(unix_now()))))).unwrap_or_default(),
             kind = kind.as_str()
         );
