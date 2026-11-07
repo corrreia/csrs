@@ -12,7 +12,7 @@
 //! (`$CSRS_CACHE`, default `~/.cache/csrs`) so the SDK compiles once.
 
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use csrs_build::manifest::Manifest;
 use csrs_build::package::{self, Options};
@@ -116,17 +116,24 @@ fn prepare(p: &Plugin, a: &Args, opts: &Options) -> Result<(PathBuf, String), St
     package::write_package(&p.key, &p.path, p.kind, &sdk, &cache_dir().join("pkg").join(tag), opts)
 }
 
-fn run_cargo(sub: &str, manifest: &Path, extra: &[&str], rest: &[String], env: &[(&str, &std::ffi::OsStr)]) -> Result<(), String> {
-    let cargo = csrs_build::cargo::program("");
-    let mut cmd = csrs_build::cargo::command(&cargo, sub, manifest, &cache_dir().join("target"));
-    cmd.args(extra);
+fn cargo_target_dir() -> PathBuf {
+    cache_dir().join("target")
+}
+
+/// `cargo <sub>` on a plugin's package, in the shared target folder.
+fn cargo(sub: &str, manifest: &Path) -> Command {
+    csrs_build::cargo::command(&csrs_build::cargo::program(""), sub, manifest, &cargo_target_dir())
+}
+
+fn run_cargo(mut cmd: Command, rest: &[String], env: &[(&str, &std::ffi::OsStr)]) -> Result<(), String> {
+    let sub = cmd.get_args().next().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     if !rest.is_empty() {
         cmd.arg("--").args(rest);
     }
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let status = cmd.status().map_err(|e| csrs_build::cargo::not_runnable(&cargo, &e))?;
+    let status = cmd.status().map_err(|e| csrs_build::cargo::not_runnable(Path::new(cmd.get_program()), &e))?;
     if status.success() { Ok(()) } else { Err(format!("cargo {sub} failed")) }
 }
 
@@ -223,7 +230,9 @@ fn check(args: &[String]) -> Result<(), String> {
         println!("  capabilities: {}", if m.capabilities.is_empty() { "none".into() } else { m.capabilities.join(", ") });
     }
     let (manifest, _) = prepare(&p, &a, &Options { testing: true, ..Options::default() })?;
-    run_cargo("check", &manifest, &["--all-targets", "--message-format=short"], &[], &[])?;
+    let mut check = cargo("check", &manifest);
+    check.args(["--all-targets", "--message-format=short"]);
+    run_cargo(check, &[], &[])?;
     if problems == 0 {
         println!("ok");
     } else {
@@ -242,7 +251,7 @@ fn test(args: &[String]) -> Result<(), String> {
     let (manifest, _) = prepare(&p, &a, &Options { testing: true, ..Options::default() })?;
     // lang/ and other files are read from the plugin's own folder.
     let dir = if p.kind == SourceKind::Folder { p.path.clone() } else { p.path.parent().unwrap_or(Path::new(".")).to_path_buf() };
-    run_cargo("test", &manifest, &[], &a.rest, &[("CSRS_PLUGIN_DIR", dir.as_os_str()), ("CSRS_PLUGIN_KEY", std::ffi::OsStr::new(&p.key))])
+    run_cargo(cargo("test", &manifest), &a.rest, &[("CSRS_PLUGIN_DIR", dir.as_os_str()), ("CSRS_PLUGIN_KEY", std::ffi::OsStr::new(&p.key))])
 }
 
 // ---------------------------------------------------------------------------
@@ -293,8 +302,9 @@ fn build(args: &[String]) -> Result<(), String> {
     if a.flag("update") {
         let _ = std::fs::remove_file(pkg_dir.join("Cargo.lock"));
     }
-    let extra: &[&str] = if locked { &["--release", "--message-format=short", "--locked"] } else { &["--release", "--message-format=short"] };
-    run_cargo("build", &manifest, extra, &[], &[]).map_err(|e| if locked { format!("{e} (the plugin's Cargo.lock doesn't fit: `csrs build --update` makes a new one)") } else { e })?;
+    let mut build = csrs_build::cargo::build(&csrs_build::cargo::program(""), &manifest, &cargo_target_dir(), locked);
+    build.arg("--message-format=short");
+    run_cargo(build, &[], &[]).map_err(|e| if locked { format!("{e} (the plugin's Cargo.lock doesn't fit: `csrs build --update` makes a new one)") } else { e })?;
     // Ship the exact versions: servers build with them (`--locked`).
     let mut wrote_lock = false;
     if p.kind == SourceKind::Folder
@@ -303,7 +313,7 @@ fn build(args: &[String]) -> Result<(), String> {
     {
         wrote_lock = std::fs::write(p.path.join("Cargo.lock"), lock).is_ok();
     }
-    let lib = cache_dir().join("target/release").join(&lib_file);
+    let lib = csrs_build::cargo::output_dir(&cargo_target_dir()).join(&lib_file);
     let bytes = std::fs::read(&lib).map_err(|e| format!("{}: {e}", lib.display()))?;
 
     let out = PathBuf::from(a.value("out").unwrap_or("dist"));

@@ -32,6 +32,22 @@ pub fn command(cargo: &Path, sub: &str, manifest: &Path, target_dir: &Path) -> C
     cmd
 }
 
+/// `cargo build` of plugins: always `--release` (what servers load);
+/// `locked`: with the versions in the plugin's Cargo.lock (`--locked`).
+pub fn build(cargo: &Path, manifest: &Path, target_dir: &Path, locked: bool) -> Command {
+    let mut cmd = command(cargo, "build", manifest, target_dir);
+    cmd.arg("--release");
+    if locked {
+        cmd.arg("--locked");
+    }
+    cmd
+}
+
+/// Where [`build`] leaves the libraries under `target_dir`.
+pub fn output_dir(target_dir: &Path) -> PathBuf {
+    target_dir.join("release")
+}
+
 /// The message when cargo can't be started.
 pub fn not_runnable(cargo: &Path, e: &std::io::Error) -> String {
     format!("could not run {} ({e}); install Rust (rustup, or `csrs server install --rust` on a server) or set [plugins] cargo", cargo.display())
@@ -61,5 +77,8 @@ mod tests {
         let c = command(Path::new("cargo"), "build", Path::new("/m/Cargo.toml"), Path::new("/t"));
         assert_eq!(c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(), ["build", "--manifest-path", "/m/Cargo.toml", "--target-dir", "/t"]);
         assert_eq!(find("/no/such/cargo"), None);
+        let b = build(Path::new("cargo"), Path::new("/m/Cargo.toml"), Path::new("/t"), true);
+        assert_eq!(b.get_args().skip(5).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(), ["--release", "--locked"]);
+        assert_eq!(output_dir(Path::new("/t")), Path::new("/t/release"));
     }
 }

@@ -210,11 +210,11 @@ fn tree_hash(dir: &Path) -> u64 {
     package::fnv1a(all)
 }
 
-/// `cargo <sub>` for plugin builds, at `[plugins] priority`.
-fn cargo_command(home: &crate::home::Home, sub: &str, manifest: &Path, target_dir: &Path) -> (Command, PathBuf) {
+/// `cargo build` for plugins, at `[plugins] priority`.
+fn cargo_build(home: &crate::home::Home, manifest: &Path, target_dir: &Path, locked: bool) -> (Command, PathBuf) {
     let cfg = &home.cfg.plugins;
     let cargo_bin = csrs_build::cargo::program(&cfg.cargo);
-    let mut cargo = csrs_build::cargo::command(&cargo_bin, sub, manifest, target_dir);
+    let mut cargo = csrs_build::cargo::build(&cargo_bin, manifest, target_dir, locked);
     let prio = Priority::of(&cfg.priority);
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -338,8 +338,8 @@ fn build_workspace(home: &crate::home::Home, todo: &[Item], members: &[Item], sd
     if wanted.is_empty() {
         return out;
     }
-    let (mut cargo, cargo_bin) = cargo_command(home, "build", &manifest, &target_dir);
-    cargo.arg("--release").arg("--keep-going").arg("--message-format=json-diagnostic-short");
+    let (mut cargo, cargo_bin) = cargo_build(home, &manifest, &target_dir, false);
+    cargo.arg("--keep-going").arg("--message-format=json-diagnostic-short");
     for (key, ..) in &wanted {
         cargo.arg("-p").arg(package::crate_name(key));
     }
@@ -403,11 +403,8 @@ fn build_solo(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKi
     let (manifest, lib_file) = package::write_package(key, source, kind, sdk, &dir, &opts)?;
     let mut locked = package::use_lock(source, kind, &dir)?;
     let output = loop {
-        let (mut cargo, cargo_bin) = cargo_command(home, "build", &manifest, &target_dir);
-        cargo.arg("--release").arg("--message-format=short");
-        if locked {
-            cargo.arg("--locked");
-        }
+        let (mut cargo, cargo_bin) = cargo_build(home, &manifest, &target_dir, locked);
+        cargo.arg("--message-format=short");
         let output = cargo.output().map_err(|e| csrs_build::cargo::not_runnable(&cargo_bin, &e))?;
         if locked && !output.status.success() && csrs_build::cargo::lock_outdated(&String::from_utf8_lossy(&output.stderr)) {
             log("warn", &format!("plugin '{key}': its Cargo.lock doesn't fit its Cargo.toml or this csrs SDK any more; building with the newest compatible versions instead"));
@@ -419,7 +416,7 @@ fn build_solo(home: &crate::home::Home, key: &str, source: &Path, kind: SourceKi
     if !output.status.success() {
         return Err(csrs_build::cargo::errors(&String::from_utf8_lossy(&output.stderr), 40));
     }
-    keep_built(home, key, &target_dir.join("release").join(&lib_file))
+    keep_built(home, key, &csrs_build::cargo::output_dir(&target_dir).join(&lib_file))
 }
 
 fn worker(home: crate::home::Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender<ToCore>) {
