@@ -56,6 +56,8 @@ fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{gold}[Arena]{default}");
     // Creates config.toml on first load.
     let _ = config::get(ctx);
+    // The mode's on/off flag follows the state (also a state kept from before the flag).
+    round::save(ctx, &round::load(ctx));
 }
 
 #[on_unload]
