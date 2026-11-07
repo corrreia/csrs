@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use csrs_abi::hud::put_varint;
-use csrs_abi::manifest::{CAP_CLIENT_COMMANDS, CAP_CONVARS, CAP_ENTITIES, CAP_EVENTS, CAP_HUD, CAP_KICK, CAP_PERMISSIONS, CAP_SERVER, CAP_SERVER_COMMANDS, CAP_USERMESSAGES, CAP_VOICE};
+use csrs_abi::manifest::{CAP_EVENTS, CAP_SERVER};
 use csrs_abi::server::ServerRequest;
 use csrs_abi::*;
 
@@ -902,70 +902,80 @@ fn refused(capability: &str, function: &'static str) {
     );
 }
 
-macro_rules! deny {
-    ($name:ident, $cap:expr, $func:literal, ($($t:ty),*) $(-> $ret:ty = $default:expr)?) => {
-        unsafe extern "C" fn $name($(_: $t),*) $(-> $ret)? {
-            refused($cap, $func);
-            $($default)?
-        }
-    };
+/// The capability that gates `HostApi` function `function` (`manifest::GATED`).
+fn gate_of(function: &str) -> &'static str {
+    csrs_abi::manifest::GATED.iter().find(|(_, functions)| functions.contains(&function)).map(|(cap, _)| *cap).unwrap_or_default()
 }
 
-deny!(d_server_command, CAP_SERVER_COMMANDS, "server_command", (Str));
-deny!(d_run_command, CAP_SERVER_COMMANDS, "run_command", (i32, Str));
-deny!(d_client_command, CAP_CLIENT_COMMANDS, "client_command", (i32, Str));
-deny!(d_kick, CAP_KICK, "kick", (i32, Str));
-deny!(d_convar_replicate, CAP_CONVARS, "convar_replicate", (i32, Str, Str) -> bool = false);
-deny!(d_entity_create, CAP_ENTITIES, "entity_create", (Str) -> *mut c_void = std::ptr::null_mut());
-deny!(d_entity_spawn, CAP_ENTITIES, "entity_spawn", (*mut c_void) -> bool = false);
-deny!(d_entity_spawn_kv, CAP_ENTITIES, "entity_spawn_kv", (*mut c_void, Bytes) -> bool = false);
-deny!(d_entity_remove, CAP_ENTITIES, "entity_remove", (*mut c_void) -> bool = false);
-deny!(d_entity_accept_input, CAP_ENTITIES, "entity_accept_input", (*mut c_void, Str, *mut c_void, *mut c_void, Str) -> bool = false);
-deny!(d_entity_set_name, CAP_ENTITIES, "entity_set_name", (*mut c_void, Str));
-deny!(d_send_usermessage, CAP_USERMESSAGES, "send_usermessage", (Str, Bytes, u64) -> bool = false);
-deny!(d_voice_set_listen, CAP_VOICE, "voice_set_listen", (i32, i32, u32));
-deny!(d_voice_set_muted, CAP_VOICE, "voice_set_muted", (i32, bool));
-deny!(d_perms_set_group, CAP_PERMISSIONS, "perms_set_group", (u64, Str, bool) -> bool = false);
-deny!(d_hud_set_class, CAP_HUD, "hud_set_class", (*mut c_void, i32, Str, Str, i32) -> bool = false);
-deny!(d_hud_set_text, CAP_HUD, "hud_set_text", (*mut c_void, i32, Str, Str, Str, bool) -> bool = false);
-deny!(d_hud_capture, CAP_HUD, "hud_capture", (*mut c_void, i32, i32) -> i32 = -1);
-deny!(d_hud_reset, CAP_HUD, "hud_reset", (*mut c_void, i32) -> bool = false);
+/// The refusing stub of each gated function, named after it.
+mod refusing {
+    use super::*;
 
-/// convar_set without `convars`: a plugin may still set the convars it created.
-unsafe extern "C" fn d_convar_set(name: Str, value: Str) -> bool {
-    let n = unsafe { s(name) };
-    let own = crate::dispatch::current()
-        .and_then(state::plugin_key)
-        .is_some_and(|pk| with_core(|c| c.convars.get(n).is_some_and(|cv| cv.plugin_key == pk)).unwrap_or(false));
-    if own {
-        return unsafe { h_convar_set(name, value) };
+    macro_rules! deny {
+        ($func:ident, ($($t:ty),*) $(-> $ret:ty = $default:expr)?) => {
+            pub unsafe extern "C" fn $func($(_: $t),*) $(-> $ret)? {
+                refused(gate_of(stringify!($func)), stringify!($func));
+                $($default)?
+            }
+        };
     }
-    refused(CAP_CONVARS, "convar_set");
-    false
+
+    deny!(server_command, (Str));
+    deny!(run_command, (i32, Str));
+    deny!(client_command, (i32, Str));
+    deny!(kick, (i32, Str));
+    deny!(convar_replicate, (i32, Str, Str) -> bool = false);
+    deny!(entity_create, (Str) -> *mut c_void = std::ptr::null_mut());
+    deny!(entity_spawn, (*mut c_void) -> bool = false);
+    deny!(entity_spawn_kv, (*mut c_void, Bytes) -> bool = false);
+    deny!(entity_remove, (*mut c_void) -> bool = false);
+    deny!(entity_accept_input, (*mut c_void, Str, *mut c_void, *mut c_void, Str) -> bool = false);
+    deny!(entity_set_name, (*mut c_void, Str));
+    deny!(send_usermessage, (Str, Bytes, u64) -> bool = false);
+    deny!(voice_set_listen, (i32, i32, u32));
+    deny!(voice_set_muted, (i32, bool));
+    deny!(perms_set_group, (u64, Str, bool) -> bool = false);
+    deny!(hud_set_class, (*mut c_void, i32, Str, Str, i32) -> bool = false);
+    deny!(hud_set_text, (*mut c_void, i32, Str, Str, Str, bool) -> bool = false);
+    deny!(hud_capture, (*mut c_void, i32, i32) -> i32 = -1);
+    deny!(hud_reset, (*mut c_void, i32) -> bool = false);
+
+    /// Without `convars`, a plugin may still set the convars it created.
+    pub unsafe extern "C" fn convar_set(name: Str, value: Str) -> bool {
+        let n = unsafe { s(name) };
+        let own = crate::dispatch::current()
+            .and_then(state::plugin_key)
+            .is_some_and(|pk| with_core(|c| c.convars.get(n).is_some_and(|cv| cv.plugin_key == pk)).unwrap_or(false));
+        if own {
+            return unsafe { h_convar_set(name, value) };
+        }
+        refused(gate_of("convar_set"), "convar_set");
+        false
+    }
 }
 
 /// What a plugin without the capability gets instead (`manifest::restrict`).
 static REFUSING: csrs_abi::manifest::Refusing = csrs_abi::manifest::Refusing {
-    server_command: d_server_command,
-    run_command: d_run_command,
-    client_command: d_client_command,
-    kick: d_kick,
-    convar_set: d_convar_set,
-    convar_replicate: d_convar_replicate,
-    entity_create: d_entity_create,
-    entity_spawn: d_entity_spawn,
-    entity_spawn_kv: d_entity_spawn_kv,
-    entity_remove: d_entity_remove,
-    entity_accept_input: d_entity_accept_input,
-    entity_set_name: d_entity_set_name,
-    send_usermessage: d_send_usermessage,
-    voice_set_listen: d_voice_set_listen,
-    voice_set_muted: d_voice_set_muted,
-    perms_set_group: d_perms_set_group,
-    hud_set_class: d_hud_set_class,
-    hud_set_text: d_hud_set_text,
-    hud_capture: d_hud_capture,
-    hud_reset: d_hud_reset,
+    server_command: refusing::server_command,
+    run_command: refusing::run_command,
+    client_command: refusing::client_command,
+    kick: refusing::kick,
+    convar_set: refusing::convar_set,
+    convar_replicate: refusing::convar_replicate,
+    entity_create: refusing::entity_create,
+    entity_spawn: refusing::entity_spawn,
+    entity_spawn_kv: refusing::entity_spawn_kv,
+    entity_remove: refusing::entity_remove,
+    entity_accept_input: refusing::entity_accept_input,
+    entity_set_name: refusing::entity_set_name,
+    send_usermessage: refusing::send_usermessage,
+    voice_set_listen: refusing::voice_set_listen,
+    voice_set_muted: refusing::voice_set_muted,
+    perms_set_group: refusing::perms_set_group,
+    hud_set_class: refusing::hud_set_class,
+    hud_set_text: refusing::hud_set_text,
+    hud_capture: refusing::hud_capture,
+    hud_reset: refusing::hud_reset,
 };
 
 /// The table for a plugin with `manifest`.
@@ -1089,6 +1099,17 @@ mod tests {
     fn set_convar_encoding() {
         // cvars{ cvar{ name "a", value "1" } }
         assert_eq!(super::encode_set_convar("a", "1"), vec![0x0a, 0x08, 0x0a, 0x06, 0x0a, 0x01, b'a', 0x12, 0x01, b'1']);
+    }
+
+    /// A refusal names the capability that gates the function, from the
+    /// one list (`manifest::GATED`), not one repeated next to each stub.
+    #[test]
+    fn refusals_name_the_gating_capability() {
+        use csrs_abi::manifest::*;
+        assert_eq!(super::gate_of("kick"), CAP_KICK);
+        assert_eq!(super::gate_of("convar_set"), CAP_CONVARS);
+        assert_eq!(super::gate_of("hud_reset"), CAP_HUD);
+        assert_eq!(super::gate_of("print"), "", "not gated");
     }
 
     #[test]
