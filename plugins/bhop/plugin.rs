@@ -24,6 +24,7 @@
 //! (DEAFPS), MovementUnlocker (Source2ZE) and MatchZy (shobhit-pathak); see
 //! README.md, "Inspired by / credits". No code was copied from them.
 
+use csrs::modes::{self, MapStart};
 use csrs::prelude::*;
 use csrs::timer::{game, speed};
 use std::collections::HashMap;
@@ -47,11 +48,9 @@ permissions! {
 const DEFAULT_ENTER: &str = include_str!("cfg/bhop.cfg");
 const DEFAULT_EXIT: &str = include_str!("cfg/bhop_exit.cfg");
 
-const K_ACTIVE: &str = "active";
 const K_SESSION: &str = "session";
 /// (timer id, interval in ms) of the speedometer update.
 const K_TIMER: &str = "tick_timer";
-const K_REAPPLY: &str = "reapply_timer";
 
 /// The mode's switches for this run: start from the settings, changed by
 /// admins with !autobhop, !bhoprespawn, !nofall and !speedcap until it ends.
@@ -82,7 +81,7 @@ impl Session {
 }
 
 pub fn active(ctx: &Ctx) -> bool {
-    ctx.kv().get::<bool>(K_ACTIVE).unwrap_or(false)
+    modes::is_on(ctx)
 }
 
 pub fn session(ctx: &Ctx) -> Session {
@@ -90,23 +89,13 @@ pub fn session(ctx: &Ctx) -> Session {
 }
 
 fn set_session(ctx: &Ctx, s: &Session) {
-    let _ = ctx.kv().set(K_SESSION, s);
+    if let Err(e) = ctx.kv().set(K_SESSION, s) {
+        warn!("bhop: saving the mode's switches: {}", e.message());
+    }
     for c in s.commands() {
         ctx.server_command(c);
     }
     ui::redraw_all(ctx);
-}
-
-/// Text in the language of whoever runs the current action.
-fn tr(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(ctx.caller().player(), key, args)
-}
-
-/// Every human gets `key` in their own language, except `except`.
-fn announce_except(ctx: &Ctx, except: Option<Player>, key: &str, args: &[(&str, &str)]) {
-    for p in ctx.players().filter(|p| !p.is_bot() && Some(*p) != except) {
-        p.print_chat(ctx.t(Some(p), key, args));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -116,16 +105,13 @@ fn announce_except(ctx: &Ctx, except: Option<Player>, key: &str, args: &[(&str, 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{lime}[Bhop]{default}");
-    // Creates config.toml on first load.
-    let _ = config::get(ctx);
     ensure_timer(ctx);
 }
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    // Really unloaded (not a hot reload, not the server going away): restore the server.
-    if !ctx.is_reload() && !ctx.is_shutdown() && leave(ctx) {
-        announce_except(ctx, None, "msg_off_unload", &[]);
+    if modes::unloading_while_on(ctx) && leave(ctx) {
+        ctx.announce("msg_off_unload", &[]);
     }
 }
 
@@ -137,7 +123,9 @@ fn settings_changed(ctx: &mut Ctx, _changed: Vec<String>) {
 fn enter(ctx: &Ctx) {
     let cfg = config::get(ctx);
     let s = Session::from_settings(&cfg);
-    let _ = ctx.kv().set(K_ACTIVE, &true);
+    if let Err(e) = modes::set_on(ctx, true) {
+        warn!("bhop: {}", e.message());
+    }
     csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     set_session(ctx, &s);
     ensure_timer(ctx);
@@ -148,12 +136,10 @@ fn leave(ctx: &Ctx) -> bool {
     if !active(ctx) {
         return false;
     }
-    let _ = ctx.kv().set(K_ACTIVE, &false);
-    ctx.kv().remove(K_SESSION);
-    if let Some(id) = ctx.kv().get::<TimerId>(K_REAPPLY) {
-        ctx.cancel(id);
-        ctx.kv().remove(K_REAPPLY);
+    if let Err(e) = modes::set_on(ctx, false) {
+        warn!("bhop: {}", e.message());
     }
+    ctx.kv().remove(K_SESSION);
     let cfg = config::get(ctx);
     csrs::cfgfile::exec(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     ui::close_all(ctx);
@@ -178,10 +164,16 @@ fn ensure_timer(ctx: &Ctx) {
         ctx.cancel(id);
         ctx.kv().remove(K_TIMER);
     }
-    if let Some(ms) = want
-        && let Ok(id) = ctx.schedule_every(Duration::from_millis(ms), "bhop_tick", &())
-    {
-        let _ = ctx.kv().set(K_TIMER, &(id, ms));
+    let Some(ms) = want else { return };
+    match ctx.schedule_every(Duration::from_millis(ms), "bhop_tick", &()) {
+        Ok(id) => {
+            if let Err(e) = ctx.kv().set(K_TIMER, &(id, ms)) {
+                // It couldn't be stopped later: stop it now.
+                ctx.cancel(id);
+                warn!("bhop: speedometer timer: {}", e.message());
+            }
+        }
+        Err(e) => warn!("bhop: speedometer timer: {}", e.message()),
     }
 }
 
@@ -233,10 +225,6 @@ fn bhop_tick(ctx: &mut Ctx) {
 // Actions
 // ---------------------------------------------------------------------------
 
-fn is_on(ctx: &Ctx) -> bool {
-    active(ctx)
-}
-
 fn is_off(ctx: &Ctx) -> bool {
     !active(ctx)
 }
@@ -246,7 +234,7 @@ fn speedometer_available(ctx: &Ctx) -> bool {
 }
 
 fn require_active(ctx: &Ctx) -> Result<()> {
-    if active(ctx) { Ok(()) } else { Err(tr(ctx, "err_not_active", &[]).into()) }
+    if active(ctx) { Ok(()) } else { Err(ctx.tr("err_not_active", &[]).into()) }
 }
 
 /// Start bunny hop mode for everyone: auto bhop, air strafing, no stamina, speedometer.
@@ -254,48 +242,48 @@ fn require_active(ctx: &Ctx) -> Result<()> {
          title = "Start bhop", confirm = "Start bunny hop mode for everyone?")]
 fn bhop(ctx: &mut Ctx) -> Result<String> {
     if active(ctx) {
-        return Err(tr(ctx, "err_already_active", &[]).into());
+        return Err(ctx.tr("err_already_active", &[]).into());
     }
     enter(ctx);
     let by = ctx.caller().name();
-    announce_except(ctx, ctx.caller().player(), "msg_on", &[("name", &by)]);
-    announce_except(ctx, None, "msg_help", &[]);
-    Ok(tr(ctx, "msg_on", &[("name", &by)]))
+    ctx.announce_except(ctx.caller().player(), "msg_on", &[("name", &by)]);
+    ctx.announce("msg_help", &[]);
+    Ok(ctx.tr("msg_on", &[("name", &by)]))
 }
 
 /// Leave bunny hop mode and restore the normal server settings.
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-exit", order = 2, danger, when = "is_on",
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-exit", order = 2, danger, when = "active",
          title = "Exit bhop", confirm = "Turn bunny hop mode off for everyone?")]
 fn exitbhop(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {
-        return Err(tr(ctx, "err_not_active", &[]).into());
+        return Err(ctx.tr("err_not_active", &[]).into());
     }
     let by = ctx.caller().name();
-    announce_except(ctx, ctx.caller().player(), "msg_off", &[("name", &by)]);
-    Ok(tr(ctx, "msg_off", &[("name", &by)]))
+    ctx.announce_except(ctx.caller().player(), "msg_off", &[("name", &by)]);
+    Ok(ctx.tr("msg_off", &[("name", &by)]))
 }
 
 /// Turn your speedometer on or off.
 #[action(group = "bhop", permission = "bhop.use", image = "i-settings_sliders", order = 3, player_only,
          aliases = "speedo,speedometer", when = "speedometer_available", title = "Speedometer")]
 fn speed(ctx: &mut Ctx, #[param(title = "On")] on: Option<bool>) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return Err(tr(ctx, "err_only_players", &[]).into()) };
+    let p = ctx.caller().player().ok_or_else(|| Error::msg(""))?;
     if !speedometer_available(ctx) {
-        return Err(tr(ctx, "err_not_active", &[]).into());
+        return Err(ctx.tr("err_not_active", &[]).into());
     }
     let cfg = config::get(ctx);
     let on = on.unwrap_or(!speed::enabled(p, cfg.speedometer_default));
     speedo::set_enabled(p, on);
-    Ok(tr(ctx, if on { "msg_speedo_on" } else { "msg_speedo_off" }, &[]))
+    Ok(ctx.tr(if on { "msg_speedo_on" } else { "msg_speedo_off" }, &[]))
 }
 
 /// Forget your best speed, last jump and hop streak.
 #[action(group = "bhop", permission = "bhop.use", image = "i-refresh", order = 4, player_only,
          aliases = "sr", when = "speedometer_available", title = "Reset best speed")]
 fn speedreset(ctx: &mut Ctx) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return Err(tr(ctx, "err_only_players", &[]).into()) };
+    let p = ctx.caller().player().ok_or_else(|| Error::msg(""))?;
     speedo::reset(p);
-    Ok(tr(ctx, "msg_speedo_reset", &[]))
+    Ok(ctx.tr("msg_speedo_reset", &[]))
 }
 
 /// Changes one switch of the running mode and tells everyone.
@@ -305,36 +293,36 @@ fn switch(ctx: &Ctx, key: &str, on: Option<bool>, get: fn(&Session) -> bool, set
     let on = on.unwrap_or(!get(&s));
     set(&mut s, on);
     set_session(ctx, &s);
-    let state = tr(ctx, if on { "ui_on" } else { "ui_off" }, &[]);
+    let state = ctx.tr(if on { "ui_on" } else { "ui_off" }, &[]);
     let by = ctx.caller().name();
-    for p in ctx.players().filter(|p| !p.is_bot() && Some(*p) != ctx.caller().player()) {
+    ctx.announce_with(ctx.caller().player(), |p| {
         let state = ctx.t(Some(p), if on { "ui_on" } else { "ui_off" }, &[]);
-        p.print_chat(ctx.t(Some(p), key, &[("name", &by), ("state", &state)]));
-    }
-    Ok(tr(ctx, key, &[("name", &by), ("state", &state)]))
+        ctx.t(Some(p), key, &[("name", &by), ("state", &state)])
+    });
+    Ok(ctx.tr(key, &[("name", &by), ("state", &state)]))
 }
 
 /// Turn auto bunny hopping (hold jump) on or off for everyone.
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-exojump", order = 5, when = "is_on", title = "Auto bhop")]
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-exojump", order = 5, when = "active", title = "Auto bhop")]
 fn autobhop(ctx: &mut Ctx, #[param(title = "On")] on: Option<bool>) -> Result<String> {
     switch(ctx, "msg_autobhop", on, |s| s.auto_bhop, |s, v| s.auto_bhop = v)
 }
 
 /// Turn respawning right after death on or off.
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-refresh", order = 6, when = "is_on", title = "Respawn on death")]
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-refresh", order = 6, when = "active", title = "Respawn on death")]
 fn bhoprespawn(ctx: &mut Ctx, #[param(title = "On")] on: Option<bool>) -> Result<String> {
     switch(ctx, "msg_respawn", on, |s| s.respawn, |s, v| s.respawn = v)
 }
 
 /// Turn fall damage off or on again.
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-settings", order = 7, when = "is_on", title = "No fall damage")]
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-settings", order = 7, when = "active", title = "No fall damage")]
 fn nofall(ctx: &mut Ctx, #[param(title = "On")] on: Option<bool>) -> Result<String> {
     switch(ctx, "msg_nofall", on, |s| s.no_fall, |s, v| s.no_fall = v)
 }
 
 /// Cap everyone's horizontal speed (0 = no cap).
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-settings_sliders", order = 8, when = "is_on", title = "Speed cap")]
-fn speedcap(ctx: &mut Ctx, #[param(title = "Units per second", presets = "0,400,600,1000", min = 0, max = 100000)] cap: u32) -> Result<String> {
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-settings_sliders", order = 8, when = "active", title = "Speed cap")]
+fn speedcap(ctx: &mut Ctx, #[param(title = "Units per second", presets_from = "crate::ui::cap_presets", min = 0, max = 100000)] cap: u32) -> Result<String> {
     require_active(ctx)?;
     let mut s = session(ctx);
     s.speed_cap = cap as f32;
@@ -342,18 +330,18 @@ fn speedcap(ctx: &mut Ctx, #[param(title = "Units per second", presets = "0,400,
     let by = ctx.caller().name();
     let key = if cap == 0 { "msg_cap_off" } else { "msg_cap" };
     let cap = cap.to_string();
-    announce_except(ctx, ctx.caller().player(), key, &[("name", &by), ("cap", &cap)]);
-    Ok(tr(ctx, key, &[("name", &by), ("cap", &cap)]))
+    ctx.announce_except(ctx.caller().player(), key, &[("name", &by), ("cap", &cap)]);
+    Ok(ctx.tr(key, &[("name", &by), ("cap", &cap)]))
 }
 
 /// Open or close the bhop window (speedometer, and the mode's switches for admins).
 #[action(group = "bhop", permission = "bhop.use", image = "i-menu", order = 9, player_only, aliases = "bm",
          hidden = "ui,api", title = "Bhop window")]
 fn bhopmenu(ctx: &mut Ctx) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return Err(tr(ctx, "err_only_players", &[]).into()) };
+    let p = ctx.caller().player().ok_or_else(|| Error::msg(""))?;
     require_active(ctx)?;
     if !ui::has_kit(ctx, p) {
-        return Ok(tr(ctx, "msg_help", &[]));
+        return Ok(ctx.tr("msg_help", &[]));
     }
     ui::open(ctx, p);
     Ok(String::new())
@@ -393,14 +381,7 @@ fn bhop_cap(ctx: &mut Ctx, slot: i32) {
 
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) -> Result<()> {
-    if !active(ctx) {
-        return Ok(());
-    }
-    if config::get(ctx).keep_on_map_change {
-        // After the map's own configs (gamemode cfg etc.) have run.
-        let id = ctx.schedule_in(Duration::from_secs(3), "bhop_reapply", &())?;
-        ctx.kv().set(K_REAPPLY, &id)?;
-    } else {
+    if modes::map_started(ctx, config::get(ctx).keep_on_map_change, "bhop_reapply")? == MapStart::Leave {
         leave(ctx);
     }
     Ok(())
@@ -408,14 +389,13 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
 
 #[handler]
 fn bhop_reapply(ctx: &mut Ctx) {
-    ctx.kv().remove(K_REAPPLY);
-    if active(ctx) {
+    if modes::reapplying(ctx) {
         // Keep the admins' switches of this run.
         let s = session(ctx);
         let cfg = config::get(ctx);
         csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
         set_session(ctx, &s);
-        announce_except(ctx, None, "msg_still_on", &[]);
+        ctx.announce("msg_still_on", &[]);
     }
 }
 
@@ -449,9 +429,9 @@ fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
     leave(ctx);
     let reason = reason.trim();
     if reason.is_empty() {
-        announce_except(ctx, None, "msg_off_other", &[]);
+        ctx.announce("msg_off_other", &[]);
     } else {
-        announce_except(ctx, None, "msg_off_reason", &[("reason", reason)]);
+        ctx.announce("msg_off_reason", &[("reason", reason)]);
     }
     Ok(true)
 }
@@ -459,36 +439,6 @@ fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use csrs::testing::TestServer;
-    use std::collections::BTreeSet;
-
-    const EN: &str = include_str!("lang/en.toml");
-    const PT: &str = include_str!("lang/pt.toml");
-    const SOURCES: [&str; 4] = [include_str!("plugin.rs"), include_str!("ui.rs"), include_str!("speedo.rs"), include_str!("config.rs")];
-
-    /// `key = "value"` lines (keys may be quoted: `"action.bhop" = ...`).
-    fn entries(text: &str) -> Vec<(String, String)> {
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-                assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-                if k.contains('.') {
-                    assert!(k.starts_with('"') && k.ends_with('"'), "dotted keys must be quoted: {l}");
-                }
-                (k.trim_matches('"').to_string(), v.to_string())
-            })
-            .collect()
-    }
-
-    fn keys(text: &str) -> BTreeSet<String> {
-        entries(text).into_iter().map(|e| e.0).collect()
-    }
-
-    fn placeholders(v: &str) -> BTreeSet<String> {
-        const COLOURS: [&str; 12] = ["default", "white", "red", "green", "blue", "gold", "olive", "lime", "grey", "lightred", "lightblue", "yellow"];
-        v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-    }
 
     fn started(t: &TestServer) -> csrs::Player {
         let admin = t.player("Admin");
@@ -498,80 +448,12 @@ mod tests {
     }
 
     #[test]
-    fn translations_match() {
-        let (en, pt) = (entries(EN), entries(PT));
-        assert_eq!(keys(EN), keys(PT));
-        assert_eq!(keys(EN).len(), en.len(), "duplicate keys (en)");
-        assert_eq!(keys(PT).len(), pt.len(), "duplicate keys (pt)");
-        for (k, v) in &en {
-            let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-            assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-        }
-    }
-
-    /// Every message key the code uses exists in English.
-    #[test]
-    fn keys_used_exist() {
-        let en = keys(EN);
-        let prefixes = ["msg_", "err_", "ui_", "hub_", "speedo_"];
-        // Literals that look like keys but aren't (player data keys).
-        let not_keys = ["speedo_shown"];
-        let mut missing = BTreeSet::new();
-        for src in SOURCES {
-            for lit in src.split('"').skip(1).step_by(2) {
-                let looks_like_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
-                if looks_like_key && !en.contains(lit) && !not_keys.contains(&lit) {
-                    missing.insert(lit.to_string());
-                }
-            }
-        }
-        assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
-    }
-
-    /// Every action has a translated title, summary, confirmation, parameters and group.
-    #[test]
-    fn actions_translated() {
-        let (en, pt) = (keys(EN), keys(PT));
-        let src = include_str!("plugin.rs");
-        let mut n = 0;
-        for part in src.split("\n#[action(").skip(1) {
-            let attr = &part[..part.find(")]\n").unwrap()];
-            let sig = &part[part.find("\nfn ").unwrap() + 4..];
-            let name = &sig[..sig.find('(').unwrap()];
-            let mut want = vec![format!("action.{name}"), format!("action.{name}.summary")];
-            if attr.contains("confirm =") {
-                want.push(format!("action.{name}.confirm"));
-            }
-            if let Some(g) = attr.split("group = \"").nth(1).and_then(|r| r.split('"').next()) {
-                want.push(format!("group.{g}"));
-            }
-            let params = &sig[sig.find('(').unwrap() + 1..sig.find(") ->").unwrap()];
-            // Parameters: split at top-level commas (not inside `#[param(...)]`), after `ctx`.
-            let (mut depth, mut quoted, mut cur, mut list) = (0i32, false, String::new(), Vec::new());
-            for c in params.chars() {
-                match c {
-                    '"' => quoted = !quoted,
-                    '(' | '[' | '<' if !quoted => depth += 1,
-                    ')' | ']' | '>' if !quoted => depth -= 1,
-                    ',' if !quoted && depth == 0 => {
-                        list.push(std::mem::take(&mut cur));
-                        continue;
-                    }
-                    _ => {}
-                }
-                cur.push(c);
-            }
-            list.push(cur);
-            for p in list.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).skip(1) {
-                let p = p.rsplit(']').next().unwrap().trim();
-                want.push(format!("action.{name}.{}", p.split(':').next().unwrap().trim()));
-            }
-            for k in want {
-                assert!(en.contains(&k) && pt.contains(&k), "missing translation {k}");
-            }
-            n += 1;
-        }
-        assert_eq!(n, csrs::__private::ACTIONS.len(), "every action found in the source");
+    fn translations() {
+        let t = TestServer::start();
+        let sources = [include_str!("plugin.rs"), include_str!("ui.rs"), include_str!("speedo.rs"), include_str!("config.rs")];
+        // Not "speedo_" alone: the player data key "speedo_shown" starts so too.
+        let prefixes = ["msg_", "err_", "ui_", "hub_", "speedo_badge", "speedo_speed", "speedo_jump", "speedo_max", "speedo_hops", "speedo_center"];
+        csrs::testing::lang::check(&t, &sources, &prefixes);
     }
 
     #[test]
