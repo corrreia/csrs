@@ -473,7 +473,7 @@ fn portuguese() {
 #[test]
 fn translations() {
     let t = TestServer::start();
-    let sources = [include_str!("plugin.rs"), include_str!("flow.rs"), include_str!("vote.rs"), include_str!("window.rs"), include_str!("logic.rs")];
+    let sources = csrs::testing::lang::sources(&t);
     let prefixes = ["err_", "ok_", "rtv_", "vote_", "ui_", "hub_", "next_", "time_", "chat_", "change_", "extended_", "nominated", "nomination_", "view_"];
     csrs::testing::lang::check(&t, &sources, &prefixes);
 }

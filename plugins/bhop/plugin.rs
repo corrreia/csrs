@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        let sources = [include_str!("plugin.rs"), include_str!("ui.rs"), include_str!("speedo.rs"), include_str!("config.rs")];
+        let sources = csrs::testing::lang::sources(&t);
         // Not "speedo_" alone: the player data key "speedo_shown" starts so too.
         let prefixes = ["msg_", "err_", "ui_", "hub_", "speedo_badge", "speedo_speed", "speedo_jump", "speedo_max", "speedo_hops", "speedo_center"];
         csrs::testing::lang::check(&t, &sources, &prefixes);

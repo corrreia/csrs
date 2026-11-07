@@ -85,9 +85,13 @@ Every plugin checks its translations the same way, with one call:
 #[test]
 fn translations() {
     let t = TestServer::start();
-    csrs::testing::lang::check(&t, &[include_str!("plugin.rs"), include_str!("ui.rs")], &["msg_", "err_"]);
+    csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["msg_", "err_"]);
 }
 ```
+
+`lang::sources(&t)` is every `.rs` file in the plugin's folder (tests too), so a
+file added later is checked as well; give prefixes that only text keys start
+with (`"live_banner"` rather than `"live_"` when a cfg name starts so too).
 
 It reads `lang/*.toml` and `lang/*.json` (flat tables; quote dotted keys), checks that every
 language has English's keys and the same `{placeholders}` (only the tags of

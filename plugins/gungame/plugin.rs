@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        let sources = [include_str!("plugin.rs"), include_str!("game.rs"), include_str!("ui.rs"), include_str!("config.rs"), include_str!("ladder.rs")];
+        let sources = csrs::testing::lang::sources(&t);
         csrs::testing::lang::check(&t, &sources, &["gg_", "ui_", "err_", "ok_", "view_", "wpn_"]);
         // Knives and grenades have translated names.
         use csrs::weapons::{self, Category};

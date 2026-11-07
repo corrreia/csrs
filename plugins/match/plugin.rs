@@ -1301,11 +1301,11 @@ mod tests {
 
     use super::*;
 
-    const SOURCES: [&str; 5] = [include_str!("plugin.rs"), include_str!("actions.rs"), include_str!("coach.rs"), include_str!("veto.rs"), include_str!("logic.rs")];
-    /// What the plugin's text keys start with.
-    const KEYS: [&str; 32] = [
+    /// What the plugin's text keys start with (not "live_" alone: the cfg
+    /// files start so too).
+    const KEYS: [&str; 35] = [
         "ui_", "view_", "veto_", "series_", "settings_", "ready_", "pause_", "coach_", "knife_", "restore_", "backups_", "last_", "team_", "start_", "end_", "unpause_",
-        "phase_", "live_", "menu_", "side_ct", "side_t", "restart_", "skipveto_", "match_off", "match_on", "match_already_on", "match_other_mode", "match_closed", "recover_", "recovered", "mode_busy", "force_bad",
+        "phase_", "live_banner", "live_teams", "live_score", "live_demo", "menu_", "side_ct", "side_t", "restart_", "skipveto_", "match_off", "match_on", "match_already_on", "match_other_mode", "match_closed", "recover_", "recovered", "mode_busy", "force_bad",
     ];
 
     #[test]
@@ -1313,8 +1313,8 @@ mod tests {
         let t = TestServer::start();
         // Handler names are no text keys.
         let handlers: Vec<&str> = csrs::__private::HANDLERS.iter().map(|h| h.name).collect();
-        let sources: Vec<String> = SOURCES.iter().map(|s| handlers.iter().fold(s.to_string(), |s, h| s.replace(&format!("\"{h}\""), "\"\""))).collect();
-        csrs::testing::lang::check(&t, &sources.iter().map(String::as_str).collect::<Vec<_>>(), &KEYS);
+        let sources: Vec<String> = csrs::testing::lang::sources(&t).into_iter().map(|s| handlers.iter().fold(s, |s, h| s.replace(&format!("\"{h}\""), "\"\""))).collect();
+        csrs::testing::lang::check(&t, &sources, &KEYS);
         // Keys made from names.
         let stages = ["off", "setup", "veto", "playing", "finished"].map(|s| format!("series_stage_{s}"));
         let missing = csrs::testing::lang::Lang::of(&t).missing(stages.iter().map(String::as_str));

@@ -330,10 +330,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        let sources = [
-            include_str!("plugin.rs"), include_str!("bots.rs"), include_str!("extras.rs"), include_str!("history.rs"), include_str!("nades.rs"), include_str!("tools.rs"),
-            include_str!("ui.rs"), include_str!("util.rs"),
-        ];
+        let sources = csrs::testing::lang::sources(&t);
         // Not `bot_`: the console's bot commands start with it too.
         let prefixes = [
             "ui_", "nade_", "nades_", "help_", "kind_", "hint_", "practice_", "team_", "timer_", "spawn_", "spawns_", "rethrow_", "pos_", "ff_", "dryrun_", "throw_", "throwindex_",

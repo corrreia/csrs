@@ -457,7 +457,7 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[test]
 fn translations() {
     let t = TestServer::start();
-    let sources = [include_str!("actions.rs"), include_str!("game.rs"), include_str!("text.rs"), include_str!("exports.rs"), include_str!("plugin.rs")];
+    let sources = csrs::testing::lang::sources(&t);
     // Not "rank_" or "points_" alone: event kinds ("rank_up"), handlers and settings start so too.
     let prefixes = [
         "ui_", "ok_", "hub_", "view_", "rank_up_", "rank_down_", "rank_line", "rank_unranked", "reason_", "points_gain", "points_loss", "place", "next_rank", "round_summary",

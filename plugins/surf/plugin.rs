@@ -256,17 +256,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        let sources = [
-            include_str!("plugin.rs"),
-            include_str!("actions.rs"),
-            include_str!("hud.rs"),
-            include_str!("menu.rs"),
-            include_str!("runs.rs"),
-            include_str!("util.rs"),
-            include_str!("zonedit.rs"),
-            include_str!("world.rs"),
-            include_str!("config.rs"),
-        ];
+        let sources = csrs::testing::lang::sources(&t);
         // Not "zone_" or "hud_" alone: kv keys and settings start so too.
         let prefixes = [
             "surf_", "run_", "rec_", "track_", "err_", "ok_", "top_", "pb_", "menu_", "hud_badge", "hud_units", "hud_in_start", "hud_idle", "hud_stage", "hud_pb", "hud_wr",
@@ -274,7 +264,7 @@ mod tests {
             "zone_cleared", "zone_no_such", "zone_need_corners",
         ];
         // Not the tests (map names).
-        let code = sources.map(|s| s.split("#[cfg(test)]").next().unwrap_or(s));
+        let code: Vec<&str> = sources.iter().map(|s| s.split("#[cfg(test)]").next().unwrap_or(s)).collect();
         csrs::testing::lang::check(&t, &code, &prefixes);
         // Keys built at run time.
         let lang = csrs::testing::lang::Lang::of(&t);

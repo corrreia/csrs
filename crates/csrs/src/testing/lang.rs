@@ -15,7 +15,7 @@
 //! #[test]
 //! fn translations() {
 //!     let t = TestServer::start();
-//!     csrs::testing::lang::check(&t, &[include_str!("plugin.rs"), include_str!("ui.rs")], &["msg_", "err_"]);
+//!     csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["msg_", "err_"]);
 //! }
 //! ```
 
@@ -148,12 +148,34 @@ pub fn placeholders(text: &str) -> BTreeSet<String> {
     csrs_abi::lang::placeholders(text).into_iter().map(str::to_string).collect()
 }
 
+/// The text of every `.rs` file in a folder plugin's folder and below (not
+/// `target/`), for [`check`]: a file added later is checked too.
+pub fn sources(t: &TestServer) -> Vec<String> {
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if path.is_dir() {
+                if name != "target" && !name.starts_with('.') {
+                    walk(&path, out);
+                }
+            } else if name.ends_with(".rs") {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&t.run(|ctx| ctx.plugin_dir()), &mut files);
+    files.sort();
+    files.iter().map(|f| std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()))).collect()
+}
+
 /// Every check above at once: panics listing every problem.
-pub fn check(t: &TestServer, sources: &[&str], key_prefixes: &[&str]) {
+pub fn check<S: AsRef<str>>(t: &TestServer, sources: &[S], key_prefixes: &[&str]) {
     let lang = Lang::of(t);
     let mut problems = lang.parity_problems();
     problems.extend(lang.action_problems(t));
-    problems.extend(lang.unknown_keys_in(sources, key_prefixes));
+    let sources: Vec<&str> = sources.iter().map(AsRef::as_ref).collect();
+    problems.extend(lang.unknown_keys_in(&sources, key_prefixes));
     assert!(problems.is_empty(), "translations:\n  {}", problems.join("\n  "));
 }
 

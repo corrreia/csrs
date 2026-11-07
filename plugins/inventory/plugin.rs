@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        csrs::testing::lang::check(&t, &[include_str!("plugin.rs")], &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wscheck_"]);
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wscheck_"]);
     }
 
     /// Settings changed while running apply at once: the refresh timer follows `refresh_interval`.

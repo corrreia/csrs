@@ -148,7 +148,6 @@ mod tests {
 
     use crate::state;
 
-    const SOURCES: [&str; 4] = [include_str!("plugin.rs"), include_str!("actions.rs"), include_str!("round.rs"), include_str!("state.rs")];
     /// What the plugin's text keys start with.
     const KEYS: [&str; 31] = [
         "retakes_", "still_on", "already_on", "not_on", "no_spawns", "spawn_", "only_players", "must_be_alive", "round_", "banner_", "bomb_planted", "you_plant",
@@ -158,7 +157,8 @@ mod tests {
 
     #[test]
     fn translations() {
-        csrs::testing::lang::check(&TestServer::start(), &SOURCES, &KEYS);
+        let t = TestServer::start();
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &KEYS);
     }
 
     #[test]

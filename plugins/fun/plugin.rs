@@ -930,7 +930,7 @@ mod tests {
             "players_only", "bad_size", "bad_value", "no_target", "not_others", "none_alive", "head_set", "head_set_kd", "head_set_for", "kd_on", "kd_off", "tp_on", "tp_off", "slapped",
             "speed_set", "gravity_set", "n_players", "by_admin", "hub_sub", "hub_admin_sub",
         ];
-        csrs::testing::lang::check(&t, &[include_str!("plugin.rs")], &keys);
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &keys);
         // Keys made at run time.
         let built: Vec<String> = ["thirdperson", "beacon", "freeze", "noclip", "god"].iter().flat_map(|a| [format!("{a}_on"), format!("{a}_off")]).collect();
         assert!(csrs::testing::lang::Lang::of(&t).missing(built.iter().map(String::as_str)).is_empty());

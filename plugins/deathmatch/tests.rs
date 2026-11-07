@@ -12,8 +12,8 @@ fn translations() {
     let t = TestServer::start();
     csrs::testing::lang::check(
         &t,
-        &[include_str!("plugin.rs"), include_str!("ui.rs"), include_str!("editor.rs")],
-        &["only_", "must_", "not_", "already_", "mode_", "dm_", "preset_", "rotation_", "stats_", "streak", "spawn_", "spawns_", "ui_", "weapon_", "info_", "hub_", "cat_"],
+        &csrs::testing::lang::sources(&t),
+        &["only_", "must_", "not_", "already_", "mode_", "dm_", "preset_", "rotation_", "stats_", "streak", "spawn_", "spawns_", "ui_", "weapon_now", "weapon_next", "weapon_set_", "info_", "hub_", "cat_"],
     );
     // Keys built at run time.
     let en = csrs::testing::lang::Lang::of(&t);

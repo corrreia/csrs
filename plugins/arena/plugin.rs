@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        let sources = [include_str!("plugin.rs"), include_str!("actions.rs"), include_str!("round.rs"), include_str!("arenas.rs")];
+        let sources = csrs::testing::lang::sources(&t);
         csrs::testing::lang::check(
             &t,
             &sources,
