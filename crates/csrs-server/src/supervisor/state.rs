@@ -48,24 +48,17 @@ impl SavedState {
     /// Loads the file. One that can't be understood is set aside
     /// (`supervisor-state.json.corrupt-<time>`), so the next write can't destroy it.
     pub fn load(path: PathBuf) -> SavedState {
+        use csrs_util::fs::Load;
         let mut read_only = false;
-        let saved = match csrs_util::fs::read_existing(&path) {
-            Ok(None) => Saved::default(),
-            Ok(Some(bytes)) => match serde_json::from_slice(&bytes) {
-                Ok(s) => s,
-                Err(e) => {
-                    match csrs_util::fs::set_aside(&path, "corrupt") {
-                        Ok(to) => error!("{}: {e}; moved to {} (the crash history, quarantines and failed versions start empty)", path.display(), to.display()),
-                        Err(e2) => {
-                            error!("{}: {e}, and it can't be moved away ({e2}): it won't be written over", path.display());
-                            read_only = true;
-                        }
-                    }
-                    Saved::default()
-                }
-            },
-            Err(e) => {
-                error!("{}: {e}: it won't be written over", path.display());
+        let saved = match csrs_util::fs::load_or_set_aside(&path, |b| serde_json::from_slice(b).map_err(|e| e.to_string())) {
+            Load::Missing => Saved::default(),
+            Load::Loaded(s) => s,
+            Load::SetAside { problem, aside } => {
+                error!("{}: {problem}; moved to {} (the crash history, quarantines and failed versions start empty)", path.display(), aside.display());
+                Saved::default()
+            }
+            Load::Blocked(problem) => {
+                error!("{}: {problem}: it won't be written over", path.display());
                 read_only = true;
                 Saved::default()
             }
