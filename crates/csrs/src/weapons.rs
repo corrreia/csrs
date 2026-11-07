@@ -517,6 +517,12 @@ pub fn image(name: &str) -> String {
     find(name).map(|w| w.short().to_string()).unwrap_or_else(|| short(name))
 }
 
+/// The UI kit's picture of a weapon ([`crate::ui::Image::weapon`] of its
+/// [`image`]): `"ak"` -> `"w-ak47"`.
+pub fn picture(name: &str) -> String {
+    crate::ui::Image::weapon(&image(name))
+}
+
 /// Any knife (`knife`, `knife_t`, `knifegg`, `bayonet`, `knife_karambit`, and
 /// knife names the catalog doesn't know yet).
 pub fn is_knife(name: &str) -> bool {
@@ -1687,13 +1693,22 @@ pub mod alloc {
         (Utility { armor, kit, zeus, grenades }, left)
     }
 
-    /// The utility a player who chose none gets: the round's armour and
-    /// kit, `tier.grenades` of the side's grenades at random.
-    fn default_utility(table: &Table, tier: &Tier, side: Side, rng: &mut Rng) -> Utility {
+    /// The utility a player who chose none gets on a round type: the round's
+    /// armour, a kit on CT `kit_percent` of the time, `grenades` of the
+    /// side's grenades at random. Without `rng`, what menus show for it: the
+    /// first grenades of the list, and the kit whenever the round may give one.
+    pub fn default_utility(table: &Table, rt: RoundType, side: Side, rng: Option<&mut Rng>) -> Utility {
+        let tier = table.tier(rt);
         let mut grenades: Vec<String> = table.grenades(side).to_vec();
-        rng.shuffle(&mut grenades);
+        let kit = match rng {
+            Some(rng) => {
+                rng.shuffle(&mut grenades);
+                side == Side::Ct && rng.chance(tier.kit_percent)
+            }
+            None => side == Side::Ct && tier.kit_percent > 0,
+        };
         grenades.truncate(tier.grenades as usize);
-        Utility { armor: tier.armor, kit: side == Side::Ct && rng.chance(tier.kit_percent), zeus: false, grenades }
+        Utility { armor: tier.armor, kit, zeus: false, grenades }
     }
 
     pub fn allocate(table: &Table, rt: RoundType, seats: &[Seat], rng: &mut Rng) -> Vec<(u64, Loadout)> {
@@ -1718,7 +1733,7 @@ pub mod alloc {
                 let mut extras = resolve(&st.extras, rng);
                 let mut want = match s.prefs.utility(s.side, rt) {
                     Some(u) if tier.money > 0 => u.clone(),
-                    _ => default_utility(table, tier, s.side, rng),
+                    _ => default_utility(table, rt, s.side, Some(&mut *rng)),
                 };
                 if tier.money > 0 {
                     let weapons: Vec<&str> = primary.iter().chain(secondary.iter()).map(String::as_str).collect();
@@ -1758,28 +1773,39 @@ pub mod alloc {
         out.into_iter().map(|(id, _, l, _)| (id, l)).collect()
     }
 
+    /// What a sniper choice gets with this table: a rifle the table doesn't
+    /// have is none, "either" with only one rifle is that rifle.
+    pub fn effective_sniper(table: &Table, want: SniperPref) -> SniperPref {
+        let (awp, scout) = (!table.awp.is_empty(), !table.scout.is_empty());
+        match want {
+            SniperPref::Awp if !awp => SniperPref::None,
+            SniperPref::Scout if !scout => SniperPref::None,
+            SniperPref::Any if awp && !scout => SniperPref::Awp,
+            SniperPref::Any if scout && !awp => SniperPref::Scout,
+            SniperPref::Any if !awp && !scout => SniperPref::None,
+            other => other,
+        }
+    }
+
     /// Who gets a sniper rifle this round, and which: up to `tier.awps` per
-    /// side among the players who want one, each kept with
-    /// `table.sniper_percent` %. "Either" gets the AWP if there is one.
+    /// side among the players whose [`effective_sniper`] is one, each kept
+    /// with `table.sniper_percent` %. "Either" gets the AWP.
     fn choose_snipers(table: &Table, tier: &Tier, seats: &[Seat], rng: &mut Rng) -> Vec<(u64, String)> {
         let mut out = Vec::new();
-        if tier.awps == 0 || (table.awp.is_empty() && table.scout.is_empty()) {
+        if tier.awps == 0 {
             return out;
         }
         for side in Side::BOTH {
-            let wanting: Vec<(u64, SniperPref)> =
-                seats.iter().filter(|s| s.side == side).map(|s| (s.id, s.prefs.sniper_choice())).filter(|(_, c)| *c != SniperPref::None).collect();
+            let wanting: Vec<(u64, SniperPref)> = seats
+                .iter()
+                .filter(|s| s.side == side)
+                .map(|s| (s.id, effective_sniper(table, s.prefs.sniper_choice())))
+                .filter(|(_, c)| *c != SniperPref::None)
+                .collect();
             for i in choose_awps(wanting.len(), tier.awps as usize, table.sniper_percent, rng) {
                 let (id, choice) = wanting[i];
-                let rifle = match choice {
-                    SniperPref::Scout => &table.scout,
-                    SniperPref::Awp => &table.awp,
-                    _ if !table.awp.is_empty() => &table.awp,
-                    _ => &table.scout,
-                };
-                if !rifle.is_empty() {
-                    out.push((id, rifle.clone()));
-                }
+                let rifle = if choice == SniperPref::Scout { &table.scout } else { &table.awp };
+                out.push((id, rifle.clone()));
             }
         }
         out
@@ -2066,6 +2092,23 @@ pub mod alloc {
             assert_eq!(off.sniper_choice(), SniperPref::None);
         }
 
+        /// Someone who wants a rifle the table doesn't have doesn't take the
+        /// side's only sniper place from someone who can get one.
+        #[test]
+        fn a_missing_rifle_takes_no_sniper_place() {
+            let mut wants_awp = Prefs::default();
+            wants_awp.set_sniper(SniperPref::Awp);
+            let mut wants_scout = Prefs::default();
+            wants_scout.set_sniper(SniperPref::Scout);
+            let seats = [Seat { id: 1, side: Side::T, prefs: wants_awp }, Seat { id: 2, side: Side::T, prefs: wants_scout }];
+            let scouts_only = Table { awp: String::new(), ..table() };
+            for seed in 0..20 {
+                let out = allocate(&scouts_only, RoundType::Full, &seats, &mut Rng::new(seed));
+                let scout = out.iter().find(|(id, _)| *id == 2).unwrap();
+                assert_eq!(scout.1.primary.as_deref(), Some("weapon_ssg08"), "seed {seed}");
+            }
+        }
+
         #[test]
         fn slots_and_pools() {
             let t = table();
@@ -2216,6 +2259,7 @@ mod tests {
         assert_eq!(title("weapon_new_gun"), "new_gun");
         assert_eq!(image("usp"), "usp_silencer");
         assert_eq!(image("weapon_new_gun"), "new_gun");
+        assert_eq!(picture("ak"), "w-ak47");
         assert!(is_known("usp_silencer") && !is_known("ak74"));
         assert!(is_primary("awp") && !is_primary("deagle") && !is_primary("knife") && !is_primary("nonsense"));
         assert!(is_secondary("deagle") && !is_secondary("ak47"));

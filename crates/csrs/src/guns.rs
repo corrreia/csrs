@@ -202,19 +202,7 @@ pub fn all_sniper_choices(g: &Guns) -> Vec<SniperPref> {
     out
 }
 
-/// What a sniper choice gets with this table: "the scout" where there is
-/// no scout is none, "either" with only one rifle is that rifle.
-pub fn effective_sniper(table: &Table, want: SniperPref) -> SniperPref {
-    let (awp, scout) = (!table.awp.is_empty(), !table.scout.is_empty());
-    match want {
-        SniperPref::Awp if !awp => SniperPref::None,
-        SniperPref::Scout if !scout => SniperPref::None,
-        SniperPref::Any if awp && !scout => SniperPref::Awp,
-        SniperPref::Any if scout && !awp => SniperPref::Scout,
-        SniperPref::Any if !awp && !scout => SniperPref::None,
-        other => other,
-    }
-}
+pub use alloc::effective_sniper;
 
 /// The player's current choice in a slot, as the pool has it ([`RANDOM`] if
 /// none, or not in the pool any more).
@@ -275,13 +263,9 @@ fn column_weapons(prefs: &Prefs, table: &Table, side: Side, rt: RoundType) -> Ve
 }
 
 /// The utility a player wants on a round type: theirs, else the round's own
-/// (its armour and kit, its number of grenades from the side's list).
+/// ([`alloc::default_utility`] as menus show it).
 fn wanted(prefs: &Prefs, table: &Table, side: Side, rt: RoundType) -> Utility {
-    prefs.utility(side, rt).cloned().unwrap_or_else(|| {
-        let tier = table.tier(rt);
-        let grenades = table.grenades(side).iter().take(tier.grenades as usize).cloned().collect();
-        Utility { armor: tier.armor, kit: side == Side::Ct && tier.kit_percent > 0, zeus: false, grenades }
-    })
+    prefs.utility(side, rt).cloned().unwrap_or_else(|| alloc::default_utility(table, rt, side, None))
 }
 
 /// What a player buys on a round type with money, and the money spent.
@@ -963,7 +947,7 @@ pub fn weapon_choices(g: &Guns) -> Vec<Choice> {
             names.push(rifle.clone());
         }
     }
-    names.into_iter().map(|w| Choice { label: weapons::title(&w), image: format!("w-{}", weapons::image(&w)), value: weapons::short(&w) }).collect()
+    names.into_iter().map(|w| Choice { label: weapons::title(&w), image: weapons::picture(&w), value: weapons::short(&w) }).collect()
 }
 
 /// A one-line summary of a player's guns on a side, for menu tiles: this
@@ -1473,7 +1457,7 @@ mod live {
                         if *picture == "i-random" {
                             assert!(list.iter().any(|x| weapons::same(x, w)), "{side:?} {rt:?}: {w} is one of {list:?}");
                         } else {
-                            assert_eq!(*picture, format!("w-{}", weapons::image(w)), "{side:?} {rt:?}");
+                            assert_eq!(*picture, weapons::picture(w), "{side:?} {rt:?}");
                         }
                     }
                 }
