@@ -596,6 +596,25 @@ pub fn run_action(ctx: &mut Ctx, action: &str, args: &[&str]) -> Outcome {
     run_permitted(ctx, action, args, surface)
 }
 
+/// [`run_action`] for a button of the plugin's own window, as `p` clicked it:
+/// its message shows as a toast titled with the action's name in `p`'s
+/// language. True when the window should close: the action worked and is
+/// `close` (or its outcome says so).
+pub fn run_in_window(ctx: &mut Ctx, p: Player, action: &str, args: &[&str]) -> bool {
+    let out = run_action(ctx, action, args);
+    let spec = crate::private::ACTIONS.iter().find(|r| r.name == action).map(|r| (r.spec)(ctx, false));
+    if !out.message().is_empty() {
+        let key = format!("action.{action}");
+        let mut title = ctx.t(Some(p), &key, &[]);
+        if title == key {
+            title = spec.as_ref().map(|s| s.title.clone()).unwrap_or_default();
+        }
+        let tone = if out.is_ok() { crate::ui::Tone::Good } else { crate::ui::Tone::Bad };
+        crate::ui::Toast::new(title).text(crate::colors::strip(out.message())).tone(tone).show(p);
+    }
+    out.is_ok() && (out.0.close || spec.is_some_and(|s| s.close))
+}
+
 /// Runs an action after the permission check alone (`csrs::testing` runs
 /// actions this way, whatever surface they are hidden on).
 pub(crate) fn run_permitted(ctx: &mut Ctx, action: &str, args: &[&str], surface: &str) -> Outcome {

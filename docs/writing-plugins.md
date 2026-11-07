@@ -497,6 +497,9 @@ feature switched off in config). `min`/`max` are enforced on every surface.
 actions in place (for a custom window's buttons) with the checks csrs makes:
 the surface it is hidden on, the permission, and the mode gate (an action
 that would replace another running mode opens its form, which asks first).
+`action::run_in_window(ctx, p, "name", &args)` does that for a button of the
+plugin's own window: the message as a toast titled with the action, and true
+when the window should close (the action worked and is `close`).
 Translations: `action.<name>`, `action.<name>.summary`, `action.<name>.confirm`,
 `action.<name>.<param>` in the plugin's lang files.
 
