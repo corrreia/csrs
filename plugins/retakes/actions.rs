@@ -57,9 +57,7 @@ pub fn start(ctx: &Ctx) -> Result<String, String> {
 
 fn enter(ctx: &Ctx) {
     let cfg = settings::get(ctx);
-    if let Err(e) = modes::set_on(ctx, true) {
-        error!("retakes is on, but the flag wasn't kept: {}", e.message());
-    }
+    modes::turn_on(ctx);
     state::save(ctx, &Session { lineup: Lineup::start(ctx, &cfg.seating()), ..Default::default() });
     // Ends with mp_restartgame: round_prestart sorts the teams out.
     cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
@@ -67,11 +65,8 @@ fn enter(ctx: &Ctx) {
 
 /// Ends retakes (exit cfg). False if it wasn't on.
 pub fn stop(ctx: &Ctx) -> bool {
-    if !modes::is_on(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
-    }
-    if let Err(e) = modes::set_on(ctx, false) {
-        error!("retakes is off, but the flag wasn't cleared: {}", e.message());
     }
     state::save(ctx, &Session::default());
     // At shutdown the game is going away: don't touch it.
