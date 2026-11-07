@@ -55,6 +55,11 @@ impl Default for Config {
 }
 
 impl Config {
+    /// [`Config::bot_timeout_secs`], kept between 1 and 30.
+    pub fn bot_timeout(&self) -> f32 {
+        self.bot_timeout_secs.clamp(1.0, 30.0)
+    }
+
     pub fn menu_style(&self) -> MenuStyle {
         match self.nades_menu.to_ascii_lowercase().as_str() {
             "center" => MenuStyle::Center,

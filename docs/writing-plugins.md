@@ -825,7 +825,7 @@ to load, or is loaded in a version that doesn't match is not loaded; the
 reason is in the log, `cr_plugins list/info/errors`, the admin Plugins page and
 `GET /api/plugins`. One whose dependencies are still compiling waits for them
 and loads right after. Optional dependencies only decide the order (two plugins
-may optionally use each other; match and practice do). A plugin that other
+may optionally use each other). A plugin that other
 loaded plugins require can't be unloaded (`cr_plugins unload` says who needs
 it); deleting its files unloads them first, and they come back when it does.
 Calls between plugins still go through `ctx.call`, which fails quietly when the

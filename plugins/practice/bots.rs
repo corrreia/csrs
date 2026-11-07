@@ -19,7 +19,10 @@ use std::collections::BTreeMap;
 use csrs::prelude::*;
 use csrs::schema::CCSPlayerPawn;
 
-use crate::util::{self, Spot};
+use csrs::modes;
+use csrs::pawns::{self, Spot};
+
+use crate::util;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Request {
@@ -68,15 +71,15 @@ fn add_bot(ctx: &Ctx, crouch: bool, boost: bool) -> Result<String> {
     let (add, team) = match p.team() {
         Team::CounterTerrorist => ("bot_add_t", Team::Terrorist),
         Team::Terrorist => ("bot_add_ct", Team::CounterTerrorist),
-        _ => return Err(util::tr(ctx, "bot_need_team", &[]).into()),
+        _ => return Err(ctx.tr("bot_need_team", &[]).into()),
     };
     let pawn = util::alive_pawn(ctx, p)?;
-    let mut spot = util::spot_of(pawn).ok_or_else(|| util::tr(ctx, "must_be_alive", &[]))?;
+    let mut spot = pawns::spot_of(pawn).ok_or_else(|| ctx.tr("must_be_alive", &[]))?;
     spot.ang = Vector::new(0.0, spot.ang.y, 0.0); // bots only need the facing
     let crouch = crouch || util::is_crouched(pawn);
     let id = ctx.kv().incr(K_SEQ)?;
     let now = ctx.curtime();
-    let timeout = util::config(ctx).bot_timeout_secs.clamp(1.0, 30.0);
+    let timeout = util::config(ctx).bot_timeout();
     ctx.kv().update(K_REQUESTS, |v: &mut Vec<Request>| {
         v.retain(|r| now - r.at < timeout && now >= r.at);
         v.push(Request { id, owner: p, spot, crouch, boost, at: now, team: team as u8 });
@@ -87,39 +90,39 @@ fn add_bot(ctx: &Ctx, crouch: bool, boost: bool) -> Result<String> {
         ctx.server_command(cmd);
     }
     ctx.schedule_in(Duration::from_secs_f32(timeout), "bot_request_timeout", &id)?;
-    Ok(util::tr(ctx, "bot_adding", &[]))
+    Ok(ctx.tr("bot_adding", &[]))
 }
 
 /// Place a bot (of the other side) where you stand, looking where you look.
-#[action(group = "bots", permission = "practice.use", image = "i-bot", order = 50, player_only, title = "Bot", when = "crate::util::active")]
+#[action(group = "bots", permission = "practice.use", image = "i-bot", order = 50, player_only, title = "Bot", when = "csrs::modes::is_on")]
 fn bot(ctx: &mut Ctx) -> Result<String> {
     add_bot(ctx, false, false)
 }
 
 /// Place a crouching bot where you stand.
-#[action(group = "bots", permission = "practice.use", image = "i-bot", order = 51, player_only, title = "Crouch bot", when = "crate::util::active")]
+#[action(group = "bots", permission = "practice.use", image = "i-bot", order = 51, player_only, title = "Crouch bot", when = "csrs::modes::is_on")]
 fn crouchbot(ctx: &mut Ctx) -> Result<String> {
     add_bot(ctx, true, false)
 }
 
 /// Place a bot where you stand and stand on top of it.
-#[action(group = "bots", permission = "practice.use", image = "i-bot", order = 52, player_only, title = "Boost", when = "crate::util::active")]
+#[action(group = "bots", permission = "practice.use", image = "i-bot", order = 52, player_only, title = "Boost", when = "csrs::modes::is_on")]
 fn boost(ctx: &mut Ctx) -> Result<String> {
     add_bot(ctx, false, true)
 }
 
 /// Place a crouching bot where you stand and stand on top of it.
-#[action(group = "bots", permission = "practice.use", image = "i-bot", order = 53, player_only, title = "Crouch boost", when = "crate::util::active")]
+#[action(group = "bots", permission = "practice.use", image = "i-bot", order = 53, player_only, title = "Crouch boost", when = "csrs::modes::is_on")]
 fn crouchboost(ctx: &mut Ctx) -> Result<String> {
     add_bot(ctx, true, true)
 }
 
 /// Kick all practice bots.
-#[action(group = "bots", permission = "practice.use", image = "i-remove", order = 54, player_only, title = "Remove bots", when = "crate::util::active")]
+#[action(group = "bots", permission = "practice.use", image = "i-remove", order = 54, player_only, title = "Remove bots", when = "csrs::modes::is_on")]
 fn nobots(ctx: &mut Ctx) -> Result<String> {
     util::practice_player(ctx)?;
     kick_all(ctx);
-    Ok(util::tr(ctx, "bots_removed", &[]))
+    Ok(ctx.tr("bots_removed", &[]))
 }
 
 /// Kicks every bot (practice mode keeps bot_quota at 0, so all bots are ours)
@@ -147,8 +150,8 @@ fn bot_request_timeout(ctx: &mut Ctx, id: i64) -> Result<()> {
     let Some(i) = reqs.iter().position(|r| r.id == id) else { return Ok(()) };
     let r = reqs.remove(i);
     ctx.kv().set(K_REQUESTS, &reqs)?;
-    if util::active(ctx) {
-        util::tell(ctx, r.owner, "bot_failed", &[]);
+    if modes::is_on(ctx) {
+        ctx.tell(r.owner, "bot_failed", &[]);
     }
     Ok(())
 }
@@ -164,7 +167,7 @@ fn request_for(reqs: &[Request], team: u8) -> Option<usize> {
 fn claim(ctx: &Ctx, bot: Player) -> Result<bool> {
     let mut reqs = requests(ctx);
     let now = ctx.curtime();
-    let timeout = util::config(ctx).bot_timeout_secs.clamp(1.0, 30.0);
+    let timeout = util::config(ctx).bot_timeout();
     reqs.retain(|r| now - r.at < timeout && now >= r.at);
     let Some(i) = request_for(&reqs, bot.team() as u8) else {
         ctx.kv().set(K_REQUESTS, &reqs)?;
@@ -220,7 +223,7 @@ fn on_spawn(ours: bool, team: Team, claimed: impl FnOnce() -> bool, just_added: 
 /// Called from the player_spawn handler for bots.
 pub fn bot_spawned(ctx: &Ctx, bot: Player) -> Result<()> {
     let ours = bots(ctx).contains_key(&bot.slot);
-    let window = util::config(ctx).bot_timeout_secs.clamp(1.0, 30.0) + 2.0;
+    let window = util::config(ctx).bot_timeout() + 2.0;
     let since = ctx.curtime() - ctx.kv().get::<f32>(K_LAST_ADD).unwrap_or(f32::MIN);
     let mut failed = None;
     let what = on_spawn(ours, bot.team(), || claim(ctx, bot).unwrap_or_else(|e| { failed = Some(e); false }), (0.0..=window).contains(&since));
@@ -236,31 +239,30 @@ pub fn bot_spawned(ctx: &Ctx, bot: Player) -> Result<()> {
         }
         Spawned::Place => {}
     }
-    // Let the game finish placing it at a spawn point first.
-    ctx.schedule_in(Duration::from_millis(100), "place_bot", &bot.slot)?;
+    ctx.schedule_in(csrs::respawn::SETTLE, "place_bot", &bot.slot)?;
     Ok(())
 }
 
 #[handler]
 fn place_bot(ctx: &mut Ctx, slot: i32) -> Result<()> {
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let mut all = bots(ctx);
     let Some(b) = all.get_mut(&slot) else { return Ok(()) };
     let bot = Player::from_slot(slot);
-    let Some(pawn) = util::live_pawn(bot) else { return Ok(()) };
-    util::teleport(pawn, &b.spot);
+    let Some(pawn) = pawns::live_pawn(bot) else { return Ok(()) };
+    pawns::teleport_to(pawn, &b.spot, false);
     if b.crouch {
         crouch(pawn);
         ctx.schedule_in(Duration::from_millis(100), "crouch_bot", &slot)?;
     }
     let boost_now = b.boost && !b.placed_once;
-    if let Some(owner_pawn) = util::live_pawn(b.owner) {
+    if let Some(owner_pawn) = pawns::live_pawn(b.owner) {
         if boost_now {
             // Stand on the bot's head (MatchZy lifts the player by 80 units).
-            let up = Spot { pos: Vector::new(b.spot.pos.x, b.spot.pos.y, b.spot.pos.z + BOOST_HEIGHT), ang: owner_pawn.eye_angles() };
-            util::teleport(owner_pawn, &up);
+            let up = Spot { pos: Vector::new(b.spot.pos.x, b.spot.pos.y, b.spot.pos.z + BOOST_HEIGHT), ang: owner_pawn.eye_angles(), ..Spot::default() };
+            pawns::teleport_to(owner_pawn, &up, false);
         } else {
             start_unstick(ctx, b.owner, owner_pawn, bot, pawn)?;
         }
@@ -272,7 +274,7 @@ fn place_bot(ctx: &mut Ctx, slot: i32) -> Result<()> {
             (true, false) => "bot_placed_crouch",
             (false, false) => "bot_placed",
         };
-        util::tell(ctx, b.owner, key, &[]);
+        ctx.tell(b.owner, key, &[]);
         ctx.kv().set(K_BOTS, &all)?;
     }
     Ok(())
@@ -297,10 +299,10 @@ fn crouch(pawn: CCSPlayerPawn) {
 
 #[handler]
 fn crouch_bot(ctx: &mut Ctx, slot: i32) {
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         return;
     }
-    if let Some(pawn) = util::live_pawn(Player::from_slot(slot)) {
+    if let Some(pawn) = pawns::live_pawn(Player::from_slot(slot)) {
         crouch(pawn);
     }
 }
@@ -342,7 +344,7 @@ fn set_groups(pawn: CCSPlayerPawn, (group, attr): (u8, u8)) {
 
 fn restore_collision(u: &Unstick) {
     for (p, g) in [(u.a, u.groups[0]), (u.b, u.groups[1])] {
-        if let Some(pawn) = util::live_pawn(p) {
+        if let Some(pawn) = pawns::live_pawn(p) {
             set_groups(pawn, g);
         }
     }
@@ -379,13 +381,13 @@ fn unstick_check(ctx: &mut Ctx, bot_slot: i32) -> Result<()> {
     let mut all: BTreeMap<i32, Unstick> = ctx.kv().get(K_UNSTICK).unwrap_or_default();
     let Some(u) = all.get_mut(&bot_slot) else { return Ok(()) };
     u.ticks += 1;
-    let (a, b) = (util::live_pawn(u.a), util::live_pawn(u.b));
+    let (a, b) = (pawns::live_pawn(u.a), pawns::live_pawn(u.b));
     let still_inside = match (a.and_then(bounds), b.and_then(bounds)) {
         (Some(x), Some(y)) => boxes_overlap(x, y),
         _ => false,
     };
     // Give up after 20 s (e.g. the owner stays inside the bot).
-    if still_inside && u.ticks < 200 && util::active(ctx) {
+    if still_inside && u.ticks < 200 && modes::is_on(ctx) {
         return ctx.kv().set(K_UNSTICK, &all);
     }
     let u = all.remove(&bot_slot).expect("present");
