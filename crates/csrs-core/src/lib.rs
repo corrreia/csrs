@@ -100,14 +100,15 @@ fn init(late: bool) {
     tls::set_game_thread();
     let install = root_dir();
     let paths = Paths::new(install.clone(), data_root(&install));
-    log::init(paths.logs.clone());
-    for d in [&paths.plugins, &paths.configs, &paths.data, &paths.cache, &paths.logs, &paths.configs.join("plugins")] {
-        if let Err(e) = std::fs::create_dir_all(d) {
+    let instance = &paths.instance;
+    log::init(instance.logs());
+    for d in [instance.plugins(), instance.configs(), instance.data(), instance.cache(), instance.logs(), instance.plugin_configs()] {
+        if let Err(e) = std::fs::create_dir_all(&d) {
             log::error(&format!("{}: {e}", d.display()));
         }
     }
-    crash::install(&paths.logs, crash::header(&paths.cs2_build));
-    crash::announce(&paths.logs);
+    crash::install(&instance.logs(), crash::header(&paths.cs2_build));
+    crash::announce(&instance.logs());
     // After a crash or a killed process, copies of plugin libraries stay behind.
     plugins::clean_loaded(&paths.loaded());
     state::set_paths(paths.clone());

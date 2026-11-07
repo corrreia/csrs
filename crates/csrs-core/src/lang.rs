@@ -24,7 +24,7 @@ fn tables() -> &'static HashMap<String, Table> {
         for (code, text) in csrs_abi::lang::SHARED.iter().chain(&BUILT_IN) {
             all.entry(code.to_string()).or_default().extend(toml::from_str::<Table>(text).unwrap_or_default());
         }
-        let dir = paths().configs.join("lang");
+        let dir = paths().instance.configs().join("lang");
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
             let (Some(name), Some("toml")) = (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str())) else { continue };

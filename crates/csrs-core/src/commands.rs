@@ -312,7 +312,7 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
         }
         "settings" => crate::settings::command(args),
         "gamedata" => crate::gamedata::command(args),
-        "crashes" => crate::crash::command(&paths().logs),
+        "crashes" => crate::crash::command(&paths().instance.logs()),
         "uiclick" if slot < 0 => match (args.first().and_then(|s| s.parse::<i32>().ok()), args.get(1)) {
             (Some(s), Some(b)) => format!("[csrs] click {b} on slot {s}: {}", if crate::simulate_hud_click(s, b) { "routed" } else { "not ours" }),
             _ => "[csrs] usage: uiclick <slot> <button id>".into(),

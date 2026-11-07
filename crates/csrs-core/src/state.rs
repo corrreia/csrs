@@ -86,12 +86,6 @@ pub struct Paths {
     /// `game/csgo/addons/csrs` (a link to the csrs package): bin/, gamedata/, sdk/.
     pub root: PathBuf,
     pub instance: Instance,
-    pub plugins: PathBuf,
-    pub configs: PathBuf,
-    pub data: PathBuf,
-    pub cache: PathBuf,
-    pub logs: PathBuf,
-    pub backups: PathBuf,
     /// The CS2 build id (`?` if unknown), read once from the game's files.
     pub cs2_build: String,
 }
@@ -99,15 +93,8 @@ pub struct Paths {
 impl Paths {
     /// `install`: the core's folder; `data_root`: the instance folder.
     pub fn new(install: PathBuf, data_root: PathBuf) -> Paths {
-        let instance = Instance::new(data_root);
         Paths {
-            plugins: instance.plugins(),
-            configs: instance.configs(),
-            data: instance.data(),
-            cache: instance.cache(),
-            logs: instance.logs(),
-            backups: instance.backups(),
-            instance,
+            instance: Instance::new(data_root),
             cs2_build: crate::gamedata::cs2_build(&install),
             root: install,
         }
@@ -115,7 +102,7 @@ impl Paths {
 
     /// `plugins/<key>/` for a folder plugin.
     pub fn plugin_folder(&self, key: &str) -> Option<PathBuf> {
-        let dir = self.plugins.join(key);
+        let dir = self.instance.plugins().join(key);
         dir.is_dir().then_some(dir)
     }
     pub fn plugin_config(&self, key: &str) -> PathBuf {
@@ -138,7 +125,7 @@ impl Paths {
     }
     /// One of the core's own settings files (`layout::CORE_TOML`...).
     pub fn core_config(&self, name: &str) -> PathBuf {
-        self.configs.join(name)
+        self.instance.configs().join(name)
     }
     /// Where loaded copies of plugin libraries go.
     pub fn loaded(&self) -> PathBuf {
