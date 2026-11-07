@@ -68,11 +68,11 @@ impl Sup {
                     self.send(&msg);
                 }
             }
-            FromCore::Plugins { ready, plugins } => {
+            FromCore::Plugins { plugins, .. } => {
                 let mut first_ready = false;
                 if let Some(p) = self.proc() {
-                    first_ready = ready && !p.game.ready;
-                    p.game.ready |= ready;
+                    first_ready = !p.game.ready;
+                    p.game.ready = true;
                     p.game.plugins = plugins.clone();
                 }
                 if first_ready {
