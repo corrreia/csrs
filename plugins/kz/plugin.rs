@@ -22,7 +22,7 @@
 //! surf and bhop); the cfg files are `csrs::cfgfile`.
 //!
 //! Exports: `mode_active`, `mode_busy`, `mode_stop(reason)` (the game-mode
-//! convention, `csrs::modes`), `is_active(()) -> bool`.
+//! convention, `csrs::modes`), `is_active(()) -> bool` (the same as `mode_active`).
 //!
 //! Developed with inspiration from GOKZ by the KZGlobalTeam (GPL-3.0) and
 //! cs2kz-metamod by the KZGlobalTeam (GPL-3.0): their commands, PRO/TP
@@ -38,10 +38,10 @@ mod ui;
 mod util;
 
 use csrs::cfgfile;
+use csrs::schema::DamageTypes_t;
 use csrs::timer::ZoneEvent;
 use csrs::timer::game as pawns;
 
-use crate::util::{announce, announce_except, tr};
 
 plugin! {
     name: "KZ",
@@ -68,8 +68,7 @@ const HELP: &[&str] = &["help_1", "help_2", "help_3", "help_4"];
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{green}[KZ]{default}");
-    let _ = config::get(ctx);
-    game::refresh_zones(ctx);
+    game::refresh_zones();
     if !ctx.is_reload() {
         schedule_map_check(ctx);
     }
@@ -77,11 +76,9 @@ fn loaded(ctx: &mut Ctx) {
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    // Really unloaded (not a hot reload): put the server back. Not at shutdown:
-    // the game is being torn down and the settings go with the process anyway.
-    if !ctx.is_reload() && !ctx.is_shutdown() && util::active(ctx) {
+    if csrs::modes::unloading_while_on(ctx) {
         leave(ctx);
-        announce(ctx, "msg_mode_off_unload", &[]);
+        ctx.announce("msg_mode_off_unload", &[]);
     }
 }
 
@@ -143,7 +140,7 @@ fn leave(ctx: &Ctx) -> bool {
 
 fn print_help(ctx: &Ctx) {
     for key in HELP {
-        announce(ctx, key, &[]);
+        ctx.announce(key, &[]);
     }
 }
 
@@ -152,24 +149,24 @@ fn print_help(ctx: &Ctx) {
 #[action(mode, group = "mode", permission = "kz.toggle", image = "i-exojump", order = 1, title = "Start KZ", confirm = "Start KZ mode for everyone?")]
 fn kz(ctx: &mut Ctx) -> Result<String> {
     if util::active(ctx) {
-        return Err(tr(ctx, "err_already_active", &[]).into());
+        return Err(ctx.tr("err_already_active", &[]).into());
     }
     enter(ctx)?;
     let by = ctx.caller().name();
-    announce_except(ctx, ctx.caller().player(), "msg_mode_on", &[("name", &by)]);
+    ctx.announce_except(ctx.caller().player(), "msg_mode_on", &[("name", &by)]);
     print_help(ctx);
-    Ok(tr(ctx, "msg_mode_on", &[("name", &by)]))
+    Ok(ctx.tr("msg_mode_on", &[("name", &by)]))
 }
 
 /// Leave KZ mode and restore the normal server settings.
 #[action(group = "mode", permission = "kz.toggle", image = "i-exit", order = 2, danger, title = "Exit KZ", confirm = "Turn KZ mode off for everyone?")]
 fn kzoff(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {
-        return Err(tr(ctx, "err_not_active", &[]).into());
+        return Err(ctx.tr("err_not_active", &[]).into());
     }
     let by = ctx.caller().name();
-    announce_except(ctx, ctx.caller().player(), "msg_mode_off", &[("name", &by)]);
-    Ok(tr(ctx, "msg_mode_off", &[("name", &by)]))
+    ctx.announce_except(ctx.caller().player(), "msg_mode_off", &[("name", &by)]);
+    Ok(ctx.tr("msg_mode_off", &[("name", &by)]))
 }
 
 #[handler]
@@ -182,7 +179,7 @@ fn kz_hint(ctx: &mut Ctx) -> Result<()> {
         return Ok(());
     }
     let n = ctx.kv().incr(K_HINT_N)?;
-    announce(ctx, HINTS[(n as usize) % HINTS.len()], &[]);
+    ctx.announce(HINTS[(n as usize) % HINTS.len()], &[]);
     Ok(())
 }
 
@@ -204,8 +201,13 @@ fn schedule_map_check(ctx: &Ctx) {
         ctx.cancel(id);
     }
     let delay = config::get(ctx).map_start_delay_secs.clamp(0.0, 60.0);
-    if let Ok(id) = ctx.schedule_in(Duration::from_secs_f32(delay), "kz_map_check", &()) {
-        let _ = ctx.kv().set(K_MAP_CHECK, &id);
+    match ctx.schedule_in(Duration::from_secs_f32(delay), "kz_map_check", &()) {
+        Ok(id) => {
+            if let Err(e) = ctx.kv().set(K_MAP_CHECK, &id) {
+                warn!("kz: map check timer: {}", e.message());
+            }
+        }
+        Err(e) => warn!("kz: map check timer (the map's settings aren't applied): {}", e.message()),
     }
 }
 
@@ -235,7 +237,7 @@ fn map_started(ctx: &mut Ctx) {
     for p in ctx.players() {
         player::reset(p);
     }
-    game::refresh_zones(ctx);
+    game::refresh_zones();
     schedule_map_check(ctx);
 }
 
@@ -250,18 +252,18 @@ fn kz_map_check(ctx: &mut Ctx) -> Result<()> {
         MapAction::Start => match csrs::modes::take_over(ctx, ME, "kz starting") {
             Ok(()) => {
                 enter(ctx)?;
-                announce(ctx, "msg_mode_auto", &[("map", &map)]);
+                ctx.announce("msg_mode_auto", &[("map", &map)]);
                 print_help(ctx);
             }
             Err(busy) => info!("kz: not starting on {map}: {} is busy", busy),
         },
         MapAction::Reapply => {
             enter(ctx)?;
-            announce(ctx, "msg_mode_still_on", &[]);
+            ctx.announce("msg_mode_still_on", &[]);
         }
         MapAction::Stop => {
             leave(ctx);
-            announce(ctx, "msg_mode_off_map", &[("map", &map)]);
+            ctx.announce("msg_mode_off_map", &[("map", &map)]);
         }
     }
     Ok(())
@@ -289,7 +291,7 @@ fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
     if leave(ctx) {
         let reason = if reason.trim().is_empty() { "-".to_string() } else { reason.trim().to_string() };
-        announce(ctx, "msg_mode_off_reason", &[("reason", &reason)]);
+        ctx.announce("msg_mode_off_reason", &[("reason", &reason)]);
     }
     Ok(true)
 }
@@ -382,6 +384,7 @@ fn on_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
         && let Some(p) = ev.userid()
     {
         game::stop_timer(ctx, p, Some("msg_stopped_death"));
+        game::forget_zones(ctx, p);
         player::set_noblock_saved(p, None);
     }
 }
@@ -404,6 +407,7 @@ fn on_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
     let Some(p) = ev.userid() else { return Ok(()) };
     player::set_pause_spot(p, None);
     player::reset_jump(p);
+    game::forget_zones(ctx, p);
     // After the game has finished setting the pawn up.
     ctx.schedule_in(Duration::from_millis(100), "kz_spawned", &p.slot)?;
     Ok(())
@@ -418,7 +422,7 @@ fn kz_spawned(ctx: &mut Ctx, slot: i32) {
     game::apply_noblock(ctx, p);
     // Everyone on one team: teammates don't block each other (mp_solid_teammates 0).
     if let Some(team) = config::get(ctx).single_team()
-        && matches!(p.team(), Team::Terrorist | Team::CounterTerrorist)
+        && p.team().is_playing()
         && p.team() != team
         && let Some(c) = p.controller()
     {
@@ -427,9 +431,10 @@ fn kz_spawned(ctx: &mut Ctx, slot: i32) {
 }
 
 #[on_player_connect]
-fn connected(_ctx: &mut Ctx, p: Player) {
+fn connected(ctx: &mut Ctx, p: Player) {
     player::reset(p);
     player::set_noblock_saved(p, None);
+    game::forget_zones(ctx, p);
 }
 
 #[on_take_damage]
@@ -438,117 +443,46 @@ fn no_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
         return HookResult::Continue;
     }
     // Other players and falls; the map's own hazards (trigger_hurt resets) still work.
-    if dmg.attacker_player().is_some() || dmg.damage_type() & DMG_FALL != 0 {
+    if dmg.attacker_player().is_some() || dmg.damage_type() & DamageTypes_t::DMG_FALL.0 != 0 {
         return HookResult::Handled;
     }
     HookResult::Continue
 }
 
-/// `DMG_FALL` in the damage type bits.
-const DMG_FALL: u32 = 1 << 5;
-
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use csrs::prelude::Player;
     use csrs::testing::TestServer;
     use csrs::timer::ZoneEvent;
 
     use super::{MapAction, map_action};
 
-    const EN: &str = include_str!("lang/en.toml");
-    const PT: &str = include_str!("lang/pt.toml");
-    const SOURCES: [&str; 7] = [
-        include_str!("plugin.rs"),
-        include_str!("actions.rs"),
-        include_str!("game.rs"),
-        include_str!("ui.rs"),
-        include_str!("util.rs"),
-        include_str!("player.rs"),
-        include_str!("config.rs"),
-    ];
-
-    /// `key = "value"` lines (dotted keys quoted: `"action.cp" = ...`).
-    fn entries(text: &str) -> Vec<(String, String)> {
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-                assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-                let k = k.trim();
-                if k.contains('.') {
-                    assert!(k.starts_with('"') && k.ends_with('"'), "dotted keys must be quoted (flat file): {l}");
-                }
-                (k.trim_matches('"').to_string(), v.to_string())
-            })
-            .collect()
-    }
-
-    fn keys(text: &str) -> BTreeSet<String> {
-        entries(text).into_iter().map(|e| e.0).collect()
-    }
-
-    fn placeholders(v: &str) -> BTreeSet<String> {
-        const COLOURS: [&str; 13] = ["default", "white", "red", "green", "blue", "gold", "olive", "lime", "grey", "lightred", "yellow", "magenta", "silver"];
-        v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-    }
-
     #[test]
-    fn translations_match() {
-        let (en, pt) = (entries(EN), entries(PT));
-        assert_eq!(keys(EN), keys(PT), "en and pt have different keys");
-        assert_eq!(keys(EN).len(), en.len(), "duplicate keys (en)");
-        assert_eq!(keys(PT).len(), pt.len(), "duplicate keys (pt)");
-        for (k, v) in &en {
-            let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-            assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-        }
-        for key in super::HELP.iter().chain(super::HINTS) {
-            assert!(keys(EN).contains(*key), "missing {key}");
-        }
-    }
-
-    /// Every message key the code uses exists in English.
-    #[test]
-    fn keys_used_exist() {
-        let en = keys(EN);
-        let prefixes = ["msg_", "err_", "ui_", "hud_", "hub_", "view_", "jump_", "hint_", "help_"];
-        let mut missing = BTreeSet::new();
-        for src in SOURCES {
-            for lit in src.split('"').skip(1).step_by(2) {
-                let looks_like_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
-                if looks_like_key && !lit.ends_with('_') && !en.contains(lit) {
-                    missing.insert(lit.to_string());
-                }
-            }
-        }
-        assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
-    }
-
-    /// Every action and view has a translated title and summary (plus its
-    /// group, confirmation and parameters), in both languages.
-    #[test]
-    fn actions_are_translated() {
-        let (en, pt) = (keys(EN), keys(PT));
+    fn translations() {
         let t = TestServer::start();
-        let specs = t.run(|ctx| csrs::__private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).collect::<Vec<_>>());
-        assert!(specs.len() >= 20, "found only {}", specs.len());
-        for s in specs {
-            let mut want = vec![format!("action.{}", s.name), format!("action.{}.summary", s.name)];
-            if !s.group.is_empty() {
-                want.push(format!("group.{}", s.group));
-            }
-            if !s.confirm.is_empty() {
-                want.push(format!("action.{}.confirm", s.name));
-            }
-            for p in &s.params {
-                want.push(format!("action.{}.{}", s.name, p.name));
-            }
-            for k in want {
-                assert!(en.contains(&k) && pt.contains(&k), "missing translation {k}");
-            }
+        let sources = [
+            include_str!("plugin.rs"),
+            include_str!("actions.rs"),
+            include_str!("game.rs"),
+            include_str!("ui.rs"),
+            include_str!("util.rs"),
+            include_str!("player.rs"),
+            include_str!("config.rs"),
+        ];
+        csrs::testing::lang::check(&t, &sources, &["msg_", "err_", "ui_", "hud_", "hub_", "view_", "jump_", "hint_", "help_"]);
+        let lang = csrs::testing::lang::Lang::of(&t);
+        assert!(lang.missing(super::HELP.iter().chain(super::HINTS).copied()).is_empty());
+    }
+
+    /// Everything the enter cfg sets, the exit cfg sets back (commands
+    /// without a value aside; bots aren't added back).
+    #[test]
+    fn exit_cfg_undoes_enter_cfg() {
+        let name = |l: &String| l.split_whitespace().next().unwrap_or_default().to_string();
+        let exit: Vec<String> = csrs::cfgfile::parse(include_str!("cfg/kz_exit.cfg")).iter().map(name).collect();
+        for l in csrs::cfgfile::parse(include_str!("cfg/kz.cfg")).iter().filter(|l| l.split_whitespace().count() > 1) {
+            let n = name(l);
+            assert!(n == "bot_quota" || exit.contains(&n), "kz_exit.cfg doesn't reset {n}");
         }
     }
 
@@ -598,7 +532,7 @@ mod tests {
         let admin = t.player("Admin");
         t.op(admin);
         assert!(t.action(admin, "kz", &[]).ok);
-        let stopped = t.run(|ctx| super::mode_stop_for_tests(ctx));
+        let stopped = t.run(|ctx| super::mode_stop(ctx, "test".into()).unwrap());
         assert!(stopped);
         assert!(!t.run(|ctx| super::util::active(ctx)));
     }
@@ -681,9 +615,4 @@ mod tests {
         let out = t.action(p, "top", &[]);
         assert!(out.ok, "{}", out.message);
     }
-}
-
-#[cfg(test)]
-fn mode_stop_for_tests(ctx: &mut Ctx) -> bool {
-    mode_stop(ctx, "test".into()).unwrap_or(false)
 }

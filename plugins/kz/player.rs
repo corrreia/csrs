@@ -6,7 +6,7 @@ use csrs::prelude::*;
 use csrs::timer::Run;
 use csrs::timer::game::Spot;
 use csrs::timer::jumps::Tracker;
-use csrs::timer::zones::{Track, ZoneKind};
+use csrs::timer::zones::Track;
 
 const K_RUN: &str = "kz_run";
 const K_CPS: &str = "kz_cps";
@@ -15,7 +15,7 @@ const K_TRACK: &str = "kz_track";
 const K_PAUSE: &str = "kz_pause";
 const K_PREFS: &str = "kz_prefs";
 const K_NOBLOCK: &str = "kz_noblock";
-pub const K_WINDOW: &str = "kz_window";
+const K_WINDOW: &str = "kz_window";
 
 /// Saved checkpoints and the one `!tp` goes to.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -71,27 +71,32 @@ pub struct StartPos {
     pub spot: Spot,
 }
 
-/// Per-tick tracking: jump stats and the drawn zones the player stands in.
+/// Per-tick tracking: jump stats.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tracking {
     pub jumps: Tracker,
-    pub zones: Vec<ZoneKind>,
     /// Ticks until the next HUD update.
     pub hud_wait: i64,
 }
 
-/// The player's own switches.
+/// The player's own switches (the HUD's is `csrs::timer::course::hud_on`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
-    pub hud: bool,
     pub jumpstats: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { hud: true, jumpstats: true }
+        Prefs { jumpstats: true }
+    }
+}
+
+/// Writes one of the player's values; a failure is logged.
+fn save<T: Serialize>(p: Player, key: &str, v: &T) {
+    if let Err(e) = p.data().set(key, v) {
+        warn!("kz: saving {key}: {}", e.message());
     }
 }
 
@@ -106,7 +111,7 @@ pub fn running(p: Player) -> Option<Run> {
 }
 
 pub fn set_run(p: Player, r: &Run) {
-    let _ = p.data().set(K_RUN, r);
+    save(p, K_RUN, r);
 }
 
 pub fn checkpoints(p: Player) -> Checkpoints {
@@ -114,7 +119,7 @@ pub fn checkpoints(p: Player) -> Checkpoints {
 }
 
 pub fn set_checkpoints(p: Player, c: &Checkpoints) {
-    let _ = p.data().set(K_CPS, c);
+    save(p, K_CPS, c);
 }
 
 pub fn start_pos(p: Player) -> Option<StartPos> {
@@ -122,7 +127,7 @@ pub fn start_pos(p: Player) -> Option<StartPos> {
 }
 
 pub fn set_start_pos(p: Player, s: Option<StartPos>) {
-    let _ = p.data().set(K_START, &s);
+    save(p, K_START, &s);
 }
 
 pub fn tracking(p: Player) -> Tracking {
@@ -130,7 +135,7 @@ pub fn tracking(p: Player) -> Tracking {
 }
 
 pub fn set_tracking(p: Player, t: &Tracking) {
-    let _ = p.data().set(K_TRACK, t);
+    save(p, K_TRACK, t);
 }
 
 /// Forgets the jump in progress (after a teleport).
@@ -146,7 +151,7 @@ pub fn pause_spot(p: Player) -> Option<Spot> {
 }
 
 pub fn set_pause_spot(p: Player, s: Option<Spot>) {
-    let _ = p.data().set(K_PAUSE, &s);
+    save(p, K_PAUSE, &s);
 }
 
 pub fn prefs(p: Player) -> Prefs {
@@ -154,7 +159,7 @@ pub fn prefs(p: Player) -> Prefs {
 }
 
 pub fn set_prefs(p: Player, v: Prefs) {
-    let _ = p.data().set(K_PREFS, &v);
+    save(p, K_PREFS, &v);
 }
 
 /// The pawn's collision groups before noblock (collision, attribute).
@@ -163,7 +168,16 @@ pub fn noblock_saved(p: Player) -> Option<(u8, u8)> {
 }
 
 pub fn set_noblock_saved(p: Player, v: Option<(u8, u8)>) {
-    let _ = p.data().set(K_NOBLOCK, &v);
+    save(p, K_NOBLOCK, &v);
+}
+
+/// Whether the player has the KZ window open (as far as this plugin knows).
+pub fn window_open(p: Player) -> bool {
+    p.data().get::<bool>(K_WINDOW).unwrap_or(false)
+}
+
+pub fn set_window_open(p: Player, open: bool) {
+    save(p, K_WINDOW, &open);
 }
 
 /// Everything about the player's runs (map change, KZ mode ending). Preferences stay.
