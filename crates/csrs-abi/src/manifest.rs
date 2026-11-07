@@ -36,6 +36,16 @@ use crate::{Bytes, Str};
 /// Optional symbol: `extern "C" fn() -> Str` returning the plugin's Cargo.toml.
 pub const MANIFEST_SYMBOL: &[u8] = b"csrs_plugin_manifest\0";
 
+/// Files the server keeps in a folder plugin's folder, next to its sources.
+pub mod folder {
+    /// Its settings.
+    pub const CONFIG: &str = "config.toml";
+    /// Its own gamedata (signatures and offsets).
+    pub const GAMEDATA: &str = "gamedata.json";
+    /// What it keeps at runtime (its store, files it writes).
+    pub const DATA: &str = "data";
+}
+
 /// Optional symbol: `extern "C" fn() -> Str` describing how the plugin was
 /// built (`Build::text`).
 pub const BUILD_SYMBOL: &[u8] = b"csrs_plugin_build\0";

@@ -849,7 +849,7 @@ impl Drop for TestServer {
 
 /// The plugin's config.toml in this test.
 fn config_file(s: &State) -> PathBuf {
-    s.temp.join(&s.key).join("config.toml")
+    s.temp.join(&s.key).join(csrs_abi::manifest::folder::CONFIG)
 }
 
 /// The plain settings of a config.toml as console text.

@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use csrs_abi::manifest::folder;
+
 /// The instance folder (`instances/<name>/`, `$CSRS_DATA` in the game).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Instance {
@@ -51,7 +53,7 @@ impl Instance {
     /// the plugin's folder, for folder plugins), else `data/<key>/`.
     pub fn plugin_data(&self, key: &str, folder: Option<&Path>) -> PathBuf {
         match folder {
-            Some(dir) => dir.join("data"),
+            Some(dir) => dir.join(folder::DATA),
             None => self.data().join(key),
         }
     }
@@ -62,7 +64,7 @@ impl Instance {
     /// A plugin's settings: its own folder's `config.toml`, else `configs/plugins/<key>.toml`.
     pub fn plugin_config(&self, key: &str, folder: Option<&Path>) -> PathBuf {
         match folder {
-            Some(dir) => dir.join(PLUGIN_CONFIG),
+            Some(dir) => dir.join(folder::CONFIG),
             None => self.configs().join("plugins").join(format!("{key}.toml")),
         }
     }
@@ -76,10 +78,6 @@ pub const COMMAND_OVERRIDES: &str = "command_overrides.toml";
 pub const CORE_CONFIGS: &[&str] = &[CORE_TOML, MENU_TOML, COMMAND_OVERRIDES];
 /// A plugin's persistent store, in its data folder.
 pub const STORE: &str = "store.json";
-/// A folder plugin's settings file.
-pub const PLUGIN_CONFIG: &str = "config.toml";
-/// A folder plugin's own signatures, in its folder.
-pub const PLUGIN_GAMEDATA: &str = "gamedata.json";
 
 /// The core's log, one file per day in [`Instance::logs`]
 /// (`csrs-YYYYMMDD.log`); the supervisor prunes them with its own.

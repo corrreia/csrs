@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use csrs_abi::manifest::folder;
+
 /// What kind of plugin a path is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
@@ -31,10 +33,7 @@ impl SourceKind {
 /// Folders at the top of a folder plugin that are never its sources: build
 /// output, and what the server and the plugin keep there at runtime (`data/`
 /// stores, `lang/` texts, `cfg/` files).
-pub const RUNTIME_DIRS: &[&str] = &["target", "data", "lang", "cfg"];
-
-/// A folder plugin's own gamedata (signatures and offsets), at the top of its folder.
-pub const GAMEDATA: &str = "gamedata.json";
+pub const RUNTIME_DIRS: &[&str] = &["target", folder::DATA, "lang", "cfg"];
 
 /// Entry source file of a folder plugin.
 pub fn folder_entry(dir: &Path) -> Option<PathBuf> {
@@ -105,7 +104,7 @@ pub fn plugin_key(path: &Path) -> Option<String> {
 /// Does a change to this file (named `name`, `top`: at the top of the
 /// plugin's folder) mean the plugin must be built again?
 pub fn is_build_input(name: &str, top: bool) -> bool {
-    name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" || name.ends_with(".so") || (top && name == GAMEDATA)
+    name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" || name.ends_with(".so") || (top && name == folder::GAMEDATA)
 }
 
 /// May the folder `name` (`top`: at the top of the plugin's folder) hold sources?
@@ -148,7 +147,11 @@ pub fn shipped(name: &str, is_dir: bool) -> bool {
     if name.starts_with('.') {
         return false;
     }
-    if is_dir { !matches!(name, "target" | "src" | "data") } else { !name.ends_with(".rs") && !name.ends_with(".so") && !matches!(name, "Cargo.toml" | "Cargo.lock" | "config.toml") }
+    if is_dir {
+        !matches!(name, "target" | "src" | folder::DATA)
+    } else {
+        !name.ends_with(".rs") && !name.ends_with(".so") && !matches!(name, "Cargo.toml" | "Cargo.lock" | folder::CONFIG)
+    }
 }
 
 /// The ```cargo block from the leading `//!` doc comments of a single-file

@@ -23,7 +23,7 @@ pub fn files(home: &Home) -> Vec<(String, PathBuf)> {
     let mut plugins: Vec<(String, PathBuf)> = csrs_build::plugin::discover(&home.plugins()).unwrap_or_else(|e| {
         crate::util::log("warn", &format!("plugins: {e}"));
         Default::default()
-    }).into_iter().map(|(key, (dir, _))| (key, dir.join(csrs_ipc::layout::PLUGIN_GAMEDATA))).collect();
+    }).into_iter().map(|(key, (dir, _))| (key, dir.join(csrs_abi::manifest::folder::GAMEDATA))).collect();
     plugins.sort();
     v.extend(plugins);
     v.into_iter().filter(|(_, p)| p.is_file()).collect()
@@ -95,7 +95,7 @@ mod tests {
         std::fs::write(&gd, "{}").unwrap();
         for dir in ["gamedata", "inventory", "disabled/old", "notes"] {
             std::fs::create_dir_all(h.plugins().join(dir)).unwrap();
-            std::fs::write(h.plugins().join(dir).join(csrs_ipc::layout::PLUGIN_GAMEDATA), "{}").unwrap();
+            std::fs::write(h.plugins().join(dir).join(csrs_abi::manifest::folder::GAMEDATA), "{}").unwrap();
         }
         for dir in ["gamedata", "inventory", "disabled/old"] {
             std::fs::write(h.plugins().join(dir).join("plugin.rs"), "").unwrap();
