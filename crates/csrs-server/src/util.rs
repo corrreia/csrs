@@ -76,18 +76,42 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-/// Deletes `<prefix>YYYYMMDD<suffix>` files in `dir` older than `keep` days.
-pub fn prune_dated(dir: &Path, prefix: &str, suffix: &str, keep_days: u64) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let cutoff = unix_secs().saturating_sub(keep_days * 86400);
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if !(name.starts_with(prefix) && name.ends_with(suffix)) {
-            continue;
-        }
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).is_some_and(|d| d.as_secs() < cutoff);
-        if old {
-            let _ = std::fs::remove_file(e.path());
+/// Files kept one per day: `<prefix>YYYYMMDD<suffix>`.
+pub struct DatedFiles {
+    pub prefix: &'static str,
+    pub suffix: &'static str,
+}
+
+/// The supervisor's log (logs/).
+pub const SUPERVISOR_LOG: DatedFiles = DatedFiles { prefix: "supervisor-", suffix: ".log" };
+/// The game's console (logs/).
+pub const CONSOLE_LOG: DatedFiles = DatedFiles { prefix: "console-", suffix: ".log" };
+/// The event log (events/).
+pub const EVENT_LOG: DatedFiles = DatedFiles { prefix: "events-", suffix: ".jsonl" };
+
+impl DatedFiles {
+    /// The file of `day` (`YYYYMMDD`) in `dir`.
+    pub fn of(&self, dir: &Path, day: &str) -> PathBuf {
+        dir.join(format!("{}{day}{}", self.prefix, self.suffix))
+    }
+    pub fn today(&self, dir: &Path) -> PathBuf {
+        self.of(dir, &local_now().compact_date())
+    }
+    /// Every one in `dir`, oldest first.
+    pub fn all(&self, dir: &Path) -> Vec<PathBuf> {
+        let ours = |p: &Path| p.file_name().map(|n| n.to_string_lossy()).is_some_and(|n| n.starts_with(self.prefix) && n.ends_with(self.suffix));
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| ours(p)).collect()).unwrap_or_default();
+        v.sort();
+        v
+    }
+    /// Deletes the ones in `dir` last written more than `keep_days` ago.
+    pub fn prune(&self, dir: &Path, keep_days: u64) {
+        let cutoff = unix_secs().saturating_sub(keep_days * 86400);
+        for f in self.all(dir) {
+            let old = std::fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).is_some_and(|d| d.as_secs() < cutoff);
+            if old {
+                let _ = std::fs::remove_file(f);
+            }
         }
     }
 }
@@ -111,7 +135,7 @@ pub fn log(level: &str, msg: &str) {
     if let Some((dir, day, file)) = g.as_mut() {
         let t = now.compact_date();
         if *day != t || file.is_none() {
-            *file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(format!("supervisor-{t}.log"))).ok();
+            *file = std::fs::OpenOptions::new().create(true).append(true).open(SUPERVISOR_LOG.of(dir, &t)).ok();
             *day = t;
         }
         if let Some(f) = file {

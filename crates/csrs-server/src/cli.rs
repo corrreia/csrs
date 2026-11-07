@@ -297,7 +297,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let home = load(&root, inst)?;
             let n: usize = a.value("n").and_then(|n| n.parse().ok()).unwrap_or(100);
             if a.flag("supervisor") {
-                let f = home.logs().join(format!("supervisor-{}.log", csrs_util::time::local_now().compact_date()));
+                let f = crate::util::SUPERVISOR_LOG.today(&home.logs());
                 let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
                 let lines: Vec<&str> = text.lines().collect();
                 for l in &lines[lines.len().saturating_sub(n)..] {

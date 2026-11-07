@@ -15,6 +15,8 @@ use std::time::Duration;
 pub use csrs_ipc::event::{Event, TypeFilter};
 use serde_json::Value;
 
+use crate::util::EVENT_LOG;
+
 struct Inner {
     events: VecDeque<Event>,
     next: u64,
@@ -33,13 +35,9 @@ pub struct Events {
 impl Events {
     pub fn open(dir: PathBuf, instance: &str, keep_days: u64) -> Events {
         let _ = std::fs::create_dir_all(&dir);
-        crate::util::prune_dated(&dir, "events-", ".jsonl", keep_days);
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect())
-            .unwrap_or_default();
-        files.sort();
+        EVENT_LOG.prune(&dir, keep_days);
         let mut events = VecDeque::new();
-        for f in files {
+        for f in EVENT_LOG.all(&dir) {
             for line in std::fs::read_to_string(&f).unwrap_or_default().lines() {
                 if let Ok(e) = serde_json::from_str::<Event>(line) {
                     events.push_back(e);
@@ -56,9 +54,9 @@ impl Events {
         g.next += 1;
         let today = csrs_util::time::local_now().compact_date();
         if g.day != today || g.file.is_none() {
-            g.file = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join(format!("events-{today}.jsonl"))).ok();
+            g.file = std::fs::OpenOptions::new().create(true).append(true).open(EVENT_LOG.of(&self.dir, &today)).ok();
             if !g.day.is_empty() {
-                crate::util::prune_dated(&self.dir, "events-", ".jsonl", self.keep_days);
+                EVENT_LOG.prune(&self.dir, self.keep_days);
                 let cutoff = csrs_util::time::unix_ms().saturating_sub(self.keep_days * 86_400_000);
                 while g.events.front().is_some_and(|e| e.time < cutoff) {
                     g.events.pop_front();

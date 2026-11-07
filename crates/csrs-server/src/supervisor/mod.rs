@@ -320,7 +320,7 @@ impl Sup {
         }
         info!("csrs supervisor {} for instance '{}' in {}", env!("CARGO_PKG_VERSION"), self.home().name(), self.home().root.display());
         self.ext.start_all(&self.sh);
-        self.builds.start(&self.sh);
+        self.builds.start(self.home().clone());
         if matches!(self.run, Run::Running(_)) {
         } else if let Some(r) = self.carried_start.take() {
             self.start_game(r);

@@ -34,7 +34,7 @@ impl Console {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let today = csrs_util::time::local_now().compact_date();
         if g.day != today || g.file.is_none() {
-            g.file = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join(format!("console-{today}.log"))).ok();
+            g.file = std::fs::OpenOptions::new().create(true).append(true).open(crate::util::CONSOLE_LOG.of(&self.dir, &today)).ok();
             g.day = today;
         }
         if let Some(f) = g.file.as_mut() {
@@ -85,7 +85,7 @@ mod tests {
         assert_eq!(c.since(a, Duration::ZERO).iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), vec!["hello", "world"]);
         assert_eq!(c.tail(1), vec!["world"]);
         assert!(c.since(c.next(), Duration::from_millis(20)).is_empty());
-        let text = std::fs::read_to_string(dir.join(format!("console-{}.log", csrs_util::time::local_now().compact_date()))).unwrap();
+        let text = std::fs::read_to_string(crate::util::CONSOLE_LOG.today(&dir)).unwrap();
         assert_eq!(text, "hello\nworld\n");
         std::fs::remove_dir_all(&dir).ok();
     }
