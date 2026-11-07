@@ -338,8 +338,7 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
     }
 }
 
-/// `cr_selftest`'s text (also the supervisor's check after updates).
-/// `cr_selftest`: the report, and how many checks failed.
+/// `cr_selftest`: the report, and how many checks failed (also the supervisor's check after updates).
 pub fn selftest() -> (String, u32) {
     let mut out = String::from("[csrs] self-test:");
     let mut ok = 0;
@@ -480,10 +479,11 @@ fn cmd_plugins(args: &[String]) -> String {
         })
         .unwrap_or_default(),
         ("load", Some(k)) | ("reload", Some(k)) => match plugins::reload_key(&k) {
-            Ok(m) => format!("[csrs] {m}"),
-            Err(e) => format!("[csrs] {e}"),
+            Ok(m) | Err(m) => format!("[csrs] {m}"),
         },
-        ("reload", None) => format!("[csrs] {}", plugins::reload_all()),
+        ("reload", None) => match plugins::reload_all() {
+            Ok(m) | Err(m) => format!("[csrs] {m}"),
+        },
         ("release", Some(k)) => crate::link::release_quarantine(&k, "console"),
         ("unload", Some(k)) => match plugins::unload_by_admin(&k) {
             Ok(()) => format!("[csrs] unloaded '{k}' (it reloads when its source changes)"),

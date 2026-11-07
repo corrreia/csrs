@@ -1034,10 +1034,13 @@ pub fn unload_all() {
 }
 
 /// `cr_plugins load|reload <name>`: the supervisor builds it again and sends it.
+/// Why plugins can't be (re)built here, if they can't.
+fn unsupervised() -> Result<(), String> {
+    if crate::link::supervised() { Ok(()) } else { Err("plugins are loaded by the supervisor (csrs server run)".into()) }
+}
+
 pub fn reload_key(key: &str) -> Result<String, String> {
-    if !crate::link::supervised() {
-        return Err("plugins are loaded by the supervisor (csrs server run)".into());
-    }
+    unsupervised()?;
     with_core(|core| {
         if matches!(core.plugins.states.get(key), Some(Lifecycle::Unloaded)) {
             core.plugins.set(key, Lifecycle::Found);
@@ -1048,14 +1051,14 @@ pub fn reload_key(key: &str) -> Result<String, String> {
 }
 
 /// `cr_plugins reload`: every plugin again.
-pub fn reload_all() -> String {
+pub fn reload_all() -> Result<String, String> {
+    unsupervised()?;
     let keys: Vec<String> = with_core(|core| core.plugins.keys()).unwrap_or_default();
     for k in &keys {
         crate::link::send(csrs_ipc::FromCore::Build { key: k.clone() });
     }
-    format!("asked the supervisor to rebuild {} plugin(s)", keys.len())
+    Ok(format!("asked the supervisor to rebuild {} plugin(s)", keys.len()))
 }
-
 
 #[cfg(test)]
 mod tests {
