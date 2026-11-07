@@ -6,12 +6,11 @@ use csrs_ipc::event::{self as ev, kind};
 use csrs_ipc::{PluginBrief, StartReason, ToCore, When};
 use serde_json::{Value, json};
 
-use super::planner::PlanKind;
+use csrs_ipc::NoticeKind;
 use super::process::{After, Run};
 use super::updates::Install;
 use super::{Ev, Job, Req, Sup};
 use crate::config::{Choice, Policy, duration};
-use crate::game;
 use crate::info;
 use csrs_util::time::unix_secs as unix_now;
 
@@ -20,7 +19,7 @@ impl Sup {
         let ok = |m: String| Some((200, json!({"ok": true, "message": m})));
         let bad = |s: u16, m: String| Some((s, json!({"ok": false, "message": m})));
         match req {
-            Req::Status => Some((200, self.status())),
+            Req::Status => Some((200, self.status_json())),
             Req::Start => {
                 self.saved.edit().stopped = false;
                 match &self.run {
@@ -51,7 +50,7 @@ impl Sup {
                 let when = if delay.is_some() && when == When::Now { When::Empty } else { when };
                 let reason = if reason.is_empty() { "restart".to_string() } else { reason };
                 self.saved.edit().stopped = false;
-                self.plan(PlanKind::Restart, when, deadline, &reason, &by, StartReason::Planned { why: reason.clone() });
+                self.plan(NoticeKind::Restart, when, deadline, &reason, &by, StartReason::Planned { why: reason.clone() });
                 ok(format!("restart planned ({})", when.as_str()))
             }
             Req::Cancel { by } => match self.planned.take() {
@@ -67,7 +66,7 @@ impl Sup {
             Req::Update { check_only } => {
                 if check_only {
                     // Steam answers in a moment; the main loop doesn't wait for it.
-                    let pv = game::patch_version(&self.home().csgo()).unwrap_or_default();
+                    let pv = csrs_gamedata::patch_version(&self.home().game()).unwrap_or_default();
                     let app = self.home().cfg.steamcmd.app;
                     let (tx, reply) = (self.sh.tx.clone(), reply.clone());
                     std::thread::spawn(move || {
@@ -82,8 +81,8 @@ impl Sup {
                     });
                     return None;
                 }
-                let from = game::patch_version(&self.home().csgo()).unwrap_or_default();
-                self.plan(PlanKind::Update, When::Now, None, "CS2 update (asked by an admin)", "admin", StartReason::Update { from, to: String::new() });
+                let from = csrs_gamedata::patch_version(&self.home().game()).unwrap_or_default();
+                self.plan(NoticeKind::Update, When::Now, None, "CS2 update (asked by an admin)", "admin", StartReason::Update { from, to: String::new() });
                 ok("updating".into())
             }
             Req::Upgrade { from, when, by } => {
@@ -92,7 +91,7 @@ impl Sup {
             }
             Req::Rollback { by } => match self.roll_back(&format!("asked by {by}"), false) {
                 Ok((v, from)) => {
-                    self.plan(PlanKind::Upgrade, When::Now, None, &format!("rollback to csrs {v}"), &by, StartReason::Upgrade { package: "csrs".into(), from, to: v.clone() });
+                    self.plan(NoticeKind::Upgrade, When::Now, None, &format!("rollback to csrs {v}"), &by, StartReason::Upgrade { package: "csrs".into(), from, to: v.clone() });
                     ok(format!("rolled back to {v}"))
                 }
                 Err(e) => bad(400, e),
@@ -120,7 +119,7 @@ impl Sup {
             }
             Req::Core { method, path, query, body } => {
                 if self.link.is_none() || !matches!(self.run, Run::Running(_)) {
-                    return Some((503, json!({"ok": false, "message": format!("the game server is not running ({})", self.state_text()), "state": self.state_name()})));
+                    return Some((503, json!({"ok": false, "message": format!("the game server is not running ({})", self.state_text()), "state": self.state()})));
                 }
                 let id = self.id();
                 if !self.send(&ToCore::Api { id, method, path, query, body }) {
@@ -169,7 +168,7 @@ impl Sup {
                 ok("backing up".into())
             }
             Req::PeerUpdate { by, from } => {
-                if self.planned.as_ref().is_some_and(|p| p.kind == PlanKind::Update) || matches!(self.run, Run::Busy(_)) {
+                if self.planned.as_ref().is_some_and(|p| p.kind == NoticeKind::Update) || matches!(self.run, Run::Busy(_)) {
                     return ok("already updating".into());
                 }
                 if !matches!(self.run, Run::Running(_)) {
@@ -178,7 +177,7 @@ impl Sup {
                 let u = self.home().cfg.updates.cs2.clone();
                 let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
                 let when = Policy::of(&u.policy).when();
-                self.plan(PlanKind::Update, when, deadline, &format!("CS2 update (instance {by} updates the install)"), &by, StartReason::Update { from, to: String::new() });
+                self.plan(NoticeKind::Update, when, deadline, &format!("CS2 update (instance {by} updates the install)"), &by, StartReason::Update { from, to: String::new() });
                 ok("stopping for the update".into())
             }
             Req::PeerUpgraded { by, from, to } => {
@@ -188,7 +187,7 @@ impl Sup {
                 let u = self.home().cfg.updates.csrs.clone();
                 let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
                 let when = Policy::of(&u.policy).when();
-                self.plan(PlanKind::Upgrade, when, deadline, &format!("csrs {from} -> {to} (installed by instance {by})"), &by, StartReason::Upgrade { package: "csrs".into(), from, to });
+                self.plan(NoticeKind::Upgrade, when, deadline, &format!("csrs {from} -> {to} (installed by instance {by})"), &by, StartReason::Upgrade { package: "csrs".into(), from, to });
                 ok("restarting with it".into())
             }
             Req::Reexec { by } => {

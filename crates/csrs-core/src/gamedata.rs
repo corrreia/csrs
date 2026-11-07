@@ -21,7 +21,7 @@ use csrs_gamedata::{CORE_LABEL, GamedataFile, PREPARED_FILE, PreparedFile, Sourc
 use csrs_ipc::layout::package;
 
 use crate::memory::Module;
-use crate::state::{Config, Core, Paths};
+use crate::state::{Core, Paths};
 
 pub use csrs_gamedata::library_suffix;
 
@@ -44,7 +44,7 @@ pub fn cs2_build(root: &Path) -> String {
 }
 
 /// At core load: the package's gamedata with the supervisor's fixes for this CS2 build.
-pub fn load_for_startup(paths: &Paths, _cfg: &Config) -> GameData {
+pub fn load_for_startup(paths: &Paths) -> GameData {
     let mut gamedata = GameData::load(&paths.root.join(package::GAMEDATA)).unwrap_or_else(|e| {
         crate::log::error(&format!("gamedata: {e}"));
         GameData::default()
@@ -55,11 +55,7 @@ pub fn load_for_startup(paths: &Paths, _cfg: &Config) -> GameData {
     if fixed > 0 {
         crate::log::info(&format!("gamedata: {fixed} signature(s) fixed for CS2 build {build} (prepared by the supervisor from the feed)"));
     }
-    let missing = gamedata.missing();
-    if !missing.is_empty() {
-        let names: Vec<&str> = missing.iter().map(|(n, _)| n.as_str()).collect();
-        crate::log::warn(&format!("gamedata: {} signature(s) not found ({}): the features using them are off", missing.len(), names.join(", ")));
-    }
+    gamedata.warn_missing("gamedata");
     gamedata
 }
 
@@ -80,6 +76,7 @@ pub fn for_plugin<'a>(core: &'a mut Core, key: &str) -> Option<&'a mut GameData>
         if fixed > 0 {
             crate::log::info(&format!("plugin '{key}' gamedata: {fixed} signature(s) fixed for this CS2 build (prepared by the supervisor)"));
         }
+        gd.warn_missing(&format!("plugin '{key}' gamedata"));
         core.plugin_gamedata.insert(key.to_string(), gd);
     }
     core.plugin_gamedata.get_mut(key)
@@ -202,11 +199,17 @@ impl GameData {
             let module = Module::find(&library_suffix(lib))?;
             module.find_signature(pattern)
         });
-        if r.is_none() && self.signatures.contains_key(name) {
-            crate::log::warn(&format!("gamedata signature '{name}' not found (outdated gamedata?)"));
-        }
         self.resolved.insert(name.to_string(), r);
         r
+    }
+
+    /// Resolves every signature once and says which aren't found (`what`: whose file).
+    fn warn_missing(&mut self, what: &str) {
+        let missing = self.missing();
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing.iter().map(|(n, _)| n.as_str()).collect();
+            crate::log::warn(&format!("{what}: {} signature(s) not found ({}; outdated gamedata?): the features using them are off", missing.len(), names.join(", ")));
+        }
     }
 }
 

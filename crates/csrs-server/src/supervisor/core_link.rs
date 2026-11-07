@@ -5,7 +5,7 @@ use std::os::unix::net::UnixStream;
 use csrs_ipc::event::{self as ev, kind};
 use csrs_ipc::{FromCore, PluginBrief, PluginState, ToCore};
 
-use super::planner::PlanKind;
+use csrs_ipc::NoticeKind;
 use super::process::{CoreHello, Run, StopStep};
 use super::{Ev, Sup, now, reason_name};
 use csrs_ipc::StartReason;
@@ -108,7 +108,7 @@ impl Sup {
             FromCore::Release { id, plugin } => self.release(&id, &plugin),
             FromCore::Restart { when, reason, by } => {
                 info!("{by} asks for a restart ({}): {reason}", when.as_str());
-                self.plan(PlanKind::Restart, when, None, &reason, &by, StartReason::Planned { why: reason.clone() });
+                self.plan(NoticeKind::Restart, when, None, &reason, &by, StartReason::Planned { why: reason.clone() });
             }
             FromCore::Reply { id, status, body } => {
                 if let Some(tx) = self.pending.remove(&id) {

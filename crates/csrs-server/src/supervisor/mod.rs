@@ -422,7 +422,7 @@ impl Sup {
         self.ext.tick(&self.sh);
         if self.link.is_some() && self.last_status_sent.elapsed() >= Duration::from_secs(5) {
             self.last_status_sent = now();
-            let status = self.status();
+            let status = self.status_json();
             self.send(&ToCore::Status { status });
         }
         for msg in self.builds.tick() {

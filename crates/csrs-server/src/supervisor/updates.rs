@@ -12,12 +12,11 @@ use csrs_ipc::{Check, CheckReport, StartReason, ToCore, When};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::planner::PlanKind;
+use csrs_ipc::NoticeKind;
 use super::process::Run;
-use super::status::{STATE_BUSY, STATE_STOPPED};
+use csrs_ipc::status::State;
 use super::{Ev, Job, Shared, Sup, now};
 use crate::config::{Choice, Policy, duration};
-use crate::game;
 use crate::home::Home;
 use crate::{error, info, warn};
 use csrs_util::time::unix_secs as unix_now;
@@ -78,7 +77,7 @@ impl Sup {
         if !self.update_check.due() || matches!(self.run, Run::Busy(_)) {
             return;
         }
-        let Some(pv) = game::patch_version(&self.home().csgo()) else {
+        let Some(pv) = csrs_gamedata::patch_version(&self.home().game()) else {
             self.update_check.later(every);
             return;
         };
@@ -109,13 +108,13 @@ impl Sup {
     }
 
     pub(super) fn on_update_available(&mut self, to: String) {
-        let from = game::patch_version(&self.home().csgo()).unwrap_or_default();
+        let from = csrs_gamedata::patch_version(&self.home().game()).unwrap_or_default();
         if self.update_available.as_deref() != Some(to.as_str()) {
             info!("CS2 update available: {from} -> {to}");
             self.event(kind::UPDATE_AVAILABLE, &ev::Available { package: None, from: from.clone(), to: to.clone() });
             self.update_available = Some(to.clone());
         }
-        if self.planned.as_ref().is_some_and(|p| p.kind == PlanKind::Update) || matches!(self.run, Run::Busy(_)) {
+        if self.planned.as_ref().is_some_and(|p| p.kind == NoticeKind::Update) || matches!(self.run, Run::Busy(_)) {
             return;
         }
         let u = self.home().cfg.updates.cs2.clone();
@@ -124,9 +123,9 @@ impl Sup {
         let start = StartReason::Update { from, to: String::new() };
         match Policy::of(&u.policy) {
             Policy::Manual => {}
-            Policy::Asap => self.plan(PlanKind::Update, When::Now, None, &reason, "steam", start),
-            Policy::Window => self.plan_window(PlanKind::Update, When::Now, &u.window, deadline, &reason, "steam", start),
-            p => self.plan(PlanKind::Update, p.when(), deadline, &reason, "steam", start),
+            Policy::Asap => self.plan(NoticeKind::Update, When::Now, None, &reason, "steam", start),
+            Policy::Window => self.plan_window(NoticeKind::Update, When::Now, &u.window, deadline, &reason, "steam", start),
+            p => self.plan(NoticeKind::Update, p.when(), deadline, &reason, "steam", start),
         }
     }
 
@@ -174,7 +173,7 @@ impl Sup {
         self.event(kind::GAMEDATA_FIXED, &ev::GamedataFixed { files: changed.clone() });
         for label in &changed {
             if label == csrs_gamedata::CORE_LABEL {
-                self.plan(PlanKind::Restart, When::Empty, None, "signatures fixed from the gamedata feed", "gamedata", StartReason::Planned { why: "gamedata fixes".into() });
+                self.plan(NoticeKind::Restart, When::Empty, None, "signatures fixed from the gamedata feed", "gamedata", StartReason::Planned { why: "gamedata fixes".into() });
             } else if let Some(msg) = self.builds.reload_msg(label) {
                 info!("reloading plugin '{label}' with its gamedata fixes");
                 self.send(&msg);
@@ -326,18 +325,18 @@ impl Sup {
         if crate::bundle::newer(self.home()) && matches!(self.run, Run::Running(_) | Run::Stopped(_) | Run::Waiting { .. }) {
             let running = matches!(self.run, Run::Running(_));
             if running {
-                self.planned = Some(super::planner::Planned { kind: PlanKind::Upgrade, when, window: String::new(), deadline, reason, by: job.by.clone(), start: start.clone(), sent: Vec::new() });
+                self.planned = Some(super::planner::Planned { kind: NoticeKind::Upgrade, when, window: String::new(), deadline, reason, by: job.by.clone(), start: start.clone(), sent: Vec::new() });
             }
             answer(&job, 200, format!("csrs {v} installed; the supervisor switches to it, then the server restarts with it ({})", when.as_str()));
             self.reexec_soon(if running { None } else { Some(start) });
             return;
         }
-        self.plan(PlanKind::Upgrade, when, deadline, &reason, &job.by, start);
+        self.plan(NoticeKind::Upgrade, when, deadline, &reason, &job.by, start);
         answer(&job, 200, format!("csrs {v} installed; the server restarts with it ({})", when.as_str()));
     }
 
     pub(super) fn on_update_done(&mut self, result: Result<(), String>, from: String) {
-        let to = game::patch_version(&self.home().csgo()).unwrap_or_default();
+        let to = csrs_gamedata::patch_version(&self.home().game()).unwrap_or_default();
         self.run = Run::Stopped(String::new());
         match result {
             Ok(()) => {
@@ -398,7 +397,7 @@ pub(super) fn update_install(home: &Home, validate: bool, sh: &Shared, from: &st
         let running: Vec<String> = peers
             .iter()
             .filter(|p| match crate::http::unix_request(&p.control_socket(), "GET", "/api/supervisor", None) {
-                Ok((_, v)) => !matches!(v["state"].as_str(), Some(STATE_BUSY | STATE_STOPPED)),
+                Ok((_, v)) => !matches!(serde_json::from_value::<State>(v["state"].clone()), Ok(State::Busy | State::Stopped)),
                 Err(_) => false,
             })
             .map(|p| p.name().to_string())

@@ -69,7 +69,7 @@ pub fn center_html(slot: i32, html: &str, duration: i32) -> bool {
 
 /// A connected person (not a bot) in a valid slot.
 fn is_human(slot: i32) -> bool {
-    (0..MAX_PLAYERS as i32).contains(&slot) && with_core(|c| c.player(slot).is_some_and(|p| !p.bot)).unwrap_or(false)
+    with_core(|c| c.is_human(slot)).unwrap_or(false)
 }
 
 /// CNETMsg_SetConVar { CMsg_CVars convars = 1 { repeated CVar cvars = 1 { name = 1; value = 2 } } }
@@ -91,10 +91,7 @@ pub fn encode_set_convar(name: &str, value: &str) -> Vec<u8> {
 }
 
 fn in_game_mask() -> u64 {
-    with_core(|c| {
-        c.players.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| p.in_game && !p.bot)).fold(0u64, |m, (i, _)| m | (1u64 << i))
-    })
-    .unwrap_or(0)
+    with_core(|c| c.humans_in_game().fold(0u64, |m, i| m | (1u64 << i))).unwrap_or(0)
 }
 
 // --- implementations ----------------------------------------------------------
@@ -401,7 +398,7 @@ unsafe extern "C" fn h_post(plugin: u32, handler: Str, payload: Bytes) {
     let Some(pk) = state::plugin_key(plugin) else { return };
     let handler = unsafe { s(handler) }.to_string();
     let payload = unsafe { payload.as_slice() }.to_vec();
-    state::POSTS.lock().unwrap().push((pk, handler, payload));
+    state::later(move || crate::dispatch::run_named(&pk, &handler, &payload));
 }
 
 unsafe extern "C" fn h_config_path(plugin: u32, sink: Sink, ud: *mut c_void) {
@@ -475,18 +472,24 @@ unsafe extern "C" fn h_convar_create(plugin: u32, name: Str, help: Str, default:
             crate::log::warn(&format!("plugin '{pk}': convar '{name}' already exists (engine or another plugin)"));
             return false;
         }
-        let (n, h, d) = (ffi::cstring(&name), ffi::cstring(help), ffi::cstring(default));
-        let handle = unsafe { ffi::shim_convar_create(n.as_ptr(), h.as_ptr(), flags, kind as i32, d.as_ptr()) };
-        if handle.is_null() {
-            return false;
-        }
-        if let Some(saved) = c.saved_convars.remove(&name) {
-            ffi::convar_set(&name, &saved);
-        }
-        c.convars.insert(name, state::PluginConVar { plugin_key: pk, handle });
-        true
+        create_convar(c, &pk, &name, help, default, kind, flags)
     })
     .unwrap_or(false)
+}
+
+/// Makes plugin `key`'s console variable `name`; after a hot reload it gets
+/// back the value it had (`plugins::unload` keeps it in `saved_convars`).
+pub(crate) fn create_convar(c: &mut state::Core, key: &str, name: &str, help: &str, default: &str, kind: u32, flags: u64) -> bool {
+    let (n, h, d) = (ffi::cstring(name), ffi::cstring(help), ffi::cstring(default));
+    let handle = unsafe { ffi::shim_convar_create(n.as_ptr(), h.as_ptr(), flags, kind as i32, d.as_ptr()) };
+    if handle.is_null() {
+        return false;
+    }
+    if let Some(saved) = c.saved_convars.remove(name) {
+        ffi::convar_set(name, saved.as_str());
+    }
+    c.convars.insert(name.to_string(), state::PluginConVar { plugin_key: key.to_string(), handle });
+    true
 }
 
 unsafe extern "C" fn h_convar_replicate(slot: i32, name: Str, value: Str) -> bool {
@@ -572,15 +575,7 @@ unsafe extern "C" fn h_menu_close(slot: i32) {
 unsafe extern "C" fn h_call_export(plugin: u32, target: Str, func: Str, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
     let (target, func) = (unsafe { s(target) }, unsafe { s(func) });
     let caller = state::plugin_key(plugin).unwrap_or_default();
-    let Some(t) = with_core(|c| c.plugins.handler(target, HandlerKind::Export, func)).flatten() else {
-        return CALL_NOT_FOUND;
-    };
-    let mut call = RawCall::new(HandlerKind::Export);
-    call.payload = payload;
-    call.event_name = Str::new(&caller);
-    call.reply = Some(sink);
-    call.reply_ud = ud;
-    if crate::dispatch::invoke(&t, &mut call, &format!("export '{func}' (called by '{caller}')")) { CALL_OK } else { CALL_FAILED }
+    crate::dispatch::export(target, func, &caller, payload, -1, sink, ud)
 }
 
 unsafe extern "C" fn h_plugin_dir(plugin: u32, sink: Sink, ud: *mut c_void) {
@@ -810,8 +805,7 @@ unsafe extern "C" fn h_emit_sound(entity_index: i32, sound: Str, volume: f32, pi
 }
 
 unsafe extern "C" fn h_game_dir(sink: Sink, ud: *mut c_void) {
-    // addons/csrs -> addons -> csgo
-    if let Some(dir) = state::paths().root.parent().and_then(|p| p.parent()) {
+    if let Some(dir) = csrs_ipc::layout::package::mod_of_core(&state::paths().root) {
         unsafe { give(sink, ud, dir.to_string_lossy().as_bytes()) }
     }
 }

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use csrs_abi::HandlerKind;
 use csrs_ipc::event::{self as ev, kind};
-use csrs_ipc::{BeatPage, BuildState, Check, CheckReport, FromCore, Notice, Phase, PluginBrief, PluginState, Quarantine, StartInfo, ToCore, When};
+use csrs_ipc::{BeatPage, BuildState, Check, CheckReport, FromCore, Notice, NoticeKind, Phase, PluginBrief, PluginState, Quarantine, StartInfo, ToCore, When};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -37,6 +37,8 @@ static HELLO: Mutex<Option<FromCore>> = Mutex::new(None);
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// Messages kept while the link is down.
 const KEEP: usize = 2000;
+/// Messages are being dropped (`KEEP`), said once.
+static DROPPING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct State {
@@ -104,7 +106,9 @@ pub fn init(cs2_build: String) {
     }
     *HELLO.lock().unwrap() = Some(FromCore::Hello { protocol: csrs_ipc::PROTOCOL, pid: std::process::id(), game_tid: tid, csrs: env!("CARGO_PKG_VERSION").into(), abi: csrs_abi::ABI_VERSION, cs2_build });
     let path = std::path::PathBuf::from(path);
-    std::thread::Builder::new().name("csrs-link".into()).spawn(move || connect_loop(&path)).ok();
+    if let Err(e) = std::thread::Builder::new().name("csrs-link".into()).spawn(move || connect_loop(&path)) {
+        log::error(&format!("can't start the link to the supervisor ({e}): no plugins are loaded"));
+    }
     if safe_mode() {
         log::warn("SAFE MODE: the supervisor started the server without plugins after repeated crashes");
     }
@@ -197,11 +201,17 @@ pub fn send(msg: FromCore) -> bool {
         return false;
     }
     let mut q = OUT.lock().unwrap_or_else(|p| p.into_inner());
-    if q.len() >= KEEP {
+    let full = q.len() >= KEEP;
+    if full {
         q.pop_front();
     }
     q.push_back(msg);
     drop(q);
+    if full && !DROPPING.swap(true, Ordering::Relaxed) {
+        log::warn(&format!("the link to the supervisor is down and {KEEP} messages wait: the oldest are dropped"));
+    } else if !full {
+        DROPPING.store(false, Ordering::Relaxed);
+    }
     OUT_CV.notify_all();
     linked()
 }
@@ -276,7 +286,7 @@ pub fn frame() {
 
 fn report_state() {
     let (humans, bots) = with_core(|c| {
-        let humans = c.players.iter().flatten().filter(|p| !p.bot && p.in_game).count() as u32;
+        let humans = c.humans_in_game().count() as u32;
         let bots = c.players.iter().flatten().filter(|p| p.bot).count() as u32;
         (humans, bots)
     })
@@ -438,7 +448,7 @@ fn handle(m: ToCore) {
                 return;
             }
             if let Some(q) = quarantined(&key) {
-                crate::plugins::mark_blocked(&key, &source, &format!("quarantined by the supervisor after crashes ({}; report {}); `cr_plugins release {key}` lets it load again", q.reason, q.report));
+                crate::plugins::mark_blocked(&key, &source, &format!("quarantined by the supervisor after crashes ({}; report {}); `{}` lets it load again", q.reason, q.report, crate::state::console_command(&format!("plugins release {key}"))));
                 return;
             }
             crate::plugins::building(&key, false);
@@ -451,7 +461,6 @@ fn handle(m: ToCore) {
             if crate::plugins::load(&key, std::path::Path::new(&lib), std::path::Path::new(&source)).is_ok() {
                 with_state(|s| s.loaded.insert(key.clone(), (lib, stamp)));
             }
-            crate::plugins::retry_blocked();
         }
         ToCore::Unload { key } => {
             log::info(&format!("plugin '{key}' was removed from plugins/, unloading"));
@@ -497,6 +506,7 @@ fn describe_start(s: &StartInfo) -> String {
         Hang { plugin, report } => format!("after a hang{} ({report})", if plugin.is_empty() { String::new() } else { format!(" in plugin '{plugin}'") }),
         Update { from, to } => format!("after a CS2 update ({from} -> {to})"),
         Upgrade { package, from, to } => format!("after upgrading {package} ({from} -> {to})"),
+        Unknown => "for a reason this csrs doesn't know".to_string(),
     };
     if s.safe_mode {
         out += ", SAFE MODE";
@@ -505,13 +515,14 @@ fn describe_start(s: &StartInfo) -> String {
 }
 
 fn human_slots() -> Vec<i32> {
-    with_core(|c| c.players.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| !p.bot && p.in_game)).map(|(i, _)| i as i32).collect()).unwrap_or_default()
+    with_core(|c| c.humans_in_game().collect()).unwrap_or_default()
 }
 
 fn tell_players(n: &Notice) {
     for slot in human_slots() {
         let l = crate::lang::of(slot);
-        let what = l.t(&format!("notice_{}", if n.kind.is_empty() { "restart" } else { &n.kind }));
+        let kind = if n.kind == NoticeKind::Unknown { NoticeKind::Restart } else { n.kind };
+        let what = l.t(&format!("notice_{kind}"));
         let text = if n.seconds == 0 && n.at == 0 {
             l.f("notice_when_empty", &[("what", &what), ("reason", &n.reason)])
         } else if n.seconds == 0 {
@@ -586,8 +597,8 @@ pub fn command() -> String {
     if let Some(n) = with_state(|s| s.notice.clone()) {
         out += &format!("\n  planned: {} ({})", n.kind, n.reason);
     }
-    for h in s["holds"].as_array().into_iter().flatten() {
-        out += &format!("\n  hold: {} by {}: {}", h["id"].as_str().unwrap_or(""), h["by"].as_str().unwrap_or(""), h["reason"].as_str().unwrap_or(""));
+    for h in serde_json::from_value::<csrs_ipc::status::Status>(s).unwrap_or_default().holds {
+        out += &format!("\n  hold: {} by {}: {}", h.id, h.by, h.reason);
     }
     for q in with_state(|s| s.quarantined.clone()) {
         out += &format!("\n  quarantined: {} ({})", q.plugin, q.reason);

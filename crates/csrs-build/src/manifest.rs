@@ -37,51 +37,7 @@ pub struct Manifest {
     pub build: Build,
 }
 
-/// What `csrs_plugin_build` reports: `sdk=<version>`, `api=<level>` and
-/// `rustc=<version>` lines ([`Build::text`]).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Build {
-    pub sdk: String,
-    pub api: u32,
-    pub rustc: String,
-}
-
-impl Build {
-    /// The text a plugin's `csrs_abi::manifest::BUILD_SYMBOL` returns.
-    pub fn text(&self) -> String {
-        format!("sdk={}\napi={}\nrustc={}\n", self.sdk, self.api, self.rustc)
-    }
-
-    /// Reads [`Build::text`]; unknown lines are skipped.
-    pub fn parse(text: &str) -> Build {
-        let mut b = Build::default();
-        for line in text.lines() {
-            match line.split_once('=') {
-                Some(("sdk", v)) => b.sdk = v.trim().to_string(),
-                Some(("api", v)) => b.api = v.trim().parse().unwrap_or(0),
-                Some(("rustc", v)) => b.rustc = v.trim().to_string(),
-                _ => {}
-            }
-        }
-        b
-    }
-
-    /// API level of this server (functions in its `HostApi`).
-    pub fn host_api() -> u32 {
-        csrs_abi::manifest::api_level(std::mem::size_of::<csrs_abi::HostApi>()) as u32
-    }
-
-    /// One line for people: "SDK 0.1.0 (API 98), rustc 1.98.1", plus how it compares.
-    pub fn describe(&self) -> String {
-        if self.sdk.is_empty() {
-            return "unknown (built before csrs recorded it)".into();
-        }
-        let rustc = self.rustc.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-        let host = Build::host_api();
-        let note = if self.api < host { format!(", older than this server's (API {host}); rebuild for newer SDK features") } else { String::new() };
-        format!("SDK {} (API {}), {rustc}{note}", self.sdk, self.api)
-    }
-}
+pub use csrs_abi::manifest::Build;
 
 fn parse_req(text: &str) -> Result<VersionReq, String> {
     VersionReq::parse(text.trim()).map_err(|e| format!("bad version requirement \"{text}\": {e}"))
@@ -207,18 +163,6 @@ any = { optional = false }
         let any = &m.dependencies.iter().find(|d| d.id == "any").unwrap();
         assert!(any.matches("garbage") && any.req_text == "*");
         assert!(m.csrs_ok().is_ok());
-    }
-
-    #[test]
-    fn build_info() {
-        let host = Build::host_api();
-        let b = Build::parse(&format!("sdk=0.1.0\napi={host}\nrustc=rustc 1.98.1 (abc 2026-09-01)\n"));
-        assert_eq!((b.sdk.as_str(), b.api), ("0.1.0", host));
-        assert_eq!(b.describe(), format!("SDK 0.1.0 (API {host}), rustc 1.98.1"));
-        let old = Build { api: host - 1, ..b.clone() };
-        assert!(old.describe().contains("older than this server's"), "{}", old.describe());
-        assert!(Build::parse("").describe().contains("unknown"));
-        assert_eq!(Build::parse(&b.text()), b);
     }
 
     #[test]

@@ -35,7 +35,7 @@ use csrs_abi::*;
 
 use crate::{Error, host, private};
 
-pub use csrs_abi::server::{NoticeCancelled, StartInfo, StartReason, When};
+pub use csrs_abi::server::{NoticeCancelled, NoticeKind, StartInfo, StartReason, When};
 
 /// What `#[on_restart_notice]` receives before a planned restart or stop.
 pub type RestartNotice = csrs_abi::server::Notice;
@@ -97,8 +97,7 @@ impl Server {
     }
 
     /// Why this server process started (fresh, a planned restart, a crash...).
-    /// A start this SDK can't read (a newer supervisor's reason) shows as
-    /// `Fresh`, and the reason is logged.
+    /// A newer supervisor's reason shows as `StartReason::Unknown`.
     pub fn start(&self) -> StartInfo {
         let (code, out) = call(&ServerRequest::Start);
         if code != SERVER_OK {

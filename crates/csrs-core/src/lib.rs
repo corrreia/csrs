@@ -58,13 +58,12 @@ fn guard<R>(what: &str, default: R, f: impl FnOnce() -> R) -> R {
     }
 }
 
-/// `game/csgo/addons/csrs`, derived from where csrs.so lives
-/// (`addons/csrs/bin/linuxsteamrt64/csrs.so`).
+/// The core's folder (`game/csgo/addons/csrs`), from where csrs.so lives.
 fn root_dir() -> PathBuf {
     let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
     unsafe { libc::dladdr(root_dir as *const c_void, &mut info) };
-    let so = unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy().into_owned();
-    PathBuf::from(so).parent().and_then(|p| p.parent()).and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
+    let so = PathBuf::from(unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy().into_owned());
+    csrs_ipc::layout::package::core_of_library(&so).map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
 }
 
 const DEFAULT_PERMISSIONS: &str = r#"# csrs permissions (LuckPerms-style). Edited by `cr_perms` and reloaded on change.
@@ -119,11 +118,14 @@ fn write_default(path: &std::path::Path, text: &str) {
 }
 
 /// permissions.toml, or why it can't be read (then it must not be written over).
-fn load_permissions(path: &std::path::Path) -> (csrs_perms::Data, Option<String>) {
+fn load_permissions(path: &std::path::Path, config: &Config) -> (csrs_perms::Data, Option<String>) {
     match csrs_perms::Data::load(path) {
         Ok(d) => (d, None),
         Err(e) => {
-            log::error(&format!("permissions.toml: {e}; starting with no permissions, and the file is not written until it reads again (fix it, then cr_perms reload)"));
+            log::error(&format!(
+                "permissions.toml: {e}; starting with no permissions, and the file is not written until it reads again (fix it, then {})",
+                config.console_command("perms reload")
+            ));
             (csrs_perms::Data::default(), Some(e.to_string()))
         }
     }
@@ -142,10 +144,10 @@ fn init(late: bool) {
     crash::install(&paths.logs, crash::header(&paths.root));
     crash::announce(&paths.logs);
     // After a crash or a killed process, copies of plugin libraries stay behind.
-    plugins::clean_loaded(&paths.cache.join("loaded"));
+    plugins::clean_loaded(&paths.loaded());
     state::set_paths(paths.clone());
 
-    let core_toml = paths.configs.join("core.toml");
+    let core_toml = paths.core_config(csrs_ipc::layout::CORE_TOML);
     write_default(&core_toml, DEFAULT_CORE);
     let config: Config = std::fs::read_to_string(&core_toml)
         .map_err(|e| log::error(&format!("core.toml: {e}")))
@@ -155,9 +157,9 @@ fn init(late: bool) {
 
     let perms_path = paths.permissions();
     write_default(&perms_path, DEFAULT_PERMISSIONS);
-    let (perms_data, perms_unreadable) = load_permissions(&perms_path);
+    let (perms_data, perms_unreadable) = load_permissions(&perms_path, &config);
 
-    let mut gamedata = gamedata::load_for_startup(&paths, &config);
+    let mut gamedata = gamedata::load_for_startup(&paths);
     let cs2_build = gamedata::cs2_build(&paths.root);
     match gamedata.offset("GameEntitySystem") {
         Some(o) => unsafe { ffi::shim_set_entity_system_offset(o) },
@@ -328,10 +330,6 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
     guard("game frame", (), || {
         link::frame();
         state::run_later();
-        let pending: Vec<String> = std::mem::take(&mut *state::PENDING_CONSOLE.lock().unwrap());
-        for line in pending {
-            ffi::con_print(&format!("{line}\n"));
-        }
 
         let (do_scan, do_flush, perms_changed) = with_core(|c| {
             let permissions = state::paths().permissions();
@@ -376,7 +374,7 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
         if do_scan {
             poll_authorized();
             with_core(|c| {
-                let m = std::fs::metadata(state::paths().configs.join("command_overrides.toml")).and_then(|m| m.modified()).ok();
+                let m = std::fs::metadata(state::paths().core_config(csrs_ipc::layout::COMMAND_OVERRIDES)).and_then(|m| m.modified()).ok();
                 if c.config.auto_reload && m.is_some() && m != c.overrides_mtime {
                     commands::load_overrides(c);
                     log::info("command_overrides.toml changed, reloaded");

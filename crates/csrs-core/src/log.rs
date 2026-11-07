@@ -51,7 +51,7 @@ fn console(text: String) {
     if crate::is_game_thread() {
         crate::ffi::con_print(&format!("{text}\n"));
     } else {
-        crate::state::PENDING_CONSOLE.lock().unwrap_or_else(|p| p.into_inner()).push(text);
+        crate::state::later(move || crate::ffi::con_print(&format!("{text}\n")));
     }
 }
 
@@ -60,18 +60,18 @@ fn console(text: String) {
 fn console(_text: String) {}
 
 pub fn info(msg: &str) {
-    line("", "csrs", msg);
+    line("", crate::state::HOST, msg);
 }
 pub fn warn(msg: &str) {
-    line("warning", "csrs", msg);
+    line("warning", crate::state::HOST, msg);
 }
 pub fn error(msg: &str) {
-    line("error", "csrs", msg);
+    line("error", crate::state::HOST, msg);
 }
 
-/// Host work on the game thread slower than this is reported (`Timed`): a
-/// tick is 15.6 ms and plugin handlers get theirs too (`dispatch`).
-const SLOW_HOST_MS: f64 = 8.0;
+/// Work on the game thread slower than this (half a 15.6 ms tick) is
+/// reported: the host's (`Timed`) and plugin handlers (`dispatch`).
+pub const SLOW_MS: f64 = 8.0;
 
 /// Reports host work on the game thread that takes a large part of a tick:
 /// `let _t = log::Timed::new("hub: open");`.
@@ -89,7 +89,7 @@ impl Timed {
 impl Drop for Timed {
     fn drop(&mut self) {
         let ms = self.started.elapsed().as_secs_f64() * 1000.0;
-        if ms >= SLOW_HOST_MS {
+        if ms >= SLOW_MS {
             warn(&format!("slow: {} took {ms:.1} ms", self.what));
         }
     }

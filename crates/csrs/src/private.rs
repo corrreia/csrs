@@ -405,14 +405,7 @@ pub fn read_string(f: impl FnOnce(Sink, *mut c_void)) -> String {
 /// What `csrs_plugin_build` returns (see `csrs_abi::manifest::BUILD_SYMBOL`).
 pub fn build_info() -> Str {
     static INFO: OnceLock<String> = OnceLock::new();
-    let info = INFO.get_or_init(|| {
-        format!(
-            "sdk={}\napi={}\nrustc={}\n",
-            env!("CARGO_PKG_VERSION"),
-            csrs_abi::manifest::api_level(std::mem::size_of::<HostApi>()),
-            env!("CSRS_RUSTC")
-        )
-    });
+    let info = INFO.get_or_init(|| csrs_abi::manifest::Build::of_sdk(env!("CARGO_PKG_VERSION"), env!("CSRS_RUSTC")).text());
     Str::new(info)
 }
 

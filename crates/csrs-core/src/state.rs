@@ -10,6 +10,7 @@ use std::time::Instant;
 use serde::Deserialize;
 
 use csrs_abi::HandlerFn;
+use csrs_ipc::layout::Instance;
 use csrs_perms::{Contexts, PermissionEngine};
 
 use crate::gamedata::GameData;
@@ -17,15 +18,19 @@ use crate::plugins::Plugins;
 
 pub use csrs_abi::MAX_PLAYERS;
 
-pub static CORE: Mutex<Option<Core>> = Mutex::new(None);
-/// Console lines logged from other threads, printed on the next frame.
-pub static PENDING_CONSOLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The core's own name where a plugin key goes: its commands, the menu and
+/// pages it draws, its export calls and log lines. No plugin may be called this.
+pub const HOST: &str = "csrs";
 
-/// Work a player asked for (their csrs commands, chat-menu picks, UI clicks),
-/// run at the start of the next frame instead of inside the game's processing
-/// of that player's messages: the game kicks a player whose messages take
-/// more than about 240 ms to process (NETWORK_DISCONNECT_OVERFLOW), so a slow
-/// plugin or a cold cache must cost a slow frame at most, never a kick.
+pub static CORE: Mutex<Option<Core>> = Mutex::new(None);
+
+/// Work for the start of the next frame, from any thread: what a player asked
+/// for (their csrs commands, chat-menu picks, UI clicks), plugins' `post`s
+/// and `run_command`s, console lines logged on other threads. A player's
+/// requests don't run inside the game's processing of their messages: the
+/// game kicks a player whose messages take more than about 240 ms to process
+/// (NETWORK_DISCONNECT_OVERFLOW), so a slow plugin or a cold cache must cost a
+/// slow frame at most, never a kick.
 type Later = Box<dyn FnOnce() + Send>;
 static LATER: Mutex<Vec<Later>> = Mutex::new(Vec::new());
 
@@ -40,8 +45,6 @@ pub fn run_later() {
         f();
     }
 }
-/// `post()` queue: (plugin key, handler, payload). Thread-safe.
-pub static POSTS: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
 /// Plugin id → plugin key, for host functions plugins call from their own
 /// threads (logging, stores), which can't take the core lock. Set and cleared
 /// with `Core::plugins` (`plugins::load` / `unload`).
@@ -82,6 +85,7 @@ pub fn plugin_key(id: u32) -> Option<String> {
 pub struct Paths {
     /// `game/csgo/addons/csrs` (a link to the csrs package): bin/, gamedata/, sdk/.
     pub root: PathBuf,
+    pub instance: Instance,
     pub plugins: PathBuf,
     pub configs: PathBuf,
     pub data: PathBuf,
@@ -91,23 +95,20 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// `install`: next to csrs.so; `data_root`: the instance folder.
+    /// `install`: the core's folder; `data_root`: the instance folder.
     pub fn new(install: PathBuf, data_root: PathBuf) -> Paths {
+        let instance = Instance::new(data_root);
         Paths {
-            plugins: data_root.join("plugins"),
-            configs: data_root.join("configs"),
-            data: data_root.join("data"),
-            cache: data_root.join("cache"),
-            logs: data_root.join("logs"),
-            backups: data_root.join("backups"),
+            plugins: instance.plugins(),
+            configs: instance.configs(),
+            data: instance.data(),
+            cache: instance.cache(),
+            logs: instance.logs(),
+            backups: instance.backups(),
+            instance,
             root: install,
         }
     }
-
-    // A plugin's files. A folder plugin (`plugins/<key>/`) keeps them in its
-    // folder: config.toml, data/ (store.json there), lang/, gamedata.json.
-    // A single-file or prebuilt plugin (`plugins/<key>.rs` / `.so`) has
-    // `configs/plugins/<key>.toml` and `data/<key>/`.
 
     /// `plugins/<key>/` for a folder plugin.
     pub fn plugin_folder(&self, key: &str) -> Option<PathBuf> {
@@ -115,28 +116,30 @@ impl Paths {
         dir.is_dir().then_some(dir)
     }
     pub fn plugin_config(&self, key: &str) -> PathBuf {
-        match self.plugin_folder(key) {
-            Some(dir) => dir.join("config.toml"),
-            None => self.configs.join("plugins").join(format!("{key}.toml")),
-        }
+        self.instance.plugin_config(key, self.plugin_folder(key).as_deref())
     }
     /// Created on demand by whoever writes there.
     pub fn plugin_data(&self, key: &str) -> PathBuf {
-        match self.plugin_folder(key) {
-            Some(dir) => dir.join("data"),
-            None => self.data.join(key),
-        }
+        self.instance.plugin_data(key, self.plugin_folder(key).as_deref())
     }
     /// The plugin's persistent store (`store.journal` next to it).
     pub fn plugin_store(&self, key: &str) -> PathBuf {
-        self.plugin_data(key).join("store.json")
+        self.instance.plugin_store(key, self.plugin_folder(key).as_deref())
     }
     /// The plugin's own folder, or its data dir for single-file plugins.
     pub fn plugin_dir(&self, key: &str) -> PathBuf {
-        self.plugin_folder(key).unwrap_or_else(|| self.data.join(key))
+        self.plugin_folder(key).unwrap_or_else(|| self.instance.plugin_data(key, None))
     }
     pub fn permissions(&self) -> PathBuf {
-        self.configs.join("permissions.toml")
+        self.instance.permissions()
+    }
+    /// One of the core's own settings files (`layout::CORE_TOML`...).
+    pub fn core_config(&self, name: &str) -> PathBuf {
+        self.configs.join(name)
+    }
+    /// Where loaded copies of plugin libraries go.
+    pub fn loaded(&self) -> PathBuf {
+        self.instance.loaded()
     }
 }
 
@@ -173,6 +176,27 @@ impl Default for Config {
             ui_layout: "panorama/layout/custom_game/csrs_ui.xml".into(),
         }
     }
+}
+
+impl Config {
+    /// A csrs command as typed in the console: `cr_help`.
+    pub fn console_command(&self, name: &str) -> String {
+        format!("{}{name}", self.command_prefix)
+    }
+    /// A csrs command as typed in chat: `!help`.
+    pub fn chat_command(&self, name: &str) -> String {
+        format!("{}{name}", self.chat_trigger)
+    }
+}
+
+/// `Config::console_command` with the running core's prefix (not from inside `with_core`).
+pub fn console_command(name: &str) -> String {
+    with_core(|c| c.config.console_command(name)).unwrap_or_else(|| Config::default().console_command(name))
+}
+
+/// `Config::chat_command` with the running core's trigger (not from inside `with_core`).
+pub fn chat_command(name: &str) -> String {
+    with_core(|c| c.config.chat_command(name)).unwrap_or_else(|| Config::default().chat_command(name))
 }
 
 #[derive(Debug, Clone)]
@@ -286,6 +310,17 @@ impl Core {
 
     pub fn player(&self, slot: i32) -> Option<&PlayerInfo> {
         self.players.get(usize::try_from(slot).ok()?)?.as_ref()
+    }
+
+    /// A connected person (not a bot) in `slot`.
+    pub fn is_human(&self, slot: i32) -> bool {
+        self.player(slot).is_some_and(|p| !p.bot)
+    }
+
+    /// The slots of the people in the game (connected and past loading:
+    /// messages reach them).
+    pub fn humans_in_game(&self) -> impl Iterator<Item = i32> + '_ {
+        self.players.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| p.in_game && !p.bot)).map(|(i, _)| i as i32)
     }
 
     pub fn steamid_of(&self, slot: i32) -> Option<u64> {
@@ -587,6 +622,12 @@ mod store_tests {
 
     /// A store.json that wasn't valid UTF-8 (a damaged disk block) read as an
     /// empty store, and the next flush wrote that over it.
+    #[test]
+    fn commands_are_shown_with_the_configured_prefix_and_trigger() {
+        let c = Config { command_prefix: "sv_".into(), chat_trigger: ".".into(), ..Config::default() };
+        assert_eq!((c.console_command("menu"), c.chat_command("hud")), ("sv_menu".to_string(), ".hud".to_string()));
+    }
+
     #[test]
     fn a_damaged_store_is_never_written_over() {
         let dir = dir("damaged");

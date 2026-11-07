@@ -92,22 +92,49 @@ impl Plugin {
     }
 }
 
+/// Where a plugin the supervisor told about is, besides the version it runs
+/// (if any; for a running plugin this is about its next version).
+pub enum Lifecycle {
+    /// Built or about to be loaded: nothing to report.
+    Found,
+    /// Being built by the supervisor.
+    Compiling,
+    /// Its build or load failed.
+    Failed(String),
+    /// Not loaded because of its dependencies, csrs version or name, or the
+    /// supervisor's word (quarantine, safe mode).
+    Blocked(Blocked),
+    /// Unloaded by an admin, until the supervisor sends it again.
+    Unloaded,
+}
+
 #[derive(Default)]
 pub struct Plugins {
+    /// In load order.
     pub loaded: Vec<Plugin>,
+    /// Every plugin the supervisor told about, loaded or not.
+    pub states: HashMap<String, Lifecycle>,
     pub next_id: u32,
     pub load_counter: u64,
-    pub errors: HashMap<String, String>,
-    /// Being built by the supervisor.
-    pub compiling: HashSet<String>,
-    /// Keys the admin unloaded manually (until the supervisor sends them again).
-    pub suppressed: HashSet<String>,
-    /// Plugins the supervisor told us about (built, building or failed).
-    pub found: HashSet<String>,
-    pub blocked: HashMap<String, Blocked>,
 }
 
 impl Plugins {
+    pub fn blocked(&self, key: &str) -> Option<&Blocked> {
+        match self.states.get(key) {
+            Some(Lifecycle::Blocked(b)) => Some(b),
+            _ => None,
+        }
+    }
+    fn set(&mut self, key: &str, state: Lifecycle) {
+        self.states.insert(key.to_string(), state);
+    }
+    /// Every plugin known, loaded or not.
+    pub fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.states.keys().chain(self.loaded.iter().map(|p| &p.key)).cloned().collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
     pub fn get(&self, key: &str) -> Option<&Plugin> {
         self.loaded.iter().find(|p| p.key == key)
     }
@@ -145,14 +172,35 @@ fn waits_for(p: &Plugins, from: &str, target: &str, depth: u32) -> bool {
     if depth > 32 {
         return false;
     }
-    match p.blocked.get(from) {
+    match p.blocked(from) {
         Some(b) if b.waiting => b.manifest.dependencies.iter().any(|d| !d.optional && p.get(&d.id).is_none() && waits_for(p, &d.id, target, depth + 1)),
         _ => false,
     }
 }
 
-/// Can plugin `key` with `m` load now?
-pub fn resolve(p: &Plugins, key: &str, m: &Manifest) -> Result<(), Block> {
+/// Why `key` can't be a plugin's id: csrs's own names go where plugin ids do
+/// (the host's name, the core's gamedata label, `/api/<key>/` routes and
+/// `<key>.<kind>` events).
+pub fn reserved(key: &str) -> Option<&'static str> {
+    let key = key.to_ascii_lowercase();
+    if key == state::HOST {
+        Some("csrs's own name")
+    } else if key == csrs_gamedata::CORE_LABEL {
+        Some("the name of the core's gamedata")
+    } else if csrs_ipc::api::core::ROUTES.contains(&key.as_str()) {
+        Some("one of the core's API routes")
+    } else if csrs_ipc::event::kind::ALL.iter().any(|k| k.split_once('.').is_some_and(|(ns, _)| ns == key)) {
+        Some("a namespace of csrs's own events")
+    } else {
+        None
+    }
+}
+
+/// Can plugin `key` with `m` load now? `console`: the console command prefix (for the hints).
+pub fn resolve(p: &Plugins, key: &str, m: &Manifest, console: &str) -> Result<(), Block> {
+    if let Some(what) = reserved(key) {
+        return Err(block(format!("its name '{key}' is {what}: rename the plugin")));
+    }
     m.csrs_ok().map_err(block)?;
     for d in &m.dependencies {
         if let Some(dep) = p.get(&d.id) {
@@ -161,16 +209,18 @@ pub fn resolve(p: &Plugins, key: &str, m: &Manifest) -> Result<(), Block> {
             }
             continue;
         }
-        let blocked = p.blocked.get(&d.id);
-        let dep_waiting = blocked.is_some_and(|b| b.waiting);
+        let state = p.states.get(&d.id);
+        let dep_waiting = p.blocked(&d.id).is_some_and(|b| b.waiting);
         if dep_waiting && !d.optional && waits_for(p, &d.id, key, 0) {
             return Err(block(format!("dependency cycle between '{key}' and '{}'", d.id)));
         }
         // An optional dependency that is itself waiting isn't waited for: two
         // plugins that optionally use each other must not wait forever.
-        let pending = p.compiling.contains(&d.id)
-            || (dep_waiting && !d.optional)
-            || (p.found.contains(&d.id) && blocked.is_none() && !p.errors.contains_key(&d.id) && !p.suppressed.contains(&d.id));
+        let pending = match state {
+            Some(Lifecycle::Found | Lifecycle::Compiling) => true,
+            Some(Lifecycle::Blocked(b)) => b.waiting && !d.optional,
+            _ => false,
+        };
         if pending {
             return Err(Block { reason: format!("waiting for '{}' to load", d.id), waiting: true });
         }
@@ -178,14 +228,11 @@ pub fn resolve(p: &Plugins, key: &str, m: &Manifest) -> Result<(), Block> {
             continue;
         }
         let id = &d.id;
-        return Err(block(if let Some(b) = blocked {
-            format!("requires '{id}', which is not loaded: {}", b.reason)
-        } else if p.errors.contains_key(id) {
-            format!("requires '{id}', which failed to load (see: cr_plugins errors {id})")
-        } else if p.suppressed.contains(id) {
-            format!("requires '{id}', which was unloaded (load it with: cr_plugins load {id})")
-        } else {
-            format!("requires the plugin '{id}' ({}), which is not installed: add it to addons/csrs/plugins/", d.req_text)
+        return Err(block(match state {
+            Some(Lifecycle::Blocked(b)) => format!("requires '{id}', which is not loaded: {}", b.reason),
+            Some(Lifecycle::Failed(_)) => format!("requires '{id}', which failed to load (see: {console}plugins errors {id})"),
+            Some(Lifecycle::Unloaded) => format!("requires '{id}', which was unloaded (load it with: {console}plugins load {id})"),
+            _ => format!("requires the plugin '{id}' ({}), which is not installed: add it to plugins/", d.req_text),
         }));
     }
     Ok(())
@@ -202,18 +249,15 @@ pub fn retry_blocked() {
     }
     loop {
         let ready: Vec<(String, PathBuf, PathBuf)> = with_core(|core| {
-            let keys: Vec<String> = core.plugins.blocked.keys().cloned().collect();
+            // Not the ones blocked by the supervisor (quarantine, safe mode): it decides when.
+            let keys: Vec<String> = core.plugins.states.iter().filter(|(_, s)| matches!(s, Lifecycle::Blocked(b) if !b.lib.as_os_str().is_empty())).map(|(k, _)| k.clone()).collect();
             let mut ready = Vec::new();
             for k in keys {
-                // Blocked by the supervisor (quarantine, safe mode): it decides when.
-                if core.plugins.blocked[&k].lib.as_os_str().is_empty() {
-                    continue;
-                }
                 let outcome = {
-                    let b = &core.plugins.blocked[&k];
-                    resolve(&core.plugins, &k, &b.manifest)
+                    let b = core.plugins.blocked(&k).unwrap();
+                    resolve(&core.plugins, &k, &b.manifest, &core.config.command_prefix)
                 };
-                let b = core.plugins.blocked.get_mut(&k).unwrap();
+                let Some(Lifecycle::Blocked(b)) = core.plugins.states.get_mut(&k) else { continue };
                 match outcome {
                     Ok(()) => ready.push((k, b.lib.clone(), b.source.clone())),
                     Err(e) if e.reason != b.reason => {
@@ -233,7 +277,7 @@ pub fn retry_blocked() {
             break;
         }
         for (k, lib, source) in ready {
-            with_core(|core| core.plugins.blocked.remove(&k));
+            with_core(|core| core.plugins.set(&k, Lifecycle::Found));
             let _ = load(&k, &lib, &source);
         }
     }
@@ -277,7 +321,7 @@ pub fn unload_with_dependents(key: &str) {
         log::warn(&format!("unloading plugin '{d}': it requires '{key}', which is being unloaded"));
         unload(&d, false);
         if let Some(b) = info {
-            with_core(|core| core.plugins.blocked.insert(d.clone(), b));
+            with_core(|core| core.plugins.set(&d, Lifecycle::Blocked(b)));
         }
     }
     unload(key, false);
@@ -289,12 +333,13 @@ pub fn unload_by_admin(key: &str) -> Result<(), String> {
     if !dependents.is_empty() {
         return Err(format!("'{key}' is required by {}; unload {} first", dependents.join(", "), if dependents.len() == 1 { "it" } else { "them" }));
     }
-    suppress(key);
-    let was_blocked = with_core(|core| core.plugins.blocked.remove(key).is_some()).unwrap_or(false);
+    let blocked = with_core(|core| core.plugins.blocked(key).is_some()).unwrap_or(false);
+    if !loaded && !blocked {
+        return Err(format!("no plugin '{key}' loaded"));
+    }
+    with_core(|core| core.plugins.set(key, Lifecycle::Unloaded));
     if loaded {
         unload(key, false);
-    } else if !was_blocked {
-        return Err(format!("no plugin '{key}' loaded"));
     }
     retry_blocked();
     Ok(())
@@ -352,32 +397,30 @@ pub fn statuses(p: &Plugins) -> Vec<PluginStatus> {
         st.description = pl.description.clone();
         st.state = mf::STATE_LOADED.into();
         st.reloads = pl.reloads;
-        if let Some(b) = p.blocked.get(&pl.key) {
-            st.reason = format!("update not loaded: {}", b.reason);
-        } else if let Some(e) = p.errors.get(&pl.key) {
-            st.reason = format!("update failed: {}", error_summary(e));
+        match p.states.get(&pl.key) {
+            Some(Lifecycle::Blocked(b)) => st.reason = format!("update not loaded: {}", b.reason),
+            Some(Lifecycle::Failed(e)) => st.reason = format!("update failed: {}", error_summary(e)),
+            _ => {}
         }
         out.insert(pl.key.clone(), st);
     }
-    for (k, b) in &p.blocked {
-        if !out.contains_key(k) {
-            let mut st = manifest_status(p, k, &b.manifest, &b.source);
-            st.state = if b.waiting { mf::STATE_WAITING } else { mf::STATE_BLOCKED }.into();
-            st.reason = b.reason.clone();
-            out.insert(k.clone(), st);
+    for (k, state) in &p.states {
+        if out.contains_key(k) {
+            continue;
         }
-    }
-    for k in &p.compiling {
-        out.entry(k.clone()).or_insert_with(|| PluginStatus { key: k.clone(), name: k.clone(), state: mf::STATE_COMPILING.into(), ..Default::default() });
-    }
-    for (k, e) in &p.errors {
-        out.entry(k.clone()).or_insert_with(|| PluginStatus { key: k.clone(), name: k.clone(), state: mf::STATE_ERROR.into(), reason: error_summary(e), ..Default::default() });
-    }
-    for k in &p.found {
-        out.entry(k.clone()).or_insert_with(|| {
-            let (state, reason) = if p.suppressed.contains(k) { (mf::STATE_UNLOADED, "unloaded by an admin") } else { (mf::STATE_WAITING, "not loaded yet") };
-            PluginStatus { key: k.clone(), name: k.clone(), state: state.into(), reason: reason.into(), ..Default::default() }
-        });
+        let plain = |state: &str, reason: &str| PluginStatus { key: k.clone(), name: k.clone(), state: state.into(), reason: reason.into(), ..Default::default() };
+        let st = match state {
+            Lifecycle::Blocked(b) => PluginStatus {
+                state: if b.waiting { mf::STATE_WAITING } else { mf::STATE_BLOCKED }.into(),
+                reason: b.reason.clone(),
+                ..manifest_status(p, k, &b.manifest, &b.source)
+            },
+            Lifecycle::Compiling => plain(mf::STATE_COMPILING, ""),
+            Lifecycle::Failed(e) => plain(mf::STATE_ERROR, &error_summary(e)),
+            Lifecycle::Found => plain(mf::STATE_WAITING, "not loaded yet"),
+            Lifecycle::Unloaded => plain(mf::STATE_UNLOADED, "unloaded by an admin"),
+        };
+        out.insert(k.clone(), st);
     }
     out.into_values().collect()
 }
@@ -393,51 +436,38 @@ pub fn status_all() -> Vec<PluginStatus> {
 /// The supervisor is building `key` (or finished).
 pub fn building(key: &str, on: bool) {
     with_core(|core| {
-        core.plugins.found.insert(key.to_string());
-        core.plugins.suppressed.remove(key);
+        let p = &mut core.plugins;
         if on {
-            core.plugins.compiling.insert(key.to_string());
-            core.plugins.blocked.remove(key);
-        } else {
-            core.plugins.compiling.remove(key);
+            p.set(key, Lifecycle::Compiling);
+        } else if matches!(p.states.get(key), None | Some(Lifecycle::Compiling | Lifecycle::Unloaded)) {
+            p.set(key, Lifecycle::Found);
         }
     });
 }
 
 /// The supervisor sent `key` to load; the load itself may come frames later.
 pub fn announce(key: &str) {
-    with_core(|core| core.plugins.found.insert(key.to_string()));
+    with_core(|core| {
+        core.plugins.states.entry(key.to_string()).or_insert(Lifecycle::Found);
+    });
 }
 
 /// A build failed: the running version (if any) stays.
 pub fn failed(key: &str, error: &str) {
-    with_core(|core| {
-        core.plugins.found.insert(key.to_string());
-        core.plugins.errors.insert(key.to_string(), error.to_string())
-    });
+    with_core(|core| core.plugins.set(key, Lifecycle::Failed(error.to_string())));
     retry_blocked();
 }
 
 /// Not loaded for a reason the supervisor gave (quarantine, safe mode).
 pub fn mark_blocked(key: &str, source: &str, reason: &str) {
     log::warn(&format!("plugin '{key}' not loaded: {reason}"));
-    with_core(|core| {
-        core.plugins.found.insert(key.to_string());
-        core.plugins.compiling.remove(key);
-        core.plugins.blocked.insert(key.to_string(), Blocked { lib: PathBuf::new(), source: PathBuf::from(source), manifest: Manifest::default(), reason: reason.to_string(), waiting: false });
-    });
+    with_core(|core| core.plugins.set(key, Lifecycle::Blocked(Blocked { lib: PathBuf::new(), source: PathBuf::from(source), manifest: Manifest::default(), reason: reason.to_string(), waiting: false })));
 }
 
 /// The source is gone: unload it (and what needs it).
 pub fn forget(key: &str) {
     unload_with_dependents(key);
-    with_core(|core| {
-        core.plugins.found.remove(key);
-        core.plugins.blocked.remove(key);
-        core.plugins.errors.remove(key);
-        core.plugins.compiling.remove(key);
-        core.plugins.suppressed.remove(key);
-    });
+    with_core(|core| core.plugins.states.remove(key));
     retry_blocked();
 }
 
@@ -505,7 +535,7 @@ fn open(key: &str, lib: &Path) -> Result<Opened, OpenError> {
     let (loaded_dir, counter, id) = with_core(|core| {
         core.plugins.load_counter += 1;
         core.plugins.next_id += 1;
-        (state::paths().cache.join("loaded"), core.plugins.load_counter, core.plugins.next_id)
+        (state::paths().loaded(), core.plugins.load_counter, core.plugins.next_id)
     })
     .ok_or("core not initialized")?;
     std::fs::create_dir_all(&loaded_dir).map_err(|e| e.to_string())?;
@@ -531,7 +561,7 @@ fn open(key: &str, lib: &Path) -> Result<Opened, OpenError> {
     };
     // Dependencies are checked before any of the plugin's code runs.
     let manifest = read_manifest(handle, key).inspect_err(|_| close())?;
-    if let Some(Err(b)) = with_core(|core| resolve(&core.plugins, key, &manifest)) {
+    if let Some(Err(b)) = with_core(|core| resolve(&core.plugins, key, &manifest, &core.config.command_prefix)) {
         close();
         return Err(OpenError::Blocked(b, manifest));
     }
@@ -597,18 +627,16 @@ fn build_plugin(key: &str, source: &Path, origin: &Path, o: Opened) -> Plugin {
 /// Loads (or hot-reloads) plugin `key` from library `lib`.
 pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     with_core(|core| {
-        core.plugins.found.insert(key.to_string());
-        core.plugins.suppressed.remove(key);
+        if matches!(core.plugins.states.get(key), None | Some(Lifecycle::Unloaded)) {
+            core.plugins.set(key, Lifecycle::Found);
+        }
     });
     let opened = match open(key, lib) {
         Ok(o) => o,
         Err(OpenError::Failed(e)) => {
             log::error(&format!("failed to load plugin '{key}': {e}"));
             report_failed(key, &e);
-            with_core(|core| {
-                core.plugins.blocked.remove(key);
-                core.plugins.errors.insert(key.to_string(), e.clone())
-            });
+            with_core(|core| core.plugins.set(key, Lifecycle::Failed(e.clone())));
             retry_blocked();
             return Err(e);
         }
@@ -621,11 +649,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
                 log::error(&format!("plugin '{key}' not loaded: {}{note}", b.reason));
             }
             with_core(|core| {
-                core.plugins.errors.remove(key);
-                core.plugins.blocked.insert(
-                    key.to_string(),
-                    Blocked { lib: lib.to_path_buf(), source: source.to_path_buf(), manifest, reason: b.reason.clone(), waiting: b.waiting },
-                );
+                core.plugins.set(key, Lifecycle::Blocked(Blocked { lib: lib.to_path_buf(), source: source.to_path_buf(), manifest, reason: b.reason.clone(), waiting: b.waiting }));
             });
             retry_blocked();
             return Err(b.reason);
@@ -652,7 +676,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
 
     let (conflicts, load_targets) = with_core(|core| {
         let conflicts = register(core, &plugin);
-        core.plugins.errors.remove(key);
+        core.plugins.set(key, Lifecycle::Found);
         state::PLUGIN_KEYS.lock().unwrap().get_or_insert_with(HashMap::new).insert(plugin.id, key.to_string());
         let targets = plugin.targets(HandlerKind::Load);
         log::info(&format!(
@@ -692,7 +716,6 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
             .iter()
             .filter_map(|o| o.manifest.dependencies.iter().find(|d| d.id == key && !d.optional && !d.matches(&version)).map(|d| format!("plugin '{}' requires '{key}' {}, but {version} is now loaded", o.key, d.req_text)))
             .collect();
-        core.plugins.blocked.remove(key);
         (notes, broken)
     })
     .unwrap_or_default();
@@ -710,7 +733,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
             log::error(&format!("plugin '{key}' unloaded: {e}"));
             report_failed(key, &e);
             unload_with_dependents(key);
-            with_core(|core| core.plugins.errors.insert(key.to_string(), e.clone()));
+            with_core(|core| core.plugins.set(key, Lifecycle::Failed(e.clone())));
             retry_blocked();
             return Err(e);
         }
@@ -837,69 +860,19 @@ pub fn unload(key: &str, reload: bool) -> bool {
         dispatch::invoke(&t, &mut call, "on_unload");
     }
 
-    let plugin = with_core(|core| {
+    let Some(plugin) = with_core(|core| {
         let idx = core.plugins.loaded.iter().position(|p| p.key == key)?;
         let plugin = core.plugins.loaded.remove(idx);
-        let handles: Vec<*mut c_void> = core.commands.values().filter(|c| c.plugin == Some(plugin.id)).map(|c| c.engine_handle).collect();
-        let gone: Vec<String> = core.commands.iter().filter(|(_, c)| c.plugin == Some(plugin.id)).map(|(n, _)| n.clone()).collect();
-        core.commands.retain(|_, c| c.plugin != Some(plugin.id));
-        for h in handles {
-            if !h.is_null() {
-                unsafe { crate::ffi::shim_unregister_command(h) };
-            }
-        }
-        for alts in core.command_alternates.values_mut() {
-            alts.retain(|c| c.plugin != Some(plugin.id));
-        }
-        // A shared name whose first owner left: the next plugin takes it over.
-        for name in gone {
-            let Some(mut next) = core.command_alternates.get_mut(&name).filter(|a| !a.is_empty()).map(|a| a.remove(0)) else { continue };
-            let owner = core.plugins.get(&next.plugin_key).map(|p| p.name.clone()).unwrap_or_else(|| next.plugin_key.clone());
-            next.engine_handle = register_engine_command(core, &name, &command_help(&owner, &next));
-            core.commands.insert(name, next);
-        }
-        core.command_alternates.retain(|_, a| !a.is_empty());
-        for targets in core.events.values_mut() {
-            targets.retain(|t| t.plugin != plugin.id);
-        }
-        for targets in core.events_pre.values_mut() {
-            targets.retain(|t| t.plugin != plugin.id);
-        }
-        for targets in core.command_listeners.values_mut() {
-            targets.retain(|t| t.plugin != plugin.id);
-        }
-        // Plugin convars: keep their values for the next load, then destroy them.
-        let owned: Vec<String> = core.convars.iter().filter(|(_, v)| v.plugin_key == key).map(|(k, _)| k.clone()).collect();
-        for name in owned {
-            if let Some(cv) = core.convars.remove(&name) {
-                if let Some(v) = crate::ffi::convar_get(&name) {
-                    core.saved_convars.insert(name.clone(), v);
-                }
-                unsafe { crate::ffi::shim_convar_destroy(cv.handle) };
-            }
-        }
         rebuild_caches(core);
-        core.perms.unregister_plugin(key);
-        // Read again (with the supervisor's newest fixes) by the next version.
-        core.plugin_gamedata.remove(key);
-        if !reload {
-            core.timers.retain(|t| t.plugin_key != key);
-        }
-        if let Some(m) = state::PLUGIN_KEYS.lock().unwrap().as_mut() {
-            m.remove(&plugin.id);
-        }
         Some(plugin)
     })
-    .flatten();
-    let Some(plugin) = plugin else { return false };
-
-    crate::actions::drop_plugin(key);
-    crate::ui::forget_plugin(key, reload);
-    // Stop the plugin's threads, run its TLS destructors, then unmap it.
+    .flatten() else {
+        return false;
+    };
+    // Stop the plugin's threads and run its TLS destructors, then everything
+    // that knows the plugin lets go of it, then unmap it.
     unsafe { (plugin.shutdown)() };
-    if !reload {
-        state::with_stores(|s| s.forget(key));
-    }
+    plugin_gone(&plugin, reload);
     let rc = unsafe { libc::dlclose(plugin.handle) };
     let still_mapped = is_mapped(&plugin.lib_path);
     let _ = std::fs::remove_file(&plugin.lib_path);
@@ -909,12 +882,73 @@ pub fn unload(key: &str, reload: bool) -> bool {
         log::warn(&format!("plugin '{key}' library stayed mapped after unload (pinned); memory is leaked until restart"));
     }
     if !reload {
-        crate::settings::forget(key);
-        crate::link::plugin_gone(key);
         remember_for_crashes();
         log::info(&format!("unloaded plugin '{}'", plugin.name));
     }
     true
+}
+
+/// `plugin` is gone (out of `Plugins::loaded`, its threads stopped, its
+/// library still mapped): every registry that keeps something per plugin
+/// lets go of it here, so a new one has its cleanup in one place. With
+/// `reload` its next version follows at once, and what the host keeps for a
+/// plugin across reloads (timers, stores, settings, holds, open windows) stays.
+fn plugin_gone(plugin: &Plugin, reload: bool) {
+    let key = plugin.key.as_str();
+    with_core(|core| {
+        drop_commands(core, plugin.id);
+        for targets in core.events.values_mut().chain(core.events_pre.values_mut()).chain(core.command_listeners.values_mut()) {
+            targets.retain(|t| t.plugin != plugin.id);
+        }
+        // Its console variables: the values are kept for its next load.
+        let owned: Vec<String> = core.convars.iter().filter(|(_, v)| v.plugin_key == key).map(|(k, _)| k.clone()).collect();
+        for name in owned {
+            if let Some(cv) = core.convars.remove(&name) {
+                if let Some(v) = crate::ffi::convar_get(&name) {
+                    core.saved_convars.insert(name.clone(), v);
+                }
+                unsafe { crate::ffi::shim_convar_destroy(cv.handle) };
+            }
+        }
+        core.perms.unregister_plugin(key);
+        // Read again (with the supervisor's newest fixes) by the next version.
+        core.plugin_gamedata.remove(key);
+        if !reload {
+            core.timers.retain(|t| t.plugin_key != key);
+        }
+    });
+    if let Some(m) = state::PLUGIN_KEYS.lock().unwrap().as_mut() {
+        m.remove(&plugin.id);
+    }
+    crate::actions::drop_plugin(key);
+    crate::ui::forget_plugin(key, reload);
+    if !reload {
+        state::with_stores(|s| s.forget(key));
+        crate::settings::forget(key);
+        crate::link::plugin_gone(key);
+    }
+}
+
+/// Unregisters plugin `id`'s commands; a name it shared goes to the next plugin that has it.
+fn drop_commands(core: &mut Core, id: u32) {
+    let gone: Vec<String> = core.commands.iter().filter(|(_, c)| c.plugin == Some(id)).map(|(n, _)| n.clone()).collect();
+    for name in &gone {
+        if let Some(c) = core.commands.remove(name)
+            && !c.engine_handle.is_null()
+        {
+            unsafe { crate::ffi::shim_unregister_command(c.engine_handle) };
+        }
+    }
+    for alts in core.command_alternates.values_mut() {
+        alts.retain(|c| c.plugin != Some(id));
+    }
+    for name in gone {
+        let Some(mut next) = core.command_alternates.get_mut(&name).filter(|a| !a.is_empty()).map(|a| a.remove(0)) else { continue };
+        let owner = core.plugins.get(&next.plugin_key).map(|p| p.name.clone()).unwrap_or_else(|| next.plugin_key.clone());
+        next.engine_handle = register_engine_command(core, &name, &command_help(&owner, &next));
+        core.commands.insert(name, next);
+    }
+    core.command_alternates.retain(|_, a| !a.is_empty());
 }
 
 /// The loaded plugins, for a crash report.
@@ -1005,7 +1039,7 @@ pub fn unload_all() {
     SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
     // Dependents first: reverse load order.
     let keys: Vec<String> = with_core(|core| {
-        core.plugins.blocked.clear();
+        core.plugins.states.retain(|_, s| !matches!(s, Lifecycle::Blocked(_)));
         core.plugins.loaded.iter().rev().map(|p| p.key.clone()).collect()
     })
     .unwrap_or_default();
@@ -1019,22 +1053,22 @@ pub fn reload_key(key: &str) -> Result<String, String> {
     if !crate::link::supervised() {
         return Err("plugins are loaded by the supervisor (csrs server run)".into());
     }
-    with_core(|core| core.plugins.suppressed.remove(key));
+    with_core(|core| {
+        if matches!(core.plugins.states.get(key), Some(Lifecycle::Unloaded)) {
+            core.plugins.set(key, Lifecycle::Found);
+        }
+    });
     crate::link::send(csrs_ipc::FromCore::Build { key: key.to_string() });
     Ok(format!("asked the supervisor to build and load '{key}'"))
 }
 
 /// `cr_plugins reload`: every plugin again.
 pub fn reload_all() -> String {
-    let keys: Vec<String> = with_core(|core| core.plugins.found.iter().cloned().collect()).unwrap_or_default();
+    let keys: Vec<String> = with_core(|core| core.plugins.keys()).unwrap_or_default();
     for k in &keys {
         crate::link::send(csrs_ipc::FromCore::Build { key: k.clone() });
     }
     format!("asked the supervisor to rebuild {} plugin(s)", keys.len())
-}
-
-pub fn suppress(key: &str) {
-    with_core(|core| core.plugins.suppressed.insert(key.to_string()));
 }
 
 
@@ -1067,16 +1101,15 @@ mod tests {
             origin: PathBuf::new(),
             _api: None,
         });
-        p.found.insert(key.into());
+        p.set(key, Lifecycle::Found);
     }
 
     fn waiting(p: &mut Plugins, key: &str, deps: &str) {
-        p.blocked.insert(key.into(), Blocked { lib: PathBuf::new(), source: PathBuf::new(), manifest: manifest(deps), reason: "waiting".into(), waiting: true });
-        p.found.insert(key.into());
+        p.set(key, Lifecycle::Blocked(Blocked { lib: PathBuf::new(), source: PathBuf::new(), manifest: manifest(deps), reason: "waiting".into(), waiting: true }));
     }
 
     fn check(p: &Plugins, key: &str, deps: &str) -> Result<(), (String, bool)> {
-        resolve(p, key, &manifest(deps)).map_err(|b| (b.reason, b.waiting))
+        resolve(p, key, &manifest(deps), "cr_").map_err(|b| (b.reason, b.waiting))
     }
 
     #[test]
@@ -1085,16 +1118,15 @@ mod tests {
         let missing = check(&p, "a", "econ = \"1\"").unwrap_err();
         assert!(missing.0.contains("not installed") && !missing.1, "{missing:?}");
         // Installed but not processed yet, or compiling: wait.
-        p.found.insert("econ".into());
+        p.set("econ", Lifecycle::Found);
         assert!(check(&p, "a", "econ = \"1\"").unwrap_err().1);
-        p.found.clear();
-        p.compiling.insert("econ".into());
+        p.set("econ", Lifecycle::Compiling);
         assert!(check(&p, "a", "econ = \"1\"").unwrap_err().1);
-        p.compiling.clear();
-        p.errors.insert("econ".into(), "boom".into());
-        p.found.insert("econ".into());
+        p.set("econ", Lifecycle::Failed("boom".into()));
         assert!(check(&p, "a", "econ = \"1\"").unwrap_err().0.contains("failed to load"));
-        p.errors.clear();
+        p.set("econ", Lifecycle::Unloaded);
+        assert!(check(&p, "a", "econ = \"1\"").unwrap_err().0.contains("cr_plugins load econ"));
+        p.states.clear();
         loaded(&mut p, "econ", "1.4.0", "");
         assert!(check(&p, "a", "econ = \"1\"").is_ok());
         let wrong = check(&p, "a", "econ = \"2\"").unwrap_err();
@@ -1106,11 +1138,11 @@ mod tests {
     fn optional_dependencies_only_order_loading() {
         let mut p = Plugins::default();
         assert!(check(&p, "a", "b = { optional = true }").is_ok());
-        p.found.insert("b".into());
+        p.set("b", Lifecycle::Found);
         assert!(check(&p, "a", "b = { optional = true }").unwrap_err().1, "waits for an installed one");
-        p.errors.insert("b".into(), "x".into());
+        p.set("b", Lifecycle::Failed("x".into()));
         assert!(check(&p, "a", "b = { optional = true }").is_ok(), "a failed one doesn't matter");
-        p.errors.clear();
+        p.states.clear();
         loaded(&mut p, "b", "0.1.0", "");
         assert!(check(&p, "a", "b = { version = \"2\", optional = true }").is_ok());
     }
@@ -1145,5 +1177,34 @@ mod tests {
         let econ = st.iter().find(|s| s.key == "econ").unwrap();
         assert_eq!(econ.required_by, vec!["shop", "vip"]);
         assert_eq!(econ.capabilities, Some(vec![]));
+    }
+
+    /// One state per plugin: what `statuses` shows follows from it, with no precedence between lists.
+    #[test]
+    fn one_state_per_plugin() {
+        let mut p = Plugins::default();
+        p.set("a", Lifecycle::Failed("error: boom".into()));
+        p.set("a", Lifecycle::Compiling);
+        p.set("b", Lifecycle::Failed("error: x".into()));
+        p.set("b", Lifecycle::Unloaded);
+        loaded(&mut p, "c", "1.0.0", "");
+        p.set("c", Lifecycle::Failed("error: the update".into()));
+        let st = statuses(&p);
+        let of = |k: &str| st.iter().find(|s| s.key == k).map(|s| (s.state.clone(), s.reason.clone())).unwrap();
+        assert_eq!(of("a").0, mf::STATE_COMPILING, "a rebuild replaces the old error");
+        assert_eq!(of("b"), (mf::STATE_UNLOADED.into(), "unloaded by an admin".into()), "unloading a failed plugin shows it unloaded");
+        assert_eq!(of("c"), (mf::STATE_LOADED.into(), "update failed: error: the update".into()));
+        assert_eq!(p.keys(), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn reserved_names_are_refused() {
+        let p = Plugins::default();
+        for key in ["csrs", "core", "plugins", "openapi.json", "server", "player", "plugin", "map", "Update"] {
+            let (reason, waiting) = check(&p, key, "").unwrap_err();
+            assert!(reason.contains("rename") && !waiting, "{key}: {reason}");
+        }
+        assert!(check(&p, "match", "").is_ok());
+        assert!(check(&p, "a", "b = \"1\"").unwrap_err().0.contains("add it to plugins/"));
     }
 }

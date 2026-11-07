@@ -113,7 +113,7 @@ are noted by `csrs server check` and in the log.
 | `[restart]` | `schedule` (`[]`, e.g. `[{ at = "05:00", when = "empty", max_wait = "2h" }]`), `max_hold` (`"3h"`: how long holds may delay a restart), `notice` (`["5m", "1m", "30s", "10s"]`: what players are told before a planned restart) |
 | `[updates.cs2]` | `check_every` (`"5m"`), `policy` (`"when_empty"`; `asap`, `when_free`, `window`, `manual`), `window` (`""`, for `policy = "window"`: `"04:00-07:00"`), `max_wait` (`"2h"`), `validate` (false), `if_csrs_broken` (`"vanilla"`: keep CS2 running without csrs; or `"stop"`) |
 | `[updates.csrs]` | `policy` (`"when_empty"`; `asap`, `when_free`, `manual`) and `max_wait` (`"2h"`): when an upgrade restarts the server (`upgrade --when` overrides it); `channel` (`""`): a release manifest to install new versions from (below); `check_every` (`"5m"`) |
-| `[versions]` | `metamod` (`"2.0.0-git1483"`), `multiaddonmanager` (`"1.7.2"`), `multiaddonmanager_runtime` (`"steamrt3"`), `keep` (3 csrs versions kept) |
+| `[versions]` | `metamod` (`"2.0.0-git1483"`), `multiaddonmanager` (`"1.7.2"`), `multiaddonmanager_runtime` (`"steamrt3"`): the versions csrs is tested with, pinned in crates/csrs-server/pinned.toml; `keep` (3 csrs versions kept) |
 | `[steamcmd]` | `app` (730), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
 | `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token) |
 | `[plugins]` | `watch` (true: rebuild and reload on change), `build_before_start` (true), `start_with_last_builds` (true: when every plugin has a build from before, start with those and rebuild behind; each hot-reloads when ready), `cargo` (`""`: ~/.cargo/bin/cargo, then PATH), `strip` (false: no debug info, smaller but backtraces lose file:line), `priority` (`"idle"`; `low`, `normal`: how builds compete with the game for the CPU), `timeout` (`"15m"`) |
@@ -384,7 +384,12 @@ cr_help
 `load`/`reload` ask the supervisor to build again; `unload` keeps a plugin
 unloaded until its files change; `release` lets a quarantined plugin load.
 `cr_plugins list` also shows plugins waiting for or blocked by their
-dependencies, and `cr_plugins info <name>` the whole manifest.
+dependencies, and `cr_plugins info <name>` the whole manifest. A plugin
+can't be named like something of csrs's own (`csrs`, `core`, the core's API
+routes `server`, `plugins`, `openapi.json`, or a namespace of csrs's events
+such as `player`, `plugin`, `map`, `update`): it is blocked until renamed.
+(These examples use the default `command_prefix` `cr_`; the hints csrs prints
+use yours.)
 
 ## Permissions
 

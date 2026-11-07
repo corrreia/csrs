@@ -43,6 +43,10 @@ impl Instance {
     pub fn permissions(&self) -> PathBuf {
         self.configs().join(PERMISSIONS)
     }
+    /// Where the core copies the plugin libraries it loads ([`crash::LOADED`]).
+    pub fn loaded(&self) -> PathBuf {
+        self.root.join(crash::LOADED)
+    }
     /// Where a plugin keeps its data: its own folder's `data/` (`folder` is
     /// the plugin's folder, for folder plugins), else `data/<key>/`.
     pub fn plugin_data(&self, key: &str, folder: Option<&Path>) -> PathBuf {
@@ -65,8 +69,11 @@ impl Instance {
 }
 
 pub const PERMISSIONS: &str = "permissions.toml";
+pub const CORE_TOML: &str = "core.toml";
+pub const MENU_TOML: &str = "menu.toml";
+pub const COMMAND_OVERRIDES: &str = "command_overrides.toml";
 /// The core's own settings files in `configs/`.
-pub const CORE_CONFIGS: &[&str] = &["core.toml", "menu.toml", "command_overrides.toml"];
+pub const CORE_CONFIGS: &[&str] = &[CORE_TOML, MENU_TOML, COMMAND_OVERRIDES];
 /// A plugin's persistent store, in its data folder.
 pub const STORE: &str = "store.json";
 /// A folder plugin's settings file.
@@ -102,8 +109,10 @@ pub mod package {
     pub const VERSION: &str = "VERSION";
     /// The supervisor binary built with this csrs.so (the bundle).
     pub const SUPERVISOR: &str = "csrs";
-    /// Where [`CORE`] is linked in the game folder (the one holding `bin/` and `csgo/`).
+    /// Where [`CORE`] is linked in the game folder (the one holding `bin/` and [`MOD`]).
     pub const CORE_IN_GAME: &str = "csgo/addons/csrs";
+    /// The game's mod folder in the game folder (`addons/`, `cfg/`, `maps/`...).
+    pub const MOD: &str = "csgo";
 
     pub fn core(pkg: &Path) -> PathBuf {
         pkg.join(CORE)
@@ -124,6 +133,10 @@ pub mod package {
     /// The game folder from the core's folder (as linked into the game).
     pub fn game_of_core(core: &Path) -> Option<&Path> {
         core.ancestors().nth(Path::new(CORE_IN_GAME).components().count())
+    }
+    /// The game's [`MOD`] folder from the core's folder.
+    pub fn mod_of_core(core: &Path) -> Option<PathBuf> {
+        game_of_core(core).map(|g| g.join(MOD))
     }
 }
 
@@ -224,6 +237,9 @@ mod tests {
         assert_eq!(lib, Path::new("/pkg/addons/csrs/bin/linuxsteamrt64/csrs.so"));
         assert_eq!(package::core_of_library(&lib), Some(Path::new("/pkg/addons/csrs")));
         assert_eq!(package::game_of_core(Path::new("/cs2/game/csgo/addons/csrs")), Some(Path::new("/cs2/game")));
+        assert_eq!(package::mod_of_core(Path::new("/cs2/game/csgo/addons/csrs")), Some(PathBuf::from("/cs2/game/csgo")));
+        assert!(package::CORE_IN_GAME.starts_with(&format!("{}/", package::MOD)));
+        assert_eq!(Instance::new("/i").loaded(), Path::new("/i/cache/loaded"));
     }
 
     #[test]

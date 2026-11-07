@@ -37,8 +37,7 @@ use crate::{Bytes, Str};
 pub const MANIFEST_SYMBOL: &[u8] = b"csrs_plugin_manifest\0";
 
 /// Optional symbol: `extern "C" fn() -> Str` describing how the plugin was
-/// built, one `key=value` per line: `sdk` (SDK version), `api` (how many
-/// `HostApi` functions that SDK knows; see [`api_level`]) and `rustc`.
+/// built (`Build::text`).
 pub const BUILD_SYMBOL: &[u8] = b"csrs_plugin_build\0";
 
 /// Number of functions in a `HostApi` of `size` bytes: grows by one with each
@@ -147,6 +146,59 @@ gated! {
 #[cfg(feature = "serde")]
 pub use status::*;
 
+/// How a plugin was built, as its [`BUILD_SYMBOL`] tells it: one `key=value`
+/// per line, `sdk` (SDK version), `api` (`HostApi` functions that SDK knows,
+/// [`api_level`]) and `rustc`.
+#[cfg(feature = "serde")]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Build {
+    pub sdk: String,
+    pub api: u32,
+    pub rustc: String,
+}
+
+#[cfg(feature = "serde")]
+impl Build {
+    /// This SDK's build: what a plugin built with it reports.
+    pub fn of_sdk(sdk: &str, rustc: &str) -> Build {
+        Build { sdk: sdk.into(), api: Build::host_api(), rustc: rustc.into() }
+    }
+
+    pub fn text(&self) -> String {
+        format!("sdk={}\napi={}\nrustc={}\n", self.sdk, self.api, self.rustc)
+    }
+
+    /// Reads [`Build::text`]; unknown lines are skipped.
+    pub fn parse(text: &str) -> Build {
+        let mut b = Build::default();
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("sdk", v)) => b.sdk = v.trim().to_string(),
+                Some(("api", v)) => b.api = v.trim().parse().unwrap_or(0),
+                Some(("rustc", v)) => b.rustc = v.trim().to_string(),
+                _ => {}
+            }
+        }
+        b
+    }
+
+    /// The API level of this `HostApi` (functions in it).
+    pub fn host_api() -> u32 {
+        api_level(core::mem::size_of::<crate::HostApi>()) as u32
+    }
+
+    /// One line for people: "SDK 0.1.0 (API 98), rustc 1.98.1", plus how it compares.
+    pub fn describe(&self) -> String {
+        if self.sdk.is_empty() {
+            return "unknown (built before csrs recorded it)".into();
+        }
+        let rustc = self.rustc.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        let host = Build::host_api();
+        let note = if self.api < host { format!(", older than this server's (API {host}); rebuild for newer SDK features") } else { String::new() };
+        format!("SDK {} (API {}), {rustc}{note}", self.sdk, self.api)
+    }
+}
+
 // The settings wire format lived here before it got its own module.
 #[cfg(feature = "serde")]
 pub use crate::settings::{CONFIG_CHANGE_PREFIX, SECRET_MARK, SETTINGS_EXPORT, SettingSpec, looks_secret, setting_convar};
@@ -220,4 +272,24 @@ mod status {
     pub const STATE_ERROR: &str = "error";
     /// Installed but unloaded by an admin.
     pub const STATE_UNLOADED: &str = "unloaded";
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_info() {
+        let host = Build::host_api();
+        let b = Build::parse(&format!("sdk=0.1.0\napi={host}\nrustc=rustc 1.98.1 (abc 2026-09-01)\n"));
+        assert_eq!((b.sdk.as_str(), b.api), ("0.1.0", host));
+        assert_eq!(b.describe(), format!("SDK 0.1.0 (API {host}), rustc 1.98.1"));
+        let old = Build { api: host - 1, ..b.clone() };
+        assert!(old.describe().contains("older than this server's"), "{}", old.describe());
+        assert!(Build::parse("").describe().contains("unknown"));
+        assert_eq!(Build::parse(&b.text()), b);
+        let sdk = Build::of_sdk("0.2.0", "rustc 1.99.0");
+        assert_eq!(sdk.text(), format!("sdk=0.2.0\napi={host}\nrustc=rustc 1.99.0\n"));
+        assert_eq!(Build::parse(&sdk.text()), sdk);
+    }
 }

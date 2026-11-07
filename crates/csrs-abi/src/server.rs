@@ -74,6 +74,9 @@ pub enum StartReason {
     Update { from: String, to: String },
     /// A csrs, Metamod or MultiAddonManager package changed.
     Upgrade { package: String, from: String, to: String },
+    /// A reason this build doesn't know (a newer supervisor's).
+    #[serde(other)]
+    Unknown,
 }
 
 impl StartReason {
@@ -86,6 +89,7 @@ impl StartReason {
             StartReason::Hang { .. } => "hang",
             StartReason::Update { .. } => "update",
             StartReason::Upgrade { .. } => "upgrade",
+            StartReason::Unknown => "unknown",
         }
     }
 }
@@ -105,13 +109,60 @@ pub struct StartInfo {
     pub safe_mode: bool,
 }
 
+/// What a planned restart is for; the supervisor plans them by it.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    #[default]
+    Restart,
+    /// A CS2 update: the server stops, SteamCMD updates it, it starts again.
+    Update,
+    /// A csrs, Metamod or MultiAddonManager package.
+    Upgrade,
+    Stop,
+    /// A kind this build doesn't know (a newer supervisor's).
+    #[serde(other)]
+    Unknown,
+}
+
+impl NoticeKind {
+    /// Its name in JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NoticeKind::Restart => "restart",
+            NoticeKind::Update => "update",
+            NoticeKind::Upgrade => "upgrade",
+            NoticeKind::Stop => "stop",
+            NoticeKind::Unknown => "unknown",
+        }
+    }
+}
+
+impl std::fmt::Display for NoticeKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Plugins written when `kind` was text keep building (`kind: "update".into()`).
+impl From<&str> for NoticeKind {
+    fn from(name: &str) -> NoticeKind {
+        serde_json::from_value(Value::String(name.into())).unwrap_or(NoticeKind::Unknown)
+    }
+}
+
+impl PartialEq<&str> for NoticeKind {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 /// What players and plugins are told before a planned restart or stop
 /// (`HandlerKind::RestartNotice`).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
 pub struct Notice {
-    /// "restart", "update", "upgrade" or "stop".
-    pub kind: String,
+    pub kind: NoticeKind,
     /// Unix time (seconds) it happens; 0 = when the server is empty / free.
     pub at: u64,
     pub reason: String,
@@ -262,6 +313,8 @@ mod tests {
         assert_eq!(json(&crash), text);
         assert_eq!(serde_json::from_str::<StartInfo>(text).unwrap(), crash);
         assert_eq!(serde_json::from_str::<StartInfo>(r#"{"reason":"fresh"}"#).unwrap(), StartInfo::default());
+        let newer: StartInfo = serde_json::from_str(r#"{"reason":"migrated","from":"x","previous_map":"de_mirage"}"#).unwrap();
+        assert_eq!((newer.reason, newer.previous_map.as_str()), (StartReason::Unknown, "de_mirage"), "a newer supervisor's reason is not taken for a fresh start");
         for (reason, name) in [
             (StartReason::Fresh, "fresh"),
             (StartReason::Planned { why: "x".into() }, "planned"),
@@ -278,8 +331,15 @@ mod tests {
 
     #[test]
     fn notices_json() {
-        let n = Notice { kind: "update".into(), at: 1_790_000_000, reason: "CS2 update".into(), seconds: 60 };
+        let n = Notice { kind: NoticeKind::Update, at: 1_790_000_000, reason: "CS2 update".into(), seconds: 60 };
         assert_eq!(json(&n), r#"{"kind":"update","at":1790000000,"reason":"CS2 update","seconds":60}"#);
+        assert_eq!(serde_json::from_str::<Notice>(&json(&n)).unwrap(), n);
+        for k in [NoticeKind::Restart, NoticeKind::Update, NoticeKind::Upgrade, NoticeKind::Stop] {
+            assert_eq!(json(&k), format!("\"{k}\""));
+            assert_eq!(NoticeKind::from(k.as_str()), k);
+        }
+        let newer: Notice = serde_json::from_str(r#"{"kind":"migrate","seconds":5}"#).unwrap();
+        assert_eq!((newer.kind, newer.seconds), (NoticeKind::Unknown, 5), "a newer supervisor's kind still reaches the plugin");
         assert_eq!(json(&NoticeCancelled { reason: "by admin".into() }), r#"{"reason":"by admin"}"#);
     }
 

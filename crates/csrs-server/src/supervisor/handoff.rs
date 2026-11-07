@@ -171,7 +171,7 @@ mod tests {
         assert_eq!((h.fd, h.uptime, h.game.pid, h.game.map.as_str(), h.game.hello.as_ref().unwrap().csrs.as_str()), (7, 60, 42, "de_inferno", "0.1.0"));
         assert_eq!((h.holds[0].id.as_str(), h.holds[0].since), ("live", 90));
         let p = h.carried.planned.as_ref().unwrap();
-        assert_eq!((p.kind, p.deadline, p.by.as_str()), (super::super::planner::PlanKind::Upgrade, Some(200), "admin"));
+        assert_eq!((p.kind, p.deadline, p.by.as_str()), (csrs_ipc::NoticeKind::Upgrade, Some(200), "admin"));
         let c = h.carried.checks.as_ref().unwrap();
         assert_eq!((c.to.as_str(), c.problems, c.lines.len()), ("b", 1, 1));
         // And what this one writes reads back.
