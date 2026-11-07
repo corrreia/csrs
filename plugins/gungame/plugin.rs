@@ -46,8 +46,6 @@ permissions! {
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{gold}[GunGame]{default}");
-    // Creates config.toml on first load.
-    let _ = config::get(ctx);
     if modes::is_on(ctx) {
         ui::draw_all(ctx);
     }

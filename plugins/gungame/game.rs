@@ -45,13 +45,6 @@ pub fn save(ctx: &Ctx, g: &Game) {
     }
 }
 
-/// Turns the mode's flag (`csrs::modes`) on or off.
-fn set_on(ctx: &Ctx, on: bool) {
-    if let Err(e) = modes::set_on(ctx, on) {
-        error!("GunGame's on/off flag isn't saved: {}", e.message());
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Text
 // ---------------------------------------------------------------------------
@@ -133,7 +126,7 @@ pub fn apply_teams(ctx: &Ctx, s: &Settings) {
 pub fn enter(ctx: &Ctx) {
     let old = load(ctx);
     save(ctx, &Game { number: old.number + 1, ..Game::default() });
-    set_on(ctx, true);
+    modes::turn_on(ctx);
     let s = config::get(ctx);
     csrs::cfgfile::exec(ctx, &s.enter_cfg, DEFAULT_ENTER);
     apply_teams(ctx, &s);
@@ -142,10 +135,9 @@ pub fn enter(ctx: &Ctx) {
 
 /// Turns GunGame off (exit cfg). Returns whether it was on.
 pub fn leave(ctx: &Ctx) -> bool {
-    if !modes::is_on(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
     }
-    set_on(ctx, false);
     let mut g = load(ctx);
     g.ended = false;
     g.players.clear();
