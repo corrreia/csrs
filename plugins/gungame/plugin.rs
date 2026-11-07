@@ -347,7 +347,7 @@ mod tests {
         let (a, b) = (t.player("Alice"), t.player("Bob"));
         t.op(a);
         assert!(t.action(a, "ggladder", &["short"]).ok);
-        assert_eq!(t.convar(&csrs::manifest::setting_convar(&t.key(), "ladder_preset")).as_deref(), Some("short")); // csrs-check: ignore
+        assert_eq!(t.convar(&csrs::manifest::setting_convar(&t.key(), "ladder_preset")).as_deref(), Some("short"));
         assert!(t.action(a, "gungame", &[]).ok);
         spawn(&t, a);
         spawn(&t, b);

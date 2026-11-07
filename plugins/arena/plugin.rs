@@ -328,7 +328,7 @@ mod tests {
         assert!(t.run(|ctx| super::mode_active(ctx, ())).unwrap());
         assert!(!t.run(|ctx| super::mode_busy(ctx, ())).unwrap(), "busy_while_playing is off");
         // Busy: a round is being fought and busy_while_playing is on.
-        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_playing"), "1"); // csrs-check: ignore
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_playing"), "1");
         let (a, b) = (t.player("A"), t.player("B"));
         t.run(|ctx| {
             let mut st = crate::round::load(ctx);
@@ -338,7 +338,7 @@ mod tests {
         assert!(t.run(|ctx| super::mode_busy(ctx, ())).unwrap());
         assert!(!stop(), "a busy arena stays on");
         assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
-        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_playing"), "0"); // csrs-check: ignore
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_playing"), "0");
         assert!(stop());
         assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
     }
@@ -392,7 +392,7 @@ mod tests {
         let t = TestServer::start();
         crate::ratings::mock_ranks(&t);
         let (admin, a) = (t.player("Admin"), t.player("Alice"));
-        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "top_page_size"), "2"); // csrs-check: ignore
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "top_page_size"), "2");
         let ids: Vec<u64> = (1..=5).map(|i| 76561198000000000 + i).collect();
         t.run(|ctx| {
             for w in &ids[1..] {
