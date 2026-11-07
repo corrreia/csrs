@@ -120,7 +120,6 @@ fn life(p: Player) -> u32 {
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{red}[DM]{default}");
-    let _ = settings(ctx);
     // The custom spawn cache survives hot reloads: read the files again.
     editor::forget(ctx);
     if modes::is_on(ctx) {
@@ -137,10 +136,7 @@ fn unloading(ctx: &mut Ctx) {
 }
 
 fn start_tick(ctx: &Ctx) {
-    if ctx.kept_timer(K_TICK).is_some() {
-        return;
-    }
-    if let Err(e) = ctx.keep_timer(K_TICK, ctx.schedule_every(Duration::from_secs(1), "clock_tick", &())) {
+    if let Err(e) = ctx.ensure_timer(K_TICK, || ctx.schedule_every(Duration::from_secs(1), "clock_tick", &())) {
         warn!("deathmatch: no clock (rotation, HUD): {}", e.message());
     }
 }
@@ -152,7 +148,7 @@ fn stop_tick(ctx: &Ctx) {
 /// Runs the configs and resets what a fresh deathmatch needs.
 fn enter(ctx: &Ctx) -> Result<()> {
     let s = settings(ctx);
-    modes::set_on(ctx, true)?;
+    modes::turn_on(ctx);
     let mode = Mode::parse(&s.default_mode).unwrap_or_default();
     let preset = Preset::parse(&s.default_preset).unwrap_or_default();
     ctx.kv().set(K_MODE, &mode)?;
@@ -218,11 +214,8 @@ pub fn upcoming(ctx: &Ctx) -> Preset {
 
 /// Leaves deathmatch. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !modes::is_on(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
-    }
-    if let Err(e) = modes::set_on(ctx, false) {
-        error!("deathmatch still reads as on: {}", e.message());
     }
     stop_tick(ctx);
     editor::MARKERS.hide(ctx);
