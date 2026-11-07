@@ -40,7 +40,6 @@ pub struct Fight {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    pub active: bool,
     /// Ranked players, arena 1 first.
     pub ladder: Vec<Pid>,
     /// This round's arenas (index 0 = arena 1).
@@ -60,13 +59,16 @@ pub fn load(ctx: &Ctx) -> State {
     ctx.kv().get(K_STATE).unwrap_or_default()
 }
 
-/// Saves the state; the mode's on/off flag (`csrs::modes`) follows `State::active`.
 pub fn save(ctx: &Ctx, st: &State) {
     if let Err(e) = ctx.kv().set(K_STATE, st) {
         warn!("arena: can't save state: {}", e.message());
     }
-    if modes::is_on(ctx) != st.active {
-        let _ = modes::set_on(ctx, st.active);
+}
+
+/// Ends the round `delay` seconds from now (`end_round`).
+fn end_round_in(ctx: &Ctx, delay: f32, round: u32) {
+    if let Err(e) = ctx.schedule_in_map(Duration::from_secs_f32(delay.max(0.0)), "end_round", &round) {
+        error!("arena: the round won't end by itself: {}", e.message());
     }
 }
 
@@ -289,7 +291,7 @@ fn check_end(ctx: &Ctx, st: &mut State, cfg: &Settings) {
         return;
     }
     st.ending = true;
-    let _ = ctx.schedule_in_map(Duration::from_secs_f32(cfg.round_end_delay_secs.max(0.0)), "end_round", &st.round);
+    end_round_in(ctx, cfg.round_end_delay_secs, st.round);
 }
 
 /// Ends the round now: win conditions back on and the round clock run out, so
@@ -306,12 +308,14 @@ fn force_end(ctx: &Ctx) -> bool {
 #[handler]
 fn end_round(ctx: &mut Ctx, round: u32) {
     let st = load(ctx);
-    if !st.active || !st.running || st.round != round {
+    if !modes::is_on(ctx) || !st.running || st.round != round {
         return;
     }
     let cfg = config::get(ctx);
     force_end(ctx);
-    let _ = ctx.schedule_in_map(Duration::from_secs_f32(cfg.force_end_fallback_secs.max(0.5)), "force_end_check", &round);
+    if let Err(e) = ctx.schedule_in_map(Duration::from_secs_f32(cfg.force_end_fallback_secs.max(0.5)), "force_end_check", &round) {
+        error!("arena: nothing will end the round if the clock doesn't: {}", e.message());
+    }
 }
 
 /// The round didn't end by its clock: slay whoever is left (the game ends a
@@ -319,7 +323,7 @@ fn end_round(ctx: &mut Ctx, round: u32) {
 #[handler]
 fn force_end_check(ctx: &mut Ctx, round: u32) {
     let st = load(ctx);
-    if !st.active || !st.running || st.round != round {
+    if !modes::is_on(ctx) || !st.running || st.round != round {
         return;
     }
     warn!("arena: the round didn't end by time; slaying the players left");
@@ -333,7 +337,7 @@ fn force_end_check(ctx: &mut Ctx, round: u32) {
 #[handler]
 fn round_time_over(ctx: &mut Ctx, round: u32) {
     let mut st = load(ctx);
-    if !st.active || !st.running || st.round != round {
+    if !modes::is_on(ctx) || !st.running || st.round != round {
         return;
     }
     let cfg = config::get(ctx);
@@ -410,7 +414,7 @@ pub fn finalize(ctx: &Ctx, st: &mut State, cfg: &Settings) {
 #[handler]
 fn place_spawned(ctx: &mut Ctx, slot: i32) {
     let st = load(ctx);
-    if !st.active {
+    if !modes::is_on(ctx) {
         return;
     }
     let Some(p) = ctx.player(slot) else { return };
@@ -512,7 +516,7 @@ pub fn clear_info(ctx: &Ctx) {
 #[event]
 fn on_round_start(ctx: &mut Ctx, _ev: events::EventRoundStart) {
     let mut st = load(ctx);
-    if !st.active {
+    if !modes::is_on(ctx) {
         return;
     }
     let cfg = config::get(ctx);
@@ -548,7 +552,7 @@ fn on_round_start(ctx: &mut Ctx, _ev: events::EventRoundStart) {
 #[event]
 fn on_freeze_end(ctx: &mut Ctx, _ev: events::EventRoundFreezeEnd) -> Result<()> {
     let st = load(ctx);
-    if !st.active || !st.running {
+    if !modes::is_on(ctx) || !st.running {
         return Ok(());
     }
     let cfg = config::get(ctx);
@@ -571,7 +575,7 @@ fn on_player_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
 #[event]
 fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
     let mut st = load(ctx);
-    if !st.active || !st.running {
+    if !modes::is_on(ctx) || !st.running {
         return;
     }
     let Some(victim) = ev.userid() else { return };
@@ -593,7 +597,7 @@ fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
 /// Someone left their arena (disconnect, spectators, the other team): the opponent wins.
 fn forfeit(ctx: &Ctx, id: Pid) {
     let mut st = load(ctx);
-    if !st.active || !st.running {
+    if !modes::is_on(ctx) || !st.running {
         return;
     }
     let Some(i) = open_fight(&st, id) else { return };
@@ -640,7 +644,7 @@ fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) {
             let mut st = st;
             st.ending = true;
             save(ctx, &st);
-            let _ = ctx.schedule_in_map(Duration::from_secs_f32(cfg.round_end_delay_secs.max(0.0)), "end_round", &st.round);
+            end_round_in(ctx, cfg.round_end_delay_secs, st.round);
         }
     }
 }
@@ -648,7 +652,7 @@ fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) {
 #[event]
 fn on_round_end(ctx: &mut Ctx, _ev: events::EventRoundEnd) -> Result<()> {
     let mut st = load(ctx);
-    if !st.active {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let cfg = config::get(ctx);
@@ -664,7 +668,7 @@ fn on_round_end(ctx: &mut Ctx, _ev: events::EventRoundEnd) -> Result<()> {
 #[handler]
 fn plan_round(ctx: &mut Ctx) {
     let mut st = load(ctx);
-    if !st.active || st.running {
+    if !modes::is_on(ctx) || st.running {
         return;
     }
     let cfg = config::get(ctx);
@@ -710,7 +714,7 @@ mod tests {
         let ids: Vec<Pid> = ps.iter().map(|p| stable_key(*p)).collect();
         t.run(|ctx| {
             let cfg = Settings::default();
-            let mut st = State { active: true, ladder: ids.clone(), ..State::default() };
+            let mut st = State { ladder: ids.clone(), ..State::default() };
             st.fights = vec![
                 Fight { a: ids[0], b: ids[1], kind: RoundType::Rifle, winner: Some(ids[1]), decided: true, rated: true },
                 Fight { a: ids[2], b: ids[3], kind: RoundType::Awp, winner: Some(ids[2]), decided: true, rated: false },
