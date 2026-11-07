@@ -432,16 +432,39 @@ pub(crate) fn warn_failed<T>(what: &str, r: crate::Result<T>) {
 
 /// The SDK calls that need a capability: `gated.rs` (also read by `csrs check`).
 macro_rules! gated {
-    ($($pattern:literal => $cap:ident, $what:literal $(, $item:expr)?;)*) => {
-        /// Every row's SDK item still exists with that use.
+    ($($pattern:literal => $cap:ident $(($($host:ident),*))?, $what:literal $(, $item:expr)?;)*) => {
+        /// Every row's SDK item and host function still exist with that use.
         #[allow(dead_code, clippy::let_underscore_untyped)]
         fn gated_items_exist() {
             use crate::{Ctx, Player};
             $($(let _ = $item;)?)*
+            $($($(let _ = |a: &csrs_abi::HostApi| a.$host;)*)?)*
         }
+
+        /// (capability, gated host function) for each function a row names.
+        #[cfg(test)]
+        const GATED_ROWS: &[(&str, &str)] = &[$($($((csrs_abi::manifest::$cap, stringify!($host)),)*)?)*];
     };
 }
 include!("gated.rs");
+
+#[cfg(test)]
+mod gated_tests {
+    /// Every function the host refuses without a capability (each field of
+    /// `csrs_abi::manifest::Refusing`) has a row in `gated.rs` under that
+    /// capability, so `csrs check` knows about it.
+    #[test]
+    fn every_gated_host_function_has_a_row() {
+        for (cap, funcs) in csrs_abi::manifest::GATED {
+            for f in *funcs {
+                assert!(super::GATED_ROWS.contains(&(cap, f)), "no row in gated.rs names {f} ({cap})");
+            }
+        }
+        for (cap, f) in super::GATED_ROWS {
+            assert!(csrs_abi::manifest::GATED.iter().any(|(c, fs)| c == cap && fs.contains(f)), "{f} isn't gated by {cap}");
+        }
+    }
+}
 
 pub fn read_bytes(f: impl FnOnce(Sink, *mut c_void) -> bool) -> Option<Vec<u8>> {
     let mut v: Vec<u8> = Vec::new();
