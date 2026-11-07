@@ -140,6 +140,11 @@ struct Scope {
     doomed: HashSet<u64>,
     /// Resets whose records are still being removed (the scope stays in memory until then).
     resets: u32,
+    /// Records the store can't read (another version wrote them): they don't
+    /// change, and are never saved over.
+    unreadable: HashSet<u64>,
+    /// The stored leaderboard can't be read: the one in memory is never saved over it.
+    index_unreadable: bool,
 }
 
 #[derive(Default)]
@@ -147,6 +152,8 @@ struct Cache {
     scopes: HashMap<String, Scope>,
     /// Scopes known to have data (`scopes` key), loaded on first use.
     known: Option<HashSet<String>>,
+    /// The stored list of scopes can't be read: never saved over.
+    known_unreadable: bool,
 }
 
 /// Plugin memory: wiped on reload, so [`flush`] runs on unload and everything
@@ -184,7 +191,17 @@ impl Scope {
                 ctx.store().remove(&key(scope, sid));
                 return None;
             }
-            let s: Stats = ctx.store().get(&key(scope, sid))?;
+            if self.unreadable.contains(&sid) {
+                return None;
+            }
+            let s: Stats = match ctx.store().try_get(&key(scope, sid)) {
+                Ok(s) => s?,
+                Err(e) => {
+                    error!("ranks: {}: the player's stats don't change", e.message());
+                    self.unreadable.insert(sid);
+                    return None;
+                }
+            };
             self.stats.insert(sid, s);
         }
         self.stats.get_mut(&sid)
@@ -192,7 +209,12 @@ impl Scope {
 
     fn index<'a>(&'a mut self, ctx: &Ctx, scope: &str) -> &'a mut Vec<Entry> {
         if self.index.is_none() {
-            let mut v: Vec<Entry> = ctx.store().get(&index_key(scope)).unwrap_or_default();
+            let stored = ctx.store().try_get(&index_key(scope)).unwrap_or_else(|e| {
+                error!("ranks: {}: the {scope} leaderboard isn't saved", e.message());
+                self.index_unreadable = true;
+                None
+            });
+            let mut v: Vec<Entry> = stored.unwrap_or_default();
             sort(&mut v);
             self.index = Some(v);
         }
@@ -211,6 +233,16 @@ impl Scope {
             sort(index);
         }
         self.index.as_mut().unwrap()
+    }
+
+    /// Writes the leaderboard (brought up to date), unless the stored one isn't readable.
+    fn save_index(&mut self, ctx: &Ctx, scope: &str) {
+        self.index(ctx, scope);
+        if !self.index_unreadable
+            && let Some(index) = &self.index
+        {
+            store_set(ctx, &index_key(scope), index);
+        }
     }
 }
 
@@ -301,6 +333,9 @@ pub fn update(ctx: &Ctx, scope: &str, sid: u64, name: &str, f: impl FnOnce(&mut 
     with(|cache| {
         let sc = cache.scopes.entry(scope.into()).or_default();
         if sc.load(ctx, scope, sid).is_none() {
+            if sc.unreadable.contains(&sid) {
+                return Change::default();
+            }
             sc.stats.insert(sid, Stats::new(c.start_points_of(scope), name));
         }
         let s = sc.stats.get_mut(&sid).unwrap();
@@ -361,10 +396,7 @@ pub fn flush(ctx: &Ctx, online: &HashSet<u64>) -> usize {
                         written += 1;
                     }
                 }
-                let index = sc.index(ctx, name);
-                if let Err(e) = ctx.store().set(&index_key(name), index) {
-                    error!("ranks: could not save the {name} leaderboard: {}", e.message());
-                }
+                sc.save_index(ctx, name);
                 new_scopes.push(name.clone());
             }
             sc.stats.retain(|sid, _| online.contains(sid) || sc.dirty.contains(sid));
@@ -376,9 +408,7 @@ pub fn flush(ctx: &Ctx, online: &HashSet<u64>) -> usize {
             let before = known.len();
             known.extend(new_scopes);
             if known.len() != before {
-                let mut list: Vec<&String> = known.iter().collect();
-                list.sort();
-                store_set(ctx, K_SCOPES, &list);
+                save_scopes(ctx, cache);
             }
         }
     });
@@ -393,7 +423,25 @@ fn store_set<T: Serialize + ?Sized>(ctx: &Ctx, key: &str, value: &T) {
 }
 
 fn known_scopes<'a>(ctx: &Ctx, cache: &'a mut Cache) -> &'a mut HashSet<String> {
-    cache.known.get_or_insert_with(|| ctx.store().get::<Vec<String>>(K_SCOPES).unwrap_or_default().into_iter().collect())
+    if cache.known.is_none() {
+        let stored = ctx.store().try_get::<Vec<String>>(K_SCOPES).unwrap_or_else(|e| {
+            error!("ranks: {}: the list of scopes isn't saved", e.message());
+            cache.known_unreadable = true;
+            None
+        });
+        cache.known = Some(stored.unwrap_or_default().into_iter().collect());
+    }
+    cache.known.as_mut().unwrap()
+}
+
+/// Writes the list of scopes, unless the stored one isn't readable.
+fn save_scopes(ctx: &Ctx, cache: &mut Cache) {
+    if cache.known_unreadable {
+        return;
+    }
+    let mut list: Vec<&String> = known_scopes(ctx, cache).iter().collect();
+    list.sort();
+    store_set(ctx, K_SCOPES, &list);
 }
 
 /// Every scope with data, sorted.
@@ -461,12 +509,13 @@ pub fn remove_player(ctx: &Ctx, sid: u64) -> bool {
             found |= sc.stats.remove(&sid).is_some();
             sc.dirty.remove(&sid);
             sc.stale.remove(&sid);
+            sc.unreadable.remove(&sid);
             found |= ctx.store().remove(&key(scope, sid));
             let index = sc.index(ctx, scope);
             if let Some(i) = index.iter().position(|e| e.0 == sid) {
                 index.remove(i);
                 found = true;
-                store_set(ctx, &index_key(scope), index);
+                sc.save_index(ctx, scope);
             }
         }
         found
@@ -488,6 +537,7 @@ pub fn wipe(ctx: &Ctx, online: &HashSet<u64>) -> (usize, Vec<(String, Vec<u64>)>
     }
     with(|cache| {
         cache.known = Some(HashSet::new());
+        cache.known_unreadable = false;
         ctx.store().remove(K_SCOPES);
     });
     (n, left)
@@ -523,11 +573,8 @@ pub fn wipe_scope(ctx: &Ctx, scope: &str, online: &HashSet<u64>) -> (usize, Vec<
         if fresh.resets > 0 {
             cache.scopes.insert(scope.to_string(), fresh);
         }
-        let known = known_scopes(ctx, cache);
-        if known.remove(scope) {
-            let mut list: Vec<&String> = known.iter().collect();
-            list.sort();
-            store_set(ctx, K_SCOPES, &list);
+        if known_scopes(ctx, cache).remove(scope) {
+            save_scopes(ctx, cache);
         }
         (had, sids)
     })
@@ -581,14 +628,11 @@ pub fn put_records(ctx: &Ctx, scope: &str, records: Vec<(u64, Stats)>) {
             sc.stale.insert(sid);
             // Imported after a reset of the scope: no longer one to remove.
             sc.doomed.remove(&sid);
+            sc.unreadable.remove(&sid);
         }
-        let index = sc.index(ctx, scope);
-        store_set(ctx, &index_key(scope), index);
-        let known = known_scopes(ctx, cache);
-        if known.insert(scope.to_string()) {
-            let mut list: Vec<&String> = known.iter().collect();
-            list.sort();
-            store_set(ctx, K_SCOPES, &list);
+        sc.save_index(ctx, scope);
+        if known_scopes(ctx, cache).insert(scope.to_string()) {
+            save_scopes(ctx, cache);
         }
     });
 }

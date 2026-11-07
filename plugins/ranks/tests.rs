@@ -476,3 +476,24 @@ fn default_ranks_are_translated() {
         assert!(r.color.is_empty() || csrs::colors::is_tag(r.color.trim_matches(['{', '}'])), "colour {}", r.color);
     }
 }
+
+/// A record and a leaderboard another version stored in a shape this one
+/// can't read are kept: that player's stats don't change, nothing is saved
+/// over them, and everyone else still counts.
+#[test]
+fn unreadable_records_are_never_saved_over() {
+    let t = TestServer::start();
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    let alice = a.steamid();
+    let old = |key: String| t.run(move |ctx| ctx.store().get::<String>(&key));
+    t.run(|ctx| ctx.store().set(&format!("p:global:{alice}"), "old record").unwrap());
+    t.run(|ctx| ctx.store().set("i:global", "old leaderboard").unwrap());
+    // What the plugin's reload into the new version does.
+    crate::stats::clear_memory();
+    kill(&t, a, b, false);
+    kill(&t, b, a, false);
+    t.event("round_end", &[("winner", 1.into())]);
+    assert_eq!(old(format!("p:global:{alice}")).as_deref(), Some("old record"));
+    assert_eq!(old("i:global".into()).as_deref(), Some("old leaderboard"));
+    assert_eq!(saved(&t, b).map(|s| (s.kills, s.deaths)), Some((1, 1)));
+}
