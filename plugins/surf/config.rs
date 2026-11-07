@@ -110,35 +110,29 @@ impl Settings {
         NamePatterns::from_lists(&self.start_triggers, &self.end_triggers, &self.stage_triggers, &self.checkpoint_triggers, &self.bonus_start_triggers, &self.bonus_end_triggers)
     }
 
-    /// Whether `map` is a surf map (`auto_map_prefixes`).
+    /// Whether `map` is a surf map (`auto_map_prefixes`, comma-separated).
     pub fn is_surf_map(&self, map: &str) -> bool {
-        is_surf_map(&self.auto_map_prefixes, map)
+        csrs::maps::has_prefix(map, self.auto_map_prefixes.split(','))
     }
-}
-
-/// Whether `map` (maybe a workshop path) starts with one of the comma-separated prefixes.
-pub fn is_surf_map(prefixes: &str, map: &str) -> bool {
-    let base = map.rsplit(['/', '\\']).next().unwrap_or(map).to_ascii_lowercase();
-    prefixes.split(',').map(|p| p.trim().to_ascii_lowercase()).any(|p| !p.is_empty() && base.starts_with(&p))
 }
 
 /// The current settings (defaults if the file is broken: a typo never turns the timer off).
 pub fn get(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("surf: bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
+    ctx.config_or_default()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Settings;
+
     #[test]
     fn surf_maps() {
-        assert!(super::is_surf_map("surf_", "surf_beginner"));
-        assert!(super::is_surf_map("surf_", "workshop/123/SURF_kitsune"));
-        assert!(super::is_surf_map("bhop_, surf_", "surf_x"));
-        assert!(!super::is_surf_map("surf_", "de_dust2"));
-        assert!(!super::is_surf_map("", "surf_x"));
-        assert!(!super::is_surf_map("surf_", "kz_surf_x"));
+        let s = |prefixes: &str| Settings { auto_map_prefixes: prefixes.into(), ..Settings::default() };
+        assert!(s("surf_").is_surf_map("surf_beginner"));
+        assert!(s("surf_").is_surf_map("workshop/123/SURF_kitsune"));
+        assert!(s("bhop_, surf_").is_surf_map("surf_x"));
+        assert!(!s("surf_").is_surf_map("de_dust2"));
+        assert!(!s("").is_surf_map("surf_x"));
+        assert!(!s("surf_").is_surf_map("kz_surf_x"));
     }
 }

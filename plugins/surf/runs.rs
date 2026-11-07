@@ -4,10 +4,11 @@
 
 use csrs::prelude::*;
 
-use csrs::timer::{self, Effect, Finish, Run, StageBest, Submitted, Time, Track, ZoneEvent, ZoneKind, game};
+use csrs::timer::{Effect, Finish, Run, StageBest, Submitted, Track, ZoneEvent, ZoneKind, course, game};
 
 use crate::config::{self, Settings};
-use crate::util::{self, colored_diff, time3, track_name};
+use crate::hud;
+use crate::util::{colored_diff, time3, track_name};
 use crate::world::{self, STYLE};
 
 const K_RUN: &str = "run";
@@ -17,7 +18,9 @@ pub fn run_of(p: Player) -> Run {
 }
 
 pub fn save_run(p: Player, r: &Run) {
-    let _ = p.data().set(K_RUN, r);
+    if let Err(e) = p.data().set(K_RUN, r) {
+        warn!("surf: saving a run: {}", e.message());
+    }
 }
 
 /// Stops a player's timer.
@@ -37,18 +40,13 @@ pub fn reset_all(ctx: &Ctx) {
     world::with(ctx, |w| w.tracker.clear());
 }
 
-/// The server tick, as the runs count it.
-pub fn now(ctx: &Ctx) -> i64 {
-    ctx.tick() as i64
-}
-
 /// One zone event for one player.
 pub fn zone_event(ctx: &Ctx, p: Player, ev: ZoneEvent) {
-    if !world::active() || p.is_bot() || !p.is_connected() {
+    if !world::active(ctx) || p.is_bot() || !p.is_connected() {
         return;
     }
     let mut r = run_of(p);
-    let Some(effect) = r.handle(ev, now(ctx)) else { return };
+    let Some(effect) = r.handle(ev, ctx.tick() as i64) else { return };
     save_run(p, &r);
     on_effect(ctx, p, &r, effect);
 }
@@ -57,7 +55,7 @@ pub fn zone_event(ctx: &Ctx, p: Player, ev: ZoneEvent) {
 /// teleport there: the trigger may not fire again if they were already in it).
 pub fn place_in_start(ctx: &Ctx, p: Player, track: Track) {
     let mut r = run_of(p);
-    r.handle(ZoneEvent::Enter(ZoneKind::Start(track)), now(ctx));
+    r.handle(ZoneEvent::Enter(ZoneKind::Start(track)), ctx.tick() as i64);
     save_run(p, &r);
 }
 
@@ -67,7 +65,7 @@ fn on_effect(ctx: &Ctx, p: Player, r: &Run, effect: Effect) {
         Effect::EnteredStart { track, .. } => {
             // The HUD shows this track's best times from now on (it never reads the store itself).
             world::with(ctx, |w| {
-                w.times(ctx, track);
+                world::times(ctx, w, track);
             });
         }
         Effect::Started { .. } => {
@@ -78,19 +76,19 @@ fn on_effect(ctx: &Ctx, p: Player, r: &Run, effect: Effect) {
                 stage_time(ctx, &cfg, p, prev_stage, segment);
             }
             let (pb, wr) = world::with(ctx, |w| {
-                let t = w.times(ctx, Track::Main);
+                let t = world::times(ctx, w, Track::Main);
                 (t.pb(p.steamid()).and_then(|(_, x)| x.stage_split(stage)), t.record().and_then(|x| x.stage_split(stage)))
             });
             let vs = versus(ctx, p, at, pb, wr);
-            util::tell(ctx, p, "run_stage", &[("stage", &stage.to_string()), ("time", &time3(at)), ("vs", &vs)]);
+            ctx.tell(p, "run_stage", &[("stage", &stage.to_string()), ("time", &time3(at)), ("vs", &vs)]);
         }
         Effect::Checkpoint { number, at } => {
             let (pb, wr) = world::with(ctx, |w| {
-                let t = w.times(ctx, r.track);
+                let t = world::times(ctx, w, r.track);
                 (t.pb(p.steamid()).and_then(|(_, x)| x.split(number)), t.record().and_then(|x| x.split(number)))
             });
             let vs = versus(ctx, p, at, pb, wr);
-            util::tell(ctx, p, "run_checkpoint", &[("n", &number.to_string()), ("time", &time3(at)), ("vs", &vs)]);
+            ctx.tell(p, "run_checkpoint", &[("n", &number.to_string()), ("time", &time3(at)), ("vs", &vs)]);
         }
         Effect::Finished(f) => {
             // The last stage of a staged course is a stage time too.
@@ -132,34 +130,24 @@ fn stage_time(ctx: &Ctx, cfg: &Settings, p: Player, stage: u32, ms: u64) {
         };
         ctx.t(Some(q), "rec_stage", &[("name", &name), ("stage", &stage_s), ("time", &time3(ms)), ("beat", &beat)])
     };
-    if cfg.announce_records {
-        util::announce_with(ctx, None, line);
-    } else {
-        p.print_chat(line(p));
-    }
+    course::announce_or_tell(ctx, p, cfg.announce_records, line);
 }
 
 /// A finished run: the player's time goes in the table; chat, records, event.
 fn finish(ctx: &Ctx, cfg: &Settings, p: Player, f: &Finish) {
     let (track, time) = (f.track, f.ms);
     if time < cfg.min_run_ms {
-        util::tell(ctx, p, "run_too_fast", &[("time", &time3(time))]);
+        ctx.tell(p, "run_too_fast", &[("time", &time3(time))]);
         return;
     }
     let name = p.name();
-    let entry = Time::from_finish(f, p.steamid(), &name, timer::unix_now());
-    let keep = cfg.keep_times as usize;
-    let sub = world::with(ctx, |w| {
-        let s = w.times(ctx, track).submit(entry, keep);
-        // Only an improved time changes what is saved (the count is kept in memory until then).
-        if s.improved {
-            w.save_times(ctx, track);
-        }
-        s
-    });
-    announce_finish(ctx, cfg, p, &name, track, time, &sub);
+    let Some(sub) = world::with(ctx, |w| w.submit(ctx, p, f, STYLE, cfg.keep_times as usize)) else { return };
+    course::announce_or_tell(ctx, p, cfg.announce_finishes, |q| finish_line(ctx, q, &name, track, time, &sub));
     if sub.new_record {
-        announce_record(ctx, cfg, p, &name, track, time, &sub);
+        course::announce_or_tell(ctx, p, cfg.announce_records, |q| record_line(ctx, q, &name, track, time, &sub));
+        if cfg.publish_records {
+            course::publish_record(ctx, &record_event(&ctx.map_name(), track, p.steamid(), &name, time, &sub));
+        }
     }
 }
 
@@ -177,14 +165,6 @@ pub fn finish_line(ctx: &Ctx, q: Player, name: &str, track: Track, time: u64, su
     )
 }
 
-fn announce_finish(ctx: &Ctx, cfg: &Settings, p: Player, name: &str, track: Track, time: u64, sub: &Submitted) {
-    if cfg.announce_finishes {
-        util::announce_with(ctx, None, |q| finish_line(ctx, q, name, track, time, sub));
-    } else {
-        p.print_chat(finish_line(ctx, p, name, track, time, sub));
-    }
-}
-
 /// The record line for one reader.
 pub fn record_line(ctx: &Ctx, q: Player, name: &str, track: Track, time: u64, sub: &Submitted) -> String {
     let beat = match &sub.previous_record {
@@ -192,20 +172,6 @@ pub fn record_line(ctx: &Ctx, q: Player, name: &str, track: Track, time: u64, su
         _ => ctx.t(Some(q), "rec_map_first", &[]),
     };
     ctx.t(Some(q), "rec_map", &[("name", name), ("track", &track_name(ctx, Some(q), track)), ("time", &time3(time)), ("beat", &beat)])
-}
-
-fn announce_record(ctx: &Ctx, cfg: &Settings, p: Player, name: &str, track: Track, time: u64, sub: &Submitted) {
-    if cfg.announce_records {
-        util::announce_with(ctx, None, |q| record_line(ctx, q, name, track, time, sub));
-    } else {
-        p.print_chat(record_line(ctx, p, name, track, time, sub));
-    }
-    if cfg.publish_records {
-        let body = record_event(&ctx.map_name(), track, p.steamid(), name, time, sub);
-        if let Err(e) = ctx.events().publish("record", &body) {
-            warn!("surf: publishing the record: {}", e.message());
-        }
-    }
 }
 
 /// The body of `surf.record`.
@@ -230,7 +196,7 @@ pub fn record_event(map: &str, track: Track, steamid: u64, name: &str, time: u64
 
 /// A zone trigger was touched (`enter`) or left.
 fn trigger(ctx: &Ctx, out: &Output, enter: bool) -> HookResult {
-    if !world::active() {
+    if !world::active(ctx) {
         return HookResult::Continue;
     }
     if let Some((p, kind)) = world::with(ctx, |w| game::output_zone(out, |n| w.zones.entity_kind(n))) {
@@ -252,16 +218,12 @@ fn trigger_left(ctx: &mut Ctx, out: Output) -> HookResult {
 /// Drawn zones: player positions against the boxes (only maps that have some).
 #[handler]
 fn tick_zones(ctx: &mut Ctx) {
-    if !world::active() {
+    if !world::active(ctx) {
         return;
     }
     let players: Vec<Player> = ctx.players().filter(|p| !p.is_bot()).collect();
-    let events: Vec<(Player, Vec<ZoneEvent>)> = world::with(ctx, |w| {
-        if w.zones.boxes.is_empty() {
-            return Vec::new();
-        }
-        players.iter().map(|p| (*p, w.tracker.update(p.slot, game::position(*p), &w.zones.boxes))).filter(|(_, e)| !e.is_empty()).collect()
-    });
+    let events: Vec<(Player, Vec<ZoneEvent>)> =
+        world::with(ctx, |w| players.iter().map(|p| (*p, w.box_events(p.slot, game::position(*p)))).filter(|(_, e)| !e.is_empty()).collect());
     for (p, evs) in events {
         for ev in evs {
             zone_event(ctx, p, ev);
@@ -287,10 +249,8 @@ fn run_player_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) {
 
 #[on_player_disconnect]
 fn run_player_left(ctx: &mut Ctx, p: Player) {
-    world::with(ctx, |w| {
-        w.tracker.forget(p.slot);
-        w.hud_last.remove(&p.slot);
-    });
+    world::with(ctx, |w| w.tracker.forget(p.slot));
+    hud::forget(p);
 }
 
 // ---------------------------------------------------------------------------
@@ -301,7 +261,7 @@ fn run_player_left(ctx: &mut Ctx, p: Player) {
 /// the start state; anything else stops the timer.
 pub fn send_to(ctx: &Ctx, p: Player, kind: ZoneKind) -> std::result::Result<(), String> {
     if game::live_pawn(p).is_none() {
-        return Err(util::tr(ctx, "err_dead", &[]));
+        return Err(ctx.tr("err_dead", &[]));
     }
     let spot = world::with(ctx, |w| {
         w.ensure_scanned(ctx);
@@ -316,10 +276,10 @@ pub fn send_to(ctx: &Ctx, p: Player, kind: ZoneKind) -> std::result::Result<(), 
             reset(p);
             return Ok(());
         }
-        return Err(util::tr(ctx, "err_no_zone", &[]));
+        return Err(ctx.tr("err_no_zone", &[]));
     };
     if !game::teleport(p, pos, ang) {
-        return Err(util::tr(ctx, "err_dead", &[]));
+        return Err(ctx.tr("err_dead", &[]));
     }
     world::with(ctx, |w| w.tracker.forget(p.slot));
     match kind {
