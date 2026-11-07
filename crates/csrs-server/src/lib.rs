@@ -57,6 +57,10 @@ fn bind_unix(path: &std::path::Path) -> Result<UnixListener, String> {
 
 /// Set to let the supervisor (and so the game) run as root.
 pub const ENV_ALLOW_ROOT: &str = "CSRS_ALLOW_ROOT";
+/// Set to put the game's console on stdout and read commands from stdin (a container panel).
+pub const ENV_CONSOLE_STDIO: &str = "CSRS_CONSOLE_STDIO";
+/// The server home when `--home` isn't given.
+pub const ENV_HOME: &str = "CSRS_HOME";
 
 /// `csrs server run`: the supervisor, in the foreground.
 pub fn run(home: Home) -> Result<(), String> {
@@ -138,7 +142,7 @@ pub fn run(home: Home) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     // In a container panel (Pterodactyl): the game's console on stdout, commands from stdin.
-    if std::env::var_os("CSRS_CONSOLE_STDIO").is_some() {
+    if std::env::var_os(ENV_CONSOLE_STDIO).is_some() {
         let shc = sh.clone();
         std::thread::Builder::new()
             .name("stdio-out".into())

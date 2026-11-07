@@ -25,6 +25,10 @@ use csrs_util::time::unix_secs as unix_now;
 /// How long the checks after an update or upgrade may take.
 const CHECKS_TIMEOUT: Duration = Duration::from_secs(900);
 
+/// How long past `max_wait` the other instances on the install get to stop
+/// before an update (for their notices and the stop itself).
+const PEER_STOP_SLACK: Duration = Duration::from_secs(900);
+
 fn checks_deadline() -> Instant {
     Instant::now() + CHECKS_TIMEOUT
 }
@@ -400,7 +404,7 @@ pub(super) fn update_install(home: &Home, validate: bool, sh: &Shared, from: &st
     }
     // Every other instance on the install must be stopped before files change.
     // `max_wait` off: wait for them as long as it takes.
-    let limit = duration(&home.cfg.updates.cs2.max_wait).map(|d| d + Duration::from_secs(900));
+    let limit = duration(&home.cfg.updates.cs2.max_wait).map(|d| d + PEER_STOP_SLACK);
     let start = Instant::now();
     loop {
         let running: Vec<String> = peers

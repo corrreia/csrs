@@ -102,10 +102,10 @@ impl Sup {
                 None
             }
             Req::Rollback { by } => match self.roll_back(&format!("asked by {by}"), false) {
-                Ok((v, from)) => {
-                    let _ = self.plan(NoticeKind::Upgrade, When::Now, None, &format!("rollback to csrs {v}"), &by, StartReason::Upgrade { package: "csrs".into(), from, to: v.clone() });
-                    ok(format!("rolled back to {v}"))
-                }
+                Ok((v, from)) => match self.plan(NoticeKind::Upgrade, When::Now, None, &format!("rollback to csrs {v}"), &by, StartReason::Upgrade { package: "csrs".into(), from, to: v.clone() }) {
+                    Ok(()) => ok(format!("rolled back to {v}; the server restarts with it")),
+                    Err(e) => ok(format!("rolled back to {v}; the next start uses it ({e})")),
+                },
                 Err(e) => bad(400, e),
             },
             Req::Hold { id, by, reason } => {
@@ -178,6 +178,7 @@ impl Sup {
                 self.builds.request(&key);
                 ok(format!("building '{key}'"))
             }
+            Req::Backup if !self.home().cfg.backups.enabled => bad(409, "backups are off ([backups] enabled = false)".into()),
             Req::Backup => {
                 self.backup();
                 ok("backing up".into())
@@ -257,6 +258,17 @@ mod tests {
         assert!(answer["message"].as_str().unwrap().contains("updating CS2"), "the answer says what it waits for: {answer}");
         sup.on_update_done(Ok(()), "1".into());
         assert!(!matches!(sup.run, Run::Stopped(_)) && !sup.saved.stopped, "started: {}", sup.state_text());
+        std::fs::remove_dir_all(&sup.home().root).ok();
+    }
+
+    #[test]
+    fn a_backup_is_refused_when_backups_are_off() {
+        let mut home = crate::home::temp_home("backup-off");
+        home.cfg.backups.enabled = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut sup = Sup::new(std::sync::Arc::new(super::super::Shared::new(home, tx, String::new())), rx);
+        let (reply, _rx) = std::sync::mpsc::channel();
+        assert_eq!(sup.on_req(Req::Backup, &reply).unwrap().0, 409);
         std::fs::remove_dir_all(&sup.home().root).ok();
     }
 

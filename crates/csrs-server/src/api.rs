@@ -252,7 +252,11 @@ pub fn builds(sh: &Arc<Shared>, _: &Call) -> Reply {
     ask(sh, Req::Builds)
 }
 pub fn build(sh: &Arc<Shared>, c: &Call) -> Reply {
-    ask(sh, Req::Build { key: c.s("key") })
+    let key = c.s("key");
+    if csrs_build::plugin::discover(&sh.home.plugins()).is_ok_and(|found| !found.contains_key(&key)) {
+        return Reply::Json(404, json!({"ok": false, "message": format!("no plugin '{key}' in plugins/")}));
+    }
+    ask(sh, Req::Build { key })
 }
 pub fn extensions(sh: &Arc<Shared>, _: &Call) -> Reply {
     ask(sh, Req::Extensions)
@@ -426,6 +430,18 @@ mod tests {
     }
 
     /// A typo in `when` or a broken body is refused, never taken as "restart now".
+    #[test]
+    fn building_an_unknown_plugin_is_refused() {
+        let sh = shared();
+        let admin = Caller::admin("admin");
+        let build = |key: &str| status(route(&sh, request("POST", "/api/supervisor/plugins/build", &format!(r#"{{"key": "{key}"}}"#)), admin.clone()));
+        assert_eq!(build("nope"), 404);
+        std::fs::create_dir_all(sh.home.plugins()).unwrap();
+        std::fs::write(sh.home.plugins().join("hello.rs"), "").unwrap();
+        assert_eq!(build("hello"), 503, "found: on to the main loop");
+        std::fs::remove_dir_all(&sh.home.root).ok();
+    }
+
     #[test]
     fn bad_requests_are_refused_not_guessed() {
         let sh = shared();

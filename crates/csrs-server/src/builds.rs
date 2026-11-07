@@ -467,10 +467,11 @@ fn worker(home: Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender
                 continue;
             }
             settling.remove(key);
-            forced.remove(key);
             seen.insert(key.clone(), (path.clone(), *kind, fp));
             todo.push((key.clone(), path.clone(), *kind));
         }
+        // What's left wasn't found: don't look for it every second.
+        forced.clear();
         let gone: Vec<String> = seen.keys().filter(|k| !found.contains_key(*k)).cloned().collect();
         for k in gone {
             seen.remove(&k);

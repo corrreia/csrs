@@ -1,6 +1,6 @@
 """tools/fix_sdk_manifests.py on copies of the SDK crates' manifests (the
 crates `make package` ships: SDK_CRATES in the Makefile)."""
-import pathlib, re, subprocess, sys, tempfile, unittest
+import pathlib, re, subprocess, sys, tempfile, tomllib, unittest
 
 TOOLS = pathlib.Path(__file__).resolve().parent
 REPO = TOOLS.parent
@@ -26,6 +26,17 @@ class FixSdkManifests(unittest.TestCase):
         for name, text in out.items():
             self.assertNotRegex(text, r"workspace\s*=\s*true", name)
             self.assertRegex(text, r'(?m)^version = "\d', name)
+
+    def test_the_sdk_crates_ship_their_path_dependencies(self):
+        crates = sdk_crates()
+        for c in crates:
+            manifest = tomllib.loads((REPO / "crates" / c / "Cargo.toml").read_text())
+            tables = [manifest.get("dependencies", {}), manifest.get("build-dependencies", {})]
+            tables += [t.get("dependencies", {}) for t in manifest.get("target", {}).values()]
+            for deps in tables:
+                for name, dep in deps.items():
+                    if isinstance(dep, dict) and "path" in dep:
+                        self.assertIn(pathlib.PurePath(dep["path"]).name, crates, f"{c} depends on {name}: add it to SDK_CRATES in the Makefile")
 
     def test_another_inherited_key_fails(self):
         code, err, _ = self.run_on({"x": '[package]\nversion.workspace = true\n[dependencies]\nserde = { workspace = true }\n'})

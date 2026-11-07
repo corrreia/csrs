@@ -45,12 +45,8 @@ pub fn newest_report(logs: &Path, since: u64) -> Option<Report> {
     }
     let (_, path) = best?;
     let text = std::fs::read_to_string(&path).ok()?;
-    Some(parse_report(&path, &text))
-}
-
-pub fn parse_report(path: &Path, text: &str) -> Report {
-    let s = crash::parse(text);
-    Report { path: path.to_path_buf(), signal: s.signal, plugin: s.plugin }
+    let s = crash::parse(&text);
+    Some(Report { path, signal: s.signal, plugin: s.plugin })
 }
 
 /// `addr2line` over a report's frames from our own libraries; appended to the
@@ -197,12 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn report_parsing() {
-        let text = format!("{}\n\n{}  SIGSEGV (invalid memory access)\n{} 0x0\n{} match\n\n{}\n", crash::TITLE, crash::SIGNAL, crash::ADDRESS, crash::PLUGIN, crash::BACKTRACE);
-        let r = parse_report(Path::new("/x/crash-1.txt"), &text);
-        assert_eq!((r.signal.as_str(), r.plugin.as_str()), ("SIGSEGV (invalid memory access)", "match"));
-        let r = parse_report(Path::new("x"), &format!("{} {}\n", crash::PLUGIN, crash::NO_PLUGIN));
-        assert_eq!(r.plugin, "");
+    fn the_newest_report_is_read_and_old_ones_pruned() {
         let dir = crate::home::temp_dir("crashes");
         std::fs::write(dir.join(crash::file_name(100)), format!("{} old\n", crash::PLUGIN)).unwrap();
         std::fs::write(dir.join(crash::file_name(200)), format!("{} new\n", crash::PLUGIN)).unwrap();
