@@ -170,6 +170,14 @@ pub struct Choice {
     pub image: String,
 }
 
+/// An id as a name, for a title nobody gave: `map_vote` -> "Map vote"
+/// (actions, groups, sections, folders).
+pub fn label(id: &str) -> String {
+    let s = id.replace(['_', '-'], " ");
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ParamSpec {
@@ -341,6 +349,13 @@ pub struct Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels() {
+        assert_eq!(label("map_vote"), "Map vote");
+        assert_eq!(label("quick-play"), "Quick play");
+        assert_eq!(label(""), "");
+    }
 
     #[test]
     fn slot_arguments() {

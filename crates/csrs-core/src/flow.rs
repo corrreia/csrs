@@ -102,7 +102,7 @@ fn title_of(spec: &ActionSpec) -> String {
     if spec.group.is_empty() {
         String::new()
     } else if spec.group_title.is_empty() {
-        actions::label(&spec.group)
+        csrs_abi::actions::label(&spec.group)
     } else {
         spec.group_title.clone()
     }
@@ -236,7 +236,7 @@ fn draw_group(slot: i32, plugin: &str, group: &str, page: usize) {
     let specs: Vec<ActionSpec> = actions::visible(plugin, slot, SURFACE_UI).into_iter().filter(|s| s.group == group).collect();
     let l = lang::of(slot);
     let name = plugin_name(plugin);
-    let label = specs.first().map(title_of).unwrap_or_else(|| actions::label(group));
+    let label = specs.first().map(title_of).unwrap_or_else(|| csrs_abi::actions::label(group));
     let mut w = frame(&label, crumb(&l, &[&name, &label]));
     let (rows, page, pages) = paged(&specs, page, ROWS_PER_PAGE);
     w.rows = rows.iter().map(|s| action_row(plugin, s, Vec::new())).collect();

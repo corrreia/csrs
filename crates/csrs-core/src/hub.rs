@@ -325,7 +325,7 @@ impl MenuConfig {
         for s in &mut c.section {
             s.id = s.id.trim().to_ascii_lowercase();
             if s.title.is_empty() {
-                s.title = actions::label(&s.id);
+                s.title = csrs_abi::actions::label(&s.id);
             }
         }
         if c.section.is_empty() {
@@ -349,7 +349,7 @@ impl MenuConfig {
 
     /// A section's name for a player: the owner's, or the built-in one in the player's language.
     fn title(&self, section: &str, l: &crate::lang::Lang) -> String {
-        let title = self.section.iter().find(|s| s.id == section).map(|s| s.title.clone()).unwrap_or_else(|| actions::label(section));
+        let title = self.section.iter().find(|s| s.id == section).map(|s| s.title.clone()).unwrap_or_else(|| csrs_abi::actions::label(section));
         // Files written before the titles were translated carry the built-in English ones.
         let built_in = MenuConfig::default().section.into_iter().any(|s| s.id == section && s.title == title);
         if built_in { l.t(&format!("section_{section}")) } else { title }
@@ -661,7 +661,7 @@ fn fold(mut all: Vec<Entry>, title: impl Fn(&str) -> String) -> Vec<Entry> {
 fn folder_title(l: &crate::lang::Lang, name: &str) -> String {
     let key = format!("folder_{name}");
     let t = l.t(&key);
-    if t == key { actions::label(name) } else { t }
+    if t == key { csrs_abi::actions::label(name) } else { t }
 }
 
 fn folded(slot: i32, all: Vec<Entry>) -> Vec<Entry> {

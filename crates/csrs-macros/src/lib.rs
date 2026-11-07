@@ -597,11 +597,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
     let name = opts.name.clone().unwrap_or_else(|| fname.to_string());
     let docs = doc_lines(&func.attrs);
     let summary = opts.summary.clone().unwrap_or_else(|| docs.iter().take_while(|l| !l.is_empty()).cloned().collect::<Vec<_>>().join(" "));
-    let title = opts.title.clone().unwrap_or_else(|| {
-        let s = name.replace('_', " ");
-        let mut c = s.chars();
-        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-    });
+    let title = opts.title.clone().unwrap_or_else(|| csrs_abi::actions::label(&name));
 
     let mut params = Vec::new();
     let mut first = true;
