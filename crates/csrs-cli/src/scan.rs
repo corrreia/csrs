@@ -7,48 +7,15 @@ use std::path::Path;
 
 use csrs_build::plugin::{SourceKind, rust_files};
 
-/// (code pattern, capability, what to call it in messages)
-const PATTERNS: &[(&str, &str, &str)] = &[
-    (".server_command(", "server_commands", "ctx.server_command"),
-    ("cfgfile::exec(", "server_commands", "csrs::cfgfile::exec"),
-    // SDK helpers that need a capability of the plugin calling them.
-    ("weapons::give(", "client_commands", "csrs::weapons::give (selects a weapon slot)"),
-    ("weapons::select(", "client_commands", "csrs::weapons::select"),
-    ("show_markers(", "entities", "csrs::spawns::show_markers"),
-    ("Markers::new(", "entities", "csrs::spawns::Markers"),
-    ("grenades::spawn(", "entities", "csrs::grenades::spawn (the flashbang fallback)"),
-    (".run_command(", "server_commands", "Player::run_command"),
-    (".client_command(", "client_commands", "Player::client_command"),
-    (".play_sound(", "client_commands", "Player::play_sound"),
-    (".kick(", "kick", "Player::kick"),
-    (".set_convar(", "convars", "ctx.set_convar (not needed for the plugin's own convars)"),
-    (".replicate_convar(", "convars", "Player::replicate_convar"),
-    (".create_entity(", "entities", "ctx.create_entity"),
-    ("Entity::create(", "entities", "Entity::create"),
-    (".accept_input(", "entities", "Entity::accept_input"),
-    (".spawn()", "entities", "Entity::spawn"),
-    (".spawn_kv(", "entities", "Entity::spawn_kv"),
-    (".send_usermessage(", "usermessages", "send_usermessage"),
-    (".set_listen(", "voice", "Player::set_listen"),
-    (".set_voice_muted(", "voice", "Player::set_voice_muted"),
-    (".set_user_group(", "permissions", "ctx.set_user_group"),
-    // Hud::get / Hud::create make the layout entity (reading with Hud::find needs nothing).
-    ("Hud::get(", "hud", "Hud::get"),
-    ("Hud::get(", "entities", "Hud::get (it creates the layout entity)"),
-    ("Hud::create(", "hud", "Hud::create"),
-    ("Hud::create(", "entities", "Hud::create (it creates the layout entity)"),
-    ("#[event_pre", "hooks", "#[event_pre]"),
-    ("#[command_listener", "hooks", "#[command_listener]"),
-    ("#[on_take_damage", "hooks", "#[on_take_damage]"),
-    ("#[entity_output", "hooks", "#[entity_output]"),
-    ("#[on_check_transmit", "hooks", "#[on_check_transmit]"),
-    ("#[on_client_usermessage", "hooks", "#[on_client_usermessage]"),
-    ("#[on_hud_click", "hooks", "#[on_hud_click]"),
-    (".server().restart(", "server", "ctx.server().restart"),
-    (".server().hold(", "server", "ctx.server().hold"),
-    (".server().release(", "server", "ctx.server().release"),
-    (".events().publish(", "events", "ctx.events().publish"),
-];
+/// The SDK's list of calls that need a capability, kept next to them in the
+/// SDK (crates/csrs/src/gated.rs, where each row's function is checked to exist).
+macro_rules! gated {
+    ($($pattern:literal => $cap:ident, $what:literal $(, $item:expr)?;)*) => {
+        /// (code pattern, capability, what to call it in messages)
+        const PATTERNS: &[(&str, &str, &str)] = &[$(($pattern, csrs_abi::manifest::$cap, $what)),*];
+    };
+}
+include!("../../csrs/src/gated.rs");
 
 /// Marks a line the check should not count (e.g. a call that is refused on purpose).
 pub const IGNORE: &str = "csrs-check: ignore";
@@ -107,6 +74,12 @@ mod tests {
         std::fs::write(&file, "fn a(ctx: &mut Ctx) { ctx.server().start(); ctx.server().hold(\"live\", \"x\"); ctx.events().publish(\"ended\", &1); }\n").unwrap();
         let caps: Vec<String> = capabilities(&file, SourceKind::SingleFile).into_iter().map(|(c, _)| c).collect();
         assert_eq!(caps, ["server", "events"], "reading why it started needs nothing");
+        // Calls the old hand-kept list missed: from the SDK's own list (gated.rs) now.
+        for code in ["fn a(e: Entity) { e.spawn_with(&[]); }", "fn b(ctx: &mut Ctx, t: Throw) { grenades::flash_entity(ctx, &t); }"] {
+            std::fs::write(&file, code).unwrap();
+            let caps: Vec<String> = capabilities(&file, SourceKind::SingleFile).into_iter().map(|(c, _)| c).collect();
+            assert_eq!(caps, ["entities"], "{code}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
         for (_, cap, _) in PATTERNS {
             assert!(csrs_abi::manifest::capability(cap).is_some(), "{cap}");

@@ -6,6 +6,7 @@
 action_unavailable = "'{action}' is not available here"
 action_denied = "you don't have access to '{action}' (needs {permission})"
 action_mode_busy = "{mode} is in progress and can't be stopped now."
+action_mode_running = "{mode} is running: start this from the menu, which asks before stopping it."
 
 # Round types
 round_pistol = "Pistol round"

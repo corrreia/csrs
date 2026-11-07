@@ -433,6 +433,22 @@ pub(crate) fn warn_failed<T>(what: &str, r: crate::Result<T>) {
     }
 }
 
+/// The SDK calls that need a capability: `gated.rs` (also read by `csrs check`).
+macro_rules! gated {
+    ($($pattern:literal => $cap:ident, $what:literal $(, $item:expr)?;)*) => {
+        /// (code pattern, capability, what to call it in messages).
+        pub const GATED_CALLS: &[(&str, &str, &str)] = &[$(($pattern, csrs_abi::manifest::$cap, $what)),*];
+
+        /// Every row's SDK item still exists with that use.
+        #[allow(dead_code, clippy::let_underscore_untyped)]
+        fn gated_items_exist() {
+            use crate::{Ctx, Player};
+            $($(let _ = $item;)?)*
+        }
+    };
+}
+include!("gated.rs");
+
 pub fn read_bytes(f: impl FnOnce(Sink, *mut c_void) -> bool) -> Option<Vec<u8>> {
     let mut v: Vec<u8> = Vec::new();
     f(sink_vec, &mut v as *mut Vec<u8> as *mut c_void).then_some(v)

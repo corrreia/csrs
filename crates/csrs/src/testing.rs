@@ -2064,8 +2064,7 @@ mod helper_tests {
         assert_eq!(t.command(p, "run_in_place test_start_mode"), ["true [started]"]);
         t.mock_export("other", "mode_active", |_: ()| true);
         t.mock_export("other", "mode_busy", |_: ()| false);
-        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["false []"], "csrs asks first");
-        assert_eq!(t.ran_commands(), [(p.slot, "test_start_mode".to_string())]);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["false [other is running: start this from the menu, which asks before stopping it.]"], "csrs asks first, in the menu");
         t.mock_export("other", "mode_busy", |_: ()| true);
         t.advance(0.1);
         assert_eq!(t.command(p, "run_in_place test_start_mode"), ["false [other is in progress and can't be stopped now.]"]);

@@ -6,6 +6,7 @@
 action_unavailable = "'{action}' não está disponível aqui"
 action_denied = "não tens acesso a '{action}' (precisa de {permission})"
 action_mode_busy = "{mode} está a decorrer e não pode ser parado agora."
+action_mode_running = "{mode} está a decorrer: começa isto pelo menu, que pergunta antes de o parar."
 
 # Tipos de ronda
 round_pistol = "Ronda de pistolas"

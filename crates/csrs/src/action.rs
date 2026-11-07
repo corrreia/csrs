@@ -575,8 +575,8 @@ pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
 /// buttons should do what the action does.
 ///
 /// An action that starts a game mode while another mode is running goes to
-/// csrs instead, which asks first (the form for a player with the UI, the
-/// command otherwise); the outcome is then a failure without a message.
+/// csrs instead, which asks first in the action's form (the outcome is then a
+/// failure without a message); without the UI it is refused, pointing at the menu.
 pub fn run_action(ctx: &mut Ctx, action: &str, args: &[&str]) -> Outcome {
     let player = ctx.caller().player();
     let surface = if player.is_some() { wire::SURFACE_UI } else { wire::SURFACE_CONSOLE };
@@ -590,9 +590,14 @@ pub fn run_action(ctx: &mut Ctx, action: &str, args: &[&str]) -> Outcome {
             if let Some(other) = crate::modes::busy(ctx, &me) {
                 return Outcome::err(ctx.tr("action_mode_busy", &[("mode", &plugin_title(ctx, &other))]));
             }
-            if crate::modes::active(ctx, &me).is_some() {
-                ask_csrs(ctx, player, action, args);
-                return Outcome::err("");
+            if let Some(other) = crate::modes::active(ctx, &me) {
+                if let Some(p) = player
+                    && crate::ui::enabled(p)
+                    && crate::ui::start_action(p, action, args)
+                {
+                    return Outcome::err("");
+                }
+                return Outcome::err(ctx.tr("action_mode_running", &[("mode", &plugin_title(ctx, &other))]));
             }
         }
     }
@@ -614,24 +619,6 @@ pub(crate) fn run_permitted(ctx: &mut Ctx, action: &str, args: &[&str], surface:
 /// A plugin's display name (its key if it has none).
 fn plugin_title(ctx: &Ctx, key: &str) -> String {
     ctx.plugins().into_iter().find(|p| p.key == key).map(|p| p.name).filter(|n| !n.is_empty()).unwrap_or_else(|| key.to_string())
-}
-
-/// Hands a run to csrs, which applies its own gates (and asks before
-/// replacing a running mode): the action's form for a player with the UI,
-/// the command otherwise (on the next frame).
-fn ask_csrs(ctx: &Ctx, player: Option<Player>, action: &str, args: &[&str]) {
-    if let Some(p) = player
-        && crate::ui::enabled(p)
-        && crate::ui::start_action(p, action, args)
-    {
-        return;
-    }
-    let quoted: Vec<String> = args.iter().map(|a| if a.is_empty() || a.contains(char::is_whitespace) { format!("\"{a}\"") } else { a.to_string() }).collect();
-    let line = std::iter::once(action.to_string()).chain(quoted).collect::<Vec<_>>().join(" ");
-    match player {
-        Some(p) => p.run_command(&line),
-        None => ctx.run_command(line),
-    }
 }
 
 pub(crate) fn run(ctx: &mut Ctx, req: RunRequest) -> wire::Outcome {
