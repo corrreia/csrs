@@ -352,7 +352,7 @@ struct DelayedThrow {
 fn throw_or_schedule(ctx: &Ctx, p: Player, t: &Throw) -> Result<()> {
     if t.delay > 0.0 {
         let job = DelayedThrow { slot: p.slot, steamid: p.steamid(), throw: t.clone() };
-        ctx.schedule_in(Duration::from_secs_f32(t.delay.min(MAX_DELAY)), "delayed_throw", &job)?;
+        ctx.schedule_in(csrs::time::delay(t.delay.min(MAX_DELAY), 0.0), "delayed_throw", &job)?;
     } else {
         rethrow_now(ctx, p, t)?;
     }

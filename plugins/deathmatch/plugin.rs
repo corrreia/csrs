@@ -549,7 +549,7 @@ fn set_up_spawned(ctx: &mut Ctx, data: (i32, u32)) -> Result<()> {
     if s.protection_secs > 0.0 {
         respawn::protect(ctx, p, s.protection_secs);
         tint(p, s.tint());
-        ctx.schedule_in(Duration::from_secs_f32(s.protection_secs), "protection_over", &(slot, n))?;
+        ctx.schedule_in(csrs::time::delay(s.protection_secs, 0.0), "protection_over", &(slot, n))?;
     }
     if !p.is_bot() && preset(ctx).choice() {
         let prefs = Prefs::load(ctx, NS, p);
@@ -652,7 +652,7 @@ fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<()> {
     session.save(ctx, K_STATS);
     if let Some(v) = victim {
         respawn::unprotect(v);
-        ctx.schedule_in(Duration::from_secs_f32(s.respawn_delay_secs.max(0.0)), "bring_back", &(v.slot, life(v)))?;
+        ctx.schedule_in(csrs::time::delay(s.respawn_delay_secs, 0.0), "bring_back", &(v.slot, life(v)))?;
         ui::render(ctx, v);
     }
     if let Some(a) = killer {
@@ -693,8 +693,8 @@ fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) -> Result<()> {
         return Ok(());
     }
     let Some(p) = ev.userid() else { return Ok(()) };
-    let delay = settings(ctx).respawn_delay_secs.max(0.5);
-    ctx.schedule_in(Duration::from_secs_f32(delay), "bring_back", &(p.slot, life(p)))?;
+    let delay = csrs::time::delay(settings(ctx).respawn_delay_secs, 0.5);
+    ctx.schedule_in(delay, "bring_back", &(p.slot, life(p)))?;
     Ok(())
 }
 

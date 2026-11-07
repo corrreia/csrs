@@ -141,7 +141,7 @@ pub fn start_veto(ctx: &Ctx) -> Outcome {
     let teams = [pick_team_name(ctx, &s, &c, 0), pick_team_name(ctx, &s, &c, 1)];
     let mut pool = series::parse_map_list(&c.map_pool.join(","));
     if pool.is_empty() {
-        pool = series::DEFAULT_POOL.iter().map(|m| m.to_string()).collect();
+        pool = maps::ACTIVE_DUTY.iter().map(|m| m.to_string()).collect();
     }
     let first = match c.veto_first.to_ascii_lowercase().as_str() {
         "team2" => 1,
@@ -462,9 +462,9 @@ fn act(ctx: &Ctx, action: Action) -> Outcome {
     match result {
         Ok(out) => {
             save(ctx, &ser);
-            let delay = config(ctx).veto_step_delay_secs.clamp(0.5, 5.0);
+            let delay = csrs::time::delay(config(ctx).veto_step_delay_secs.min(5.0), 0.5);
             let target = (ser.id.clone(), ser.step);
-            if ctx.schedule_in(Duration::from_secs_f32(delay), "veto_after_step", &target).is_err() {
+            if ctx.schedule_in(delay, "veto_after_step", &target).is_err() {
                 after_step(ctx, ser);
             }
             out

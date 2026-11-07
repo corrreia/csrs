@@ -246,7 +246,7 @@ fn ready_delay(secs: f32) -> Duration {
     if secs.is_nan() {
         return REAPPLY_DELAY;
     }
-    Duration::from_secs_f32(secs.clamp(0.0, MAX_READY_DELAY_SECS))
+    crate::time::delay(secs.min(MAX_READY_DELAY_SECS), 0.0)
 }
 
 fn schedule_ready(ctx: &Ctx, delay: Duration, handler: &str) -> crate::Result<()> {

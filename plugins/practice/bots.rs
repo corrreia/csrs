@@ -89,7 +89,7 @@ fn add_bot(ctx: &Ctx, crouch: bool, boost: bool) -> Result<String> {
     for cmd in ["bot_quota_mode normal", "bot_stop 1", "bot_freeze 1", "bot_zombie 1", add] {
         ctx.server_command(cmd);
     }
-    ctx.schedule_in(Duration::from_secs_f32(timeout), "bot_request_timeout", &id)?;
+    ctx.schedule_in(csrs::time::delay(timeout, 1.0), "bot_request_timeout", &id)?;
     Ok(ctx.tr("bot_adding", &[]))
 }
 

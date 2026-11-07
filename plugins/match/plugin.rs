@@ -197,7 +197,7 @@ impl Default for Config {
             dot_commands: true,
             max_coaches_per_team: 1,
             series_format: "off".into(),
-            map_pool: series::DEFAULT_POOL.iter().map(|m| m.to_string()).collect(),
+            map_pool: csrs::maps::ACTIVE_DUTY.iter().map(|m| m.to_string()).collect(),
             veto_first: "team1".into(),
             side_type: "standard".into(),
             series_clinch: true,
