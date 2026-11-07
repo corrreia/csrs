@@ -89,7 +89,7 @@ Then check `csrs server status`, `logs`, `crashes` and `plugins`;
 `tools/uitest.py` runs the end-to-end menu checks.
 
 - Unit-test pure logic next to it. Shim functions don't link in test
-  binaries, so pass values in (like `hub::fold_modes` takes its title)
+  binaries, so pass values in (like `hub::fold` takes its folder titles)
   instead of calling the shim from tested code.
 - A regression test must fail on the old code. When a test only simulated a
   path (for example `cr_uiclick` once skipped the real click entry point),

@@ -45,12 +45,8 @@ pub fn newest_report(logs: &Path, since: u64) -> Option<Report> {
     }
     let (_, path) = best?;
     let text = std::fs::read_to_string(&path).ok()?;
-    Some(parse_report(&path, &text))
-}
-
-pub fn parse_report(path: &Path, text: &str) -> Report {
-    let s = crash::parse(text);
-    Report { path: path.to_path_buf(), signal: s.signal, plugin: s.plugin }
+    let s = crash::parse(&text);
+    Some(Report { path, signal: s.signal, plugin: s.plugin })
 }
 
 /// `addr2line` over a report's frames from our own libraries; appended to the
@@ -191,12 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn report_parsing() {
-        let text = "csrs crash report\n\nsignal:  SIGSEGV (invalid memory access)\naddress: 0x0\nplugin running on this thread: match\n\nbacktrace (...):\n";
-        let r = parse_report(Path::new("/x/crash-1.txt"), text);
-        assert_eq!((r.signal.as_str(), r.plugin.as_str()), ("SIGSEGV (invalid memory access)", "match"));
-        let r = parse_report(Path::new("x"), "plugin running on this thread: none (the core, the game, or a plugin's own thread)\n");
-        assert_eq!(r.plugin, "");
+    fn the_newest_report_is_read_and_old_ones_pruned() {
         let dir = crate::home::temp_dir("crashes");
         std::fs::write(dir.join("crash-100.txt"), "plugin running on this thread: old\n").unwrap();
         std::fs::write(dir.join("crash-200.txt"), "plugin running on this thread: new\n").unwrap();
