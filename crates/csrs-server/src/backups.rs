@@ -33,7 +33,7 @@ pub fn sources(home: &Home) -> Vec<(String, PathBuf)> {
             out.push((backup::store(&key), inst.plugin_store(&key, None)));
         }
     }
-    if let Ok(rd) = std::fs::read_dir(inst.configs().join("plugins")) {
+    if let Ok(rd) = std::fs::read_dir(inst.plugin_configs()) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if let Some(key) = name.strip_suffix(".toml") {

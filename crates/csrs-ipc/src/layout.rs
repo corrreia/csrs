@@ -63,8 +63,12 @@ impl Instance {
     pub fn plugin_config(&self, key: &str, folder: Option<&Path>) -> PathBuf {
         match folder {
             Some(dir) => dir.join(PLUGIN_CONFIG),
-            None => self.configs().join("plugins").join(format!("{key}.toml")),
+            None => self.plugin_configs().join(format!("{key}.toml")),
         }
+    }
+    /// The settings of the plugins that aren't folders (`<key>.toml`).
+    pub fn plugin_configs(&self) -> PathBuf {
+        self.configs().join("plugins")
     }
 }
 
