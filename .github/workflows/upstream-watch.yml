@@ -91,7 +91,7 @@ jobs:
                `gh issue close ${{ matrix.issue }} --reason "not planned"`.
             2. A change you can make and test here: on a new branch `upstream/issue-${{ matrix.issue }}`
                from main, make the smallest change that fits the repository's conventions (default
-               versions: crates/csrs-server/src/config.rs and docs/server-admin.md; gamedata:
+               versions: crates/csrs-server/pinned.toml and docs/server-admin.md; gamedata:
                gamedata/gamedata.json or plugins/inventory/gamedata.json; Inventory Simulator fixes:
                ported into plugins/inventory). Run `cargo test --workspace`, and for a plugin
                `cargo build -p csrs-cli && target/debug/csrs check plugins/<name>` and `csrs test`.

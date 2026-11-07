@@ -9,7 +9,14 @@ if [ -n "$SERVER_PORT" ] && ! grep -q "^port = $SERVER_PORT\$" "$H/csrs.toml"; t
 fi
 if [ -n "$CSRS_API_TOKEN" ]; then
   printf '%s' "$CSRS_API_TOKEN" > "$H/secrets/api" && chmod 600 "$H/secrets/api"
-  grep -q '^\[api\]' "$H/csrs.toml" || printf '\n[api]\nbind = "0.0.0.0:27080"\ntoken = "api"\n' >> "$H/csrs.toml"
+  api_token=$(sed -n '/^\[api\]/,/^\[/p' "$H/csrs.toml" | grep '^token *=' || true)
+  if ! grep -q '^\[api\]' "$H/csrs.toml"; then
+    printf '\n[api]\nbind = "0.0.0.0:27080"\ntoken = "api"\n' >> "$H/csrs.toml"
+  elif [ -z "$api_token" ]; then
+    sed -i '/^\[api\]/a token = "api"' "$H/csrs.toml"
+  elif ! printf '%s' "$api_token" | grep -q '^token *= *"api"'; then
+    echo "CSRS_API_TOKEN is not used: [api] token in csrs.toml names another file in secrets/ ($api_token)" >&2
+  fi
 fi
 if [ -n "$CSRS_GSLT" ]; then
   printf '%s' "$CSRS_GSLT" > "$H/secrets/gslt" && chmod 600 "$H/secrets/gslt"
