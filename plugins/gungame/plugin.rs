@@ -168,9 +168,9 @@ fn ggsetlevel(ctx: &mut Ctx, target: Player, #[param(title = "Level", min = 1)] 
 /// Your level, weapon and the kills to the next one.
 #[action(permission = "gungame.use", image = "i-info", order = 6, title = "My level", player_only, aliases = "gglevel", when = "csrs::modes::is_on")]
 fn level(ctx: &mut Ctx) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return Err(ctx.tr("err_players_only", &[]).into()) };
+    let p = ctx.caller().player_only();
     let g = game::load(ctx);
-    if !g.active {
+    if !modes::is_on(ctx) {
         return Err(ctx.tr("err_off", &[]).into());
     }
     let lad = config::get(ctx).ladder();
@@ -188,7 +188,7 @@ fn level(ctx: &mut Ctx) -> Result<String> {
 #[action(permission = "gungame.use", image = "i-leader", order = 7, title = "Leader", aliases = "ggleader", when = "csrs::modes::is_on")]
 fn leader(ctx: &mut Ctx) -> Result<String> {
     let g = game::load(ctx);
-    if !g.active {
+    if !modes::is_on(ctx) {
         return Err(ctx.tr("err_off", &[]).into());
     }
     let lad = config::get(ctx).ladder();
@@ -212,7 +212,7 @@ fn top(ctx: &mut Ctx) -> View {
     list.sort_by(|a, b| (b.1.level, b.1.kills).cmp(&(a.1.level, a.1.kills)).then(a.0.cmp(&b.0)));
     let total = lad.len().to_string();
     let mut v = View::new(ctx.t(who, "view_top_title", &[]));
-    if !g.active {
+    if !modes::is_on(ctx) {
         return v.empty(ctx.t(who, "view_top_off", &[]));
     }
     for (i, (slot, prog)) in list.iter().take(20).enumerate() {
@@ -247,23 +247,23 @@ fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 /// or more humans, someone past level 1, nobody has won yet).
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(game::busy(&game::load(ctx)))
+    Ok(game::busy(ctx, &game::load(ctx)))
 }
 
 /// `gungame::mode_stop(reason) -> bool`: another mode is starting. Ends
 /// GunGame unless it is busy; true if it is off now.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    let g = game::load(ctx);
-    if !g.active {
-        return Ok(true);
-    }
-    if game::busy(&g) {
-        return Ok(false);
-    }
-    game::leave(ctx);
-    ctx.announce("gg_off_reason", &[("reason", reason.trim())]);
-    Ok(true)
+    let busy = game::busy(ctx, &game::load(ctx));
+    Ok(modes::stop(
+        ctx,
+        busy,
+        |ctx| {
+            game::leave(ctx);
+        },
+        "gg_off_reason",
+        &reason,
+    ))
 }
 
 #[cfg(test)]
@@ -358,7 +358,7 @@ mod tests {
         // Alice leads.
         assert_eq!(t.run(|ctx| game::load(ctx).leader), Some(a.slot));
         // Both busy now: two humans, someone past level 1.
-        assert!(t.run(|ctx| game::busy(&game::load(ctx))));
+        assert!(t.run(|ctx| game::busy(ctx, &game::load(ctx))));
         // A knife kill: up for Bob, and a level stolen from Alice.
         kill(&t, b, a, "knife");
         assert_eq!(progress(&t, b).unwrap().level, 1);
@@ -373,7 +373,7 @@ mod tests {
         kill(&t, a, b, "knife");
         let g = t.run(|ctx| game::load(ctx));
         assert!(g.ended && g.winner == "Alice", "{g:?}");
-        assert!(!t.run(|ctx| game::busy(&game::load(ctx))), "a won game isn't busy");
+        assert!(!t.run(|ctx| game::busy(ctx, &game::load(ctx))), "a won game isn't busy");
         // Kills after the win change nothing.
         kill(&t, b, a, "ak47");
         assert_eq!(progress(&t, b).unwrap().level, 0);
@@ -413,7 +413,7 @@ mod tests {
         let r = game::VoteResult { winner: Some("@keep".into()) };
         assert!(t.run(|ctx| game::map_voted(ctx, r).unwrap()));
         let g = t.run(|ctx| game::load(ctx));
-        assert!(g.active && !g.ended && g.players.is_empty(), "{g:?}");
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)) && !g.ended && g.players.is_empty(), "{g:?}");
     }
 
     /// What rtv receives (its `MapVoteRequest`).
@@ -455,7 +455,7 @@ mod tests {
         t.op(a);
         assert!(t.action(a, "gungame", &[]).ok);
         // Idle (nobody past level 1): another mode may stop it.
-        assert!(!t.run(|ctx| game::busy(&game::load(ctx))));
+        assert!(!t.run(|ctx| game::busy(ctx, &game::load(ctx))));
         spawn(&t, a);
         spawn(&t, b);
         kill(&t, a, b, "glock");
@@ -463,7 +463,7 @@ mod tests {
         t.change_map("de_inferno");
         t.advance(3.5);
         let g = t.run(|ctx| game::load(ctx));
-        assert!(g.active && g.number == n + 1 && g.players.is_empty(), "{g:?}");
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)) && g.number == n + 1 && g.players.is_empty(), "{g:?}");
         // An admin can restart and pick a ladder; players see their level.
         assert!(t.action(a, "ggrestart", &[]).ok);
         assert!(!t.action(b, "ggrestart", &[]).ok);

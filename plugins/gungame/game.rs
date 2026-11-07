@@ -25,7 +25,6 @@ pub const DEFAULT_EXIT: &str = include_str!("cfg/gungame_exit.cfg");
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Game {
-    pub active: bool,
     /// Someone won; waiting for the map vote or the restart.
     pub ended: bool,
     /// Counts games, so timers of an earlier game do nothing.
@@ -40,12 +39,16 @@ pub fn load(ctx: &Ctx) -> Game {
     ctx.kv().get(K_GAME).unwrap_or_default()
 }
 
-/// Saves the game; the mode's on/off flag (`csrs::modes`, read on every
-/// damage event) follows `Game::active`.
 pub fn save(ctx: &Ctx, g: &Game) {
-    let _ = ctx.kv().set(K_GAME, g);
-    if modes::is_on(ctx) != g.active {
-        let _ = modes::set_on(ctx, g.active);
+    if let Err(e) = ctx.kv().set(K_GAME, g) {
+        error!("could not save the game: {}", e.message());
+    }
+}
+
+/// Turns the mode's flag (`csrs::modes`) on or off.
+fn set_on(ctx: &Ctx, on: bool) {
+    if let Err(e) = modes::set_on(ctx, on) {
+        error!("GunGame's on/off flag isn't saved: {}", e.message());
     }
 }
 
@@ -112,9 +115,9 @@ pub fn leader_of(g: &Game) -> Option<i32> {
 
 /// A game is worth protecting from another mode: at least two humans play
 /// and someone has got past the first level.
-pub fn busy(g: &Game) -> bool {
+pub fn busy(ctx: &Ctx, g: &Game) -> bool {
     let humans = g.players.keys().map(|k| Player::from_slot(*k)).filter(|p| p.is_connected() && !p.is_bot()).count();
-    g.active && !g.ended && humans >= 2 && g.players.values().any(|p| p.level > 0)
+    modes::is_on(ctx) && !g.ended && humans >= 2 && g.players.values().any(|p| p.level > 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -129,7 +132,8 @@ pub fn apply_teams(ctx: &Ctx, s: &Settings) {
 /// Turns GunGame on: the enter cfg, a fresh game.
 pub fn enter(ctx: &Ctx) {
     let old = load(ctx);
-    save(ctx, &Game { active: true, number: old.number + 1, ..Game::default() });
+    save(ctx, &Game { number: old.number + 1, ..Game::default() });
+    set_on(ctx, true);
     let s = config::get(ctx);
     csrs::cfgfile::exec(ctx, &s.enter_cfg, DEFAULT_ENTER);
     apply_teams(ctx, &s);
@@ -138,11 +142,11 @@ pub fn enter(ctx: &Ctx) {
 
 /// Turns GunGame off (exit cfg). Returns whether it was on.
 pub fn leave(ctx: &Ctx) -> bool {
-    let mut g = load(ctx);
-    if !g.active {
+    if !modes::is_on(ctx) {
         return false;
     }
-    g.active = false;
+    set_on(ctx, false);
+    let mut g = load(ctx);
     g.ended = false;
     g.players.clear();
     g.leader = None;
@@ -160,7 +164,7 @@ pub fn leave(ctx: &Ctx) -> bool {
 /// Everyone back to the first level (a new game on the same map).
 pub fn new_game(ctx: &Ctx) {
     let mut g = load(ctx);
-    if !g.active {
+    if !modes::is_on(ctx) {
         return;
     }
     g.ended = false;
@@ -177,7 +181,7 @@ pub fn new_game(ctx: &Ctx) {
 /// Strips the player and gives what their level gets (the level's weapon in hand).
 pub fn equip(ctx: &Ctx, p: Player) {
     let g = load(ctx);
-    let Some(prog) = g.players.get(&p.slot).copied().filter(|_| g.active) else { return };
+    let Some(prog) = g.players.get(&p.slot).copied().filter(|_| modes::is_on(ctx)) else { return };
     let s = config::get(ctx);
     let lad = s.ladder();
     let Some(level) = level_of(&lad, &prog) else { return };
@@ -208,7 +212,7 @@ pub fn set_level(ctx: &Ctx, p: Player, level: usize) -> Progress {
 fn gg_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
     let mut g = load(ctx);
     let Some(p) = ev.userid() else { return Ok(()) };
-    if !g.active {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let s = config::get(ctx);
@@ -232,7 +236,7 @@ fn gg_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
 fn equip_level(ctx: &mut Ctx, req: (i32, u32)) {
     let (slot, number) = req;
     let g = load(ctx);
-    if g.active && g.number == number {
+    if modes::is_on(ctx) && g.number == number {
         equip(ctx, Player::from_slot(slot));
     }
 }
@@ -252,7 +256,7 @@ fn team_of(p: Option<Player>) -> Team {
 fn gg_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<()> {
     let mut g = load(ctx);
     let Some(victim) = ev.userid() else { return Ok(()) };
-    if !g.active {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let s = config::get(ctx);
@@ -387,7 +391,7 @@ fn start_map_vote(ctx: &Ctx) -> bool {
 #[handler]
 fn after_win(ctx: &mut Ctx, number: u32) -> Result<()> {
     let g = load(ctx);
-    if !g.active || !g.ended || g.number != number {
+    if !modes::is_on(ctx) || !g.ended || g.number != number {
         return Ok(());
     }
     let s = config::get(ctx);
@@ -405,7 +409,7 @@ fn after_win(ctx: &mut Ctx, number: u32) -> Result<()> {
 #[handler]
 fn vote_over(ctx: &mut Ctx, number: u32) {
     let g = load(ctx);
-    if g.active && g.ended && g.number == number {
+    if modes::is_on(ctx) && g.ended && g.number == number {
         new_game(ctx);
         ctx.announce("gg_new_game", &[]);
     }
@@ -416,7 +420,7 @@ fn vote_over(ctx: &mut Ctx, number: u32) {
 #[export]
 pub fn map_voted(ctx: &mut Ctx, r: VoteResult) -> Result<bool> {
     let g = load(ctx);
-    if g.active && g.ended && r.winner.as_deref().is_none_or(|w| w.starts_with('@')) {
+    if modes::is_on(ctx) && g.ended && r.winner.as_deref().is_none_or(|w| w.starts_with('@')) {
         new_game(ctx);
         ctx.announce("gg_new_game", &[]);
     }
@@ -457,7 +461,7 @@ fn refill_grenade(ctx: &mut Ctx, req: (i32, String, u32)) {
     let g = load(ctx);
     let p = Player::from_slot(slot);
     let held: Vec<String> = p.data().get(K_HELD).unwrap_or_default();
-    if g.active && g.number == number && held.contains(&item) {
+    if modes::is_on(ctx) && g.number == number && held.contains(&item) {
         weapons::give_item(p, &item);
     }
 }
@@ -483,7 +487,7 @@ fn gg_pickup(ctx: &mut Ctx, ev: events::EventItemPickup) -> Result<()> {
 
 #[on_take_damage]
 fn gg_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
-    if !modes::is_on(ctx) || dmg.victim.classname() != "player" {
+    if !modes::is_on(ctx) {
         return HookResult::Continue;
     }
     match dmg.victim_player() {
@@ -538,7 +542,7 @@ fn gg_disconnect(ctx: &mut Ctx, p: Player) {
     if g.players.remove(&p.slot).is_some() {
         g.leader = leader_of(&g).filter(|l| *l != p.slot);
         save(ctx, &g);
-        if g.active {
+        if modes::is_on(ctx) {
             ui::draw_all(ctx);
         }
     }

@@ -55,7 +55,7 @@ pub fn draw(ctx: &Ctx, p: Player) {
         return;
     }
     let g = game::load(ctx);
-    if !g.active {
+    if !csrs::modes::is_on(ctx) {
         ui::clear_info(p);
         return;
     }
@@ -66,7 +66,7 @@ pub fn draw_all(ctx: &Ctx) {
     let g = game::load(ctx);
     let lad = config::get(ctx).ladder();
     for p in ctx.players().filter(|p| shown(ctx, *p)) {
-        if g.active {
+        if csrs::modes::is_on(ctx) {
             panel(ctx, p, &g, &lad).show(p);
         } else {
             ui::clear_info(p);
@@ -101,7 +101,7 @@ fn gg_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
     let admin = MenuEntry::group(t("ui_hub_admin", &[]), "control").id("control").subtitle(t("ui_hub_admin_sub", &[])).section("admin").icon("armsrace").order(43);
     let g = game::load(ctx);
-    if !g.active {
+    if !csrs::modes::is_on(ctx) {
         // No start tile while another mode can't be stopped (a match being played).
         if csrs::modes::busy(ctx, &ctx.key()).is_some() {
             return vec![admin];
