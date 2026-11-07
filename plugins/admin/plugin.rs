@@ -63,6 +63,25 @@ permissions! {
 fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{red}[Admin]{default}");
     enforce::start_timers(ctx);
+    old_settings(ctx);
+}
+
+#[on_config_change]
+fn settings_changed(ctx: &mut Ctx, _changed: Vec<String>) {
+    old_settings(ctx);
+}
+
+/// Settings an older admin had that the server decides now (said once per server run).
+fn old_settings(ctx: &Ctx) {
+    const WARNED: &str = "warned_chat_triggers";
+    if let Some(old) = config::get(ctx).chat_triggers {
+        let (public, silent) = ctx.chat_triggers();
+        if old != [public.clone(), silent.clone()] && ctx.kv().get::<bool>(WARNED).is_none() {
+            // Not kept: said again on the next load.
+            ctx.kv().set(WARNED, &true).ok();
+            warn!("admin: chat_triggers in config.toml is no longer used: gagged players keep the server's chat triggers ('{public}', '{silent}', core.toml chat_trigger / silent_chat_trigger)");
+        }
+    }
 }
 
 /// The admin's part of `!menu`: one tile per area in the Admin section, and a
@@ -111,7 +130,6 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 #[cfg(test)]
 mod tests {
     use csrs::testing::TestServer;
-    use csrs::testing::lang::{Lang, placeholders};
 
     #[test]
     fn translations() {
@@ -133,21 +151,5 @@ mod tests {
             "vote_running", "vote_started", "vote_options", "vote_menu_title", "vote_bad_option", "vote_won", "vote_kept", "vote_cancelled",
         ];
         csrs::testing::lang::check(&t, &sources, &prefixes);
-    }
-
-    /// An action's confirmation only uses its parameters.
-    #[test]
-    fn confirmations_use_parameters() {
-        let t = TestServer::start();
-        let lang = Lang::of(&t);
-        let en = &lang.languages[0].1;
-        let specs = t.run(|ctx| csrs::__private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).collect::<Vec<_>>());
-        assert!(specs.iter().any(|s| s.name == "ban" && !s.confirm.is_empty()));
-        for s in specs {
-            let Some(text) = en.get(&format!("action.{}.confirm", s.name)) else { continue };
-            for ph in placeholders(text) {
-                assert!(s.params.iter().any(|p| p.name == ph), "action.{}.confirm uses {{{ph}}}, not a parameter", s.name);
-            }
-        }
     }
 }

@@ -20,8 +20,11 @@ pub struct Config {
     /// Preset announcements for the Server tab (ids with an `announce_<id>`
     /// translation are translated; any other text is shown as written).
     pub announcements: Vec<String>,
-    /// Chat triggers a gagged player may still use for commands.
-    pub chat_triggers: Vec<String>,
+    /// No longer used: gagged players may still use the server's chat
+    /// triggers (core.toml `chat_trigger`, `silent_chat_trigger`). Still read,
+    /// so older files load.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_triggers: Option<Vec<String>>,
     /// Seconds between the "changing map" announcement and the change.
     pub map_change_delay_secs: u32,
     /// Seconds to show a map-vote result before starting its map-change countdown.
@@ -54,7 +57,7 @@ impl Default for Config {
             comm_durations: ["10m", "30m", "1h", "1d", "7d", "perm"].map(String::from).to_vec(),
             default_comm_duration: "1h".into(),
             announcements: ["restart_soon", "last_round", "behave", "no_cheats"].map(String::from).to_vec(),
-            chat_triggers: vec!["!".into(), "/".into()],
+            chat_triggers: None,
             map_change_delay_secs: 7,
             vote_result_hold_secs: 4,
             disruptive_action_delay_secs: 5,

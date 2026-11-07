@@ -42,13 +42,6 @@ impl ServerOp {
         }
     }
 
-    pub fn node(self) -> &'static str {
-        match self {
-            ServerOp::CheatsOn | ServerOp::CheatsOff => "admin.cheats",
-            _ => "admin.server",
-        }
-    }
-
     /// Translation key of its label (`srv_<name>`).
     pub fn key(self) -> String {
         format!("srv_{}", self.name())
@@ -84,7 +77,6 @@ pub fn counts(ctx: &Ctx) -> (usize, usize) {
 }
 
 pub fn run(ctx: &Ctx, op: ServerOp) -> Done {
-    need(ctx, op.node())?;
     LogEntry::new(ctx, "server").extra(op.name()).write(ctx);
     let scheduled = matches!(op, ServerOp::Restart | ServerOp::RestartMap | ServerOp::WarmupEnd);
     if scheduled {
@@ -135,7 +127,6 @@ pub fn announcement_text(ctx: &Ctx, reader: Option<Player>, raw: &str) -> String
 
 /// Chat line + banner to everyone.
 pub fn announce(ctx: &Ctx, raw: &str) -> Done {
-    need(ctx, "admin.announce")?;
     let raw: String = raw.chars().filter(|c| !c.is_control()).take(200).collect::<String>().trim().to_string();
     if raw.is_empty() {
         return Err(tr(ctx, "announce_empty", &[]));
@@ -181,7 +172,6 @@ pub fn is_loaded(p: &PluginStatus) -> bool {
 /// Loads, reloads or unloads a plugin through csrs's own `plugins` command (run as
 /// the admin, so it also needs `csrs.plugins`).
 pub fn plugin_op(ctx: &Ctx, key: &str, op: PluginOp) -> Done {
-    need(ctx, "admin.plugins")?;
     need(ctx, "csrs.plugins")?;
     // The key goes into a command line.
     if !csrs::maps::valid_name(key) {
@@ -221,8 +211,6 @@ mod tests {
 
     #[test]
     fn ops() {
-        assert_eq!(ServerOp::CheatsOn.node(), "admin.cheats");
-        assert_eq!(ServerOp::Pause.node(), "admin.server");
         assert_eq!(ServerOp::RestartMap.command("de_nuke").as_deref(), Some("changelevel de_nuke"));
         assert_eq!(ServerOp::RestartMap.command("x;quit"), None);
         assert_eq!(ServerOp::RestartMap.command("3070284539").as_deref(), Some("host_workshop_map 3070284539"));

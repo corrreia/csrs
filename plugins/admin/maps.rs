@@ -133,7 +133,6 @@ fn admin_changelevel(ctx: &mut Ctx, id: String) {
 
 /// Changes the map now (after the short announcement).
 pub fn change(ctx: &Ctx, id: &str) -> Done {
-    need(ctx, "admin.map")?;
     let id = resolve(ctx, id)?;
     cancel_quietly(ctx);
     schedule_change(ctx, &id)?;
@@ -188,7 +187,6 @@ fn save(ctx: &Ctx, v: &Vote) {
 
 /// Starts a vote between `maps` (typed names; one map = yes/no).
 pub fn start(ctx: &Ctx, maps: &[String]) -> Done {
-    need(ctx, "admin.mapvote")?;
     if active(ctx).is_some() {
         return Err(tr(ctx, "vote_running", &[]));
     }
@@ -332,7 +330,6 @@ fn cancel_quietly(ctx: &Ctx) {
 
 /// Stops the running vote (this plugin's, or the one rtv runs for it).
 pub fn cancel(ctx: &Ctx) -> Done {
-    need(ctx, "admin.mapvote")?;
     match active(ctx) {
         Some(v) => clear(ctx, &v),
         None if cancel_rtv(ctx) => {}
