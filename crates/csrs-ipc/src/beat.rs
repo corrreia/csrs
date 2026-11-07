@@ -6,7 +6,8 @@
 //!
 //! Every field is a single atomic, so a reader never waits for a writer: the
 //! supervisor's main loop reads it, and a game that dies mid-write must not be
-//! able to stall it. The map name goes over the link (`FromCore::State`).
+//! able to stall it. The map and the player counts go over the link
+//! (`FromCore::State`).
 
 use std::ffi::CString;
 use std::path::Path;
@@ -96,6 +97,8 @@ impl Beat {
         self.pid.store(pid, Ordering::Relaxed);
         self.game_tid.store(game_tid, Ordering::Release);
     }
+    /// Supervisors before the counts came only over the link (`FromCore::State`)
+    /// read them here, so the core keeps them current.
     pub fn set_players(&self, humans: u32, bots: u32) {
         self.humans.store(humans, Ordering::Relaxed);
         self.bots.store(bots, Ordering::Relaxed);

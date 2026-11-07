@@ -173,7 +173,7 @@ pub enum FromCore {
     },
     /// Plugin states: after the first loads finished, and whenever they change.
     Plugins { ready: bool, plugins: Vec<PluginBrief> },
-    /// Map or players changed.
+    /// Map or players changed: where the supervisor learns the player counts.
     State { map: String, humans: u32, bots: u32 },
     /// Something happened (core events and what plugins publish).
     Event { kind: String, body: Value },

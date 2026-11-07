@@ -247,8 +247,6 @@ impl Sup {
                 p.last_change = now();
             }
             p.phase = s.phase();
-            p.humans = s.humans;
-            p.bots = s.bots;
             let (f0, t0) = p.frames_window;
             let el = t0.elapsed();
             if p.phase != Phase::Running {
