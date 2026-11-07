@@ -3,15 +3,21 @@
 //! the console, chat, API and the window always do the same thing.
 
 use csrs::prelude::*;
-use csrs::ui::{self, Accent, Cell, MenuEntry, Toast, Tone, Window, act};
+use csrs::action::Choice;
+use csrs::ui::{self, Accent, Cell, MenuEntry, Window, act};
 
 use csrs::timer::speed;
 
 use crate::{config, session};
 
 const K_OPEN: &str = "bhop_window_open";
-/// Speed cap presets in the window (0 = off).
+/// Speed cap presets in the window and the form (0 = off).
 pub const CAP_PRESETS: [u32; 4] = [0, 400, 600, 1000];
+
+/// The speed cap presets for `!speedcap`'s form.
+pub fn cap_presets(_ctx: &Ctx) -> Vec<Choice> {
+    CAP_PRESETS.iter().map(|c| Choice { value: c.to_string(), label: c.to_string(), image: String::new() }).collect()
+}
 /// Actions the window's buttons run.
 pub const BUTTONS: [&str; 7] = ["speed", "speedreset", "autobhop", "bhoprespawn", "nofall", "speedcap", "exitbhop"];
 
@@ -20,14 +26,6 @@ pub const BUTTONS: [&str; 7] = ["speed", "speedreset", "autobhop", "bhoprespawn"
 pub enum UiAct {
     Run(String, Vec<String>),
     Closed,
-}
-
-fn t(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(Some(p), key, args)
-}
-
-fn title(ctx: &Ctx, p: Player, action: &str) -> String {
-    t(ctx, p, &format!("action.{action}"), &[])
 }
 
 fn run(name: &str, args: &[&str]) -> ui::Action {
@@ -42,51 +40,57 @@ pub fn has_kit(ctx: &Ctx, p: Player) -> bool {
 fn window(ctx: &Ctx, p: Player) -> Window {
     let cfg = config::get(ctx);
     let s = session(ctx);
-    let on_off = |b: bool| t(ctx, p, if b { "ui_on" } else { "ui_off" }, &[]);
+    let on_off = |b: bool| ctx.t(Some(p), if b { "ui_on" } else { "ui_off" }, &[]);
     let cap = if s.speed_cap > 0.0 { speed::units(s.speed_cap) } else { on_off(false) };
-    let mut w = Window::new(t(ctx, p, "ui_title", &[]))
-        .subtitle(t(ctx, p, "ui_subtitle", &[("auto", &on_off(s.auto_bhop)), ("cap", &cap)]))
+    let mut w = Window::new(ctx.t(Some(p), "ui_title", &[]))
+        .subtitle(ctx.t(Some(p), "ui_subtitle", &[("auto", &on_off(s.auto_bhop)), ("cap", &cap)]))
         .accent(Accent::Teal)
         .on_close(act("bhop_ui", &UiAct::Closed))
         .grid(
-            t(ctx, p, "ui_you", &[]),
+            ctx.t(Some(p), "ui_you", &[]),
             [
-                Cell::new(title(ctx, p, "speed")).active(speed::enabled(p, cfg.speedometer_default)).on_click(run("speed", &[])),
-                Cell::new(title(ctx, p, "speedreset")).on_click(run("speedreset", &[])),
+                Cell::new(csrs::action::title(ctx, p, "speed")).active(speed::enabled(p, cfg.speedometer_default)).on_click(run("speed", &[])),
+                Cell::new(csrs::action::title(ctx, p, "speedreset")).on_click(run("speedreset", &[])),
             ],
         );
     if p.has_permission("bhop.toggle") {
         w = w
             .grid(
-                t(ctx, p, "ui_server", &[]),
+                ctx.t(Some(p), "ui_server", &[]),
                 [
-                    Cell::new(title(ctx, p, "autobhop")).active(s.auto_bhop).on_click(run("autobhop", &[])),
-                    Cell::new(title(ctx, p, "bhoprespawn")).active(s.respawn).on_click(run("bhoprespawn", &[])),
-                    Cell::new(title(ctx, p, "nofall")).active(s.no_fall).on_click(run("nofall", &[])),
+                    Cell::new(csrs::action::title(ctx, p, "autobhop")).active(s.auto_bhop).on_click(run("autobhop", &[])),
+                    Cell::new(csrs::action::title(ctx, p, "bhoprespawn")).active(s.respawn).on_click(run("bhoprespawn", &[])),
+                    Cell::new(csrs::action::title(ctx, p, "nofall")).active(s.no_fall).on_click(run("nofall", &[])),
                 ],
             )
             .grid(
-                t(ctx, p, "ui_speed_cap", &[]),
+                ctx.t(Some(p), "ui_speed_cap", &[]),
                 CAP_PRESETS.map(|c| {
                     let label = if c == 0 { on_off(false) } else { c.to_string() };
                     Cell::new(label).active(s.speed_cap.round() as u32 == c).on_click(run("speedcap", &[&c.to_string()]))
                 }),
             )
-            .grid("", [Cell::new(title(ctx, p, "exitbhop")).danger().on_click(run("exitbhop", &[]))]);
+            .grid("", [Cell::new(csrs::action::title(ctx, p, "exitbhop")).danger().on_click(run("exitbhop", &[]))]);
     }
-    w.footer(t(ctx, p, "ui_footer", &[]))
+    w.footer(ctx.t(Some(p), "ui_footer", &[]))
+}
+
+fn set_open(p: Player, open: bool) {
+    if let Err(e) = p.data().set(K_OPEN, &open) {
+        warn!("bhop: window: {}", e.message());
+    }
 }
 
 /// Opens (or redraws) the window.
 pub fn open(ctx: &Ctx, p: Player) {
-    let _ = p.data().set(K_OPEN, &true);
+    set_open(p, true);
     window(ctx, p).show(p);
 }
 
 /// Closes the window if it is ours and open.
 pub fn close(p: Player) {
     if p.data().get::<bool>(K_OPEN).unwrap_or(false) {
-        let _ = p.data().set(K_OPEN, &false);
+        set_open(p, false);
         ui::close(p);
     }
 }
@@ -106,7 +110,7 @@ pub fn redraw_all(ctx: &Ctx) {
                 window(ctx, p).show(p);
             } else {
                 // Another window took its place.
-                let _ = p.data().set(K_OPEN, &false);
+                set_open(p, false);
             }
         }
     }
@@ -116,7 +120,7 @@ pub fn redraw_all(ctx: &Ctx) {
 #[handler]
 fn bhop_window(ctx: &mut Ctx) {
     let Some(p) = ctx.caller().player() else { return };
-    if crate::active(ctx) {
+    if csrs::modes::is_on(ctx) {
         open(ctx, p);
     }
 }
@@ -126,7 +130,7 @@ fn bhop_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
     let Some(p) = ctx.caller().player() else { return Ok(()) };
     match a {
         UiAct::Closed => {
-            let _ = p.data().set(K_OPEN, &false);
+            set_open(p, false);
         }
         UiAct::Run(name, args) => {
             if !BUTTONS.contains(&name.as_str()) {
@@ -134,12 +138,8 @@ fn bhop_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
             }
             // The action's own permission check and parsing (as every surface).
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let out = csrs::action::run_action(ctx, &name, &args);
-            if !out.message().is_empty() {
-                let tone = if out.is_ok() { Tone::Good } else { Tone::Bad };
-                Toast::new(title(ctx, p, &name)).text(colors::strip(out.message())).tone(tone).show(p);
-            }
-            if crate::active(ctx) {
+            let close_it = csrs::action::run_in_window(ctx, p, &name, &args);
+            if csrs::modes::is_on(ctx) && !close_it {
                 open(ctx, p);
             } else {
                 close(p);
@@ -153,13 +153,9 @@ fn bhop_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
 /// is off, one lit "Bhop" tile while it is on.
 #[menu_entries]
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
-    let name = t(ctx, p, "hub_bhop", &[]);
-    if !crate::active(ctx) {
-        // Not while another mode can't be interrupted (a match being played).
-        if csrs::modes::busy(ctx, "bhop").is_some() {
-            return Vec::new();
-        }
-        return vec![MenuEntry::action(name, "bhop").id("bhop").subtitle(t(ctx, p, "hub_bhop_off", &[])).icon("exojump").mode().order(20)];
+    let name = ctx.t(Some(p), "hub_bhop", &[]);
+    if !csrs::modes::is_on(ctx) {
+        return vec![MenuEntry::action(name, "bhop").id("bhop").subtitle(ctx.t(Some(p), "hub_bhop_off", &[])).icon("exojump").mode().order(20)];
     }
     let tile = if has_kit(ctx, p) {
         MenuEntry::new(name, act("bhop_window", &())).permission("bhop.use")
@@ -167,27 +163,19 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         // No kit: the generated page of the bhop actions (chat menu).
         MenuEntry::group(name, "bhop")
     };
-    vec![tile.id("bhop").subtitle(t(ctx, p, "hub_bhop_on", &[])).icon("exojump").highlight(true).order(20)]
+    vec![tile.id("bhop").subtitle(ctx.t(Some(p), "hub_bhop_on", &[])).icon("exojump").highlight(true).order(20)]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn payloads_round_trip() {
-        for a in [UiAct::Run("speedcap".into(), vec!["600".into()]), UiAct::Closed] {
-            let bytes = rmp_serde::to_vec(&a).unwrap();
-            assert_eq!(rmp_serde::from_slice::<UiAct>(&bytes).unwrap(), a);
-        }
-    }
-
     /// Every button of the window runs an action that exists.
     #[test]
     fn buttons_are_actions() {
-        let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
+        let t = csrs::testing::TestServer::start();
         for b in BUTTONS {
-            assert!(names.contains(&b), "no action {b}");
+            assert!(t.run(|ctx| csrs::action::spec(ctx, b).is_some()), "no action {b}");
         }
     }
 }

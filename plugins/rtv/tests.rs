@@ -404,6 +404,23 @@ fn other_plugins_start_map_votes() {
 }
 
 #[test]
+fn a_plugin_cancels_only_its_own_map_vote() {
+    let (t, _p) = server(1);
+    let req = |tag: &str| flow::MapVoteRequest { maps: vec!["de_nuke".into(), "de_inferno".into()], tag: tag.into(), ..Default::default() };
+    t.run(|ctx| flow::start_map_vote(ctx, req(""))).unwrap();
+    assert_eq!(t.run(|ctx| vote::state(ctx, None)).unwrap().tag, flow::TAG_EXT);
+    assert!(!t.run(|ctx| vote::cancel(ctx, Some("admin"))), "another plugin's vote stays");
+    assert!(t.run(|ctx| vote::cancel(ctx, Some(flow::TAG_EXT))));
+    t.run(|ctx| flow::start_map_vote(ctx, req("admin"))).unwrap();
+    assert_eq!(t.run(|ctx| vote::state(ctx, None)).unwrap().tag, "admin");
+    assert!(!t.run(|ctx| vote::cancel(ctx, Some(flow::TAG_EXT))));
+    assert!(t.run(|ctx| vote::cancel(ctx, Some("admin"))));
+    // rtv's own tags stay rtv's.
+    assert_eq!(flow::ext_tag("rtv"), flow::TAG_EXT);
+    assert_eq!(flow::ext_tag(" end "), flow::TAG_EXT);
+}
+
+#[test]
 fn generic_votes_and_cancelling() {
     let (t, p) = server(1);
     let got: Arc<Mutex<Option<vote::VoteResult>>> = Arc::default();
@@ -453,129 +470,10 @@ fn portuguese() {
     assert!(said(&t.chat(p[0], "!rtv"), "Queres um mapa novo (1/3)"));
 }
 
-// ---------------------------------------------------------------------------
-// Translations
-// ---------------------------------------------------------------------------
-
-mod lang {
-    use std::collections::BTreeSet;
-
-    /// `key = "value"` pairs of a flat translation file (keys may be quoted).
-    fn entries(text: &str) -> Vec<(String, String)> {
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-                assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-                (k.trim().trim_matches('"').to_string(), v.to_string())
-            })
-            .collect()
-    }
-
-    fn placeholders(v: &str) -> BTreeSet<String> {
-        const COLOURS: [&str; 17] =
-            ["default", "white", "red", "green", "blue", "yellow", "orange", "purple", "grey", "gray", "lightred", "lightgreen", "lightblue", "darkblue", "darkred", "gold", "olive"];
-        v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-    }
-
-    const EN: &str = include_str!("lang/en.toml");
-    const PT: &str = include_str!("lang/pt.toml");
-    const SOURCES: [&str; 5] = [include_str!("plugin.rs"), include_str!("flow.rs"), include_str!("vote.rs"), include_str!("window.rs"), include_str!("logic.rs")];
-
-    #[test]
-    fn translations_match() {
-        let (en, pt) = (entries(EN), entries(PT));
-        let keys = |v: &[(String, String)]| v.iter().map(|e| e.0.clone()).collect::<BTreeSet<_>>();
-        assert_eq!(keys(&en), keys(&pt));
-        assert_eq!(keys(&en).len(), en.len(), "duplicate keys");
-        assert_eq!(keys(&pt).len(), pt.len(), "duplicate keys (pt)");
-        for (k, v) in &en {
-            let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-            assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-        }
-        // Values are TOML strings: only valid escapes, no bare quotes.
-        for text in [EN, PT] {
-            for (_, v) in entries(text) {
-                let mut chars = v[1..v.len() - 1].chars();
-                while let Some(c) = chars.next() {
-                    if c == '\\' {
-                        assert!(matches!(chars.next(), Some('n' | '"' | '\\' | 't')), "bad escape: {v}");
-                    } else {
-                        assert!(c != '"', "unescaped quote: {v}");
-                    }
-                }
-            }
-        }
-    }
-
-    /// Every key the code looks up exists in English.
-    #[test]
-    fn keys_used_exist() {
-        let en: BTreeSet<String> = entries(EN).into_iter().map(|e| e.0).collect();
-        let prefixes = ["err_", "ok_", "rtv_", "vote_", "ui_", "hub_", "next_", "time_", "map_", "chat_", "chang", "extended_", "nominat", "view_"];
-        // Literals that look like keys but aren't (an action name, a setting value).
-        let not_keys = ["nominate", "map_end", "changing_to"];
-        let mut missing = Vec::new();
-        for src in SOURCES {
-            // Only the code, not the tests at the bottom of a file.
-            let code = src.split("#[cfg(test)]").next().unwrap_or(src);
-            for (i, _) in code.match_indices('"') {
-                let rest = &code[i + 1..];
-                let Some(end) = rest.find('"') else { continue };
-                let lit = &rest[..end];
-                let is_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
-                if is_key && !en.contains(lit) && !not_keys.contains(&lit) {
-                    missing.push(lit.to_string());
-                }
-            }
-        }
-        missing.sort();
-        missing.dedup();
-        assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
-    }
-
-    /// Every action and view has a translated title and summary (and confirmation,
-    /// parameters), and no translation is for an action that doesn't exist.
-    #[test]
-    fn actions_translated() {
-        let en: BTreeSet<String> = entries(EN).into_iter().map(|e| e.0).collect();
-        let src = include_str!("plugin.rs");
-        let mut names = Vec::new();
-        for (i, _) in src.match_indices("#[action(").chain(src.match_indices("#[view(")) {
-            let rest = &src[i..];
-            let attr = &rest[..rest.find(")]").unwrap()];
-            let f = rest.find("\nfn ").unwrap() + 4;
-            let open = f + rest[f..].find('(').unwrap();
-            let name = rest[f..open].trim().to_string();
-            let close = open + rest[open..].find(") ->").unwrap();
-            // The parameter list without its `#[param(...)]` attributes.
-            let (mut list, mut depth) = (String::new(), 0);
-            let mut chars = rest[open + 1..close].chars().peekable();
-            while let Some(c) = chars.next() {
-                match c {
-                    '#' if chars.peek() == Some(&'[') => depth += 1,
-                    '[' if depth > 0 => {}
-                    ']' if depth > 0 => depth -= 1,
-                    _ if depth > 0 => {}
-                    c => list.push(c),
-                }
-            }
-            let params: Vec<String> = list.split(',').map(str::trim).filter(|p| !p.is_empty() && !p.starts_with("ctx")).map(|p| p.split(':').next().unwrap().trim().to_string()).collect();
-            let mut want = vec![format!("action.{name}"), format!("action.{name}.summary")];
-            if attr.contains("confirm =") {
-                want.push(format!("action.{name}.confirm"));
-            }
-            want.extend(params.iter().map(|p| format!("action.{name}.{p}")));
-            for k in want {
-                assert!(en.contains(&k), "missing translation {k}");
-            }
-            names.push(name);
-        }
-        assert_eq!(names.len(), 7, "actions + views found: {names:?}");
-        for k in en.iter().filter(|k| k.starts_with("action.")) {
-            let name = k.split('.').nth(1).unwrap();
-            assert!(names.iter().any(|n| n == name), "translation for unknown action: {k}");
-        }
-    }
+#[test]
+fn translations() {
+    let t = TestServer::start();
+    let sources = csrs::testing::lang::sources(&t);
+    let prefixes = ["err_", "ok_", "rtv_", "vote_", "ui_", "hub_", "next_", "time_", "chat_", "change_", "extended_", "nominated", "nomination_", "view_"];
+    csrs::testing::lang::check(&t, &sources, &prefixes);
 }

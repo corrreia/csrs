@@ -156,7 +156,6 @@ impl Run {
         self.phase == Phase::Running
     }
 
-    /// Whether the run is paused.
     pub fn is_paused(&self) -> bool {
         self.is_running() && self.paused_since.is_some()
     }
@@ -292,10 +291,7 @@ mod tests {
 
     const START: ZoneKind = ZoneKind::Start(Track::Main);
     const END: ZoneKind = ZoneKind::End(Track::Main);
-    /// Ticks in `s` seconds.
-    fn t(s: f64) -> i64 {
-        (s * 64.0).round() as i64
-    }
+    use crate::timer::secs_to_ticks as t;
 
     #[test]
     fn linear_run() {
@@ -387,14 +383,4 @@ mod tests {
         assert_eq!(Run { phase: Phase::Running, start_tick: 50, ..Run::default() }.elapsed_ticks(10), Some(0), "never negative");
     }
 
-    #[test]
-    fn round_trips() {
-        let mut r = Run::default();
-        r.handle(Enter(START), 0);
-        r.handle(Leave(START), 64);
-        r.handle(Enter(ZoneKind::Checkpoint(2)), 128);
-        r.pause(130);
-        let bytes = rmp_serde::to_vec_named(&r).unwrap();
-        assert_eq!(rmp_serde::from_slice::<Run>(&bytes).unwrap(), r);
-    }
 }

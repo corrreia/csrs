@@ -33,6 +33,12 @@ class UpstreamWatch(unittest.TestCase):
         late = w.behind({"metamod": src("2.0.0-git1490"), "multiaddonmanager": src("v1.8")}, DEFAULTS)
         self.assertEqual(len(late), 2)
 
+    def test_our_defaults_are_the_pinned_versions(self):
+        # The same file the supervisor's defaults come from (crates/csrs-server/pinned.toml).
+        d = w.our_defaults()
+        self.assertEqual(set(d), {"metamod", "multiaddonmanager"})
+        self.assertTrue(all(isinstance(v, str) and v for v in d.values()), d)
+
     def test_only_our_issues_are_read_back(self):
         bot = {"user": {"login": "github-actions[bot]"}, "author_association": "NONE"}
         owner = {"user": {"login": "someone"}, "author_association": "OWNER"}

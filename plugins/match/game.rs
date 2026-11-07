@@ -1,112 +1,60 @@
-//! Game access: executing cfg files, reading game rules and team entities,
-//! locating the csgo directory, demos and local time.
+//! Game access: the match's cfg files, the game rules and team entities, the
+//! csgo directory, demos and local time.
 
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use csrs::gamerules::{self, phase};
 use csrs::prelude::*;
-use csrs::schema::*;
+use csrs::rng::Rng;
+use csrs::Side;
 
 use crate::Config;
 use crate::logic;
 
-/// `CCSGameRules::m_gamePhase` values.
-const GAMEPHASE_HALFTIME: i32 = 4;
-const GAMEPHASE_MATCH_ENDED: i32 = 5;
-
-/// Built-in copies of the shipped cfg files, used if a file was deleted.
-fn embedded_cfg(name: &str) -> Option<&'static str> {
-    match name {
-        "warmup" => Some(include_str!("cfg/warmup.cfg")),
-        "knife" => Some(include_str!("cfg/knife.cfg")),
-        "live" => Some(include_str!("cfg/live.cfg")),
-        "live_wingman" => Some(include_str!("cfg/live_wingman.cfg")),
-        _ => None,
-    }
-}
-
-/// Runs `cfg/<name>.cfg` from the plugin folder line by line (then
-/// `cfg/<name>_override.cfg` if it exists). Returns the number of commands sent.
+/// Runs `cfg/<name>.cfg` (`warmup`, `knife`, `live`, `live_wingman`,
+/// `match_exit`) from the plugin folder, the built-in copy if it was deleted,
+/// then the admins' `cfg/<name>_override.cfg` (`csrs::cfgfile`).
 pub fn exec_cfg(ctx: &Ctx, name: &str) -> usize {
-    let dir = ctx.plugin_dir().join("cfg");
-    let text = match std::fs::read_to_string(dir.join(format!("{name}.cfg"))) {
-        Ok(t) => t,
-        Err(_) => match embedded_cfg(name) {
-            Some(t) => {
-                warn!("cfg/{name}.cfg not found in {}, using the built-in copy", dir.display());
-                t.to_string()
-            }
-            None => {
-                warn!("cfg/{name}.cfg not found in {}", dir.display());
-                return 0;
-            }
-        },
+    let builtin = match name {
+        "warmup" => include_str!("cfg/warmup.cfg"),
+        "knife" => include_str!("cfg/knife.cfg"),
+        "live" => include_str!("cfg/live.cfg"),
+        "live_wingman" => include_str!("cfg/live_wingman.cfg"),
+        "match_exit" => include_str!("cfg/match_exit.cfg"),
+        _ => "",
     };
-    let mut commands = logic::cfg_commands(&text);
-    if let Ok(extra) = std::fs::read_to_string(dir.join(format!("{name}_override.cfg"))) {
-        commands.extend(logic::cfg_commands(&extra));
-    }
-    for cmd in &commands {
-        ctx.server_command(cmd);
-    }
-    info!("executed cfg/{name}.cfg ({} commands)", commands.len());
-    commands.len()
+    csrs::cfgfile::exec(ctx, &format!("cfg/{name}.cfg"), builtin)
 }
 
-/// Numeric value of a convar.
-pub fn convar_num(ctx: &Ctx, name: &str) -> Option<f64> {
-    ctx.convar(name).and_then(|v| logic::parse_num(&v))
-}
-
-pub fn convar_bool(ctx: &Ctx, name: &str) -> bool {
-    ctx.convar(name).map(|v| logic::truthy(&v)).unwrap_or(false)
-}
-
-/// The game rules object, if a map is running.
-pub fn rules(ctx: &Ctx) -> Option<CCSGameRules> {
-    let proxy = ctx.entities_by_class("cs_gamerules").into_iter().next()?;
-    // SAFETY: "cs_gamerules" entities are CCSGameRulesProxy.
-    unsafe { CCSGameRulesProxy::from_entity(proxy) }.game_rules()
+/// Runs the live cfg: `live_wingman` on wingman, `live` otherwise.
+pub fn exec_live_cfg(ctx: &Ctx) -> usize {
+    exec_cfg(ctx, if is_wingman(ctx) { "live_wingman" } else { "live" })
 }
 
 /// Rounds completed so far on this map (0-based index of the current round).
 pub fn rounds_played(ctx: &Ctx) -> u32 {
-    rules(ctx).map(|r| r.total_rounds_played().max(0) as u32).unwrap_or(0)
+    gamerules::game_rules(ctx).map(|r| r.total_rounds_played().max(0) as u32).unwrap_or(0)
 }
 
 pub fn is_halftime(ctx: &Ctx) -> bool {
-    rules(ctx).is_some_and(|r| r.game_phase() == GAMEPHASE_HALFTIME)
+    gamerules::game_rules(ctx).is_some_and(|r| r.game_phase() == phase::HALFTIME)
 }
 
 pub fn is_match_over(ctx: &Ctx) -> bool {
-    rules(ctx).is_some_and(|r| r.game_phase() == GAMEPHASE_MATCH_ENDED)
+    gamerules::game_rules(ctx).is_some_and(|r| r.game_phase() == phase::MATCH_ENDED)
 }
 
 /// A team's tactical timeout (vote) is running.
 pub fn timeout_active(ctx: &Ctx) -> bool {
-    rules(ctx).is_some_and(|r| r.terrorist_time_out_active() || r.ct_time_out_active())
-}
-
-pub fn in_warmup(ctx: &Ctx) -> bool {
-    rules(ctx).is_some_and(|r| r.warmup_period())
+    gamerules::game_rules(ctx).is_some_and(|r| r.terrorist_time_out_active() || r.ct_time_out_active())
 }
 
 /// Side swaps before the round with 0-based index `round`, from the running convars.
 pub fn swaps(ctx: &Ctx, round: u32) -> u32 {
-    let maxrounds = convar_num(ctx, "mp_maxrounds").unwrap_or(24.0).max(0.0) as u32;
-    let ot = convar_num(ctx, "mp_overtime_maxrounds").unwrap_or(6.0).max(0.0) as u32;
-    let halftime = ctx.convar("mp_halftime").map(|v| logic::truthy(&v)).unwrap_or(true);
+    let maxrounds = ctx.convar_as::<f64>("mp_maxrounds").unwrap_or(24.0).max(0.0) as u32;
+    let ot = ctx.convar_as::<f64>("mp_overtime_maxrounds").unwrap_or(6.0).max(0.0) as u32;
+    let halftime = ctx.convar("mp_halftime").is_none() || ctx.convar_on("mp_halftime");
     logic::swaps_before_round(round, maxrounds, ot, halftime)
-}
-
-/// Score of the team entity playing `side` (2 = T, 3 = CT).
-pub fn side_score(ctx: &Ctx, side: u8) -> i32 {
-    ctx.entities_by_class("cs_team_manager")
-        .into_iter()
-        .find(|e| e.team_num() == side)
-        // SAFETY: "cs_team_manager" entities are CCSTeam.
-        .map(|e| unsafe { CCSTeam::from_entity(e) }.score())
-        .unwrap_or(0)
 }
 
 /// (alive players, total health) of CT and T, for the knife round.
@@ -114,35 +62,26 @@ pub fn alive_stats(ctx: &Ctx) -> ((u32, i32), (u32, i32)) {
     let mut ct = (0u32, 0i32);
     let mut t = (0u32, 0i32);
     for p in ctx.players() {
-        let side = p.team() as u8;
-        let Some(pawn) = p.pawn() else { continue };
-        if !pawn.is_alive() {
-            continue;
-        }
-        let hp = pawn.health().max(0);
-        match side {
-            logic::TEAM_CT => {
-                ct.0 += 1;
-                ct.1 += hp;
-            }
-            logic::TEAM_T => {
-                t.0 += 1;
-                t.1 += hp;
-            }
-            _ => {}
-        }
+        let Some(pawn) = p.pawn().filter(|pw| pw.is_alive()) else { continue };
+        let tally = match p.side() {
+            Some(Side::Ct) => &mut ct,
+            Some(Side::T) => &mut t,
+            None => continue,
+        };
+        tally.0 += 1;
+        tally.1 += pawn.health().max(0);
     }
     (ct, t)
 }
 
 /// A coin flip for knife-round ties.
 pub fn coin() -> bool {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos() & 1 == 1).unwrap_or(false)
+    Rng::from_time().chance(50)
 }
 
 /// Wingman (game_type 0, game_mode 2).
 pub fn is_wingman(ctx: &Ctx) -> bool {
-    convar_num(ctx, "game_type") == Some(0.0) && convar_num(ctx, "game_mode") == Some(2.0)
+    ctx.convar_as::<f64>("game_type") == Some(0.0) && ctx.convar_as::<f64>("game_mode") == Some(2.0)
 }
 
 /// The `game/csgo` directory (where the game writes round backups and demos).
@@ -150,18 +89,10 @@ pub fn csgo_dir(ctx: &Ctx) -> Option<PathBuf> {
     Some(ctx.game_dir()).filter(|d| d.join("gameinfo.gi").is_file())
 }
 
-/// Local ("YYYY-MM-DD", "HH-MM-SS"). The UTC offset comes from `date +%z`
-/// (falls back to UTC).
+/// Local ("YYYY-MM-DD", "HH-MM-SS"): match ids and file names.
 pub fn now() -> (String, String) {
-    let unix = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let offset = std::process::Command::new("date")
-        .arg("+%z")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| logic::parse_utc_offset(&s))
-        .unwrap_or(0);
-    logic::date_time_strings(unix, offset)
+    let t = csrs::time::now();
+    (t.date(), t.time().replace(':', "-"))
 }
 
 /// Sets the names shown on the scoreboard (`mp_teamname_1` = CT, `_2` = T).
@@ -175,7 +106,7 @@ pub fn start_demo(ctx: &Ctx, cfg: &Config, id: &str, map: &str, team1: &str, tea
     if !cfg.demo_enabled {
         return None;
     }
-    if !convar_bool(ctx, "tv_enable") {
+    if !ctx.convar_on("tv_enable") {
         warn!("tv_enable is 0: not recording a demo (set tv_enable 1 before the map loads)");
         return None;
     }
@@ -197,10 +128,10 @@ pub fn start_demo(ctx: &Ctx, cfg: &Config, id: &str, map: &str, team1: &str, tea
 
 /// GOTV broadcast delay in seconds (0 if GOTV is off).
 pub fn tv_delay(ctx: &Ctx) -> u64 {
-    if !convar_bool(ctx, "tv_enable") {
+    if !ctx.convar_on("tv_enable") {
         return 0;
     }
-    convar_num(ctx, "tv_delay").unwrap_or(0.0).max(0.0) as u64
+    ctx.convar_as::<f64>("tv_delay").unwrap_or(0.0).max(0.0) as u64
 }
 
 /// Round numbers of the backup files of this match found in csgo/, sorted.

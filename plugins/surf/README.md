@@ -93,12 +93,13 @@ updates a second per player with the default. Raise `hud_interval_ms`, or turn
 What kz, bhop and other timed modes share is in the SDK, `csrs::timer`
 (it started as this plugin's `timer/`): zones (tracks, zone kinds,
 trigger-name patterns, boxes, the zone file `zones/<map>.toml`), `MapZones`
-and `BoxTracker`, runs counted in server ticks, records (boards kept as
+and `BoxTracker`, the current map's course cache and the finish (a time
+submitted, announced and published: `timer::course`), the players' HUD
+switch, runs counted in server ticks, records (boards kept as
 `times/<map>/<track>`, surf has no styles), time formatting, speeds and the
 game glue. Running the mode's cfg files is `csrs::cfgfile`. The plugin keeps
-what is surf's: the mode (`plugin.rs`), the current map's cache (`world.rs`),
-runs into chat lines and records (`runs.rs`), the actions, the HUD, the zone
-editor and the menu tiles.
+what is surf's: the mode (`plugin.rs`), runs into chat lines and records
+(`runs.rs`), the actions, the HUD, the zone editor and the menu tiles.
 
 ## Inspired by / credits
 

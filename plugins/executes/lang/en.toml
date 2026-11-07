@@ -1,13 +1,11 @@
 # Executes plugin - English. {green}-style tags are chat colours; other {names} are filled in.
 
-only_players = "This command can only be used by players."
 must_be_alive = "You need to be alive to do that."
 already_on = "Executes is already on."
 not_on = "Executes is off. An admin starts it with {green}!executes{default}."
 on = "{green}Executes ON{default} (started by {name}). Terrorists execute a site, Counter-Terrorists hold it."
 off = "{red}Executes OFF{default} (stopped by {name})."
 off_reason = "{red}Executes OFF{default}: {reason}"
-off_other_mode = "{red}Executes OFF{default}: another game mode is starting."
 off_unload = "{red}Executes OFF{default}: the executes plugin was unloaded."
 still_on = "Executes is still on for this map."
 no_scenarios = "{red}There are no executes scenarios for {map} yet.{default} An admin makes them with {green}!exnew{default}; until then rounds are played normally."
@@ -30,9 +28,6 @@ ct_streak = "The Counter-Terrorists held {n} rounds in a row."
 scramble = "The Counter-Terrorists held {n} rounds in a row: {green}teams are scrambled{default}."
 
 # rounds
-round_pistol = "Pistol round"
-round_force = "Half buy"
-round_full = "Full buy"
 round_t = "{gold}Execute {site}:{default} {name} ({kind}). Your utility goes in when the round starts."
 round_ct = "{blue}Hold the sites{default} ({kind}). The Terrorists are coming."
 round_ct_site = "{blue}Defend {site}{default} ({kind}). The Terrorists are coming."

@@ -31,7 +31,6 @@ impl Files {
         Files { root }
     }
 
-    /// The folder itself.
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -72,7 +71,7 @@ impl Files {
     /// Replaces the file (atomically), creating folders as needed.
     pub fn write(&self, name: &str, data: impl AsRef<[u8]>) -> Result<()> {
         let p = self.path(name)?;
-        write_atomic(&p, data.as_ref()).map_err(|e| Error(format!("{name}: {e}")))
+        csrs_util::fs::write_atomic(&p, data.as_ref()).map_err(|e| Error(format!("{name}: {e}")))
     }
 
     /// Adds to the end of the file (a log), creating it and its folders.
@@ -106,7 +105,7 @@ impl Files {
         };
         let mut out: Vec<String> = rd
             .flatten()
-            .filter(|e| !e.file_name().to_string_lossy().starts_with(".csrs-tmp"))
+            .filter(|e| !e.file_name().to_string_lossy().starts_with(csrs_util::fs::TMP_PREFIX))
             .map(|e| {
                 let n = e.file_name().to_string_lossy().into_owned();
                 if e.path().is_dir() { format!("{n}/") } else { n }
@@ -122,19 +121,6 @@ impl Files {
     }
 }
 
-/// Writes `data` to a temporary file next to `path`, then renames it over `path`.
-pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".csrs-tmp-{}-{}", std::process::id(), path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +128,7 @@ mod tests {
     #[test]
     fn stays_inside() {
         let root = std::env::temp_dir().join(format!("csrs-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         let f = Files::new(root.clone());
         for bad in ["", "../x", "/etc/passwd", "a/../../b", "./a"] {
             assert!(f.path(bad).is_err(), "{bad} should be refused");

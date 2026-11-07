@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use csrs::prelude::*;
-use csrs::timer::unix_now;
+use csrs::time::unix_now;
 
 use crate::config::{self, RankDef};
 
@@ -60,14 +60,8 @@ impl Stats {
         Stats { name: name.into(), points, first_seen: now, last_seen: now, ..Default::default() }
     }
 
-    /// Kills per death (kills when there are no deaths).
-    pub fn kd(&self) -> f64 {
-        if self.deaths == 0 { self.kills as f64 } else { self.kills as f64 / self.deaths as f64 }
-    }
-
-    /// Share of kills that were headshots, 0-100.
     pub fn hs_percent(&self) -> u32 {
-        if self.kills == 0 { 0 } else { (self.headshots as u64 * 100 / self.kills as u64) as u32 }
+        csrs::stats::hs_percent(self.headshots, self.kills)
     }
 }
 
@@ -146,6 +140,11 @@ struct Scope {
     doomed: HashSet<u64>,
     /// Resets whose records are still being removed (the scope stays in memory until then).
     resets: u32,
+    /// Records the store can't read (another version wrote them): they don't
+    /// change, and are never saved over.
+    unreadable: HashSet<u64>,
+    /// The stored leaderboard can't be read: the one in memory is never saved over it.
+    index_unreadable: bool,
 }
 
 #[derive(Default)]
@@ -153,6 +152,8 @@ struct Cache {
     scopes: HashMap<String, Scope>,
     /// Scopes known to have data (`scopes` key), loaded on first use.
     known: Option<HashSet<String>>,
+    /// The stored list of scopes can't be read: never saved over.
+    known_unreadable: bool,
 }
 
 /// Plugin memory: wiped on reload, so [`flush`] runs on unload and everything
@@ -190,7 +191,17 @@ impl Scope {
                 ctx.store().remove(&key(scope, sid));
                 return None;
             }
-            let s: Stats = ctx.store().get(&key(scope, sid))?;
+            if self.unreadable.contains(&sid) {
+                return None;
+            }
+            let s: Stats = match ctx.store().try_get(&key(scope, sid)) {
+                Ok(s) => s?,
+                Err(e) => {
+                    error!("ranks: {}: the player's stats don't change", e.message());
+                    self.unreadable.insert(sid);
+                    return None;
+                }
+            };
             self.stats.insert(sid, s);
         }
         self.stats.get_mut(&sid)
@@ -198,7 +209,12 @@ impl Scope {
 
     fn index<'a>(&'a mut self, ctx: &Ctx, scope: &str) -> &'a mut Vec<Entry> {
         if self.index.is_none() {
-            let mut v: Vec<Entry> = ctx.store().get(&index_key(scope)).unwrap_or_default();
+            let stored = ctx.store().try_get(&index_key(scope)).unwrap_or_else(|e| {
+                error!("ranks: {}: the {scope} leaderboard isn't saved", e.message());
+                self.index_unreadable = true;
+                None
+            });
+            let mut v: Vec<Entry> = stored.unwrap_or_default();
             sort(&mut v);
             self.index = Some(v);
         }
@@ -217,6 +233,16 @@ impl Scope {
             sort(index);
         }
         self.index.as_mut().unwrap()
+    }
+
+    /// Writes the leaderboard (brought up to date), unless the stored one isn't readable.
+    fn save_index(&mut self, ctx: &Ctx, scope: &str) {
+        self.index(ctx, scope);
+        if !self.index_unreadable
+            && let Some(index) = &self.index
+        {
+            store_set(ctx, &index_key(scope), index);
+        }
     }
 }
 
@@ -238,7 +264,7 @@ fn running_mode(ctx: &Ctx) -> Option<String> {
     {
         return mode.clone();
     }
-    let mode = csrs::modes::active(ctx, "ranks");
+    let mode = csrs::modes::active(ctx);
     *g = Some((now, mode.clone()));
     mode
 }
@@ -307,6 +333,9 @@ pub fn update(ctx: &Ctx, scope: &str, sid: u64, name: &str, f: impl FnOnce(&mut 
     with(|cache| {
         let sc = cache.scopes.entry(scope.into()).or_default();
         if sc.load(ctx, scope, sid).is_none() {
+            if sc.unreadable.contains(&sid) {
+                return Change::default();
+            }
             sc.stats.insert(sid, Stats::new(c.start_points_of(scope), name));
         }
         let s = sc.stats.get_mut(&sid).unwrap();
@@ -367,10 +396,7 @@ pub fn flush(ctx: &Ctx, online: &HashSet<u64>) -> usize {
                         written += 1;
                     }
                 }
-                let index = sc.index(ctx, name);
-                if let Err(e) = ctx.store().set(&index_key(name), index) {
-                    error!("ranks: could not save the {name} leaderboard: {}", e.message());
-                }
+                sc.save_index(ctx, name);
                 new_scopes.push(name.clone());
             }
             sc.stats.retain(|sid, _| online.contains(sid) || sc.dirty.contains(sid));
@@ -382,17 +408,40 @@ pub fn flush(ctx: &Ctx, online: &HashSet<u64>) -> usize {
             let before = known.len();
             known.extend(new_scopes);
             if known.len() != before {
-                let mut list: Vec<&String> = known.iter().collect();
-                list.sort();
-                let _ = ctx.store().set(K_SCOPES, &list);
+                save_scopes(ctx, cache);
             }
         }
     });
     written
 }
 
+/// Writes one store key; a failure is logged.
+fn store_set<T: Serialize + ?Sized>(ctx: &Ctx, key: &str, value: &T) {
+    if let Err(e) = ctx.store().set(key, value) {
+        error!("ranks: could not save {key}: {}", e.message());
+    }
+}
+
 fn known_scopes<'a>(ctx: &Ctx, cache: &'a mut Cache) -> &'a mut HashSet<String> {
-    cache.known.get_or_insert_with(|| ctx.store().get::<Vec<String>>(K_SCOPES).unwrap_or_default().into_iter().collect())
+    if cache.known.is_none() {
+        let stored = ctx.store().try_get::<Vec<String>>(K_SCOPES).unwrap_or_else(|e| {
+            error!("ranks: {}: the list of scopes isn't saved", e.message());
+            cache.known_unreadable = true;
+            None
+        });
+        cache.known = Some(stored.unwrap_or_default().into_iter().collect());
+    }
+    cache.known.as_mut().unwrap()
+}
+
+/// Writes the list of scopes, unless the stored one isn't readable.
+fn save_scopes(ctx: &Ctx, cache: &mut Cache) {
+    if cache.known_unreadable {
+        return;
+    }
+    let mut list: Vec<&String> = known_scopes(ctx, cache).iter().collect();
+    list.sort();
+    store_set(ctx, K_SCOPES, &list);
 }
 
 /// Every scope with data, sorted.
@@ -460,12 +509,13 @@ pub fn remove_player(ctx: &Ctx, sid: u64) -> bool {
             found |= sc.stats.remove(&sid).is_some();
             sc.dirty.remove(&sid);
             sc.stale.remove(&sid);
+            sc.unreadable.remove(&sid);
             found |= ctx.store().remove(&key(scope, sid));
             let index = sc.index(ctx, scope);
             if let Some(i) = index.iter().position(|e| e.0 == sid) {
                 index.remove(i);
                 found = true;
-                let _ = ctx.store().set(&index_key(scope), index);
+                sc.save_index(ctx, scope);
             }
         }
         found
@@ -487,6 +537,7 @@ pub fn wipe(ctx: &Ctx, online: &HashSet<u64>) -> (usize, Vec<(String, Vec<u64>)>
     }
     with(|cache| {
         cache.known = Some(HashSet::new());
+        cache.known_unreadable = false;
         ctx.store().remove(K_SCOPES);
     });
     (n, left)
@@ -522,11 +573,8 @@ pub fn wipe_scope(ctx: &Ctx, scope: &str, online: &HashSet<u64>) -> (usize, Vec<
         if fresh.resets > 0 {
             cache.scopes.insert(scope.to_string(), fresh);
         }
-        let known = known_scopes(ctx, cache);
-        if known.remove(scope) {
-            let mut list: Vec<&String> = known.iter().collect();
-            list.sort();
-            let _ = ctx.store().set(K_SCOPES, &list);
+        if known_scopes(ctx, cache).remove(scope) {
+            save_scopes(ctx, cache);
         }
         (had, sids)
     })
@@ -569,7 +617,7 @@ pub fn put_records(ctx: &Ctx, scope: &str, records: Vec<(u64, Stats)>) {
     with(|cache| {
         let sc = cache.scopes.entry(scope.into()).or_default();
         for (sid, s) in records.into_iter().filter(|(sid, _)| *sid != 0) {
-            let _ = ctx.store().set(&key(scope, sid), &s);
+            store_set(ctx, &key(scope, sid), &s);
             if let Some(cached) = sc.stats.get_mut(&sid) {
                 *cached = s;
             } else {
@@ -580,14 +628,11 @@ pub fn put_records(ctx: &Ctx, scope: &str, records: Vec<(u64, Stats)>) {
             sc.stale.insert(sid);
             // Imported after a reset of the scope: no longer one to remove.
             sc.doomed.remove(&sid);
+            sc.unreadable.remove(&sid);
         }
-        let index = sc.index(ctx, scope);
-        let _ = ctx.store().set(&index_key(scope), index);
-        let known = known_scopes(ctx, cache);
-        if known.insert(scope.to_string()) {
-            let mut list: Vec<&String> = known.iter().collect();
-            list.sort();
-            let _ = ctx.store().set(K_SCOPES, &list);
+        sc.save_index(ctx, scope);
+        if known_scopes(ctx, cache).insert(scope.to_string()) {
+            save_scopes(ctx, cache);
         }
     });
 }
@@ -668,9 +713,7 @@ mod tests {
     #[test]
     fn ratios() {
         let s = Stats { kills: 10, deaths: 4, headshots: 3, ..Default::default() };
-        assert_eq!(s.kd(), 2.5);
         assert_eq!(s.hs_percent(), 30);
-        assert_eq!(Stats { kills: 3, ..Default::default() }.kd(), 3.0);
         assert_eq!(Stats::default().hs_percent(), 0);
     }
 
@@ -716,9 +759,14 @@ mod tests {
         let bytes = rmp_serde::to_vec_named(&Old { name: "a", points: 1200, kills: 3 }).unwrap();
         let s: Stats = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!((s.points, s.kills, s.deaths), (1200, 3, 0));
-        // JSON exports round trip.
-        let e = Export { version: 1, scope: "global".into(), exported_at: 5, players: vec![ExportedPlayer { steamid: "76561198000000001".into(), stats: s.clone() }] };
-        let back: Export = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
-        assert_eq!(back.records(), vec![(76561198000000001, s)]);
+    }
+
+    /// The export file admins keep and import: its field names are a contract.
+    #[test]
+    fn export_files_read() {
+        let file = r#"{"version": 1, "scope": "global", "exported_at": 5, "players": [{"steamid": "76561198000000001", "name": "a", "points": 1200, "kills": 3, "last_seen": 9}]}"#;
+        let e: Export = serde_json::from_str(file).unwrap();
+        let want = Stats { name: "a".into(), points: 1200, kills: 3, last_seen: 9, ..Default::default() };
+        assert_eq!(e.records(), vec![(76561198000000001, want)]);
     }
 }

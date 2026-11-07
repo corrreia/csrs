@@ -7,7 +7,7 @@
 
 use csrs::prelude::*;
 
-use crate::actions::{self, Done, has, need, s, tell, touch, touch_offline, tr};
+use crate::actions::{self, Done, has, s, tell, touch, touch_offline, tr};
 use crate::store::LogEntry;
 use crate::util;
 
@@ -30,7 +30,6 @@ pub fn may_set(ctx: &Ctx, weight: i32) -> bool {
 
 /// Adds (`on`) or removes a SteamID's group.
 pub fn set(ctx: &Ctx, sid: u64, group: &str, on: bool) -> Done {
-    need(ctx, "admin.perms")?;
     let all = groups(ctx);
     let Some((group, weight)) = all.iter().find(|(n, _)| n.eq_ignore_ascii_case(group)).cloned() else {
         return Err(tr(ctx, "unknown_group", &[("group", s(group)), ("groups", s(all.iter().map(|g| g.0.clone()).collect::<Vec<_>>().join(", ")))]));
@@ -38,7 +37,7 @@ pub fn set(ctx: &Ctx, sid: u64, group: &str, on: bool) -> Done {
     if sid == 0 {
         return Err(tr(ctx, "not_for_bots", &[]));
     }
-    let target = actions::online(ctx, sid);
+    let target = ctx.player_by_steamid(sid);
     let is_self = ctx.caller().player().is_some_and(|me| me.steamid() == sid);
     if is_self {
         if !has(ctx, "admin.perms.any") {

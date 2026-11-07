@@ -30,7 +30,7 @@ the primitives you use. This file is the map and the rules.
 
 | Primitive | What it is for | Where to look |
 |---|---|---|
-| `plugin! { name, author }` + Cargo.toml `[package.metadata.csrs]` | identity, `capabilities = [...]`, `dependencies` on other plugins (optional or required) | writing-plugins.md "The manifest" |
+| `plugin! { name, author, chat_prefix }` + Cargo.toml `[package.metadata.csrs]` | identity, the default chat prefix (`"{gold}[Retakes]{default}"`; none when left out), `capabilities = [...]`, `dependencies` on other plugins (optional or required) | writing-plugins.md "The manifest" |
 | `permissions! { "x.use" => { default, description } }` | permission nodes (LuckPerms-style: `true`, `false`, `op`, `not_op`) | any bundled plugin's plugin.rs |
 | `#[action(...)]` | **the main primitive**: one declaration becomes `cr_x` in the console, `!x` in chat, a UI form and `POST /api/<plugin>/x`. Typed params (`Player`, `Players`, `SteamId`, `Span`, `Rest`, `Option<T>`, numbers, bool) with `#[param(title, default, choices, presets, presets_from, choices_from, min, max)]`. Options: `group`, `permission`, `confirm`, `danger`, `when`, `player_only`, `order`, `image`, `aliases`, `hidden`. Returns `Outcome` | "Actions: one declaration, every surface" |
 | `#[view(...)]` | read-only pages (`GET /api/<plugin>/x`): `View`, `Row`, `Link` to actions | same section |
@@ -40,15 +40,15 @@ the primitives you use. This file is the map and the rules.
 | events and hooks | `#[event]` (typed `events::Event*`), `#[event_pre]`, `#[on_take_damage]`, `#[entity_output]`, `#[on_player_connect]`, `#[on_map_start]`, `#[on_tick]`, `#[on_load]` / `#[on_unload]` (`ctx.is_reload()`). Pre-hooks need the `hooks` capability | "Handlers" |
 | `#[handler]` | named targets for timers, menu or UI clicks and `ctx.post` | "Handlers" |
 | state | `ctx.kv()` (survives reloads), `ctx.store()` (disk, journaled, survives crashes), `player.data()` (until disconnect), `ctx.files()` (own folder, atomic writes) | "State" |
-| settings | `#[derive(Serialize, Deserialize, Config)] #[serde(default)]` struct, doc comment on every field; `ctx.config::<T>()` (cached, cheap); every plain field is also `crs_<plugin>_<field>` for server.cfg; `#[config(secret)]` for tokens; `#[on_config_change]` | "Settings" |
-| timers | `ctx.schedule_in` / `schedule_every` with a handler **name** and a payload; they survive reloads | "State" |
+| settings | `#[derive(Serialize, Deserialize, Config)] #[serde(default)]` struct, doc comment on every field; `ctx.config::<T>()` (cached, cheap), `ctx.config_or_default::<T>()` where defaults will do; every plain field is also `crs_<plugin>_<field>` for server.cfg; `#[config(secret)]` for tokens; `#[on_config_change]`. Every plugin also has the SDK's `chat_prefix` setting: state its default in `plugin!`, never add a field or call `colors::set_prefix` | "Settings" |
+| timers | `ctx.schedule_in` / `schedule_every` with a handler **name** and a payload; they survive reloads; `ctx.keep_timer(key, ..)` / `ensure_timer(key, ..)` / `cancel_kept_timer(key)` for one you stop later; `csrs::time::delay(setting_secs, min)` turns a seconds setting into a delay | "State" |
 | plugin-to-plugin | `#[export] fn x(ctx, req) -> Result<R>` and `ctx.call::<Req, R>("other", "x", &req)`, which fails quietly when the other plugin is missing. Declare it as an optional dependency | "ConVars and plugin-to-plugin calls" |
-| game modes | `#[action(mode)]`, the `mode_active` / `mode_busy` / `mode_stop` exports, `csrs::modes::take_over` / `active`; `MenuEntry::mode()` | "The `!menu` hub" |
-| shared building blocks | `csrs::{cfgfile, weapons, spawns, teams, timer, grenades, maps, rng}`: use them instead of writing your own; layer plugins `ranks` (stats, ratings) and `rtv` (votes) for shared state | "Shared building blocks" |
-| translations | `lang/en.toml` + `lang/pt.toml`, `ctx.t(Some(p), "key", &[("name", v)])`, colour tags `{green}` | "Menus, translations, colours" |
+| game modes | `#[action(mode)]`, the `mode_active` / `mode_busy` / `mode_stop` exports, `csrs::modes::take_over` / `active`; the lifecycle helpers `modes::{is_on, turn_on, turn_off, require_on, player, Hints, map_started, reapplying, map_ready, on_map, unloading_while_on}`; `MenuEntry::mode()` (hidden while another mode is busy) | "The `!menu` hub", "Shared building blocks" |
+| shared building blocks | `csrs::{side, cfgfile, weapons, guns, bomb, bombmode, spawns, teams, timer, grenades, maps, rng, pawns, gamerules, mapfile, glob, respawn, stats, vote}`: use them instead of writing your own; layer plugins `ranks` (ratings across modes) and `rtv` (the server's one map vote) only for shared state | "Shared building blocks" |
+| translations | `lang/en.toml` + `lang/pt.toml`, `ctx.t(Some(p), "key", &[("name", v)])`, `ctx.tr` (the caller's language), `ctx.tell` / `announce` / `announce_except` (humans, each in their language), colour tags `{green}` | "Menus, translations, colours" |
 | the supervisor | `ctx.server().start()` (why this process started, including after a crash), `hold` / `release` (no planned restart mid-match), `restart(When::Empty, ..)`, `#[on_restart_notice]`, `ctx.events().publish(kind, json)` (extensions see `<plugin>.<kind>`) | "The server: restarts, holds, notices, events" |
 | game access | `ctx.players()`, `ctx.targets("@ct")`, `Player`, `Pawn`, `Controller`, entities, `csrs::schema` typed classes (offsets by name at runtime), `entity.script_function("Name")` | "Game access", "Generated classes" |
-| tests | `csrs::testing::TestServer`: players, permissions, actions, chat, events, timers, `mock_export`, server calls. No entities or HUD | "Unit tests against a fake server" |
+| tests | `csrs::testing::TestServer`: players, permissions, actions, chat, events, timers, `mock_export`, server calls. No entities or HUD. `csrs::testing::lang::check` for the translations, `csrs::testing::bundled::files` for shipped per-map data | "Unit tests against a fake server" |
 
 ## Rules every bundled plugin follows
 
@@ -78,15 +78,18 @@ the primitives you use. This file is the map and the rules.
   `mode_busy` and `mode_stop(reason)` and marks its start action
   `#[action(mode)]`: the core asks the person before stopping another
   running mode, and refuses while it's busy. Auto-starts (on the mode's
-  maps) use `csrs::modes::take_over(ctx, "<key>", reason)`.
+  maps) use `csrs::modes::map_ready` and `on_map`, which call
+  `csrs::modes::take_over(ctx)`.
 - **Short command names for modes.** `!r`, `!cp`, `!guns`, `!top`: several
   mode plugins may share a name and the running mode gets it, so use the
   names players know instead of prefixing them.
 - **Shared logic is a layer, not a copy.** When two plugins need the same
-  thing (a timer, spawn sets, team balance, loadouts, map votes, player
-  stats), it lives in one plugin that exports it, and the others declare it
-  as a dependency and `ctx.call` it. Look for an existing layer before writing
-  your own.
+  logic (timers, spawn sets, team balance, loadouts, votes, session stats),
+  it goes in an SDK module (`csrs::…`) both use. Only shared *state* (one
+  rating per player across modes, the server's one map vote) lives in a
+  layer plugin (`ranks`, `rtv`) that exports it; the others declare it as a
+  dependency and `ctx.call` it. Look for an existing module or layer before
+  writing your own.
 - **Credit what inspired you.** The plugin's README names the plugins it is
   modelled on (project, author, link, licence), and so does a line in the
   doc comment at the top of `plugin.rs`.
@@ -104,7 +107,9 @@ the primitives you use. This file is the map and the rules.
   projectile's classname. A plugin's very own signature can ship in its own
   `gamedata.json`.
 - **Text** goes in `lang/en.toml` and `lang/pt.toml`, never as literals in the
-  code. Plugins have a test that every key used exists, so keep it passing.
+  code. Plugins test their translations with `csrs::testing::lang::check`
+  (every key used exists, languages agree, actions are translated), so keep
+  it passing.
 - **Saved data survives versions**: use MessagePack with named fields, and put
   `#[serde(default)]` on new fields.
 

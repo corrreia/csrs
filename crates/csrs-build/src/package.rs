@@ -1,31 +1,11 @@
-//! Turning a plugin's sources into a cargo package.
-//!
-//! A plugin is a single `name.rs` (its Cargo.toml in a leading
-//! ```` ```cargo ```` doc block) or a folder (`plugin.rs`, `lib.rs` or
-//! `src/lib.rs`, and an optional Cargo.toml). Either way a throwaway package
-//! is generated: only `[package]` (including `[package.metadata.csrs]`) and
-//! `[dependencies]` come from the plugin, `csrs` is forced to the SDK, and the
-//! library is a `cdylib` built with unwinding panics.
+//! Turning a plugin's sources ([`crate::plugin`]) into a cargo package: only
+//! `[package]` (including `[package.metadata.csrs]`) and `[dependencies]`
+//! come from the plugin, `csrs` is forced to the SDK, and the library is a
+//! `cdylib` built with unwinding panics.
 
 use std::path::{Path, PathBuf};
 
-/// Linker flags every plugin needs: plugins bind their own TLS-destructor
-/// hook (see `csrs::__private`), without which they can't be unloaded.
-pub const RUSTFLAGS: &str = "-C link-arg=-Wl,-Bsymbolic";
-
-/// What kind of plugin a path is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceKind {
-    /// `plugins/name.so`
-    So,
-    /// `plugins/name.rs`
-    SingleFile,
-    /// `plugins/name/` with sources (plugin.rs, lib.rs or src/lib.rs; optional Cargo.toml,
-    /// else the entry file's ```cargo block)
-    Folder,
-    /// `plugins/name/` containing only a prebuilt `name.so` / `plugin.so`
-    FolderSo,
-}
+use crate::plugin::{SourceKind, folder_entry, plugin_manifest_text};
 
 /// Options of the generated package.
 #[derive(Debug, Clone, Default)]
@@ -39,110 +19,8 @@ pub struct Options {
     pub workspace: bool,
 }
 
-/// Entry source file of a folder plugin.
-pub fn folder_entry(dir: &Path) -> Option<PathBuf> {
-    ["src/lib.rs", "plugin.rs", "lib.rs"].iter().map(|f| dir.join(f)).find(|p| p.is_file())
-}
-
-/// Prebuilt library inside a folder plugin.
-pub fn folder_library(dir: &Path, key: &str) -> Option<PathBuf> {
-    [format!("{key}.so"), "plugin.so".to_string()].iter().map(|f| dir.join(f)).find(|p| p.is_file())
-}
-
-/// What kind of plugin `path` is, if any.
-pub fn source_kind(path: &Path, key: &str) -> Option<SourceKind> {
-    if path.is_dir() {
-        if folder_entry(path).is_some() {
-            Some(SourceKind::Folder)
-        } else if folder_library(path, key).is_some() {
-            Some(SourceKind::FolderSo)
-        } else {
-            None
-        }
-    } else {
-        match path.extension().and_then(|x| x.to_str()) {
-            Some("so") => Some(SourceKind::So),
-            Some("rs") => Some(SourceKind::SingleFile),
-            _ => None,
-        }
-    }
-}
-
-/// Every plugin in a `plugins/` folder: id → (path, kind). For one name a
-/// folder beats a prebuilt `.so`, which beats a single `.rs`.
-/// `plugins/disabled/` and dot files are skipped.
-pub fn discover(dir: &Path) -> std::collections::HashMap<String, (PathBuf, SourceKind)> {
-    let mut out: std::collections::HashMap<String, (PathBuf, SourceKind)> = std::collections::HashMap::new();
-    let Ok(rd) = std::fs::read_dir(dir) else { return out };
-    let rank = |k: SourceKind| match k {
-        SourceKind::Folder | SourceKind::FolderSo => 3,
-        SourceKind::So => 2,
-        SourceKind::SingleFile => 1,
-    };
-    for e in rd.flatten() {
-        let path = e.path();
-        let Some(key) = plugin_key(&path) else { continue };
-        if key.starts_with('.') || key == "disabled" {
-            continue;
-        }
-        if let Some(kind) = source_kind(&path, &key)
-            && out.get(&key).is_none_or(|(_, k)| rank(*k) < rank(kind))
-        {
-            out.insert(key, (path, kind));
-        }
-    }
-    out
-}
-
-/// Plugin id of a path: the file or folder name without extension.
-pub fn plugin_key(path: &Path) -> Option<String> {
-    path.file_stem().and_then(|s| s.to_str()).map(str::to_string)
-}
-
-/// Extracts the ```cargo block from leading `//!` doc comments.
-pub fn manifest_block(source: &str) -> Option<String> {
-    let mut inside = false;
-    let mut out = String::new();
-    for line in source.lines() {
-        let Some(rest) = line.trim_start().strip_prefix("//!") else {
-            if line.trim().is_empty() {
-                continue;
-            }
-            break;
-        };
-        let rest = rest.strip_prefix(' ').unwrap_or(rest);
-        if !inside {
-            if rest.trim() == "```cargo" {
-                inside = true;
-            }
-        } else if rest.trim() == "```" {
-            return Some(out);
-        } else {
-            out.push_str(rest);
-            out.push('\n');
-        }
-    }
-    None
-}
-
-/// The plugin's own Cargo.toml text: a folder's Cargo.toml, or the ```cargo
-/// block of the file (a single file, or a folder's entry without Cargo.toml).
-pub fn plugin_manifest_text(path: &Path, kind: SourceKind) -> Result<String, String> {
-    let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
-    match kind {
-        SourceKind::SingleFile => Ok(manifest_block(&read(path)?).unwrap_or_default()),
-        SourceKind::Folder => match std::fs::read_to_string(path.join("Cargo.toml")) {
-            Ok(text) => Ok(text),
-            Err(_) => {
-                let entry = folder_entry(path).ok_or("folder has no plugin.rs, lib.rs or src/lib.rs")?;
-                Ok(manifest_block(&read(&entry)?).unwrap_or_default())
-            }
-        },
-        SourceKind::So | SourceKind::FolderSo => Err("a prebuilt library has no sources".into()),
-    }
-}
-
-/// Library crate name for a plugin id.
+/// The library crate name for plugin id `key`: lower case, `_` for anything
+/// but letters and digits, `plugin_` in front of one that would start with a digit.
 pub fn crate_name(key: &str) -> String {
     let mut s: String = key.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
     if s.chars().next().is_none_or(|c| c.is_ascii_digit()) {
@@ -255,16 +133,64 @@ pub fn plugin_lock(path: &Path, kind: SourceKind) -> Option<PathBuf> {
 
 /// Puts the plugin's Cargo.lock into the generated package (`dir`) so cargo
 /// uses those versions; returns whether there was one (then build `--locked`).
-pub fn use_lock(path: &Path, kind: SourceKind, dir: &Path) -> bool {
+/// A lock that can't be copied is an error, not a silent unlocked build.
+pub fn use_lock(path: &Path, kind: SourceKind, dir: &Path) -> Result<bool, String> {
     match plugin_lock(path, kind) {
-        Some(lock) => std::fs::copy(lock, dir.join("Cargo.lock")).is_ok(),
-        None => false,
+        Some(lock) => std::fs::copy(&lock, dir.join("Cargo.lock")).map(|_| true).map_err(|e| format!("copying {}: {e}", lock.display())),
+        None => Ok(false),
     }
 }
 
-/// Did cargo refuse because the lock file doesn't fit the package any more?
-pub fn lock_outdated(cargo_stderr: &str) -> bool {
-    cargo_stderr.contains("Cargo.lock") && (cargo_stderr.contains("needs to be updated") || cargo_stderr.contains("--locked"))
+/// What [`build_solo`] does when the plugin's Cargo.lock doesn't fit its
+/// Cargo.toml or the SDK any more.
+pub enum OutdatedLock<'a> {
+    /// Fail with cargo's error (`csrs build`: the author makes a new lock).
+    Fail,
+    /// Call the function (to say so), then build again with the newest
+    /// compatible versions (a server: the plugin still loads).
+    Unlock(&'a dyn Fn()),
+}
+
+/// Builds the plugin at `path` alone, on its own package in `dir`
+/// ([`write_package`]): with the versions of its Cargo.lock if it ships one
+/// and `plugin_lock` is true, else the newest compatible ones (the package's
+/// old copy of the lock is dropped). `cargo` runs `cargo build` of the
+/// package's Cargo.toml into `target_dir` ([`crate::cargo::build`], `--locked`
+/// when asked) and returns cargo's error output when it fails. Returns the
+/// library's path.
+#[allow(clippy::too_many_arguments)]
+pub fn build_solo(
+    key: &str,
+    path: &Path,
+    kind: SourceKind,
+    sdk: &Path,
+    dir: &Path,
+    opts: &Options,
+    target_dir: &Path,
+    plugin_lock: bool,
+    outdated: OutdatedLock,
+    mut cargo: impl FnMut(&Path, bool) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let (manifest, lib_file) = write_package(key, path, kind, sdk, dir, opts)?;
+    let locked = if plugin_lock {
+        use_lock(path, kind, dir)?
+    } else {
+        let _ = std::fs::remove_file(dir.join("Cargo.lock"));
+        false
+    };
+    match (cargo(&manifest, locked), outdated) {
+        (Err(e), OutdatedLock::Unlock(warn)) if locked && crate::cargo::lock_outdated(&e) => {
+            warn();
+            cargo(&manifest, false)?;
+        }
+        (result, _) => result?,
+    }
+    Ok(crate::cargo::output_dir(target_dir).join(lib_file))
+}
+
+/// FNV-1a: a stable name for build folders (the same input, the same folder).
+pub fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 #[cfg(test)]
@@ -272,50 +198,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovery() {
-        let dir = std::env::temp_dir().join(format!("csrs-discover-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("a")).unwrap();
-        std::fs::write(dir.join("a/plugin.rs"), "").unwrap();
-        std::fs::write(dir.join("a.rs"), "").unwrap();
-        std::fs::write(dir.join("b.so"), "").unwrap();
-        std::fs::write(dir.join("b.rs"), "").unwrap();
-        std::fs::write(dir.join("c.rs"), "").unwrap();
-        std::fs::write(dir.join("notes.txt"), "").unwrap();
-        std::fs::create_dir_all(dir.join("disabled")).unwrap();
-        std::fs::write(dir.join("disabled/d.rs"), "").unwrap();
-        let d = discover(&dir);
-        assert_eq!(d["a"].1, SourceKind::Folder, "a folder beats a file of the same name");
-        assert_eq!(d["b"].1, SourceKind::So, "a prebuilt .so beats a .rs of the same name");
-        assert_eq!(d["c"].1, SourceKind::SingleFile);
-        let mut keys: Vec<&String> = d.keys().collect();
-        keys.sort();
-        assert_eq!(keys, ["a", "b", "c"], "disabled/ and other files are skipped");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
     fn lock_files() {
         let dir = std::env::temp_dir().join(format!("csrs-lock-{}", std::process::id()));
         let (plugin, pkg) = (dir.join("p"), dir.join("pkg"));
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::create_dir_all(&pkg).unwrap();
-        assert!(!use_lock(&plugin, SourceKind::Folder, &pkg));
+        assert!(!use_lock(&plugin, SourceKind::Folder, &pkg).unwrap());
         std::fs::write(plugin.join("Cargo.lock"), "version = 4\n").unwrap();
-        assert!(use_lock(&plugin, SourceKind::Folder, &pkg));
+        assert!(use_lock(&plugin, SourceKind::Folder, &pkg).unwrap());
         assert_eq!(std::fs::read_to_string(pkg.join("Cargo.lock")).unwrap(), "version = 4\n");
-        assert!(!use_lock(&plugin.join("x.rs"), SourceKind::SingleFile, &pkg));
-        assert!(lock_outdated("error: the lock file /x/Cargo.lock needs to be updated but --locked was passed to prevent this"));
-        assert!(!lock_outdated("error[E0425]: cannot find value"));
+        assert!(!use_lock(&plugin.join("x.rs"), SourceKind::SingleFile, &pkg).unwrap());
+        // A lock that can't be copied: an error, not an unlocked build.
+        assert!(use_lock(&plugin, SourceKind::Folder, &dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A solo build with the plugin's lock, without it (`--update`), and what
+    /// an outdated lock does.
+    #[test]
+    fn solo_builds() {
+        let dir = std::env::temp_dir().join(format!("csrs-solo-{}", std::process::id()));
+        let (plugin, pkg, target) = (dir.join("solo-p"), dir.join("pkg"), dir.join("target"));
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("Cargo.toml"), "[package]\nname = \"solo-p\"\n").unwrap();
+        std::fs::write(plugin.join("plugin.rs"), "").unwrap();
+        std::fs::write(plugin.join("Cargo.lock"), "version = 4\n").unwrap();
+        let build = |plugin_lock, outdated, runs: &mut Vec<bool>| {
+            build_solo("solo-p", &plugin, SourceKind::Folder, Path::new("/sdk"), &pkg, &Options::default(), &target, plugin_lock, outdated, |manifest, locked| {
+                assert_eq!(manifest, pkg.join("Cargo.toml"));
+                runs.push(locked);
+                if locked { Err("error: the lock file Cargo.lock needs to be updated but --locked was passed".into()) } else { Ok(()) }
+            })
+        };
+        let mut runs = Vec::new();
+        let warned = std::cell::Cell::new(false);
+        let warn = || warned.set(true);
+        assert_eq!(build(true, OutdatedLock::Unlock(&warn), &mut runs).unwrap(), crate::cargo::output_dir(&target).join("libsolo_p.so"));
+        assert_eq!((runs.as_slice(), warned.get()), ([true, false].as_slice(), true), "again without the lock");
+        runs.clear();
+        assert!(build(true, OutdatedLock::Fail, &mut runs).unwrap_err().contains("needs to be updated"));
+        assert_eq!(runs, [true]);
+        runs.clear();
+        assert!(pkg.join("Cargo.lock").exists());
+        build(false, OutdatedLock::Fail, &mut runs).unwrap();
+        assert_eq!(runs, [false]);
+        assert!(!pkg.join("Cargo.lock").exists(), "the old copy is dropped");
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn parses_manifest_block() {
-        let src = "//! My plugin\n//! ```cargo\n//! [dependencies]\n//! rand = \"0.8\"\n//! ```\nuse x;\n";
-        assert_eq!(manifest_block(src).unwrap(), "[dependencies]\nrand = \"0.8\"\n");
-        assert!(manifest_block("fn main() {}").is_none());
-        let m = package_manifest("my-plugin", Path::new("/p/my-plugin.rs"), &manifest_block(src).unwrap(), Path::new("/sdk"), &Options::default()).unwrap();
+    fn generated_manifest() {
+        let block = "[dependencies]\nrand = \"0.8\"\n";
+        let m = package_manifest("my-plugin", Path::new("/p/my-plugin.rs"), block, Path::new("/sdk"), &Options::default()).unwrap();
         let t: toml::Table = toml::from_str(&m).unwrap();
         assert_eq!(t["package"]["name"].as_str(), Some("my_plugin"));
         assert_eq!(t["dependencies"]["csrs"]["path"].as_str(), Some("/sdk/csrs"));
@@ -348,7 +282,10 @@ mod tests {
     fn names() {
         assert_eq!(crate_name("my-plugin"), "my_plugin");
         assert_eq!(crate_name("1v1"), "plugin_1v1");
-        assert_eq!(plugin_key(Path::new("/x/retakes.rs")).as_deref(), Some("retakes"));
+        // FNV-1a's published 64-bit test vectors: build folder names stay the same across csrs versions.
+        assert_eq!(fnv1a(*b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(*b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a(*b"foobar"), 0x8594_4171_f739_67e8);
     }
 
     #[test]

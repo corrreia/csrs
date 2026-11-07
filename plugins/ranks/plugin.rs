@@ -30,6 +30,7 @@ plugin! {
     name: "Ranks",
     author: "csrs",
     description: "Player stats and ranks: points (or ELO), rank names, !rank, !top, !stats",
+    chat_prefix: "{gold}[Ranks]{default}",
 }
 
 permissions! {
@@ -41,21 +42,17 @@ permissions! {
 const K_TIMER: &str = "save_timer";
 
 fn start_timer(ctx: &Ctx) {
-    if let Some(old) = ctx.kv().get::<TimerId>(K_TIMER) {
-        ctx.cancel(old);
-        ctx.kv().remove(K_TIMER);
-    }
+    ctx.cancel_kept_timer(K_TIMER);
     let secs = config::cfg().save_every_secs;
     if secs > 0
-        && let Ok(id) = ctx.schedule_every(Duration::from_secs(secs as u64), "ranks_flush", &())
+        && let Err(e) = ctx.keep_timer(K_TIMER, ctx.schedule_every(Duration::from_secs(secs as u64), "ranks_flush", &()))
     {
-        let _ = ctx.kv().set(K_TIMER, &id);
+        warn!("ranks: save timer: {}", e.message());
     }
 }
 
 #[on_load]
 fn load(ctx: &mut Ctx) {
-    colors::set_prefix("{gold}[Ranks]{default}");
     stats::clear_memory();
     game::clear_memory();
     config::reload(ctx);
@@ -81,21 +78,24 @@ fn stopping(ctx: &mut Ctx) {
 }
 
 #[on_config_change]
-fn settings_changed(ctx: &mut Ctx, changed: Vec<String>) {
+fn settings_changed(ctx: &mut Ctx, _changed: Vec<String>) {
     // A new scope or new rules: write what was counted under the old ones first.
     game::save(ctx);
+    let before = config::cfg();
     config::reload(ctx);
+    let after = config::cfg();
     game::invalidate();
-    if changed.iter().any(|k| k == "save_every_secs") {
+    if after.save_every_secs != before.save_every_secs {
         start_timer(ctx);
     }
-    if changed.iter().any(|k| matches!(k.as_str(), "scope" | "scope_name")) {
+    let new_scope = after.scope != before.scope || after.scope_name != before.scope_name;
+    if new_scope {
         let scope = stats::current_scope(ctx);
         for p in ctx.players().filter(|p| !p.is_bot()) {
             stats::touch(ctx, &scope, p.steamid(), &p.name());
         }
     }
-    if changed.iter().any(|k| matches!(k.as_str(), "clan_tag" | "ranks" | "scope" | "scope_name" | "min_kills")) {
+    if new_scope || after.clan_tag != before.clan_tag || after.ranks != before.ranks || after.min_kills != before.min_kills {
         for p in ctx.players().filter(|p| !p.is_bot()) {
             game::apply_tag(ctx, p);
         }

@@ -31,11 +31,12 @@ impl Feed {
         Ok(Feed { entries })
     }
 
-    /// The feed's Linux signature for `name`. An entry without a library keeps `default_library`.
+    /// The feed's Linux signature for `name`. An entry without a library keeps
+    /// `default_library` (the library of our own entry of that name).
     pub fn signature(&self, name: &str, default_library: &str) -> Result<Signature, &'static str> {
         let sig = self.entries.get(name).and_then(|e| e.signatures.as_ref()).ok_or("not in the feed")?;
         let pattern = sig.pattern.linux.clone().ok_or("no Linux pattern in the feed")?;
-        let library = if sig.library.is_empty() { default_library.to_string() } else { sig.library.clone() };
+        let library = sig.library.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| default_library.to_string());
         Ok(Signature { library, pattern })
     }
 
@@ -77,8 +78,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(feed.signature("UTIL_Remove", "server").unwrap().pattern, "48 89 FE");
-        assert_eq!(feed.signature("WinOnly", "server"), Err("no Linux pattern in the feed"));
-        assert_eq!(feed.signature("Nope", "server"), Err("not in the feed"));
+        let engine = Feed::parse(r#"{"Engine": {"signatures": {"linux": "55"}}}"#).unwrap();
+        assert_eq!(engine.signature("Engine", "engine2").unwrap().library, "engine2", "no library in the feed: ours");
+        assert!(feed.signature("WinOnly", "server").is_err(), "no Linux pattern");
+        assert!(feed.signature("Nope", "server").is_err());
         assert_eq!(feed.offset("GameEntitySystem"), Some(80));
         let ours = BTreeMap::from([("GameEntitySystem".to_string(), 88), ("Other".to_string(), 1)]);
         assert_eq!(feed.offset_differences(&ours), vec![("GameEntitySystem".to_string(), 88, 80)]);

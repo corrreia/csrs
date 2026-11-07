@@ -5,7 +5,9 @@
 //! they have no record and play at ranks' start rating.
 //!
 //! The request and reply types copy the ones `plugins/ranks/exports.rs`
-//! documents (MessagePack with named fields; only the fields arena uses).
+//! documents (MessagePack with named fields; only the fields arena uses):
+//! plugins share types by copy, and `mock_ranks` (the tests' stand-in for
+//! ranks) answers with them.
 //! The best arena a player reached is arena's own (ranks has no field for
 //! it): `best.<steamid>` in the plugin store, with the list of who has one
 //! (`best_ids`) so a reset can find them. `!arenareset` resets both: ranks'
@@ -16,8 +18,9 @@
 
 use csrs::prelude::*;
 
+use csrs::teams::{is_slot_key, stable_key};
+
 use crate::ladder::Pid;
-use crate::round::is_bot_pid;
 
 const RANKS: &str = "ranks";
 /// The ranks scope (table) of the arena ladder.
@@ -96,7 +99,7 @@ pub struct TopEntry {
 
 /// The steamid ranks knows a ladder id by (0 for bots).
 fn sid(id: Pid) -> u64 {
-    if is_bot_pid(id) { 0 } else { id }
+    if is_slot_key(id) { 0 } else { id }
 }
 
 fn req(id: Pid) -> StatsReq {
@@ -157,10 +160,13 @@ pub fn best(ctx: &Ctx, id: Pid) -> u32 {
 /// Notes a rated fight in `arena` (1 = the top).
 pub fn reached(ctx: &Ctx, id: Pid, arena: u32) {
     let was = best(ctx, id);
-    if arena > 0 && (was == 0 || arena < was) && !is_bot_pid(id) {
-        let _ = ctx.store().set(&best_key(id), &arena);
-        if was == 0 {
-            let _ = ctx.store().update(K_BEST_IDS, |ids: &mut Vec<Pid>| ids.push(id));
+    if arena > 0 && (was == 0 || arena < was) && !is_slot_key(id) {
+        if let Err(e) = ctx.store().set(&best_key(id), &arena) {
+            warn!("arena: {id}'s best arena isn't kept: {}", e.message());
+        } else if was == 0
+            && let Err(e) = ctx.store().update(K_BEST_IDS, |ids: &mut Vec<Pid>| ids.push(id))
+        {
+            warn!("arena: a reset won't clear {id}'s best arena: {}", e.message());
         }
     }
 }
@@ -172,7 +178,7 @@ pub fn reset(ctx: &Ctx) -> Result<usize> {
     let mut ids: Vec<Pid> = ctx.store().get(K_BEST_IDS).unwrap_or_default();
     ctx.store().remove(K_BEST_IDS);
     // Who is here may fight before a batch reaches them: theirs go now.
-    let online: Vec<Pid> = ctx.players().map(crate::round::pid).collect();
+    let online: Vec<Pid> = ctx.players().map(stable_key).collect();
     ids.retain(|id| {
         if online.contains(id) {
             ctx.store().remove(&best_key(*id));
@@ -182,20 +188,30 @@ pub fn reset(ctx: &Ctx) -> Result<usize> {
         }
     });
     if !ids.is_empty() {
-        let _ = ctx.post("arena_clear_best", &ids);
+        clear_best_later(ctx, ids);
     }
     Ok(n)
 }
 
+/// Queues the removal of these best-arena records; if that fails they are
+/// listed again, so the next reset clears them.
+fn clear_best_later(ctx: &Ctx, ids: Vec<Pid>) {
+    let Err(e) = ctx.post("clear_best_batch", &ids) else { return };
+    warn!("arena: {} best arenas are left for the next reset: {}", ids.len(), e.message());
+    if let Err(e) = ctx.store().update(K_BEST_IDS, |listed: &mut Vec<Pid>| listed.extend(&ids)) {
+        warn!("arena: {} best arenas won't be cleared by a reset: {}", ids.len(), e.message());
+    }
+}
+
 /// Removes best-arena records a batch per frame, so a big reset never stalls the server.
 #[handler]
-fn arena_clear_best(ctx: &mut Ctx, mut ids: Vec<Pid>) {
+fn clear_best_batch(ctx: &mut Ctx, mut ids: Vec<Pid>) {
     let rest = ids.split_off(ids.len().min(BATCH));
     for id in ids {
         ctx.store().remove(&best_key(id));
     }
     if !rest.is_empty() {
-        let _ = ctx.post("arena_clear_best", &rest);
+        clear_best_later(ctx, rest);
     }
 }
 

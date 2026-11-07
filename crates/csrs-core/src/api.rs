@@ -17,7 +17,8 @@
 //! Replies are JSON: `{"ok": true, "message": "...", "data": ..., "view": ...}`.
 //! Calls run as the server console.
 
-use csrs_abi::actions::{ActionSpec, Outcome, kind};
+use csrs_abi::actions::{ActionSpec, Outcome, SKIPPED_ARG, SURFACE_API, kind};
+use csrs_ipc::api::core as routes;
 use serde_json::{Value, json};
 
 use crate::actions;
@@ -30,44 +31,44 @@ struct Request {
     body: String,
 }
 
-/// A request the supervisor forwarded (game thread). Returns (status, JSON text).
-pub fn handle(method: &str, path: &str, query: Vec<(String, String)>, body: String) -> (u16, String) {
+/// A request the supervisor forwarded (game thread). Returns (status, JSON reply).
+pub fn handle(method: &str, path: &str, query: Vec<(String, String)>, body: String) -> (u16, Value) {
     route(&Request { method: method.to_ascii_uppercase(), path: path.to_string(), query, body })
 }
 
-fn not_found(what: &str) -> (u16, String) {
-    (404, json!({"ok": false, "message": format!("{what} not found")}).to_string())
+fn not_found(what: &str) -> (u16, Value) {
+    (404, json!({"ok": false, "message": format!("{what} not found")}))
 }
 
-fn route(req: &Request) -> (u16, String) {
+fn route(req: &Request) -> (u16, Value) {
     let segs: Vec<&str> = req.path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     match (req.method.as_str(), segs.as_slice()) {
-        ("GET", ["api"]) => (200, index().to_string()),
-        ("GET", ["api", "openapi.json"]) => (200, openapi().to_string()),
-        ("GET", ["api", "server"]) => (200, server().to_string()),
-        ("GET", ["api", "plugins"]) => (200, json!({"plugins": crate::plugins::status_all()}).to_string()),
+        ("GET", ["api"]) => (200, index()),
+        ("GET", ["api", routes::OPENAPI]) => (200, openapi()),
+        ("GET", ["api", routes::SERVER]) => (200, server()),
+        ("GET", ["api", routes::PLUGINS]) => (200, json!({"plugins": crate::plugins::status_all()})),
         ("GET", ["api", plugin]) => {
             if !actions::plugin_keys().iter().any(|k| k == plugin) {
                 return not_found(&format!("plugin '{plugin}'"));
             }
-            let specs: Vec<ActionSpec> = actions::specs(plugin, -1).into_iter().filter(|s| !s.hidden_on("api")).collect();
-            (200, json!({"plugin": plugin, "actions": specs.iter().map(spec_json).collect::<Vec<_>>()}).to_string())
+            let specs: Vec<ActionSpec> = actions::specs(plugin, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)).collect();
+            (200, json!({"plugin": plugin, "actions": specs.iter().map(spec_json).collect::<Vec<_>>()}))
         }
-        ("GET", ["api", plugin, action, "spec"]) => match actions::spec(plugin, action, -1).filter(|s| !s.hidden_on("api")) {
-            Some(spec) => (200, spec_json(&spec).to_string()),
+        ("GET", ["api", plugin, action, "spec"]) => match actions::spec(plugin, action, -1).filter(|s| !s.hidden_on(SURFACE_API)) {
+            Some(spec) => (200, spec_json(&spec)),
             None => not_found(&format!("action '{plugin}/{action}'")),
         },
         (m @ ("GET" | "POST"), ["api", plugin, action]) => {
-            let Some(spec) = actions::spec(plugin, action, -1).filter(|s| !s.hidden_on("api")) else {
+            let Some(spec) = actions::spec(plugin, action, -1).filter(|s| !s.hidden_on(SURFACE_API)) else {
                 return not_found(&format!("action '{plugin}/{action}'"));
             };
             if m == "GET" && !spec.is_view() {
-                return (405, json!({"ok": false, "message": format!("'{action}' changes things: use POST")}).to_string());
+                return (405, json!({"ok": false, "message": format!("'{action}' changes things: use POST")}));
             }
             let values: Value = if m == "POST" && !req.body.trim().is_empty() {
                 match serde_json::from_str(&req.body) {
                     Ok(v) => v,
-                    Err(e) => return (400, json!({"ok": false, "message": format!("body is not JSON: {e}")}).to_string()),
+                    Err(e) => return (400, json!({"ok": false, "message": format!("body is not JSON: {e}")})),
                 }
             } else {
                 Value::Object(req.query.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect())
@@ -77,11 +78,13 @@ fn route(req: &Request) -> (u16, String) {
             if matches!(values.get("replace"), Some(Value::Bool(true))) || values.get("replace").and_then(Value::as_str) == Some("true") {
                 crate::modes::approve(-1, plugin, action);
             }
-            let out = actions::run(plugin, action, args, -1, csrs_abi::actions::SURFACE_API);
-            let conflict = !out.ok && out.json.contains("\"conflict\"");
-            (if out.ok { 200 } else if conflict { 409 } else { 422 }, outcome_json(&out).to_string())
+            let out = actions::run(plugin, action, args, -1, SURFACE_API);
+            let reply = outcome_json(&out);
+            // Another game mode is running (`data.conflict`: which); `"replace": true` stops it.
+            let conflict = !out.ok && reply["data"].get(actions::gate::CONFLICT).is_some();
+            (if out.ok { 200 } else if conflict { 409 } else { 422 }, reply)
         }
-        (_, ["api", ..]) => (405, json!({"ok": false, "message": "use GET or POST"}).to_string()),
+        (_, ["api", ..]) => (405, json!({"ok": false, "message": "use GET or POST"})),
         _ => not_found("route"),
     }
 }
@@ -90,15 +93,15 @@ fn route(req: &Request) -> (u16, String) {
 fn args_from_json(spec: &ActionSpec, v: &Value) -> Vec<String> {
     let text = |x: &Value| match x {
         Value::String(s) => s.clone(),
-        Value::Null => "-".into(),
+        Value::Null => SKIPPED_ARG.into(),
         Value::Array(a) => a.iter().map(|e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string())).collect::<Vec<_>>().join(" "),
         other => other.to_string(),
     };
     if let Some(list) = v.get("args").and_then(Value::as_array) {
         return list.iter().map(text).collect();
     }
-    let mut out: Vec<String> = spec.params.iter().map(|p| v.get(&p.name).map(text).unwrap_or_else(|| "-".into())).collect();
-    while out.last().is_some_and(|a| a == "-") {
+    let mut out: Vec<String> = spec.params.iter().map(|p| v.get(&p.name).map(text).unwrap_or_else(|| SKIPPED_ARG.into())).collect();
+    while out.last().is_some_and(|a| a == SKIPPED_ARG) {
         out.pop();
     }
     out
@@ -118,7 +121,7 @@ fn outcome_json(o: &Outcome) -> Value {
             })).collect::<Vec<_>>(),
         })
     });
-    json!({"ok": o.ok, "message": crate::flow::strip_colors(&o.message), "data": data, "view": view})
+    json!({"ok": o.ok, "message": csrs_abi::colors::strip(&o.message), "data": data, "view": view})
 }
 
 fn spec_json(s: &ActionSpec) -> Value {
@@ -143,9 +146,9 @@ fn plugins() -> Vec<(String, String, String)> {
 fn index() -> Value {
     json!({
         "csrs": env!("CARGO_PKG_VERSION"),
-        "docs": "/api/openapi.json",
+        "docs": format!("/api/{}", routes::OPENAPI),
         "plugins": plugins().into_iter().map(|(key, name, version)| {
-            let names: Vec<String> = actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on("api")).map(|s| s.name).collect();
+            let names: Vec<String> = actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)).map(|s| s.name).collect();
             json!({"key": key, "name": name, "version": version, "actions": names})
         }).collect::<Vec<_>>(),
     })
@@ -170,14 +173,15 @@ fn param_schema(p: &csrs_abi::actions::ParamSpec) -> Value {
         kind::BOOL => json!({"type": "boolean"}),
         _ => json!({"type": "string"}),
     };
+    use csrs_abi::actions::target;
     let desc = match p.kind.as_str() {
-        kind::PLAYER => "an online player: #slot, name or @me",
-        kind::PLAYERS => "players: #slot, name, @all, @ct, @t, @humans, @bots",
-        kind::STEAMID => "SteamID64, STEAM_X:Y:Z, [U:1:N] or an online player",
-        kind::DURATION => "30m, 2h, 7d, 1d12h or perm",
-        _ => "",
+        kind::PLAYER => format!("an online player: {}slot, name or {}", target::SLOT, target::ME),
+        kind::PLAYERS => format!("players: {}slot, name, {}", target::SLOT, target::SELECTORS.join(", ")),
+        kind::STEAMID => "SteamID64, STEAM_X:Y:Z, [U:1:N] or an online player".into(),
+        kind::DURATION => "30m, 2h, 7d, 1d12h or perm".into(),
+        _ => String::new(),
     };
-    let text = [p.title.as_str(), p.description.as_str(), desc].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" — ");
+    let text = [p.title.as_str(), p.description.as_str(), desc.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" — ");
     s["description"] = Value::String(text);
     if !p.choices.is_empty() {
         s["enum"] = json!(p.choices.iter().map(|c| &c.value).collect::<Vec<_>>());
@@ -201,18 +205,22 @@ fn openapi() -> Value {
     let mut paths = serde_json::Map::new();
     let outcome = json!({"$ref": "#/components/schemas/Outcome"});
     for (key, name, _) in plugins() {
-        for s in actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on("api")) {
+        for s in actions::specs(&key, -1).into_iter().filter(|s| !s.hidden_on(SURFACE_API)) {
             let props: serde_json::Map<String, Value> = s.params.iter().map(|p| (p.name.clone(), param_schema(p))).collect();
             let required: Vec<&String> = s.params.iter().filter(|p| !p.optional).map(|p| &p.name).collect();
             let mut desc = s.summary.clone();
             if !s.permission.is_empty() {
                 desc += &format!("\n\nIn game this needs the permission `{}`.", s.permission);
             }
-            desc += &format!("\n\nChat: `!{}` · console: `cr_{}`", s.usage(), s.usage());
-            let responses = json!({
+            desc += &format!("\n\nChat: `{}` · console: `{}`", crate::state::chat_command(&s.usage()), crate::state::console_command(&s.usage()));
+            let mut responses = json!({
                 "200": {"description": "Done", "content": {"application/json": {"schema": outcome}}},
                 "422": {"description": "The action refused (see message)", "content": {"application/json": {"schema": outcome}}},
             });
+            if s.mode {
+                let conflict = format!("Another game mode is running (`data.{}` names it); send `\"replace\": true` to stop it", actions::gate::CONFLICT);
+                responses["409"] = json!({"description": conflict, "content": {"application/json": {"schema": outcome}}});
+            }
             let op = if s.is_view() {
                 json!({
                     "operationId": format!("{key}_{}", s.name), "tags": [name], "summary": s.title, "description": desc,

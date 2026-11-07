@@ -37,8 +37,10 @@ a speedometer and jump stats.
 The game-mode convention (`csrs::modes`): exports `mode_active`, `mode_busy`
 and `mode_stop(reason)`, and `!kz` is the mode's start action
 (`#[action(mode)]`): csrs asks before stopping another running mode and
-refuses while one is busy (a match being played). The auto-start on climb
-maps uses `csrs::modes::take_over`. Also exports `is_active(()) -> bool`.
+refuses while one is busy (a match being played). On climb maps it starts
+by itself a few seconds into the map (`map_start_delay_secs`, through
+`csrs::modes::map_ready` and `on_map`), unless another mode is busy or
+someone already started it. Also exports `is_active(()) -> bool`.
 
 ## Commands
 
@@ -69,7 +71,8 @@ and `POST /api/kz/<name>` (views: `GET`).
 
 These are the names KZ players know. Other mode plugins (match, practice,
 surf) have some of them too: a shared name goes to the mode that is running,
-so while KZ mode is on `!pause`, `!r` and `!nc` are KZ's. `!kzpb` and
+so while KZ mode is on `!pause`, `!r` and `!nc` are KZ's (and `!noclip`,
+also the fun plugin's admin command, which stays `!setnoclip`). `!kzpb` and
 `!kztop` always reach KZ's records. Bind keys:
 `bind 1 cr_cp; bind 2 cr_tp; bind 3 cr_r`.
 

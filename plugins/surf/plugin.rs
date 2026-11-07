@@ -36,14 +36,14 @@ mod world;
 mod zonedit;
 
 use csrs::cfgfile;
+use csrs::modes::{self, OnMap};
 use csrs::timer::{Time, Track, records};
-
-use crate::util::tr;
 
 plugin! {
     name: "Surf",
     author: "csrs",
     description: "Surf mode: surf physics, a run timer with map and admin zones, stages, bonuses, personal bests and map records",
+    chat_prefix: "{blue}[Surf]{default}",
 }
 
 permissions! {
@@ -53,17 +53,11 @@ permissions! {
     "surf.records" => { default: op, description: "Delete players' times" },
 }
 
-/// This plugin's key (its folder name), for `csrs::modes`.
-pub const KEY: &str = "surf";
-
 const BUILTIN_ENTER: &str = include_str!("cfg/surf.cfg");
 const BUILTIN_EXIT: &str = include_str!("cfg/surf_exit.cfg");
 
 const K_HUD_TIMER: &str = "hud_timer";
 const K_ZONE_TIMER: &str = "zone_timer";
-const K_READY_PENDING: &str = "ready_pending";
-/// The map surf mode was (re)applied on.
-const K_STARTED_ON: &str = "started_on";
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -71,11 +65,8 @@ const K_STARTED_ON: &str = "started_on";
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) -> Result<()> {
-    colors::set_prefix("{blue}[Surf]{default}");
     world::reset();
-    world::sync_active(ctx);
-    let _ = config::get(ctx); // writes config.toml the first time
-    if world::active() {
+    if modes::is_on(ctx) {
         start_timers(ctx);
         // Hot reload mid-map: the map's entities exist, find its zone triggers again.
         world::with(ctx, |w| w.ensure_scanned(ctx));
@@ -88,9 +79,8 @@ fn loaded(ctx: &mut Ctx) -> Result<()> {
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    // Really unloaded (not a hot reload, not the server going away): put the settings back.
-    if !ctx.is_reload() && !ctx.is_shutdown() && leave(ctx) {
-        util::announce(ctx, "surf_off_unload", &[]);
+    if modes::unloading_while_on(ctx) && leave(ctx) {
+        ctx.announce("surf_off_unload", &[]);
     }
 }
 
@@ -102,62 +92,26 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
 }
 
 fn schedule_ready(ctx: &Ctx) -> Result<()> {
-    if ctx.kv().get::<bool>(K_READY_PENDING).unwrap_or(false) {
-        return Ok(());
-    }
-    ctx.kv().set(K_READY_PENDING, &true)?;
-    let secs = config::get(ctx).map_start_delay_secs.clamp(0.0, 60.0);
-    ctx.schedule_in(Duration::from_secs_f32(secs), "map_ready", &())?;
-    Ok(())
-}
-
-/// What a new map means for the mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnMap {
-    Start,
-    Reapply,
-    Stop,
-    Nothing,
-}
-
-/// `started_here`: surf was started on this map already (by an admin, or this
-/// same decision): nothing to do.
-pub fn on_map(active: bool, started_here: bool, auto_start: bool, keep: bool, surf_map: bool) -> OnMap {
-    if started_here {
-        return OnMap::Nothing;
-    }
-    match (active, surf_map) {
-        (false, true) if auto_start => OnMap::Start,
-        (false, _) => OnMap::Nothing,
-        (true, true) => OnMap::Reapply,
-        (true, false) if auto_start || !keep => OnMap::Stop,
-        (true, false) => OnMap::Reapply,
-    }
+    modes::map_ready(ctx, config::get(ctx).map_start_delay_secs, "map_ready")
 }
 
 /// A few seconds into a map (after its own cfgs): start, re-apply or end surf mode.
 #[handler]
 fn map_ready(ctx: &mut Ctx) -> Result<()> {
-    ctx.kv().remove(K_READY_PENDING);
     let cfg = config::get(ctx);
     let map = ctx.map_name();
-    let started_here = world::active() && ctx.kv().get::<String>(K_STARTED_ON).is_some_and(|m| m == map);
-    match on_map(world::active(), started_here, cfg.auto_start, cfg.keep_on_map_change, cfg.is_surf_map(&map)) {
-        // Not an action: ends idle modes itself, and waits while one is busy (a match).
-        OnMap::Start => match csrs::modes::take_over(ctx, KEY, "surf map") {
-            Ok(()) => {
-                enter(ctx);
-                util::announce(ctx, "surf_on_auto", &[("map", &map)]);
-            }
-            Err(busy) => info!("surf: not starting on {map}: {busy} is busy"),
-        },
+    match modes::on_map(ctx, cfg.is_surf_map(&map), cfg.auto_start, cfg.stays_on_other_maps()) {
+        OnMap::Start => {
+            enter(ctx);
+            ctx.announce("surf_on_auto", &[("map", &map)]);
+        }
         OnMap::Reapply => {
             enter(ctx);
-            util::announce(ctx, "surf_still_on", &[]);
+            ctx.announce("surf_still_on", &[]);
         }
-        OnMap::Stop => {
+        OnMap::Leave => {
             leave(ctx);
-            util::announce(ctx, "surf_off_map", &[("map", &map)]);
+            ctx.announce("surf_off_map", &[("map", &map)]);
         }
         OnMap::Nothing => {}
     }
@@ -165,12 +119,14 @@ fn map_ready(ctx: &mut Ctx) -> Result<()> {
 }
 
 #[on_config_change]
-fn settings_changed(ctx: &mut Ctx, changed: Vec<String>) {
-    let zones = ["use_map_triggers", "start_triggers", "end_triggers", "stage_triggers", "checkpoint_triggers", "bonus_start_triggers", "bonus_end_triggers"];
-    if changed.iter().any(|c| zones.contains(&c.as_str())) {
+fn settings_changed(ctx: &mut Ctx, _changed: Vec<String>) {
+    let cfg = config::get(ctx);
+    // The course was built with other zone settings: build it again.
+    if world::with(ctx, |w| w.zones.patterns != cfg.patterns() || w.zones.use_entities != cfg.use_map_triggers) {
         world::reset();
     }
-    if world::active() && changed.iter().any(|c| c == "hud_interval_ms" || c == "zone_check_ms") {
+    // With the intervals the settings have now.
+    if modes::is_on(ctx) {
         stop_timers(ctx);
         start_timers(ctx);
     }
@@ -183,28 +139,21 @@ fn settings_changed(ctx: &mut Ctx, changed: Vec<String>) {
 fn start_timers(ctx: &Ctx) {
     let cfg = config::get(ctx);
     for (key, handler, ms) in [(K_HUD_TIMER, "tick_hud", cfg.hud_interval_ms.max(50)), (K_ZONE_TIMER, "tick_zones", cfg.zone_check_ms.max(15))] {
-        if ctx.kv().get::<TimerId>(key).is_some() {
-            continue;
-        }
-        if let Ok(id) = ctx.schedule_every(Duration::from_millis(ms), handler, &()) {
-            let _ = ctx.kv().set(key, &id);
+        if let Err(e) = ctx.ensure_timer(key, || ctx.schedule_every(Duration::from_millis(ms), handler, &())) {
+            warn!("surf: {handler} timer: {}", e.message());
         }
     }
 }
 
 fn stop_timers(ctx: &Ctx) {
     for key in [K_HUD_TIMER, K_ZONE_TIMER] {
-        if let Some(id) = ctx.kv().get::<TimerId>(key) {
-            ctx.cancel(id);
-            ctx.kv().remove(key);
-        }
+        ctx.cancel_kept_timer(key);
     }
 }
 
 /// Turns surf on (or re-applies it): cfg, fresh runs, timers, the map's zones.
 fn enter(ctx: &Ctx) {
-    world::set_active(ctx, true);
-    let _ = ctx.kv().set(K_STARTED_ON, &ctx.map_name());
+    modes::turn_on(ctx);
     let cfg = config::get(ctx);
     cfgfile::exec(ctx, &cfg.enter_cfg, BUILTIN_ENTER);
     runs::reset_all(ctx);
@@ -212,17 +161,16 @@ fn enter(ctx: &Ctx) {
         // Again each time: a map's zones are looked for once its entities exist.
         w.zones.scan(ctx);
         // Loaded now, so the HUD can show the best times without reading the store.
-        w.times(ctx, Track::Main);
+        world::times(ctx, w, Track::Main);
     });
     start_timers(ctx);
 }
 
 /// Turns surf off. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !world::active() {
+    if !modes::turn_off(ctx) {
         return false;
     }
-    world::set_active(ctx, false);
     stop_timers(ctx);
     hud::clear_all(ctx);
     runs::reset_all(ctx);
@@ -235,24 +183,24 @@ fn leave(ctx: &Ctx) -> bool {
 /// before ending another running mode, and refuses while one is busy.
 #[action(mode, image = "i-exojump", group = "mode", permission = "surf.toggle", order = 1, confirm = "Start surf mode for everyone?", title = "Start surf")]
 fn surf(ctx: &mut Ctx) -> std::result::Result<String, String> {
-    if world::active() {
-        return Err(tr(ctx, "err_already", &[]));
+    if modes::is_on(ctx) {
+        return Err(ctx.tr("err_already", &[]));
     }
     enter(ctx);
     let by = ctx.caller().name();
-    util::announce_with(ctx, ctx.caller().player(), |q| ctx.t(Some(q), "surf_on", &[("name", &by)]));
-    Ok(tr(ctx, "surf_on", &[("name", &by)]))
+    ctx.announce_except(ctx.caller().player(), "surf_on", &[("name", &by)]);
+    Ok(ctx.tr("surf_on", &[("name", &by)]))
 }
 
 /// End surf mode and put the normal server settings back.
 #[action(image = "i-exit", group = "zones", permission = "surf.toggle", order = 20, danger, confirm = "Turn surf mode off for everyone?", title = "Exit surf")]
 fn exitsurf(ctx: &mut Ctx) -> std::result::Result<String, String> {
     if !leave(ctx) {
-        return Err(tr(ctx, "err_not_active", &[]));
+        return Err(ctx.tr("err_not_active", &[]));
     }
     let by = ctx.caller().name();
-    util::announce_with(ctx, ctx.caller().player(), |q| ctx.t(Some(q), "surf_off", &[("name", &by)]));
-    Ok(tr(ctx, "surf_off", &[("name", &by)]))
+    ctx.announce_except(ctx.caller().player(), "surf_off", &[("name", &by)]);
+    Ok(ctx.tr("surf_off", &[("name", &by)]))
 }
 
 // ---------------------------------------------------------------------------
@@ -261,8 +209,8 @@ fn exitsurf(ctx: &mut Ctx) -> std::result::Result<String, String> {
 
 /// `surf::mode_active(()) -> bool`: surf mode is on.
 #[export]
-fn mode_active(_ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(world::active())
+fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    Ok(modes::is_on(ctx))
 }
 
 /// `surf::mode_busy(()) -> bool`: never; surf is a casual mode any other may replace.
@@ -275,11 +223,7 @@ fn mode_busy(_ctx: &mut Ctx, _req: ()) -> Result<bool> {
 /// True: surf is off afterwards.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    if leave(ctx) {
-        let reason = if reason.trim().is_empty() { "-".to_string() } else { reason.trim().to_string() };
-        util::announce(ctx, "surf_off_reason", &[("reason", &reason)]);
-    }
-    Ok(true)
+    Ok(modes::stop(ctx, false, |ctx| _ = leave(ctx), "surf_off_reason", &reason))
 }
 
 /// `surf::times(TimesRequest) -> Vec<Time>`: the fastest times of a map's
@@ -305,146 +249,32 @@ fn times(ctx: &mut Ctx, req: TimesRequest) -> Result<Vec<Time>> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use csrs::testing::TestServer;
 
     use super::*;
 
-    /// `key = "value"` pairs of a flat translation file (keys may be quoted).
-    fn entries(text: &str) -> Vec<(String, String)> {
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-                assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-                let k = k.trim();
-                if k.contains('.') {
-                    assert!(k.starts_with('"') && k.ends_with('"'), "dotted keys must be quoted (flat file): {l}");
-                }
-                (k.trim_matches('"').to_string(), v.to_string())
-            })
-            .collect()
-    }
-
-    fn placeholders(v: &str) -> BTreeSet<String> {
-        const COLOURS: [&str; 17] =
-            ["default", "white", "red", "green", "blue", "yellow", "orange", "purple", "grey", "gray", "lightred", "lightgreen", "lightblue", "darkblue", "darkred", "gold", "olive"];
-        v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-    }
-
-    fn en_keys() -> BTreeSet<String> {
-        entries(include_str!("lang/en.toml")).into_iter().map(|e| e.0).collect()
-    }
-
-    const SOURCES: [&str; 9] = [
-        include_str!("plugin.rs"),
-        include_str!("actions.rs"),
-        include_str!("hud.rs"),
-        include_str!("menu.rs"),
-        include_str!("runs.rs"),
-        include_str!("util.rs"),
-        include_str!("zonedit.rs"),
-        include_str!("world.rs"),
-        include_str!("config.rs"),
-    ];
-
     #[test]
-    fn translations_match() {
-        let en = entries(include_str!("lang/en.toml"));
-        let pt = entries(include_str!("lang/pt.toml"));
-        let keys = |v: &[(String, String)]| v.iter().map(|e| e.0.clone()).collect::<BTreeSet<_>>();
-        assert_eq!(keys(&en), keys(&pt));
-        assert_eq!(keys(&en).len(), en.len(), "duplicate keys");
-        assert_eq!(keys(&pt).len(), pt.len(), "duplicate keys (pt)");
-        for (k, v) in &en {
-            let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-            assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-        }
-    }
-
-    /// Every key the code looks up exists in English.
-    #[test]
-    fn keys_used_exist() {
-        let en = en_keys();
-        let prefixes = ["surf_", "run_", "rec_", "hud_", "zone_", "track_", "err_", "ok_", "top_", "pb_", "menu_"];
-        let mut missing = Vec::new();
-        for src in SOURCES {
-            // Not the tests (map names and the like).
-            let src = src.split("#[cfg(test)]").next().unwrap_or(src);
-            for (i, _) in src.match_indices('"') {
-                let rest = &src[i + 1..];
-                let Some(end) = rest.find('"') else { continue };
-                let lit = &rest[..end];
-                let is_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
-                if is_key && !en.contains(lit) && !lit.ends_with('_') {
-                    missing.push(lit.to_string());
-                }
-            }
-        }
-        missing.sort();
-        missing.dedup();
-        // Literals that look like keys but aren't (kv/player data keys, handlers, settings).
-        let not_keys = ["zone_timer", "hud_timer", "hud_hidden", "zone_corners", "zone_check_ms", "zone_height", "hud_interval_ms", "hud_decimals", "run_player_death"];
-        missing.retain(|m| !not_keys.contains(&m.as_str()));
-        assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
-        // Keys built at run time.
-        for k in csrs::timer::zones::KINDS {
-            assert!(en.contains(&format!("zone_kind_{k}")), "missing zone_kind_{k}");
-        }
-    }
-
-    /// Every action has a translated title, summary, confirmation and parameters.
-    #[test]
-    fn actions_translated() {
-        let keys = en_keys();
-        let mut missing = Vec::new();
+    fn translations() {
         let t = TestServer::start();
-        for r in csrs::__private::ACTIONS.iter() {
-            let spec = t.run(|ctx| (r.spec)(ctx, false));
-            let mut want = vec![format!("action.{}", r.name), format!("action.{}.summary", r.name)];
-            if !spec.confirm.is_empty() {
-                want.push(format!("action.{}.confirm", r.name));
-            }
-            want.extend(spec.params.iter().map(|p| format!("action.{}.{}", r.name, p.name)));
-            missing.extend(want.into_iter().filter(|k| !keys.contains(k)));
-        }
-        assert!(missing.is_empty(), "missing action translations: {missing:?}");
-        for k in keys.iter().filter(|k| k.starts_with("action.")) {
-            let name = k.split('.').nth(1).unwrap();
-            assert!(csrs::__private::ACTIONS.iter().any(|r| r.name == name), "translation for unknown action: {k}");
-        }
+        let sources = csrs::testing::lang::sources(&t);
+        // Not "zone_" or "hud_" alone: kv keys and settings start so too.
+        let prefixes = [
+            "surf_", "run_", "rec_", "track_", "err_", "ok_", "top_", "pb_", "menu_", "hud_badge", "hud_units", "hud_in_start", "hud_idle", "hud_stage", "hud_pb", "hud_wr",
+            "zone_kind_", "zone_corner_", "zone_list_", "zone_bad_", "zone_file_", "zone_start_", "zone_trigger", "zone_added", "zone_replaced", "zone_deleted", "zone_delete",
+            "zone_cleared", "zone_no_such", "zone_need_corners",
+        ];
+        // Not the tests (map names).
+        let code: Vec<&str> = sources.iter().map(|s| s.split("#[cfg(test)]").next().unwrap_or(s)).collect();
+        csrs::testing::lang::check(&t, &code, &prefixes);
+        // Keys built at run time.
+        let lang = csrs::testing::lang::Lang::of(&t);
+        let kinds: Vec<String> = csrs::timer::zones::KINDS.iter().map(|k| format!("zone_kind_{k}")).collect();
+        assert!(lang.missing(kinds.iter().map(String::as_str)).is_empty());
     }
 
     #[test]
-    fn builtin_cfgs() {
-        let enter = cfgfile::parse(BUILTIN_ENTER);
-        let exit = cfgfile::parse(BUILTIN_EXIT);
-        assert!(enter.contains(&"sv_airaccelerate 150".to_string()));
-        assert!(enter.contains(&"sv_maxvelocity 3500".to_string()));
-        // Everything the enter cfg sets, the exit cfg sets back (commands without a value aside).
-        let name = |l: &String| l.split_whitespace().next().unwrap().to_string();
-        let exit_names: BTreeSet<String> = exit.iter().map(name).collect();
-        for l in enter.iter().filter(|l| l.split_whitespace().count() > 1) {
-            let n = name(l);
-            if n != "bot_quota" {
-                assert!(exit_names.contains(&n), "surf_exit.cfg doesn't reset {n}");
-            }
-        }
-    }
-
-    #[test]
-    fn map_changes() {
-        assert_eq!(on_map(false, false, true, true, true), OnMap::Start);
-        assert_eq!(on_map(false, false, false, true, true), OnMap::Nothing);
-        assert_eq!(on_map(false, false, true, true, false), OnMap::Nothing);
-        assert_eq!(on_map(true, false, true, true, false), OnMap::Stop);
-        assert_eq!(on_map(true, false, false, true, false), OnMap::Reapply);
-        assert_eq!(on_map(true, false, false, false, false), OnMap::Stop);
-        assert_eq!(on_map(true, false, true, true, true), OnMap::Reapply);
-        // An admin started it on this map: a non-surf map with auto_start keeps it.
-        assert_eq!(on_map(true, true, true, true, false), OnMap::Nothing);
+    fn exit_cfg_undoes_the_enter_cfg() {
+        assert_eq!(cfgfile::not_restored(&[BUILTIN_ENTER], BUILTIN_EXIT, &["bot_quota"]), Vec::<String>::new());
     }
 
     // --- against the fake server -------------------------------------------
@@ -458,25 +288,47 @@ mod tests {
         let out = t.action(alice, "surf", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "sv_airaccelerate 150"));
-        assert!(t.run(|_| world::active()));
+        assert!(t.run(|ctx| modes::is_on(ctx)));
         // Started by hand on a non-surf map: the map-start check leaves it on.
         t.advance(4.0);
-        assert!(t.run(|_| world::active()));
+        assert!(t.run(|ctx| modes::is_on(ctx)));
         assert!(!t.action(alice, "surf", &[]).ok, "already on");
         let out = t.action(alice, "exitsurf", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "sv_airaccelerate 12"));
-        assert!(!t.run(|_| world::active()));
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
         assert!(!t.action(alice, "exitsurf", &[]).ok);
     }
 
-    /// Other modes (a match being played) are the core's business: `!surf` is
-    /// the mode's start action.
+    /// With `auto_start` off, surf started by hand stays on through map
+    /// changes as long as `keep_on_map_change` is on.
     #[test]
-    fn surf_is_the_mode_action() {
+    fn started_by_hand_follows_keep_on_map_change() {
         let t = TestServer::start();
-        let mode: Vec<&str> = csrs::__private::ACTIONS.iter().filter(|r| t.run(|ctx| (r.spec)(ctx, false)).mode).map(|r| r.name).collect();
-        assert_eq!(mode, ["surf"]);
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "auto_start"), "0");
+        assert!(t.console_action("surf", &[]).ok);
+        t.change_map("de_mirage");
+        t.advance(4.0);
+        assert!(t.run(|ctx| modes::is_on(ctx)), "kept on de_mirage");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "keep_on_map_change"), "0");
+        t.change_map("de_nuke");
+        t.advance(4.0);
+        assert!(!t.run(|ctx| modes::is_on(ctx)), "left on de_nuke");
+    }
+
+    /// Another mode being played (a match) refuses `!surf`, typed or from the menu.
+    #[test]
+    fn start_waits_for_a_busy_mode() {
+        let t = TestServer::start();
+        let alice = t.player("Alice");
+        t.op(alice);
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(alice, "surf", &[]).ok);
+        t.chat(alice, "!surf");
+        assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| false);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
         assert!(t.console_action("surf", &[]).ok);
         assert!(t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
     }
@@ -490,7 +342,7 @@ mod tests {
         assert!(!busy);
         let off = t.run(|ctx| super::mode_stop(ctx, "retakes starting".into()).unwrap());
         assert!(off);
-        assert!(!t.run(|_| world::active()));
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
         assert!(t.server_commands().iter().any(|c| c == "sv_airaccelerate 12"));
         // Already off: still "off afterwards".
         assert!(t.run(|ctx| super::mode_stop(ctx, String::new()).unwrap()));
@@ -501,19 +353,39 @@ mod tests {
         let t = TestServer::start();
         let bob = t.player("Bob");
         t.advance(4.0);
-        assert!(!t.run(|_| world::active()), "de_dust2 is not a surf map");
+        assert!(!t.run(|ctx| modes::is_on(ctx)), "de_dust2 is not a surf map");
         t.change_map("surf_beginner");
         t.advance(4.0);
-        assert!(t.run(|_| world::active()));
+        assert!(t.run(|ctx| modes::is_on(ctx)));
         assert!(t.printed_to(bob).iter().any(|l| l.contains("surf_beginner")), "{:?}", t.printed_to(bob));
         t.change_map("de_mirage");
         t.advance(4.0);
-        assert!(!t.run(|_| world::active()));
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
         // Off in the settings: nothing happens by itself.
-        t.set_convar("crs_surf_auto_start", "0");
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "auto_start"), "0");
         t.change_map("surf_kitsune");
         t.advance(4.0);
-        assert!(!t.run(|_| world::active()));
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
+    }
+
+    /// Each map gets its own decision, its delay after its own start (a map
+    /// changed again quickly was decided early, or not at all).
+    #[test]
+    fn quick_map_changes_wait_for_the_last_map() {
+        let t = TestServer::start();
+        t.advance(4.0);
+        t.change_map("surf_beginner");
+        t.advance(2.0);
+        t.change_map("surf_kitsune");
+        t.advance(1.5);
+        assert!(!t.run(|ctx| modes::is_on(ctx)), "surf_kitsune's own configs haven't run yet");
+        t.advance(2.0);
+        assert!(t.run(|ctx| modes::is_on(ctx)));
+        t.change_map("de_mirage");
+        t.advance(1.0);
+        t.change_map("surf_beginner");
+        t.advance(4.0);
+        assert!(t.run(|ctx| modes::is_on(ctx)), "decided on surf_beginner, not on de_mirage");
     }
 
     #[test]
@@ -529,7 +401,7 @@ mod tests {
         assert!(!t.action(p, "top", &["nonsense"]).ok);
         let out = t.action(p, "speedometer", &[]);
         assert!(out.ok, "{}", out.message);
-        assert!(t.run(|_| p.data().get::<bool>(hud::K_HIDDEN)) == Some(true));
+        assert!(!t.run(|_| csrs::timer::course::hud_on(p)));
     }
 
     /// A run through the timer, the records and the announcements, with the

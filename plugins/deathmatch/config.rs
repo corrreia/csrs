@@ -141,7 +141,7 @@ impl Default for Settings {
             reset_stats_on_start: true,
 
             respawn_delay_secs: 1.0,
-            spawn_setup_delay_ms: 50,
+            spawn_setup_delay_ms: csrs::respawn::SETTLE.as_millis() as u64,
             random_spawns: true,
             spawn_source: "auto".into(),
             team_mode_own_spawns: false,

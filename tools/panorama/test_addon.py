@@ -42,8 +42,6 @@ def shape(res):
 class AddonTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not os.path.isdir(os.path.join(ADDON, "panorama")):
-            raise unittest.SkipTest("addon/panorama not found")
         cls.files = compiler.compile_addon(ADDON, "csrs_ui", log=lambda *a: None)
 
     def test_outputs(self):
@@ -79,30 +77,31 @@ class AddonTest(unittest.TestCase):
             self.assertEqual(data.images, [])
 
     def test_layout_content(self):
+        """The compiled layout is its source: every element in order, characters
+        written as entities decoded, every s2r:// reference weak."""
         res = Resource.parse(self.files[EXPECTED[0]])
         ast = kv3.decode(res.block("LaCo").data).root
         xml = layout.print_xml(ast)
-        self.assertIn('<include src="s2r://panorama/styles/custom_game/csrs_ui.vcss_c" />', xml)
-        self.assertIn("\u2715", xml)  # &#x2715; decoded
         src = read(os.path.join(ADDON, "panorama/layout/custom_game/csrs_ui.xml")).decode()
-        # every element of the source is in the tree, in order
         tags = re.findall(r"<([A-Za-z]+)[\s/>]", re.sub(r"<!--.*?-->", "", src, flags=re.S))
         printed = re.findall(r"<([A-Za-z]+)[\s/>]", xml)
         self.assertEqual(tags, printed)
+        for code in set(re.findall(r"&#x([0-9a-fA-F]+);", src)):
+            self.assertIn(chr(int(code, 16)), xml)
         red2 = kv3.decode(res.block("RED2").data).root
-        self.assertEqual([w.value for w in red2["m_WeakReferenceList"]], [
-            "panorama/styles/custom_game/csrs_brand.vcss_c", "panorama/styles/custom_game/csrs_ui.vcss_c",
-            "panorama/styles/custom_game/csrs_ui_gen.vcss_c"])
+        self.assertEqual([w.value for w in red2["m_WeakReferenceList"]], sorted(set(re.findall(r'src="s2r://([^"]+)"', src))))
 
     def test_style_content(self):
+        """The generated stylesheet keeps every picture it names, each one a weak reference."""
         res = Resource.parse(self.files[EXPECTED[2]])
         text = PanoramaData.parse(res.block("DATA").data).data.decode()
-        self.assertIn('.ic-w-ak47{background-image: url("s2r://panorama/images/econ/weapons/base_weapons/'
-                      'weapon_ak47_png.vtex");}', text)
+        src = read(os.path.join(ADDON, "panorama/styles/custom_game/csrs_ui_gen.css")).decode()
+        pictures = sorted(set(re.findall(r'url\("s2r://([^"]+)"\)', src)))
+        self.assertTrue(pictures)
         red2 = kv3.decode(res.block("RED2").data).root
-        weak = [w.value for w in red2["m_WeakReferenceList"]]
-        self.assertEqual(weak, sorted(weak))
-        self.assertIn("panorama/images/econ/weapons/base_weapons/weapon_ak47_png.vtex", weak)
+        self.assertEqual([w.value for w in red2["m_WeakReferenceList"]], pictures)
+        for ref in pictures:
+            self.assertIn('url("s2r://%s")' % ref, text)
 
     def test_matches_template(self):
         for ours, template in ((EXPECTED[0], PROPHUNT_XML), (EXPECTED[1], PROPHUNT_CSS), (EXPECTED[2], PROPHUNT_CSS)):

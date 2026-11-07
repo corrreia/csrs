@@ -37,7 +37,7 @@ pub fn locate(explicit: Option<&str>) -> PathBuf {
     if let Some(h) = explicit {
         return absolute(Path::new(h));
     }
-    if let Ok(h) = std::env::var("CSRS_HOME")
+    if let Ok(h) = std::env::var(crate::ENV_HOME)
         && !h.is_empty()
     {
         return absolute(Path::new(&h));
@@ -94,38 +94,53 @@ impl Home {
     pub fn name(&self) -> &str {
         &self.cfg.server.name
     }
-    /// `<install>/game`
+    /// The instance folder as the core sees it too.
+    pub fn layout(&self) -> csrs_ipc::layout::Instance {
+        csrs_ipc::layout::Instance::new(&self.instance)
+    }
+    /// The game folder (holding `bin/` and `csgo/`).
     pub fn game(&self) -> PathBuf {
         self.install.join("game")
     }
-    /// `<install>/game/csgo`
     pub fn csgo(&self) -> PathBuf {
-        self.game().join("csgo")
+        self.game().join(csrs_ipc::layout::package::MOD)
     }
     pub fn cs2_binary(&self) -> PathBuf {
         self.game().join("bin/linuxsteamrt64/cs2")
     }
     pub fn plugins(&self) -> PathBuf {
-        self.instance.join("plugins")
+        self.layout().plugins()
     }
     pub fn configs(&self) -> PathBuf {
-        self.instance.join("configs")
+        self.layout().configs()
     }
     pub fn data(&self) -> PathBuf {
-        self.instance.join("data")
+        self.layout().data()
     }
     pub fn cache(&self) -> PathBuf {
-        self.instance.join("cache")
+        self.layout().cache()
     }
     pub fn logs(&self) -> PathBuf {
-        self.instance.join("logs")
+        self.layout().logs()
     }
     pub fn backups(&self) -> PathBuf {
-        self.instance.join("backups")
+        self.layout().backups()
     }
-    /// The instance's cfg folder, linked as `game/csgo/cfg/csrs-<name>`.
+    /// The instance's cfg folder, linked as `game/csgo/cfg/<cfg_link_name>`.
     pub fn cfg_dir(&self) -> PathBuf {
         self.instance.join("cfg")
+    }
+    /// The name of the link to [`cfg_dir`](Self::cfg_dir) in the game's `cfg/`.
+    pub fn cfg_link_name(&self) -> String {
+        format!("csrs-{}", self.name())
+    }
+    /// Writes a starting `server.cfg` unless the instance has one.
+    pub fn default_server_cfg(&self, hostname: &str) -> std::io::Result<()> {
+        let path = self.cfg_dir().join(SERVER_CFG);
+        if path.exists() {
+            return Ok(());
+        }
+        std::fs::write(path, format!("// Runs at every map start (CS2's server.cfg for this instance).\nhostname \"{hostname}\"\n"))
     }
     pub fn events_dir(&self) -> PathBuf {
         self.instance.join("events")
@@ -156,9 +171,13 @@ impl Home {
     pub fn update_lock(&self) -> PathBuf {
         self.install.join(".csrs-update.lock")
     }
+    /// The csrs versions, side by side, with links to the one in use and the one before.
+    pub fn csrs_packages(&self) -> PathBuf {
+        self.packages.join("csrs")
+    }
     /// The csrs package in use.
     pub fn csrs_current(&self) -> PathBuf {
-        self.packages.join("csrs").join("current")
+        self.csrs_packages().join(CURRENT_LINK)
     }
 
     /// A secret's contents (trimmed), if its file exists.
@@ -222,10 +241,7 @@ pub fn init(root: &Path, game: Option<&Path>, import: Option<&Path>) -> Result<S
     }
     let home = Home::load(root)?;
     home.make_dirs().map_err(|e| e.to_string())?;
-    let server_cfg = home.cfg_dir().join("server.cfg");
-    if !server_cfg.exists() {
-        std::fs::write(&server_cfg, DEFAULT_SERVER_CFG).map_err(|e| e.to_string())?;
-    }
+    home.default_server_cfg("csrs server").map_err(|e| e.to_string())?;
     out += &format!("home: {}\ninstance: {}\n", home.root.display(), home.instance.display());
     if let Some(old) = import {
         out += &import_old(&home, old)?;
@@ -233,7 +249,12 @@ pub fn init(root: &Path, game: Option<&Path>, import: Option<&Path>) -> Result<S
     Ok(out)
 }
 
-const DEFAULT_SERVER_CFG: &str = "// Runs at every map start (CS2's server.cfg for this instance).\nhostname \"csrs server\"\n";
+/// In [`Home::csrs_packages`]: the links to the version in use and the one before.
+pub const CURRENT_LINK: &str = "current";
+pub const PREVIOUS_LINK: &str = "previous";
+
+/// The instance's file CS2 runs at every map start, in its cfg folder.
+pub const SERVER_CFG: &str = "server.cfg";
 
 /// Moves plugins, configs, data and backups from an old `addons/csrs` install.
 pub fn import_old(home: &Home, old: &Path) -> Result<String, String> {
@@ -244,7 +265,7 @@ pub fn import_old(home: &Home, old: &Path) -> Result<String, String> {
     for (from, to) in [("plugins", home.plugins()), ("configs", home.configs()), ("data", home.data()), ("backups", home.backups())] {
         let src = old.join(from);
         if src.is_dir() {
-            let n = copy_dir(&src, &to).map_err(|e| format!("{}: {e}", src.display()))?;
+            let n = crate::util::copy_dir(&src, &to).map_err(|e| format!("{}: {e}", src.display()))?;
             out += &format!("imported {n} file(s) from {}\n", src.display());
         }
     }
@@ -252,7 +273,7 @@ pub fn import_old(home: &Home, old: &Path) -> Result<String, String> {
     if let Ok(rd) = std::fs::read_dir(old.join("logs")) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with("crash-") {
+            if csrs_ipc::layout::crash::time_of(&name).is_some() {
                 let _ = std::fs::copy(e.path(), home.logs().join(&name));
             }
         }
@@ -260,35 +281,21 @@ pub fn import_old(home: &Home, old: &Path) -> Result<String, String> {
     Ok(out)
 }
 
-/// Copies a tree (files and folders; symlinks as links). Returns the number of files.
-pub fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<usize> {
-    std::fs::create_dir_all(dst)?;
-    let mut n = 0;
-    for e in std::fs::read_dir(src)? {
-        let e = e?;
-        let (s, d) = (e.path(), dst.join(e.file_name()));
-        let ft = e.file_type()?;
-        if ft.is_dir() {
-            if e.file_name() == "target" {
-                continue; // build output
-            }
-            n += copy_dir(&s, &d)?;
-        } else if ft.is_symlink() {
-            let t = std::fs::read_link(&s)?;
-            let _ = std::fs::remove_file(&d);
-            std::os::unix::fs::symlink(t, &d)?;
-        } else {
-            std::fs::copy(&s, &d)?;
-            n += 1;
-        }
-    }
-    Ok(n)
+/// A new empty folder for one test: its own name in this process, and
+/// emptied first if an earlier run with the same process id left it behind.
+#[cfg(test)]
+pub fn temp_dir(tag: &str) -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("csrs-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 #[cfg(test)]
 pub fn temp_home(tag: &str) -> Home {
-    let root = std::env::temp_dir().join(format!("csrs-home-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir(&format!("home-{tag}"));
     init(&root, None, None).unwrap();
     Home::load(&root).unwrap()
 }

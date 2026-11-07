@@ -2,18 +2,25 @@
 //! best times), or centre text for players without the kit. Redrawn every
 //! `hud_interval_ms`; a strip that didn't change isn't sent again.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use csrs::prelude::*;
 use csrs::ui::{self, Accent, Status, Tone};
 
-use csrs::timer::{Phase, Track, format, game, speed};
+use csrs::timer::{Phase, Track, course, format, game, speed};
 
 use crate::config::{self, Settings};
 use crate::runs;
 use crate::util::{time3, track_name};
 use crate::world;
 
-/// Player data: the player turned their speedometer off.
-pub const K_HIDDEN: &str = "hud_hidden";
+/// The last strip sent per slot (an unchanged one isn't sent again).
+static LAST: Mutex<Option<HashMap<i32, String>>> = Mutex::new(None);
+
+fn last<R>(f: impl FnOnce(&mut HashMap<i32, String>) -> R) -> R {
+    f(LAST.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new))
+}
 
 /// The lines of one player's HUD (pure: tested).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,11 +84,11 @@ pub fn lines(i: &Input, w: &Words) -> Lines {
 fn compute(ctx: &Ctx, cfg: &Settings, p: Player) -> Option<Lines> {
     let speed = speed::horizontal(game::velocity(p)?);
     let run = runs::run_of(p);
-    let now = runs::now(ctx);
+    let now = ctx.tick() as i64;
     let (stages, pb, wr) = world::with(ctx, |w| {
         let stages = w.zones.stage_count();
         // Times the run's track has loaded (the first finish or stage loads them; the HUD never reads the store).
-        let t = w.cached_times(run.track);
+        let t = w.records.cached(run.track, world::STYLE);
         (stages, t.and_then(|t| t.pb(p.steamid())).map(|(_, x)| x.ms), t.and_then(|t| t.record()).map(|x| x.ms))
     });
     // The main track shows its stage; a bonus shows its name.
@@ -104,16 +111,15 @@ fn tone(t: Option<ToneKind>) -> Option<Tone> {
 
 /// Redraws one player.
 pub fn draw(ctx: &Ctx, cfg: &Settings, p: Player) {
-    let hidden = p.data().get::<bool>(K_HIDDEN).unwrap_or(false);
     let kit = ui::enabled(p);
-    let lines = if hidden { None } else { compute(ctx, cfg, p) };
+    let lines = if course::hud_on(p) { compute(ctx, cfg, p) } else { None };
     let Some(l) = lines else {
-        clear(ctx, p);
+        clear(p);
         return;
     };
     if kit && cfg.hud {
         let key = format!("{}|{}|{}|{}", l.speed, l.timer, l.place, l.best);
-        let changed = world::with(ctx, |w| w.hud_last.insert(p.slot, key.clone()).as_ref() != Some(&key));
+        let changed = last(|m| m.insert(p.slot, key.clone()).as_ref() != Some(&key));
         if changed {
             Status::new()
                 .badge(ctx.t(Some(p), "hud_badge", &[]))
@@ -131,22 +137,28 @@ pub fn draw(ctx: &Ctx, cfg: &Settings, p: Player) {
 }
 
 /// Takes a player's strip away.
-pub fn clear(ctx: &Ctx, p: Player) {
-    if world::with(ctx, |w| w.hud_last.remove(&p.slot)).is_some() {
+pub fn clear(p: Player) {
+    if last(|m| m.remove(&p.slot)).is_some() {
         ui::clear_status(p);
     }
 }
 
+/// A player left: forget their last strip.
+pub fn forget(p: Player) {
+    last(|m| m.remove(&p.slot));
+}
+
+/// Takes everyone's strip away (surf mode ending).
 pub fn clear_all(ctx: &Ctx) {
+    last(|m| m.clear());
     for p in ctx.players().filter(|p| !p.is_bot()) {
-        clear(ctx, p);
         ui::clear_status(p);
     }
 }
 
 #[handler]
 fn tick_hud(ctx: &mut Ctx) {
-    if !world::active() {
+    if !csrs::modes::is_on(ctx) {
         return;
     }
     let cfg = config::get(ctx);

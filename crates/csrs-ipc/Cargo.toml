@@ -1,15 +1,12 @@
 [package]
 name = "csrs-ipc"
-description = "csrs: the link between the supervisor and the in-game core (messages, framing, heartbeat page)"
+description = "csrs: what the supervisor shares with the core and the programs around it (link messages, heartbeat page, file layout, events, status, HTTP/SSE)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+csrs-abi = { path = "../csrs-abi", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
-
-[dev-dependencies]
-# tests/sdk.rs: what the core sends plugins is what the SDK reads.
-csrs = { path = "../csrs" }

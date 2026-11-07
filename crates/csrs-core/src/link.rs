@@ -20,7 +20,9 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use csrs_abi::HandlerKind;
-use csrs_ipc::{BeatPage, FromCore, Notice, Phase, PluginBrief, Quarantine, StartInfo, ToCore, When};
+use csrs_ipc::event::{self as ev, kind};
+use csrs_ipc::{BeatPage, BuildState, Check, CheckReport, FromCore, Notice, NoticeKind, Phase, PluginBrief, PluginState, Quarantine, StartInfo, ToCore, When};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::log;
@@ -35,6 +37,8 @@ static HELLO: Mutex<Option<FromCore>> = Mutex::new(None);
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// Messages kept while the link is down.
 const KEEP: usize = 2000;
+/// Messages are being dropped (`KEEP`), said once.
+static DROPPING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct State {
@@ -53,8 +57,8 @@ struct State {
     notice: Option<Notice>,
     /// Holds this server's plugins have (sent again to a new supervisor).
     holds: Vec<(String, String, String)>,
-    /// Plugin libraries loaded: key → (path, size, mtime), so the same build isn't loaded twice.
-    loaded: std::collections::HashMap<String, (String, u64, u64)>,
+    /// Plugin libraries loaded: key → (path, stamp), so the same build isn't loaded twice.
+    loaded: std::collections::HashMap<String, (String, Option<csrs_util::fs::Stamp>)>,
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -102,7 +106,9 @@ pub fn init(cs2_build: String) {
     }
     *HELLO.lock().unwrap() = Some(FromCore::Hello { protocol: csrs_ipc::PROTOCOL, pid: std::process::id(), game_tid: tid, csrs: env!("CARGO_PKG_VERSION").into(), abi: csrs_abi::ABI_VERSION, cs2_build });
     let path = std::path::PathBuf::from(path);
-    std::thread::Builder::new().name("csrs-link".into()).spawn(move || connect_loop(&path)).ok();
+    if let Err(e) = std::thread::Builder::new().name("csrs-link".into()).spawn(move || connect_loop(&path)) {
+        log::error(&format!("can't start the link to the supervisor ({e}): no plugins are loaded"));
+    }
     if safe_mode() {
         log::warn("SAFE MODE: the supervisor started the server without plugins after repeated crashes");
     }
@@ -195,17 +201,24 @@ pub fn send(msg: FromCore) -> bool {
         return false;
     }
     let mut q = OUT.lock().unwrap_or_else(|p| p.into_inner());
-    if q.len() >= KEEP {
+    let full = q.len() >= KEEP;
+    if full {
         q.pop_front();
     }
     q.push_back(msg);
     drop(q);
+    if full && !DROPPING.swap(true, Ordering::Relaxed) {
+        log::warn(&format!("the link to the supervisor is down and {KEEP} messages wait: the oldest are dropped"));
+    } else if !full {
+        DROPPING.store(false, Ordering::Relaxed);
+    }
     OUT_CV.notify_all();
     linked()
 }
 
-pub fn event(kind: &str, body: Value) {
-    send(FromCore::Event { kind: kind.into(), body });
+/// Publishes one of csrs's events (`csrs_ipc::event`).
+pub fn event(kind: &str, body: &impl Serialize) {
+    send(FromCore::Event { kind: kind.into(), body: ev::body(body) });
 }
 
 fn reply(id: u64, status: u16, body: Value) {
@@ -273,28 +286,17 @@ pub fn frame() {
 
 fn report_state() {
     let (humans, bots) = with_core(|c| {
-        let humans = c.players.iter().flatten().filter(|p| !p.bot && p.in_game).count() as u32;
+        let humans = c.humans_in_game().count() as u32;
         let bots = c.players.iter().flatten().filter(|p| p.bot).count() as u32;
         (humans, bots)
     })
     .unwrap_or_default();
     let map = crate::ffi::map_name();
-    if let Some(b) = BEAT.get() {
-        b.beat().set_players(humans, bots);
-    }
     let changed = with_state(|s| {
         let now = (map.clone(), humans, bots);
-        if s.last_state != now {
-            if s.last_state.0 != map && !map.is_empty()
-                && let Some(b) = BEAT.get()
-            {
-                b.beat().set_map(&map);
-            }
-            s.last_state = now;
-            true
-        } else {
-            false
-        }
+        let changed = s.last_state != now;
+        s.last_state = now;
+        changed
     });
     if changed {
         send(FromCore::State { map, humans, bots });
@@ -302,7 +304,7 @@ fn report_state() {
 }
 
 fn briefs() -> Vec<PluginBrief> {
-    let mut v: Vec<PluginBrief> = crate::plugins::status_all().into_iter().map(|p| PluginBrief { key: p.key, state: p.state, reason: p.reason, version: p.version }).collect();
+    let mut v: Vec<PluginBrief> = crate::plugins::status_all().into_iter().map(|p| PluginBrief { key: p.key, state: PluginState::parse(&p.state), reason: p.reason, version: p.version }).collect();
     v.sort_by(|a, b| a.key.cmp(&b.key));
     v
 }
@@ -321,7 +323,7 @@ fn report_plugins() {
     // Loads still queued (one runs per frame) count too: a plugin not handled
     // yet isn't in the list, and "ready" with half of them hides failures.
     let queued = IN.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|m| matches!(m, ToCore::Load { .. }));
-    let busy = queued || list.iter().any(|p| p.state == csrs_abi::manifest::STATE_COMPILING || p.state == csrs_abi::manifest::STATE_WAITING);
+    let busy = queued || list.iter().any(|p| matches!(p.state, PluginState::Compiling | PluginState::Waiting));
     let send_it = with_state(|s| {
         if !s.ready_sent {
             // The supervisor sends every plugin right after the welcome; once
@@ -345,11 +347,8 @@ fn report_plugins() {
 }
 
 pub fn on_level_init(map: &str) {
-    if let Some(b) = BEAT.get() {
-        b.beat().set_map(map);
-    }
     with_state(|s| s.first_frame_done = false);
-    event("map.started", json!({"map": map}));
+    event(kind::MAP_STARTED, &ev::MapStarted { map: map.to_string() });
 }
 
 pub fn on_level_shutdown() {
@@ -401,46 +400,28 @@ fn handle(m: ToCore) {
             tell_players(&notice);
             with_state(|s| s.notice = Some(notice.clone()));
             let payload = serde_json::to_vec(&notice).unwrap_or_default();
-            crate::dispatch::broadcast(
-                HandlerKind::RestartNotice,
-                || {
-                    let mut c = crate::dispatch::raw_call(HandlerKind::RestartNotice);
-                    c.payload = csrs_abi::Bytes::new(&payload);
-                    c
-                },
-                "on_restart_notice",
-            );
+            crate::dispatch::broadcast(HandlerKind::RestartNotice, |c| c.payload = csrs_abi::Bytes::new(&payload));
         }
         ToCore::NoticeCancelled { reason } => {
             with_state(|s| s.notice = None);
             for slot in human_slots() {
                 let l = crate::lang::of(slot);
-                crate::host::print_to(slot, csrs_abi::DEST_CHAT, &l.f("restart_cancelled", &[("reason", &reason)]));
+                chat_notice(slot, &l.f("restart_cancelled", &[("reason", &reason)]));
             }
-            let payload = serde_json::to_vec(&json!({"reason": reason})).unwrap_or_default();
-            crate::dispatch::broadcast(
-                HandlerKind::NoticeCancelled,
-                || {
-                    let mut c = crate::dispatch::raw_call(HandlerKind::NoticeCancelled);
-                    c.payload = csrs_abi::Bytes::new(&payload);
-                    c
-                },
-                "on_notice_cancelled",
-            );
+            let payload = serde_json::to_vec(&csrs_abi::server::NoticeCancelled { reason }).expect("plain struct");
+            crate::dispatch::broadcast(HandlerKind::NoticeCancelled, |c| c.payload = csrs_abi::Bytes::new(&payload));
         }
         ToCore::Api { id, method, path, query, body } => {
-            let (status, text) = crate::api::handle(&method, &path, query, body);
-            reply(id, status, serde_json::from_str(&text).unwrap_or(Value::String(text)));
+            let (status, body) = crate::api::handle(&method, &path, query, body);
+            reply(id, status, body);
         }
-        ToCore::Check { id, what } => {
-            let (ok, text) = check(&what);
-            reply(id, 200, json!({"ok": ok, "text": text}));
-        }
-        ToCore::Stopping { id, grace_ms: _ } => {
+        ToCore::Check { id, what } => reply(id, 200, ev::body(&check(what))),
+        ToCore::Stopping { id, grace_ms } => {
             set_phase(Phase::Stopping);
-            log::info("the supervisor is stopping the server");
-            crate::dispatch::broadcast(HandlerKind::ServerStopping, || crate::dispatch::raw_call(HandlerKind::ServerStopping), "on_server_stopping");
-            crate::state::with_stores(|s| s.flush());
+            let limit = if grace_ms == u64::MAX { String::new() } else { format!(" (it quits in {}s at the latest)", grace_ms.div_ceil(1000)) };
+            log::info(&format!("the supervisor is stopping the server{limit}"));
+            crate::dispatch::broadcast(HandlerKind::ServerStopping, |_| {});
+            crate::state::with_stores(|s| s.flush_now());
             reply(id, 200, json!({"ok": true}));
         }
         ToCore::Load { key, lib, source, reload } => {
@@ -449,36 +430,35 @@ fn handle(m: ToCore) {
                 return;
             }
             if let Some(q) = quarantined(&key) {
-                crate::plugins::mark_blocked(&key, &source, &format!("quarantined by the supervisor after crashes ({}; report {}); `cr_plugins release {key}` lets it load again", q.reason, q.report));
+                crate::plugins::mark_blocked(&key, &source, &format!("quarantined by the supervisor after crashes ({}; report {}); `{}` lets it load again", q.reason, q.report, crate::state::console_command(&format!("plugins release {key}"))));
                 return;
             }
             crate::plugins::building(&key, false);
             // The same build again (a supervisor that restarted sends everything): nothing to do.
-            let (size, mtime) = stamp(&lib);
+            let stamp = csrs_util::fs::stamp(std::path::Path::new(&lib));
             let loaded = with_core(|c| c.plugins.get(&key).is_some()).unwrap_or(false);
-            if loaded && !reload && with_state(|s| s.loaded.get(&key) == Some(&(lib.clone(), size, mtime))) {
+            if loaded && !reload && with_state(|s| s.loaded.get(&key) == Some(&(lib.clone(), stamp))) {
                 return;
             }
             if crate::plugins::load(&key, std::path::Path::new(&lib), std::path::Path::new(&source)).is_ok() {
-                with_state(|s| s.loaded.insert(key.clone(), (lib, size, mtime)));
+                with_state(|s| s.loaded.insert(key.clone(), (lib, stamp)));
             }
-            crate::plugins::retry_blocked();
         }
         ToCore::Unload { key } => {
             log::info(&format!("plugin '{key}' was removed from plugins/, unloading"));
             crate::plugins::forget(&key);
         }
-        ToCore::Build { key, state, error } => match state.as_str() {
-            "building" => {
+        ToCore::Build { key, state, error } => match state {
+            BuildState::Building => {
                 log::info(&format!("plugin '{key}' is being built by the supervisor..."));
                 crate::plugins::building(&key, true);
             }
-            "failed" => {
+            BuildState::Failed => {
                 log::error(&format!("plugin '{key}' failed to build:\n{error}"));
                 crate::plugins::building(&key, false);
                 crate::plugins::failed(&key, &error);
             }
-            _ => {}
+            BuildState::Unknown => {}
         },
         ToCore::Quarantined { quarantined } => {
             let before: Vec<String> = with_state(|s| std::mem::replace(&mut s.quarantined, quarantined.clone()).into_iter().map(|q| q.plugin).collect());
@@ -508,6 +488,7 @@ fn describe_start(s: &StartInfo) -> String {
         Hang { plugin, report } => format!("after a hang{} ({report})", if plugin.is_empty() { String::new() } else { format!(" in plugin '{plugin}'") }),
         Update { from, to } => format!("after a CS2 update ({from} -> {to})"),
         Upgrade { package, from, to } => format!("after upgrading {package} ({from} -> {to})"),
+        Unknown => "for a reason this csrs doesn't know".to_string(),
     };
     if s.safe_mode {
         out += ", SAFE MODE";
@@ -516,13 +497,20 @@ fn describe_start(s: &StartInfo) -> String {
 }
 
 fn human_slots() -> Vec<i32> {
-    with_core(|c| c.players.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| !p.bot && p.in_game)).map(|(i, _)| i as i32).collect()).unwrap_or_default()
+    with_core(|c| c.humans_in_game().collect()).unwrap_or_default()
+}
+
+/// A restart notice in chat, after csrs's prefix (the same text shows
+/// without it in the middle of the screen).
+fn chat_notice(slot: i32, text: &str) {
+    crate::host::print_to(slot, csrs_abi::DEST_CHAT, &format!("{}[csrs]{} {text}", csrs_abi::colors::GOLD, csrs_abi::colors::DEFAULT));
 }
 
 fn tell_players(n: &Notice) {
     for slot in human_slots() {
         let l = crate::lang::of(slot);
-        let what = l.t(&format!("notice_{}", if n.kind.is_empty() { "restart" } else { &n.kind }));
+        let kind = if n.kind == NoticeKind::Unknown { NoticeKind::Restart } else { n.kind };
+        let what = l.t(&format!("notice_{kind}"));
         let text = if n.seconds == 0 && n.at == 0 {
             l.f("notice_when_empty", &[("what", &what), ("reason", &n.reason)])
         } else if n.seconds == 0 {
@@ -531,7 +519,7 @@ fn tell_players(n: &Notice) {
             let left = if n.seconds >= 60 { l.f("minutes", &[("n", &n.seconds.div_ceil(60).to_string())]) } else { l.f("seconds", &[("n", &n.seconds.to_string())]) };
             l.f("notice_in", &[("what", &what), ("time", &left), ("reason", &n.reason)])
         };
-        crate::host::print_to(slot, csrs_abi::DEST_CHAT, &format!(" \x10[csrs]\x01 {text}"));
+        chat_notice(slot, &text);
         if n.seconds <= 60 {
             crate::host::print_to(slot, csrs_abi::DEST_CENTER, &text);
         }
@@ -539,23 +527,20 @@ fn tell_players(n: &Notice) {
 }
 
 /// The checks the supervisor runs after an update or upgrade.
-fn check(what: &str) -> (bool, String) {
+fn check(what: Check) -> CheckReport {
     match what {
-        "selftest" => {
-            let text = crate::commands::selftest_text();
-            (text.contains(" 0 failed"), text)
+        Check::Selftest => {
+            let (text, failed) = crate::commands::selftest();
+            CheckReport { ok: failed == 0, text }
         }
-        "gamedata" => {
-            let text = crate::gamedata::command(&[]);
-            (!text.contains("MISSING"), text)
-        }
-        "plugins" => {
+        Check::Gamedata => crate::gamedata::check(),
+        Check::Plugins => {
             let list = briefs();
-            let bad: Vec<String> = list.iter().filter(|p| p.state != csrs_abi::manifest::STATE_LOADED).map(|p| format!("{}: {} {}", p.key, p.state, p.reason)).collect();
+            let bad: Vec<String> = list.iter().filter(|p| p.state != PluginState::Loaded).map(|p| format!("{}: {} {}", p.key, p.state.as_str(), p.reason)).collect();
             let text = if bad.is_empty() { format!("all {} loaded", list.len()) } else { bad.join("\n") };
-            (bad.is_empty(), text)
+            CheckReport { ok: bad.is_empty(), text }
         }
-        other => (false, format!("unknown check '{other}'")),
+        Check::Unknown => CheckReport { ok: false, text: "a check this csrs doesn't know (update csrs and the supervisor together)".into() },
     }
 }
 
@@ -589,12 +574,6 @@ pub fn plugin_gone(key: &str) {
     with_state(|s| s.loaded.remove(key));
 }
 
-fn stamp(path: &str) -> (u64, u64) {
-    std::fs::metadata(path)
-        .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0)))
-        .unwrap_or_default()
-}
-
 /// `cr_server`: the supervisor's view.
 pub fn command() -> String {
     if !supervised() {
@@ -606,8 +585,8 @@ pub fn command() -> String {
     if let Some(n) = with_state(|s| s.notice.clone()) {
         out += &format!("\n  planned: {} ({})", n.kind, n.reason);
     }
-    for h in s["holds"].as_array().into_iter().flatten() {
-        out += &format!("\n  hold: {} by {}: {}", h["id"].as_str().unwrap_or(""), h["by"].as_str().unwrap_or(""), h["reason"].as_str().unwrap_or(""));
+    for h in serde_json::from_value::<csrs_ipc::status::Status>(s).unwrap_or_default().holds {
+        out += &format!("\n  hold: {} by {}: {}", h.id, h.by, h.reason);
     }
     for q in with_state(|s| s.quarantined.clone()) {
         out += &format!("\n  quarantined: {} ({})", q.plugin, q.reason);

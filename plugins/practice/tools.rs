@@ -4,11 +4,15 @@
 use std::collections::BTreeMap;
 
 use csrs::action::Choice;
-use csrs::prelude::*;
-use csrs::schema::{CBaseEntity, CBeam, Color, MoveType_t, SpawnPoint};
-
 use csrs::grenades::CLEARABLE;
-use crate::util::{self, Spot};
+use csrs::modes;
+use csrs::pawns;
+use csrs::prelude::*;
+use csrs::respawn;
+use csrs::schema::MoveType_t;
+use csrs::spawns::{self, MarkerStyle, Markers, Spot};
+
+use crate::util;
 
 pub const K_GOD: &str = "god";
 
@@ -17,34 +21,38 @@ pub const K_GOD: &str = "god";
 // ---------------------------------------------------------------------------
 
 /// Fly through walls (toggle).
-#[action(group = "tools", permission = "practice.use", image = "i-exojump", order = 30, player_only, title = "Noclip", when = "crate::util::active")]
+#[action(group = "tools", permission = "practice.use", image = "i-exojump", order = 30, player_only, title = "Noclip", when = "csrs::modes::is_on")]
 fn noclip(ctx: &mut Ctx) -> Result<String> {
     let p = util::practice_player(ctx)?;
     let pawn = util::alive_pawn(ctx, p)?;
-    let on = pawn.move_type() != MoveType_t::MOVETYPE_NOCLIP;
-    let mt = if on { MoveType_t::MOVETYPE_NOCLIP } else { MoveType_t::MOVETYPE_WALK };
-    pawn.set_move_type(mt);
-    pawn.set_actual_move_type(mt);
-    Ok(util::tr(ctx, if on { "noclip_on" } else { "noclip_off" }, &[]))
+    let on = !pawns::is_noclip(pawn);
+    pawns::set_move_type(pawn, if on { MoveType_t::MOVETYPE_NOCLIP } else { MoveType_t::MOVETYPE_WALK });
+    Ok(ctx.tr(if on { "noclip_on" } else { "noclip_off" }, &[]))
+}
+
+/// Whether the player flies through walls.
+pub fn noclip_on(p: Player) -> bool {
+    pawns::live_pawn(p).is_some_and(pawns::is_noclip)
 }
 
 /// Puts a noclipping player back on their feet.
 pub fn walk(p: Player) {
-    if let Some(pawn) = util::live_pawn(p)
-        && pawn.move_type() == MoveType_t::MOVETYPE_NOCLIP
-    {
-        pawn.set_move_type(MoveType_t::MOVETYPE_WALK);
-        pawn.set_actual_move_type(MoveType_t::MOVETYPE_WALK);
+    if let Some(pawn) = pawns::live_pawn(p).filter(|pw| pawns::is_noclip(*pw)) {
+        pawns::set_move_type(pawn, MoveType_t::MOVETYPE_WALK);
     }
 }
 
 /// Take no damage (toggle).
-#[action(group = "tools", permission = "practice.use", image = "i-shield", order = 31, player_only, title = "God mode", when = "crate::util::active")]
+#[action(group = "tools", permission = "practice.use", image = "i-shield", order = 31, player_only, title = "God mode", when = "csrs::modes::is_on")]
 fn god(ctx: &mut Ctx) -> Result<String> {
     let p = util::practice_player(ctx)?;
     let on = !p.data().get::<bool>(K_GOD).unwrap_or(false);
     p.data().set(K_GOD, &on)?;
-    Ok(util::tr(ctx, if on { "god_on" } else { "god_off" }, &[]))
+    Ok(ctx.tr(if on { "god_on" } else { "god_off" }, &[]))
+}
+
+pub fn god_on(p: Player) -> bool {
+    p.data().get::<bool>(K_GOD).unwrap_or(false)
 }
 
 pub fn clear_god(p: Player) {
@@ -53,12 +61,8 @@ pub fn clear_god(p: Player) {
 
 #[on_take_damage]
 fn block_god_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
-    // Only player pawns have a controller to look up.
-    if dmg.victim.classname() != "player" {
-        return HookResult::Continue;
-    }
     let Some(p) = dmg.victim_player() else { return HookResult::Continue };
-    if p.data().get::<bool>(K_GOD).unwrap_or(false) && util::active(ctx) {
+    if god_on(p) && modes::is_on(ctx) {
         return HookResult::Handled;
     }
     HookResult::Continue
@@ -69,54 +73,28 @@ fn block_god_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
 // ---------------------------------------------------------------------------
 
 /// Remove all smokes, fires and grenades in flight.
-#[action(group = "throws", permission = "practice.use", image = "i-remove", order = 27, player_only, title = "Clear nades", when = "crate::util::active")]
+#[action(group = "throws", permission = "practice.use", image = "i-remove", order = 27, player_only, title = "Clear nades", when = "csrs::modes::is_on")]
 fn clear(ctx: &mut Ctx) -> Result<String> {
     util::practice_player(ctx)?;
     let doomed: Vec<Entity> = ctx.entities().filter(|e| CLEARABLE.contains(&e.classname().as_str())).collect();
     for e in &doomed {
         e.remove();
     }
-    Ok(util::tr(ctx, "clear_done", &[("count", &doomed.len().to_string())]))
+    Ok(ctx.tr("clear_done", &[("count", &doomed.len().to_string())]))
 }
 
 // ---------------------------------------------------------------------------
 // spawns
 // ---------------------------------------------------------------------------
 
-/// The team's competitive spawns (enabled, lowest priority value), by entity index.
-pub fn team_spawns(ctx: &Ctx, team: Team) -> Vec<Spot> {
-    let class = match team {
-        Team::CounterTerrorist => "info_player_counterterrorist",
-        Team::Terrorist => "info_player_terrorist",
-        _ => return Vec::new(),
-    };
-    let mut spawns: Vec<(i32, i32, Spot)> = ctx
-        .entities_by_class(class)
-        .into_iter()
-        .filter_map(|e| {
-            let sp = unsafe { SpawnPoint::from_entity(e) };
-            if !sp.enabled() {
-                return None;
-            }
-            let pos = e.origin()?;
-            let base = unsafe { CBaseEntity::from_entity(e) };
-            let rot = base.body_component().and_then(|b| b.scene_node()).map(|n| n.abs_rotation()).unwrap_or_default();
-            Some((sp.priority(), e.index(), Spot { pos, ang: Vector::new(0.0, rot.y, 0.0) }))
-        })
-        .collect();
-    let best = spawns.iter().map(|s| s.0).min();
-    spawns.retain(|s| Some(s.0) == best);
-    spawns.sort_by_key(|s| s.1);
-    spawns.into_iter().map(|s| s.2).collect()
-}
-
-fn side(team: Team) -> &'static str {
-    if team == Team::CounterTerrorist { "CT" } else { "T" }
+/// "CT" / "T", as spawns are labelled.
+fn side(team: Team) -> String {
+    team.short_name().to_ascii_uppercase()
 }
 
 /// Numbers of a team's spawns, for the UI's pickers.
 fn spawn_choices(ctx: &Ctx, team: Team) -> Vec<Choice> {
-    (1..=team_spawns(ctx, team).len()).map(|n| Choice { value: n.to_string(), label: format!("{} {n}", side(team)), ..Default::default() }).collect()
+    (1..=spawns::competitive_spawns(ctx, team).len()).map(|n| Choice { value: n.to_string(), label: format!("{} {n}", side(team)), ..Default::default() }).collect()
 }
 
 pub fn own_spawn_choices(ctx: &Ctx) -> Vec<Choice> {
@@ -137,123 +115,105 @@ pub fn t_spawn_choices(ctx: &Ctx) -> Vec<Choice> {
 fn go_to_spawn(ctx: &Ctx, number: u32, team: Option<Team>, cmd: &str) -> Result<String> {
     let p = util::practice_player(ctx)?;
     let team = team.unwrap_or_else(|| p.team());
-    let spawns = team_spawns(ctx, team);
+    let spawns = spawns::competitive_spawns(ctx, team);
     if spawns.is_empty() {
-        return Err(util::tr(ctx, "spawn_none", &[]).into());
+        return Err(ctx.tr("spawn_none", &[]).into());
     }
     let count = spawns.len().to_string();
     let n = number as usize;
     if !(1..=spawns.len()).contains(&n) {
-        return Err(util::tr(ctx, "spawn_usage", &[("cmd", cmd), ("count", &count)]).into());
+        return Err(ctx.tr("spawn_usage", &[("cmd", cmd), ("count", &count)]).into());
     }
-    let pawn = util::alive_pawn(ctx, p)?;
-    util::teleport(pawn, &spawns[n - 1]);
-    Ok(util::tr(ctx, "spawn_moved", &[("side", side(team)), ("n", &n.to_string()), ("count", &count)]))
+    util::alive_pawn(ctx, p)?;
+    spawns::teleport(p, &spawns[n - 1]);
+    Ok(ctx.tr("spawn_moved", &[("side", &side(team)), ("n", &n.to_string()), ("count", &count)]))
 }
 
 /// Teleport to your team's competitive spawn N.
-#[action(group = "spawns", permission = "practice.use", image = "i-map_onmap", order = 40, player_only, title = "Spawn", close, when = "crate::util::active")]
+#[action(group = "spawns", permission = "practice.use", image = "i-map_onmap", order = 40, player_only, title = "Spawn", close, when = "csrs::modes::is_on")]
 fn spawn(ctx: &mut Ctx, #[param(presets_from = "own_spawn_choices", min = 1)] number: u32) -> Result<String> {
     go_to_spawn(ctx, number, None, "spawn")
 }
 
 /// Teleport to CT spawn N.
-#[action(group = "spawns", permission = "practice.use", image = "i-map_ct_onmap", order = 41, player_only, title = "CT spawn", close, when = "crate::util::active")]
+#[action(group = "spawns", permission = "practice.use", image = "i-map_ct_onmap", order = 41, player_only, title = "CT spawn", close, when = "csrs::modes::is_on")]
 fn ctspawn(ctx: &mut Ctx, #[param(presets_from = "ct_spawn_choices", min = 1)] number: u32) -> Result<String> {
     go_to_spawn(ctx, number, Some(Team::CounterTerrorist), "ctspawn")
 }
 
 /// Teleport to T spawn N.
-#[action(group = "spawns", permission = "practice.use", image = "i-map_t_onmap", order = 42, player_only, title = "T spawn", close, when = "crate::util::active")]
+#[action(group = "spawns", permission = "practice.use", image = "i-map_t_onmap", order = 42, player_only, title = "T spawn", close, when = "csrs::modes::is_on")]
 fn tspawn(ctx: &mut Ctx, #[param(presets_from = "t_spawn_choices", min = 1)] number: u32) -> Result<String> {
     go_to_spawn(ctx, number, Some(Team::Terrorist), "tspawn")
 }
 
 /// Index of the spawn closest to (or farthest from) `from`.
-pub fn pick_spawn(spawns: &[Spot], from: Vector, farthest: bool) -> Option<usize> {
-    let d2 = |s: &Spot| {
-        let (dx, dy, dz) = (s.pos.x - from.x, s.pos.y - from.y, s.pos.z - from.z);
-        dx * dx + dy * dy + dz * dz
-    };
-    let it = spawns.iter().enumerate();
-    let best = if farthest { it.max_by(|a, b| d2(a.1).total_cmp(&d2(b.1))) } else { it.min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))) };
-    best.map(|(i, _)| i)
+pub fn pick_spawn(spots: &[Spot], from: Vector, farthest: bool) -> Option<usize> {
+    if !farthest {
+        return spawns::nearest(spots, from).map(|(i, _)| i);
+    }
+    spots.iter().enumerate().max_by(|a, b| a.1.distance2(from).total_cmp(&b.1.distance2(from))).map(|(i, _)| i)
 }
 
 fn best_spawn(ctx: &Ctx, farthest: bool) -> Result<String> {
     let p = util::practice_player(ctx)?;
     let team = p.team();
-    let spawns = team_spawns(ctx, team);
+    let spawns = spawns::competitive_spawns(ctx, team);
     let pawn = util::alive_pawn(ctx, p)?;
     let from = pawn.as_entity().origin().unwrap_or_default();
-    let i = pick_spawn(&spawns, from, farthest).ok_or_else(|| util::tr(ctx, "spawn_none", &[]))?;
-    util::teleport(pawn, &spawns[i]);
-    Ok(util::tr(ctx, "spawn_moved", &[("side", side(team)), ("n", &(i + 1).to_string()), ("count", &spawns.len().to_string())]))
+    let i = pick_spawn(&spawns, from, farthest).ok_or_else(|| ctx.tr("spawn_none", &[]))?;
+    spawns::teleport(p, &spawns[i]);
+    Ok(ctx.tr("spawn_moved", &[("side", &side(team)), ("n", &(i + 1).to_string()), ("count", &spawns.len().to_string())]))
 }
 
 /// Teleport to your team's spawn closest to you.
-#[action(group = "spawns", permission = "practice.use", image = "i-map_direction_indicator", order = 43, player_only, title = "Best spawn", close, when = "crate::util::active")]
+#[action(group = "spawns", permission = "practice.use", image = "i-map_direction_indicator", order = 43, player_only, title = "Best spawn", close, when = "csrs::modes::is_on")]
 fn bestspawn(ctx: &mut Ctx) -> Result<String> {
     best_spawn(ctx, false)
 }
 
 /// Teleport to your team's spawn farthest from you.
-#[action(group = "spawns", permission = "practice.use", image = "i-map_direction_indicator", order = 44, player_only, title = "Worst spawn", close, when = "crate::util::active")]
+#[action(group = "spawns", permission = "practice.use", image = "i-map_direction_indicator", order = 44, player_only, title = "Worst spawn", close, when = "csrs::modes::is_on")]
 fn worstspawn(ctx: &mut Ctx) -> Result<String> {
     best_spawn(ctx, true)
 }
 
-/// Beam entities marking spawns (handles), so !hidespawns removes only ours.
-pub const K_BEAMS: &str = "spawn_beams";
+/// Beams on the competitive spawns (their handles in kv, so !hidespawns removes only ours).
+const MARKERS: Markers = Markers::new("beams");
 
 /// Removes the spawn markers. Returns how many were removed.
 pub fn hide_spawns(ctx: &Ctx) -> usize {
-    let beams: Vec<u32> = ctx.kv().get(K_BEAMS).unwrap_or_default();
-    ctx.kv().remove(K_BEAMS);
-    let mut removed = 0;
-    for e in beams.into_iter().filter_map(Entity::from_handle).filter(|e| e.classname() == "beam") {
-        e.remove();
-        removed += 1;
-    }
-    removed
+    MARKERS.hide(ctx)
+}
+
+pub fn spawns_shown(ctx: &Ctx) -> bool {
+    MARKERS.is_shown(ctx)
 }
 
 /// A 100-unit vertical beam on each competitive spawn (CT blue, T orange).
 fn show_spawns(ctx: &Ctx) -> usize {
-    hide_spawns(ctx);
-    let mut handles = Vec::new();
-    for (team, color) in [(Team::CounterTerrorist, Color::rgba(0, 0, 255, 255)), (Team::Terrorist, Color::rgba(255, 165, 0, 255))] {
-        for s in team_spawns(ctx, team) {
-            let Some(e) = ctx.create_entity("beam") else { continue };
-            let beam = unsafe { CBeam::from_entity(e) };
-            beam.set_life_state(1);
-            beam.set_width(5.0);
-            beam.set_render(color);
-            beam.set_end_pos(Vector::new(s.pos.x, s.pos.y, s.pos.z + 100.0));
-            e.teleport(Some(s.pos), Some(Vector::default()), Some(Vector::default()));
-            e.spawn();
-            handles.push(e.handle());
-        }
-    }
-    let n = handles.len();
-    let _ = ctx.kv().set(K_BEAMS, &handles);
-    n
+    let mut all = spawns::competitive_spawns(ctx, Team::CounterTerrorist);
+    all.extend(spawns::competitive_spawns(ctx, Team::Terrorist));
+    MARKERS.show(ctx, &all, |s| {
+        let (r, g, b) = if s.fits(Team::CounterTerrorist) { (0, 0, 255) } else { (255, 165, 0) };
+        MarkerStyle { width: 5.0, ..MarkerStyle::rgb(r, g, b).height(100.0) }
+    })
 }
 
 /// Mark every competitive spawn with a beam (CT blue, T orange).
-#[action(group = "spawns", permission = "practice.use", image = "i-find", order = 45, player_only, title = "Show spawns", when = "crate::util::active")]
+#[action(group = "spawns", permission = "practice.use", image = "i-find", order = 45, player_only, title = "Show spawns", when = "csrs::modes::is_on")]
 fn showspawns(ctx: &mut Ctx) -> Result<String> {
     util::practice_player(ctx)?;
     let n = show_spawns(ctx);
-    Ok(util::tr(ctx, "spawns_shown", &[("count", &n.to_string())]))
+    Ok(ctx.tr("spawns_shown", &[("count", &n.to_string())]))
 }
 
 /// Remove the spawn markers.
-#[action(group = "spawns", permission = "practice.use", image = "i-zoom_out", order = 46, player_only, title = "Hide spawns", when = "crate::util::active")]
+#[action(group = "spawns", permission = "practice.use", image = "i-zoom_out", order = 46, player_only, title = "Hide spawns", when = "csrs::modes::is_on")]
 fn hidespawns(ctx: &mut Ctx) -> Result<String> {
     util::practice_player(ctx)?;
     hide_spawns(ctx);
-    Ok(util::tr(ctx, "spawns_hidden", &[]))
+    Ok(ctx.tr("spawns_hidden", &[]))
 }
 
 // ---------------------------------------------------------------------------
@@ -267,14 +227,20 @@ pub struct Stopwatch {
 }
 
 /// slot -> running stopwatch (kv, so the display timer can be found and cancelled).
-pub const K_WATCHES: &str = "stopwatches";
+const K_WATCHES: &str = "stopwatches";
 
 pub fn elapsed(w: &Stopwatch) -> String {
-    util::secs(util::now_ms().saturating_sub(w.started_ms) as f64 / 1000.0)
+    util::secs(csrs::time::unix_ms().saturating_sub(w.started_ms) as f64 / 1000.0)
+}
+
+/// The time on `p`'s running stopwatch, if one runs.
+pub fn stopwatch(ctx: &Ctx, p: Player) -> Option<String> {
+    let all: BTreeMap<i32, Stopwatch> = ctx.kv().get(K_WATCHES).unwrap_or_default();
+    all.get(&p.slot).map(elapsed)
 }
 
 /// Start or stop a stopwatch (shown in the centre of the screen).
-#[action(group = "tools", permission = "practice.use", image = "i-timer", order = 39, player_only, title = "Stopwatch", when = "crate::util::active")]
+#[action(group = "tools", permission = "practice.use", image = "i-timer", order = 39, player_only, title = "Stopwatch", when = "csrs::modes::is_on")]
 fn timer(ctx: &mut Ctx) -> Result<String> {
     let p = util::practice_player(ctx)?;
     let mut all: BTreeMap<i32, Stopwatch> = ctx.kv().get(K_WATCHES).unwrap_or_default();
@@ -283,12 +249,12 @@ fn timer(ctx: &mut Ctx) -> Result<String> {
         ctx.kv().set(K_WATCHES, &all)?;
         let secs = elapsed(&w);
         p.print_center(ctx.t(Some(p), "timer_center", &[("secs", &secs)]));
-        return Ok(util::tr(ctx, "timer_stopped", &[("secs", &secs)]));
+        return Ok(ctx.tr("timer_stopped", &[("secs", &secs)]));
     }
     let timer = ctx.schedule_every(Duration::from_millis(100), "stopwatch_tick", &p.slot)?;
-    all.insert(p.slot, Stopwatch { timer, started_ms: util::now_ms() });
+    all.insert(p.slot, Stopwatch { timer, started_ms: csrs::time::unix_ms() });
     ctx.kv().set(K_WATCHES, &all)?;
-    Ok(util::tr(ctx, "timer_started", &[]))
+    Ok(ctx.tr("timer_started", &[]))
 }
 
 #[handler]
@@ -296,7 +262,7 @@ fn stopwatch_tick(ctx: &mut Ctx, slot: i32) -> Result<()> {
     let mut all: BTreeMap<i32, Stopwatch> = ctx.kv().get(K_WATCHES).unwrap_or_default();
     let Some(w) = all.get(&slot).copied() else { return Ok(()) };
     let p = Player::from_slot(slot);
-    if !p.is_connected() || !util::active(ctx) {
+    if !p.is_connected() || !modes::is_on(ctx) {
         ctx.cancel(w.timer);
         all.remove(&slot);
         return ctx.kv().set(K_WATCHES, &all);
@@ -330,9 +296,9 @@ fn watch_owner_left(ctx: &mut Ctx, player: Player) {
 fn join(ctx: &Ctx, team: Team) -> Result<String> {
     let p = util::practice_player(ctx)?;
     if p.team() == team {
-        return Err(util::tr(ctx, "team_already", &[]).into());
+        return Err(ctx.tr("team_already", &[]).into());
     }
-    let c = p.controller().ok_or_else(|| util::tr(ctx, "only_players", &[]))?;
+    let c = p.controller().ok_or_else(|| ctx.tr("only_players", &[]))?;
     c.change_team(team);
     if team != Team::Spectator {
         // Don't wait for the respawn timer.
@@ -343,20 +309,13 @@ fn join(ctx: &Ctx, team: Team) -> Result<String> {
         Team::Terrorist => "team_joined_t",
         _ => "team_joined_spec",
     };
-    Ok(util::tr(ctx, key, &[]))
+    Ok(ctx.tr(key, &[]))
 }
 
 #[handler]
 fn respawn_player(ctx: &mut Ctx, slot: i32) {
-    let p = Player::from_slot(slot);
-    if !util::active(ctx) || !p.is_connected() || p.is_alive() || !matches!(p.team(), Team::Terrorist | Team::CounterTerrorist) {
-        return;
-    }
-    let Some(c) = p.controller() else { return };
-    // Respawn needs an existing player pawn (players who only ever spectated
-    // have none; the game respawns them itself).
-    if csrs::schema::CCSPlayerController::from(c).player_pawn().is_some() {
-        c.respawn();
+    if modes::is_on(ctx) {
+        respawn::respawn(Player::from_slot(slot));
     }
 }
 
@@ -374,8 +333,8 @@ fn fas(ctx: &mut Ctx) -> Result<String> {
     }
     let args = [("player", p.name()), ("count", n.to_string())];
     let args: Vec<(&str, &str)> = args.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    util::announce_except(ctx, Some(p), "fas_done", &args);
-    Ok(util::tr(ctx, "fas_done", &args))
+    ctx.announce_except(Some(p), "fas_done", &args);
+    Ok(ctx.tr("fas_done", &args))
 }
 
 /// Join the CT side.
@@ -402,7 +361,7 @@ mod tests {
 
     #[test]
     fn picks_spawns() {
-        let at = |x: f32| Spot { pos: Vector::new(x, 0.0, 0.0), ang: Vector::default() };
+        let at = |x: f32| Spot::facing(Vector::new(x, 0.0, 0.0), 0.0);
         let spawns = [at(0.0), at(100.0), at(-500.0)];
         assert_eq!(pick_spawn(&spawns, Vector::new(90.0, 0.0, 0.0), false), Some(1));
         assert_eq!(pick_spawn(&spawns, Vector::new(90.0, 0.0, 0.0), true), Some(2));

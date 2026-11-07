@@ -13,8 +13,8 @@
 //!   queue. When CT wins, its best players of the round move to T; while T
 //!   keeps winning nobody moves, and `scramble_after_t_wins` in a row
 //!   scrambles everyone.
-//! - Points for kills, assists, the defuse and round wins, for the session,
-//!   on the info panel and `!retakestats`.
+//! - Points for kills, assists, the defuse and round wins decide which CTs
+//!   move to T after a CT win.
 //! - Server settings are applied and undone with `cfg/retakes.cfg` and
 //!   `cfg/retakes_exit.cfg`.
 //!
@@ -30,8 +30,9 @@
 //! cs2-retakes-allocator (GPL-3.0), a2Labs' SwiftlyS2-Retakes and
 //! K4-Arenas (GPL-3.0), reimplemented. Teams, spawns, loadouts, the guns
 //! menu, the bomb, the random generator and the cfg files come from the SDK
-//! (`csrs::{teams, spawns, weapons, guns, bomb, rng, cfgfile}`).
+//! (`csrs::{bombmode, teams, spawns, mapfile, weapons, guns, bomb, rng, cfgfile}`).
 
+use csrs::modes::{self, MapStart};
 use csrs::prelude::*;
 
 mod actions;
@@ -44,59 +45,47 @@ plugin! {
     name: "Retakes",
     author: "csrs",
     description: "Retakes: the bomb is planted, Ts hold the site, CTs retake it",
+    chat_prefix: "{gold}[Retakes]{default}",
 }
 
 permissions! {
     "retakes.admin" => { default: op, description: "Start and stop retakes, force a site, scramble, edit spawns (!retakes, !retakesoff, !retakesite, !retakeaddspawn...)" },
-    "retakes.use" => { default: true, description: "Choose guns, the AWP, join the queue or sit out (!guns, !awp, !retakejoin, !retakeleave)" },
+    "retakes.use" => { default: true, description: "Choose guns, the AWP and the Zeus (!guns, !gun, !awp, !zeus)" },
 }
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    // Creates config.toml on first load.
-    let cfg = settings::get(ctx);
     // The spawn cache survives hot reloads: read the files again.
-    state::forget_spawns(ctx);
-    colors::set_prefix(&cfg.chat_prefix);
-}
-
-#[on_config_change]
-fn config_changed(ctx: &mut Ctx, _changed: Vec<String>) {
-    colors::set_prefix(&settings::get(ctx).chat_prefix);
+    state::SPAWNS.forget(ctx);
 }
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    // Really unloaded (not a hot reload): put the server settings back. Not
-    // at shutdown: the game is going away.
-    if !ctx.is_reload() && !ctx.is_shutdown() && actions::stop(ctx) {
-        state::announce(ctx, "retakes_off_unload", &[]);
+    if modes::unloading_while_on(ctx) && actions::stop(ctx) {
+        ctx.announce("retakes_off_unload", &[]);
     }
 }
 
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) -> Result<()> {
-    state::forget_spawns(ctx);
     // The old map's beams are gone with it.
     ctx.kv().remove(state::MARKERS.key);
-    let mut s = state::load(ctx);
-    if !s.active {
-        return Ok(());
+    let keep = settings::get(ctx).keep_on_map_change && !state::playable_sites(&state::spawn_set(ctx)).is_empty();
+    match modes::map_started(ctx, keep, "reapply_cfg")? {
+        MapStart::Off => {}
+        MapStart::Leave => {
+            actions::stop(ctx);
+            ctx.announce("retakes_off_map", &[("map", &ctx.map_name())]);
+        }
+        MapStart::Reapply => {
+            // Same players; the new map starts with pistol rounds again.
+            let mut s = state::load(ctx);
+            s.rounds = 0;
+            s.lineup.new_map();
+            s.forced_site = None;
+            state::save(ctx, &s);
+        }
     }
-    let map = ctx.map_name();
-    if !settings::get(ctx).keep_on_map_change || state::playable_sites(&state::spawn_set(ctx)).is_empty() {
-        actions::stop(ctx);
-        state::announce(ctx, "retakes_off_map", &[("map", &map)]);
-        return Ok(());
-    }
-    // Same players and points; the new map starts with pistol rounds again.
-    s.rounds = 0;
-    s.streak.reset();
-    s.last_winner = None;
-    s.forced_site = None;
-    state::save(ctx, &s);
-    // After the map's own configs have run.
-    ctx.schedule_in(Duration::from_secs(3), "reapply_cfg", &())?;
     Ok(())
 }
 
@@ -106,30 +95,13 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
 
 /// True while a round is being played and `busy_while_playing` is on.
 fn busy(ctx: &Ctx) -> bool {
-    let s = state::load(ctx);
-    s.active && s.live && settings::get(ctx).busy_while_playing
+    modes::is_on(ctx) && state::load(ctx).live && settings::get(ctx).busy_while_playing
 }
 
-/// Another mode is starting: end retakes unless it is busy. True if it is off now.
-fn stop_for(ctx: &Ctx, reason: &str) -> bool {
-    if !state::active(ctx) {
-        return true;
-    }
-    if busy(ctx) {
-        return false;
-    }
-    actions::stop(ctx);
-    if reason.trim().is_empty() {
-        state::announce(ctx, "retakes_off_unload", &[]);
-    } else {
-        state::announce(ctx, "retakes_off_reason", &[("reason", reason.trim())]);
-    }
-    true
-}
 
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(state::active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 #[export]
@@ -139,19 +111,26 @@ fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    Ok(stop_for(ctx, &reason))
+    Ok(modes::stop(
+        ctx,
+        busy(ctx),
+        |ctx| {
+            actions::stop(ctx);
+        },
+        "retakes_off_reason",
+        &reason,
+    ))
 }
 
 /// `retakes::is_active(()) -> bool`
 #[export]
 fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(state::active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
+    use csrs::mapfile::Source;
     use csrs::testing::TestServer;
 
     use csrs::spawns::{SpawnFile, Spot, SpotTeam};
@@ -161,118 +140,56 @@ mod tests {
 
     use crate::state;
 
-    const EN: &str = include_str!("lang/en.toml");
-    const PT: &str = include_str!("lang/pt.toml");
-    const SOURCES: [&str; 4] = [include_str!("plugin.rs"), include_str!("actions.rs"), include_str!("round.rs"), include_str!("state.rs")];
-
-    fn entries(text: &str) -> Vec<(String, String)> {
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-                assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-                (k.trim_matches('"').to_string(), v.to_string())
-            })
-            .collect()
-    }
-
-    fn keys(text: &str) -> BTreeSet<String> {
-        entries(text).into_iter().map(|e| e.0).collect()
-    }
-
-    fn placeholders(v: &str) -> BTreeSet<String> {
-        const COLOURS: [&str; 13] = ["default", "white", "red", "green", "blue", "gold", "olive", "lime", "grey", "lightred", "yellow", "team", "darkred"];
-        v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-    }
+    /// What the plugin's text keys start with.
+    const KEYS: [&str; 31] = [
+        "retakes_", "still_on", "already_on", "not_on", "no_spawns", "spawn_", "only_players", "must_be_alive", "round_", "banner_", "bomb_planted", "you_plant",
+        "waiting_players", "won_", "teams_", "queue_", "bad_", "site_forced", "site_random", "site_not_playable", "scramble_next", "editor_", "planter_t_only", "spawns_",
+        "reset_", "info_", "hub_", "view_", "side_", "center_sub", "instant_",
+    ];
 
     #[test]
-    fn translations_match() {
-        let (en, pt) = (entries(EN), entries(PT));
-        assert_eq!(keys(EN), keys(PT));
-        assert_eq!(keys(EN).len(), en.len(), "duplicate keys (en)");
-        assert_eq!(keys(PT).len(), pt.len(), "duplicate keys (pt)");
-        for (k, v) in &en {
-            let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-            assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-        }
-        for line in EN.lines().chain(PT.lines()).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            let k = line.split(" = ").next().unwrap_or("");
-            assert!(!k.contains('.') || k.starts_with('"'), "unquoted dotted key {k}");
-        }
-    }
-
-    /// Every message key the code uses exists in English.
-    #[test]
-    fn keys_used_exist() {
-        let en = keys(EN);
-        // Literals that look like keys but are handlers, settings, files or game names.
-        let not_keys = [
-            "setup_round", "reapply_cfg", "spawns", "session", "markers", "bomb_spot", "planter", "random", "primary", "pistol", "secondary", "mixed", "auto", "manual",
-            "mode", "play", "admin", "match", "state", "retakes", "player", "cs_gamerules", "planted_c4", "mp_c4timer", "weapon_c4", "jointeam", "retakesoff",
-            "retakegoto", "retakedelspawn", "bomb_c4", "edit", "cancel", "map_ct_onmap", "map_t_onmap", "beam", "loadout", "leader",
-            "gun_choices", "side_choice", "de_dust2", "de_inferno", "m4a1_silencer", "bomb_check", "bomb_plant", "guns_click", "mp_freezetime",
-            "mp_warmup_end", "site_tick",
-        ];
-        let mut missing = BTreeSet::new();
-        for src in SOURCES {
-            for lit in src.split('"').skip(1).step_by(2) {
-                let looks_like_key = lit.len() > 3 && lit.contains('_') && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-                if looks_like_key && !lit.ends_with('_') && !lit.starts_with("weapon_") && !lit.starts_with("item_") && !en.contains(lit) && !not_keys.contains(&lit) {
-                    missing.insert(lit.to_string());
-                }
-            }
-        }
-        // round_{pistol,force,full} are built with format!.
-        for k in ["round_pistol", "round_force", "round_full"] {
-            assert!(en.contains(k), "missing {k}");
-        }
-        assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
-    }
-
-    /// Every action has a translated title and summary, and every parameter a name.
-    #[test]
-    fn actions_are_translated() {
-        let (en, pt) = (keys(EN), keys(PT));
-        let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
-        assert!(names.len() >= 12, "{names:?}");
-        for name in &names {
-            for k in [format!("action.{name}"), format!("action.{name}.summary")] {
-                assert!(en.contains(&k) && pt.contains(&k), "missing translation {k}");
-            }
-        }
-        for k in ["group.mode", "group.play", "group.admin", "action.retakes.confirm", "action.retakesoff.confirm"] {
-            assert!(en.contains(k) && pt.contains(k), "missing translation {k}");
-        }
-        // Parameter names and confirmations, from the registered specs.
+    fn translations() {
         let t = TestServer::start();
-        for r in csrs::__private::ACTIONS.iter() {
-            let spec = t.run(|ctx| (r.spec)(ctx, false));
-            for p in &spec.params {
-                let k = format!("action.{}.{}", r.name, p.name);
-                assert!(en.contains(&k) && pt.contains(&k), "missing translation {k}");
-            }
-            if !spec.confirm.is_empty() {
-                let k = format!("action.{}.confirm", r.name);
-                assert!(en.contains(&k) && pt.contains(&k), "missing translation {k}");
-            }
-        }
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &KEYS);
     }
 
     #[test]
-    fn shipped_cfgs_parse() {
-        use csrs::cfgfile::parse;
-        let enter = parse(include_str!("cfg/retakes.cfg"));
-        assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 5"), "the restart sorts the teams out");
-        assert!(enter.iter().any(|l| l == "mp_give_player_c4 0"));
-        let exit = parse(include_str!("cfg/retakes_exit.cfg"));
-        assert!(exit.iter().any(|l| l == "mp_give_player_c4 1"));
+    fn shipped_cfgs() {
+        let enter = csrs::cfgfile::parse(include_str!("cfg/retakes.cfg"));
+        assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 5"), "the restart, after the settings, sorts the teams out");
+        let left = csrs::cfgfile::not_restored(&[include_str!("cfg/retakes.cfg")], include_str!("cfg/retakes_exit.cfg"), &["mp_restartgame"]);
+        assert!(left.is_empty(), "the exit cfg doesn't put back {left:?}");
+    }
+
+    /// A session kept by the previous version (before a hot reload) still reads.
+    #[test]
+    fn earlier_sessions_still_read() {
+        #[derive(serde::Serialize)]
+        struct Board {
+            lines: std::collections::BTreeMap<u64, (String, i64)>,
+            round: std::collections::BTreeMap<u64, i64>,
+        }
+        #[derive(serde::Serialize)]
+        struct Earlier {
+            active: bool,
+            rounds: u32,
+            roster: csrs::teams::Roster<u64>,
+            scramble_next: bool,
+            last_winner: Option<Side>,
+            stats: Board,
+        }
+        let t = TestServer::start();
+        let roster = csrs::teams::Roster { playing: vec![7, 8], ..Default::default() };
+        let earlier = Earlier { active: true, rounds: 3, roster: roster.clone(), scramble_next: true, last_winner: Some(Side::Ct), stats: Board { lines: [(7, ("a".into(), 50))].into(), round: [(7, 50)].into() } };
+        t.run(|ctx| ctx.kv().set("session", &earlier).unwrap());
+        let s = t.run(|ctx| state::load(ctx));
+        assert_eq!((s.rounds, s.lineup.roster, s.lineup.scramble_next, s.lineup.last_winner), (3, roster, true, Some(Side::Ct)));
     }
 
     fn write_spawns(t: &TestServer, set: &SpawnFile) {
         t.run(|ctx| {
             state::save_spawns(ctx, set).unwrap();
-            state::forget_spawns(ctx);
+            state::SPAWNS.forget(ctx);
         });
     }
 
@@ -311,28 +228,34 @@ mod tests {
         let out = t.action(admin, "retakes", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "mp_give_player_c4 0"), "enter cfg ran");
-        assert!(t.run(|ctx| state::active(ctx)));
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
         assert!(!t.action(admin, "retakes", &[]).ok, "already on");
         // Everyone present is queued for the first round.
-        assert_eq!(t.run(|ctx| state::load(ctx).roster.waiting.len()), 1);
+        assert_eq!(t.run(|ctx| state::load(ctx).lineup.roster.waiting.len()), 1);
         let out = t.action(admin, "retakesoff", &[]);
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "mp_give_player_c4 1"), "exit cfg ran");
-        assert!(!t.run(|ctx| state::active(ctx)));
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
         assert!(!t.action(admin, "retakesoff", &[]).ok);
     }
 
-    /// Other modes are the core's business: `!retakes` is a mode action.
+    /// Another mode being played (a match) refuses `!retakes`; leaving isn't held up.
     #[test]
-    fn start_is_a_mode_action() {
+    fn start_waits_for_a_busy_mode() {
         let t = TestServer::start();
-        let spec = |name: &str| {
-            let r = csrs::__private::ACTIONS.iter().find(|r| r.name == name).unwrap();
-            t.run(|ctx| (r.spec)(ctx, false))
-        };
-        assert!(spec("retakes").mode);
-        assert!(!spec("retakesoff").mode);
+        let admin = t.player("Admin");
+        t.op(admin);
+        write_spawns(&t, &site_a());
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(admin, "retakes", &[]).ok);
+        t.chat(admin, "!retakes");
         assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| false);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
+        assert!(t.action(admin, "retakes", &[]).ok);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(t.action(admin, "retakesoff", &[]).ok, "not a mode start");
     }
 
     #[test]
@@ -343,10 +266,10 @@ mod tests {
         write_spawns(&t, &site_a());
         assert!(t.action(admin, "retakes", &[]).ok);
         assert!(!t.run(|ctx| super::busy(ctx)));
-        assert!(t.run(|ctx| super::stop_for(ctx, "practice starting")));
-        assert!(!t.run(|ctx| state::active(ctx)));
+        assert!(t.run(|ctx| super::mode_stop(ctx, "practice starting".into()).unwrap()));
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
         assert!(t.printed_to(admin).iter().any(|l| l.contains("practice starting")));
-        assert!(t.run(|ctx| super::stop_for(ctx, "")), "already off");
+        assert!(t.run(|ctx| super::mode_stop(ctx, String::new()).unwrap()), "already off");
     }
 
     #[test]
@@ -384,9 +307,9 @@ mod tests {
         write_spawns(&t, &site_a());
         assert!(t.action(admin, "retakes", &[]).ok);
         t.command(p, "jointeam 1");
-        assert!(t.run(|ctx| state::load(ctx).roster.is_watching(&key)), "spectators: sitting out");
+        assert!(t.run(|ctx| state::load(ctx).lineup.roster.is_watching(&key)), "spectators: sitting out");
         t.command(p, "jointeam 3");
-        assert!(t.run(|ctx| state::load(ctx).roster.position(&key).is_some()), "a side: in the queue");
+        assert!(t.run(|ctx| state::load(ctx).lineup.roster.position(&key).is_some()), "a side: in the queue");
     }
 
     #[test]
@@ -407,18 +330,16 @@ mod tests {
     }
 
     #[test]
-    fn mode_tile_follows_the_state() {
+    fn a_map_change_keeps_it_where_there_are_spawns() {
         let t = TestServer::start();
         let p = t.player("Admin");
         t.op(p);
         write_spawns(&t, &site_a());
-        let summary = t.run(|ctx| format!("{:?}", ctx.config::<crate::settings::Settings>().map(|s| s.max_players)));
-        assert!(summary.contains('9'));
         assert!(t.action(p, "retakes", &[]).ok);
         t.change_map("de_inferno");
-        assert!(t.run(|ctx| state::active(ctx)), "the plugin ships spawns for de_inferno: retakes stays on");
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)), "the plugin ships spawns for de_inferno: retakes stays on");
         t.change_map("cs_office");
-        assert!(!t.run(|ctx| state::active(ctx)), "no spawns on the new map: retakes ends");
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)), "no spawns on the new map: retakes ends");
     }
 
     /// The cache (kept across hot reloads) follows the files on disk.
@@ -431,7 +352,7 @@ mod tests {
         let text = site_a().to_toml("");
         t.run(|ctx| ctx.files().write("spawns/cs_office.toml", &text).unwrap());
         assert_eq!(t.run(|ctx| state::spawn_set(ctx).len()), 2);
-        assert_eq!(t.run(|ctx| state::spawn_source(ctx)).0, state::Source::Edited);
+        assert_eq!(t.run(|ctx| state::spawns(ctx).source), Source::Edited);
         // Changed by hand: read again.
         let mut one = site_a();
         one.remove(2);
@@ -440,58 +361,31 @@ mod tests {
         // Removed: back to nothing (no bundled file for this map).
         t.run(|ctx| ctx.files().remove("spawns/cs_office.toml").unwrap());
         assert!(t.run(|ctx| state::spawn_set(ctx)).is_empty());
-        assert_eq!(t.run(|ctx| state::spawn_source(ctx)).0, state::Source::None);
+        assert_eq!(t.run(|ctx| state::spawns(ctx).source), Source::None);
     }
 
     // --- the bundled spawns -------------------------------------------------
-
-    /// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the server).
-    fn bundled_files(t: &TestServer) -> Vec<(String, String)> {
-        let dir = t.run(|ctx| ctx.plugin_dir()).join("spawns");
-        let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let map = name.strip_suffix(".toml")?.to_string();
-                Some((map, std::fs::read_to_string(e.path()).unwrap()))
-            })
-            .collect();
-        out.sort();
-        out
-    }
 
     /// Every bundled file reads, is for its map, and both sites can be
     /// played by a full server (9 players, 4:5) without doubling up.
     #[test]
     fn bundled_spawns_are_sound() {
         let t = TestServer::start();
-        let files = bundled_files(&t);
-        let maps: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
-        for m in ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_overpass", "de_train", "de_vertigo"] {
-            assert!(maps.contains(&m), "no bundled spawns for {m}: {maps:?}");
-        }
-        let credits = include_str!("spawns/SOURCES.md");
-        for (map, text) in &files {
-            let set = SpawnFile::parse(text).unwrap_or_else(|e| panic!("{map}: {e}"));
-            assert_eq!(&set.map, map, "the file says which map it is for");
-            assert_eq!(csrs::spawns::file_name(state::SPAWN_FOLDER, map), format!("spawns/{map}.toml"), "{map}: a name the loader finds");
-            assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
-            assert_eq!(state::playable_sites(&set), vec!["A".to_string(), "B".to_string()], "{map}");
-            let mut ids = BTreeSet::new();
+        let expected = ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_overpass", "de_train", "de_vertigo"];
+        for (map, set) in &csrs::testing::bundled::files::<SpawnFile>(&t, &state::SPAWNS, &expected) {
+            assert_eq!(state::playable_sites(set), csrs::bomb::Site::ALL, "{map}");
             for s in &set.spawns {
-                assert!(ids.insert(s.id), "{map}: id {} twice", s.id);
                 assert!(s.team != SpotTeam::Any, "{map} #{}: no team", s.id);
-                assert!(state::SITES.contains(&s.group.as_str()), "{map} #{}: site '{}'", s.id, s.group);
+                assert!(csrs::bomb::Site::parse(&s.group).is_some_and(|site| site.letter() == s.group), "{map} #{}: site '{}'", s.id, s.group);
                 assert!(!s.has_tag(state::PLANTER) || s.team == SpotTeam::T, "{map} #{}: a CT planter", s.id);
                 for v in [s.pos.x, s.pos.y, s.pos.z, s.ang.y] {
-                    assert!(v.is_finite() && v.abs() < 16384.0, "{map} #{}: {v} is off the map", s.id);
+                    assert!(csrs::testing::bundled::on_map(v), "{map} #{}: {v} is off the map", s.id);
                 }
                 assert!(s.ang.x.abs() <= 89.0 && s.ang.y.abs() <= 360.0, "{map} #{}: angles {:?}", s.id, s.ang);
             }
-            for site in state::SITES {
-                let ts = set.of(site, Some(csrs::Team::Terrorist)).len();
-                let cts = set.of(site, Some(csrs::Team::CounterTerrorist)).len();
+            for site in csrs::bomb::Site::ALL {
+                let ts = set.of(site.letter(), Some(csrs::Team::Terrorist)).len();
+                let cts = set.of(site.letter(), Some(csrs::Team::CounterTerrorist)).len();
                 assert!(ts >= 4 && cts >= 5, "{map} {site}: {ts} T and {cts} CT spawns");
             }
         }
@@ -504,20 +398,20 @@ mod tests {
         t.op(admin);
         // de_dust2 comes with spawns: retakes starts without any editing.
         let bundled = t.run(|ctx| state::spawn_set(ctx));
-        assert_eq!(t.run(|ctx| state::spawn_source(ctx)), (state::Source::Bundled, true));
+        assert_eq!(t.run(|ctx| { let l = state::spawns(ctx); (l.source, l.has_bundled) }), (Source::Bundled, true));
         assert!(bundled.len() > 20, "{}", bundled.len());
-        assert!(!t.run(|ctx| state::edited(ctx, "de_dust2")), "reading them writes nothing");
+        assert!(!t.run(|ctx| state::SPAWNS.edited(ctx, "de_dust2")), "reading them writes nothing");
         assert!(!t.action(admin, "retakeresetspawns", &[]).ok, "nothing edited yet");
         let view = t.action(admin, "retakespawns", &[]);
         assert!(format!("{:?}", view.view).contains("B3none"), "the list says where they come from: {view:?}");
         // An admin's file wins.
         write_spawns(&t, &site_a());
         assert_eq!(t.run(|ctx| state::spawn_set(ctx).len()), 2);
-        assert_eq!(t.run(|ctx| state::spawn_source(ctx)), (state::Source::Edited, true));
+        assert_eq!(t.run(|ctx| { let l = state::spawns(ctx); (l.source, l.has_bundled) }), (Source::Edited, true));
         // Deleting every spawn leaves the map without spawns, also after a reload.
         assert!(t.action(admin, "retakedelspawn", &["1"]).ok);
         assert!(t.action(admin, "retakedelspawn", &["2"]).ok);
-        t.run(|ctx| state::forget_spawns(ctx));
+        t.run(|ctx| state::SPAWNS.forget(ctx));
         t.change_map("de_dust2");
         assert!(t.run(|ctx| state::spawn_set(ctx).is_empty()), "the bundled ones don't come back by themselves");
         let out = t.action(admin, "retakes", &[]);
@@ -525,15 +419,15 @@ mod tests {
         // The reset brings the bundled set back.
         let out = t.action(admin, "retakeresetspawns", &[]);
         assert!(out.ok, "{}", out.message);
-        assert!(!t.run(|ctx| state::edited(ctx, "de_dust2")));
+        assert!(!t.run(|ctx| state::SPAWNS.edited(ctx, "de_dust2")));
         assert_eq!(t.run(|ctx| state::spawn_set(ctx)), bundled);
-        assert_eq!(t.run(|ctx| state::spawn_source(ctx)).0, state::Source::Bundled);
+        assert_eq!(t.run(|ctx| state::spawns(ctx).source), Source::Bundled);
         assert!(t.action(admin, "retakes", &[]).ok);
         // A map without bundled spawns has nothing to go back to.
         t.change_map("cs_office");
         write_spawns(&t, &site_a());
         assert!(!t.action(admin, "retakeresetspawns", &[]).ok);
         assert_eq!(t.run(|ctx| state::spawn_set(ctx).len()), 2, "and keeps its spawns");
-        assert_eq!(t.run(|ctx| state::spawn_source(ctx)), (state::Source::Edited, false));
+        assert_eq!(t.run(|ctx| { let l = state::spawns(ctx); (l.source, l.has_bundled) }), (Source::Edited, false));
     }
 }

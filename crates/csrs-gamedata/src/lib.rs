@@ -37,6 +37,10 @@ pub const DEFAULT_FEED: &str = "https://gamedata.cssharp.dev/latest.json";
 /// File name of what [`prepare`] writes (in the data root's `cache/`).
 pub const PREPARED_FILE: &str = "gamedata.prepared.json";
 
+/// The label of the core's own gamedata file in a [`PreparedFile`]; a
+/// plugin's file has the plugin's folder name.
+pub const CORE_LABEL: &str = "core";
+
 /// A signature: the library it lives in and its Linux pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
@@ -53,24 +57,23 @@ pub struct GamedataFile {
     pub signatures: BTreeMap<String, Signature>,
 }
 
+/// `{ "linux": ..., "windows": ... }`; only the Linux value is read.
 #[derive(Deserialize, Default)]
 pub(crate) struct PlatformValue<T> {
     pub linux: Option<T>,
-    #[allow(dead_code)]
-    pub windows: Option<T>,
 }
 
+/// A signature entry; `library` may be left out (in our files it then means `server`).
 #[derive(Deserialize)]
 pub(crate) struct SignatureEntry {
-    #[serde(default = "default_library")]
-    pub library: String,
+    #[serde(default)]
+    pub library: Option<String>,
     #[serde(flatten)]
     pub pattern: PlatformValue<String>,
 }
 
-fn default_library() -> String {
-    "server".into()
-}
+/// The library of a signature entry of our own files that names none.
+const DEFAULT_LIBRARY: &str = "server";
 
 /// An offset: `{ "linux": 1, "windows": 2 }`, or a plain number (plugins' files).
 #[derive(Deserialize)]
@@ -115,7 +118,7 @@ impl GamedataFile {
                 .signatures
                 .into_iter()
                 .filter_map(|(k, v)| match v {
-                    RawSignature::Entry(e) => e.pattern.linux.map(|pattern| (k, Signature { library: e.library, pattern })),
+                    RawSignature::Entry(e) => e.pattern.linux.map(|pattern| (k, Signature { library: e.library.unwrap_or_else(|| DEFAULT_LIBRARY.into()), pattern })),
                     RawSignature::Other(_) => None,
                 })
                 .collect(),
@@ -128,45 +131,52 @@ impl GamedataFile {
     }
 }
 
+/// The libraries whose place under the game folder is known: (name, path).
+const LIBRARIES: &[(&str, &str)] = &[("server", "csgo/bin/linuxsteamrt64/libserver.so"), ("engine", "bin/linuxsteamrt64/libengine2.so")];
+
+fn known_library(lib: &str) -> Option<&'static str> {
+    LIBRARIES.iter().find(|(name, _)| *name == lib).map(|(_, path)| *path)
+}
+
 /// How the path of a loaded library ends (to find it among the process's modules).
 pub fn library_suffix(lib: &str) -> String {
-    match lib {
-        "server" => "csgo/bin/linuxsteamrt64/libserver.so".into(),
-        "engine" => "bin/linuxsteamrt64/libengine2.so".into(),
-        other => format!("lib{other}.so"),
-    }
+    known_library(lib).map_or_else(|| format!("lib{lib}.so"), str::to_string)
 }
 
 /// Where a library lives under the game folder (the one holding `bin/` and `csgo/`).
 pub fn library_file(game: &Path, lib: &str) -> Option<PathBuf> {
-    let candidates: Vec<String> = match lib {
-        "server" => vec!["csgo/bin/linuxsteamrt64/libserver.so".into()],
-        "engine" => vec!["bin/linuxsteamrt64/libengine2.so".into()],
-        other => vec![format!("bin/linuxsteamrt64/lib{other}.so"), format!("csgo/bin/linuxsteamrt64/lib{other}.so")],
+    let candidates: Vec<String> = match known_library(lib) {
+        Some(path) => vec![path.into()],
+        None => vec![format!("bin/linuxsteamrt64/lib{lib}.so"), format!("csgo/bin/linuxsteamrt64/lib{lib}.so")],
     };
     candidates.into_iter().map(|rel| game.join(rel)).find(|p| p.is_file())
 }
 
-/// The CS2 build of a game folder (the one holding `bin/` and `csgo/`): the
-/// build id from Steam's app manifest (`steamapps/` next to it or inside it),
-/// else `PatchVersion` from `csgo/steam.inf`, else `?`.
-pub fn build_id(game: &Path) -> String {
-    let manifest = [game.join("steamapps"), game.parent().map(|p| p.join("steamapps")).unwrap_or_default()]
-        .into_iter()
-        .map(|d| d.join("appmanifest_730.acf"))
-        .find_map(|m| std::fs::read_to_string(m).ok());
-    if let Some(id) = manifest.as_deref().and_then(|t| t.lines().find(|l| l.contains("\"buildid\""))).and_then(|l| l.split('"').filter(|x| !x.trim().is_empty()).nth(1)) {
-        return id.to_string();
-    }
-    std::fs::read_to_string(game.join("csgo/steam.inf"))
-        .ok()
-        .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("PatchVersion=").map(|v| format!("patch {}", v.trim()))))
-        .unwrap_or_else(|| "?".into())
+/// CS2's Steam app id.
+pub const CS2_APP: u32 = 730;
+
+/// CS2's version in a game folder (the one holding `bin/` and `csgo/`):
+/// `PatchVersion` in `csgo/steam.inf`, what Steam's UpToDateCheck takes.
+pub fn patch_version(game: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(game.join("csgo/steam.inf")).ok()?;
+    text.lines().find_map(|l| l.trim().strip_prefix("PatchVersion=")).map(|v| v.trim().to_string())
 }
 
-/// Unix time in seconds.
-pub(crate) fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+/// SteamCMD's build id of app `app` installed with a game folder
+/// (`steamapps/appmanifest_<app>.acf`, inside it or next to it).
+pub fn steam_build(game: &Path, app: u32) -> Option<String> {
+    let manifest = [game.join("steamapps"), game.parent().map(|p| p.join("steamapps")).unwrap_or_default()]
+        .into_iter()
+        .map(|d| d.join(format!("appmanifest_{app}.acf")))
+        .find_map(|m| std::fs::read_to_string(m).ok())?;
+    manifest.lines().find_map(|l| l.trim().strip_prefix("\"buildid\"")).map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty())
+}
+
+/// The CS2 build gamedata fixes are prepared for (the supervisor) and looked
+/// up by (the core): [`steam_build`] of [`CS2_APP`] (the core doesn't know
+/// `[steamcmd] app`), else `patch <version>`, else `?`.
+pub fn build_id(game: &Path) -> String {
+    steam_build(game, CS2_APP).or_else(|| patch_version(game).map(|v| format!("patch {v}"))).unwrap_or_else(|| "?".into())
 }
 
 #[cfg(test)]
@@ -198,9 +208,12 @@ mod tests {
         assert_eq!(build_id(&game), "?");
         std::fs::write(game.join("csgo/steam.inf"), "ClientVersion=1\nPatchVersion=1.41.8.8\n").unwrap();
         assert_eq!(build_id(&game), "patch 1.41.8.8");
+        assert_eq!(patch_version(&game).as_deref(), Some("1.41.8.8"));
         std::fs::create_dir_all(root.join("serverfiles/steamapps")).unwrap();
         std::fs::write(root.join("serverfiles/steamapps/appmanifest_730.acf"), "\"AppState\"\n{\n\t\"buildid\"\t\t\"25640462\"\n}\n").unwrap();
         assert_eq!(build_id(&game), "25640462");
+        assert_eq!(steam_build(&game, CS2_APP).as_deref(), Some("25640462"), "the supervisor's status reads the same file");
+        assert_eq!(steam_build(&game, 740), None);
         let _ = std::fs::remove_dir_all(root);
     }
 }

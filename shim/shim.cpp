@@ -25,6 +25,11 @@
 
 #include "csrs_shim.h"
 
+// The workspace version (the Makefile passes it from Cargo.toml).
+#ifndef CSRS_VERSION
+#define CSRS_VERSION "dev"
+#endif
+
 // ---------------------------------------------------------------------------
 // Globals
 // ---------------------------------------------------------------------------
@@ -56,7 +61,8 @@ template <typename F> static uint32_t EngineSlot(F method)
 static ISource2Server *g_server = nullptr;
 static ISource2GameClients *g_gameclients = nullptr;
 static ISource2GameEntities *g_gameEntities = nullptr;
-static int g_transmitSlotOffset = 576;
+// Set from gamedata (shim_hook_check_transmit) before the hook is installed.
+static int g_transmitSlotOffset = -1;
 static IGameEventSystem *g_gameEventSystem = nullptr;
 static INetworkMessages *g_networkMessages = nullptr;
 static void *g_gameResourceService = nullptr;
@@ -90,17 +96,17 @@ public:
 	void OnEntityCreated(CEntityInstance *e) override
 	{
 		if (g_alive && e)
-			rs_on_entity(1, e);
+			rs_on_entity(CSRS_ENTITY_CREATED, e);
 	}
 	void OnEntitySpawned(CEntityInstance *e) override
 	{
 		if (g_alive && e)
-			rs_on_entity(2, e);
+			rs_on_entity(CSRS_ENTITY_SPAWNED, e);
 	}
 	void OnEntityDeleted(CEntityInstance *e) override
 	{
 		if (g_alive && e)
-			rs_on_entity(3, e);
+			rs_on_entity(CSRS_ENTITY_DELETED, e);
 	}
 };
 static CsrsEntityListener g_entityListener;
@@ -203,7 +209,7 @@ public:
 	const char *GetDescription() override { return "Rust modding framework for CS2"; }
 	const char *GetURL() override { return ""; }
 	const char *GetLicense() override { return ""; }
-	const char *GetVersion() override { return "0.1.0"; }
+	const char *GetVersion() override { return CSRS_VERSION; }
 	const char *GetDate() override { return __DATE__; }
 	const char *GetLogTag() override { return "CSRS"; }
 
@@ -364,9 +370,9 @@ KHook::Return<bool> CsrsPlugin::Hook_SetClientListening(IVEngineServer2 *self, C
 	if (!g_alive || r < 0 || s < 0 || r >= ABSOLUTE_PLAYER_LIMIT || s >= ABSOLUTE_PLAYER_LIMIT)
 		return {KHook::Action::Ignore};
 	int mode = g_listen[r][s];
-	if (g_voiceMuted[s] || mode == 1)
+	if (g_voiceMuted[s] || mode == CSRS_LISTEN_MUTE)
 		return KHook::Recall(&IVEngineServer2::SetClientListening, KHook::Return<bool>{KHook::Action::Ignore, listen}, self, receiver, sender, false);
-	if (mode == 2)
+	if (mode == CSRS_LISTEN_HEAR)
 		return KHook::Recall(&IVEngineServer2::SetClientListening, KHook::Return<bool>{KHook::Action::Ignore, listen}, self, receiver, sender, true);
 	return {KHook::Action::Ignore};
 }
@@ -408,11 +414,11 @@ KHook::Return<void> CsrsPlugin::Hook_GameFrame(ISource2Server *, bool simulating
 }
 
 KHook::Return<bool> CsrsPlugin::Hook_ClientConnect(ISource2GameClients *, CPlayerSlot slot, const char *pszName, uint64 xuid,
-													 const char *pszNetworkID, bool, CBufferString *)
+													 const char *, bool, CBufferString *)
 {
 	if (!g_alive)
 		return {KHook::Action::Ignore};
-	rs_on_client_connect(slot.Get(), pszName ? pszName : "", xuid, pszNetworkID ? pszNetworkID : "");
+	rs_on_client_connect(slot.Get(), pszName ? pszName : "", xuid);
 	return {KHook::Action::Ignore};
 }
 
@@ -497,7 +503,7 @@ int shim_tickcount(void)
 int shim_max_clients(void)
 {
 	CGlobalVars *g = Globals();
-	return g ? g->maxClients : 64;
+	return g ? g->maxClients : CSRS_MAX_PLAYERS;
 }
 
 const char *shim_map_name(void)
@@ -548,7 +554,6 @@ uint64_t shim_event_get_uint64(void *ev, const char *key) { return EVENT(ev)->Ge
 float shim_event_get_float(void *ev, const char *key) { return EVENT(ev)->GetFloat(GameEventKeySymbol_t(key)); }
 const char *shim_event_get_string(void *ev, const char *key) { return EVENT(ev)->GetString(GameEventKeySymbol_t(key)); }
 int shim_event_get_player_slot(void *ev, const char *key) { return EVENT(ev)->GetPlayerSlot(GameEventKeySymbol_t(key)).Get(); }
-void *shim_event_get_player_controller(void *ev, const char *key) { return EVENT(ev)->GetPlayerController(GameEventKeySymbol_t(key)); }
 void *shim_event_get_player_pawn(void *ev, const char *key) { return EVENT(ev)->GetPlayerPawn(GameEventKeySymbol_t(key)); }
 void shim_event_set_int(void *ev, const char *key, int value) { EVENT(ev)->SetInt(GameEventKeySymbol_t(key), value); }
 void shim_event_set_uint64(void *ev, const char *key, uint64_t value) { EVENT(ev)->SetUint64(GameEventKeySymbol_t(key), value); }
@@ -643,6 +648,7 @@ static CSchemaClassInfo *FindClass(const char *class_name)
 	CSchemaClassInfo *info = scope ? scope->FindDeclaredClass(class_name).Get() : nullptr;
 	if (!info)
 	{
+		// Some classes (CTakeDamageInfo, CInButtonState, ...) live in the global scope.
 		CSchemaSystemTypeScope *global = g_pSchemaSystem->GlobalTypeScope();
 		info = global ? global->FindDeclaredClass(class_name).Get() : nullptr;
 	}
@@ -657,19 +663,7 @@ int shim_schema_class_size(const char *class_name)
 
 bool shim_schema_field(const char *class_name, const char *field, int32_t *out_offset)
 {
-	if (!g_pSchemaSystem)
-		return false;
-	CSchemaSystemTypeScope *scope = g_pSchemaSystem->FindTypeScopeForModule("libserver.so");
-	if (!scope)
-		return false;
-	CSchemaClassInfo *info = scope->FindDeclaredClass(class_name).Get();
-	if (!info)
-	{
-		// Some classes (CTakeDamageInfo, CInButtonState, ...) live in the global scope.
-		CSchemaSystemTypeScope *global = g_pSchemaSystem->GlobalTypeScope();
-		info = global ? global->FindDeclaredClass(class_name).Get() : nullptr;
-	}
-	return FindField(info, field, 0, out_offset, 0);
+	return FindField(FindClass(class_name), field, 0, out_offset, 0);
 }
 
 // What an entity's state-changed virtual takes: the byte offsets of the fields that changed.
@@ -780,9 +774,9 @@ void *shim_convar_create(const char *name, const char *help, uint64_t flags, int
 	ConVarRefAbstract *ref = nullptr;
 	switch (type)
 	{
-		case 0: ref = new CConVar<bool>(n, flags, h, def && (strcmp(def, "1") == 0 || strcmp(def, "true") == 0)); break;
-		case 1: ref = new CConVar<int>(n, flags, h, def ? atoi(def) : 0); break;
-		case 2: ref = new CConVar<float>(n, flags, h, def ? (float)atof(def) : 0.0f); break;
+		case CSRS_CONVAR_BOOL: ref = new CConVar<bool>(n, flags, h, def && strcmp(def, "1") == 0); break;
+		case CSRS_CONVAR_INT: ref = new CConVar<int>(n, flags, h, def ? atoi(def) : 0); break;
+		case CSRS_CONVAR_FLOAT: ref = new CConVar<float>(n, flags, h, def ? (float)atof(def) : 0.0f); break;
 		default: ref = new CConVar<CUtlString>(n, flags, h, CUtlString(def ? def : "")); break;
 	}
 	return new CsConVar{type, ref};
@@ -796,9 +790,9 @@ void shim_convar_destroy(void *handle)
 		g_SMAPI->UnregisterConVar(g_PLAPI, cv->ref);
 	switch (cv->type)
 	{
-		case 0: delete static_cast<CConVar<bool> *>(cv->ref); break;
-		case 1: delete static_cast<CConVar<int> *>(cv->ref); break;
-		case 2: delete static_cast<CConVar<float> *>(cv->ref); break;
+		case CSRS_CONVAR_BOOL: delete static_cast<CConVar<bool> *>(cv->ref); break;
+		case CSRS_CONVAR_INT: delete static_cast<CConVar<int> *>(cv->ref); break;
+		case CSRS_CONVAR_FLOAT: delete static_cast<CConVar<float> *>(cv->ref); break;
 		default: delete static_cast<CConVar<CUtlString> *>(cv->ref); break;
 	}
 	delete cv;
@@ -861,8 +855,8 @@ void shim_voice_reset(int slot)
 	g_voiceMuted[slot] = false;
 	for (int i = 0; i < ABSOLUTE_PLAYER_LIMIT; i++)
 	{
-		g_listen[slot][i] = 0;
-		g_listen[i][slot] = 0;
+		g_listen[slot][i] = CSRS_LISTEN_DEFAULT;
+		g_listen[i][slot] = CSRS_LISTEN_DEFAULT;
 	}
 }
 
@@ -933,6 +927,15 @@ static int32_t SchemaOffset(const char *cls, const char *field)
 	int32_t off = -1;
 	return shim_schema_field(cls, field, &off) ? off : -1;
 }
+
+// Plugins read it as csrs_abi::TraceResult (#[repr(C)], checked there too).
+static_assert(sizeof(CsTraceResult) == 80);
+static_assert(offsetof(CsTraceResult, start) == 8);
+static_assert(offsetof(CsTraceResult, fraction) == 56);
+static_assert(offsetof(CsTraceResult, contents) == 64);
+static_assert(offsetof(CsTraceResult, hitbox_bone) == 72);
+static_assert(offsetof(CsTraceResult, start_in_solid) == 76);
+static_assert(offsetof(CsTraceResult, did_hit) == 77);
 
 bool shim_trace(const float *start, const float *end, const float *mins, const float *maxs, void *ignore,
 				uint64_t interacts_as, uint64_t interacts_with, uint64_t interacts_exclude, CsTraceResult *out)
@@ -1113,8 +1116,6 @@ bool shim_post_usermessage(const char *name, const uint8_t *data, size_t len, ui
 	return true;
 }
 
-} // extern "C"
-
 // ---- Spawning with keyvalues ----------------------------------------------
 
 bool shim_dispatch_spawn_kv(void *spawn_fn, void *entity, const char *const *keys, const char *const *values, int count)
@@ -1227,15 +1228,25 @@ static int HudIntern(void *layout, int32_t offset, const char *s)
 	return v->AddToTail(CUtlString(s));
 }
 
-// Names interned on the layout entity: 0 panel ids, 1 class names, 2 dialog
-// variable names (the game client keeps 1024 of each). -1 if unknown.
-int shim_hud_count(void *layout, int which)
+// Class names interned on the layout entity (the game client keeps 1024). -1 if unknown.
+int shim_hud_class_count(void *layout)
 {
 	const CsHudLayoutInfo &o = HudInfo();
-	if (!o.ok || !layout || which < 0 || which > 2)
+	if (!o.ok || !layout)
 		return -1;
-	int32_t off = which == 0 ? o.panelIds : which == 1 ? o.classNames : o.varNames;
-	return reinterpret_cast<CUtlVector<CUtlString> *>(static_cast<char *>(layout) + off)->Count();
+	return reinterpret_cast<CUtlVector<CUtlString> *>(static_cast<char *>(layout) + o.classNames)->Count();
+}
+
+// The shim edits the layout's names and states in place, which the network
+// layer doesn't see by itself: tell the engine every field it writes changed.
+void shim_hud_mark_changed(void *layout, int vfunc_index)
+{
+	const CsHudLayoutInfo &o = HudInfo();
+	if (!o.ok || !layout)
+		return;
+	const int32_t fields[] = {o.panelIds, o.classNames, o.varNames, o.playerStates, o.globalState};
+	for (int32_t off : fields)
+		shim_state_changed(layout, off, vfunc_index);
 }
 
 bool shim_hud_set_class(void *layout, int slot, const char *panel, const char *cls, int status)
@@ -1316,3 +1327,5 @@ bool shim_hud_reset(void *layout, int slot)
 		*reinterpret_cast<bool *>(st + o.stCapture) = false;
 	return true;
 }
+
+} // extern "C"

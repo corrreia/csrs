@@ -37,45 +37,7 @@ pub struct Manifest {
     pub build: Build,
 }
 
-/// What `csrs_plugin_build` reports.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Build {
-    pub sdk: String,
-    pub api: u32,
-    pub rustc: String,
-}
-
-impl Build {
-    /// Parses the `key=value` lines of `csrs_abi::manifest::BUILD_SYMBOL`.
-    pub fn parse(text: &str) -> Build {
-        let mut b = Build::default();
-        for line in text.lines() {
-            match line.split_once('=') {
-                Some(("sdk", v)) => b.sdk = v.trim().to_string(),
-                Some(("api", v)) => b.api = v.trim().parse().unwrap_or(0),
-                Some(("rustc", v)) => b.rustc = v.trim().to_string(),
-                _ => {}
-            }
-        }
-        b
-    }
-
-    /// API level of this server (functions in its `HostApi`).
-    pub fn host_api() -> u32 {
-        csrs_abi::manifest::api_level(std::mem::size_of::<csrs_abi::HostApi>()) as u32
-    }
-
-    /// One line for people: "SDK 0.1.0 (API 98), rustc 1.98.1", plus how it compares.
-    pub fn describe(&self) -> String {
-        if self.sdk.is_empty() {
-            return "unknown (built before csrs recorded it)".into();
-        }
-        let rustc = self.rustc.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-        let host = Build::host_api();
-        let note = if self.api < host { format!(", older than this server's (API {host}); rebuild for newer SDK features") } else { String::new() };
-        format!("SDK {} (API {}), {rustc}{note}", self.sdk, self.api)
-    }
-}
+pub use csrs_abi::manifest::Build;
 
 fn parse_req(text: &str) -> Result<VersionReq, String> {
     VersionReq::parse(text.trim()).map_err(|e| format!("bad version requirement \"{text}\": {e}"))
@@ -99,54 +61,32 @@ impl Manifest {
             repository: text_of("repository"),
             ..Default::default()
         };
-        let Some(csrs) = package.and_then(|p| p.get("metadata")).and_then(|m| m.get("csrs")) else { return Ok(m) };
-        let csrs = csrs.as_table().ok_or("[package.metadata.csrs] must be a table")?;
+        let Some(meta) = csrs_abi::manifest::Metadata::of(&doc)? else { return Ok(m) };
         m.declared = true;
-        for (k, v) in csrs {
-            match k.as_str() {
-                "csrs" => {
-                    let req = v.as_str().ok_or("metadata.csrs.csrs must be a version requirement string")?;
-                    parse_req(req)?;
-                    m.csrs = Some(req.to_string());
-                }
-                "capabilities" => {
-                    let list = v.as_array().ok_or("metadata.csrs.capabilities must be a list of names")?;
-                    for c in list {
-                        let c = c.as_str().ok_or("metadata.csrs.capabilities must be a list of names")?;
-                        if csrs_abi::manifest::capability(c).is_none() {
-                            let known: Vec<&str> = csrs_abi::manifest::CAPABILITIES.iter().map(|(n, _)| *n).collect();
-                            m.warnings.push(format!("unknown capability '{c}' (this csrs knows: {})", known.join(", ")));
-                        } else if !m.capabilities.iter().any(|x| x == c) {
-                            m.capabilities.push(c.to_string());
-                        }
-                    }
-                }
-                "dependencies" => {
-                    let deps = v.as_table().ok_or("[package.metadata.csrs.dependencies] must be a table")?;
-                    for (id, spec) in deps {
-                        if id == key {
-                            return Err("a plugin cannot depend on itself".into());
-                        }
-                        let (req_text, optional) = match spec {
-                            toml::Value::String(s) => (s.clone(), false),
-                            toml::Value::Table(t) => {
-                                let version = t.get("version").map(|v| v.as_str().ok_or(format!("dependency '{id}': version must be a string")));
-                                let optional = t.get("optional").map(|v| v.as_bool().ok_or(format!("dependency '{id}': optional must be true or false")));
-                                (version.transpose()?.unwrap_or("*").to_string(), optional.transpose()?.unwrap_or(false))
-                            }
-                            _ => return Err(format!("dependency '{id}' must be a version string or {{ version, optional }}")),
-                        };
-                        let req = parse_req(&req_text).map_err(|e| format!("dependency '{id}': {e}"))?;
-                        m.dependencies.push(Dependency { id: id.clone(), req, req_text, optional });
-                    }
-                }
-                other => m.warnings.push(format!("unknown key '{other}' in [package.metadata.csrs]")),
+        if let Some(req) = meta.csrs {
+            parse_req(&req)?;
+            m.csrs = Some(req);
+        }
+        for c in meta.capabilities {
+            if csrs_abi::manifest::capability(&c).is_none() {
+                let known: Vec<&str> = csrs_abi::manifest::CAPABILITIES.iter().map(|(n, _)| *n).collect();
+                m.warnings.push(format!("unknown capability '{c}' (this csrs knows: {})", known.join(", ")));
+            } else if !m.capabilities.contains(&c) {
+                m.capabilities.push(c);
             }
         }
+        for d in meta.dependencies {
+            if d.id == key {
+                return Err("a plugin cannot depend on itself".into());
+            }
+            let req = parse_req(&d.version).map_err(|e| format!("dependency '{}': {e}", d.id))?;
+            m.dependencies.push(Dependency { id: d.id, req, req_text: d.version, optional: d.optional });
+        }
+        m.warnings.extend(meta.unknown_keys.iter().map(|k| format!("unknown key '{k}' in [package.metadata.csrs]")));
         Ok(m)
     }
 
-    /// May this plugin use `capability`?
+    /// May this plugin use `capability`? A plugin without a csrs manifest may use everything.
     pub fn allows(&self, capability: &str) -> bool {
         !self.declared || self.capabilities.iter().any(|c| c == capability)
     }
@@ -201,17 +141,6 @@ any = { optional = false }
         let any = &m.dependencies.iter().find(|d| d.id == "any").unwrap();
         assert!(any.matches("garbage") && any.req_text == "*");
         assert!(m.csrs_ok().is_ok());
-    }
-
-    #[test]
-    fn build_info() {
-        let host = Build::host_api();
-        let b = Build::parse(&format!("sdk=0.1.0\napi={host}\nrustc=rustc 1.98.1 (abc 2026-09-01)\n"));
-        assert_eq!((b.sdk.as_str(), b.api), ("0.1.0", host));
-        assert_eq!(b.describe(), format!("SDK 0.1.0 (API {host}), rustc 1.98.1"));
-        let old = Build { api: host - 1, ..b };
-        assert!(old.describe().contains("older than this server's"), "{}", old.describe());
-        assert!(Build::parse("").describe().contains("unknown"));
     }
 
     #[test]

@@ -57,6 +57,8 @@ version = "0.1.0"
 dependencies = [
  "csrs-abi",
  "csrs-macros",
+ "csrs-perms",
+ "csrs-util",
  "libc",
  "linkme",
  "rmp-serde",
@@ -71,6 +73,9 @@ name = "csrs-abi"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
+ "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -87,6 +92,7 @@ name = "csrs-build"
 version = "0.1.0"
 dependencies = [
  "csrs-abi",
+ "csrs-util",
  "semver",
  "toml",
 ]
@@ -99,6 +105,7 @@ dependencies = [
  "csrs-build",
  "csrs-server",
  "libc",
+ "toml",
 ]
 
 [[package]]
@@ -110,13 +117,12 @@ dependencies = [
  "csrs-gamedata",
  "csrs-ipc",
  "csrs-perms",
+ "csrs-util",
  "libc",
  "rmp-serde",
- "semver",
  "serde",
  "serde_json",
  "toml",
- "toml_edit",
 ]
 
 [[package]]
@@ -133,6 +139,7 @@ name = "csrs-ext"
 version = "0.1.0"
 dependencies = [
  "csrs-ipc",
+ "csrs-util",
  "serde",
  "serde_json",
  "ureq",
@@ -142,6 +149,7 @@ dependencies = [
 name = "csrs-gamedata"
 version = "0.1.0"
 dependencies = [
+ "csrs-util",
  "serde",
  "serde_json",
  "ureq",
@@ -151,7 +159,7 @@ dependencies = [
 name = "csrs-ipc"
 version = "0.1.0"
 dependencies = [
- "csrs",
+ "csrs-abi",
  "libc",
  "serde",
  "serde_json",
@@ -161,6 +169,7 @@ dependencies = [
 name = "csrs-macros"
 version = "0.1.0"
 dependencies = [
+ "csrs-abi",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -189,6 +198,8 @@ dependencies = [
 name = "csrs-perms"
 version = "0.1.0"
 dependencies = [
+ "csrs-abi",
+ "csrs-util",
  "serde",
  "toml",
 ]
@@ -208,13 +219,22 @@ version = "0.1.0"
 dependencies = [
  "csrs-abi",
  "csrs-build",
+ "csrs-ext",
  "csrs-gamedata",
  "csrs-ipc",
+ "csrs-util",
  "libc",
  "serde",
  "serde_json",
  "toml",
  "ureq",
+]
+
+[[package]]
+name = "csrs-util"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

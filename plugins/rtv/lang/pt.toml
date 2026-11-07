@@ -86,11 +86,8 @@ next_voting = "em votação"
 next_by_vote = "escolhido por votação antes de o mapa acabar"
 next_game = "o ciclo de mapas do servidor"
 change_after_round = "{green}{map}{default} é carregado quando esta ronda acabar."
-changing_map = "A mudar o mapa para {green}{map}{default} daqui a {secs}s."
-ui_changing_map = "A mudar de mapa"
 extended_time = "O mapa foi prolongado {minutes} minutos."
 extended_rounds = "O mapa foi prolongado {rounds} rondas."
-map_workshop = "Mapa da Workshop {id}"
 
 # Tempo restante
 time_warmup = "Aquecimento"

@@ -24,6 +24,12 @@
 //! anything read from game memory (schema fields, traces, gamedata), the HUD,
 //! sounds, voice and usermessages. Keep that logic thin and test the rest.
 //!
+//! It follows the server's rules: permissions are checked by the server's
+//! permission engine, commands are refused with the server's words, the
+//! capabilities in the plugin's Cargo.toml are enforced (a call it didn't
+//! declare is refused and logged, see `logs`), and requests to the supervisor
+//! are checked like on a server.
+//!
 //! One `TestServer` runs at a time (others wait), since a plugin has one host.
 //! The plugin's own `static`s are not reset between tests.
 
@@ -32,14 +38,21 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
+use csrs_abi::manifest::{CAP_CLIENT_COMMANDS, CAP_CONVARS, CAP_ENTITIES, CAP_HOOKS, CAP_HUD, CAP_KICK, CAP_PERMISSIONS, CAP_SERVER_COMMANDS, CAP_USERMESSAGES, CAP_VOICE};
+use csrs_abi::server::ServerRequest;
+use csrs_abi::settings::normalize;
 use csrs_abi::*;
+use csrs_util::fs::{Stamp, stamp};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use csrs_abi::actions::Outcome;
 
+pub mod bundled;
+pub mod lang;
+
 use crate::Player;
-use crate::private::{self, HANDLERS};
+use crate::private::{self, HANDLERS, HandlerReg};
 
 /// A value in a fake game event.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,9 +112,8 @@ struct FakePlayer {
     name: String,
     steamid: u64,
     bot: bool,
-    op: bool,
-    granted: HashSet<String>,
-    denied: HashSet<String>,
+    /// Their entry in permissions.toml (`op` is every node, `grant`/`deny` one).
+    permissions: csrs_perms::Holder,
     language: String,
 }
 
@@ -124,9 +136,14 @@ struct State {
     client_commands: Vec<(i32, String)>,
     ran: Vec<(i32, String)>,
     kicked: Vec<(String, String)>,
+    /// Kicked during a handler: disconnected when it is over (the engine does it later too).
+    kicks: Vec<i32>,
     convars: HashMap<String, String>,
+    /// Convars the plugin created (`convar_create`).
+    own_convars: HashSet<String>,
     stores: HashMap<(u32, String), Vec<u8>>,
-    player_data: HashMap<(u64, String), Vec<u8>>,
+    /// By (slot, key), cleared when the player disconnects.
+    player_data: HashMap<(i32, String), Vec<u8>>,
     timers: Vec<Timer>,
     posts: Vec<(String, Vec<u8>)>,
     next_timer: u64,
@@ -134,17 +151,30 @@ struct State {
     tick: i32,
     map: String,
     plugin_dir: PathBuf,
-    /// The plugin's id (`csrs test` sets CSRS_PLUGIN_KEY): names its console variables.
+    /// The plugin's id (`csrs test` sets `ENV_PLUGIN_KEY`): names its console variables.
     key: String,
     temp: PathBuf,
     exports: HashMap<(String, String), Export>,
     /// Settings console variables (like the core): name -> (key, last value seen).
     settings: HashMap<String, (String, String)>,
-    /// config.toml as last seen: (modified, size) and its plain values.
-    config_seen: Option<(std::time::SystemTime, u64)>,
+    /// Console variable kind of each setting, by key.
+    kinds: HashMap<String, u32>,
+    /// config.toml as last seen, and its plain values.
+    config_seen: Option<Stamp>,
     config_values: HashMap<String, String>,
     /// The supervisor (`ctx.server()`, `ctx.events()`).
     sup: FakeSupervisor,
+    /// The capabilities the plugin declared; `None`: no `[package.metadata.csrs]`, nothing is checked.
+    capabilities: Option<Vec<String>>,
+    /// A mode-starting command typed while another mode runs, by (slot, action), and when:
+    /// the same again in time stops the other mode (as the core asks once).
+    mode_approvals: Vec<(i32, String, f64)>,
+}
+
+impl State {
+    fn allows(&self, capability: &str) -> bool {
+        self.capabilities.as_ref().is_none_or(|c| c.iter().any(|x| x == capability))
+    }
 }
 
 #[derive(Default)]
@@ -170,8 +200,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(g.as_mut().expect("csrs::testing: no TestServer is running"))
 }
 
-const TICK: f64 = 1.0 / 64.0;
-const MAX_PLAYERS: usize = 64;
+const TICK: f64 = 1.0 / crate::timer::TICK_RATE as f64;
 
 /// The fake server. Dropping it unloads the plugin (runs `#[on_unload]`).
 pub struct TestServer {
@@ -181,17 +210,26 @@ pub struct TestServer {
 impl TestServer {
     /// Starts a server on `de_dust2` and loads the plugin (runs `#[on_load]`).
     pub fn start() -> TestServer {
+        TestServer::start_with(declared_capabilities())
+    }
+
+    /// `capabilities`: what the plugin declared (`None`: nothing is checked).
+    fn start_with(capabilities: Option<Vec<String>>) -> TestServer {
         let running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
         static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp = std::env::temp_dir().join(format!("csrs-test-{}-{n}", std::process::id()));
         let _ = std::fs::create_dir_all(temp.join("data"));
-        // The plugin's own folder (lang/, gamedata.json...): `csrs test` says where it is.
-        let plugin_dir = std::env::var_os("CSRS_PLUGIN_DIR")
+        // The plugin's own folder (lang/, gamedata.json...) and key: `csrs test`
+        // says; under plain `cargo test`, the package's folder and its name.
+        let plugin_dir = std::env::var_os(csrs_abi::manifest::ENV_PLUGIN_DIR)
             .or_else(|| std::env::var_os("CARGO_MANIFEST_DIR"))
             .map(PathBuf::from)
             .unwrap_or_else(|| temp.clone());
-        let key = std::env::var("CSRS_PLUGIN_KEY").unwrap_or_else(|_| "plugin".into());
+        let key = std::env::var(csrs_abi::manifest::ENV_PLUGIN_KEY).unwrap_or_else(|_| {
+            plugin_dir.file_name().and_then(|n| n.to_str()).map_or("plugin", csrs_abi::manifest::plugin_key_of).to_string()
+        });
+        let api = host_api(capabilities.as_deref());
         *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State {
             players: (0..MAX_PLAYERS).map(|_| None).collect(),
             printed: Vec::new(),
@@ -200,7 +238,9 @@ impl TestServer {
             client_commands: Vec::new(),
             ran: Vec::new(),
             kicked: Vec::new(),
+            kicks: Vec::new(),
             convars: HashMap::new(),
+            own_convars: HashSet::new(),
             stores: HashMap::new(),
             player_data: HashMap::new(),
             timers: Vec::new(),
@@ -214,14 +254,18 @@ impl TestServer {
             temp,
             exports: HashMap::new(),
             settings: HashMap::new(),
+            kinds: HashMap::new(),
             config_seen: None,
             config_values: HashMap::new(),
             sup: FakeSupervisor::default(),
+            capabilities,
+            mode_approvals: Vec::new(),
         });
         // A real load starts with fresh plugin memory; so does each test server.
         crate::config::reset();
-        static INFO: private::PluginInfo = private::PluginInfo { name: "test", version: "0.0.0", author: "", description: "" };
-        let desc = unsafe { private::entry(&TEST_API, 1, &INFO) };
+        crate::colors::reset();
+        static INFO: private::PluginInfo = private::PluginInfo { name: "test", version: "0.0.0", author: "", description: "", chat_prefix: "" };
+        let desc = unsafe { private::entry(api, 1, &INFO) };
         assert!(!desc.is_null(), "csrs::testing: the SDK refused the test host");
         let t = TestServer { _running: running };
         t.run_kind(HandlerKind::Load, |_| {});
@@ -238,7 +282,6 @@ impl TestServer {
         self.connect(name, false)
     }
 
-    /// Connects a bot.
     pub fn bot(&self, name: &str) -> Player {
         self.connect(name, true)
     }
@@ -248,12 +291,10 @@ impl TestServer {
             let slot = s.players.iter().position(|p| p.is_none()).expect("csrs::testing: server full");
             s.players[slot] = Some(FakePlayer {
                 name: name.into(),
-                steamid: if bot { 0 } else { 76561197960265728 + 1000 + slot as u64 },
+                steamid: if bot { 0 } else { STEAMID64_BASE + 1000 + slot as u64 },
                 bot,
-                op: false,
-                granted: HashSet::new(),
-                denied: HashSet::new(),
-                language: "english".into(),
+                permissions: csrs_perms::Holder::default(),
+                language: crate::i18n::DEFAULT_LANGUAGE.into(),
             });
             slot as i32
         });
@@ -265,31 +306,40 @@ impl TestServer {
         p
     }
 
-    /// Disconnects a player (runs `#[on_player_disconnect]`).
+    /// Disconnects a player (runs `#[on_player_disconnect]`; their `PlayerData` is gone).
     pub fn disconnect(&self, p: Player) {
         self.run_kind(HandlerKind::PlayerDisconnect, |c| c.player_slot = p.slot);
-        with(|s| s.players[p.slot as usize] = None);
+        with(|s| {
+            s.players[p.slot as usize] = None;
+            s.player_data.retain(|(slot, _), _| *slot != p.slot);
+        });
     }
 
-    /// Gives a player every permission.
+    /// Gives a player every permission (`*`).
     pub fn op(&self, p: Player) {
-        self.edit_player(p, |f| f.op = true);
+        self.set_node(p, "*", true);
     }
 
     /// Grants one permission node (`"admin.kick"`, or `"admin.*"`).
     pub fn grant(&self, p: Player, node: &str) {
-        self.edit_player(p, |f| {
-            f.denied.remove(node);
-            f.granted.insert(node.to_ascii_lowercase());
-        });
+        self.set_node(p, node, true);
     }
 
     /// Takes a permission away, even one granted by default.
     pub fn deny(&self, p: Player, node: &str) {
-        self.edit_player(p, |f| {
-            f.granted.remove(node);
-            f.denied.insert(node.to_ascii_lowercase());
-        });
+        self.set_node(p, node, false);
+    }
+
+    fn set_node(&self, p: Player, node: &str, value: bool) {
+        let node = csrs_perms::Node::new(node, value).unwrap_or_else(|e| panic!("csrs::testing: {e}"));
+        self.edit_player(p, |f| f.permissions.set_node(node));
+    }
+
+    /// The plugin's id (`csrs test` sets it from the plugin's file or folder
+    /// name; under plain `cargo test`, the package folder's name), as
+    /// `ctx.key()` sees it.
+    pub fn key(&self) -> String {
+        with(|s| s.key.clone())
     }
 
     /// The player's game language (`cl_language`, e.g. "portuguese").
@@ -312,7 +362,11 @@ impl TestServer {
 
     /// Like `command`, typed in chat: `t.chat(p, "!hello world")`.
     pub fn chat(&self, p: Player, text: &str) -> Vec<String> {
-        let line = text.strip_prefix('!').or_else(|| text.strip_prefix('/')).expect("csrs::testing: chat commands start with ! or /");
+        use csrs_abi::command::{DEFAULT_CHAT_TRIGGER, DEFAULT_SILENT_CHAT_TRIGGER};
+        let line = text
+            .strip_prefix(DEFAULT_CHAT_TRIGGER)
+            .or_else(|| text.strip_prefix(DEFAULT_SILENT_CHAT_TRIGGER))
+            .unwrap_or_else(|| panic!("csrs::testing: chat commands start with {DEFAULT_CHAT_TRIGGER} or {DEFAULT_SILENT_CHAT_TRIGGER}"));
         self.run_command(p.slot, line, true)
     }
 
@@ -322,17 +376,18 @@ impl TestServer {
     }
 
     fn run_command(&self, slot: i32, line: &str, from_chat: bool) -> Vec<String> {
-        let tokens = crate::action::tokenize(line);
+        let tokens = csrs_abi::command::tokenize(line);
         let Some(name) = tokens.first().map(|n| n.to_ascii_lowercase()) else { return Vec::new() };
         let mark = with(|s| s.printed.len());
-        // Command listeners first, as in the game (game commands such as
-        // `jointeam` reach only them); one that handles it stops the command.
+        let seen = || with(|s| s.printed[mark..].iter().filter(|p| sees(s, p, slot)).map(|p| p.text.clone()).collect());
         let argv: Vec<Str> = tokens.iter().map(|t| Str::new(t)).collect();
         let rest = line.trim_start()[tokens[0].len().min(line.trim_start().len())..].trim_start();
+        // Command listeners first, as in the game (game commands such as
+        // `jointeam` reach only them); one that handles it stops the command.
         let mut listened = false;
-        for h in HANDLERS.iter().filter(|h| h.kind == HandlerKind::CommandListener && (h.name.eq_ignore_ascii_case(&name) || h.name == "*")) {
+        for h in handlers_for(HandlerKind::CommandListener, &name) {
             listened = true;
-            let mut call = raw_call(HandlerKind::CommandListener);
+            let mut call = RawCall::new(HandlerKind::CommandListener);
             call.caller_slot = slot;
             call.argv = argv.as_ptr();
             call.argc = argv.len();
@@ -341,67 +396,115 @@ impl TestServer {
             match invoke(h.func, &mut call) {
                 Ok(code) if code >= HOOK_HANDLED => {
                     self.drain_posts();
-                    return with(|s| s.printed[mark..].iter().filter(|p| p.to == Some(slot) || p.to.is_none()).map(|p| p.text.clone()).collect());
+                    return seen();
                 }
                 Ok(_) => {}
                 Err(e) => log_line(&format!("error: command listener '{name}': {e}")),
             }
         }
-        let Some(h) = HANDLERS.iter().find(|h| h.kind == HandlerKind::Command && h.name.eq_ignore_ascii_case(&name)) else {
+        let Some(h) = handlers().find(|h| h.kind == HandlerKind::Command && h.name.eq_ignore_ascii_case(&name)) else {
             self.drain_posts();
             if listened {
                 // A game command the plugins only listen to.
-                return with(|s| s.printed[mark..].iter().filter(|p| p.to == Some(slot) || p.to.is_none()).map(|p| p.text.clone()).collect());
+                return seen();
             }
             return vec![format!("unknown command '{name}'")];
         };
-        let refuse = |msg: String| {
-            print_to(slot, DEST_CONSOLE, &msg);
-        };
-        if h.who == WHO_PLAYER && slot < 0 {
-            refuse(format!("'{name}' can only be used by players"));
-        } else if h.who == WHO_CONSOLE && slot >= 0 {
-            refuse(format!("'{name}' can only be used from the server console"));
-        } else if !h.permission.is_empty() && !has_permission(slot, h.permission) {
-            refuse(format!("you don't have access to '{name}' (needs {})", h.permission));
-        } else if (tokens.len() - 1) < h.min_args as usize {
-            refuse(format!("usage: {name} {}", h.usage));
-        } else {
-            let argv: Vec<Str> = tokens.iter().map(|t| Str::new(t)).collect();
-            let rest = line.trim_start()[tokens[0].len().min(line.trim_start().len())..].trim_start();
-            let mut call = raw_call(HandlerKind::Command);
-            call.caller_slot = slot;
-            call.player_slot = slot;
-            call.argv = argv.as_ptr();
-            call.argc = argv.len();
-            call.arg_string = Str::new(rest);
-            call.from_chat = from_chat;
-            if let Err(e) = invoke(h.func, &mut call) {
-                print_to(slot, DEST_CONSOLE, &format!("error: {e}"));
+        // As the core replies: in the caller's language, where they typed.
+        let language = crate::i18n::language_of((slot >= 0).then(|| Player::from_slot(slot)));
+        let reply = |text: &str| print_to(slot, if from_chat { DEST_CHAT } else { DEST_CONSOLE }, text);
+        let allowed = has_permission(slot, h.permission);
+        let checked = csrs_abi::command::check(slot, allowed, h.permission, h.who, h.min_args, h.usage, tokens.len() - 1)
+            .map_err(|refusal| crate::i18n::builtin_text(&language, refusal.lang_key(), &refusal.args(&name)))
+            .and_then(|()| self.mode_gate(slot, &name, &language));
+        match checked {
+            Err(refused) => reply(&refused),
+            Ok(()) => {
+                let mut call = RawCall::new(HandlerKind::Command);
+                call.caller_slot = slot;
+                call.player_slot = slot;
+                call.argv = argv.as_ptr();
+                call.argc = argv.len();
+                call.arg_string = Str::new(rest);
+                call.from_chat = from_chat;
+                if let Err(e) = invoke(h.func, &mut call) {
+                    reply(&format!("[{}] {e}", self.key()));
+                }
+                self.drain_posts();
             }
-            self.drain_posts();
         }
-        with(|s| s.printed[mark..].iter().filter(|p| p.to == Some(slot) || p.to.is_none()).map(|p| p.text.clone()).collect())
+        seen()
     }
 
-    /// Runs an `#[action]` or `#[view]` as `p` (permission checked, like the menu
-    /// and chat), with its arguments as typed: `t.action(p, "give", &["#2", "100"])`.
+    /// The core's check before a command that runs an `#[action(mode)]` (its
+    /// name or an alias): refused while another mode is busy; while another
+    /// runs, the first try asks and the same again within
+    /// `MODE_APPROVAL_SECS` stops it (its `mode_stop`).
+    fn mode_gate(&self, slot: i32, command: &str, language: &str) -> Result<(), String> {
+        let text = |key: &str, args: &[(&str, &str)]| crate::i18n::builtin_text(language, key, args);
+        self.run(|ctx| {
+            let Some(action) = private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).find(|s| s.mode && std::iter::once(&s.name).chain(&s.aliases).any(|n| n.eq_ignore_ascii_case(command))).map(|s| s.name) else {
+                return Ok(());
+            };
+            if let Some(other) = crate::modes::busy(ctx) {
+                return Err(text("mode_busy", &[("mode", &crate::modes::title(ctx, &other))]));
+            }
+            let Some(other) = crate::modes::active(ctx) else { return Ok(()) };
+            let (now, window) = (with(|s| s.now), csrs_abi::MODE_APPROVAL_SECS as f64);
+            let approved = with(|s| {
+                s.mode_approvals.retain(|(_, _, at)| now - at < window);
+                let before = s.mode_approvals.len();
+                s.mode_approvals.retain(|(sl, a, _)| !(*sl == slot && *a == action));
+                before != s.mode_approvals.len()
+            });
+            let (mode, this) = (crate::modes::title(ctx, &other), crate::modes::title(ctx, &private::plugin_key()));
+            if approved {
+                let reason = text("mode_replaced_by", &[("this", &this)]);
+                return match ctx.call::<String, bool>(&other, crate::modes::STOP, &reason) {
+                    Ok(true) => Ok(()),
+                    _ => Err(text("mode_stop_failed", &[("mode", &mode)])),
+                };
+            }
+            with(|s| s.mode_approvals.push((slot, action.clone(), now)));
+            let again = if slot >= 0 { format!("{}{action}", csrs_abi::command::DEFAULT_CHAT_TRIGGER) } else { action };
+            Err(format!("{} {}", text("mode_replace_text", &[("mode", &mode), ("this", &this)]), text("mode_again", &[("command", &again), ("seconds", &csrs_abi::MODE_APPROVAL_SECS.to_string())])))
+        })
+    }
+
+    /// Runs an `#[action]` or `#[view]` as `p` from the menu (or from chat,
+    /// for an action hidden in the UI), with its arguments as typed:
+    /// `t.action(p, "give", &["#2", "100"])`. Checked as csrs checks it:
+    /// hidden there, the permission, and for an action that starts a game
+    /// mode, another mode busy or running (see `mock_export`).
     pub fn action(&self, p: Player, name: &str, args: &[&str]) -> Outcome {
-        self.run_action(p.slot, name, args)
+        use csrs_abi::actions::{SURFACE_CHAT, SURFACE_UI};
+        self.run_action(p.slot, |ctx| {
+            let chat_only = crate::action::spec(ctx, name).is_some_and(|s| s.hidden_on(SURFACE_UI) && !s.hidden_on(SURFACE_CHAT));
+            crate::action::run_gated(ctx, name, args, if chat_only { SURFACE_CHAT } else { SURFACE_UI })
+        })
     }
 
-    /// Runs an action as the console / HTTP API (no permission checks).
+    /// Runs an action as the server console (no permission checks; refused
+    /// where it is hidden on the console, and by the mode gate, which asks
+    /// first as for [`TestServer::console`]).
     pub fn console_action(&self, name: &str, args: &[&str]) -> Outcome {
-        self.run_action(-1, name, args)
+        use csrs_abi::actions::SURFACE_CONSOLE;
+        if let Some(refused) = self.run(|ctx| crate::action::surface_refusal(ctx, name, SURFACE_CONSOLE)) {
+            return refused.0;
+        }
+        if let Err(message) = self.mode_gate(-1, name, &crate::i18n::language_of(None)) {
+            return Outcome { ok: false, message, ..Default::default() };
+        }
+        self.run_action(-1, |ctx| crate::action::run_checked(ctx, name, args, SURFACE_CONSOLE))
     }
 
-    fn run_action(&self, slot: i32, name: &str, args: &[&str]) -> Outcome {
-        let mut call = raw_call(HandlerKind::Export);
+    fn run_action(&self, slot: i32, run: impl FnOnce(&mut crate::Ctx) -> crate::action::Outcome) -> Outcome {
+        let mut call = RawCall::new(HandlerKind::Export);
         call.caller_slot = slot;
         let mut out = None;
         let code = unsafe {
             private::run_handler(&mut call, |ctx, _| {
-                out = Some(crate::action::run_action(ctx, name, args).0);
+                out = Some(run(ctx).0);
                 Ok(HOOK_CONTINUE)
             })
         };
@@ -420,8 +523,8 @@ impl TestServer {
         let ev_name = ev.name.clone();
         let mut hook = HOOK_CONTINUE;
         for kind in [HandlerKind::EventPre, HandlerKind::Event] {
-            for h in HANDLERS.iter().filter(|h| h.kind == kind && (h.name.eq_ignore_ascii_case(name) || h.name == "*")) {
-                let mut call = raw_call(kind);
+            for h in handlers_for(kind, name) {
+                let mut call = RawCall::new(kind);
                 call.event = ptr;
                 call.event_name = Str::new(&ev_name);
                 match invoke(h.func, &mut call) {
@@ -517,12 +620,12 @@ impl TestServer {
         with(|s| std::mem::take(&mut s.printed))
     }
 
-    /// Lines `p` received (to them, or to everyone).
+    /// Lines `p` received (to them, or to everyone; bots get no broadcasts).
     pub fn printed_to(&self, p: Player) -> Vec<String> {
-        with(|s| s.printed.iter().filter(|x| x.to == Some(p.slot) || x.to.is_none()).map(|x| x.text.clone()).collect())
+        with(|s| s.printed.iter().filter(|x| sees(s, x, p.slot)).map(|x| x.text.clone()).collect())
     }
 
-    /// The plugin's log lines (`ctx.log`, errors), as "level: text".
+    /// The plugin's log lines (`info!`, `warn!`, errors), as "level: text".
     pub fn logs(&self) -> Vec<String> {
         with(|s| s.logs.clone())
     }
@@ -542,7 +645,8 @@ impl TestServer {
         with(|s| s.ran.clone())
     }
 
-    /// Players kicked: (name, reason). They are disconnected too.
+    /// Players kicked: (name, reason). They are disconnected too (`#[on_player_disconnect]`
+    /// runs once the handler that kicked them is over).
     pub fn kicked(&self) -> Vec<(String, String)> {
         with(|s| s.kicked.clone())
     }
@@ -568,29 +672,16 @@ impl TestServer {
     pub fn save_settings(&self) {
         let path = self.config_path();
         let Ok(text) = std::fs::read_to_string(&path) else { return };
-        let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else { return };
         let current: Vec<(String, String)> = with(|s| s.settings.values().cloned().collect());
-        for (key, value) in current {
-            let Some(old) = doc.get(&key).and_then(|i| i.as_value()).cloned() else { continue };
-            let new: toml_edit::Value = match old {
-                toml_edit::Value::Boolean(_) => matches!(value.as_str(), "1" | "true").into(),
-                toml_edit::Value::Integer(_) => match value.parse::<i64>() {
-                    Ok(v) => v.into(),
-                    Err(_) => continue,
-                },
-                toml_edit::Value::Float(_) => match value.parse::<f64>() {
-                    Ok(v) => v.into(),
-                    Err(_) => continue,
-                },
-                _ => value.as_str().into(),
-            };
-            let decor = old.decor().clone();
-            doc[key.as_str()] = toml_edit::Item::Value(new);
-            if let Some(v) = doc.get_mut(&key).and_then(|i| i.as_value_mut()) {
-                *v.decor_mut() = decor;
+        match csrs_abi::settings::save_values(&text, current.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+            Ok((text, saved)) if !saved.is_empty() => {
+                if let Err(e) = csrs_util::fs::write_atomic(&path, text.as_bytes()) {
+                    panic!("csrs::testing: {}: {e}", path.display());
+                }
             }
+            Ok(_) => {}
+            Err(e) => log_line(&format!("error: settings: {}: {e}", path.display())),
         }
-        let _ = std::fs::write(&path, doc.to_string());
         self.watch_settings();
     }
 
@@ -601,13 +692,16 @@ impl TestServer {
         let specs = crate::config::all_specs();
         with(|s| {
             for spec in specs.into_iter().filter(|x| !x.secret) {
-                let name = csrs_abi::manifest::setting_convar(&key, &spec.key);
+                let name = csrs_abi::settings::setting_convar(&key, &spec.key);
                 let value = values.get(&spec.key).cloned().unwrap_or_default();
+                s.kinds.insert(spec.key.clone(), spec.kind);
+                // The plugin's own, like the convars it creates (it may set them without `convars`).
+                s.own_convars.insert(name.clone());
                 s.convars.insert(name.clone(), value.clone());
                 s.settings.insert(name, (spec.key, value));
             }
             s.config_values = values;
-            s.config_seen = file_stamp(&s.temp.join(&s.key).join("config.toml"));
+            s.config_seen = stamp(&config_file(s));
         });
     }
 
@@ -615,16 +709,18 @@ impl TestServer {
     /// any setting that changed runs `#[on_config_change]`.
     fn watch_settings(&self) {
         let path = self.config_path();
-        let stamp = file_stamp(&path);
+        let now = stamp(&path);
         let changed: Vec<String> = with(|s| {
             let mut changed = Vec::new();
-            if stamp != s.config_seen {
-                s.config_seen = stamp;
+            if now != s.config_seen {
+                s.config_seen = now;
                 let new = config_values(&path);
                 for (name, (key, last)) in s.settings.iter_mut() {
+                    let kind = s.kinds.get(key).copied().unwrap_or(CONVAR_STRING);
+                    let same = |a: Option<&String>, b: &str| a.is_some_and(|a| normalize(kind, a) == normalize(kind, b));
                     if let Some(v) = new.get(key)
-                        && s.config_values.get(key) != Some(v)
-                        && s.convars.get(name) != Some(v)
+                        && !same(s.config_values.get(key), v)
+                        && !same(s.convars.get(name), v)
                     {
                         // Edited in the file: that's the new current value.
                         s.convars.insert(name.clone(), v.clone());
@@ -635,8 +731,9 @@ impl TestServer {
                 s.config_values = new;
             }
             for (name, (key, last)) in s.settings.iter_mut() {
+                let kind = s.kinds.get(key).copied().unwrap_or(CONVAR_STRING);
                 let now = s.convars.get(name).cloned().unwrap_or_default();
-                if &now != last {
+                if normalize(kind, &now) != normalize(kind, last) {
                     *last = now;
                     changed.push(key.clone());
                 }
@@ -646,9 +743,9 @@ impl TestServer {
         if changed.is_empty() {
             return;
         }
-        let payload = rmp_serde::to_vec_named(&changed).unwrap_or_default();
-        for h in HANDLERS.iter().filter(|h| h.kind == HandlerKind::Named && h.name.starts_with(csrs_abi::manifest::CONFIG_CHANGE_PREFIX)) {
-            let mut call = raw_call(HandlerKind::Named);
+        let payload = rmp_serde::to_vec_named(&changed).expect("a list of names always encodes");
+        for h in handlers().filter(|h| h.kind == HandlerKind::Named && h.name.starts_with(csrs_abi::settings::CONFIG_CHANGE_PREFIX)) {
+            let mut call = RawCall::new(HandlerKind::Named);
             call.payload = Bytes::new(&payload);
             call.event_name = Str::new(h.name);
             if let Err(e) = invoke(h.func, &mut call) {
@@ -658,7 +755,6 @@ impl TestServer {
         self.drain_posts();
     }
 
-    /// Game time in seconds since the start.
     pub fn now(&self) -> f32 {
         with(|s| s.now as f32)
     }
@@ -668,15 +764,22 @@ impl TestServer {
         with(|s| s.temp.clone())
     }
 
+    /// Points the plugin's own folder (`ctx.plugin_dir()`: `lang/`, bundled
+    /// files) somewhere else, such as a folder of test files.
+    pub fn set_plugin_dir(&self, dir: impl Into<PathBuf>) {
+        let dir = dir.into();
+        with(|s| s.plugin_dir = dir);
+    }
+
     /// Path of the plugin's `config.toml` in this test.
     pub fn config_path(&self) -> PathBuf {
-        with(|s| s.temp.join(&s.key).join("config.toml"))
+        with(|s| config_file(s))
     }
 
     /// Runs code as the plugin, with a `Ctx` (as the console): read its config,
     /// call its functions, look at its stores.
     pub fn run<R>(&self, f: impl FnOnce(&mut crate::Ctx) -> R) -> R {
-        let mut call = raw_call(HandlerKind::Named);
+        let mut call = RawCall::new(HandlerKind::Named);
         let mut out = None;
         let code = unsafe {
             private::run_handler(&mut call, |ctx, _| {
@@ -688,8 +791,6 @@ impl TestServer {
         assert_eq!(code, RESULT_OK, "csrs::testing: run panicked: {}", unsafe { call.error.as_str() });
         out.expect("csrs::testing: run didn't finish")
     }
-
-    // --- internals --------------------------------------------------------
 
     // --- the supervisor ------------------------------------------------------
 
@@ -725,13 +826,13 @@ impl TestServer {
 
     /// The supervisor announces a planned restart: runs `#[on_restart_notice]`.
     pub fn restart_notice(&self, notice: crate::server::RestartNotice) {
-        let body = serde_json::to_vec(&notice).unwrap_or_default();
+        let body = serde_json::to_vec(&notice).expect("plain struct");
         self.run_kind(HandlerKind::RestartNotice, |c| c.payload = Bytes::new(&body));
     }
 
     /// The pending restart was called off: runs `#[on_notice_cancelled]`.
     pub fn notice_cancelled(&self, reason: &str) {
-        let body = serde_json::to_vec(&serde_json::json!({ "reason": reason })).unwrap_or_default();
+        let body = serde_json::to_vec(&crate::server::NoticeCancelled { reason: reason.into() }).expect("plain struct");
         self.run_kind(HandlerKind::NoticeCancelled, |c| c.payload = Bytes::new(&body));
     }
 
@@ -741,8 +842,8 @@ impl TestServer {
     }
 
     fn run_kind(&self, kind: HandlerKind, setup: impl Fn(&mut RawCall)) {
-        for h in HANDLERS.iter().filter(|h| h.kind == kind) {
-            let mut call = raw_call(kind);
+        for h in handlers().filter(|h| h.kind == kind) {
+            let mut call = RawCall::new(kind);
             setup(&mut call);
             if let Err(e) = invoke(h.func, &mut call) {
                 log_line(&format!("error: {} handler: {e}", h.name));
@@ -753,16 +854,41 @@ impl TestServer {
         }
     }
 
+    /// Waits for the plugin's background work (`ctx.spawn`) to finish, then
+    /// runs what it posted back (`ctx.poster().post`): instead of polling for
+    /// its results. A job that panicked fails the test.
+    pub fn wait_for_jobs(&self) {
+        loop {
+            let jobs = std::mem::take(&mut *private::THREADS.lock().unwrap_or_else(|p| p.into_inner()));
+            if jobs.is_empty() {
+                break;
+            }
+            for job in jobs {
+                if let Err(panic) = job.join() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+            self.drain_posts();
+        }
+        self.drain_posts();
+    }
+
+    /// Runs what handlers left for later: posted handlers, then the
+    /// disconnects of players they kicked.
     fn drain_posts(&self) {
         for _ in 0..100 {
-            let posts = with(|s| std::mem::take(&mut s.posts));
-            if posts.is_empty() {
+            let (posts, kicks) = with(|s| (std::mem::take(&mut s.posts), std::mem::take(&mut s.kicks)));
+            if posts.is_empty() && kicks.is_empty() {
                 return;
             }
             for (handler, payload) in posts {
                 run_named(&handler, &payload);
             }
+            for slot in kicks {
+                self.disconnect(Player::from_slot(slot));
+            }
         }
+        log_line("warning: posted handlers keep posting more; stopped after 100 rounds");
     }
 }
 
@@ -775,50 +901,45 @@ impl Drop for TestServer {
     }
 }
 
-fn file_stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len()))
+/// The plugin's config.toml in this test.
+fn config_file(s: &State) -> PathBuf {
+    s.temp.join(&s.key).join(csrs_abi::manifest::folder::CONFIG)
 }
 
 /// The plain settings of a config.toml as console text.
 fn config_values(path: &std::path::Path) -> HashMap<String, String> {
-    let Some(table) = std::fs::read_to_string(path).ok().and_then(|t| toml::from_str::<toml::Table>(&t).ok()) else { return HashMap::new() };
-    table
-        .into_iter()
-        .filter_map(|(k, v)| {
-            let text = match v {
-                toml::Value::Boolean(b) => (if b { "1" } else { "0" }).to_string(),
-                toml::Value::Integer(i) => i.to_string(),
-                toml::Value::Float(f) => f.to_string(),
-                toml::Value::String(s) => s,
-                _ => return None,
-            };
-            Some((k, text))
-        })
-        .collect()
+    let Ok(text) = std::fs::read_to_string(path) else { return HashMap::new() };
+    csrs_abi::settings::read_file(&text).map(|all| all.into_iter().map(|f| (f.key, f.value)).collect()).unwrap_or_default()
 }
 
-fn raw_call(kind: HandlerKind) -> RawCall {
-    RawCall {
-        kind: kind as u32,
-        caller_slot: -1,
-        argv: std::ptr::null(),
-        argc: 0,
-        arg_string: Str::EMPTY,
-        from_chat: false,
-        silent: false,
-        event: std::ptr::null_mut(),
-        event_name: Str::EMPTY,
-        payload: Bytes::EMPTY,
-        player_slot: -1,
-        reload: false,
-        error: Str::EMPTY,
-        entity: std::ptr::null_mut(),
-        extra: std::ptr::null_mut(),
-        delay: 0.0,
-        result: 0,
-        reply: None,
-        reply_ud: std::ptr::null_mut(),
+/// The plugin's handlers as the server registers them: without the
+/// capability `hooks`, the ones that intercept the game are left out.
+fn handlers() -> impl Iterator<Item = &'static HandlerReg> {
+    let hooks = with(|s| s.allows(CAP_HOOKS));
+    HANDLERS.iter().filter(move |h| hooks || !h.kind.intercepts())
+}
+
+/// The handlers of `kind` for `name` in the core's order: the exact name's,
+/// then the wildcard ones for the kinds that take [`csrs_abi::ANY_NAME`]
+/// (pre-hooks and command listeners; not game events after they fired).
+fn handlers_for(kind: HandlerKind, name: &str) -> impl Iterator<Item = &'static HandlerReg> {
+    let named = handlers().filter(move |h| h.kind == kind && h.name.eq_ignore_ascii_case(name));
+    let any = matches!(kind, HandlerKind::EventPre | HandlerKind::CommandListener);
+    named.chain(handlers().filter(move |h| any && h.kind == kind && h.name == csrs_abi::ANY_NAME))
+}
+
+/// The capabilities in the plugin's Cargo.toml (`plugin!` embeds it).
+fn declared_capabilities() -> Option<Vec<String>> {
+    let text = private::MANIFESTS.first()?;
+    csrs_abi::manifest::declared_capabilities(text).unwrap_or_else(|e| panic!("csrs::testing: the plugin's Cargo.toml: {e}"))
+}
+
+/// Does a line printed to `to` reach `slot` (-1 the console)? Lines for
+/// everyone reach connected people only, as on a server.
+fn sees(s: &State, p: &Printed, slot: i32) -> bool {
+    match p.to {
+        Some(to) => to == slot,
+        None => s.players.get(slot as usize).and_then(|x| x.as_ref()).is_some_and(|x| !x.bot),
     }
 }
 
@@ -828,9 +949,9 @@ fn invoke(func: HandlerFn, call: &mut RawCall) -> Result<i32, String> {
 }
 
 fn run_named(handler: &str, payload: &[u8]) {
-    match HANDLERS.iter().find(|h| h.kind == HandlerKind::Named && h.name == handler) {
+    match handlers().find(|h| h.kind == HandlerKind::Named && h.name == handler) {
         Some(h) => {
-            let mut call = raw_call(HandlerKind::Named);
+            let mut call = RawCall::new(HandlerKind::Named);
             call.payload = Bytes::new(payload);
             call.event_name = Str::new(handler);
             if let Err(e) = invoke(h.func, &mut call) {
@@ -857,29 +978,26 @@ fn print_to(slot: i32, dest: i32, text: &str) {
     with(|s| s.printed.push(Printed { to: Some(slot), dest, text }));
 }
 
+/// The server's check: the console always passes, bots get the defaults.
 fn has_permission(slot: i32, node: &str) -> bool {
-    if slot < 0 {
+    if slot < 0 || node.is_empty() {
         return true;
     }
-    let node = node.to_ascii_lowercase();
     with(|s| {
         let Some(Some(p)) = s.players.get(slot as usize) else { return false };
-        if p.denied.contains(&node) {
-            return false;
+        let mut data = csrs_perms::Data::default();
+        if !p.bot {
+            data.users.insert(p.steamid.to_string(), p.permissions.clone());
         }
-        if p.op || p.granted.contains(&node) || p.granted.contains("*") {
-            return true;
+        let mut engine = csrs_perms::PermissionEngine::new(data);
+        for r in private::PERMISSION_LISTS.iter().flat_map(|l| l.iter()) {
+            match csrs_perms::Registered::parse(r.node, csrs_perms::Default::from_abi(r.default as u32), r.description, r.children, &s.key) {
+                Ok(reg) | Err((Some(reg), _)) => engine.register(reg),
+                Err((None, e)) => panic!("csrs::testing: permission '{}': {e:?}", r.node),
+            }
         }
-        // "admin.*" covers "admin.kick".
-        if p.granted.iter().any(|g| g.strip_suffix('*').is_some_and(|prefix| node.starts_with(prefix))) {
-            return true;
-        }
-        let default = private::PERMISSION_LISTS.iter().flat_map(|l| l.iter()).find(|r| r.node.eq_ignore_ascii_case(&node)).map(|r| r.default);
-        match default {
-            Some(PermDefault::True) => true,
-            Some(PermDefault::NotOp) => !p.op,
-            _ => false,
-        }
+        let contexts = csrs_perms::Contexts::live("main", &s.map);
+        engine.has(Some(if p.bot { 0 } else { p.steamid }), node, &contexts)
     })
 }
 
@@ -925,7 +1043,12 @@ unsafe extern "C" fn t_print(slot: i32, dest: i32, msg: Str) {
 }
 unsafe extern "C" fn t_print_all(dest: i32, msg: Str) {
     let text = plain(unsafe { s(msg) });
-    with(|st| st.printed.push(Printed { to: None, dest, text }));
+    with(|st| {
+        // Like the server: in-game people get it, nobody else (no console, no bots).
+        if st.players.iter().flatten().any(|p| !p.bot) {
+            st.printed.push(Printed { to: None, dest, text })
+        }
+    });
 }
 unsafe extern "C" fn t_server_command(cmd: Str) {
     let c = unsafe { s(cmd) }.trim().to_string();
@@ -934,10 +1057,10 @@ unsafe extern "C" fn t_server_command(cmd: Str) {
 /// Game modes from the mocked exports (`mock_export(.., "mode_busy", ..)`).
 unsafe extern "C" fn t_modes(query: u32, except: Str, sink: Sink, ud: *mut c_void) {
     let except = unsafe { except.as_str() }.to_string();
-    let export = if query == csrs_abi::MODES_BUSY { crate::modes::BUSY } else { crate::modes::ACTIVE };
+    let export = if query == MODES_BUSY { MODE_BUSY_EXPORT } else { MODE_ACTIVE_EXPORT };
     let mut keys: Vec<String> = with(|s| s.exports.keys().filter(|(p, f)| *p != except && f == export).map(|(p, _)| p.clone()).collect());
     keys.sort();
-    let unit = rmp_serde::to_vec_named(&()).unwrap_or_default();
+    let unit = rmp_serde::to_vec_named(&()).expect("() always encodes");
     for key in keys {
         let answer = with(|s| s.exports.get(&(key.clone(), export.to_string())).and_then(|f| f(&unit)));
         if answer.and_then(|b| rmp_serde::from_slice::<bool>(&b).ok()).unwrap_or(false) {
@@ -952,58 +1075,52 @@ unsafe extern "C" fn t_shutting_down() -> bool {
 }
 
 unsafe extern "C" fn t_server(_plugin: u32, op: u32, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
-    let bytes = unsafe { payload.as_slice() };
-    let req: serde_json::Value = if bytes.is_empty() {
-        serde_json::Value::Null
-    } else {
-        match serde_json::from_slice(bytes) {
-            Ok(v) => v,
-            Err(_) => return SERVER_BAD,
-        }
+    let request = match ServerRequest::decode(op, unsafe { payload.as_slice() }) {
+        Ok(r) => r,
+        Err(code) => return code,
     };
-    let text = |k: &str| req.get(k).and_then(|v| v.as_str()).map(str::to_string);
     let give = |v: &serde_json::Value| {
-        let out = serde_json::to_vec(v).unwrap_or_default();
+        let out = serde_json::to_vec(v).expect("JSON values always encode");
         unsafe { sink(ud, Bytes::new(&out)) };
     };
     with(|st| {
+        if let Some(cap) = request.capability()
+            && !st.allows(cap)
+        {
+            refused_in(st, cap, "server");
+            return SERVER_DENIED;
+        }
         let sent = if st.sup.link_down { SERVER_QUEUED } else { SERVER_OK };
-        match op {
-            SERVER_START => {
-                give(st.sup.start.as_ref().unwrap_or(&serde_json::json!({"reason": "fresh"})));
+        match request {
+            ServerRequest::Start => {
+                let start = st.sup.start.clone().unwrap_or_else(|| serde_json::to_value(crate::server::StartInfo::default()).expect("plain struct"));
+                give(&start);
                 SERVER_OK
             }
-            SERVER_STATUS => match &st.sup.status {
+            ServerRequest::Status => match &st.sup.status {
                 Some(v) => {
                     give(v);
                     SERVER_OK
                 }
                 None => SERVER_UNAVAILABLE,
             },
-            SERVER_RESTART => {
-                let Some(when) = req.get("when").and_then(|w| serde_json::from_value(w.clone()).ok()) else { return SERVER_BAD };
-                st.sup.restarts.push((when, text("reason").unwrap_or_default()));
+            ServerRequest::Restart { when, reason } => {
+                st.sup.restarts.push((when, reason));
                 sent
             }
-            SERVER_HOLD => {
-                let Some(id) = text("id") else { return SERVER_BAD };
-                let reason = text("reason").unwrap_or_default();
+            ServerRequest::Hold { id, reason } => {
                 st.sup.holds.retain(|(i, _)| *i != id);
                 st.sup.holds.push((id, reason));
                 sent
             }
-            SERVER_RELEASE => {
-                let Some(id) = text("id") else { return SERVER_BAD };
+            ServerRequest::Release { id } => {
                 st.sup.holds.retain(|(i, _)| *i != id);
                 sent
             }
-            SERVER_PUBLISH => {
-                let Some(kind) = text("kind") else { return SERVER_BAD };
-                let body = req.get("body").cloned().unwrap_or(serde_json::Value::Null);
+            ServerRequest::Publish { kind, body } => {
                 st.sup.published.push((format!("{}.{kind}", st.key), body));
                 sent
             }
-            _ => SERVER_UNAVAILABLE,
         }
     })
 }
@@ -1044,7 +1161,7 @@ unsafe extern "C" fn t_null_handle(_: u32) -> *mut c_void {
     std::ptr::null_mut()
 }
 unsafe extern "C" fn t_entity_handle(_: *mut c_void) -> u32 {
-    u32::MAX
+    INVALID_ENTITY_HANDLE
 }
 unsafe extern "C" fn t_entity_index(_: *mut c_void) -> i32 {
     -1
@@ -1142,8 +1259,7 @@ unsafe extern "C" fn t_store_remove(_: u32, scope: u32, key: Str) -> bool {
     with(|st| st.stores.remove(&(scope, k)).is_some())
 }
 unsafe extern "C" fn t_player_data_get(_: u32, slot: i32, key: Str, sink: Sink, ud: *mut c_void) -> bool {
-    let Some(id) = player(slot, |p| p.steamid) else { return false };
-    match with(|st| st.player_data.get(&(id, unsafe { s(key) }.to_string())).cloned()) {
+    match with(|st| st.player_data.get(&(slot, unsafe { s(key) }.to_string())).cloned()) {
         Some(v) => {
             unsafe { give(sink, ud, &v) };
             true
@@ -1152,9 +1268,8 @@ unsafe extern "C" fn t_player_data_get(_: u32, slot: i32, key: Str, sink: Sink, 
     }
 }
 unsafe extern "C" fn t_player_data_set(_: u32, slot: i32, key: Str, value: Bytes) {
-    let Some(id) = player(slot, |p| p.steamid) else { return };
     let (k, v) = (unsafe { s(key) }.to_string(), unsafe { value.as_slice() }.to_vec());
-    with(|st| st.player_data.insert((id, k), v));
+    with(|st| st.player_data.insert((slot, k), v));
 }
 unsafe extern "C" fn t_schedule(_: u32, delay: f32, interval: f32, handler: Str, payload: Bytes, flags: u32) -> u64 {
     let (handler, payload) = (unsafe { s(handler) }.to_string(), unsafe { payload.as_slice() }.to_vec());
@@ -1162,7 +1277,7 @@ unsafe extern "C" fn t_schedule(_: u32, delay: f32, interval: f32, handler: Str,
         st.next_timer += 1;
         let id = st.next_timer;
         let due = st.now + delay.max(0.0) as f64;
-        st.timers.push(Timer { id, due, interval: (interval > 0.0).then_some(interval.max(0.01) as f64), handler, payload, flags });
+        st.timers.push(Timer { id, due, interval: (interval > 0.0).then_some(interval.max(TIMER_MIN_INTERVAL) as f64), handler, payload, flags });
         id
     })
 }
@@ -1178,8 +1293,16 @@ unsafe extern "C" fn t_post(_: u32, handler: Str, payload: Bytes) {
     with(|st| st.posts.push((handler, payload)));
 }
 unsafe extern "C" fn t_config_path(_: u32, sink: Sink, ud: *mut c_void) {
-    let p = with(|st| st.temp.join(&st.key).join("config.toml"));
+    let p = with(|st| config_file(st));
     unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
+}
+unsafe extern "C" fn t_plugin_key(_: u32, sink: Sink, ud: *mut c_void) {
+    let k = with(|st| st.key.clone());
+    unsafe { give(sink, ud, k.as_bytes()) }
+}
+unsafe extern "C" fn t_chat_trigger(silent: bool, sink: Sink, ud: *mut c_void) {
+    let trigger = if silent { csrs_abi::command::DEFAULT_SILENT_CHAT_TRIGGER } else { csrs_abi::command::DEFAULT_CHAT_TRIGGER };
+    unsafe { give(sink, ud, trigger.as_bytes()) }
 }
 unsafe extern "C" fn t_data_dir(_: u32, sink: Sink, ud: *mut c_void) {
     let p = with(|st| st.temp.join("data"));
@@ -1210,13 +1333,16 @@ unsafe extern "C" fn t_client_command(slot: i32, cmd: Str) {
 unsafe extern "C" fn t_kick(slot: i32, reason: Str) {
     let reason = unsafe { s(reason) }.to_string();
     with(|st| {
-        if let Some(p) = st.players.get_mut(slot as usize).and_then(|p| p.take()) {
-            st.kicked.push((p.name, reason));
+        if let Some(p) = st.players.get(slot as usize).and_then(|p| p.as_ref())
+            && !st.kicks.contains(&slot)
+        {
+            st.kicked.push((p.name.clone(), reason));
+            st.kicks.push(slot);
         }
     });
 }
 unsafe extern "C" fn t_client_convar(slot: i32, name: Str, sink: Sink, ud: *mut c_void) {
-    if unsafe { s(name) } == "cl_language"
+    if unsafe { s(name) } == csrs_abi::lang::LANGUAGE_CONVAR
         && let Some(l) = player(slot, |p| p.language.clone())
     {
         unsafe { give(sink, ud, l.as_bytes()) }
@@ -1248,10 +1374,22 @@ unsafe extern "C" fn t_convar_set(name: Str, value: Str) -> bool {
         None => false,
     })
 }
+/// Like the server: a name that exists (the game's, a setting's) is refused,
+/// the plugin's own again is fine.
 unsafe extern "C" fn t_convar_create(_: u32, name: Str, _: Str, default: Str, _: u32, _: u64) -> bool {
     let (n, d) = (unsafe { s(name) }.to_string(), unsafe { s(default) }.to_string());
     with(|st| {
-        st.convars.entry(n).or_insert(d);
+        if st.own_convars.contains(&n) {
+            return true;
+        }
+        if st.convars.contains_key(&n) {
+            let line = format!("warning: convar '{n}' already exists (the game's or another plugin's)");
+            eprintln!("[plugin] {line}");
+            st.logs.push(line);
+            return false;
+        }
+        st.own_convars.insert(n.clone());
+        st.convars.insert(n, d);
         true
     })
 }
@@ -1259,6 +1397,9 @@ unsafe extern "C" fn t_convar_replicate(_: i32, _: Str, _: Str) -> bool {
     true
 }
 unsafe extern "C" fn t_entity_spawn(_: *mut c_void) -> bool {
+    false
+}
+unsafe extern "C" fn t_entity_remove(_: *mut c_void) -> bool {
     false
 }
 unsafe extern "C" fn t_entity_accept_input(_: *mut c_void, _: Str, _: *mut c_void, _: *mut c_void, _: Str) -> bool {
@@ -1272,7 +1413,7 @@ unsafe extern "C" fn t_call_export(_: u32, target: Str, func: Str, payload: Byte
     let key = (unsafe { s(target) }.to_string(), unsafe { s(func) }.to_string());
     let payload = unsafe { payload.as_slice() }.to_vec();
     // Taken out while it runs: the mock may call back into the host.
-    let Some(f) = with(|st| st.exports.remove(&key)) else { return CALL_NOT_FOUND };
+    let Some(f) = with(|st| st.exports.remove(&key)) else { return own_export(&key.0, &key.1, &payload, sink, ud) };
     let reply = f(&payload);
     with(|st| st.exports.insert(key, f));
     match reply {
@@ -1281,6 +1422,23 @@ unsafe extern "C" fn t_call_export(_: u32, target: Str, func: Str, payload: Byte
             CALL_OK
         }
         None => CALL_FAILED,
+    }
+}
+/// An export of the plugin itself, as the core reaches it: `ctx.call(&ctx.key(), ..)`.
+fn own_export(target: &str, func: &str, payload: &[u8], sink: Sink, ud: *mut c_void) -> i32 {
+    let key = with(|st| st.key.clone());
+    let Some(h) = handlers().find(|h| target == key && h.kind == HandlerKind::Export && h.name == func) else { return CALL_NOT_FOUND };
+    let mut call = RawCall::new(HandlerKind::Export);
+    call.payload = Bytes::new(payload);
+    call.event_name = Str::new(&key);
+    call.reply = Some(sink);
+    call.reply_ud = ud;
+    match invoke(h.func, &mut call) {
+        Ok(_) => CALL_OK,
+        Err(e) => {
+            log_line(&format!("error: export '{func}': {e}"));
+            CALL_FAILED
+        }
     }
 }
 unsafe extern "C" fn t_plugin_dir(_: u32, sink: Sink, ud: *mut c_void) {
@@ -1419,7 +1577,7 @@ static TEST_API: HostApi = HostApi {
     convar_replicate: t_convar_replicate,
     entity_create: t_null_str,
     entity_spawn: t_entity_spawn,
-    entity_remove: t_entity_spawn,
+    entity_remove: t_entity_remove,
     entity_accept_input: t_entity_accept_input,
     menu_open: t_menu_open,
     menu_close: t_menu_close,
@@ -1454,7 +1612,105 @@ static TEST_API: HostApi = HostApi {
     server: t_server,
     shutting_down: t_shutting_down,
     modes: t_modes,
+    plugin_key: t_plugin_key,
+    chat_trigger: t_chat_trigger,
 };
+
+// --- capabilities -------------------------------------------------------------
+//
+// Like the server: a function of a capability the plugin didn't declare is
+// refused and logged once per function.
+
+fn refused_in(st: &mut State, capability: &str, function: &str) {
+    let line = format!("warning: {}", csrs_abi::manifest::refused_text(function, capability));
+    if !st.logs.contains(&line) {
+        eprintln!("[plugin] {line}");
+        st.logs.push(line);
+    }
+}
+
+macro_rules! deny {
+    ($name:ident, $cap:expr, $func:literal, ($($t:ty),*) $(-> $ret:ty = $default:expr)?) => {
+        unsafe extern "C" fn $name($(_: $t),*) $(-> $ret)? {
+            with(|st| refused_in(st, $cap, $func));
+            $($default)?
+        }
+    };
+}
+
+deny!(d_server_command, CAP_SERVER_COMMANDS, "server_command", (Str));
+deny!(d_run_command, CAP_SERVER_COMMANDS, "run_command", (i32, Str));
+deny!(d_client_command, CAP_CLIENT_COMMANDS, "client_command", (i32, Str));
+deny!(d_kick, CAP_KICK, "kick", (i32, Str));
+deny!(d_convar_replicate, CAP_CONVARS, "convar_replicate", (i32, Str, Str) -> bool = false);
+deny!(d_entity_create, CAP_ENTITIES, "entity_create", (Str) -> *mut c_void = std::ptr::null_mut());
+deny!(d_entity_spawn, CAP_ENTITIES, "entity_spawn", (*mut c_void) -> bool = false);
+deny!(d_entity_spawn_kv, CAP_ENTITIES, "entity_spawn_kv", (*mut c_void, Bytes) -> bool = false);
+deny!(d_entity_remove, CAP_ENTITIES, "entity_remove", (*mut c_void) -> bool = false);
+deny!(d_entity_accept_input, CAP_ENTITIES, "entity_accept_input", (*mut c_void, Str, *mut c_void, *mut c_void, Str) -> bool = false);
+deny!(d_entity_set_name, CAP_ENTITIES, "entity_set_name", (*mut c_void, Str));
+deny!(d_send_usermessage, CAP_USERMESSAGES, "send_usermessage", (Str, Bytes, u64) -> bool = false);
+deny!(d_voice_set_listen, CAP_VOICE, "voice_set_listen", (i32, i32, u32));
+deny!(d_voice_set_muted, CAP_VOICE, "voice_set_muted", (i32, bool));
+deny!(d_perms_set_group, CAP_PERMISSIONS, "perms_set_group", (u64, Str, bool) -> bool = false);
+deny!(d_hud_set_class, CAP_HUD, "hud_set_class", (*mut c_void, i32, Str, Str, i32) -> bool = false);
+deny!(d_hud_set_text, CAP_HUD, "hud_set_text", (*mut c_void, i32, Str, Str, Str, bool) -> bool = false);
+deny!(d_hud_capture, CAP_HUD, "hud_capture", (*mut c_void, i32, i32) -> i32 = -1);
+deny!(d_hud_reset, CAP_HUD, "hud_reset", (*mut c_void, i32) -> bool = false);
+
+/// convar_set without `convars`: a plugin may still set the convars it created.
+unsafe extern "C" fn d_convar_set(name: Str, value: Str) -> bool {
+    let own = with(|st| st.own_convars.contains(unsafe { s(name) }));
+    if own {
+        return unsafe { t_convar_set(name, value) };
+    }
+    with(|st| refused_in(st, CAP_CONVARS, "convar_set"));
+    false
+}
+
+static REFUSING: csrs_abi::manifest::Refusing = csrs_abi::manifest::Refusing {
+    server_command: d_server_command,
+    run_command: d_run_command,
+    client_command: d_client_command,
+    kick: d_kick,
+    convar_set: d_convar_set,
+    convar_replicate: d_convar_replicate,
+    entity_create: d_entity_create,
+    entity_spawn: d_entity_spawn,
+    entity_spawn_kv: d_entity_spawn_kv,
+    entity_remove: d_entity_remove,
+    entity_accept_input: d_entity_accept_input,
+    entity_set_name: d_entity_set_name,
+    send_usermessage: d_send_usermessage,
+    voice_set_listen: d_voice_set_listen,
+    voice_set_muted: d_voice_set_muted,
+    perms_set_group: d_perms_set_group,
+    hud_set_class: d_hud_set_class,
+    hud_set_text: d_hud_set_text,
+    hud_capture: d_hud_capture,
+    hud_reset: d_hud_reset,
+};
+
+/// The host table for a plugin that declared `capabilities` (`None`: nothing checked).
+fn host_api(capabilities: Option<&[String]>) -> &'static HostApi {
+    static TABLES: Mutex<Vec<(Option<Vec<String>>, &'static HostApi)>> = Mutex::new(Vec::new());
+    let mut tables = TABLES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, api)) = tables.iter().find(|(c, _)| c.as_deref() == capabilities) {
+        return api;
+    }
+    let mut api = TEST_API;
+    csrs_abi::manifest::restrict(&mut api, &REFUSING, |cap| capabilities.is_none_or(|c| c.iter().any(|x| x == cap)));
+    let api: &'static HostApi = Box::leak(Box::new(api));
+    tables.push((capabilities.map(<[String]>::to_vec), api));
+    api
+}
+
+/// What the SDK (or the core: the shared words) says for `key` in a
+/// language: tests compare against the text table, not its wording.
+#[cfg(test)]
+fn said(language: &str, key: &str, args: &[(&str, &str)]) -> String {
+    crate::i18n::builtin_text(language, key, args)
+}
 
 #[cfg(test)]
 mod tests {
@@ -1519,6 +1775,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bad_settings_fall_back_to_the_defaults_once_warned() {
+        let t = TestServer::start();
+        std::fs::write(t.config_path(), "delay = \"soon\"\n").unwrap();
+        for _ in 0..3 {
+            let s: Settings = t.run(|ctx| ctx.config_or_default());
+            assert_eq!(s.delay, 5);
+        }
+        let warned: Vec<String> = t.logs().into_iter().filter(|l| l.starts_with("warning:") && l.contains("soon")).collect();
+        assert_eq!(warned.len(), 1, "once: {:?}", t.logs());
+        assert!(warned[0].contains(&t.key()), "names the plugin: {warned:?}");
+    }
+
     /// A list of tables' comment was added again on every load: admin's
     /// config.toml grew to 180 KB and every read of it slowed the server.
     #[test]
@@ -1529,9 +1798,10 @@ mod tests {
         let load = |t: &TestServer| t.run(|ctx| crate::config::load::<Pool>(ctx, &path).map(|p| p.maps.len()).unwrap());
         assert_eq!(load(&t), 2);
         let once = std::fs::read_to_string(&path).unwrap();
-        for _ in 0..3 {
-            // Each read of an edited file goes through the comment check.
-            std::fs::write(&path, format!("{once}\n")).unwrap();
+        for edit in 1..=3 {
+            // Each edit has its own length, so it is read again whatever the
+            // file system's timestamp granularity, and goes through the comment check.
+            std::fs::write(&path, format!("{once}{}", "\n".repeat(edit))).unwrap();
             assert_eq!(load(&t), 2);
         }
         let after = std::fs::read_to_string(&path).unwrap();
@@ -1547,21 +1817,9 @@ mod tests {
     }
 
     #[test]
-    fn mocked_plugins_are_game_modes_to_csrs_modes() {
-        let t = TestServer::start();
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx, "me")), None, "no plugins yet");
-        t.mock_export("match", "mode_busy", |_: ()| true);
-        t.mock_export("match", "mode_active", |_: ()| true);
-        t.mock_export("practice", "mode_busy", |_: ()| false);
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx, "me")).as_deref(), Some("match"));
-        assert_eq!(t.run(|ctx| crate::modes::active(ctx, "me")).as_deref(), Some("match"));
-        assert_eq!(t.run(|ctx| crate::modes::take_over(ctx, "me", "x")), Err("match".into()));
-        assert_eq!(t.run(|ctx| crate::modes::busy(ctx, "match")), None, "a plugin isn't busy for itself");
-    }
-
-    #[test]
     fn settings_file_console_and_changes() {
         let t = TestServer::start();
+        let setting = |name: &str| csrs_abi::settings::setting_convar(&t.key(), name);
         changes();
         let path = t.config_path();
         // Made at load, with comments; plain settings are console variables, secrets aren't.
@@ -1570,14 +1828,14 @@ mod tests {
         assert!(text.contains("# Seconds before it starts.\ndelay = 5"), "{text}");
         assert!(text.contains("# The service's key.\n# Secret: only in this file"), "{text}");
         assert!(text.contains("# A SteamID.\nowner = 76561197960265729"), "renamed field keeps its comment: {text}");
-        assert_eq!(t.convar("crs_plugin_delay").as_deref(), Some("5"));
-        assert_eq!(t.convar("crs_plugin_enabled").as_deref(), Some("1"));
-        assert_eq!(t.convar("crs_plugin_owner").as_deref(), Some("76561197960265729"), "64-bit numbers kept whole");
-        assert_eq!(t.convar("crs_plugin_service"), None, "secrets stay in the file");
-        assert_eq!(t.convar("crs_plugin_names"), None, "lists stay in the file");
+        assert_eq!(t.convar(&setting("delay")).as_deref(), Some("5"));
+        assert_eq!(t.convar(&setting("enabled")).as_deref(), Some("1"));
+        assert_eq!(t.convar(&setting("owner")).as_deref(), Some("76561197960265729"), "64-bit numbers kept whole");
+        assert_eq!(t.convar(&setting("service")), None, "secrets stay in the file");
+        assert_eq!(t.convar(&setting("names")), None, "lists stay in the file");
 
         // A cfg / console change is the current value, runs the hook, and is not saved.
-        t.set_convar("crs_plugin_delay", "30");
+        t.set_convar(&setting("delay"), "30");
         assert_eq!(changes(), ["delay"]);
         let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
         assert_eq!((s.delay, s.service.as_str()), (30, "s3cr3t"));
@@ -1589,16 +1847,17 @@ mod tests {
         assert!(saved.contains("# Seconds before it starts.\ndelay = 30"), "{saved}");
         assert!(changes().is_empty(), "saving changes no value");
 
-        // An edit of the file applies the edited setting (and only it).
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        t.set_convar("crs_plugin_enabled", "0");
+        // An edit of the file applies the edited setting (and only it). The
+        // edit changes the file's length, so it is seen whatever the file
+        // system's timestamp granularity.
+        t.set_convar(&setting("enabled"), "0");
         changes();
-        std::fs::write(&path, saved.replace("delay = 30", "delay = 12")).unwrap();
+        std::fs::write(&path, saved.replace("delay = 30", "delay = 120")).unwrap();
         t.tick();
         assert_eq!(changes(), ["delay"]);
-        assert_eq!(t.convar("crs_plugin_delay").as_deref(), Some("12"));
+        assert_eq!(t.convar(&setting("delay")).as_deref(), Some("120"));
         let s: Settings = t.run(|ctx| ctx.config::<Settings>().unwrap());
-        assert_eq!((s.delay, s.enabled), (12, false), "the console's enabled=0 stays");
+        assert_eq!((s.delay, s.enabled), (120, false), "the console's enabled=0 stays");
     }
 
     #[test]
@@ -1623,6 +1882,204 @@ mod tests {
             assert!(f.write("../escape", "x").is_err());
         });
         assert!(t.temp_dir().join("data/a/b.txt").exists());
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    use crate::{Args, CmdResult, Ctx};
+
+    #[crate::command("kickme", who = "player")]
+    fn kickme(ctx: &mut Ctx, _args: Args) -> CmdResult {
+        let p = ctx.caller().player().ok_or("players only")?;
+        p.data().set("seen", &1u32)?;
+        p.kick("bye");
+        Ok(())
+    }
+
+    #[crate::command("secret", permission = "test.secret", min_args = 1, usage = "<what>")]
+    fn secret(ctx: &mut Ctx, _args: Args) -> CmdResult {
+        ctx.reply("the secret");
+        Ok(())
+    }
+
+    #[crate::command("double")]
+    fn double(ctx: &mut Ctx, args: Args) -> CmdResult {
+        let n: i32 = args.parse(0, "n")?;
+        ctx.reply(format!("{}", n * 2));
+        Ok(())
+    }
+
+    #[crate::command("shout")]
+    fn shout(ctx: &mut Ctx, _args: Args) -> CmdResult {
+        ctx.print_all("hello all");
+        Ok(())
+    }
+
+    crate::permissions! {
+        "test.secret" => { default: false, description: "Test" },
+    }
+
+    static PRE_HOOKS_RAN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+    #[crate::event_pre("*")]
+    fn pre_any(_ctx: &mut Ctx, ev: crate::Event) -> crate::HookResult {
+        if ev.name() == "order_probe" {
+            PRE_HOOKS_RAN.lock().unwrap().push("any");
+        }
+        crate::HookResult::Continue
+    }
+
+    #[crate::event_pre("order_probe")]
+    fn pre_named(_ctx: &mut Ctx, _ev: crate::Event) -> crate::HookResult {
+        PRE_HOOKS_RAN.lock().unwrap().push("named");
+        crate::HookResult::Continue
+    }
+
+    /// As in the core: pre-hooks of the event's name, then the wildcard ones.
+    #[test]
+    fn named_pre_hooks_run_before_wildcard_ones() {
+        let t = TestServer::start();
+        t.event("order_probe", &[]);
+        assert_eq!(*PRE_HOOKS_RAN.lock().unwrap(), ["named", "any"]);
+    }
+
+    #[test]
+    fn a_kick_disconnects_and_player_data_goes() {
+        let t = TestServer::start();
+        let a = t.player("Alice");
+        t.command(a, "kickme");
+        assert_eq!(t.kicked(), [("Alice".to_string(), "bye".to_string())]);
+        assert!(!t.run(|_| a.is_connected()), "disconnected after the handler");
+        let b = t.player("Bob");
+        assert_eq!(b.slot, a.slot, "the slot is reused");
+        assert_eq!(t.run(|_| b.data().get::<u32>("seen")), None, "the next player in the slot starts empty");
+    }
+
+    #[test]
+    fn commands_are_refused_like_on_the_server() {
+        let t = TestServer::start();
+        let a = t.player("Alice");
+        assert_eq!(t.command(a, "secret x"), [said("english", "command_no_access", &[("name", "secret"), ("permission", "test.secret")])]);
+        t.grant(a, "test.*");
+        assert_eq!(t.command(a, "secret"), [said("english", "command_usage", &[("name", "secret"), ("usage", "<what>")])]);
+        assert_eq!(t.command(a, "secret x"), ["the secret"]);
+        t.deny(a, "test.secret");
+        assert_eq!(t.command(a, "secret x").len(), 1, "a denied node beats the wildcard");
+        assert_eq!(t.console("kickme"), [said("english", "command_players_only", &[("name", "kickme")])]);
+        let b = t.player("Bob");
+        t.op(b);
+        assert_eq!(t.command(b, "secret x"), ["the secret"]);
+    }
+
+    /// What `Args::req` and `Args::parse` say is in the caller's language.
+    #[test]
+    fn argument_errors_are_in_the_callers_language() {
+        let t = TestServer::start();
+        let a = t.player("Ana");
+        assert_eq!(t.command(a, "double 4"), ["8"]);
+        let missing = |language| format!("[{}] {}", t.key(), said(language, "args_missing", &[("what", "n")]));
+        assert_eq!(t.command(a, "double"), [missing("english")]);
+        t.set_language(a, "portuguese");
+        assert_eq!(t.command(a, "double x"), [format!("[{}] {}", t.key(), said("portuguese", "args_invalid", &[("what", "n"), ("value", "x")]))]);
+        assert_eq!(t.command(a, "double"), [missing("portuguese")]);
+        assert_ne!(missing("portuguese"), missing("english"));
+        assert_eq!(t.console("double"), [missing("english")], "the console reads English");
+        t.take_printed();
+        assert_eq!(t.chat(a, "!double"), [missing("portuguese")]);
+        assert_eq!(t.printed().iter().map(|p| p.dest).collect::<Vec<_>>(), [DEST_CHAT], "typed in chat, answered in chat");
+    }
+
+    /// A click whose payload doesn't encode is logged where it is made.
+    #[test]
+    fn a_click_payload_that_does_not_encode_is_logged() {
+        struct Unencodable;
+        impl Serialize for Unencodable {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("no"))
+            }
+        }
+        let t = TestServer::start();
+        let click = t.run(|_| crate::ui::act("buy", &Unencodable));
+        assert!(click.payload.is_empty());
+        assert!(t.logs().iter().any(|l| l.starts_with("warning:") && l.contains("buy")), "{:?}", t.logs());
+    }
+
+    /// A refusal is in the caller's language, and in chat when typed in chat.
+    #[test]
+    fn command_refusals_reply_where_and_how_the_core_does() {
+        let t = TestServer::start();
+        let a = t.player("Ana");
+        t.set_language(a, "portuguese");
+        t.take_printed();
+        let refused = said("portuguese", "command_no_access", &[("name", "secret"), ("permission", "test.secret")]);
+        assert_ne!(refused, said("english", "command_no_access", &[("name", "secret"), ("permission", "test.secret")]));
+        assert_eq!(t.chat(a, "!secret x"), [refused]);
+        assert_eq!(t.printed().iter().map(|p| p.dest).collect::<Vec<_>>(), [DEST_CHAT], "typed in chat, answered in chat");
+        t.take_printed();
+        t.command(a, "secret x");
+        assert_eq!(t.printed().iter().map(|p| p.dest).collect::<Vec<_>>(), [DEST_CONSOLE]);
+    }
+
+    #[test]
+    fn broadcasts_reach_people_only() {
+        let t = TestServer::start();
+        let bot = t.bot("Bot");
+        assert!(t.console("shout").is_empty(), "nobody to hear it");
+        let a = t.player("Alice");
+        t.console("shout");
+        assert_eq!(t.printed_to(a), ["hello all"]);
+        assert!(t.printed_to(bot).is_empty());
+    }
+
+    #[test]
+    fn undeclared_capabilities_are_refused() {
+        let t = TestServer::start_with(Some(vec!["server".into()]));
+        t.run(|ctx| ctx.server_command("mp_restartgame 1"));
+        assert!(t.server_commands().is_empty());
+        assert!(t.logs().iter().any(|l| l.contains(CAP_SERVER_COMMANDS)), "logged, naming the capability: {:?}", t.logs());
+        assert!(t.run(|ctx| ctx.server().restart(crate::server::When::Now, "x")).is_ok(), "declared");
+        assert!(t.run(|ctx| ctx.events().publish("x", &1)).is_err(), "events not declared");
+        drop(t);
+        let t = TestServer::start();
+        t.run(|ctx| ctx.server_command("mp_restartgame 1"));
+        assert_eq!(t.server_commands(), ["mp_restartgame 1"], "no [package.metadata.csrs]: nothing checked");
+    }
+
+    #[test]
+    fn convars_that_exist_are_not_created_again() {
+        let t = TestServer::start();
+        t.set_convar("mp_friendlyfire", "0");
+        assert!(t.run(|ctx| ctx.create_convar("mp_friendlyfire", crate::ConVarKind::Bool, 1, "").is_err()));
+        assert!(t.run(|ctx| ctx.create_convar("test_mine", crate::ConVarKind::Int, 3, "").is_ok()));
+        assert!(t.run(|ctx| ctx.create_convar("test_mine", crate::ConVarKind::Int, 3, "").is_ok()), "its own again");
+    }
+
+    /// A stored value of another type was read as missing, and `update`
+    /// wrote the default over it.
+    #[test]
+    fn a_store_value_of_another_type_is_not_overwritten() {
+        let t = TestServer::start();
+        t.run(|ctx| ctx.store().set("n", "not a number").unwrap());
+        assert!(t.run(|ctx| ctx.store().incr("n")).is_err());
+        assert_eq!(t.run(|ctx| ctx.store().get::<String>("n")).as_deref(), Some("not a number"));
+    }
+
+    /// Under plain `cargo test` the plugin is the package's folder: its key
+    /// names the convars and files a test looks at.
+    #[test]
+    fn the_key_is_the_package_folder_under_cargo_test() {
+        let t = TestServer::start();
+        assert_eq!(t.key(), "csrs");
+        assert_eq!(t.run(|ctx| ctx.key()), t.key());
+    }
+
+    #[test]
+    fn server_requests_are_checked_like_on_the_server() {
+        let t = TestServer::start();
+        assert_eq!(t.run(|ctx| ctx.events().publish("two words", &1)).map_err(|e| e.message().to_string()), Err(crate::server::ServerError::Bad.to_string()));
+        assert_eq!(t.run(|ctx| ctx.server().hold(" ", "x")), Err(crate::server::ServerError::Bad));
     }
 }
 
@@ -1681,7 +2138,7 @@ mod server_tests {
         assert!(t.holds().is_empty());
 
         t.run(|ctx| ctx.events().publish("ended", &serde_json::json!({"score": [16, 9]})).unwrap());
-        assert_eq!(t.published(), [("plugin.ended".to_string(), serde_json::json!({"score": [16, 9]}))]);
+        assert_eq!(t.published(), [(format!("{}.ended", t.key()), serde_json::json!({"score": [16, 9]}))]);
 
         assert_eq!(t.run(|ctx| ctx.server().status()), None);
         t.set_server_status(serde_json::json!({"state": "running"}));
@@ -1700,5 +2157,244 @@ mod server_tests {
         t.server_stopping();
         assert_eq!(seen(), ["stopping"]);
         assert!(t.holds().is_empty());
+    }
+}
+
+/// The SDK's game helpers against the fake server: messages, settings with
+/// defaults, the mode lifecycle, per-map files.
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+    use crate::mapfile::{MapData, Source};
+    use crate::spawns::{SpawnFile, Spot};
+
+    #[test]
+    fn messages_go_to_humans_in_their_language() {
+        let t = TestServer::start();
+        let (ana, bob, bot) = (t.player("Ana"), t.player("Bob"), t.bot("Bot"));
+        t.set_language(ana, "portuguese");
+        t.take_printed();
+        t.run(|ctx| {
+            ctx.tell(ana, "round_full", &[]);
+            ctx.tell(bot, "round_full", &[]);
+        });
+        assert_eq!(t.printed_to(ana), [said("portuguese", "round_full", &[])]);
+        assert!(t.printed_to(bot).is_empty(), "bots get nothing");
+        t.take_printed();
+        t.run(|ctx| ctx.announce("round_pistol", &[]));
+        assert_eq!((t.printed_to(ana), t.printed_to(bob)), (vec![said("portuguese", "round_pistol", &[])], vec![said("english", "round_pistol", &[])]));
+        assert_ne!(t.printed_to(ana), t.printed_to(bob), "each in their language");
+        assert!(t.printed_to(bot).is_empty());
+        t.take_printed();
+        t.run(|ctx| ctx.announce_except(ana, "round_force", &[]));
+        assert!(t.printed_to(ana).is_empty());
+        assert_eq!(t.printed_to(bob), [said("english", "round_force", &[])]);
+        t.take_printed();
+        t.run(|ctx| ctx.announce_with(None, |p| if p == ana { String::new() } else { format!("hi {}", p.name()) }));
+        assert!(t.printed_to(ana).is_empty(), "an empty line isn't sent");
+        assert_eq!(t.printed_to(bob), ["hi Bob"]);
+        assert_eq!(t.run(|ctx| ctx.tr("round_full", &[])), said("english", "round_full", &[]), "the console reads English");
+        t.disconnect(bob);
+        t.take_printed();
+        t.run(|ctx| ctx.tell(bob, "round_full", &[]));
+        assert!(t.printed().is_empty(), "not to a player who left");
+    }
+
+    /// A stored value of another type reads as none, and says so in the log.
+    #[test]
+    fn a_stored_value_of_another_type_is_logged() {
+        let t = TestServer::start();
+        t.run(|ctx| ctx.kv().set("helper_tests_text", "text").unwrap());
+        assert_eq!(t.run(|ctx| ctx.kv().get::<u32>("helper_tests_text")), None);
+        assert!(t.logs().iter().any(|l| l.contains("helper_tests_text") && l.contains("u32")), "names the key and the type: {:?}", t.logs());
+        assert!(t.run(|ctx| ctx.kv().update("helper_tests_text", |n: &mut u32| *n += 1)).is_err(), "never written over");
+        assert_eq!(t.run(|ctx| ctx.kv().get::<String>("helper_tests_text")).as_deref(), Some("text"));
+        assert!(t.run(|ctx| ctx.kv().try_get::<u32>("helper_tests_text")).is_err(), "try_get tells another type from none");
+        assert_eq!(t.run(|ctx| ctx.kv().try_get::<u32>("helper_tests_missing")).unwrap(), None);
+    }
+
+    #[crate::action(title = "Hidden in the UI", hidden = "ui")]
+    fn test_hidden_in_ui(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
+        crate::action::Outcome::ok("ran")
+    }
+
+    #[crate::action(title = "Hidden from players", hidden = "ui,chat")]
+    fn test_hidden_for_players(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
+        crate::action::Outcome::ok("ran")
+    }
+
+    #[crate::action(mode, title = "Start a test mode", aliases = "tm")]
+    fn test_start_mode(_ctx: &mut crate::Ctx) -> crate::action::Outcome {
+        crate::action::Outcome::ok("started")
+    }
+
+    #[crate::action(title = "Count to")]
+    fn test_count_to(_ctx: &mut crate::Ctx, n: i32) -> crate::action::Outcome {
+        crate::action::Outcome::ok(n.to_string())
+    }
+
+    /// `t.action` refuses what csrs refuses: hidden in the UI, another mode in the way.
+    #[test]
+    fn test_actions_pass_the_gates() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        assert_eq!(t.action(p, "test_hidden_for_players", &[]).message, said("english", "action_unavailable", &[("action", "test_hidden_for_players")]));
+        assert!(t.console_action("test_hidden_for_players", &[]).ok, "only hidden from players");
+        assert!(t.action(p, "test_hidden_in_ui", &[]).ok, "from chat");
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| true);
+        assert_eq!(t.action(p, "test_start_mode", &[]).message, said("english", "mode_busy", &[("mode", "other")]));
+    }
+
+    #[crate::export]
+    fn test_double(_ctx: &mut crate::Ctx, n: i32) -> crate::Result<i32> {
+        Ok(n * 2)
+    }
+
+    /// `ctx.call` reaches the plugin's own exports, as in csrs; a mock of the
+    /// same name answers instead.
+    #[test]
+    fn own_exports_answer_calls() {
+        let t = TestServer::start();
+        let me = t.key();
+        assert_eq!(t.run(|ctx| ctx.call::<_, i32>(&me, "test_double", &21)).unwrap(), 42);
+        assert!(t.run(|ctx| ctx.call::<_, i32>(&me, "test_none", &1)).is_err());
+        assert!(t.run(|ctx| ctx.call::<_, i32>("other", "test_double", &1)).is_err(), "another plugin's is not ours");
+        t.mock_export(&me, "test_double", |n: i32| n * 3);
+        assert_eq!(t.run(|ctx| ctx.call::<_, i32>(&me, "test_double", &1)).unwrap(), 3);
+    }
+
+    /// `t.console_action` gets the console's answer while another mode runs:
+    /// asked once, as `t.console`, and the same action again stops it.
+    #[test]
+    fn console_actions_ask_before_replacing_a_mode() {
+        let t = TestServer::start();
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| false);
+        t.mock_export("other", "mode_stop", |_: String| true);
+        t.advance(0.1);
+        let asked = t.console_action("test_start_mode", &[]);
+        assert!(!asked.ok && asked.message.starts_with(&said("english", "mode_replace_text", &[("mode", "other"), ("this", &t.key())])), "{}", asked.message);
+        assert_eq!(t.console_action("test_start_mode", &[]).message, "started");
+    }
+
+    /// A mode's command typed while another mode runs gets the core's answer:
+    /// refused while that one is busy; otherwise asked once, and the same
+    /// command again in time stops it.
+    #[test]
+    fn typed_mode_commands_pass_the_mode_gate() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| true);
+        assert_eq!(t.chat(p, "!test_start_mode"), [said("english", "mode_busy", &[("mode", "other")])]);
+        assert_eq!(t.console("tm"), [said("english", "mode_busy", &[("mode", "other")])], "an alias too");
+
+        let stopped_for = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let heard = stopped_for.clone();
+        t.mock_export("other", "mode_busy", |_: ()| false);
+        t.mock_export("other", "mode_stop", move |reason: String| {
+            heard.lock().unwrap().push(reason);
+            true
+        });
+        t.advance(0.1);
+        let asked = t.chat(p, "!test_start_mode");
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].starts_with(&said("english", "mode_replace_text", &[("mode", "other"), ("this", &t.key())])), "{asked:?}");
+        assert!(stopped_for.lock().unwrap().is_empty(), "the first try only asks");
+        assert_eq!(t.chat(p, "!test_start_mode"), ["started"]);
+        assert_eq!(*stopped_for.lock().unwrap(), [said("english", "mode_replaced_by", &[("this", &t.key())])]);
+
+        t.chat(p, "!test_start_mode");
+        t.advance(csrs_abi::MODE_APPROVAL_SECS as f32 + 1.0);
+        assert_ne!(t.chat(p, "!test_start_mode"), ["started"], "too late: asked again");
+        assert_eq!(stopped_for.lock().unwrap().len(), 1);
+    }
+
+    /// What an action says about its arguments is in the player's language.
+    #[test]
+    fn argument_errors_are_translated() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        let not_a_number = |language| said(language, "action_arg_number", &[("value", "x")]);
+        assert!(t.action(p, "test_count_to", &["x"]).message.contains(&not_a_number("english")));
+        assert_eq!(t.action(p, "test_count_to", &[]).message, said("english", "action_arg_missing", &[("param", "n"), ("usage", "test_count_to <n>")]));
+        t.set_language(p, "portuguese");
+        assert_ne!(not_a_number("portuguese"), not_a_number("english"));
+        assert!(t.action(p, "test_count_to", &["x"]).message.contains(&not_a_number("portuguese")));
+        assert!(t.console("test_count_to x").concat().contains(&not_a_number("english")), "English for the console");
+    }
+
+    #[crate::command("run_in_place")]
+    fn run_in_place(ctx: &mut crate::Ctx, args: crate::Args) -> crate::CmdResult {
+        let out = crate::action::run_action(ctx, args.req(0, "action")?, &[]);
+        ctx.reply(format!("{} [{}]", out.is_ok(), out.message()));
+        Ok(())
+    }
+
+    /// `run_action` applies the gates csrs applies: the surface, the mode gate.
+    #[test]
+    fn actions_run_in_place_pass_the_gates() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        assert_eq!(t.command(p, "run_in_place test_hidden_in_ui"), [format!("false [{}]", said("english", "action_unavailable", &[("action", "test_hidden_in_ui")]))]);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), ["true [started]"]);
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| false);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), [format!("false [{}]", said("english", "action_mode_running", &[("mode", "other")]))], "csrs asks first, in the menu");
+        t.mock_export("other", "mode_busy", |_: ()| true);
+        t.advance(0.1);
+        assert_eq!(t.command(p, "run_in_place test_start_mode"), [format!("false [{}]", said("english", "mode_busy", &[("mode", "other")]))]);
+    }
+
+    const SPAWNS: MapData = MapData::new("spawns", "test_spawn_cache").note("Bundled ones exist.");
+
+    fn spot(x: f32) -> Spot {
+        Spot::new(crate::Vector::new(x, 0.0, 0.0), crate::Vector::default())
+    }
+
+    #[test]
+    fn per_map_data_over_bundled_files() {
+        let t = TestServer::start();
+        let plugin = t.temp_dir().join("plugin");
+        t.set_plugin_dir(&plugin);
+        let mut bundled = SpawnFile::new("de_dust2");
+        bundled.add(spot(1.0));
+        std::fs::create_dir_all(plugin.join("spawns")).unwrap();
+        std::fs::write(plugin.join("spawns/de_dust2.toml"), bundled.to_toml("shipped")).unwrap();
+
+        let l = t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx));
+        assert_eq!((l.source, l.has_bundled, l.data.len(), l.data.map.as_str()), (Source::Bundled, true, 1, "de_dust2"));
+
+        // An admin's edit wins, even an empty one, and its header says what it replaces.
+        t.run(|ctx| SPAWNS.save(ctx, &SpawnFile::new("de_dust2"), "Made in game").unwrap());
+        let l = t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx));
+        assert_eq!((l.source, l.data.len()), (Source::Edited, 0));
+        let text = t.run(|ctx| ctx.files().read_string("spawns/de_dust2.toml").unwrap().unwrap());
+        assert!(text.starts_with("# Made in game\n# Bundled ones exist.\n"), "{text}");
+
+        // A hand edit on disk is read again.
+        let mut hand = SpawnFile::new("de_dust2");
+        hand.add(spot(5.0));
+        hand.add(spot(6.0));
+        t.run(|ctx| ctx.files().write("spawns/de_dust2.toml", hand.to_toml("by hand, a bit longer")).unwrap());
+        assert_eq!(t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx)).data.len(), 2);
+
+        // A broken file is reported and never saved over.
+        t.run(|ctx| ctx.files().write("spawns/de_dust2.toml", "[[spawn]\nbroken").unwrap());
+        let l = t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx));
+        assert!(l.error.is_some());
+        assert!(t.run(|ctx| SPAWNS.save(ctx, &SpawnFile::new("de_dust2"), "")).is_err());
+        assert_eq!(t.run(|ctx| ctx.files().read_string("spawns/de_dust2.toml").unwrap().unwrap()), "[[spawn]\nbroken");
+
+        // Reset: back to the bundled file.
+        let l = t.run(|ctx| SPAWNS.reset::<SpawnFile>(ctx).unwrap().unwrap());
+        assert_eq!((l.source, l.data.len()), (Source::Bundled, 1));
+        assert!(!t.run(|ctx| ctx.files().exists("spawns/de_dust2.toml")));
+
+        // A map the plugin ships nothing for has nothing to go back to.
+        t.change_map("de_nuke");
+        assert!(t.run(|ctx| SPAWNS.reset::<SpawnFile>(ctx).unwrap()).is_none());
+        assert_eq!(t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx)).source, Source::None);
     }
 }

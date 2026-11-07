@@ -14,6 +14,7 @@ members = [
     "crates/csrs-gamedata",
     "crates/csrs-server",
     "crates/csrs-ext",
+    "crates/csrs-util",
     "extensions/csrs-webhook",
     "extensions/csrs-discord",
     "extensions/csrs-ntfy",

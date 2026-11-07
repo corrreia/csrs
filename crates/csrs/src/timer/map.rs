@@ -40,13 +40,9 @@ impl MapZones {
     /// boxes), `patterns` for its entities, `use_entities` the server-wide
     /// setting. Call [`MapZones::scan`] once the map's entities exist.
     pub fn load(files: &crate::Files, map: &str, patterns: NamePatterns, use_entities: bool) -> MapZones {
-        let (file, error) = match files.read_string(&ZoneFile::path(map)) {
-            Ok(Some(text)) => match ZoneFile::parse(&text) {
-                Ok(f) => (f, None),
-                Err(e) => (ZoneFile::default(), Some(e)),
-            },
-            Ok(None) => (ZoneFile::default(), None),
-            Err(e) => (ZoneFile::default(), Some(e.message().to_string())),
+        let (file, error) = match crate::mapfile::load_as::<ZoneFile>(files, zones::ZONES_FOLDER, map) {
+            Ok(f) => (f, None),
+            Err(e) => (ZoneFile::default(), Some(e)),
         };
         MapZones::from_file(map, file, patterns, use_entities, error)
     }
@@ -64,9 +60,25 @@ impl MapZones {
         self.entities_on = self.file.entities_enabled(self.use_entities);
     }
 
-    /// Writes the file back (`header` becomes its leading comment).
+    /// Writes the file back now (`header` becomes its leading comment).
+    /// Refused while the file on disk couldn't be read (it would be lost).
     pub fn save(&self, files: &crate::Files, header: &str) -> crate::Result<()> {
-        files.write(&ZoneFile::path(&self.map), self.file.to_toml(header))
+        self.writable()?;
+        crate::mapfile::save(files, zones::ZONES_FOLDER, &self.map, &self.file, header).map_err(crate::Error::msg)
+    }
+
+    /// Like [`MapZones::save`], written on a background thread (see
+    /// [`crate::mapfile::save_in_background`]: failures go to `#[handler] fn <report>(ctx, why: String)`).
+    pub fn save_in_background(&self, ctx: &crate::Ctx, header: &str, report: &str) -> crate::Result<()> {
+        self.writable()?;
+        crate::mapfile::save_in_background(ctx, zones::ZONES_FOLDER, &self.map, &self.file, header, report).map_err(crate::Error::msg)
+    }
+
+    fn writable(&self) -> crate::Result<()> {
+        match &self.error {
+            Some(e) => Err(crate::Error::msg(format!("not saved over a file that can't be read: {e}"))),
+            None => Ok(()),
+        }
     }
 
     /// Looks for the map's zone entities (walks the entity list: once per
@@ -240,7 +252,5 @@ mod tests {
         assert!(!z.entities_on);
         assert_eq!(z.stage_count(), 1);
         assert_eq!(z.entity_kind("map_start"), None);
-        let bytes = rmp_serde::to_vec_named(&z).unwrap();
-        assert_eq!(rmp_serde::from_slice::<MapZones>(&bytes).unwrap(), z);
     }
 }

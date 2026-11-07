@@ -30,6 +30,10 @@ pub const SPECS_COMPLETE: &str = "*";
 /// pick tiles; it asks on every draw). SDKs before it answer `[]`.
 pub const SPECS_BRIEF: &str = "-";
 
+/// An argument left out on purpose (an optional parameter the player skipped,
+/// a JSON `null`): the parameter takes its default.
+pub const SKIPPED_ARG: &str = "-";
+
 /// What decides who sees an action and where, nothing else (`SPECS_BRIEF`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,11 +61,55 @@ impl From<ActionSpec> for BriefSpec {
 /// Export every plugin has: payload = `RunRequest`, reply = `Outcome`.
 pub const RUN_EXPORT: &str = "__csrs_run";
 
+/// `ActionSpec::kind`: an action, or a read-only view.
+pub const KIND_ACTION: &str = "action";
+pub const KIND_VIEW: &str = "view";
+
 /// Where an action was invoked from (plugins rarely need it).
 pub const SURFACE_CONSOLE: &str = "console";
 pub const SURFACE_CHAT: &str = "chat";
 pub const SURFACE_UI: &str = "ui";
 pub const SURFACE_API: &str = "api";
+
+/// Why an action is refused before it runs. The core and the SDK
+/// (`action::run_action`) check in the same order ([`check`]), then the game
+/// mode gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused<'a> {
+    /// It is hidden on the surface it was run from.
+    Unavailable,
+    /// The caller lacks its permission.
+    Denied { permission: &'a str },
+}
+
+impl<'a> Refused<'a> {
+    /// The key of its text in [`crate::lang::SHARED`].
+    pub fn text_key(&self) -> &'static str {
+        match self {
+            Refused::Unavailable => "action_unavailable",
+            Refused::Denied { .. } => "action_denied",
+        }
+    }
+    /// The placeholders of its text, for `action`.
+    pub fn args(&self, action: &'a str) -> Vec<(&'static str, &'a str)> {
+        match *self {
+            Refused::Unavailable => vec![("action", action)],
+            Refused::Denied { permission } => vec![("action", action), ("permission", permission)],
+        }
+    }
+}
+
+/// The checks before an action runs: the surface (`hidden`), then the
+/// permission (`allowed`: the caller has `spec.permission`).
+pub fn check<'a>(spec: &'a ActionSpec, surface: &str, allowed: bool) -> Result<(), Refused<'a>> {
+    if spec.hidden_on(surface) {
+        return Err(Refused::Unavailable);
+    }
+    if !allowed {
+        return Err(Refused::Denied { permission: &spec.permission });
+    }
+    Ok(())
+}
 
 /// A parameter kind: decides parsing everywhere, the UI picker and the API schema.
 pub mod kind {
@@ -84,6 +132,33 @@ pub mod kind {
     pub const CHOICE: &str = "choice";
 }
 
+/// What a `kind::PLAYERS` argument may name besides `#<slot>` and part of a
+/// name (`Ctx::targets` in the SDK).
+pub mod target {
+    pub const ALL: &str = "@all";
+    pub const BOTS: &str = "@bots";
+    pub const HUMANS: &str = "@humans";
+    pub const ALIVE: &str = "@alive";
+    pub const DEAD: &str = "@dead";
+    pub const CT: &str = "@ct";
+    pub const T: &str = "@t";
+    /// The caller.
+    pub const ME: &str = "@me";
+    pub const SELECTORS: [&str; 8] = [ALL, BOTS, HUMANS, ALIVE, DEAD, CT, T, ME];
+    /// Before a slot number: `#3`.
+    pub const SLOT: char = '#';
+
+    /// The argument naming the player in `slot`: `#3`.
+    pub fn slot(slot: impl std::fmt::Display) -> String {
+        format!("{SLOT}{slot}")
+    }
+
+    /// The slot an argument such as `#3` names.
+    pub fn parse_slot(arg: &str) -> Option<i32> {
+        arg.strip_prefix(SLOT)?.parse().ok()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Choice {
@@ -93,6 +168,14 @@ pub struct Choice {
     pub label: String,
     /// Picture class without `ic-` (`m-de_mirage`, `w-ak47`, `i-settings`).
     pub image: String,
+}
+
+/// An id as a name, for a title nobody gave: `map_vote` -> "Map vote"
+/// (actions, groups, sections, folders).
+pub fn label(id: &str) -> String {
+    let s = id.replace(['_', '-'], " ");
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -165,7 +248,7 @@ impl Default for ActionSpec {
             danger: false,
             aliases: Vec::new(),
             params: Vec::new(),
-            kind: "action".into(),
+            kind: KIND_ACTION.into(),
             hidden: Vec::new(),
             order: 0,
             player_only: false,
@@ -177,7 +260,7 @@ impl Default for ActionSpec {
 
 impl ActionSpec {
     pub fn is_view(&self) -> bool {
-        self.kind == "view"
+        self.kind == KIND_VIEW
     }
     pub fn hidden_on(&self, surface: &str) -> bool {
         self.hidden.iter().any(|h| h == surface)
@@ -261,4 +344,49 @@ pub struct Outcome {
     /// In the UI: close the window afterwards instead of returning to the page
     /// it was started from (e.g. after a teleport).
     pub close: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels() {
+        assert_eq!(label("map_vote"), "Map vote");
+        assert_eq!(label("quick-play"), "Quick play");
+        assert_eq!(label(""), "");
+    }
+
+    #[test]
+    fn slot_arguments() {
+        assert_eq!(target::slot(3), "#3");
+        assert_eq!(target::parse_slot(&target::slot(12)), Some(12));
+        assert_eq!(target::parse_slot("3"), None);
+        assert_eq!(target::parse_slot("#x"), None);
+    }
+
+    #[test]
+    fn player_actions() {
+        let spec = |kind: &str, optional: bool| ActionSpec { params: vec![ParamSpec { kind: kind.into(), optional, ..Default::default() }], ..Default::default() };
+        assert!(spec(kind::PLAYER, false).takes_player() && spec(kind::PLAYERS, false).takes_player() && spec(kind::STEAMID, false).takes_player());
+        // "Whose balance" defaults to the caller: not something you do to a player.
+        assert!(!spec(kind::STEAMID, true).takes_player());
+        assert!(!spec(kind::TEXT, false).takes_player() && !ActionSpec::default().takes_player());
+    }
+
+    #[test]
+    fn usage_marks_optional_and_rest() {
+        let p = |name: &str, kind: &str, optional: bool| ParamSpec { name: name.into(), kind: kind.into(), optional, ..Default::default() };
+        let spec = ActionSpec { name: "ban".into(), params: vec![p("target", kind::PLAYER, false), p("length", kind::DURATION, true), p("reason", kind::REST, true)], ..Default::default() };
+        assert_eq!(spec.usage(), "ban <target> [length] [reason...]");
+    }
+
+    #[test]
+    fn surface_before_permission() {
+        let spec = ActionSpec { name: "kick".into(), permission: "admin.kick".into(), hidden: vec![SURFACE_API.into()], ..Default::default() };
+        assert_eq!(check(&spec, SURFACE_API, false), Err(Refused::Unavailable));
+        assert_eq!(check(&spec, SURFACE_UI, false), Err(Refused::Denied { permission: "admin.kick" }));
+        assert_eq!(check(&spec, SURFACE_UI, true), Ok(()));
+        assert_eq!(Refused::Denied { permission: "admin.kick" }.args("kick"), [("action", "kick"), ("permission", "admin.kick")]);
+    }
 }

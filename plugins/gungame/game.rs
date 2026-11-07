@@ -4,20 +4,20 @@
 
 use std::collections::BTreeMap;
 
+use csrs::modes;
 use csrs::prelude::*;
+use csrs::respawn;
 use csrs::weapons::{self, Armor, Loadout};
 
 use crate::config::{self, Settings};
 use crate::ladder::{self, Change, Kill, Level, Milestone, Progress};
-use crate::{life, ui};
+use crate::ui;
 
 const K_GAME: &str = "game";
-/// Mirror of `Game::active`, read on every damage event (cheaper than the whole game).
-const K_ACTIVE: &str = "active";
 /// Player data: the items the player was given (pickups of anything else are taken back).
-const K_HELD: &str = "gg_held";
+const K_HELD: &str = "held";
 /// Player data: game time of the last equip (so a pickup loop can't spin).
-const K_EQUIPPED_AT: &str = "gg_equipped_at";
+const K_EQUIPPED_AT: &str = "equipped_at";
 
 pub const DEFAULT_ENTER: &str = include_str!("cfg/gungame.cfg");
 pub const DEFAULT_EXIT: &str = include_str!("cfg/gungame_exit.cfg");
@@ -25,7 +25,6 @@ pub const DEFAULT_EXIT: &str = include_str!("cfg/gungame_exit.cfg");
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Game {
-    pub active: bool,
     /// Someone won; waiting for the map vote or the restart.
     pub ended: bool,
     /// Counts games, so timers of an earlier game do nothing.
@@ -41,41 +40,23 @@ pub fn load(ctx: &Ctx) -> Game {
 }
 
 pub fn save(ctx: &Ctx, g: &Game) {
-    let _ = ctx.kv().set(K_GAME, g);
-    let _ = ctx.kv().set(K_ACTIVE, &g.active);
-}
-
-/// GunGame mode is on (also `when` for the actions that only make sense then).
-pub fn active(ctx: &Ctx) -> bool {
-    ctx.kv().get::<bool>(K_ACTIVE).unwrap_or(false)
+    if let Err(e) = ctx.kv().set(K_GAME, g) {
+        error!("could not save the game: {}", e.message());
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Text
 // ---------------------------------------------------------------------------
 
-/// Text in the language of whoever runs the current action.
-pub fn tr(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(ctx.caller().player(), key, args)
-}
-
-/// Chat to one human player, in their language.
-pub fn tell(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) {
-    if p.is_connected() && !p.is_bot() {
-        p.print_chat(ctx.t(Some(p), key, args));
-    }
-}
-
-/// Every human gets `key`; `weapon` (a short name) is translated per reader as `{weapon}`.
-pub fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)], weapon: Option<&str>) {
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        let w = weapon.map(|w| weapon_title(ctx, Some(p), w)).unwrap_or_default();
-        let mut all: Vec<(&str, &str)> = args.to_vec();
-        if weapon.is_some() {
-            all.push(("weapon", &w));
-        }
-        p.print_chat(ctx.t(Some(p), key, &all));
-    }
+/// Every human gets `key` with `weapon` (a short name) as `{weapon}`, in their language.
+pub fn announce_weapon(ctx: &Ctx, key: &str, args: &[(&str, &str)], weapon: &str) {
+    ctx.announce_with(None, |p| {
+        let w = weapon_title(ctx, Some(p), weapon);
+        let mut all = args.to_vec();
+        all.push(("weapon", &w));
+        ctx.t(Some(p), key, &all)
+    });
 }
 
 /// A weapon's name for a reader: `wpn_<name>` from lang/ (knives, grenades),
@@ -127,23 +108,25 @@ pub fn leader_of(g: &Game) -> Option<i32> {
 
 /// A game is worth protecting from another mode: at least two humans play
 /// and someone has got past the first level.
-pub fn busy(g: &Game) -> bool {
+pub fn busy(ctx: &Ctx, g: &Game) -> bool {
     let humans = g.players.keys().map(|k| Player::from_slot(*k)).filter(|p| p.is_connected() && !p.is_bot()).count();
-    g.active && !g.ended && humans >= 2 && g.players.values().any(|p| p.level > 0)
+    modes::is_on(ctx) && !g.ended && humans >= 2 && g.players.values().any(|p| p.level > 0)
 }
 
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
 
-fn apply_teams(ctx: &Ctx, s: &Settings) {
+/// Free for all or teams (setting `ffa`).
+pub fn apply_teams(ctx: &Ctx, s: &Settings) {
     ctx.server_command(format!("mp_teammates_are_enemies {}", if s.ffa { 1 } else { 0 }));
 }
 
 /// Turns GunGame on: the enter cfg, a fresh game.
 pub fn enter(ctx: &Ctx) {
     let old = load(ctx);
-    save(ctx, &Game { active: true, number: old.number + 1, ..Game::default() });
+    save(ctx, &Game { number: old.number + 1, ..Game::default() });
+    modes::turn_on(ctx);
     let s = config::get(ctx);
     csrs::cfgfile::exec(ctx, &s.enter_cfg, DEFAULT_ENTER);
     apply_teams(ctx, &s);
@@ -152,17 +135,16 @@ pub fn enter(ctx: &Ctx) {
 
 /// Turns GunGame off (exit cfg). Returns whether it was on.
 pub fn leave(ctx: &Ctx) -> bool {
-    let mut g = load(ctx);
-    if !g.active {
+    if !modes::turn_off(ctx) {
         return false;
     }
-    g.active = false;
+    let mut g = load(ctx);
     g.ended = false;
     g.players.clear();
     g.leader = None;
     save(ctx, &g);
     for p in ctx.players() {
-        life::unprotect(p);
+        respawn::unprotect(p);
         let _ = p.data().set(K_HELD, &Vec::<String>::new());
     }
     ui::clear_all(ctx);
@@ -174,7 +156,7 @@ pub fn leave(ctx: &Ctx) -> bool {
 /// Everyone back to the first level (a new game on the same map).
 pub fn new_game(ctx: &Ctx) {
     let mut g = load(ctx);
-    if !g.active {
+    if !modes::is_on(ctx) {
         return;
     }
     g.ended = false;
@@ -191,7 +173,7 @@ pub fn new_game(ctx: &Ctx) {
 /// Strips the player and gives what their level gets (the level's weapon in hand).
 pub fn equip(ctx: &Ctx, p: Player) {
     let g = load(ctx);
-    let Some(prog) = g.players.get(&p.slot).copied().filter(|_| g.active) else { return };
+    let Some(prog) = g.players.get(&p.slot).copied().filter(|_| modes::is_on(ctx)) else { return };
     let s = config::get(ctx);
     let lad = s.ladder();
     let Some(level) = level_of(&lad, &prog) else { return };
@@ -222,7 +204,7 @@ pub fn set_level(ctx: &Ctx, p: Player, level: usize) -> Progress {
 fn gg_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
     let mut g = load(ctx);
     let Some(p) = ev.userid() else { return Ok(()) };
-    if !g.active {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let s = config::get(ctx);
@@ -233,50 +215,49 @@ fn gg_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
         g.players.insert(p.slot, Progress { level, kills: 0 });
         save(ctx, &g);
         if level > 0 {
-            tell(ctx, p, "gg_handicap", &[("level", &(level + 1).to_string())]);
+            ctx.tell(p, "gg_handicap", &[("level", &(level + 1).to_string())]);
         }
     }
-    life::protect(p, ctx.curtime(), s.spawn_protect_secs);
-    // After the game's own spawn loadout.
-    ctx.schedule_in(Duration::from_millis(100), "gg_equip", &(p.slot, g.number))?;
+    respawn::protect(ctx, p, s.spawn_protect_secs);
+    ctx.schedule_in(respawn::SETTLE, "equip_level", &(p.slot, g.number))?;
     ui::draw(ctx, p);
     Ok(())
 }
 
 #[handler]
-fn gg_equip(ctx: &mut Ctx, req: (i32, u32)) {
+fn equip_level(ctx: &mut Ctx, req: (i32, u32)) {
     let (slot, number) = req;
     let g = load(ctx);
-    if g.active && g.number == number {
+    if modes::is_on(ctx) && g.number == number {
         equip(ctx, Player::from_slot(slot));
     }
 }
 
 #[handler]
-fn gg_respawn(ctx: &mut Ctx, slot: i32) {
-    if active(ctx) {
-        life::respawn(Player::from_slot(slot));
+fn bring_back(ctx: &mut Ctx, slot: i32) {
+    if modes::is_on(ctx) {
+        respawn::respawn(Player::from_slot(slot));
     }
 }
 
-fn team_num(p: Option<Player>) -> u8 {
-    p.map(|p| p.team() as u8).unwrap_or(0)
+fn team_of(p: Option<Player>) -> Team {
+    p.map(|p| p.team()).unwrap_or(Team::None)
 }
 
 #[event]
 fn gg_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<()> {
     let mut g = load(ctx);
     let Some(victim) = ev.userid() else { return Ok(()) };
-    if !g.active {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let s = config::get(ctx);
-    ctx.schedule_in(Duration::from_secs_f32(s.respawn_delay_secs.max(0.1)), "gg_respawn", &victim.slot)?;
+    ctx.schedule_in(csrs::time::delay(s.respawn_delay_secs, 0.1), "bring_back", &victim.slot)?;
     if g.ended {
         return Ok(());
     }
     let attacker = ev.attacker().filter(|a| a.is_connected());
-    let kill = ladder::classify(attacker.map(|a| a.slot), victim.slot, team_num(attacker), team_num(Some(victim)), s.ffa, &ev.weapon());
+    let kill = ladder::classify(attacker.map(|a| a.slot), victim.slot, team_of(attacker), team_of(Some(victim)), s.ffa, &ev.weapon());
     let (lad, rules) = (s.ladder(), s.rules());
     // The victim's side: a knife steals a level.
     let mut stolen = None;
@@ -303,8 +284,8 @@ fn gg_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<()> {
     save(ctx, &g);
 
     if let Some(to) = stolen {
-        tell(ctx, victim, "gg_stolen", &[("name", &killer.name()), ("level", &(to + 1).to_string())]);
-        tell(ctx, killer, "gg_steal", &[("name", &victim.name())]);
+        ctx.tell(victim, "gg_stolen", &[("name", &killer.name()), ("level", &(to + 1).to_string())]);
+        ctx.tell(killer, "gg_steal", &[("name", &victim.name())]);
     }
     react(ctx, &s, &lad, killer, kill, change, after, g.number)?;
     if change != Change::Won && s.announce_leader && g.leader != old_leader
@@ -313,7 +294,7 @@ fn gg_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<()> {
         && let Some(level) = level_of(&lad, prog)
     {
         let who = Player::from_slot(slot);
-        announce(ctx, "gg_leader", &[("name", &who.name()), ("level", &(prog.level + 1).to_string())], Some(&level.weapon));
+        announce_weapon(ctx, "gg_leader", &[("name", &who.name()), ("level", &(prog.level + 1).to_string())], &level.weapon);
     }
     ui::draw_all(ctx);
     Ok(())
@@ -327,7 +308,7 @@ fn react(ctx: &Ctx, s: &Settings, lad: &[Level], killer: Player, kill: Kill, cha
         Change::None => {}
         Change::Progress => {
             let left = ladder::kills_to_next(lad, &after).to_string();
-            tell(ctx, killer, "gg_progress", &[("left", &left)]);
+            ctx.tell(killer, "gg_progress", &[("left", &left)]);
         }
         Change::Up { to, .. } | Change::Down { to, .. } => {
             let level = &lad[to];
@@ -339,34 +320,36 @@ fn react(ctx: &Ctx, s: &Settings, lad: &[Level], killer: Player, kill: Kill, cha
                 (_, Kill::Teamkill) => "gg_down_teamkill",
                 _ => "gg_level_down",
             };
-            tell(ctx, killer, key, &[("level", &lv), ("total", &total), ("weapon", &w)]);
+            ctx.tell(killer, key, &[("level", &lv), ("total", &total), ("weapon", &w)]);
             if s.turbo && killer.is_alive() {
-                ctx.schedule_in(Duration::from_millis(50), "gg_equip", &(killer.slot, number))?;
+                ctx.schedule_in(Duration::from_millis(50), "equip_level", &(killer.slot, number))?;
             }
             if matches!(change, Change::Up { .. }) {
                 let name = killer.name();
                 match ladder::milestone(lad, to) {
                     Some(Milestone::Last) => {
-                        announce(ctx, "gg_last_level", &[("name", &name)], Some(&level.weapon));
+                        announce_weapon(ctx, "gg_last_level", &[("name", &name)], &level.weapon);
                         ui::banner_all(ctx, "ui_banner_last", "ui_banner_last_sub", &[("name", &name)], Some(&level.weapon), csrs::ui::Accent::Orange);
                     }
-                    Some(Milestone::Knife) if s.announce_levels => announce(ctx, "gg_knife_level", &[("name", &name)], None),
-                    Some(Milestone::Grenade) if s.announce_levels => announce(ctx, "gg_nade_level", &[("name", &name)], Some(&level.weapon)),
+                    Some(Milestone::Knife) if s.announce_levels => ctx.announce("gg_knife_level", &[("name", &name)]),
+                    Some(Milestone::Grenade) if s.announce_levels => announce_weapon(ctx, "gg_nade_level", &[("name", &name)], &level.weapon),
                     _ => {}
                 }
             }
         }
         Change::Won => {
             let name = killer.name();
-            announce(ctx, "gg_winner", &[("name", &name)], None);
+            ctx.announce("gg_winner", &[("name", &name)]);
             ui::banner_all(ctx, "ui_banner_win", "ui_banner_win_sub", &[("name", &name)], None, csrs::ui::Accent::Gold);
-            ctx.schedule_in(Duration::from_secs_f32(s.end_delay_secs.max(1.0)), "gg_after_win", &number)?;
+            ctx.schedule_in(csrs::time::delay(s.end_delay_secs, 1.0), "after_win", &number)?;
         }
     }
     Ok(())
 }
 
-/// rtv's `start_map_vote` request (a serde-compatible copy of `plugins/rtv`'s `MapVoteRequest`).
+/// rtv's `start_map_vote` request: a serde-compatible copy of `plugins/rtv`'s
+/// `MapVoteRequest` (plugins share types by copy; the test `a_win_starts_rtvs_map_vote`
+/// reads it the way rtv does).
 #[derive(Debug, Default, Serialize)]
 struct MapVoteRequest {
     maps: Vec<String>,
@@ -382,41 +365,45 @@ struct MapVoteRequest {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct VoteResult {
-    /// The winning option: a map id, `@keep` ("don't change"), `None` for no votes.
+    /// The winning option: a map id, or one of rtv's own options, which start
+    /// with `@` (`@keep`: "don't change"); `None` for no votes.
     pub winner: Option<String>,
 }
+
+/// The export rtv calls with the result ([`map_voted`]).
+pub(crate) const MAP_VOTED: &str = "map_voted";
 
 /// Asks rtv for a map vote (nominations and its pool, "don't change" included;
 /// the winner loads at once). False when rtv isn't loaded or refused (a vote runs).
 fn start_map_vote(ctx: &Ctx) -> bool {
-    let req = MapVoteRequest { keep: true, then: "now".into(), notify_plugin: crate::KEY.into(), notify_export: "map_voted".into(), ..Default::default() };
+    let req = MapVoteRequest { keep: true, then: "now".into(), notify_plugin: ctx.key(), notify_export: MAP_VOTED.into(), ..Default::default() };
     ctx.call::<_, bool>("rtv", "start_map_vote", &req).unwrap_or(false)
 }
 
 #[handler]
-fn gg_after_win(ctx: &mut Ctx, number: u32) -> Result<()> {
+fn after_win(ctx: &mut Ctx, number: u32) -> Result<()> {
     let g = load(ctx);
-    if !g.active || !g.ended || g.number != number {
+    if !modes::is_on(ctx) || !g.ended || g.number != number {
         return Ok(());
     }
     let s = config::get(ctx);
     if s.end_action.trim().eq_ignore_ascii_case("mapvote") && start_map_vote(ctx) {
-        announce(ctx, "gg_mapvote", &[], None);
+        ctx.announce("gg_mapvote", &[]);
         // If the map changes, the map start begins a new game; if it doesn't, this does.
-        ctx.schedule_in_map(Duration::from_secs_f32(s.map_vote_wait_secs.max(5.0)), "gg_new_game", &number)?;
+        ctx.schedule_in_map(csrs::time::delay(s.map_vote_wait_secs, 5.0), "vote_over", &number)?;
     } else {
         new_game(ctx);
-        announce(ctx, "gg_new_game", &[], None);
+        ctx.announce("gg_new_game", &[]);
     }
     Ok(())
 }
 
 #[handler]
-fn gg_new_game(ctx: &mut Ctx, number: u32) {
+fn vote_over(ctx: &mut Ctx, number: u32) {
     let g = load(ctx);
-    if g.active && g.ended && g.number == number {
+    if modes::is_on(ctx) && g.ended && g.number == number {
         new_game(ctx);
-        announce(ctx, "gg_new_game", &[], None);
+        ctx.announce("gg_new_game", &[]);
     }
 }
 
@@ -425,56 +412,55 @@ fn gg_new_game(ctx: &mut Ctx, number: u32) {
 #[export]
 pub fn map_voted(ctx: &mut Ctx, r: VoteResult) -> Result<bool> {
     let g = load(ctx);
-    if g.active && g.ended && r.winner.as_deref().is_none_or(|w| w.starts_with('@')) {
+    if modes::is_on(ctx) && g.ended && r.winner.as_deref().is_none_or(|w| w.starts_with('@')) {
         new_game(ctx);
-        announce(ctx, "gg_new_game", &[], None);
+        ctx.announce("gg_new_game", &[]);
     }
     Ok(true)
 }
 
 #[event]
 fn gg_fire(ctx: &mut Ctx, ev: events::EventWeaponFire) {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return;
     }
     if let Some(p) = ev.userid()
         && config::get(ctx).protect_ends_on_fire
-        && life::protected(p, ctx.curtime())
     {
-        life::unprotect(p);
+        respawn::unprotect(p);
     }
 }
 
 #[event]
 fn gg_thrown(ctx: &mut Ctx, ev: events::EventGrenadeThrown) -> Result<()> {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let Some(p) = ev.userid() else { return Ok(()) };
     let held: Vec<String> = p.data().get(K_HELD).unwrap_or_default();
     let thrown = ev.weapon();
     if let Some(item) = held.iter().find(|h| weapons::is_grenade(h) && weapons::same(h, &thrown)) {
-        let secs = config::get(ctx).nade_refill_secs.max(0.05);
-        ctx.schedule_in(Duration::from_secs_f32(secs), "gg_refill", &(p.slot, item.clone(), load(ctx).number))?;
+        let secs = csrs::time::delay(config::get(ctx).nade_refill_secs, 0.05);
+        ctx.schedule_in(secs, "refill_grenade", &(p.slot, item.clone(), load(ctx).number))?;
     }
     Ok(())
 }
 
 /// The grenade level's grenade comes back after a throw.
 #[handler]
-fn gg_refill(ctx: &mut Ctx, req: (i32, String, u32)) {
+fn refill_grenade(ctx: &mut Ctx, req: (i32, String, u32)) {
     let (slot, item, number) = req;
     let g = load(ctx);
     let p = Player::from_slot(slot);
     let held: Vec<String> = p.data().get(K_HELD).unwrap_or_default();
-    if g.active && g.number == number && held.contains(&item) {
+    if modes::is_on(ctx) && g.number == number && held.contains(&item) {
         weapons::give_item(p, &item);
     }
 }
 
 #[event]
 fn gg_pickup(ctx: &mut Ctx, ev: events::EventItemPickup) -> Result<()> {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let Some(p) = ev.userid() else { return Ok(()) };
@@ -486,25 +472,25 @@ fn gg_pickup(ctx: &mut Ctx, ev: events::EventItemPickup) -> Result<()> {
     // differently can't loop).
     let last = p.data().get::<f32>(K_EQUIPPED_AT).unwrap_or(-10.0);
     if ctx.curtime() - last >= 0.5 {
-        ctx.schedule_in(Duration::from_millis(50), "gg_equip", &(p.slot, load(ctx).number))?;
+        ctx.schedule_in(Duration::from_millis(50), "equip_level", &(p.slot, load(ctx).number))?;
     }
     Ok(())
 }
 
 #[on_take_damage]
 fn gg_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
-    if !active(ctx) || dmg.victim.classname() != "player" {
+    if !modes::is_on(ctx) {
         return HookResult::Continue;
     }
     match dmg.victim_player() {
-        Some(p) if life::protected(p, ctx.curtime()) => HookResult::Handled,
+        Some(p) if respawn::protected(ctx, p) => HookResult::Handled,
         _ => HookResult::Continue,
     }
 }
 
 /// Drop, buy, autobuy and rebuy do nothing while GunGame is on.
 fn blocked(ctx: &Ctx, drop: bool) -> HookResult {
-    if !active(ctx) || ctx.caller().player().is_none() {
+    if !modes::is_on(ctx) || ctx.caller().player().is_none() {
         return HookResult::Continue;
     }
     if drop && !config::get(ctx).block_drop {
@@ -548,7 +534,7 @@ fn gg_disconnect(ctx: &mut Ctx, p: Player) {
     if g.players.remove(&p.slot).is_some() {
         g.leader = leader_of(&g).filter(|l| *l != p.slot);
         save(ctx, &g);
-        if g.active {
+        if modes::is_on(ctx) {
             ui::draw_all(ctx);
         }
     }
@@ -560,7 +546,7 @@ mod tests {
 
     #[test]
     fn loadouts() {
-        let s = Settings::default();
+        let s = Settings { armor: "helmet".into(), always_knife: true, ..Settings::default() };
         let lad = ladder::parse(&["ak47", "hegrenade", "knife", "knifegg"], 1, 1).0;
         assert_eq!(items_for(&s, &lad[0]), vec!["item_assaultsuit", "weapon_knife", "weapon_ak47"]);
         assert_eq!(items_for(&s, &lad[2]), vec!["item_assaultsuit", "weapon_knife"]);

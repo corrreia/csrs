@@ -2,19 +2,18 @@
 //! triggers or admin zones), stopping them when something would cheat the
 //! clock, records and their announcements, jump stats, noblock.
 
-use std::sync::Mutex;
-
 use csrs::prelude::*;
 use csrs::schema::{CCSPlayerPawn, MoveType_t};
-use csrs::timer::game::{self as pawns, Spot};
+use csrs::timer::course::{self, Course, CourseCache};
+use csrs::pawns::{self, Spot};
 use csrs::timer::jumps::{Jump, JumpKind, Params};
 use csrs::timer::records::Submitted;
-use csrs::timer::zones::{self, NamePatterns, Track, ZoneKind};
-use csrs::timer::{self, Effect, Finish, MapZones, Phase, Records, Time, ZoneEvent, format};
+use csrs::timer::zones::{NamePatterns, Track, ZoneKind};
+use csrs::timer::{self, Effect, Finish, Phase, Time, ZoneEvent, format};
 
 use crate::config::{self, Settings};
 use crate::player::{self, StartPos};
-use crate::util::{self, announce, announce_except, course_name, tell};
+use crate::util::{self, course_name};
 
 pub fn now(ctx: &Ctx) -> i64 {
     ctx.tick() as i64
@@ -67,58 +66,46 @@ impl RunKind {
 }
 
 // ---------------------------------------------------------------------------
-// This map: its zones (zones/<map>.toml + the map's buttons and triggers) and records
+// This map's course: its zones (zones/<map>.toml + the map's buttons and
+// triggers), records and drawn-zone tracker
 // ---------------------------------------------------------------------------
 
-pub struct World {
-    pub zones: MapZones,
-    pub records: Records,
+static COURSE: CourseCache = CourseCache::new();
+
+/// Runs `f` on this map's course (loaded the first time); `f` must not call
+/// `course` again.
+pub fn course<R>(ctx: &Ctx, f: impl FnOnce(&mut Course) -> R) -> R {
+    COURSE.with(ctx, |ctx| Course::load(ctx, NamePatterns::default(), true), f)
 }
 
-/// A cache, rebuilt after a hot reload or a map change from the zone file and the store.
-static WORLD: Mutex<Option<World>> = Mutex::new(None);
-
-/// Re-reads this map's zone file and forgets the loaded records.
-pub fn refresh_zones(ctx: &Ctx) {
-    let map = ctx.map_name();
-    let zones = MapZones::load(&ctx.files(), &map, NamePatterns::default(), true);
-    if let Some(e) = &zones.error {
-        warn!("kz: {}: {e}", zones::ZoneFile::path(&map));
-    }
-    *WORLD.lock().unwrap_or_else(|p| p.into_inner()) = Some(World { zones, records: Records::new(&map) });
-}
-
-/// Runs `f` on this map's zones and records (loaded the first time).
-pub fn world<R>(ctx: &Ctx, f: impl FnOnce(&mut World) -> R) -> R {
-    if WORLD.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
-        refresh_zones(ctx);
-    }
-    let mut w = WORLD.lock().unwrap_or_else(|p| p.into_inner());
-    f(w.as_mut().expect("loaded above"))
+/// Forgets this map's course: the zone file is read again when next used.
+pub fn refresh_zones() {
+    COURSE.reset();
 }
 
 /// Writes the zone file after an admin edit.
-pub fn save_zones(ctx: &Ctx, z: &mut MapZones) -> Result<()> {
-    z.refresh();
-    z.save(&ctx.files(), &format!("KZ zones of {} (!kzzone)", z.map))
-}
-
-/// The drawn zones a player at `pos` stands in.
-fn boxes_at(ctx: &Ctx, pos: Vector) -> Vec<ZoneKind> {
-    world(ctx, |w| if w.zones.boxes.is_empty() { Vec::new() } else { w.zones.boxes_at(pos) })
+pub fn save_zones(ctx: &Ctx, c: &mut Course) -> Result<()> {
+    let header = format!("KZ zones of {} (!kzzone)", c.map());
+    c.save_zones(ctx, &header)
 }
 
 /// The zone the map entity `name` is (a timer button or trigger).
 pub fn entity_kind(ctx: &Ctx, name: &str) -> Option<ZoneKind> {
-    world(ctx, |w| w.zones.entity_kind(name))
+    course(ctx, |c| c.zones.entity_kind(name))
 }
 
 /// Where `!r` puts a player without a start of their own: the file's saved
 /// start, else the floor of the drawn start box.
 pub fn start_spot(ctx: &Ctx, track: Track) -> Option<(Vector, Option<Vector>)> {
-    world(ctx, |w| w.zones.spot(ZoneKind::Start(track)))
+    course(ctx, |c| c.zones.spot(ZoneKind::Start(track)))
 }
 
+/// Forgets which drawn zones a player was in (death, teleport, leaving).
+pub fn forget_zones(ctx: &Ctx, p: Player) {
+    if csrs::modes::is_on(ctx) {
+        course(ctx, |c| c.tracker.forget(p.slot));
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Starting, stopping, finishing
@@ -133,7 +120,7 @@ fn here_is_start(p: Player, track: Track) {
 /// A zone event for a player: a button pressed, a trigger or drawn box
 /// entered or left. Starts, restarts and finishes their run.
 pub fn zone_event(ctx: &Ctx, p: Player, ev: ZoneEvent) {
-    if !util::active(ctx) || p.is_bot() {
+    if !csrs::modes::is_on(ctx) || p.is_bot() {
         return;
     }
     let mut run = player::run(p);
@@ -142,7 +129,7 @@ pub fn zone_event(ctx: &Ctx, p: Player, ev: ZoneEvent) {
         let Some(pawn) = pawns::live_pawn(p) else { return };
         if pawns::is_noclip(pawn) {
             if run.phase == Phase::InStart || matches!(ev, ZoneEvent::Press(_)) {
-                tell(ctx, p, "msg_no_start_noclip", &[]);
+                ctx.tell(p, "msg_no_start_noclip", &[]);
             }
             run.reset();
             player::set_run(p, &run);
@@ -163,7 +150,7 @@ pub fn zone_event(ctx: &Ctx, p: Player, ev: ZoneEvent) {
             }
             player::set_pause_spot(p, None);
             let key = if track == Track::Main { "msg_timer_started" } else { "msg_timer_started_bonus" };
-            tell(ctx, p, key, &[("course", &course_name(ctx, Some(p), track))]);
+            ctx.tell(p, key, &[("course", &course_name(ctx, Some(p), track))]);
         }
         Some(Effect::Finished(f)) => finish(ctx, p, &f),
         _ => {}
@@ -185,7 +172,7 @@ pub fn stop_timer(ctx: &Ctx, p: Player, why: Option<&str>) -> bool {
         }
     }
     if let Some(key) = why {
-        tell(ctx, p, key, &[]);
+        ctx.tell(p, key, &[]);
     }
     true
 }
@@ -193,19 +180,10 @@ pub fn stop_timer(ctx: &Ctx, p: Player, why: Option<&str>) -> bool {
 /// Puts a finished run on its board (a PRO run also on the TP board when that
 /// is the overall one). Results: its own board, then the TP board for a PRO run.
 fn submit(ctx: &Ctx, f: &Finish, p: Player, kind: RunKind, cfg: &Settings) -> (Option<Submitted>, Option<Submitted>) {
-    let store = ctx.store();
-    let entry = Time::from_finish(f, p.steamid(), &p.name(), timer::unix_now());
     let max = cfg.max_records_per_board;
-    world(ctx, |w| {
-        let mut put = |style: &str| match w.records.submit(&store, f.track, style, entry.clone(), max) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                warn!("kz: couldn't save the times of {}: {}", w.records.map(), e.message());
-                None
-            }
-        };
-        let own = put(kind.key());
-        let tp = (kind == RunKind::Pro && cfg.tp_board_includes_pro).then(|| put(RunKind::Tp.key())).flatten();
+    course(ctx, |c| {
+        let own = c.submit(ctx, p, f, kind.key(), max);
+        let tp = (kind == RunKind::Pro && cfg.tp_board_includes_pro).then(|| c.submit(ctx, p, f, RunKind::Tp.key(), max)).flatten();
         (own, tp)
     })
 }
@@ -222,29 +200,29 @@ pub fn finish(ctx: &Ctx, p: Player, f: &Finish) {
     let name = p.name();
     let base = [("name", name.clone()), ("time", time_s.clone()), ("kind", kind.label().to_string()), ("tps", f.teleports.to_string()), ("cps", f.saves.to_string())];
     // Everyone reads the course name in their own language.
-    for q in ctx.players().filter(|q| !q.is_bot()) {
+    let key = if kind == RunKind::Pro { "msg_finished_pro" } else { "msg_finished_tp" };
+    ctx.announce_with(None, |q| {
         let mut a = base.to_vec();
         a.push(("course", course_name(ctx, Some(q), track)));
-        let key = if kind == RunKind::Pro { "msg_finished_pro" } else { "msg_finished_tp" };
-        q.print_chat(ctx.t(Some(q), key, &util::args(&a)));
-    }
+        ctx.t(Some(q), key, &util::args(&a))
+    });
 
     let Some(own) = own else { return };
     let rank = [("rank", own.rank.to_string()), ("total", own.total.to_string())];
     if own.new_record {
         let prev = own.previous_record.as_ref();
-        for q in ctx.players().filter(|q| !q.is_bot()) {
+        ctx.announce_with(None, |q| {
             let mut a = base.to_vec();
             a.push(("course", course_name(ctx, Some(q), track)));
             match prev {
                 Some(r) => {
                     a.push(("diff", format::diff(f.ms, r.ms, 2)));
                     a.push(("holder", r.name.clone()));
-                    q.print_chat(ctx.t(Some(q), "msg_record_beaten", &util::args(&a)));
+                    ctx.t(Some(q), "msg_record_beaten", &util::args(&a))
                 }
-                None => q.print_chat(ctx.t(Some(q), "msg_record_first", &util::args(&a))),
+                None => ctx.t(Some(q), "msg_record_first", &util::args(&a)),
             }
-        }
+        });
         if cfg.publish_records {
             publish_record(ctx, &map, track, kind, p, f, prev);
         }
@@ -258,15 +236,11 @@ pub fn finish(ctx: &Ctx, p: Player, f: &Finish) {
             }
             None => "msg_pb_first",
         };
-        if cfg.announce_pbs {
-            announce(ctx, key, &util::args(&a));
-        } else {
-            tell(ctx, p, key, &util::args(&a));
-        }
+        course::announce_or_tell(ctx, p, cfg.announce_pbs, |q| ctx.t(Some(q), key, &util::args(&a)));
     } else if let Some(prev) = own.previous_pb {
         let mut a = vec![("diff", format::diff(f.ms, prev, 2)), ("pb", time(prev))];
         a.extend(rank.iter().cloned());
-        tell(ctx, p, "msg_pb_missed", &util::args(&a));
+        ctx.tell(p, "msg_pb_missed", &util::args(&a));
     }
     // A PRO run can also be the fastest run overall.
     if let Some(tp) = &tp
@@ -274,7 +248,7 @@ pub fn finish(ctx: &Ctx, p: Player, f: &Finish) {
     {
         // (Not for the very first time on the map: that is the record already announced.)
         if tp.previous_record.is_some() {
-            announce(ctx, "msg_record_overall_too", &util::args(&base));
+            ctx.announce("msg_record_overall_too", &util::args(&base));
         }
         if cfg.publish_records {
             publish_record(ctx, &map, track, RunKind::Tp, p, f, tp.previous_record.as_ref());
@@ -301,9 +275,7 @@ fn publish_record(ctx: &Ctx, map: &str, track: Track, kind: RunKind, p: Player, 
             "time": time(r.ms),
         })),
     });
-    if let Err(e) = ctx.events().publish("record", &body) {
-        warn!("kz: couldn't publish the record: {}", e.message());
-    }
+    course::publish_record(ctx, &body);
 }
 
 // ---------------------------------------------------------------------------
@@ -324,14 +296,10 @@ pub fn tick_player(ctx: &Ctx, p: Player, pawn: CCSPlayerPawn, cfg: &Settings, no
     if pawns::is_noclip(pawn) && player::running(p).is_some() {
         stop_timer(ctx, p, Some("msg_stopped_noclip"));
     }
-    if let Some(s) = pawns::sample(pawn, now) {
+    if let Some(s) = timer::game::sample(pawn, now) {
         let params = Params { min_jump_speed: 100.0, bhop_ticks: cfg.bhop_ticks as i64, offset: cfg.jump_distance_offset };
         out.jump = tr.jumps.sample(s, params);
-        let inside = boxes_at(ctx, s.pos);
-        if inside != tr.zones {
-            out.zones = zones::changes(&tr.zones, &inside);
-            tr.zones = inside;
-        }
+        out.zones = course(ctx, |c| c.box_events(p.slot, Some(s.pos)));
     }
     tr.hud_wait -= 1;
     if tr.hud_wait <= 0 {
@@ -363,9 +331,9 @@ pub fn report_jump(ctx: &Ctx, p: Player, j: &Jump, cfg: &Settings) {
         ("max", format!("{:.0}", j.max)),
     ];
     if cfg.jump_announce_distance > 0.0 && j.distance >= cfg.jump_announce_distance && j.kind == JumpKind::LongJump {
-        announce_except(ctx, Some(p), "jump_announce", &util::args(&a));
+        ctx.announce_except(p, "jump_announce", &util::args(&a));
     }
-    tell(ctx, p, "jump_result", &util::args(&a));
+    ctx.tell(p, "jump_result", &util::args(&a));
 }
 
 // ---------------------------------------------------------------------------
@@ -416,18 +384,17 @@ mod tests {
         assert_eq!(RunKind::parse("TP"), Some(RunKind::Tp));
         assert_eq!(RunKind::parse("pro"), Some(RunKind::Pro));
         assert_eq!(RunKind::parse("x"), None);
-        assert_eq!(time(62_500), "1:02.50");
     }
 
     #[test]
     fn reportable_jumps() {
-        let cfg = Settings::default();
+        let cfg = Settings { jump_min_distance: 230.0, jump_max_height_diff: 2.0, jump_max_air_secs: 1.5, hud_interval_ms: 100, ..Settings::default() };
         let j = Jump { kind: JumpKind::LongJump, distance: 250.0, pre: 270.0, max: 290.0, height: 0.0, air_ticks: 45 };
         assert!(jump_reportable(&j, &cfg));
         assert!(!jump_reportable(&Jump { distance: 200.0, ..j }, &cfg), "too short");
         assert!(!jump_reportable(&Jump { height: 40.0, ..j }, &cfg), "landed on a block");
         assert!(!jump_reportable(&Jump { air_ticks: 200, ..j }, &cfg), "a drop");
         assert_eq!(hud_interval_ticks(&cfg), 6);
-        assert_eq!(hud_interval_ticks(&Settings { hud_interval_ms: 0, ..Settings::default() }), 1);
+        assert_eq!(hud_interval_ticks(&Settings { hud_interval_ms: 0, ..cfg }), 1);
     }
 }

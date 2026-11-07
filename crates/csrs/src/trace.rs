@@ -31,7 +31,6 @@ pub const MASK_SHOT_HULL: u64 = 0x1C3001;
 pub const MASK_SHOT_BRUSHONLY: u64 = 0x101001;
 pub const MASK_SOLID_BRUSHONLY: u64 = 0x3001;
 
-/// A trace result.
 #[derive(Debug, Clone, Copy)]
 pub struct Hit {
     pub start: Vector,

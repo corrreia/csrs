@@ -19,22 +19,29 @@ extension can't take the server or the supervisor down.
 With the `csrs-ext` crate (`crates/csrs-ext`):
 
 ```rust
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct Config {
+    prefix: String,
+}
+
 fn main() {
-    let client = csrs_ext::Client::from_env().expect("started by the supervisor");
-    let err = client.run(&["server.crashed", "match.ended"], |event| {
-        csrs_ext::log(&format!("{}: {}", event.kind, event.body));
+    let (client, cfg): (csrs_ext::Client, Config) = csrs_ext::start();
+    csrs_ext::stop(client.run(&["server.crashed", "match.ended"], |event| {
+        csrs_ext::log(&format!("{}{}: {}", cfg.prefix, event.kind, event.body));
         Ok(()) // Err(..) = tried again a few times, then skipped
-    });
-    csrs_ext::log(&format!("stopped: {err}"));
+    }));
 }
 ```
 
 The types passed to `run` are the extension's default: what the admin lists
-in `events` for it in csrs.toml (and the config key `types`) wins.
+in `events` for it in csrs.toml wins (`from_start = true` there: a first run
+starts from the oldest event the supervisor keeps).
 
 `run` reconnects by itself and continues after the last event it handled
 (stored in the extension's state folder), so every event is delivered at
 least once. `csrs_ext::summary::describe(&event)` gives a title, text,
-fields and severity for every event type, so notifiers say the same thing.
+fields and severity for every event type csrs publishes (and the body of
+those plugins publish), so notifiers say the same thing.
 Other languages: `GET /api/events?since=<seq>&types=<globs>` is a plain
 server-sent events stream (see the crate docs).

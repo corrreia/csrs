@@ -1,6 +1,6 @@
 # The host's own words: the !menu hub and the generated pages behind it.
 # To change them or add a language, put a file with the same keys in
-# addons/csrs/configs/lang/<language>.toml (pt.toml, de.toml, ... or the
+# configs/lang/<language>.toml in the instance folder (pt.toml, de.toml, ... or the
 # game's name for it: portuguese.toml). Missing keys fall back to English.
 menu = "Menu"
 section_play = "Play"
@@ -14,7 +14,7 @@ commands_sub = "Everything you can do here"
 hud = "On-screen UI"
 hud_sub = "Turn off (chat menus)"
 empty_tab = "Nothing here for you yet."
-bind_hint = "Bind it to a key: bind n cr_menu"
+bind_hint = "Bind it to a key: bind n {command}"
 nothing = "Nothing here for you."
 also_commands = "Everything here is also a chat and console command."
 count_one = "{n} command"
@@ -56,11 +56,27 @@ notice_when_empty = "{what} when the server is empty: {reason}"
 restart_cancelled = "The planned restart was called off ({reason})."
 minutes = "{n} min"
 seconds = "{n} s"
-mode_busy = "{mode} is in progress and can't be stopped now."
 mode_replace_title = "Stop {mode}?"
-mode_replace_text = "{mode} is running. Stop it and switch to {this}?"
 mode_replace_button = "Stop {mode} and switch"
-mode_again = "Run {command} again within 15 seconds to do it."
 mode_again_api = "Send \"replace\": true to do it."
-mode_replaced_by = "{this} is starting"
-mode_stop_failed = "{mode} didn't stop."
+
+# Chat menus (the keys are the numbers).
+menu_back = "Back"
+menu_next = "Next"
+menu_exit = "Exit"
+# Picking players by side, and a command in the chat list of a group.
+team_ct = "CT"
+team_t = "T"
+chat_command = "[csrs] {usage} — {title}"
+# Running an action that can't run.
+action_unknown = "{plugin} has no action '{action}'"
+action_failed = "'{action}' failed (see the server log)"
+
+# The host's own commands.
+help = "[csrs] commands (console: {console}, chat: {chat}):"
+hud_on = "[csrs] On-screen UI on. Type {command} to turn it off."
+hud_off = "[csrs] On-screen UI off: plugins use chat menus for you. Type {command} to turn it back on."
+ui_version = "[csrs] The server expects UI addon {build}. Your game's copy is shown at the left edge of the screen for {seconds} seconds; no code there, or another one, means an older copy: quit CS2, restart Steam, start CS2."
+restart_asked = "[csrs] Restart asked for ({when}): {reason}"
+restart_queued = "[csrs] The supervisor isn't linked right now; the request is sent when it is back."
+restart_unsupervised = "[csrs] Not started by the supervisor: nobody to restart the server."

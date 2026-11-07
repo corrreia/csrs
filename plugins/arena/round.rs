@@ -3,9 +3,12 @@
 //! time), ending the round when every arena is decided, and the results
 //! (ladder, ratings, the arena 1 champion).
 
+use csrs::gamerules::{game_rules, in_warmup};
+use csrs::modes;
 use csrs::prelude::*;
-use csrs::schema::{CCSGameRules, CCSGameRulesProxy};
+use csrs::rng::Rng;
 use csrs::spawns;
+use csrs::teams::{is_slot_key, player_by_key, stable_key};
 use csrs::weapons::{self, Category, Loadout};
 
 use crate::arenas;
@@ -37,7 +40,6 @@ pub struct Fight {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    pub active: bool,
     /// Ranked players, arena 1 first.
     pub ladder: Vec<Pid>,
     /// This round's arenas (index 0 = arena 1).
@@ -63,38 +65,19 @@ pub fn save(ctx: &Ctx, st: &State) {
     }
 }
 
-pub fn active(ctx: &Ctx) -> bool {
-    load(ctx).active
-}
-
-// ---------------------------------------------------------------------------
-// Players
-// ---------------------------------------------------------------------------
-
-const BOT_BASE: u64 = u64::MAX - 64;
-
-/// A player's ladder id: SteamID64, or a per-slot id for bots.
-pub fn pid(p: Player) -> Pid {
-    match p.steamid() {
-        0 => BOT_BASE + p.slot as u64,
-        s => s,
+/// Ends the round `delay` seconds from now (`end_round`).
+fn end_round_in(ctx: &Ctx, delay: f32, round: u32) {
+    if let Err(e) = ctx.schedule_in_map(csrs::time::delay(delay, 0.0), "end_round", &round) {
+        error!("arena: the round won't end by itself: {}", e.message());
     }
 }
 
-pub fn is_bot_pid(id: Pid) -> bool {
-    id >= BOT_BASE
-}
-
-pub fn player_of(ctx: &Ctx, id: Pid) -> Option<Player> {
-    ctx.players().find(|p| pid(*p) == id)
-}
+// ---------------------------------------------------------------------------
+// Players (by `teams::stable_key`: the SteamID, or one per slot for bots)
+// ---------------------------------------------------------------------------
 
 pub fn name_of(ctx: &Ctx, id: Pid) -> String {
-    player_of(ctx, id).map(|p| p.name()).unwrap_or_else(|| "?".into())
-}
-
-fn on_team(p: Player) -> bool {
-    matches!(p.team(), Team::Terrorist | Team::CounterTerrorist)
+    player_by_key(ctx, id).map(|p| p.name()).unwrap_or_else(|| "?".into())
 }
 
 fn is_queued(p: Player) -> bool {
@@ -103,24 +86,7 @@ fn is_queued(p: Player) -> bool {
 
 /// Who takes part: everyone on T or CT, and those sitting out on our account.
 pub fn participants(ctx: &Ctx, with_bots: bool) -> Vec<Player> {
-    ctx.players().filter(|p| (on_team(*p) || is_queued(*p)) && (with_bots || !p.is_bot())).collect()
-}
-
-/// Text in a player's language.
-pub fn t(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(Some(p), key, args)
-}
-
-pub fn tell(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) {
-    if p.is_connected() && !p.is_bot() {
-        p.print_chat(t(ctx, p, key, args));
-    }
-}
-
-pub fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        p.print_chat(t(ctx, p, key, args));
-    }
+    ctx.players().filter(|p| (p.team().is_playing() || is_queued(*p)) && (with_bots || !p.is_bot())).collect()
 }
 
 /// Moves a player to a team, marking the move as ours (see `on_player_team`).
@@ -132,8 +98,7 @@ pub fn move_to(p: Player, team: Team) {
         return;
     }
     let _ = p.data().set(D_MOVING, &(team as u8));
-    let playing = |t: Team| matches!(t, Team::Terrorist | Team::CounterTerrorist);
-    if playing(from) && playing(team) {
+    if from.is_playing() && team.is_playing() {
         p.switch_team(team);
     } else if let Some(c) = p.controller() {
         c.change_team(team);
@@ -159,7 +124,7 @@ fn prefs_key(steamid: u64) -> String {
 }
 
 pub fn prefs(ctx: &Ctx, id: Pid) -> Prefs {
-    if is_bot_pid(id) {
+    if is_slot_key(id) {
         return Prefs::default();
     }
     ctx.store().get(&prefs_key(id)).unwrap_or_default()
@@ -197,17 +162,14 @@ pub fn loadout_for(cfg: &Settings, p: &Prefs, kind: RoundType) -> Loadout {
     Loadout { primary: primary.map(Into::into), secondary: pistol.then(|| pistol_of(cfg, p).into()), armor: cfg.armor_for(kind), ..Loadout::default() }
 }
 
-pub fn type_name(ctx: &Ctx, p: Player, kind: RoundType) -> String {
-    t(ctx, p, &format!("type_{}", kind.as_str()), &[])
+/// A round type's name in `reader`'s language (the server's for the console).
+pub fn type_name(ctx: &Ctx, reader: Option<Player>, kind: RoundType) -> String {
+    ctx.t(reader, &format!("type_{}", kind.as_str()), &[])
 }
 
 // ---------------------------------------------------------------------------
 // Planning the next round
 // ---------------------------------------------------------------------------
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
 
 /// Players sorted by rating, best first (the ladder when the mode starts).
 pub fn by_rating(ctx: &Ctx, ids: &[Pid]) -> Vec<Pid> {
@@ -232,20 +194,19 @@ pub fn plan_next(ctx: &Ctx, st: &mut State, cfg: &Settings) {
         ctx.server_command(format!("bot_quota {}", u8::from(want_bot)));
     }
     // Bots play when they are wanted, or when someone else put them there.
-    let present: Vec<Pid> = participants(ctx, !bots_for_odd || want_bot).into_iter().map(pid).collect();
+    let present: Vec<Pid> = participants(ctx, !bots_for_odd || want_bot).into_iter().map(stable_key).collect();
     st.ladder = ladder::sync(&st.ladder, &present);
     let (pairs, waiting) = ladder::pair(&st.ladder, map.arenas.len());
     let allowed = cfg.allowed_types();
-    let seed = now_ms();
+    let mut rng = Rng::from_time();
     st.fights = pairs
         .iter()
-        .enumerate()
-        .map(|(i, &(a, b))| {
+        .map(|&(a, b)| {
             let (ta, tb) = (types_of(cfg, &prefs(ctx, a)), types_of(cfg, &prefs(ctx, b)));
             // A bot takes whatever its opponent likes.
-            let ta = if is_bot_pid(a) { tb.clone() } else { ta };
-            let tb = if is_bot_pid(b) { ta.clone() } else { tb };
-            let kind = ladder::pick_type(&ta, &tb, &allowed, cfg.fallback_type(), seed.wrapping_add(i as u64 * 7919));
+            let ta = if is_slot_key(a) { tb.clone() } else { ta };
+            let tb = if is_slot_key(b) { ta.clone() } else { tb };
+            let kind = ladder::pick_type(&ta, &tb, &allowed, cfg.fallback_type(), &mut rng);
             Fight { a, b, kind, winner: None, decided: false, rated: false }
         })
         .collect();
@@ -259,27 +220,27 @@ pub fn plan_next(ctx: &Ctx, st: &mut State, cfg: &Settings) {
     }
     for f in &st.fights {
         for (id, team) in [(f.a, Team::Terrorist), (f.b, Team::CounterTerrorist)] {
-            if let Some(p) = player_of(ctx, id) {
+            if let Some(p) = player_by_key(ctx, id) {
                 let _ = p.data().set(D_QUEUED, &false);
                 move_to(p, team);
             }
         }
     }
     for id in &st.waiting {
-        if let Some(p) = player_of(ctx, *id) {
+        if let Some(p) = player_by_key(ctx, *id) {
             if p.is_bot() {
                 continue;
             }
             let _ = p.data().set(D_QUEUED, &true);
             move_to(p, Team::Spectator);
-            tell(ctx, p, "you_wait", &[]);
+            ctx.tell(p, "you_wait", &[]);
         }
     }
 }
 
 /// Where a fight's players are, if they are still on the server.
 fn fight_players(ctx: &Ctx, f: &Fight) -> (Option<Player>, Option<Player>) {
-    (player_of(ctx, f.a), player_of(ctx, f.b))
+    (player_by_key(ctx, f.a), player_by_key(ctx, f.b))
 }
 
 // ---------------------------------------------------------------------------
@@ -307,11 +268,11 @@ fn decide(ctx: &Ctx, st: &mut State, i: usize, winner: Option<Pid>, rated: bool)
         let Some(me) = me else { continue };
         let other_name = name_of(ctx, other);
         let key = match winner {
-            Some(w) if w == pid(me) => "you_won",
+            Some(w) if w == stable_key(me) => "you_won",
             Some(_) => "you_lost",
             None => "you_draw",
         };
-        tell(ctx, me, key, &[("arena", &n), ("name", &other_name)]);
+        ctx.tell(me, key, &[("arena", &n), ("name", &other_name)]);
     }
 }
 
@@ -321,7 +282,7 @@ fn check_end(ctx: &Ctx, st: &mut State, cfg: &Settings) {
         return;
     }
     st.ending = true;
-    let _ = ctx.schedule_in_map(Duration::from_secs_f32(cfg.round_end_delay_secs.max(0.0)), "arena_end_round", &st.round);
+    end_round_in(ctx, cfg.round_end_delay_secs, st.round);
 }
 
 /// Ends the round now: win conditions back on and the round clock run out, so
@@ -335,33 +296,25 @@ fn force_end(ctx: &Ctx) -> bool {
     true
 }
 
-fn game_rules(ctx: &Ctx) -> Option<CCSGameRules> {
-    let proxy = ctx.entities_by_class("cs_gamerules").into_iter().next()?;
-    // SAFETY: "cs_gamerules" entities are CCSGameRulesProxy.
-    unsafe { CCSGameRulesProxy::from_entity(proxy) }.game_rules()
-}
-
-fn in_warmup(ctx: &Ctx) -> bool {
-    game_rules(ctx).is_some_and(|r| r.warmup_period())
-}
-
 #[handler]
-fn arena_end_round(ctx: &mut Ctx, round: u32) {
+fn end_round(ctx: &mut Ctx, round: u32) {
     let st = load(ctx);
-    if !st.active || !st.running || st.round != round {
+    if !modes::is_on(ctx) || !st.running || st.round != round {
         return;
     }
     let cfg = config::get(ctx);
     force_end(ctx);
-    let _ = ctx.schedule_in_map(Duration::from_secs_f32(cfg.force_end_fallback_secs.max(0.5)), "arena_force_check", &round);
+    if let Err(e) = ctx.schedule_in_map(csrs::time::delay(cfg.force_end_fallback_secs, 0.5), "force_end_check", &round) {
+        error!("arena: nothing will end the round if the clock doesn't: {}", e.message());
+    }
 }
 
 /// The round didn't end by its clock: slay whoever is left (the game ends a
 /// round when a side has nobody alive).
 #[handler]
-fn arena_force_check(ctx: &mut Ctx, round: u32) {
+fn force_end_check(ctx: &mut Ctx, round: u32) {
     let st = load(ctx);
-    if !st.active || !st.running || st.round != round {
+    if !modes::is_on(ctx) || !st.running || st.round != round {
         return;
     }
     warn!("arena: the round didn't end by time; slaying the players left");
@@ -373,9 +326,9 @@ fn arena_force_check(ctx: &mut Ctx, round: u32) {
 
 /// An arena ran out of time: whoever has more health left wins it.
 #[handler]
-fn arena_timeout(ctx: &mut Ctx, round: u32) {
+fn round_time_over(ctx: &mut Ctx, round: u32) {
     let mut st = load(ctx);
-    if !st.active || !st.running || st.round != round {
+    if !modes::is_on(ctx) || !st.running || st.round != round {
         return;
     }
     let cfg = config::get(ctx);
@@ -388,7 +341,7 @@ fn arena_timeout(ctx: &mut Ctx, round: u32) {
         let hp = |p: Option<Player>| p.filter(|p| p.is_alive()).map(|p| p.health()).unwrap_or(0);
         let winner = ladder::timeout_winner(hp(pa), hp(pb)).map(|w| if w == 0 { f.a } else { f.b });
         for p in [pa, pb].into_iter().flatten() {
-            tell(ctx, p, "time_up", &[]);
+            ctx.tell(p, "time_up", &[]);
         }
         decide(ctx, &mut st, i, winner, true);
     }
@@ -409,7 +362,7 @@ pub fn finalize(ctx: &Ctx, st: &mut State, cfg: &Settings) {
     let pairs: Vec<(Pid, Pid)> = st.fights.iter().map(|f| (f.a, f.b)).collect();
     let winners: Vec<Option<Pid>> = st.fights.iter().map(|f| f.winner).collect();
     for (i, f) in st.fights.iter().enumerate() {
-        let (bot_a, bot_b) = (is_bot_pid(f.a), is_bot_pid(f.b));
+        let (bot_a, bot_b) = (is_slot_key(f.a), is_slot_key(f.b));
         if !f.rated || (bot_a && bot_b) || ((bot_a || bot_b) && !cfg.rate_bot_rounds) {
             continue;
         }
@@ -424,8 +377,8 @@ pub fn finalize(ctx: &Ctx, st: &mut State, cfg: &Settings) {
     {
         st.champion = Some(w);
         let name = name_of(ctx, w);
-        announce(ctx, "champion", &[("name", &name)]);
-        if cfg.publish_champion && !is_bot_pid(w) {
+        ctx.announce("champion", &[("name", &name)]);
+        if cfg.publish_champion && !is_slot_key(w) {
             #[derive(Serialize)]
             struct Champion<'a> {
                 steamid: String,
@@ -450,21 +403,21 @@ pub fn finalize(ctx: &Ctx, st: &mut State, cfg: &Settings) {
 
 /// Puts a spawned player in their arena with the round's weapons.
 #[handler]
-fn arena_place(ctx: &mut Ctx, slot: i32) {
+fn place_spawned(ctx: &mut Ctx, slot: i32) {
     let st = load(ctx);
-    if !st.active {
+    if !modes::is_on(ctx) {
         return;
     }
     let Some(p) = ctx.player(slot) else { return };
     if !p.is_alive() || in_warmup(ctx) {
         return;
     }
-    let id = pid(p);
+    let id = stable_key(p);
     let cfg = config::get(ctx);
     let Some(i) = st.fights.iter().position(|f| f.a == id || f.b == id) else {
         // Not in this round (joined late): out of the way until the next one.
         p.slay();
-        tell(ctx, p, "next_round", &[]);
+        ctx.tell(p, "next_round", &[]);
         return;
     };
     let f = &st.fights[i];
@@ -480,8 +433,8 @@ fn arena_place(ctx: &mut Ctx, slot: i32) {
     let pr = if p.is_bot() { prefs(ctx, if ct { f.a } else { f.b }) } else { pr };
     weapons::give(p, &loadout_for(&cfg, &pr, f.kind));
     let other = name_of(ctx, if ct { f.a } else { f.b });
-    let kind = type_name(ctx, p, f.kind);
-    tell(ctx, p, "your_arena", &[("arena", &(i + 1).to_string()), ("total", &st.fights.len().to_string()), ("name", &other), ("type", &kind)]);
+    let kind = type_name(ctx, Some(p), f.kind);
+    ctx.tell(p, "your_arena", &[("arena", &(i + 1).to_string()), ("total", &st.fights.len().to_string()), ("name", &other), ("type", &kind)]);
     show_info_to(ctx, &[p], &st, &cfg);
 }
 
@@ -501,31 +454,31 @@ fn show_info(ctx: &Ctx, p: Player, st: &State, cfg: &Settings) {
     if !cfg.ui_info || p.is_bot() || !ui::enabled(p) {
         return;
     }
-    let id = pid(p);
+    let id = stable_key(p);
     let rec = ratings::standing(ctx, id);
-    let mut info = Info::new(t(ctx, p, "ui_info_title", &[])).accent(Accent::Gold);
+    let mut info = Info::new(ctx.t(Some(p), "ui_info_title", &[])).accent(Accent::Gold);
     match st.fights.iter().position(|f| f.a == id || f.b == id) {
         Some(i) => {
             let f = &st.fights[i];
             let other = name_of(ctx, if f.a == id { f.b } else { f.a });
             info = info
-                .line(t(ctx, p, "ui_info_arena", &[]), format!("{} / {}", i + 1, st.fights.len()))
-                .line(t(ctx, p, "ui_info_opponent", &[]), other)
-                .line(t(ctx, p, "ui_info_type", &[]), type_name(ctx, p, f.kind));
+                .line(ctx.t(Some(p), "ui_info_arena", &[]), format!("{} / {}", i + 1, st.fights.len()))
+                .line(ctx.t(Some(p), "ui_info_opponent", &[]), other)
+                .line(ctx.t(Some(p), "ui_info_type", &[]), type_name(ctx, Some(p), f.kind));
             if f.decided {
                 let (key, tone) = match f.winner {
                     Some(w) if w == id => ("ui_info_won", Tone::Good),
                     Some(_) => ("ui_info_lost", Tone::Bad),
                     None => ("ui_info_draw", Tone::Warn),
                 };
-                info = info.line_tone(t(ctx, p, "ui_info_result", &[]), t(ctx, p, key, &[]), Some(tone));
+                info = info.line_tone(ctx.t(Some(p), "ui_info_result", &[]), ctx.t(Some(p), key, &[]), Some(tone));
             }
         }
-        None => info = info.line(t(ctx, p, "ui_info_arena", &[]), t(ctx, p, "ui_info_waiting", &[])),
+        None => info = info.line(ctx.t(Some(p), "ui_info_arena", &[]), ctx.t(Some(p), "ui_info_waiting", &[])),
     }
     info = info
-        .line(t(ctx, p, "ui_info_rating", &[]), rec.rating.to_string())
-        .line(t(ctx, p, "ui_info_record", &[]), format!("{}-{}", rec.wins, rec.losses));
+        .line(ctx.t(Some(p), "ui_info_rating", &[]), rec.rating.to_string())
+        .line(ctx.t(Some(p), "ui_info_record", &[]), format!("{}-{}", rec.wins, rec.losses));
     info.show(p);
 }
 
@@ -534,7 +487,7 @@ pub fn refresh_info(ctx: &Ctx, st: &State, cfg: &Settings) {
         .players()
         .filter(|p| !p.is_bot())
         .filter(|p| {
-            let id = pid(*p);
+            let id = stable_key(*p);
             st.fights.iter().any(|f| f.a == id || f.b == id) || st.waiting.contains(&id)
         })
         .collect();
@@ -554,7 +507,7 @@ pub fn clear_info(ctx: &Ctx) {
 #[event]
 fn on_round_start(ctx: &mut Ctx, _ev: events::EventRoundStart) {
     let mut st = load(ctx);
-    if !st.active {
+    if !modes::is_on(ctx) {
         return;
     }
     let cfg = config::get(ctx);
@@ -583,60 +536,59 @@ fn on_round_start(ctx: &mut Ctx, _ev: events::EventRoundStart) {
     }
     check_end(ctx, &mut st, &cfg);
     save(ctx, &st);
-    let waiting: Vec<Player> = st.waiting.iter().filter_map(|id| player_of(ctx, *id)).collect();
+    let waiting: Vec<Player> = st.waiting.iter().filter_map(|id| player_by_key(ctx, *id)).collect();
     show_info_to(ctx, &waiting, &st, &cfg);
 }
 
 #[event]
 fn on_freeze_end(ctx: &mut Ctx, _ev: events::EventRoundFreezeEnd) -> Result<()> {
     let st = load(ctx);
-    if !st.active || !st.running {
+    if !modes::is_on(ctx) || !st.running {
         return Ok(());
     }
     let cfg = config::get(ctx);
     if cfg.round_time_secs > 0 {
-        ctx.schedule_in_map(Duration::from_secs(cfg.round_time_secs as u64), "arena_timeout", &st.round)?;
+        ctx.schedule_in_map(Duration::from_secs(cfg.round_time_secs as u64), "round_time_over", &st.round)?;
     }
     Ok(())
 }
 
 #[event]
 fn on_player_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
-    if !active(ctx) {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let Some(p) = ev.userid() else { return Ok(()) };
-    // After the game has given its default weapons.
-    ctx.schedule_in_map(Duration::from_millis(50), "arena_place", &p.slot)?;
+    ctx.schedule_in_map(csrs::respawn::SETTLE, "place_spawned", &p.slot)?;
     Ok(())
 }
 
 #[event]
 fn on_player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
     let mut st = load(ctx);
-    if !st.active || !st.running {
+    if !modes::is_on(ctx) || !st.running {
         return;
     }
     let Some(victim) = ev.userid() else { return };
-    let id = pid(victim);
+    let id = stable_key(victim);
     let Some(i) = open_fight(&st, id) else { return };
     let f = st.fights[i].clone();
     let other = if f.a == id { f.b } else { f.a };
     // Both dead at once (or the survivor already gone): a draw.
-    let winner = player_of(ctx, other).filter(|p| p.is_alive()).map(|_| other);
+    let winner = player_by_key(ctx, other).filter(|p| p.is_alive()).map(|_| other);
     decide(ctx, &mut st, i, winner, true);
     let cfg = config::get(ctx);
     check_end(ctx, &mut st, &cfg);
     save(ctx, &st);
     let f = st.fights[i].clone();
-    let both: Vec<Player> = [player_of(ctx, f.a), player_of(ctx, f.b)].into_iter().flatten().collect();
+    let both: Vec<Player> = [player_by_key(ctx, f.a), player_by_key(ctx, f.b)].into_iter().flatten().collect();
     show_info_to(ctx, &both, &st, &cfg);
 }
 
 /// Someone left their arena (disconnect, spectators, the other team): the opponent wins.
 fn forfeit(ctx: &Ctx, id: Pid) {
     let mut st = load(ctx);
-    if !st.active || !st.running {
+    if !modes::is_on(ctx) || !st.running {
         return;
     }
     let Some(i) = open_fight(&st, id) else { return };
@@ -650,13 +602,13 @@ fn forfeit(ctx: &Ctx, id: Pid) {
 
 #[on_player_disconnect]
 fn on_disconnect(ctx: &mut Ctx, p: Player) {
-    forfeit(ctx, pid(p));
+    forfeit(ctx, stable_key(p));
 }
 
 #[event]
 fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) {
     let Some(p) = ev.userid() else { return };
-    if ev.disconnect() || !active(ctx) {
+    if ev.disconnect() || !modes::is_on(ctx) {
         return;
     }
     let team = ev.team();
@@ -667,7 +619,7 @@ fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) {
     }
     let _ = p.data().set(D_QUEUED, &false);
     let st = load(ctx);
-    let id = pid(p);
+    let id = stable_key(p);
     if let Some(i) = open_fight(&st, id) {
         let f = &st.fights[i];
         let wanted = if f.a == id { Team::Terrorist as i32 } else { Team::CounterTerrorist as i32 };
@@ -677,13 +629,13 @@ fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) {
         return;
     }
     // Someone joined while nobody can play: end the round so the next one pairs them.
-    if st.running && !st.ending && st.fights.is_empty() && (team == Team::Terrorist as i32 || team == Team::CounterTerrorist as i32) {
+    if st.running && !st.ending && st.fights.is_empty() && Team::from_num(team as u8).is_playing() {
         let cfg = config::get(ctx);
         if participants(ctx, true).len() >= 2 {
             let mut st = st;
             st.ending = true;
             save(ctx, &st);
-            let _ = ctx.schedule_in_map(Duration::from_secs_f32(cfg.round_end_delay_secs.max(0.0)), "arena_end_round", &st.round);
+            end_round_in(ctx, cfg.round_end_delay_secs, st.round);
         }
     }
 }
@@ -691,7 +643,7 @@ fn on_player_team(ctx: &mut Ctx, ev: events::EventPlayerTeam) {
 #[event]
 fn on_round_end(ctx: &mut Ctx, _ev: events::EventRoundEnd) -> Result<()> {
     let mut st = load(ctx);
-    if !st.active {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let cfg = config::get(ctx);
@@ -699,15 +651,15 @@ fn on_round_end(ctx: &mut Ctx, _ev: events::EventRoundEnd) -> Result<()> {
     st.ending = false;
     finalize(ctx, &mut st, &cfg);
     save(ctx, &st);
-    ctx.schedule_in_map(Duration::from_secs_f32(cfg.team_switch_delay_secs.max(0.0)), "arena_plan", &())?;
+    ctx.schedule_in_map(csrs::time::delay(cfg.team_switch_delay_secs, 0.0), "plan_round", &())?;
     Ok(())
 }
 
 /// Between rounds: next round's arenas and teams.
 #[handler]
-fn arena_plan(ctx: &mut Ctx) {
+fn plan_round(ctx: &mut Ctx) {
     let mut st = load(ctx);
-    if !st.active || st.running {
+    if !modes::is_on(ctx) || st.running {
         return;
     }
     let cfg = config::get(ctx);
@@ -721,33 +673,32 @@ mod tests {
 
     #[test]
     fn loadouts_follow_the_round_type() {
-        let cfg = Settings::default();
+        let cfg = Settings {
+            default_rifle: "weapon_famas".into(),
+            default_pistol: "weapon_p250".into(),
+            armor_primary: "kevlar".into(),
+            armor_pistol: "none".into(),
+            ..Settings::default()
+        };
         let mine = Prefs { types: None, rifle: Some("m4a1_silencer".into()), pistol: Some("deagle".into()) };
         let guns = |l: &Loadout| (l.primary.clone(), l.secondary.clone());
         let some = |w: &str| Some(w.to_string());
         let l = loadout_for(&cfg, &mine, RoundType::Rifle);
         assert_eq!(guns(&l), (some("weapon_m4a1_silencer"), some("weapon_deagle")));
         assert!(l.strip && l.knife);
-        assert_eq!(l.armor, weapons::Armor::Helmet);
+        assert_eq!(l.armor, weapons::Armor::Kevlar);
         assert_eq!(guns(&loadout_for(&cfg, &mine, RoundType::Awp)), (some("weapon_awp"), some("weapon_deagle")));
         let pistol = loadout_for(&cfg, &mine, RoundType::Pistol);
         assert_eq!(guns(&pistol), (None, some("weapon_deagle")));
-        assert_eq!(pistol.armor, weapons::Armor::Kevlar);
+        assert_eq!(pistol.armor, weapons::Armor::None);
         let knife = loadout_for(&cfg, &mine, RoundType::Knife);
         assert!(guns(&knife) == (None, None) && knife.knife);
-        let no_pistol = Settings { pistol_with_primary: false, ..Settings::default() };
+        let no_pistol = Settings { pistol_with_primary: false, ..cfg.clone() };
         assert_eq!(guns(&loadout_for(&no_pistol, &mine, RoundType::Rifle)), (some("weapon_m4a1_silencer"), None));
-        // Unknown picks fall back to the server's defaults.
+        // Unknown picks fall back to the server's guns.
         let bad = Prefs { rifle: Some("banana".into()), pistol: Some("knife".into()), ..Prefs::default() };
-        assert_eq!(rifle_of(&cfg, &bad), "weapon_ak47");
-        assert_eq!(pistol_of(&cfg, &bad), "weapon_usp_silencer");
+        assert_eq!(guns(&loadout_for(&cfg, &bad, RoundType::Rifle)), (some("weapon_famas"), some("weapon_p250")));
         assert_eq!(types_of(&cfg, &bad), cfg.default_types());
-    }
-
-    #[test]
-    fn bot_ids() {
-        assert!(is_bot_pid(BOT_BASE + 3));
-        assert!(!is_bot_pid(76561198000000000));
     }
 
     /// Results go into ratings and the ladder; walkovers don't count for ratings.
@@ -756,10 +707,10 @@ mod tests {
         let t = csrs::testing::TestServer::start();
         let duels = ratings::mock_ranks(&t);
         let ps: Vec<Player> = ["A", "B", "C", "D"].iter().map(|n| t.player(n)).collect();
-        let ids: Vec<Pid> = ps.iter().map(|p| pid(*p)).collect();
+        let ids: Vec<Pid> = ps.iter().map(|p| stable_key(*p)).collect();
         t.run(|ctx| {
             let cfg = Settings::default();
-            let mut st = State { active: true, ladder: ids.clone(), ..State::default() };
+            let mut st = State { ladder: ids.clone(), ..State::default() };
             st.fights = vec![
                 Fight { a: ids[0], b: ids[1], kind: RoundType::Rifle, winner: Some(ids[1]), decided: true, rated: true },
                 Fight { a: ids[2], b: ids[3], kind: RoundType::Awp, winner: Some(ids[2]), decided: true, rated: false },

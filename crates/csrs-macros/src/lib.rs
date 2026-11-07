@@ -13,6 +13,8 @@ use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{FnArg, Ident, ItemFn, LitStr, Pat, Token, Type};
 
+use csrs_abi::actions as wire;
+
 enum Arg {
     Name(LitStr),
     Kv(Ident, syn::Lit),
@@ -42,12 +44,16 @@ struct Opts {
     aliases: Vec<String>,
 }
 
-fn parse_opts(attr: TokenStream, allowed: &[&str]) -> syn::Result<Opts> {
+/// `names`: how many leading string literals the macro takes (`entity_output` two).
+fn parse_opts(attr: TokenStream, allowed: &[&str], names: usize) -> syn::Result<Opts> {
     let args = Punctuated::<Arg, Token![,]>::parse_terminated.parse(attr)?;
     let mut o = Opts::default();
     for a in args {
         match a {
             Arg::Name(l) => {
+                if o.name.is_some() as usize + o.extra.len() >= names {
+                    return Err(syn::Error::new(l.span(), "unexpected name"));
+                }
                 if o.name.is_none() {
                     o.name = Some(l.value())
                 } else {
@@ -73,20 +79,23 @@ fn parse_opts(attr: TokenStream, allowed: &[&str]) -> syn::Result<Opts> {
                         syn::Lit::Int(i) => o.min_args = i.base10_parse()?,
                         other => return Err(syn::Error::new_spanned(other, "expected an integer")),
                     },
-                    "who" => {
-                        o.who = match text(&v)?.as_str() {
-                            "any" => 0,
-                            "player" => 1,
-                            "console" => 2,
-                            _ => return Err(syn::Error::new_spanned(&v, "expected \"any\", \"player\" or \"console\"")),
-                        }
-                    }
-                    _ => {}
+                    "who" => o.who = who(&text(&v)?).ok_or_else(|| syn::Error::new_spanned(&v, "expected \"any\", \"player\" or \"console\""))?,
+                    _ => unreachable!("checked against `allowed`"),
                 }
             }
         }
     }
     Ok(o)
+}
+
+/// `who = "..."` as `HandlerDesc::who`.
+fn who(text: &str) -> Option<u32> {
+    match text {
+        "any" => Some(csrs_abi::WHO_ANY),
+        "player" => Some(csrs_abi::WHO_PLAYER),
+        "console" => Some(csrs_abi::WHO_CONSOLE),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -105,15 +114,17 @@ fn typed_event(ty: &Type) -> Option<&Type> {
 }
 
 fn expand(attr: TokenStream, item: TokenStream, kind: &str, allowed: &[&str], mode: ParamMode, default_name: bool) -> TokenStream {
-    let opts = match parse_opts(attr, allowed) {
-        Ok(o) => o,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    let func: ItemFn = match syn::parse(item) {
-        Ok(f) => f,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_fn(&func, &opts, kind, mode, default_name) {
+    let names = if allowed.contains(&"name") { 1 } else { 0 };
+    output(parse_opts(attr, allowed, names).and_then(|opts| expand_item(item, &opts, kind, mode, default_name)))
+}
+
+fn expand_item(item: TokenStream, opts: &Opts, kind: &str, mode: ParamMode, default_name: bool) -> syn::Result<TokenStream2> {
+    let func: ItemFn = syn::parse(item)?;
+    expand_fn(&func, opts, kind, mode, default_name)
+}
+
+fn output(r: syn::Result<TokenStream2>) -> TokenStream {
+    match r {
         Ok(t) => t.into(),
         Err(e) => e.to_compile_error().into(),
     }
@@ -164,9 +175,7 @@ fn expand_fn(func: &ItemFn, opts: &Opts, kind: &str, mode: ParamMode, default_na
             other => (other.clone(), false),
         };
         let build = match mode {
-            ParamMode::FromCall if typed_event(&owned_ty).is_some() => {
-                quote!(<#owned_ty as ::csrs::GameEvent>::from_event(<::csrs::Event as ::csrs::__private::FromCall>::from_call(__raw)?))
-            }
+            // Typed events check that the event is theirs (`__private::typed_event`).
             ParamMode::FromCall => quote!(<#owned_ty as ::csrs::__private::FromCall>::from_call(__raw)?),
             ParamMode::Payload | ParamMode::Export => quote!(::csrs::__private::decode_payload::<#owned_ty>(__raw)?),
         };
@@ -184,17 +193,15 @@ fn expand_fn(func: &ItemFn, opts: &Opts, kind: &str, mode: ParamMode, default_na
         quote!(::csrs::__private::IntoHandlerResult::into_result(#fname(#(#call_args),*)))
     };
 
-    // Command aliases: extra registrations pointing at the same wrapper.
-    let alias_regs = opts.aliases.iter().enumerate().map(|(i, alias)| {
-        let areg = format_ident!("__CSRS_HANDLER_{}_ALIAS{}", fname.to_string().to_uppercase(), i);
+    let registration = |reg: &Ident, name: &TokenStream2| {
         quote! {
             #[doc(hidden)]
             #[allow(non_upper_case_globals)]
             #[::csrs::__private::linkme::distributed_slice(::csrs::__private::HANDLERS)]
             #[linkme(crate = ::csrs::__private::linkme)]
-            static #areg: ::csrs::__private::HandlerReg = ::csrs::__private::HandlerReg {
+            static #reg: ::csrs::__private::HandlerReg = ::csrs::__private::HandlerReg {
                 kind: ::csrs::__private::abi::HandlerKind::#kind_ident,
-                name: #alias,
+                name: #name,
                 permission: #permission,
                 usage: #usage,
                 description: #description,
@@ -203,7 +210,10 @@ fn expand_fn(func: &ItemFn, opts: &Opts, kind: &str, mode: ParamMode, default_na
                 who: #who,
             };
         }
-    });
+    };
+    // Command aliases: extra registrations pointing at the same wrapper.
+    let alias_regs = opts.aliases.iter().enumerate().map(|(i, alias)| registration(&format_ident!("{}_ALIAS{}", reg, i), &quote!(#alias)));
+    let main_reg = registration(&reg, &name_expr);
 
     Ok(quote! {
         #func
@@ -220,20 +230,7 @@ fn expand_fn(func: &ItemFn, opts: &Opts, kind: &str, mode: ParamMode, default_na
             }
         }
 
-        #[doc(hidden)]
-        #[allow(non_upper_case_globals)]
-        #[::csrs::__private::linkme::distributed_slice(::csrs::__private::HANDLERS)]
-        #[linkme(crate = ::csrs::__private::linkme)]
-        static #reg: ::csrs::__private::HandlerReg = ::csrs::__private::HandlerReg {
-            kind: ::csrs::__private::abi::HandlerKind::#kind_ident,
-            name: #name_expr,
-            permission: #permission,
-            usage: #usage,
-            description: #description,
-            func: #wrapper,
-            min_args: #min_args,
-            who: #who,
-        };
+        #main_reg
     })
 }
 
@@ -374,25 +371,16 @@ pub fn on_take_damage(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `fn(ctx: &mut Ctx, out: Output) -> HookResult`; `Handled` blocks the output.
 #[proc_macro_attribute]
 pub fn entity_output(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let mut opts = match parse_opts(attr, &[]) {
-        Ok(o) => o,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    let name = match (opts.name.take(), opts.extra.first()) {
-        (Some(class), Some(output)) => format!("{class}:{output}"),
-        (Some(output), None) if output.contains(':') => output,
-        (Some(output), None) => format!("*:{output}"),
-        _ => "*:*".to_string(),
-    };
-    opts.name = Some(name);
-    let func: ItemFn = match syn::parse(item) {
-        Ok(f) => f,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_fn(&func, &opts, "EntityOutput", ParamMode::FromCall, false) {
-        Ok(t) => t.into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+    output(parse_opts(attr, &[], 2).and_then(|mut opts| {
+        let name = match (opts.name.take(), opts.extra.first()) {
+            (Some(class), Some(output)) => format!("{class}:{output}"),
+            (Some(output), None) if output.contains(':') => output,
+            (Some(output), None) => format!("*:{output}"),
+            _ => "*:*".to_string(),
+        };
+        opts.name = Some(name);
+        expand_item(item, &opts, "EntityOutput", ParamMode::FromCall, false)
+    }))
 }
 
 /// `fn(ctx: &mut Ctx, t: Transmit)` every tick: hide entities per player with
@@ -406,33 +394,41 @@ pub fn on_check_transmit(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// (e.g. custom HUD clicks). Parameter: `ClientMessage`. Return `HookResult::Handled` to drop it.
 #[proc_macro_attribute]
 pub fn on_client_usermessage(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let text = attr.to_string();
-    let name = text.trim().trim_matches('"').to_string();
-    let opts = Opts { name: Some(if name.is_empty() { "*".into() } else { name }), ..Default::default() };
-    let func: ItemFn = match syn::parse(item) {
-        Ok(f) => f,
-        Err(e) => return e.to_compile_error().into(),
+    let name = if attr.is_empty() {
+        Ok(csrs_abi::ANY_NAME.to_string())
+    } else {
+        syn::parse::<syn::Lit>(attr).and_then(|lit| match &lit {
+            syn::Lit::Int(i) => Ok(i.base10_digits().to_string()),
+            syn::Lit::Str(s) if s.value() == csrs_abi::ANY_NAME || s.value().parse::<u32>().is_ok() => Ok(s.value()),
+            other => Err(syn::Error::new_spanned(other, "expected a message type number or \"*\"")),
+        })
     };
-    match expand_fn(&func, &opts, "ClientUserMessage", ParamMode::FromCall, false) {
-        Ok(t) => t.into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+    output(name.and_then(|name| expand_item(item, &Opts { name: Some(name), ..Default::default() }, "ClientUserMessage", ParamMode::FromCall, false)))
+}
+
+/// The compile error for options given to a macro that takes none.
+fn no_options(attr: TokenStream, name: &str) -> Option<TokenStream> {
+    (!attr.is_empty()).then(|| syn::Error::new(Span::call_site(), format!("#[{name}] takes no options")).to_compile_error().into())
 }
 
 /// `#[menu_entries] fn entries(ctx: &mut Ctx, p: Player) -> Vec<ui::MenuEntry>`:
 /// the tiles this plugin puts on the `!menu` hub for player `p` (called each time
 /// the hub opens). One per plugin.
 #[proc_macro_attribute]
-pub fn menu_entries(_attr: TokenStream, item: TokenStream) -> TokenStream {
+pub fn menu_entries(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if let Some(e) = no_options(attr, "menu_entries") {
+        return e;
+    }
     let func: ItemFn = match syn::parse(item.clone()) {
         Ok(f) => f,
         Err(e) => return e.to_compile_error().into(),
     };
     let name = &func.sig.ident;
     let wrapper = syn::Ident::new(&format!("__csrs_menu_entries_{name}"), name.span());
+    let export = csrs_abi::ui::MENU_EXPORT;
     let expanded = quote! {
         #func
-        #[::csrs::export(name = "__csrs_menu")]
+        #[::csrs::export(name = #export)]
         fn #wrapper(ctx: &mut ::csrs::Ctx, slot: i32) -> ::csrs::Result<::std::vec::Vec<::csrs::__private::MenuEntrySpec>> {
             Ok(::csrs::ui::__encode_entries(#name(ctx, ::csrs::Player::from_slot(slot))))
         }
@@ -443,16 +439,12 @@ pub fn menu_entries(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `#[on_hud_click]`: a player clicked a `<Button>` of a custom HUD layout.
 /// Parameter: `HudClick` (player, layout entity, button id).
 #[proc_macro_attribute]
-pub fn on_hud_click(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let opts = Opts { name: Some("390".into()), ..Default::default() };
-    let func: ItemFn = match syn::parse(item) {
-        Ok(f) => f,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_fn(&func, &opts, "ClientUserMessage", ParamMode::FromCall, false) {
-        Ok(t) => t.into(),
-        Err(e) => e.to_compile_error().into(),
+pub fn on_hud_click(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if let Some(e) = no_options(attr, "on_hud_click") {
+        return e;
     }
+    let opts = Opts { name: Some(csrs_abi::hud::CLICK_MESSAGE.to_string()), ..Default::default() };
+    output(expand_item(item, &opts, "ClientUserMessage", ParamMode::FromCall, false))
 }
 
 #[proc_macro_attribute]
@@ -502,6 +494,14 @@ fn lit_string(lit: &syn::Lit) -> syn::Result<String> {
     }
 }
 
+fn flag(v: &str, at: &syn::Expr) -> syn::Result<bool> {
+    match v {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(syn::Error::new_spanned(at, "expected true or false")),
+    }
+}
+
 fn parse_action_opts(attr: TokenStream) -> syn::Result<ActionOpts> {
     let metas = Punctuated::<syn::Meta, Token![,]>::parse_terminated.parse(attr)?;
     let mut o = ActionOpts::default();
@@ -526,8 +526,8 @@ fn parse_action_opts(attr: TokenStream) -> syn::Result<ActionOpts> {
                     "aliases" => o.aliases = v,
                     "hidden" => o.hidden = v,
                     "order" => o.order = v.parse().map_err(|_| syn::Error::new_spanned(&nv.value, "order must be an integer"))?,
-                    "danger" => o.danger = v == "true",
-                    "player_only" => o.player_only = v == "true",
+                    "danger" => o.danger = flag(&v, &nv.value)?,
+                    "player_only" => o.player_only = flag(&v, &nv.value)?,
                     _ => return Err(syn::Error::new_spanned(&nv.path, format!("unknown option `{key}`"))),
                 }
             }
@@ -575,20 +575,7 @@ fn parse_param_opts(attrs: &[syn::Attribute]) -> syn::Result<ParamOpts> {
     Ok(o)
 }
 
-/// Last path segment of a type (`Option<Rest>` -> ("Option", Some(inner))).
-fn type_head(ty: &Type) -> (String, Option<Type>) {
-    if let Type::Path(p) = ty
-        && let Some(seg) = p.path.segments.last()
-    {
-        let inner = match &seg.arguments {
-            syn::PathArguments::AngleBracketed(a) => a.args.iter().find_map(|g| if let syn::GenericArgument::Type(t) = g { Some(t.clone()) } else { None }),
-            _ => None,
-        };
-        return (seg.ident.to_string(), inner);
-    }
-    (String::new(), None)
-}
-
+/// The lines of the `///` comments in `attrs`, trimmed.
 fn doc_lines(attrs: &[syn::Attribute]) -> Vec<String> {
     attrs
         .iter()
@@ -610,22 +597,15 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
     let name = opts.name.clone().unwrap_or_else(|| fname.to_string());
     let docs = doc_lines(&func.attrs);
     let summary = opts.summary.clone().unwrap_or_else(|| docs.iter().take_while(|l| !l.is_empty()).cloned().collect::<Vec<_>>().join(" "));
-    let title = opts.title.clone().unwrap_or_else(|| {
-        let s = name.replace('_', " ");
-        let mut c = s.chars();
-        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-    });
+    let title = opts.title.clone().unwrap_or_else(|| csrs_abi::actions::label(&name));
 
-    // Parameters after `ctx`.
     let mut params = Vec::new();
-    let mut usage = name.clone();
     let mut first = true;
     for input in func.sig.inputs.iter_mut() {
         let FnArg::Typed(pt) = input else { return Err(syn::Error::new_spanned(input, "actions are free functions")) };
         if first {
             first = false;
             if let Type::Reference(_) = &*pt.ty {
-                // ctx: &mut Ctx
                 continue;
             }
             return Err(syn::Error::new_spanned(&pt.ty, "the first parameter must be `ctx: &mut Ctx`"));
@@ -636,20 +616,14 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
             Pat::Ident(i) => i.ident.to_string(),
             other => return Err(syn::Error::new_spanned(other, "use a plain name for action parameters")),
         };
-        let ty = (*pt.ty).clone();
-        let (head, inner) = type_head(&ty);
-        let optional = head == "Option" || !popts.default.is_empty();
-        let rest = head == "Rest" || (head == "Option" && inner.as_ref().is_some_and(|t| type_head(t).0 == "Rest"));
-        let shown = if rest { format!("{pname}...") } else { pname.clone() };
-        usage += &if optional { format!(" [{shown}]") } else { format!(" <{shown}>") };
-        params.push((pname, ty, popts));
+        params.push((pname, (*pt.ty).clone(), popts));
     }
 
     let spec_fn = format_ident!("__csrs_action_spec_{}", fname);
     let run_fn = format_ident!("__csrs_action_run_{}", fname);
     let cmd_fn = format_ident!("__csrs_action_cmd_{}", fname);
     let reg = format_ident!("__CSRS_ACTION_{}", fname.to_string().to_uppercase());
-    let param_specs = params.iter().map(|(n, ty, o)| {
+    let param_specs = params.iter().map(|(n, ty, o)| -> syn::Result<TokenStream2> {
         let (t, d, def, ch, pr) = (&o.title, &o.desc, &o.default, &o.choices, &o.presets);
         let min = match o.min {
             Some(v) => quote!(Some(#v)),
@@ -661,31 +635,34 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
         };
         // `choices_from = "fn"` / `presets_from = "fn"`: fn(&Ctx) -> Vec<Choice>, called when
         // this action's spec is asked for (not when actions are listed: that happens on every menu draw).
-        let dynamic = |f: &Option<String>, field: &str| match f {
-            Some(path) => {
-                let path: syn::Path = syn::parse_str(path).unwrap_or_else(|_| syn::parse_str("missing_fn").unwrap());
-                let field = format_ident!("{}", field);
-                quote! {
-                    __p.dynamic = true;
-                    if __complete {
-                        __p.#field = #path(_ctx);
+        let dynamic = |f: &Option<String>, field: &str| -> syn::Result<TokenStream2> {
+            Ok(match f {
+                Some(path) => {
+                    let path: syn::Path = syn::parse_str(path).map_err(|e| syn::Error::new(Span::call_site(), format!("{field}_from = \"{path}\": {e}")))?;
+                    let field = format_ident!("{}", field);
+                    quote! {
+                        __p.dynamic = true;
+                        if __complete {
+                            __p.#field = #path(_ctx);
+                        }
                     }
                 }
-            }
-            None => quote!(),
+                None => quote!(),
+            })
         };
-        let dc = dynamic(&o.choices_from, "choices");
-        let dp = dynamic(&o.presets_from, "presets");
+        let dc = dynamic(&o.choices_from, "choices")?;
+        let dp = dynamic(&o.presets_from, "presets")?;
         let fix_kind = if o.choices_from.is_some() { quote!(__p.kind = ::csrs::action::kind::CHOICE.into();) } else { quote!() };
-        quote!({
+        Ok(quote!({
             #[allow(unused_mut)]
             let mut __p = ::csrs::action::param::<#ty>(#n, #t, #d, #def, #ch, #pr, #min, #max);
             #dc
             #dp
             #fix_kind
             __p
-        })
+        }))
     });
+    let param_specs = param_specs.collect::<syn::Result<Vec<_>>>()?;
     let arg_idents: Vec<Ident> = (0..params.len()).map(|i| format_ident!("__a{}", i)).collect();
     let arg_parses = params.iter().enumerate().map(|(i, (_, ty, _))| {
         let id = &arg_idents[i];
@@ -698,7 +675,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
     });
     let aliases: Vec<String> = opts.aliases.split(',').map(str::trim).filter(|a| !a.is_empty()).map(str::to_string).collect();
     let hidden: Vec<String> = opts.hidden.split(',').map(str::trim).filter(|a| !a.is_empty()).map(str::to_string).collect();
-    let kind = if view { "view" } else { "action" };
+    let kind = if view { wire::KIND_VIEW } else { wire::KIND_ACTION };
     let (group, permission, image, confirm, danger, order, player_only) =
         (&opts.group, &opts.permission, &opts.image, &opts.confirm, opts.danger, opts.order, opts.player_only);
     let close = opts.close;
@@ -707,26 +684,30 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
     let when = match &opts.when {
         Some(path) => {
             let path: syn::Path = syn::parse_str(path)?;
-            quote!(if !#path(_ctx) { __s.hidden.push("ui".into()); __s.hidden.push("api".into()); })
+            let (ui, api) = (wire::SURFACE_UI, wire::SURFACE_API);
+            quote!(if !#path(_ctx) { __s.hidden.push(#ui.into()); __s.hidden.push(#api.into()); })
         }
         None => quote!(),
     };
 
-    let command = if hidden.iter().any(|h| h == "chat") && hidden.iter().any(|h| h == "console") {
+    let hidden_on = |surface: &str| hidden.iter().any(|h| h == surface);
+    let command = if hidden_on(wire::SURFACE_CHAT) && hidden_on(wire::SURFACE_CONSOLE) {
         quote!()
     } else {
         // One command serves chat and console: `who` keeps it to the one not hidden.
-        let who = if player_only || hidden.iter().any(|h| h == "console") {
+        let who = if player_only || hidden_on(wire::SURFACE_CONSOLE) {
             "player"
-        } else if hidden.iter().any(|h| h == "chat") {
+        } else if hidden_on(wire::SURFACE_CHAT) {
             "console"
         } else {
             "any"
         };
         let alias_list = aliases.join(",");
+        // Never empty, so the command's usage is never shown: every surface
+        // shows `ActionSpec::usage`, from the parameter types.
         let description = if summary.is_empty() { title.clone() } else { summary.clone() };
         quote! {
-            #[::csrs::command(#name, permission = #permission, usage = #usage, description = #description, aliases = #alias_list, who = #who)]
+            #[::csrs::command(#name, permission = #permission, description = #description, aliases = #alias_list, who = #who)]
             #[doc(hidden)]
             fn #cmd_fn(ctx: &mut ::csrs::Ctx, args: ::csrs::Args) -> ::csrs::CmdResult {
                 ::csrs::action::run_command(ctx, #name, &args)
@@ -784,7 +765,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
 
 /// One declaration, every surface. `fn(ctx: &mut Ctx, params...) -> impl Into<Outcome>`:
 ///
-/// ```ignore
+/// ```text
 /// /// Kick a player.
 /// #[action(group = "players", permission = "admin.kick", image = "i-votekick", confirm = "Kick {target}?", danger)]
 /// fn kick(ctx: &mut Ctx, target: Player, #[param(presets = "AFK,Toxic")] reason: Option<Rest>) -> Outcome { ... }
@@ -797,7 +778,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
 /// (default: the doc comment), `group`, `permission`, `image`, `confirm`,
 /// `danger`, `aliases = "a,b"`, `hidden = "ui,api,chat,console"`, `order`,
 /// `player_only`, `close` (in the UI, close the window after success: teleports,
-/// spawns), `when = "fn"` (`fn(&Ctx) -> bool`: shown in the UI/API only
+/// spawns), `mode` (it starts a game mode: see `csrs::modes`), `when = "fn"` (`fn(&Ctx) -> bool`: shown in the UI/API only
 /// while true, e.g. a feature switched off in config). Parameter options (`#[param(...)]`): `title`, `desc`,
 /// `default`, `choices = "a,b"`, `presets = "a,b"`, `min`, `max`,
 /// `choices_from = "fn"` / `presets_from = "fn"` (`fn(&Ctx) -> Vec<Choice>`,
@@ -832,29 +813,18 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 pub fn derive_config(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
     let name = &input.ident;
-    fn doc_of(attrs: &[syn::Attribute]) -> String {
-        attrs
-            .iter()
-            .filter(|a| a.path().is_ident("doc"))
-            .filter_map(|a| match &a.meta {
-                syn::Meta::NameValue(nv) => match &nv.value {
-                    syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value().trim().to_string()),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-    /// `#[serde(rename = "x")]`, or `#[config(secret)]`.
-    fn attr_flag(attrs: &[syn::Attribute], outer: &str, inner: &str) -> syn::Result<Option<Option<String>>> {
+    let doc_of = |attrs: &[syn::Attribute]| doc_lines(attrs).join("\n");
+    /// `#[outer(inner)]` / `#[outer(inner = "x")]` (`#[serde(rename = "x")]`,
+    /// `#[config(secret)]`): `Some(value)` if present. With `strict`, other
+    /// options in `#[outer(...)]` are errors (ours); without, they are skipped (serde's).
+    fn attr_flag(attrs: &[syn::Attribute], outer: &str, inner: &str, strict: bool) -> syn::Result<Option<Option<String>>> {
         let mut found = None;
         for a in attrs.iter().filter(|a| a.path().is_ident(outer)) {
             a.parse_nested_meta(|m| {
                 if m.path.is_ident(inner) {
                     found = Some(if m.input.peek(Token![=]) { Some(m.value()?.parse::<LitStr>()?.value()) } else { None });
-                } else if outer == "config" {
-                    return Err(m.error("unknown option; expected #[config(secret)]"));
+                } else if strict {
+                    return Err(m.error(format!("unknown option; expected #[{outer}({inner})]")));
                 } else if m.input.peek(Token![=]) {
                     let _: syn::Expr = m.value()?.parse()?;
                 } else if m.input.peek(syn::token::Paren) {
@@ -890,11 +860,11 @@ pub fn derive_config(input: TokenStream) -> TokenStream {
     let mut infos = Vec::new();
     for f in &named.named {
         let ident = f.ident.as_ref().map(|i| i.to_string().trim_start_matches("r#").to_string()).unwrap_or_default();
-        let rename = match attr_flag(&f.attrs, "serde", "rename") {
+        let rename = match attr_flag(&f.attrs, "serde", "rename", false) {
             Ok(r) => r.flatten(),
             Err(e) => return e.to_compile_error().into(),
         };
-        let secret = match attr_flag(&f.attrs, "config", "secret") {
+        let secret = match attr_flag(&f.attrs, "config", "secret", true) {
             Ok(s) => s.is_some(),
             Err(e) => return e.to_compile_error().into(),
         };
@@ -937,8 +907,8 @@ pub fn derive_config(input: TokenStream) -> TokenStream {
 /// with `ctx.config::<T>()`.
 #[proc_macro_attribute]
 pub fn on_config_change(attr: TokenStream, item: TokenStream) -> TokenStream {
-    if !attr.is_empty() {
-        return syn::Error::new(Span::call_site(), "#[on_config_change] takes no options").to_compile_error().into();
+    if let Some(e) = no_options(attr, "on_config_change") {
+        return e;
     }
     let mut func: ItemFn = match syn::parse(item) {
         Ok(f) => f,
@@ -946,9 +916,6 @@ pub fn on_config_change(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     // Settings read earlier in this tick are stale now.
     func.block.stmts.insert(0, syn::parse_quote!(::csrs::__private::settings_changed();));
-    let opts = Opts { name: Some(format!("{}_{}", "__csrs_on_config_change", func.sig.ident)), ..Default::default() };
-    match expand_fn(&func, &opts, "Named", ParamMode::Payload, true) {
-        Ok(t) => t.into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+    let opts = Opts { name: Some(format!("{}_{}", csrs_abi::settings::CONFIG_CHANGE_PREFIX, func.sig.ident)), ..Default::default() };
+    output(expand_fn(&func, &opts, "Named", ParamMode::Payload, true))
 }

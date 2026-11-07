@@ -6,6 +6,7 @@
 //! ranked list: positions 0 and 1 play in arena 1 (the top), 2 and 3 in arena
 //! 2, and so on; whoever doesn't fit waits.
 
+use csrs::rng::Rng;
 use serde::{Deserialize, Serialize};
 
 pub type Pid = u64;
@@ -113,13 +114,10 @@ pub fn advance(pairs: &[(Pid, Pid)], winners: &[Option<Pid>], waiting: &[Pid]) -
 }
 
 /// The round type of an arena: one both players accept and the server
-/// allows, picked with `seed`; `fallback` when they share none.
-pub fn pick_type(a: &[RoundType], b: &[RoundType], allowed: &[RoundType], fallback: RoundType, seed: u64) -> RoundType {
+/// allows, picked at random; `fallback` when they share none.
+pub fn pick_type(a: &[RoundType], b: &[RoundType], allowed: &[RoundType], fallback: RoundType, rng: &mut Rng) -> RoundType {
     let common: Vec<RoundType> = RoundType::ALL.iter().copied().filter(|t| a.contains(t) && b.contains(t) && allowed.contains(t)).collect();
-    if common.is_empty() {
-        return fallback;
-    }
-    common[(mix(seed) % common.len() as u64) as usize]
+    rng.pick(&common).copied().unwrap_or(fallback)
 }
 
 /// Who wins an arena that ran out of time: more health left (index 0 = the
@@ -130,14 +128,6 @@ pub fn timeout_winner(hp_a: i32, hp_b: i32) -> Option<usize> {
         std::cmp::Ordering::Less => Some(1),
         std::cmp::Ordering::Equal => None,
     }
-}
-
-/// A well-spread number from a seed (splitmix64).
-pub fn mix(seed: u64) -> u64 {
-    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
 }
 
 #[cfg(test)]
@@ -197,9 +187,10 @@ mod tests {
     #[test]
     fn a_full_ladder_keeps_everyone() {
         let mut ladder: Vec<Pid> = (1..=9).collect();
-        for round in 0..20u64 {
+        let mut rng = Rng::new(7);
+        for _ in 0..20 {
             let (pairs, waiting) = pair(&ladder, 3);
-            let winners: Vec<Option<Pid>> = pairs.iter().enumerate().map(|(i, p)| Some(if mix(round * 7 + i as u64) % 2 == 0 { p.0 } else { p.1 })).collect();
+            let winners: Vec<Option<Pid>> = pairs.iter().map(|p| Some(if rng.chance(50) { p.0 } else { p.1 })).collect();
             ladder = advance(&pairs, &winners, &waiting);
             let mut sorted = ladder.clone();
             sorted.sort();
@@ -229,13 +220,14 @@ mod tests {
         }
         // Only what both accept and the server allows.
         for seed in 0..50 {
-            let t = pick_type(&[Rifle, Awp, Knife], &[Awp, Knife, Pistol], &[Rifle, Pistol, Awp], Rifle, seed);
+            let t = pick_type(&[Rifle, Awp, Knife], &[Awp, Knife, Pistol], &[Rifle, Pistol, Awp], Rifle, &mut Rng::new(seed));
             assert_eq!(t, Awp);
         }
-        assert_eq!(pick_type(&[Awp], &[Knife], &RoundType::ALL, Rifle, 3), Rifle);
-        assert_eq!(pick_type(&[Knife], &[Knife], &[Rifle], Pistol, 3), Pistol);
+        let rng = &mut Rng::new(3);
+        assert_eq!(pick_type(&[Awp], &[Knife], &RoundType::ALL, Rifle, rng), Rifle);
+        assert_eq!(pick_type(&[Knife], &[Knife], &[Rifle], Pistol, rng), Pistol);
         // Both shared types come up.
-        let seen: std::collections::BTreeSet<RoundType> = (0..64).map(|s| pick_type(&RoundType::ALL, &[Pistol, Awp], &RoundType::ALL, Rifle, s)).collect();
+        let seen: std::collections::BTreeSet<RoundType> = (0..64).map(|_| pick_type(&RoundType::ALL, &[Pistol, Awp], &RoundType::ALL, Rifle, rng)).collect();
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec![Pistol, Awp]);
     }
 

@@ -7,32 +7,52 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use csrs_gamedata::{PreparedFile, Source};
 
 use crate::home::Home;
 
-/// Every gamedata file: the package's and each plugin's.
-pub fn files(home: &Home) -> Vec<PathBuf> {
-    let mut v = vec![home.csrs_current().join("addons/csrs/gamedata/gamedata.json")];
-    if let Ok(rd) = std::fs::read_dir(home.plugins()) {
-        let mut more: Vec<PathBuf> = rd.flatten().map(|e| e.path().join("gamedata.json")).filter(|p| p.is_file()).collect();
-        more.sort();
-        v.extend(more);
-    }
-    v.into_iter().filter(|p| p.is_file()).collect()
+/// One preparation at a time (before a start, after a plugin's gamedata
+/// changed, the recheck): each compares the file before and after.
+static PREPARING: Mutex<()> = Mutex::new(());
+
+/// Every gamedata file, labelled: the package's and each folder plugin's.
+pub fn files(home: &Home) -> Vec<(String, PathBuf)> {
+    let mut v = vec![(csrs_gamedata::CORE_LABEL.to_string(), csrs_ipc::layout::package::gamedata(&home.csrs_current()))];
+    let mut plugins: Vec<(String, PathBuf)> = csrs_build::plugin::discover(&home.plugins()).unwrap_or_else(|e| {
+        crate::util::log("warn", &format!("plugins: {e}"));
+        Default::default()
+    }).into_iter().map(|(key, (dir, _))| (key, dir.join(csrs_abi::manifest::folder::GAMEDATA))).collect();
+    plugins.sort();
+    v.extend(plugins);
+    v.into_iter().filter(|(_, p)| p.is_file()).collect()
 }
 
-/// Checks and prepares; returns (report lines, problems).
+/// Checks and prepares; returns (report lines, problems). Runs on job
+/// threads: it scans the game's libraries and may download the feeds.
 pub fn prepare(home: &Home) -> (Vec<String>, u32) {
+    let _one = PREPARING.lock().unwrap_or_else(|p| p.into_inner());
+    prepare_now(home, &home.cache().join(csrs_gamedata::PREPARED_FILE))
+}
+
+/// [`prepare`] for a report only (`csrs server check`): the result the core
+/// reads, and that [`recheck`] compares with, is left alone.
+pub fn prepare_report(home: &Home) -> (Vec<String>, u32) {
+    let scratch = home.cache().join(format!("{}.check-{}", csrs_gamedata::PREPARED_FILE, std::process::id()));
+    let r = prepare_now(home, &scratch);
+    let _ = std::fs::remove_file(&scratch);
+    r
+}
+
+fn prepare_now(home: &Home, cache: &std::path::Path) -> (Vec<String>, u32) {
     let files = files(home);
     if files.is_empty() {
         return (vec!["gamedata: no gamedata files (is a csrs package installed?)".into()], 1);
     }
     // The same build id the core computes from its own location.
     let build = csrs_gamedata::build_id(&home.game());
-    let cache = home.cache().join(csrs_gamedata::PREPARED_FILE);
-    let p = csrs_gamedata::prepare(&home.game(), &files, &home.cfg.gamedata.feed, &cache, &build);
+    let p = csrs_gamedata::prepare(&home.game(), &files, &home.cfg.gamedata.feed, cache, &build);
     let mut lines = vec![format!("gamedata (CS2 build {build}, {} file(s)):", files.len())];
     lines.extend(p.text().lines().map(|l| format!("  {l}")));
     (lines, p.missing as u32)
@@ -42,7 +62,7 @@ pub fn prepare(home: &Home) -> (Vec<String>, u32) {
 pub fn stale(home: &Home) -> bool {
     let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let Some(prepared) = modified(&home.cache().join(csrs_gamedata::PREPARED_FILE)) else { return true };
-    files(home).iter().any(|f| modified(f).is_some_and(|t| t > prepared))
+    files(home).iter().any(|(_, f)| modified(f).is_some_and(|t| t > prepared))
 }
 
 /// The last prepared result has signatures nothing could fix.
@@ -50,12 +70,13 @@ pub fn has_missing(home: &Home) -> bool {
     PreparedFile::load(&home.cache().join(csrs_gamedata::PREPARED_FILE)).is_some_and(|p| p.files.values().any(|f| f.signatures.values().any(|s| s.source == Source::Missing)))
 }
 
-/// Prepares again; returns the files (`core` or a plugin's folder name) that
+/// Prepares again; returns the files (`csrs_gamedata::CORE_LABEL` or a plugin's key) that
 /// got fixes they didn't have, and the report lines.
 pub fn recheck(home: &Home) -> (Vec<String>, Vec<String>) {
+    let _one = PREPARING.lock().unwrap_or_else(|p| p.into_inner());
     let path = home.cache().join(csrs_gamedata::PREPARED_FILE);
     let before = PreparedFile::load(&path);
-    let (lines, _) = prepare(home);
+    let (lines, _) = prepare_now(home, &path);
     (newly_fixed(before.as_ref(), PreparedFile::load(&path).as_ref()), lines)
 }
 
@@ -71,6 +92,45 @@ fn newly_fixed(before: Option<&PreparedFile>, after: Option<&PreparedFile>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The core's file and each folder plugin's, labelled as the core reads
+    /// them (a plugin named `gamedata` is a plugin); not a folder that isn't a plugin.
+    #[test]
+    fn files_are_labelled_by_plugin() {
+        let h = crate::home::temp_home("gdfiles");
+        let gd = csrs_ipc::layout::package::gamedata(&h.csrs_current());
+        std::fs::create_dir_all(gd.parent().unwrap()).unwrap();
+        std::fs::write(&gd, "{}").unwrap();
+        for dir in ["gamedata", "inventory", "disabled/old", "notes"] {
+            std::fs::create_dir_all(h.plugins().join(dir)).unwrap();
+            std::fs::write(h.plugins().join(dir).join(csrs_abi::manifest::folder::GAMEDATA), "{}").unwrap();
+        }
+        for dir in ["gamedata", "inventory", "disabled/old"] {
+            std::fs::write(h.plugins().join(dir).join("plugin.rs"), "").unwrap();
+        }
+        let labels: Vec<String> = files(&h).into_iter().map(|(l, _)| l).collect();
+        assert_eq!(labels, [csrs_gamedata::CORE_LABEL, "gamedata", "inventory"]);
+        std::fs::remove_dir_all(&h.root).ok();
+    }
+
+    /// `csrs server check` under a running supervisor: the prepared result
+    /// the core reads and `recheck` compares with stays as it was.
+    #[test]
+    fn a_report_leaves_the_prepared_file_alone() {
+        let mut h = crate::home::temp_home("gdreport");
+        h.cfg.gamedata.feed = String::new();
+        let gd = csrs_ipc::layout::package::gamedata(&h.csrs_current());
+        std::fs::create_dir_all(gd.parent().unwrap()).unwrap();
+        std::fs::write(&gd, "{}").unwrap();
+        let prepared = h.cache().join(csrs_gamedata::PREPARED_FILE);
+        std::fs::create_dir_all(h.cache()).unwrap();
+        std::fs::write(&prepared, "before").unwrap();
+        let (lines, _) = prepare_report(&h);
+        assert!(lines[0].starts_with("gamedata"), "{lines:?}");
+        assert_eq!(std::fs::read_to_string(&prepared).unwrap(), "before");
+        assert_eq!(std::fs::read_dir(h.cache()).unwrap().count(), 1, "no scratch file left");
+        std::fs::remove_dir_all(&h.root).ok();
+    }
 
     #[test]
     fn only_files_with_new_fixes_count() {

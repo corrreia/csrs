@@ -1,6 +1,7 @@
 //! Events in words: a title, a line of text, fields and how serious it is.
 //! Shared by the notifiers (Discord, ntfy, webhooks) so they say the same thing.
 
+use csrs_ipc::{StartReason, When};
 use serde_json::Value;
 
 use crate::Event;
@@ -40,16 +41,22 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Readable start reasons (`server.started`'s `reason`).
-fn reason_words(r: &str) -> &str {
-    match r {
-        "fresh" => "first start",
-        "planned" => "planned restart",
-        "crash" => "after a crash",
-        "hang" => "after it froze",
-        "update" => "after a CS2 update",
-        "upgrade" => "after an upgrade",
-        other => other,
+/// The event types worth telling an admin about by default (notifiers).
+pub const NOTABLE: &[&str] = {
+    use csrs_ipc::event::kind::*;
+    &[SERVER_CRASHED, SERVER_HUNG, SERVER_STARTED, SERVER_NOT_STARTED, CSRS_NOT_LOADED, PLUGIN_QUARANTINED, RESTART_SCHEDULED, UPDATE_AVAILABLE, UPDATE_FINISHED, UPGRADE_FINISHED, UPGRADE_ROLLED_BACK]
+};
+
+/// Readable start reasons (`server.started`'s `reason`: a [`StartReason::name`]).
+fn reason_words(name: &str) -> &str {
+    match StartReason::from_name(name) {
+        StartReason::Fresh => "first start",
+        StartReason::Planned { .. } => "planned restart",
+        StartReason::Crash { .. } => "after a crash",
+        StartReason::Hang { .. } => "after it froze",
+        StartReason::Update { .. } => "after a CS2 update",
+        StartReason::Upgrade { .. } => "after an upgrade",
+        StartReason::Unknown => name,
     }
 }
 
@@ -58,16 +65,7 @@ fn body_fields(body: &Value, max: usize) -> Vec<(String, String)> {
     let Some(map) = body.as_object() else {
         return if body.is_null() { vec![] } else { vec![("body".into(), truncate(&body.to_string(), 300))] };
     };
-    map.iter()
-        .take(max)
-        .map(|(k, v)| {
-            let s = match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            (k.clone(), truncate(&s, 300))
-        })
-        .collect()
+    map.iter().take(max).map(|(k, v)| (k.clone(), truncate(&csrs_ipc::event::show(Some(v)), 300))).collect()
 }
 
 /// At most `max` characters, with an ellipsis.
@@ -82,7 +80,7 @@ pub fn truncate(s: &str, max: usize) -> String {
 
 /// `server.started` after a plain first start (not worth a notification by default).
 pub fn routine_start(e: &Event) -> bool {
-    e.kind == "server.started" && matches!(e.reason(), None | Some("fresh"))
+    e.kind == csrs_ipc::event::kind::SERVER_STARTED && e.reason().is_none_or(|r| r == StartReason::Fresh.name())
 }
 
 /// The event as a plain-text message: the text, then `label: value` lines.
@@ -98,129 +96,137 @@ pub fn plain_text(s: &Summary) -> String {
 }
 
 pub fn describe(e: &Event) -> Summary {
+    use csrs_ipc::event::{self as ev, kind};
     let mut fields: Vec<(String, String)> = Vec::new();
-    let mut add = |k: &str, v: Option<String>| {
-        if let Some(v) = v.filter(|v| !v.is_empty()) {
+    let mut add = |k: &str, v: String| {
+        if !v.is_empty() {
             fields.push((k.to_string(), v));
         }
     };
-    let s = |x: Option<&str>| x.map(str::to_string);
     let (title, text, severity) = match e.kind.as_str() {
-        "server.starting" => {
-            add("reason", s(e.reason()).map(|r| reason_words(&r).to_string()));
+        kind::SERVER_STARTING => {
+            let b: ev::ServerStarting = e.body_as();
+            add("reason", reason_words(&b.reason).to_string());
             ("Server starting".to_string(), String::new(), Severity::Info)
         }
-        "server.started" => {
-            add("map", s(e.map()));
-            add("why", s(e.reason()).map(|r| reason_words(&r).to_string()));
+        kind::SERVER_STARTED => {
+            let b: ev::ServerStarted = e.body_as();
+            add("map", b.map);
+            add("why", reason_words(&b.reason).to_string());
             ("Server is up".to_string(), String::new(), Severity::Ok)
         }
-        "server.stopped" => {
-            add("why", s(e.text("why")));
+        kind::SERVER_STOPPED => {
+            add("why", e.body_as::<ev::ServerStopped>().why);
             ("Server stopped".to_string(), String::new(), Severity::Info)
         }
-        "server.crashed" => {
-            add("signal", s(e.text("signal")));
-            add("plugin", s(e.plugin()));
-            add("uptime", e.number("uptime").filter(|u| *u > 0).map(human_duration));
-            add("report", e.report().map(|r| file_name(r).to_string()));
-            let text = match e.plugin() {
-                Some(p) => format!("It crashed while the plugin '{p}' was running. It is being restarted."),
-                None => "It is being restarted.".to_string(),
-            };
+        kind::SERVER_NOT_STARTED => {
+            add("reason", e.body_as::<ev::Problem>().reason);
+            ("Server didn't start".to_string(), "It stays down until the problem is fixed.".to_string(), Severity::Critical)
+        }
+        kind::SERVER_CRASHED => {
+            let b: ev::ServerCrashed = e.body_as();
+            let text = if b.plugin.is_empty() { "It is being restarted.".to_string() } else { format!("It crashed while the plugin '{}' was running. It is being restarted.", b.plugin) };
+            add("signal", b.signal);
+            add("plugin", b.plugin);
+            add("uptime", if b.uptime > 0 { human_duration(b.uptime) } else { String::new() });
+            add("report", file_name(&b.report).to_string());
             ("Server crashed".to_string(), text, Severity::Critical)
         }
-        "server.hung" => {
-            add("plugin", s(e.plugin()));
-            add("report", e.report().map(|r| file_name(r).to_string()));
+        kind::SERVER_HUNG => {
+            let b: ev::ServerCrashed = e.body_as();
+            add("plugin", b.plugin);
+            add("report", file_name(&b.report).to_string());
             ("Server froze".to_string(), "It stopped running frames and was restarted.".to_string(), Severity::Critical)
         }
-        "csrs.not_loaded" => {
-            add("reason", s(e.reason()));
+        kind::CSRS_NOT_LOADED => {
+            add("reason", e.body_as::<ev::Problem>().reason);
             ("csrs didn't load".to_string(), "The game runs, but without csrs and its plugins.".to_string(), Severity::Critical)
         }
-        "plugin.quarantined" => {
-            let p = e.plugin().unwrap_or("?").to_string();
-            add("report", e.report().map(|r| file_name(r).to_string()));
-            (format!("Plugin quarantined: {p}"), "It crashed the server repeatedly and won't be loaded until an admin releases it.".to_string(), Severity::Warning)
+        kind::PLUGIN_QUARANTINED => {
+            let b: ev::PluginQuarantined = e.body_as();
+            add("report", file_name(&b.report).to_string());
+            (format!("Plugin quarantined: {}", or_unknown(&b.plugin)), "It crashed the server repeatedly and won't be loaded until an admin releases it.".to_string(), Severity::Warning)
         }
-        "restart.scheduled" => {
-            let kind = e.text("kind").unwrap_or("restart");
-            add("reason", s(e.reason()));
-            add("by", s(e.text("by")));
-            add("when", match e.text("when") {
-                Some("empty") => Some("when the server is empty".to_string()),
-                Some("free") => Some("when nothing holds it".to_string()),
-                Some("now") => Some("now".to_string()),
-                other => other.map(str::to_string),
-            });
-            add("at", e.number("at").filter(|a| *a > 0).map(|a| crate::time::rfc3339(a * 1000)));
-            (format!("{} scheduled", capitalize(kind)), String::new(), Severity::Warning)
+        kind::RESTART_SCHEDULED => {
+            let b: ev::RestartScheduled = e.body_as();
+            add("reason", b.reason);
+            add("by", b.by);
+            add("when", When::parse(&b.when).map(|w| w.describe().to_string()).unwrap_or(b.when));
+            add("at", if b.at > 0 { crate::time::rfc3339(b.at * 1000) } else { String::new() });
+            (format!("{} scheduled", capitalize(b.kind.as_str())), String::new(), Severity::Warning)
         }
-        "restart.cancelled" => {
-            add("reason", s(e.reason()));
+        kind::RESTART_CANCELLED => {
+            add("reason", e.body_as::<ev::RestartCancelled>().reason);
             ("Restart cancelled".to_string(), String::new(), Severity::Info)
         }
-        "restart.held" => {
-            add("by", s(e.text("by")));
-            add("reason", s(e.reason()));
+        kind::RESTART_HELD => {
+            let b: ev::RestartHeld = e.body_as();
+            add("by", b.by);
+            add("reason", b.reason);
             ("Restart held".to_string(), String::new(), Severity::Info)
         }
-        "update.available" => {
-            add("from", s(e.text("from")));
-            add("to", s(e.text("to")));
+        kind::UPDATE_AVAILABLE => {
+            let b: ev::Available = e.body_as();
+            add("from", b.from);
+            add("to", b.to);
             ("CS2 update available".to_string(), String::new(), Severity::Warning)
         }
-        "update.finished" => {
-            add("from", s(e.text("from")));
-            add("to", s(e.text("to")));
-            add("report", e.report().map(|r| file_name(r).to_string()));
-            if e.ok() == Some(false) {
-                ("CS2 update: problems".to_string(), "The update finished, but checks failed. See the report.".to_string(), Severity::Critical)
-            } else {
+        kind::UPGRADE_AVAILABLE => {
+            let b: ev::Available = e.body_as();
+            add("from", b.from);
+            add("to", b.to);
+            (format!("New {} version", b.package.as_deref().unwrap_or("csrs")), String::new(), Severity::Info)
+        }
+        kind::UPDATE_FINISHED => {
+            let b: ev::Finished = e.body_as();
+            add("from", b.from);
+            add("to", b.to);
+            add("report", file_name(&b.report).to_string());
+            add("error", b.error.unwrap_or_default());
+            if b.ok {
                 ("CS2 updated".to_string(), String::new(), Severity::Ok)
-            }
-        }
-        "upgrade.finished" => {
-            let p = e.text("package").unwrap_or("package").to_string();
-            add("from", s(e.text("from")));
-            add("to", s(e.text("to")));
-            if e.ok() == Some(false) {
-                (format!("{p} upgrade failed"), String::new(), Severity::Critical)
             } else {
-                (format!("{p} upgraded"), String::new(), Severity::Ok)
+                ("CS2 update: problems".to_string(), "The update finished, but checks failed. See the report.".to_string(), Severity::Critical)
             }
         }
-        "upgrade.rolled_back" => {
-            let p = e.text("package").unwrap_or("package").to_string();
-            add("from", s(e.text("from")));
-            add("back to", s(e.text("to")));
-            add("why", s(e.text("why")));
-            (format!("{p} rolled back"), String::new(), Severity::Critical)
+        kind::UPGRADE_FINISHED => {
+            let b: ev::Finished = e.body_as();
+            let p = b.package.unwrap_or_else(|| "package".into());
+            add("from", b.from);
+            add("to", b.to);
+            if b.ok { (format!("{p} upgraded"), String::new(), Severity::Ok) } else { (format!("{p} upgrade failed"), String::new(), Severity::Critical) }
         }
-        "gamedata.fixed" => {
-            let files: Vec<&str> = e.body["files"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
-            add("files", Some(files.join(", ")));
+        kind::UPGRADE_ROLLED_BACK => {
+            let b: ev::RolledBack = e.body_as();
+            add("from", b.from);
+            add("back to", b.to);
+            add("why", b.why);
+            (format!("{} rolled back", if b.package.is_empty() { "package" } else { &b.package }), String::new(), Severity::Critical)
+        }
+        kind::GAMEDATA_FIXED => {
+            add("files", e.body_as::<ev::GamedataFixed>().files.join(", "));
             ("Signatures fixed from the feeds".to_string(), "Plugins with fixes reload; csrs's own apply at the next restart.".to_string(), Severity::Ok)
         }
-        "backup.created" => {
-            add("path", s(e.text("path")));
+        kind::BACKUP_CREATED => {
+            add("path", e.body_as::<ev::BackupCreated>().path);
             ("Backup made".to_string(), String::new(), Severity::Info)
         }
-        "player.connected" | "player.disconnected" => {
-            let name = e.text("name").unwrap_or("someone").to_string();
-            add("steamid", Some(e.show("steamid")));
-            let verb = if e.kind == "player.connected" { "joined" } else { "left" };
-            (format!("{name} {verb}"), String::new(), Severity::Info)
+        kind::PLAYER_CONNECTED | kind::PLAYER_DISCONNECTED => {
+            let b: ev::Player = e.body_as();
+            add("steamid", e.show("steamid"));
+            let verb = if e.kind == kind::PLAYER_CONNECTED { "joined" } else { "left" };
+            (format!("{} {verb}", if b.name.is_empty() { "someone" } else { &b.name }), String::new(), Severity::Info)
         }
-        "map.started" => (format!("Map: {}", e.map().unwrap_or("?")), String::new(), Severity::Info),
-        "plugin.loaded" => {
-            add("version", s(e.text("version")));
-            (format!("Plugin loaded: {}", e.plugin().unwrap_or("?")), String::new(), Severity::Info)
+        kind::MAP_STARTED => (format!("Map: {}", or_unknown(&e.body_as::<ev::MapStarted>().map)), String::new(), Severity::Info),
+        kind::PLUGIN_LOADED => {
+            let b: ev::PluginLoaded = e.body_as();
+            add("version", b.version);
+            (format!("Plugin loaded: {}", or_unknown(&b.plugin)), String::new(), Severity::Info)
         }
-        "plugin.failed" => {
-            add("error", s(e.text("error")).map(|x| truncate(&x, 900)));
-            (format!("Plugin failed: {}", e.plugin().unwrap_or("?")), String::new(), Severity::Warning)
+        kind::PLUGIN_FAILED => {
+            let b: ev::PluginFailed = e.body_as();
+            add("error", truncate(&b.error, 900));
+            (format!("Plugin failed: {}", or_unknown(&b.plugin)), String::new(), Severity::Warning)
         }
         other => {
             // Published by a plugin (`match.ended`) or unknown: show the body.
@@ -231,6 +237,10 @@ pub fn describe(e: &Event) -> Summary {
         }
     };
     Summary { title, text, severity, fields }
+}
+
+fn or_unknown(s: &str) -> &str {
+    if s.is_empty() { "?" } else { s }
 }
 
 fn capitalize(s: &str) -> String {
@@ -262,7 +272,7 @@ mod tests {
             ("uptime".into(), "1h 1m".into()),
             ("report".into(), "crash-1790000000.txt".into()),
         ]);
-        let s = describe(&ev("server.crashed", json!({"plugin": "none (the core, the game, or a plugin's own thread)"})));
+        let s = describe(&ev("server.crashed", json!({"plugin": ""})));
         assert!(!s.fields.iter().any(|(k, _)| k == "plugin"));
     }
 
@@ -276,7 +286,18 @@ mod tests {
         let s = describe(&ev("restart.scheduled", json!({"kind": "update", "when": "empty", "reason": "CS2 update"})));
         assert_eq!(s.title, "Update scheduled");
         assert!(s.fields.contains(&("when".into(), "when the server is empty".into())));
-        assert_eq!(describe(&ev("server.started", json!({"reason": "crash", "map": "de_dust2"}))).fields[1].1, "after a crash");
+        let started = describe(&ev("server.started", json!({"reason": "crash", "map": "de_dust2"})));
+        assert!(started.fields.contains(&("why".into(), "after a crash".into())), "{:?}", started.fields);
+    }
+
+    /// Every type csrs publishes has its own words, not the generic ones.
+    #[test]
+    fn every_csrs_event_is_described() {
+        for k in csrs_ipc::event::kind::ALL {
+            let (ns, rest) = k.split_once('.').unwrap();
+            let generic = format!("{}: {}", capitalize(ns), rest.replace('_', " "));
+            assert_ne!(describe(&ev(k, json!({}))).title, generic, "{k} has no words of its own");
+        }
     }
 
     #[test]

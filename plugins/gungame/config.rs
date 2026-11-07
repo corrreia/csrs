@@ -133,8 +133,5 @@ impl Settings {
 
 /// The current settings; defaults if the file is broken, so a typo never stops the mode.
 pub fn get(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("gungame: bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
+    ctx.config_or_default()
 }

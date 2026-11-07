@@ -32,7 +32,8 @@ The docs are the reference:
   background threads.
 - **The ABI between core and plugins is append-only.**
 - **Text players see lives in `lang/en.toml` and `lang/pt.toml`.**
-- **Tests:** `cargo test --workspace`; for plugins, `csrs check` and
+- **Tests:** `cargo test --workspace` and `cargo test -p csrs --features
+  testing` (the SDK's fake-server tests); for plugins, `csrs check` and
   `csrs test`; for the supervisor end to end,
   `cargo test -p csrs-server --test supervisor`.
 - **Git:** work on a branch. Ask before pushing, merging into `main`,

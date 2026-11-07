@@ -29,13 +29,12 @@ impl Console {
         Console { dir, inner: Mutex::new(Inner { lines: VecDeque::new(), next: 1, day: String::new(), file: None }), cond: Condvar::new() }
     }
 
-    /// Adds a line; returns its number.
     pub fn push(&self, raw: &str) -> u64 {
         let line = crate::util::strip_ansi(raw);
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let today = crate::util::today();
+        let today = csrs_util::time::local_now().compact_date();
         if g.day != today || g.file.is_none() {
-            g.file = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join(format!("console-{today}.log"))).ok();
+            g.file = std::fs::OpenOptions::new().create(true).append(true).open(crate::util::CONSOLE_LOG.of(&self.dir, &today)).ok();
             g.day = today;
         }
         if let Some(f) = g.file.as_mut() {
@@ -79,14 +78,14 @@ mod tests {
 
     #[test]
     fn ring_and_file() {
-        let dir = std::env::temp_dir().join(format!("csrs-console-{}", std::process::id()));
+        let dir = crate::home::temp_dir("console");
         let c = Console::new(dir.clone());
         let a = c.push("\x1b[32mhello\x1b[0m");
         c.push("world");
         assert_eq!(c.since(a, Duration::ZERO).iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), vec!["hello", "world"]);
         assert_eq!(c.tail(1), vec!["world"]);
         assert!(c.since(c.next(), Duration::from_millis(20)).is_empty());
-        let text = std::fs::read_to_string(dir.join(format!("console-{}.log", crate::util::today()))).unwrap();
+        let text = std::fs::read_to_string(crate::util::CONSOLE_LOG.today(&dir)).unwrap();
         assert_eq!(text, "hello\nworld\n");
         std::fs::remove_dir_all(&dir).ok();
     }

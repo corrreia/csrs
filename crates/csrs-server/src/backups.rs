@@ -7,32 +7,37 @@
 
 use std::path::PathBuf;
 
+use csrs_ipc::layout::{self, backup};
+
 use crate::home::Home;
 
 /// What to back up: (name in the backup folder, file).
 pub fn sources(home: &Home) -> Vec<(String, PathBuf)> {
-    let mut out = vec![("permissions.toml".to_string(), home.configs().join("permissions.toml")), ("csrs.toml".to_string(), home.config_file.clone())];
-    for name in ["core.toml", "menu.toml", "command_overrides.toml"] {
-        out.push((name.to_string(), home.configs().join(name)));
+    let inst = home.layout();
+    let mut out = vec![(layout::PERMISSIONS.to_string(), inst.permissions()), ("csrs.toml".to_string(), home.config_file.clone())];
+    for name in layout::CORE_CONFIGS {
+        out.push((name.to_string(), inst.configs().join(name)));
     }
-    if let Ok(rd) = std::fs::read_dir(home.plugins()) {
+    // Folder plugins keep theirs in their folder, the others by key in the shared folders.
+    // Every folder counts, a plugin or not right now (its sources may be mid-change): its data stays safe.
+    if let Ok(rd) = std::fs::read_dir(inst.plugins()) {
         for e in rd.flatten().filter(|e| e.path().is_dir()) {
             let key = e.file_name().to_string_lossy().into_owned();
-            out.push((format!("{key}.store.json"), e.path().join("data/store.json")));
-            out.push((format!("{key}.config.toml"), e.path().join("config.toml")));
+            out.push((backup::store(&key), inst.plugin_store(&key, Some(&e.path()))));
+            out.push((backup::config(&key), inst.plugin_config(&key, Some(&e.path()))));
         }
     }
-    if let Ok(rd) = std::fs::read_dir(home.data()) {
+    if let Ok(rd) = std::fs::read_dir(inst.data()) {
         for e in rd.flatten().filter(|e| e.path().is_dir()) {
             let key = e.file_name().to_string_lossy().into_owned();
-            out.push((format!("{key}.store.json"), e.path().join("store.json")));
+            out.push((backup::store(&key), inst.plugin_store(&key, None)));
         }
     }
-    if let Ok(rd) = std::fs::read_dir(home.configs().join("plugins")) {
+    if let Ok(rd) = std::fs::read_dir(inst.plugin_configs()) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if let Some(key) = name.strip_suffix(".toml") {
-                out.push((format!("{key}.config.toml"), e.path()));
+                out.push((backup::config(key), inst.plugin_config(key, None)));
             }
         }
     }
@@ -45,15 +50,18 @@ pub fn sources(home: &Home) -> Vec<(String, PathBuf)> {
 }
 
 /// Today's backup (made again if it exists), and drops days beyond `keep_days`.
+/// A file that couldn't be copied makes it an error (the others are copied).
 pub fn daily(home: &Home) -> Result<String, String> {
     let dir = home.backups();
-    let day = crate::util::today();
+    let day = csrs_util::time::local_now().compact_date();
     let target = dir.join(&day);
     std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
     let mut n = 0;
+    let mut failed = Vec::new();
     for (name, file) in sources(home) {
-        if std::fs::copy(&file, target.join(&name)).is_ok() {
-            n += 1;
+        match std::fs::copy(&file, target.join(&name)) {
+            Ok(_) => n += 1,
+            Err(e) => failed.push(format!("{}: {e}", file.display())),
         }
     }
     let mut days: Vec<PathBuf> = std::fs::read_dir(&dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
@@ -62,6 +70,9 @@ pub fn daily(home: &Home) -> Result<String, String> {
     while days.len() > keep {
         let old = days.remove(0);
         let _ = std::fs::remove_dir_all(old);
+    }
+    if !failed.is_empty() {
+        return Err(format!("{} ({n} files, but not: {})", target.display(), failed.join("; ")));
     }
     Ok(format!("{} ({n} files)", target.display()))
 }

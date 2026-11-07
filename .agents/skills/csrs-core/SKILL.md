@@ -29,19 +29,21 @@ lost in a crash, and keeps running while the game is down.
 | a game hook, a vtable call or a signature | `shim/` (+ `gamedata/gamedata.json`), surfaced to the core through `csrs_shim.h` / `ffi.rs` |
 | something plugins call | `crates/csrs-abi` (`HostApi`, a function **appended last**), `crates/csrs-core/src/host.rs` (`h_*`), the SDK wrapper in `crates/csrs`, the fake in `crates/csrs/src/testing.rs` (`t_*`) |
 | a new handler kind or attribute | `HandlerKind` in csrs-abi, the macro in `crates/csrs-macros`, its dispatch in the core |
-| the menu, generated forms, the UI kit | `crates/csrs-core/src/{hub,flow,ui,actions}.rs`; the wire format in `csrs-abi/src/ui.rs`; client side in `addon/` |
-| plugin loading, hot reload, dependencies, capabilities | `crates/csrs-core/src/plugins.rs`; manifests in `crates/csrs-build` |
+| the menu, generated forms, the UI kit | `crates/csrs-core/src/{hub,flow,actions}.rs`, `ui.rs` (entry points) and `ui/render.rs` (drawing); the wire format and the kit's vocabulary (pools, accents, tones, pictures) in `csrs-abi/src/ui.rs`, written to `addon/vocab.json` for the addon's generators; client side in `addon/` |
+| plugin loading, hot reload, dependencies, capabilities | `crates/csrs-core/src/plugins.rs` (one `Lifecycle` per plugin; a new per-plugin registry lets go of a plugin in `plugin_gone`); manifests in `crates/csrs-build`, the build-info text in `csrs_abi::manifest::Build` |
 | permissions | `crates/csrs-perms` (pure Rust) |
 | process control, crashes, restarts, updates, builds, backups, API, events, extensions | `crates/csrs-server` (one main-loop thread owns `Sup`, everything else sends it events) |
-| a supervisor ↔ core message | `FromCore` / `ToCore` in `crates/csrs-ipc`, handled in `csrs-core/src/link.rs` and `csrs-server/src/supervisor.rs` |
-| an API route | `csrs-server/src/api.rs` + its entry in `openapi.rs` (`ROUTES`); plugin routes come from actions |
+| a supervisor ↔ core message | `FromCore` / `ToCore` in `crates/csrs-ipc`, handled in `csrs-core/src/link.rs` and `csrs-server/src/supervisor/` |
+| a file both sides know, an event type, the supervisor's status, what extensions get | `crates/csrs-ipc` (`layout`, `event`, `status`, `api`) |
+| an API route | its path in `csrs_ipc::api` (the CLI, other instances and extensions call it by that name), its row in `csrs-server/src/routes.rs` (method, path, scopes, handler, description: auth and `/api/openapi.json` come from it) and its handler in `api.rs`; plugin routes come from actions |
 | gamedata checks and the feed | `crates/csrs-gamedata` |
 
 ## Invariants: break one and something breaks in production
 
 - **The game thread never waits.** A link message out is queued, a message in
   is handled once per frame. Disk, network and builds belong in the
-  supervisor or on a background thread. More than about 240 ms spent on one
+  supervisor or on a background thread; work for the next frame goes through
+  the one queue, `state::later`. More than about 240 ms spent on one
   client's messages kicks that client (`NETWORK_DISCONNECT_OVERFLOW`). Watch
   the `slow:` warnings (`log::Timed`).
 - **The ABI is append-only.** Add `HostApi` functions at the end and keep
@@ -70,7 +72,9 @@ lost in a crash, and keeps running while the game is down.
 ```sh
 cargo build -p csrs-core && cargo test -p csrs-core           # the core
 cargo test -p csrs-server --test supervisor                    # supervisor end to end, with fakegame
-cargo test --workspace                                         # everything (tools/ci.sh is what CI runs)
+cargo test -p csrs-abi --features serde                        # the ABI crate alone (its modules are behind features)
+cargo test --workspace                                         # every crate (tools/ci.sh is what CI runs)
+cargo test -p csrs --features testing                          # the SDK's fake-server tests (not in --workspace)
 make                                                           # csrs.so + package (needs the third_party submodules)
 ```
 
@@ -87,7 +91,7 @@ Then check `csrs server status`, `logs`, `crashes` and `plugins`;
 `tools/uitest.py` runs the end-to-end menu checks.
 
 - Unit-test pure logic next to it. Shim functions don't link in test
-  binaries, so pass values in (like `hub::fold_modes` takes its title)
+  binaries, so pass values in (like `hub::fold` takes its folder titles)
   instead of calling the shim from tested code.
 - A regression test must fail on the old code. When a test only simulated a
   path (for example `cr_uiclick` once skipped the real click entry point),

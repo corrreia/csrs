@@ -1,20 +1,14 @@
 //! The plugin against the fake server: scoring, ELO, ranks, the top list,
 //! batched saves, the exports, admin actions, and the translations.
 
-use std::collections::BTreeSet;
-
 use csrs::prelude::*;
 use csrs::testing::TestServer;
 
 use crate::stats::Stats;
 
-fn setting(name: &str) -> String {
-    csrs::manifest::setting_convar(&std::env::var("CSRS_PLUGIN_KEY").unwrap_or_else(|_| "plugin".into()), name)
-}
-
 /// What a cfg file or the console does to a setting.
 fn set(t: &TestServer, name: &str, value: &str) {
-    t.set_convar(&setting(name), value); // csrs-check: ignore
+    t.set_convar(&csrs::manifest::setting_convar(&t.key(), name), value);
 }
 
 fn kill(t: &TestServer, attacker: Player, victim: Player, headshot: bool) {
@@ -26,7 +20,19 @@ fn mem(t: &TestServer, p: Player) -> Stats {
 }
 
 fn saved(t: &TestServer, p: Player) -> Option<Stats> {
-    t.run(|ctx| ctx.store().get::<Stats>(&format!("p:global:{}", p.steamid())))
+    stored_record(t, "global", p.steamid())
+}
+
+/// The store layout servers already have on disk: a record per scope and
+/// player (`p:<scope>:<steamid>`) and a leaderboard per scope (`i:<scope>`).
+/// Spelt out here, not taken from the plugin, so that a change to it fails.
+fn stored_record(t: &TestServer, scope: &str, sid: u64) -> Option<Stats> {
+    t.run(|ctx| ctx.store().get::<Stats>(&format!("p:{scope}:{sid}")))
+}
+
+/// See [`stored_record`].
+fn stored_index(t: &TestServer, scope: &str) -> Option<Vec<(u64, i64, u32)>> {
+    t.run(|ctx| ctx.store().get(&format!("i:{scope}")))
 }
 
 #[test]
@@ -134,7 +140,7 @@ fn saved_in_batches() {
     // The round summary.
     assert!(t.printed_to(a).iter().any(|l| l.contains("+35")), "{:?}", t.printed_to(a));
     // The leaderboard is saved too.
-    let index: Vec<(u64, i64, u32)> = t.run(|ctx| ctx.store().get("i:global")).unwrap();
+    let index = stored_index(&t, "global").unwrap();
     assert_eq!(index[0], (a.steamid(), 1035, 5));
     // The timer saves too (modes without rounds).
     kill(&t, b, a, false);
@@ -146,8 +152,7 @@ fn saved_in_batches() {
     let bob = b.steamid();
     t.disconnect(b);
     t.event("round_end", &[("winner", 1.into())]);
-    let stored = t.run(|ctx| ctx.store().get::<Stats>(&format!("p:global:{bob}")));
-    assert_eq!(stored.unwrap().kills, 2);
+    assert_eq!(stored_record(&t, "global", bob).unwrap().kills, 2);
     assert_eq!(t.run(|ctx| crate::stats::get(ctx, "global", bob)).unwrap().kills, 2);
 }
 
@@ -300,13 +305,7 @@ fn admin_reset_export_import() {
     let name = file.file_name().unwrap().to_string_lossy().to_string();
     let out = t.action(admin, "ranks_import", &[&name]);
     assert!(out.ok, "{}", out.message);
-    for _ in 0..200 {
-        if mem(&t, a).kills == 2 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        t.tick();
-    }
+    t.wait_for_jobs();
     assert_eq!(mem(&t, a).kills, 2, "imported");
     assert!(t.printed_to(admin).iter().any(|l| l.contains("Imported")));
     // Reset everyone.
@@ -370,7 +369,7 @@ fn count_and_reset_scope() {
     t.event("round_end", &[("winner", 1.into())]);
     t.disconnect(ps[2]);
     t.event("round_end", &[("winner", 1.into())]);
-    assert!(t.run(|ctx| ctx.store().get::<Stats>(&format!("p:arena:{gone}"))).is_some());
+    assert!(stored_record(&t, "arena", gone).is_some());
     // Resetting one scope leaves the others alone.
     assert!(t.run(|ctx| exports::reset_scope(ctx, " ".into())).is_err(), "the scope must be named");
     let n = t.run(|ctx| exports::reset_scope(ctx, "Arena".into())).unwrap();
@@ -378,8 +377,8 @@ fn count_and_reset_scope() {
     assert_eq!(count(Some("arena")), 0);
     assert_eq!(t.run(|ctx| crate::stats::get(ctx, "global", ps[1].steamid())).unwrap().kills, 1);
     assert_eq!(t.run(|ctx| crate::stats::scopes(ctx)), ["global"]);
-    assert!(t.run(|ctx| ctx.store().get::<Stats>(&format!("p:arena:{gone}"))).is_none(), "removed by the batch");
-    assert!(t.run(|ctx| ctx.store().get::<Vec<(u64, i64, u32)>>("i:arena")).is_none());
+    assert!(stored_record(&t, "arena", gone).is_none(), "removed by the batch");
+    assert!(stored_index(&t, "arena").is_none());
     // Playing again after a reset starts from the start points, and stays.
     duel(ps[1], ps[0]);
     t.event("round_end", &[("winner", 1.into())]);
@@ -412,10 +411,10 @@ fn records_waiting_for_removal() {
         crate::stats::add_points(ctx, "arena", back, "x", 7);
         crate::stats::flush(ctx, &HashSet::new());
         crate::stats::remove_records(ctx, "arena", &left, true);
-        assert!(ctx.store().get::<Stats>(&format!("p:arena:{gone}")).is_none());
         assert_eq!(crate::stats::get(ctx, "arena", back).unwrap().points, 1007);
         assert_eq!(crate::stats::ranked(ctx, "arena", 0), 1);
     });
+    assert!(stored_record(&t, "arena", gone).is_none());
 }
 
 #[test]
@@ -433,16 +432,9 @@ fn admin_reset_scope() {
 
 /// The first export file, once the background thread wrote it.
 fn wait_for_file(t: &TestServer, dir: &std::path::Path) -> std::path::PathBuf {
-    for _ in 0..300 {
-        let found = walk(dir).into_iter().find(|p| p.extension().is_some_and(|e| e == "json") && p.to_string_lossy().contains("exports"));
-        if let Some(f) = found {
-            // Written atomically: once it's there, it's whole.
-            return f;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        t.tick();
-    }
-    panic!("no export file under {}", dir.display());
+    t.wait_for_jobs();
+    let found = walk(dir).into_iter().find(|p| p.extension().is_some_and(|e| e == "json") && p.to_string_lossy().contains("exports"));
+    found.unwrap_or_else(|| panic!("no export file under {}", dir.display()))
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -462,85 +454,46 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 // Translations
 // ---------------------------------------------------------------------------
 
-/// `key = "value"` pairs of a flat translation file (keys may be quoted).
-fn entries(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| {
-            let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-            assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-            (k.trim().trim_matches('"').to_string(), v.to_string())
-        })
-        .collect()
-}
-
-const COLOURS: [&str; 18] = ["default", "white", "darkred", "team", "green", "olive", "lime", "red", "grey", "gray", "yellow", "silver", "blue", "darkblue", "bluegrey", "magenta", "lightred", "gold"];
-
-fn placeholders(v: &str) -> BTreeSet<String> {
-    v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-}
-
 #[test]
-fn translations_match() {
-    let en = entries(include_str!("lang/en.toml"));
-    let pt = entries(include_str!("lang/pt.toml"));
-    let keys = |v: &[(String, String)]| v.iter().map(|e| e.0.clone()).collect::<BTreeSet<_>>();
-    assert_eq!(keys(&en), keys(&pt));
-    assert_eq!(keys(&en).len(), en.len(), "duplicate keys");
-    for (k, v) in &en {
-        let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-        assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-    }
-    // Values are plain TOML strings: only the escapes TOML knows, no stray quotes.
-    for (k, v) in en.iter().chain(pt.iter()) {
-        let inner = &v[1..v.len() - 1];
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                assert!(matches!(chars.next(), Some('n' | '"' | '\\' | 't')), "bad escape in {k}");
-            } else {
-                assert!(c != '"', "unescaped quote in {k}");
-            }
-        }
+fn translations() {
+    let t = TestServer::start();
+    let sources = csrs::testing::lang::sources(&t);
+    // Not "rank_" or "points_" alone: event kinds ("rank_up"), handlers and settings start so too.
+    let prefixes = [
+        "ui_", "ok_", "hub_", "view_", "rank_up_", "rank_down_", "rank_line", "rank_unranked", "reason_", "points_gain", "points_loss", "place", "next_rank", "round_summary",
+        "you_", "bad_", "import_",
+    ];
+    csrs::testing::lang::check(&t, &sources, &prefixes);
+}
+
+/// Every default rank has its name and a colour chat knows.
+#[test]
+fn default_ranks_are_translated() {
+    let t = TestServer::start();
+    let lang = csrs::testing::lang::Lang::of(&t);
+    for r in &crate::config::Settings::default().ranks {
+        assert!(lang.missing([format!("rank_{}", r.id).as_str()]).is_empty(), "rank_{} missing", r.id);
+        assert!(r.color.is_empty() || csrs::colors::is_tag(r.color.trim_matches(['{', '}'])), "colour {}", r.color);
     }
 }
 
-/// Every key the code looks up exists in English, and every default rank and
-/// colour has one.
+/// A record and a leaderboard another version stored in a shape this one
+/// can't read are kept: that player's stats don't change, nothing is saved
+/// over them, and everyone else still counts.
 #[test]
-fn keys_used_exist() {
-    let en: BTreeSet<String> = entries(include_str!("lang/en.toml")).into_iter().map(|e| e.0).collect();
-    let sources = [include_str!("actions.rs"), include_str!("game.rs"), include_str!("text.rs"), include_str!("exports.rs"), include_str!("plugin.rs")];
-    let prefixes = ["ui_", "ok_", "hub_", "view_", "rank_", "reason_", "points_", "place", "next_rank", "round_summary", "you_", "bad_", "import_"];
-    let mut missing = Vec::new();
-    for src in sources {
-        for (i, _) in src.match_indices('"') {
-            let rest = &src[i + 1..];
-            let Some(end) = rest.find('"') else { continue };
-            let lit = &rest[..end];
-            let is_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
-            if is_key && !en.contains(lit) && !lit.ends_with('_') {
-                missing.push(lit.to_string());
-            }
-        }
-    }
-    missing.sort();
-    missing.dedup();
-    // Literals that look like keys but aren't: event kinds, handlers.
-    missing.retain(|m| !["rank_up", "rank_down", "rank_id", "rank_name", "ranks_flush", "points_kill"].contains(&m.as_str()));
-    assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
-    let d = crate::config::Settings::default();
-    for r in &d.ranks {
-        assert!(en.contains(&format!("rank_{}", r.id)), "rank_{} missing", r.id);
-        if !r.color.is_empty() {
-            assert!(COLOURS.contains(&r.color.trim_matches(['{', '}'])), "colour {}", r.color);
-        }
-    }
-    // Every action and view has a title and summary.
-    for name in ["rank", "ranks", "top", "stats", "ranks_reset", "ranks_resetscope", "ranks_resetall", "ranks_export", "ranks_import"] {
-        for k in [format!("action.{name}"), format!("action.{name}.summary")] {
-            assert!(en.contains(&k), "{k} missing");
-        }
-    }
+fn unreadable_records_are_never_saved_over() {
+    let t = TestServer::start();
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    let alice = a.steamid();
+    let old = |key: String| t.run(move |ctx| ctx.store().get::<String>(&key));
+    t.run(|ctx| ctx.store().set(&format!("p:global:{alice}"), "old record").unwrap());
+    t.run(|ctx| ctx.store().set("i:global", "old leaderboard").unwrap());
+    // What the plugin's reload into the new version does.
+    crate::stats::clear_memory();
+    kill(&t, a, b, false);
+    kill(&t, b, a, false);
+    t.event("round_end", &[("winner", 1.into())]);
+    assert_eq!(old(format!("p:global:{alice}")).as_deref(), Some("old record"));
+    assert_eq!(old("i:global".into()).as_deref(), Some("old leaderboard"));
+    assert_eq!(saved(&t, b).map(|s| (s.kills, s.deaths)), Some((1, 1)));
 }

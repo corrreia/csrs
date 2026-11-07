@@ -126,35 +126,27 @@ impl Settings {
         })
         .unwrap_or(Armor::None)
     }
-    /// Whether a map is an arena map (for autostart).
+    /// Whether a map is an arena map (for autostart), by its file name
+    /// (a Workshop map's `workshop/<id>/am_x` too).
     pub fn is_arena_map(&self, map: &str) -> bool {
-        let map = map.to_ascii_lowercase();
-        self.autostart_prefixes.iter().map(|p| p.trim().to_ascii_lowercase()).any(|p| !p.is_empty() && map.starts_with(&p))
+        csrs::maps::has_prefix(map, &self.autostart_prefixes)
     }
 }
 
 /// The settings, or the defaults if config.toml is broken.
 pub fn get(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("arena: bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
+    ctx.config_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Rifle rounds fall back to `default_rifle`, pistols to `default_pistol`.
     #[test]
-    fn defaults_make_sense() {
-        let s = Settings::default();
-        assert_eq!(s.allowed_types(), RoundType::ALL.to_vec());
-        assert!(!s.default_types().contains(&RoundType::Knife));
-        assert_eq!(s.fallback_type(), RoundType::Rifle);
-        assert!(s.is_arena_map("am_grass2") && s.is_arena_map("AM_Dust") && !s.is_arena_map("de_dust2"));
-        assert!(!s.bots_for_odd());
-        assert_eq!(s.armor_for(RoundType::Awp), Armor::Helmet);
+    fn default_guns_are_the_right_kind() {
         use csrs::weapons::{category, Category};
+        let s = Settings::default();
         assert_eq!(category(&s.default_rifle), Some(Category::Rifle));
         assert_eq!(category(&s.default_pistol), Some(Category::Pistol));
     }

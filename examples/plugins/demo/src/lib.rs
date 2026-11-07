@@ -214,38 +214,23 @@ fn hudreset(ctx: &mut Ctx, _args: Args) -> CmdResult {
 }
 
 #[on_hud_click]
-fn hud_clicked(ctx: &mut Ctx, click: HudClick) {
+fn hud_clicked(_ctx: &mut Ctx, click: HudClick) {
     info!("hud click from {}: button '{}' (ours: {})", click.player.name(), click.button, click.is_layout(TEST_LAYOUT));
-    let _ = ctx;
 }
 
-/// Dumps a custom HUD's networked state: `cr_hudread <layout> [slot]`.
+/// Dumps a custom HUD's networked state: `cr_hudread <layout> [slot]`
+/// (`Hud::dump`, what `tools/panorama/preview.py` reads), every slot it holds
+/// something for without a slot.
 #[command("hudread", permission = "demo.hp", usage = "<layout> [slot]", min_args = 1)]
 fn hudread(ctx: &mut Ctx, args: Args) -> CmdResult {
-    use csrs::schema::*;
     let hud = Hud::find(args.req(0, "layout")?).ok_or("no such HUD entity")?;
-    let e = unsafe { CCSCustomHudLayout::from_entity(hud.entity()) };
-    let panels: Vec<String> = e.panel_ids().iter().collect();
-    let classes: Vec<String> = e.class_names().iter().collect();
-    let vars: Vec<String> = e.dialog_variable_names().iter().collect();
-    ctx.reply(format!("entity #{} '{}': {} panels, {} classes, {} vars", hud.entity().index(), hud.layout(), panels.len(), classes.len(), vars.len()));
-    let slot: Option<usize> = args.get(1).and_then(|s| s.parse().ok());
-    let name = |v: &[String], i: u16| v.get(i as usize).cloned().unwrap_or_else(|| format!("?{i}"));
-    for (i, s) in e.player_layout_states().iter().enumerate().filter(|(i, _)| slot.is_none_or(|x| x == *i)) {
-        if s.has_classes().is_empty() && s.dialog_variable_strings().is_empty() {
-            continue;
-        }
-        ctx.reply(format!("[slot {i}] capture={}", s.input_capture_enabled()));
-        let on: Vec<String> = s
-            .has_classes()
-            .iter()
-            .filter(|c| c.class_status().0 == 1)
-            .map(|c| format!("#{}.{}", name(&panels, c.panel_id_index()), name(&classes, c.class_name_index())))
-            .collect();
-        ctx.reply(format!("  classes on: {}", on.join(" ")));
-        for d in s.dialog_variable_strings().iter().filter(|d| d.is_set()) {
-            ctx.reply(format!("  {} = {:?}", name(&vars, d.dialog_variable_index()), d.value()));
-        }
+    ctx.reply(format!("entity #{} '{}'", hud.entity().index(), hud.layout()));
+    let slots = match args.get(1).and_then(|s| s.parse().ok()) {
+        Some(slot) => vec![slot],
+        None => hud.used_slots(),
+    };
+    for line in slots.into_iter().flat_map(|s| hud.dump(s)) {
+        ctx.reply(line);
     }
     Ok(())
 }
@@ -306,7 +291,7 @@ fn blocks_cmd(ctx: &mut Ctx, args: Args) -> CmdResult {
         "off" => {
             csrs::ui::close_overlay(p);
         }
-        n => blocks_screen(ctx, p, n.parse().unwrap_or(1)),
+        n => blocks_screen(p, n.parse().unwrap_or(1)),
     }
     Ok(())
 }
@@ -314,11 +299,11 @@ fn blocks_cmd(ctx: &mut Ctx, args: Args) -> CmdResult {
 #[handler]
 fn blocks_tab(ctx: &mut Ctx, n: u8) {
     if let Some(p) = ctx.caller().player() {
-        blocks_screen(ctx, p, n);
+        blocks_screen(p, n);
     }
 }
 
-fn blocks_screen(_ctx: &mut Ctx, p: Player, n: u8) {
+fn blocks_screen(p: Player, n: u8) {
     use csrs::teams::Side;
     use csrs::ui::{self, Accent, Block, Overlay, Place, Width, Window, act};
     let click = |what: &str| act("uidemo_click", &what.to_string());
@@ -435,8 +420,7 @@ use csrs::action::{Link, Outcome, Row as ViewRow, View};
 
 /// Set a player's health.
 #[action(group = "fun", permission = "demo.hp", image = "i-health", confirm = "Set {target}'s health to {amount}?")]
-fn sethp(ctx: &mut Ctx, target: Player, #[param(presets = "1,50,100,200", min = 1, max = 1000)] amount: i32) -> Outcome {
-    let _ = ctx;
+fn sethp(_ctx: &mut Ctx, target: Player, #[param(presets = "1,50,100,200", min = 1, max = 1000)] amount: i32) -> Outcome {
     let Some(pawn) = target.pawn() else { return Outcome::err(format!("{} is not alive", target.name())) };
     pawn.set_health(amount.clamp(1, 1000));
     Outcome::ok(format!("{} now has {amount} HP", target.name())).data(&serde_json::json!({ "slot": target.slot, "health": amount }))
@@ -465,7 +449,6 @@ fn demo_maps(_ctx: &Ctx) -> Vec<csrs::action::Choice> {
 
 /// Pick a map (dynamic choices with pictures; doesn't change anything).
 #[action(group = "fun", title = "Pick a map", image = "i-votechangelevel")]
-fn pickmap(ctx: &mut Ctx, #[param(choices_from = "demo_maps")] map: String) -> Outcome {
-    let _ = ctx;
+fn pickmap(_ctx: &mut Ctx, #[param(choices_from = "demo_maps")] map: String) -> Outcome {
     Outcome::ok(format!("You picked {map}"))
 }

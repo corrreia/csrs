@@ -13,42 +13,48 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use csrs_abi::{MODE_ACTIVE_EXPORT, MODE_BUSY_EXPORT, MODE_STOP_EXPORT};
+
 use crate::dispatch;
 use crate::state::with_core;
 
-pub const ACTIVE: &str = "mode_active";
-pub const BUSY: &str = "mode_busy";
-pub const STOP: &str = "mode_stop";
-
-/// How long "run it again to confirm" waits.
-const APPROVAL: Duration = Duration::from_secs(15);
+pub const APPROVAL: Duration = Duration::from_secs(csrs_abi::MODE_APPROVAL_SECS);
 
 fn ask(key: &str, export: &str, payload: &[u8]) -> Option<bool> {
     dispatch::call_export(key, export, payload, -1).and_then(|b| rmp_serde::from_slice::<bool>(&b).ok())
 }
 
 fn unit() -> Vec<u8> {
-    rmp_serde::to_vec_named(&()).unwrap_or_default()
+    rmp_serde::to_vec_named(&()).expect("() always encodes")
 }
 
 /// Is `key`'s mode running? (Plugins without the export aren't modes.)
 pub fn is_active(key: &str) -> bool {
-    ask(key, ACTIVE, &unit()).unwrap_or(false)
+    ask(key, MODE_ACTIVE_EXPORT, &unit()).unwrap_or(false)
 }
 
 pub fn is_busy(key: &str) -> bool {
-    ask(key, BUSY, &unit()).unwrap_or(false)
+    ask(key, MODE_BUSY_EXPORT, &unit()).unwrap_or(false)
 }
 
 /// Asks `key` to end its mode; true if it's off afterwards.
 pub fn stop(key: &str, reason: &str) -> bool {
-    ask(key, STOP, &rmp_serde::to_vec_named(&reason.to_string()).unwrap_or_default()).unwrap_or(false)
+    ask(key, MODE_STOP_EXPORT, &rmp_serde::to_vec_named(reason).expect("text always encodes")).unwrap_or(false)
+}
+
+/// Is `key` a mode plugin (it exports `mode_active`)? Call it inside `with_core`.
+pub fn is_mode(c: &crate::state::Core, key: &str) -> bool {
+    c.plugins.handler(key, csrs_abi::HandlerKind::Export, MODE_ACTIVE_EXPORT).is_some()
+}
+
+/// Loaded mode plugins other than `except`.
+fn modes_except(except: &str) -> Vec<String> {
+    with_core(|c| c.plugins.loaded.iter().filter(|p| p.key != except && is_mode(c, &p.key)).map(|p| p.key.clone()).collect()).unwrap_or_default()
 }
 
 /// The running mode of a plugin other than `me`, if any.
 pub fn running_except(me: &str) -> Option<String> {
-    let keys: Vec<String> = with_core(|c| c.plugins.loaded.iter().filter(|p| p.key != me && c.plugins.handler(&p.key, csrs_abi::HandlerKind::Export, ACTIVE).is_some()).map(|p| p.key.clone()).collect()).unwrap_or_default();
-    keys.into_iter().find(|k| is_active(k))
+    modes_except(me).into_iter().find(|k| is_active(k))
 }
 
 /// What a mode plugin said this tick.
@@ -66,8 +72,7 @@ static CACHE: Mutex<Option<(i32, HashMap<String, Answer>)>> = Mutex::new(None);
 /// never asked about itself, so nothing calls back into a plugin mid-call.
 pub fn cached_find(except: &str, pick: impl Fn(&Answer) -> bool) -> Option<String> {
     let tick = unsafe { crate::ffi::shim_tickcount() };
-    let keys: Vec<String> = with_core(|c| c.plugins.loaded.iter().filter(|p| p.key != except && c.plugins.handler(&p.key, csrs_abi::HandlerKind::Export, ACTIVE).is_some()).map(|p| p.key.clone()).collect()).unwrap_or_default();
-    for key in keys {
+    for key in modes_except(except) {
         let known = {
             let mut g = CACHE.lock().unwrap_or_else(|p| p.into_inner());
             let (t, map) = g.get_or_insert_with(|| (tick, HashMap::new()));

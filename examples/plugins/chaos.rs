@@ -43,11 +43,7 @@ fn chaos(ctx: &mut Ctx, args: Args) -> CmdResult {
         }
         "panic" => panic!("chaos: a panic on purpose"),
         "restart" => {
-            let when = match args.get(1).unwrap_or("now") {
-                "empty" => When::Empty,
-                "free" => When::Free,
-                _ => When::Now,
-            };
+            let when = args.get(1).and_then(When::parse).unwrap_or(When::Now);
             let sent = ctx.server().restart(when, "chaos asked for it")?;
             ctx.reply(format!("chaos: restart asked ({sent:?})"));
         }

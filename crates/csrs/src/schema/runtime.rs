@@ -277,7 +277,7 @@ unsafe impl WriteValue for bool {
 /// `CHandle<T>`: reads as `Option<T>` (`None` for the invalid handle or a dead entity).
 pub struct Handle<T>(PhantomData<T>);
 
-const INVALID_HANDLE: u32 = u32::MAX;
+use csrs_abi::INVALID_ENTITY_HANDLE as INVALID_HANDLE;
 
 unsafe impl<T: EntityClass> Value for Handle<T> {
     type Out = Option<T>;

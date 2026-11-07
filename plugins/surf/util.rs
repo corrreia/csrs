@@ -1,35 +1,8 @@
-//! Text helpers: translated replies, per-player announcements, track names.
+//! Text helpers: track names, times and differences, typed tracks.
 
 use csrs::prelude::*;
 
 use csrs::timer::{Track, format};
-
-/// Text in the language of whoever runs the current action or command.
-pub fn tr(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(ctx.caller().player(), key, args)
-}
-
-/// Chat line to one player in their language (bots skipped).
-pub fn tell(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) {
-    if p.is_connected() && !p.is_bot() {
-        p.print_chat(ctx.t(Some(p), key, args));
-    }
-}
-
-/// Every human gets a line built for them (their language).
-pub fn announce_with(ctx: &Ctx, except: Option<Player>, line: impl Fn(Player) -> String) {
-    for p in ctx.players().filter(|p| !p.is_bot() && Some(*p) != except) {
-        let text = line(p);
-        if !text.is_empty() {
-            p.print_chat(text);
-        }
-    }
-}
-
-/// Every human gets `key` in their own language.
-pub fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
-    announce_with(ctx, None, |p| ctx.t(Some(p), key, args));
-}
 
 /// "Main" / "Bonus 2" in `p`'s language.
 pub fn track_name(ctx: &Ctx, p: Option<Player>, track: Track) -> String {
@@ -54,13 +27,8 @@ pub fn time3(ms: u64) -> String {
 pub fn parse_track(ctx: &Ctx, s: Option<&str>) -> std::result::Result<Track, String> {
     match s {
         None => Ok(Track::Main),
-        Some(s) => Track::parse(s).ok_or_else(|| tr(ctx, "err_bad_track", &[("track", s)])),
+        Some(s) => Track::parse(s).ok_or_else(|| ctx.tr("err_bad_track", &[("track", s)])),
     }
-}
-
-/// The player running an action, or "only players" in their language.
-pub fn player(ctx: &Ctx) -> std::result::Result<Player, String> {
-    ctx.caller().player().ok_or_else(|| tr(ctx, "err_only_players", &[]))
 }
 
 #[cfg(test)]

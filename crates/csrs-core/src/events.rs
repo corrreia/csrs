@@ -1,6 +1,6 @@
 //! Game event listening and dispatch.
 
-use csrs_abi::{HandlerKind, Str};
+use csrs_abi::{HandlerKind, RawCall, Str};
 
 use crate::dispatch;
 use crate::state::{Core, with_core};
@@ -38,7 +38,7 @@ pub fn on_events_ready() {
 pub fn on_event_pre(name: &str, event: *mut std::ffi::c_void) -> bool {
     let targets: Vec<crate::state::Target> = with_core(|core| {
         let mut t = core.events_pre.get(name).cloned().unwrap_or_default();
-        if let Some(all) = core.events_pre.get("*") {
+        if let Some(all) = core.events_pre.get(csrs_abi::ANY_NAME) {
             t.extend(all.iter().cloned());
         }
         t
@@ -50,12 +50,12 @@ pub fn on_event_pre(name: &str, event: *mut std::ffi::c_void) -> bool {
     dispatch::run_interceptors(
         &targets,
         || {
-            let mut call = dispatch::raw_call(HandlerKind::EventPre);
+            let mut call = RawCall::new(HandlerKind::EventPre);
             call.event = event;
             call.event_name = Str::new(name);
             call
         },
-        &format!("event pre-hook '{name}'"),
+        Some(name),
     )
 }
 
@@ -66,9 +66,9 @@ pub fn on_game_event(name: &str, event: *mut std::ffi::c_void) {
     }
     let targets = with_core(|core| core.events.get(name).cloned()).flatten().unwrap_or_default();
     for t in targets {
-        let mut call = dispatch::raw_call(HandlerKind::Event);
+        let mut call = RawCall::new(HandlerKind::Event);
         call.event = event;
         call.event_name = Str::new(name);
-        dispatch::invoke(&t, &mut call, &format!("event '{name}'"));
+        dispatch::invoke(&t, &mut call, Some(name));
     }
 }

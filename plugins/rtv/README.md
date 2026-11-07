@@ -71,6 +71,9 @@ plain setting is `crs_rtv_<setting>` for server.cfg and the console.
 | `nominate_from` | `"all"` | `"all"` (every installed map, Workshop too) or `"pool"` |
 | `vote_maps` | `4` | maps in a vote (5 options at most with the extra option) |
 | `vote_secs` | `20` | vote length (ends early when everyone voted) |
+| `vote_min_secs` | `5` | a vote everyone voted in stays open at least this long |
+| `runoff_pause_secs` | `4` | a tie is shown this long before the runoff opens |
+| `result_hold_secs` | `4` | a final result is shown this long before it takes effect |
 | `tie` | `"runoff"` | `"runoff"`, `"random"`, `"first"` |
 | `recent_maps` | `3` | last maps left out of nominations and votes |
 | `end_vote` | `true` | the end-of-map vote |
@@ -81,7 +84,7 @@ plain setting is `crs_rtv_<setting>` for server.cfg and the console.
 | `max_extends` | `1` | |
 | `extend_minutes` | `10` | added to `mp_timelimit` |
 | `extend_rounds` | `6` | added to `mp_maxrounds` |
-| `change_delay_secs` | `3` | announcement before a change |
+| `change_delay_secs` | `7` | announcement before a change |
 | `tile_lit_missing` | `2` | when the menu tile lights up |
 | `maps` | 11 official maps | the pool: `{ id = "de_mirage", title = "" }`, Workshop ids work |
 | `map_list_hide` | helper maps | installed maps left out of the nominate list |
@@ -91,18 +94,18 @@ Capabilities: `server_commands` (`changelevel`, `host_workshop_map`) and
 
 ## The vote, for other plugins
 
-`vote.rs` is a self-contained vote engine (it uses nothing else in this
-plugin): options with labels and pictures, the UI kit prompt with counts and
-percentages, a chat-menu fallback, counting only connected players, ending
-early when everyone voted, ties (runoff, random, first), and a result sent to
-a handler or another plugin's export. Other plugins can use it instead of
-their own:
+`vote.rs` is the server's map vote (it uses nothing else in this plugin;
+`csrs::vote` draws and counts it): options with labels and pictures, the UI
+kit prompt with counts and percentages, a chat-menu fallback, counting only
+connected players, ending early when everyone voted, ties (runoff, random,
+first), and a result sent to a handler or another plugin's export. Other
+plugins use it instead of showing their own:
 
 ```rust
 // Any plugin (declare rtv as an optional dependency):
 #[derive(Serialize)]
 struct MapVoteRequest { maps: Vec<String>, title: String, keep: bool, secs: u32,
-                        then: String, notify_plugin: String, notify_export: String }
+                        then: String, notify_plugin: String, notify_export: String, tag: String }
 let started: bool = ctx.call("rtv", "start_map_vote", &MapVoteRequest {
     maps: vec![],                // empty = nominations + random maps of rtv's pool
     title: String::new(),        // "" = "Vote for the next map", translated
@@ -110,11 +113,12 @@ let started: bool = ctx.call("rtv", "start_map_vote", &MapVoteRequest {
     secs: 0,                     // 0 = rtv's vote_secs
     then: "map_end".into(),      // "now" | "round_end" | "map_end" | "" (you act on the result)
     notify_plugin: "gungame".into(), notify_export: "map_voted".into(),
+    tag: "gungame".into(),       // yours: in the result, and for cancel_vote ("" = "ext")
 })?;
 
 #[export]
 fn map_voted(ctx: &mut Ctx, r: VoteResult) -> Result<bool> { ... }
-// VoteResult { tag: "ext", outcome: "won" | "tie_random" | "no_votes" | "cancelled",
+// VoteResult { tag: "gungame", outcome: "won" | "tie_random" | "no_votes" | "cancelled",
 //              winner: Option<String>, label: String, votes, total, counts: Vec<(String, usize)> }
 ```
 
@@ -128,7 +132,8 @@ fn map_voted(ctx: &mut Ctx, r: VoteResult) -> Result<bool> { ... }
 
 There is one vote at a time on the server through this engine. The admin
 plugin's `!mapvote` goes through `start_map_vote` (`then: "now"`) when rtv is
-loaded, and its `!cancelvote` through `cancel_vote`.
+loaded, and its `!cancelvote` through `cancel_vote` with its own tag (so it
+never stops another plugin's vote).
 
 ## Inspired by / credits
 

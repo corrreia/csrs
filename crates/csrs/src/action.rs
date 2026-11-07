@@ -53,9 +53,22 @@ impl Outcome {
     pub fn err(message: impl Into<String>) -> Outcome {
         Outcome(wire::Outcome { ok: false, message: message.into(), ..Default::default() })
     }
+    /// The action didn't run here: csrs took it to the player's UI, which asks
+    /// first ([`run_action`] of an action that starts a game mode). A failure
+    /// without a message, so no surface shows anything for it.
+    pub fn handed_to_ui() -> Outcome {
+        Outcome::err("")
+    }
+    /// Whether it is [`Outcome::handed_to_ui`]: nothing to show.
+    pub fn is_handed_to_ui(&self) -> bool {
+        !self.0.ok && self.0.message.is_empty()
+    }
     /// Adds machine-readable data for the API response (`data`).
     pub fn data<T: serde::Serialize>(mut self, data: &T) -> Outcome {
-        self.0.json = serde_json::to_string(data).unwrap_or_default();
+        match serde_json::to_string(data) {
+            Ok(json) => self.0.json = json,
+            Err(e) => crate::warn!("action data for the API not encoded: {e}"),
+        }
         self
     }
     /// In the UI, close the window afterwards instead of going back to the page
@@ -118,11 +131,11 @@ impl Link {
         Link(wire::RowLink { label: label.into(), action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), style: String::new() })
     }
     pub fn primary(mut self) -> Link {
-        self.0.style = "primary".into();
+        self.0.style = csrs_abi::ui::STYLE_PRIMARY.into();
         self
     }
     pub fn danger(mut self) -> Link {
-        self.0.style = "danger".into();
+        self.0.style = csrs_abi::ui::STYLE_DANGER.into();
         self
     }
 }
@@ -149,14 +162,7 @@ impl Row {
         self
     }
     pub fn tone(mut self, tone: crate::ui::Tone) -> Row {
-        self.0.tone = match tone {
-            crate::ui::Tone::Good => "good",
-            crate::ui::Tone::Bad => "bad",
-            crate::ui::Tone::Warn => "warn",
-            crate::ui::Tone::Info => "info",
-            crate::ui::Tone::Muted => "muted",
-        }
-        .into();
+        self.0.tone = tone.name().into();
         self
     }
     /// What clicking the row does.
@@ -238,7 +244,7 @@ impl Param for Player {
         let found = ctx.targets(raw).map_err(|e| e.message().to_string())?;
         match found.as_slice() {
             [p] => Ok(*p),
-            _ => Err(format!("'{raw}' matches {} players; be more specific", found.len())),
+            _ => Err(ctx.tr("action_arg_one_player", &[("value", raw), ("n", &found.len().to_string())])),
         }
     }
 }
@@ -268,25 +274,36 @@ impl Param for Players {
 pub struct SteamId(pub u64);
 
 impl SteamId {
-    /// Parses the textual SteamID forms (no player lookup).
+    /// Parses the textual SteamID forms of an individual account (no player
+    /// lookup): a SteamID64 (`76561198000000000`), Steam2 (`STEAM_1:0:12345`;
+    /// universe 0-5, Y 0 or 1) or Steam3 (`[U:1:24690]`, `U:1:24690`). Account 0
+    /// and accounts past 32 bits are not ids.
     pub fn from_text(raw: &str) -> Option<SteamId> {
         let s = raw.trim();
-        if let Ok(id) = s.parse::<u64>() {
-            return (id > 76561197960265728).then_some(SteamId(id));
+        let base = csrs_abi::STEAMID64_BASE;
+        let account = |n: u64| (n > 0 && n <= u64::from(u32::MAX)).then(|| SteamId(base + n));
+        if s.len() >= 16 && s.bytes().all(|b| b.is_ascii_digit()) {
+            return account(s.parse::<u64>().ok()?.checked_sub(base)?);
         }
-        let base = 76561197960265728u64;
         let upper = s.to_ascii_uppercase();
         if let Some(rest) = upper.strip_prefix("STEAM_") {
-            let parts: Vec<&str> = rest.split(':').collect();
-            if let [_, y, z] = parts.as_slice() {
-                let (y, z): (u64, u64) = (y.parse().ok()?, z.parse().ok()?);
-                return Some(SteamId(base + z * 2 + y));
+            let mut it = rest.split(':');
+            let universe: u32 = it.next()?.parse().ok()?;
+            let y: u64 = it.next()?.parse().ok()?;
+            let z: u64 = it.next()?.parse().ok()?;
+            if it.next().is_some() || universe > 5 || y > 1 {
+                return None;
             }
+            return account(z.checked_mul(2)?.checked_add(y)?);
         }
-        if let Some(inner) = upper.strip_prefix("[U:1:").and_then(|r| r.strip_suffix(']')) {
-            return inner.parse::<u64>().ok().map(|n| SteamId(base + n));
-        }
-        None
+        let inner = upper.strip_prefix('[').and_then(|r| r.strip_suffix(']')).unwrap_or(&upper);
+        account(inner.strip_prefix("U:1:")?.parse().ok()?)
+    }
+
+    /// The Steam2 form, `STEAM_1:Y:Z`.
+    pub fn steam2(self) -> String {
+        let account = self.0.saturating_sub(csrs_abi::STEAMID64_BASE);
+        format!("STEAM_1:{}:{}", account & 1, account >> 1)
     }
 }
 
@@ -300,7 +317,7 @@ impl Param for SteamId {
         }
         let p = Player::parse(ctx, raw)?;
         match p.steamid() {
-            0 => Err(format!("{} has no SteamID (bot?)", p.name())),
+            0 => Err(ctx.tr("action_arg_no_steamid", &[("name", &p.name())])),
             id => Ok(SteamId(id)),
         }
     }
@@ -347,8 +364,8 @@ macro_rules! numeric {
             fn describe(spec: &mut ParamSpec) {
                 spec.kind = $k.into();
             }
-            fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
-                raw.trim().parse::<$t>().map_err(|_| format!("'{raw}' is not a number"))
+            fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
+                raw.trim().parse::<$t>().map_err(|_| ctx.tr("action_arg_number", &[("value", raw)]))
             }
         }
     )*};
@@ -359,11 +376,11 @@ impl Param for bool {
     fn describe(spec: &mut ParamSpec) {
         spec.kind = kind::BOOL.into();
     }
-    fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
+    fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "1" | "on" | "yes" | "true" | "y" => Ok(true),
             "0" | "off" | "no" | "false" | "n" => Ok(false),
-            _ => Err(format!("'{raw}' is not yes/no")),
+            _ => Err(ctx.tr("action_arg_yes_no", &[("value", raw)])),
         }
     }
 }
@@ -374,34 +391,11 @@ impl Param for bool {
 pub struct Span(pub Option<Duration>);
 
 impl Span {
+    /// `0` / `perm` / `permanent` / `forever` is permanent; otherwise a
+    /// positive length in the duration grammar of [`csrs_util::duration`]
+    /// (`30m`, `1h30m`, `1.5h`, `3mo`), a bare number being minutes.
     pub fn parse_text(raw: &str) -> Option<Span> {
-        let s = raw.trim().to_ascii_lowercase();
-        if matches!(s.as_str(), "0" | "perm" | "permanent" | "forever") {
-            return Some(Span(None));
-        }
-        if let Ok(m) = s.parse::<u64>() {
-            return Some(Span(Some(Duration::from_secs(m * 60))));
-        }
-        let mut total = 0u64;
-        let mut num = String::new();
-        for c in s.chars() {
-            if c.is_ascii_digit() {
-                num.push(c);
-                continue;
-            }
-            let n: u64 = num.parse().ok()?;
-            num.clear();
-            total += n * match c {
-                's' => 1,
-                'm' => 60,
-                'h' => 3600,
-                'd' => 86400,
-                'w' => 604800,
-                'y' => 31536000,
-                _ => return None,
-            };
-        }
-        (num.is_empty() && total > 0).then_some(Span(Some(Duration::from_secs(total))))
+        csrs_util::duration::parse_span(raw).map(Span)
     }
 }
 
@@ -412,8 +406,8 @@ impl Param for Span {
             spec.presets = ["30m", "1h", "1d", "7d", "30d", "perm"].iter().map(|v| Choice { value: v.to_string(), ..Default::default() }).collect();
         }
     }
-    fn parse(_: &Ctx, raw: &str) -> Result<Self, String> {
-        Span::parse_text(raw).ok_or_else(|| format!("'{raw}' is not a duration (30m, 2h, 7d, perm)"))
+    fn parse(ctx: &Ctx, raw: &str) -> Result<Self, String> {
+        Span::parse_text(raw).ok_or_else(|| ctx.tr("action_arg_duration", &[("value", raw)]))
     }
 }
 
@@ -464,12 +458,12 @@ pub fn split_args(spec: &ActionSpec, args: &[String]) -> Vec<String> {
 #[doc(hidden)]
 pub fn arg<T: Param>(ctx: &Ctx, spec: &ActionSpec, args: &[String], i: usize) -> Result<T, String> {
     let p = &spec.params[i];
-    let raw = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty() && *s != "-");
+    let raw = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty() && *s != wire::SKIPPED_ARG);
     let raw = match (raw, p.default.is_empty()) {
         (Some(r), _) => r.to_string(),
         (None, false) => p.default.clone(),
         (None, true) => {
-            return T::missing().ok_or_else(|| format!("missing <{}> (usage: {})", p.name, spec.usage()));
+            return T::missing().ok_or_else(|| ctx.tr("action_arg_missing", &[("param", &p.name), ("usage", &spec.usage())]));
         }
     };
     let raw = if p.choices.is_empty() {
@@ -479,7 +473,7 @@ pub fn arg<T: Param>(ctx: &Ctx, spec: &ActionSpec, args: &[String], i: usize) ->
             Some(c) => c.value.clone(),
             None => {
                 let opts: Vec<&str> = p.choices.iter().map(|c| c.value.as_str()).collect();
-                return Err(format!("<{}> must be one of: {}", p.name, opts.join(", ")));
+                return Err(ctx.tr("action_arg_choices", &[("param", &p.name), ("choices", &opts.join(", "))]));
             }
         }
     };
@@ -487,16 +481,16 @@ pub fn arg<T: Param>(ctx: &Ctx, spec: &ActionSpec, args: &[String], i: usize) ->
         && let Ok(n) = raw.trim().parse::<f64>()
     {
         if p.min.is_some_and(|m| n < m) || p.max.is_some_and(|m| n > m) {
-            let range = match (p.min, p.max) {
-                (Some(a), Some(b)) => format!("between {a} and {b}"),
-                (Some(a), None) => format!("at least {a}"),
-                (None, Some(b)) => format!("at most {b}"),
-                _ => String::new(),
+            let (min, max) = (p.min.map(|m| m.to_string()).unwrap_or_default(), p.max.map(|m| m.to_string()).unwrap_or_default());
+            let key = match (p.min, p.max) {
+                (Some(_), Some(_)) => "action_arg_between",
+                (Some(_), None) => "action_arg_at_least",
+                _ => "action_arg_at_most",
             };
-            return Err(format!("<{}> must be {range}", p.name));
+            return Err(ctx.tr(key, &[("param", &p.name), ("min", &min), ("max", &max)]));
         }
     }
-    T::parse(ctx, &raw).map_err(|e| format!("<{}>: {e}", p.name))
+    T::parse(ctx, &raw).map_err(|e| ctx.tr("action_arg_bad", &[("param", &p.name), ("error", &e)]))
 }
 
 thread_local! {
@@ -509,7 +503,6 @@ pub fn surface() -> String {
     SURFACE.with(|s| s.borrow().clone())
 }
 
-/// Builds a parameter spec for the macro.
 #[doc(hidden)]
 pub fn param<T: Param>(name: &str, title: &str, description: &str, default: &str, choices: &str, presets: &str, min: Option<f64>, max: Option<f64>) -> ParamSpec {
     let list = |s: &str| -> Vec<Choice> {
@@ -540,25 +533,40 @@ fn translated(ctx: &Ctx, lang: &crate::i18n::Lookup, reg: &ActionReg, complete: 
     if lang.is_empty() {
         return spec;
     }
-    let t = |key: String, fallback: &mut String| {
+    texts(&mut spec, |key, text, _| {
         if let Some(v) = lang.get(&key) {
-            *fallback = v;
+            *text = v;
         }
-    };
+    });
+    spec
+}
+
+/// Each translatable text of `spec` with its key in the plugin's `lang/`
+/// files, and whether every language must have it (`testing::lang::check`;
+/// the labels of choices and presets are optional).
+pub(crate) fn texts(spec: &mut ActionSpec, mut text: impl FnMut(String, &mut String, bool)) {
     let name = spec.name.clone();
-    t(format!("action.{name}"), &mut spec.title);
-    t(format!("action.{name}.summary"), &mut spec.summary);
-    t(format!("action.{name}.confirm"), &mut spec.confirm);
+    text(title_key(&name), &mut spec.title, true);
+    text(format!("action.{name}.summary"), &mut spec.summary, true);
+    let confirms = !spec.confirm.is_empty();
+    text(confirm_key(&name), &mut spec.confirm, confirms);
     if !spec.group.is_empty() {
-        t(format!("group.{}", spec.group), &mut spec.group_title);
+        text(format!("group.{}", spec.group), &mut spec.group_title, true);
     }
     for p in &mut spec.params {
-        t(format!("action.{name}.{}", p.name), &mut p.title);
+        text(format!("action.{name}.{}", p.name), &mut p.title, true);
         for c in p.presets.iter_mut().chain(p.choices.iter_mut()) {
-            t(format!("action.{name}.{}.{}", p.name, c.value), &mut c.label);
+            text(format!("action.{name}.{}.{}", p.name, c.value), &mut c.label, false);
         }
     }
-    spec
+}
+
+fn title_key(action: &str) -> String {
+    format!("action.{action}")
+}
+
+pub(crate) fn confirm_key(action: &str) -> String {
+    format!("action.{action}.confirm")
 }
 
 /// Every action as the menu needs it (`SPECS_BRIEF`): untranslated, a few fields.
@@ -567,8 +575,8 @@ pub(crate) fn briefs(ctx: &Ctx) -> Vec<wire::BriefSpec> {
 }
 
 pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
-    let lang = (req.slot >= 0).then(|| Player::from_slot(req.slot).language()).filter(|l| !l.is_empty()).unwrap_or_else(|| "english".into());
-    let lang = crate::i18n::Lookup::new(&ctx.plugin_dir().join("lang"), &lang);
+    let reader = (req.slot >= 0).then(|| Player::from_slot(req.slot));
+    let lang = crate::i18n::Lookup::new(&crate::i18n::lang_dir(&ctx.plugin_dir()), &crate::i18n::language_of(reader));
     let all = crate::private::ACTIONS.iter();
     match req.action.as_str() {
         "" => all.map(|r| translated(ctx, &lang, r, false)).collect(),
@@ -577,34 +585,122 @@ pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
     }
 }
 
-/// Runs one of this plugin's actions in place, exactly as the other surfaces do
-/// (same parsing, defaults and checks): `action::run(ctx, "noclip", &[])`.
-/// Useful for custom windows whose buttons should do what the action does.
+/// Runs one of this plugin's actions in place, as the other surfaces do (same
+/// parsing, defaults and checks, in csrs's order: the surface it is hidden on,
+/// the permission, the mode gate): `action::run_action(ctx, "noclip", &[])`.
+/// A player runs it from the UI, the console from the console. Useful for
+/// custom windows whose buttons should do what the action does.
+///
+/// An action that starts a game mode while another mode is running goes to
+/// csrs instead, which asks first in the action's form
+/// ([`Outcome::handed_to_ui`]); without the UI it is refused, pointing at the menu.
 pub fn run_action(ctx: &mut Ctx, action: &str, args: &[&str]) -> Outcome {
-    // The same permission check the host does for commands, the UI and the API.
-    if let (Some(p), Some(reg)) = (ctx.caller().player(), crate::private::ACTIONS.iter().find(|r| r.name == action)) {
-        let spec = (reg.spec)(ctx, false);
-        if !spec.permission.is_empty() && !p.has_permission(&spec.permission) {
-            return Outcome::err(format!("you don't have access to '{action}' (needs {})", spec.permission));
+    let surface = if ctx.caller().player().is_some() { wire::SURFACE_UI } else { wire::SURFACE_CONSOLE };
+    run_gated(ctx, action, args, surface)
+}
+
+/// One of this plugin's actions as declared (untranslated): its permission,
+/// image, `danger`... (for a view's buttons that run it).
+pub fn spec(ctx: &Ctx, action: &str) -> Option<ActionSpec> {
+    crate::private::ACTIONS.iter().find(|r| r.name == action).map(|r| (r.spec)(ctx, false))
+}
+
+/// Whether the caller may run one of this plugin's actions (its permission;
+/// the console may run every one).
+pub fn allowed(ctx: &Ctx, action: &str) -> bool {
+    spec(ctx, action).is_some_and(|s| permitted(ctx, &s))
+}
+
+fn permitted(ctx: &Ctx, spec: &ActionSpec) -> bool {
+    spec.permission.is_empty() || ctx.caller().has_permission(&spec.permission)
+}
+
+/// Why the caller can't run `action` from `surface`: hidden there, or not permitted.
+pub(crate) fn surface_refusal(ctx: &Ctx, action: &str, surface: &str) -> Option<Outcome> {
+    let spec = spec(ctx, action)?;
+    let refused = wire::check(&spec, surface, permitted(ctx, &spec)).err()?;
+    Some(Outcome::err(csrs_text(ctx, refused.text_key(), &refused.args(action))))
+}
+
+/// Runs an action from `surface` once its gates passed.
+pub(crate) fn run_checked(ctx: &mut Ctx, action: &str, args: &[&str], surface: &str) -> Outcome {
+    Outcome(run(ctx, RunRequest { action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), surface: surface.into() }))
+}
+
+/// [`run_action`] from `surface` (`csrs::testing` runs a player's actions this way).
+pub(crate) fn run_gated(ctx: &mut Ctx, action: &str, args: &[&str], surface: &str) -> Outcome {
+    let player = ctx.caller().player();
+    if let Some(refused) = surface_refusal(ctx, action, surface) {
+        return refused;
+    }
+    if spec(ctx, action).is_some_and(|s| s.mode) {
+        if let Some(other) = crate::modes::busy(ctx) {
+            return Outcome::err(csrs_text(ctx, "mode_busy", &[("mode", &crate::modes::title(ctx, &other))]));
+        }
+        if let Some(other) = crate::modes::active(ctx) {
+            if let Some(p) = player
+                && crate::ui::enabled(p)
+                && crate::ui::start_action(p, action, args)
+            {
+                return Outcome::handed_to_ui();
+            }
+            return Outcome::err(ctx.tr("action_mode_running", &[("mode", &crate::modes::title(ctx, &other))]));
         }
     }
-    let surface = if ctx.caller().player().is_some() { wire::SURFACE_UI } else { wire::SURFACE_CONSOLE };
-    Outcome(run(ctx, RunRequest { action: action.into(), args: args.iter().map(|a| a.to_string()).collect(), surface: surface.into() }))
+    run_checked(ctx, action, args, surface)
+}
+
+/// Words csrs says (`csrs_abi::lang::SHARED`), in the caller's language: the
+/// SDK's texts, never a plugin's key of the same name.
+fn csrs_text(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
+    crate::i18n::builtin_text(&crate::i18n::language_of(ctx.caller().player()), key, args)
+}
+
+/// An action's title for `reader` (a player, or `None`: the console):
+/// `action.<name>` in their language, the attribute's title without one.
+pub fn title(ctx: &Ctx, reader: impl Into<Option<Player>>, action: &str) -> String {
+    let key = title_key(action);
+    let title = ctx.t(reader.into(), &key, &[]);
+    if title != key {
+        return title;
+    }
+    spec(ctx, action).map(|s| s.title).unwrap_or_default()
+}
+
+/// [`run_action`] for a button of the plugin's own window, as `p` clicked it:
+/// its message shows as a toast titled with the action's name in `p`'s
+/// language. True when the window should close: the action worked and is
+/// `close` (or its outcome says so).
+pub fn run_in_window(ctx: &mut Ctx, p: Player, action: &str, args: &[&str]) -> bool {
+    let out = run_action(ctx, action, args);
+    let spec = spec(ctx, action);
+    if !out.message().is_empty() {
+        let tone = if out.is_ok() { crate::ui::Tone::Good } else { crate::ui::Tone::Bad };
+        crate::ui::Toast::new(title(ctx, p, action)).text(crate::colors::strip(out.message())).tone(tone).show(p);
+    }
+    out.is_ok() && (out.0.close || spec.is_some_and(|s| s.close))
 }
 
 pub(crate) fn run(ctx: &mut Ctx, req: RunRequest) -> wire::Outcome {
     let Some(reg) = crate::private::ACTIONS.iter().find(|r| r.name == req.action) else {
-        return Outcome::err(format!("no action '{}'", req.action)).0;
+        return Outcome::err(ctx.tr("action_none", &[("action", &req.action)])).0;
     };
     let spec = (reg.spec)(ctx, false);
     if spec.player_only && ctx.caller().player().is_none() {
-        return Outcome::err(format!("'{}' can only be used by players", spec.name)).0;
+        return Outcome::err(ctx.tr("action_players_only", &[("action", &spec.name)])).0;
     }
     let args = split_args(&spec, &req.args);
-    SURFACE.with(|s| *s.borrow_mut() = req.surface.clone());
-    let out = (reg.run)(ctx, &args).0;
-    SURFACE.with(|s| s.borrow_mut().clear());
-    out
+    // An action run from inside another gets its own surface; the outer one's
+    // comes back afterwards, even if the inner one panics.
+    struct Restore(String);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = std::mem::take(&mut self.0);
+            SURFACE.with(|s| *s.borrow_mut() = outer);
+        }
+    }
+    let _restore = Restore(SURFACE.with(|s| s.replace(req.surface.clone())));
+    (reg.run)(ctx, &args).0
 }
 
 /// Command-surface wrapper: runs the action with the command's arguments and
@@ -657,32 +753,7 @@ pub fn run_command(ctx: &mut Ctx, name: &str, args: &crate::Args) -> Result<(), 
     Ok(())
 }
 
-/// Splits a command line into words, keeping "quoted text" together.
-pub fn tokenize(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut had = false;
-    for c in line.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                had = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if had || !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-                had = false;
-            }
-            c => cur.push(c),
-        }
-    }
-    if had || !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
+pub use csrs_abi::command::tokenize;
 
 #[cfg(test)]
 mod tests {
@@ -711,7 +782,8 @@ mod tests {
         assert_eq!(Span::parse_text("2w"), Some(Span(Some(Duration::from_secs(1209600)))));
         assert_eq!(Span::parse_text("5x"), None);
         assert_eq!(Span::parse_text("h"), None);
-        assert_eq!(Span::parse_text("3h5"), None);
+        assert_eq!(Span::parse_text("3h5"), Some(Span(Some(Duration::from_secs(3 * 3600 + 5 * 60)))), "a bare last number is minutes");
+        assert_eq!(Span::parse_text("99999999999999999999w"), None, "too long is no length (it overflowed)");
     }
 
     #[test]
@@ -719,8 +791,18 @@ mod tests {
         assert_eq!(SteamId::from_text("76561197960287930"), Some(SteamId(76561197960287930)));
         assert_eq!(SteamId::from_text("STEAM_1:0:11101"), Some(SteamId(76561197960287930)));
         assert_eq!(SteamId::from_text("[U:1:22202]"), Some(SteamId(76561197960287930)));
+        assert_eq!(SteamId::from_text("u:1:22202"), Some(SteamId(76561197960287930)));
         assert_eq!(SteamId::from_text("12"), None);
         assert_eq!(SteamId::from_text("bob"), None);
+        assert_eq!(SteamId(76561197960287930).steam2(), "STEAM_1:0:11101");
+    }
+
+    /// Ids that aren't individual accounts are refused (they were read as ids).
+    #[test]
+    fn strict_steamids() {
+        for bad in ["STEAM_1:2:5", "STEAM_9:0:5", "STEAM_1:0:5:6", "STEAM_1:0:0", "[U:1:0]", "[U:1:4294967296]", "76561197960265728", "99999999999999999999"] {
+            assert_eq!(SteamId::from_text(bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -741,7 +823,7 @@ mod tests {
         let p = param::<Option<Span>>("length", "", "", "", "", "", None, None);
         assert!(p.optional);
         assert_eq!(p.kind, kind::DURATION);
-        assert_eq!(p.presets.len(), 6);
+        assert!(!p.presets.is_empty() && p.presets.iter().all(|c| Span::parse_text(&c.value).is_some()), "a length offers common lengths it reads: {:?}", p.presets);
         let c = param::<String>("side", "Side", "", "", "ct,t", "", None, None);
         assert_eq!(c.kind, kind::CHOICE);
         assert_eq!(c.choices.len(), 2);

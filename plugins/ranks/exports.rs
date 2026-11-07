@@ -15,7 +15,6 @@
 
 use csrs::prelude::*;
 
-use crate::actions::online;
 use crate::config::cfg;
 use crate::game;
 use crate::stats::{self, Change};
@@ -32,12 +31,12 @@ fn scope_or_current(ctx: &Ctx, scope: &Option<String>) -> String {
 /// event (round tally, rank ups, clan tag).
 fn after(ctx: &Ctx, scope: &str, ch: Change) {
     if scope == stats::current_scope(ctx) {
-        game::changed(ctx, online(ctx, ch.steamid), ch);
+        game::changed(ctx, ctx.player_by_steamid(ch.steamid), ch);
     }
 }
 
 fn name_of(ctx: &Ctx, sid: u64) -> String {
-    online(ctx, sid).map(|p| p.name()).unwrap_or_default()
+    ctx.player_by_steamid(sid).map(|p| p.name()).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -83,7 +82,7 @@ pub fn add_points(ctx: &mut Ctx, req: AddPoints) -> Result<i64> {
     let scope = scope_or_current(ctx, &req.scope);
     let ch = stats::add_points(ctx, &scope, req.steamid, &name_of(ctx, req.steamid), req.points);
     if !req.reason.trim().is_empty()
-        && let Some(p) = online(ctx, req.steamid)
+        && let Some(p) = ctx.player_by_steamid(req.steamid)
     {
         p.print_chat(text::points_line(ctx, p, ch.delta(), req.reason.trim(), ch.after));
     }

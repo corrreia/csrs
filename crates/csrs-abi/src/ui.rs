@@ -35,11 +35,39 @@ pub const MENU_EXPORT: &str = "__csrs_menu";
 /// Actions whose handler starts with this run in the host, not the plugin
 /// (e.g. `@csrs:hub` goes back to the hub).
 pub const CORE_ACTION_PREFIX: &str = "@csrs:";
+/// Host action plugins put on their own buttons: run one of the plugin's
+/// actions through the generated form (payload: `(action, args)`).
+pub const HOST_ACT_SELF: &str = "act_self";
+/// Host action: open the page of one of the plugin's action groups (payload: the group).
+pub const HOST_GROUP_SELF: &str = "group_self";
+/// Host action: back to the `!menu` hub (payload: `()`).
+pub const HOST_HUB: &str = "hub";
+/// The `!menu` folder of the tiles that start a game mode (`MenuEntry::folder`).
+pub const FOLDER_MODES: &str = "modes";
 
-/// Pool sizes of the published layout (addon/make_layout.py). Extra items are dropped.
+impl Action {
+    /// An action the host runs itself (`@csrs:<name>`), with its msgpack payload.
+    pub fn host(name: &str, payload: Vec<u8>) -> Action {
+        Action { handler: format!("{CORE_ACTION_PREFIX}{name}"), payload }
+    }
+    /// The name of a host action (`@csrs:<name>`), `None` for a plugin's handler.
+    pub fn host_name(&self) -> Option<&str> {
+        self.handler.strip_prefix(CORE_ACTION_PREFIX)
+    }
+}
+
+// The UI kit's vocabulary: the names and sizes the addon's layout and
+// stylesheets are generated for. `addon/vocab.json` is written from these
+// (csrs-abi's `vocab_file_is_current` test) and read by addon/make_layout.py,
+// addon/make_blocks.py and the tools, so this is the one place to change them.
+// The layout is published: only ever add.
+
+/// Pool sizes of the published layout. Extra items are dropped.
 pub const TABS: usize = 6;
 pub const CHIPS: usize = 8;
 pub const TILES: usize = 8;
+/// Tiles on one line of the window.
+pub const TILES_PER_LINE: usize = 4;
 pub const ROWS: usize = 10;
 pub const ROW_ACTIONS: usize = 2;
 pub const GRID_ROWS: usize = 8;
@@ -48,6 +76,8 @@ pub const STATUS_SEGS: usize = 4;
 pub const INFO_LINES: usize = 8;
 pub const TOASTS: usize = 4;
 pub const PROMPT_OPTIONS: usize = 5;
+/// A prompt with this many options shows them as big tiles.
+pub const PROMPT_DUO: usize = 2;
 /// Segments of the window's header switch (`Window::switch`).
 pub const SWITCHES: usize = 3;
 /// Columns of the window's board (`Window::columns`) and picture buttons in each.
@@ -57,20 +87,88 @@ pub const COLUMN_ITEMS: usize = 3;
 /// The window's blocks (`Window::blocks`): rows, and cells in each row.
 pub const BLOCK_ROWS: usize = 10;
 pub const BLOCK_COLS: usize = 6;
+/// The window's pool of blocks: (container panel, prefix of its rows, cells and texts).
+pub const WINDOW_BLOCK_POOL: (&str, &str) = ("w_blocks", "b");
 /// Overlays on screen at once (each its own pool of blocks).
 pub const OVERLAY_SLOTS: usize = 3;
+/// The overlays' pools of blocks, like [`WINDOW_BLOCK_POOL`].
+pub const OVERLAY_POOLS: [(&str, &str); OVERLAY_SLOTS] = [("ov", "o"), ("ov1", "p"), ("ov2", "q")];
 /// An overlay's blocks: rows, and cells in each row.
 pub const OVERLAY_ROWS: usize = 6;
 pub const OVERLAY_COLS: usize = 6;
 /// Where an overlay sits: corners, edges' middles and the centre.
 pub const OVERLAY_PLACES: [&str; 9] = ["tl", "t", "tr", "l", "c", "r", "bl", "b", "br"];
-/// Overlay widths: 320, 480, 720 and 960 px.
-pub const OVERLAY_WIDTHS: [&str; 4] = ["s", "m", "l", "xl"];
+pub const OVERLAY_PLACE_DEFAULT: &str = "c";
+/// Overlay widths (their sizes are the addon's).
+pub const OVERLAY_WIDTHS: [&str; 4] = ["s", "m", "l", OVERLAY_WIDTH_WIDE];
+/// The widest overlay, wider than any window.
+pub const OVERLAY_WIDTH_WIDE: &str = "xl";
+pub const OVERLAY_WIDTH_DEFAULT: &str = "m";
+/// Flow units in a full row of blocks: a fraction width (`w-1/2`) becomes a
+/// share of these (`fw-30`).
+pub const BLOCK_FLOW_UNITS: u32 = 60;
 /// What a block can be (`Block::kind`; "" is a button).
 pub const BLOCK_KINDS: [&str; 12] = ["button", "card", "tile", "text", "heading", "stat", "bar", "dial", "image", "chip", "spacer", "divider"];
 
+/// Window widths (`Window::width`).
+pub const WINDOW_WIDTHS: [&str; 3] = ["s", "m", "l"];
+pub const WINDOW_WIDTH_DEFAULT: &str = "m";
+/// Where a window sits (`Window::position`; an info panel takes left or right).
+pub const POSITIONS: [&str; 3] = ["left", "center", "right"];
+pub const POSITION_DEFAULT: &str = "center";
+/// Accent palettes (`accent`).
+pub const ACCENTS: [&str; 8] = ["teal", "blue", "orange", "red", "purple", "green", "gold", "grey"];
+pub const ACCENT_DEFAULT: &str = "teal";
+/// Colours by meaning (`tone` of rows, status segments, info lines, toasts).
+pub const TONES: [&str; 5] = ["good", "bad", "warn", "info", "muted"];
+/// A toast's tone when it names none.
+pub const TONE_DEFAULT_TOAST: &str = "info";
+/// Styles of buttons (`RowAction::style`, `Cell::style`); blocks take them as tones.
+pub const STYLE_PRIMARY: &str = "primary";
+pub const STYLE_DANGER: &str = "danger";
+pub const STYLES: [&str; 2] = [STYLE_PRIMARY, STYLE_DANGER];
 /// Themes a window, banner or prompt can take (`theme`): the two sides.
-pub const THEMES: [&str; 2] = ["t", "ct"];
+pub const THEME_T: &str = "t";
+pub const THEME_CT: &str = "ct";
+pub const THEMES: [&str; 2] = [THEME_T, THEME_CT];
+/// Bars and dials move in steps of 100 / `BAR_STEPS` percent.
+pub const BAR_STEPS: u32 = 20;
+
+/// Prefixes of picture names (`Tile::image`): what kind of picture follows.
+pub const PICTURE_WEAPON: &str = "w-";
+pub const PICTURE_MAP: &str = "m-";
+pub const PICTURE_ICON: &str = "i-";
+/// A picture the server's own addon ships (`panorama/images/custom_game/<name>.png`).
+pub const PICTURE_CUSTOM: &str = "c-";
+/// A side's emblem (`f-t`, `f-ct`).
+pub const PICTURE_TEAM: &str = "f-";
+pub const PICTURE_VIDEO: &str = "v-";
+/// After a picture's name: shown whole above a tile's caption instead of filling the tile.
+pub const PICTURE_FIT: &str = "@fit";
+
+/// Weapon renders the addon has (`w-<name>`): the game's names without `weapon_`.
+pub const WEAPON_PICTURES: [&str; 66] = [
+    "ak47", "aug", "awp", "bayonet", "bizon", "c4", "cz75a", "deagle", "decoy", "elite", "famas", "fiveseven", "flashbang", "g3sg1", "galilar",
+    "glock", "healthshot", "hegrenade", "hkp2000", "incgrenade", "knife", "knife_t", "knife_butterfly", "knife_canis", "knife_cord", "knife_css",
+    "knife_falchion", "knife_flip", "knife_gut", "knife_gypsy_jackknife", "knife_karambit", "knife_kukri", "knife_m9_bayonet", "knife_outdoor",
+    "knife_push", "knife_skeleton", "knife_stiletto", "knife_survival_bowie", "knife_tactical", "knife_twinblade", "knife_ursus", "knife_widowmaker",
+    "m249", "m4a1", "m4a1_silencer", "mac10", "mag7", "molotov", "mp5sd", "mp7", "mp9", "negev", "nova", "p250", "p90", "revolver", "sawedoff",
+    "scar20", "sg556", "smokegrenade", "ssg08", "taser", "tec9", "ump45", "usp_silencer", "xm1014",
+];
+/// The rest of the weapon renders: not `weapon_` items.
+pub const GLOVE_PICTURES: [&str; 2] = ["ct_gloves", "t_gloves"];
+/// Maps with a screenshot (`m-<map>`).
+pub const MAP_PICTURES: [&str; 23] = [
+    "ar_baggage", "ar_pool_day", "ar_shoots", "ar_shoots_night", "cs_italy", "cs_office", "cs_shelter", "de_ancient", "de_ancient_night", "de_anubis",
+    "de_boulder", "de_cache", "de_debris", "de_dust2", "de_eldorado", "de_fachwerk", "de_inferno", "de_mirage", "de_nuke", "de_overpass",
+    "de_poseidon", "de_train", "de_vertigo",
+];
+/// The map picture for a map without one.
+pub const MAP_PICTURE_PLACEHOLDER: &str = "random";
+/// The game's own looping videos (`v-<name>`, `panorama/videos/<name>.webm`):
+/// the only videos the HUD can play.
+pub const GAME_VIDEOS: [&str; 10] = ["linemap", "speed_lines", "blue", "red", "purple", "pink_ct", "pink_t", "digital_glitch", "bonus", "premier_loop"];
+
 /// `Window::tile_style` for picture cards (weapons): bigger pictures, a hover
 /// line (the tile's `sub`), a check on the chosen one.
 pub const TILE_CARDS: &str = "card";
@@ -114,7 +212,7 @@ pub struct Tile {
 #[serde(default)]
 pub struct RowAction {
     pub label: String,
-    /// "", "primary" or "danger".
+    /// "" or one of [`STYLES`].
     pub style: String,
     pub action: Option<Action>,
 }
@@ -127,7 +225,7 @@ pub struct Row {
     pub meta: String,
     /// Picture class without `ic-` (see `Tile::image`).
     pub icon: String,
-    /// Title colour: "", "good", "bad", "warn", "info", "muted".
+    /// Title colour: "" or one of [`TONES`].
     pub tone: String,
     pub active: bool,
     pub disabled: bool,
@@ -141,7 +239,7 @@ pub struct Cell {
     pub label: String,
     pub active: bool,
     pub disabled: bool,
-    /// "", "primary" (the button that does it) or "danger".
+    /// "" or one of [`STYLES`] (primary: the button that does it).
     pub style: String,
     pub action: Option<Action>,
 }
@@ -197,7 +295,7 @@ pub struct Block {
     pub percent: f32,
     /// Utility classes, space separated.
     pub class: String,
-    /// "", "primary", "danger", "good", "bad", "warn", "info", "muted", "t" or "ct".
+    /// "" or one of [`STYLES`], [`TONES`] or [`THEMES`].
     pub tone: String,
     pub active: bool,
     pub disabled: bool,
@@ -219,11 +317,11 @@ pub struct BlockRow {
 pub struct Window {
     pub title: String,
     pub subtitle: String,
-    /// Accent palette: teal, blue, orange, red, purple, green, gold, grey.
+    /// Accent palette: one of [`ACCENTS`].
     pub accent: String,
-    /// "left", "center" or "right".
+    /// One of [`POSITIONS`].
     pub position: String,
-    /// "s", "m" or "l".
+    /// One of [`WINDOW_WIDTHS`].
     pub width: String,
     pub closable: bool,
     pub back: Option<Action>,
@@ -239,7 +337,7 @@ pub struct Window {
     /// Keep its own position and width even when opened from the hub (e.g. a
     /// panel beside the game view). Default: the hub's frame.
     pub floating: bool,
-    /// "" or a side ("t", "ct", [`THEMES`]): the side's colours, emblem and type.
+    /// "" or a side ([`THEMES`]): the side's colours, emblem and type.
     pub theme: String,
     /// "" or "card" ([`TILE_CARDS`]): the tiles are picture cards.
     pub tile_style: String,
@@ -256,9 +354,9 @@ impl Default for Window {
         Window {
             title: String::new(),
             subtitle: String::new(),
-            accent: "teal".into(),
-            position: "center".into(),
-            width: "m".into(),
+            accent: ACCENT_DEFAULT.into(),
+            position: POSITION_DEFAULT.into(),
+            width: WINDOW_WIDTH_DEFAULT.into(),
             closable: true,
             back: None,
             on_close: None,
@@ -290,13 +388,13 @@ impl Default for Window {
 pub struct Overlay {
     /// Tells a plugin's overlays apart ("" for a plugin with one).
     pub name: String,
-    /// One of [`OVERLAY_PLACES`] ("" = "c").
+    /// One of [`OVERLAY_PLACES`] ("" = [`OVERLAY_PLACE_DEFAULT`]).
     pub place: String,
-    /// One of [`OVERLAY_WIDTHS`] ("" = "m").
+    /// One of [`OVERLAY_WIDTHS`] ("" = [`OVERLAY_WIDTH_DEFAULT`]).
     pub width: String,
     /// A window's surface behind the blocks (otherwise only the blocks show).
     pub panel: bool,
-    /// "" or a side ("t", "ct").
+    /// "" or a side ([`THEMES`]).
     pub theme: String,
     pub accent: String,
     pub rows: Vec<BlockRow>,
@@ -345,7 +443,7 @@ pub struct Bar {
 pub struct Info {
     pub title: String,
     pub accent: String,
-    /// "left" (default) or "right".
+    /// "left" (default) or "right" ([`POSITIONS`]).
     pub position: String,
     pub lines: Vec<InfoLine>,
     pub bar: Option<Bar>,
@@ -356,7 +454,7 @@ pub struct Info {
 pub struct Toast {
     pub title: String,
     pub text: String,
-    /// "info" (default), "good", "bad", "warn", "muted".
+    /// One of [`TONES`] ("" = [`TONE_DEFAULT_TOAST`]).
     pub tone: String,
     pub secs: f32,
 }
@@ -368,7 +466,7 @@ pub struct Banner {
     pub sub: String,
     pub accent: String,
     pub secs: f32,
-    /// "" or a side ("t", "ct"): the side's colours and emblem.
+    /// "" or a side ([`THEMES`]): the side's colours and emblem.
     pub theme: String,
 }
 
@@ -386,7 +484,7 @@ pub struct PromptOption {
     /// Picture of the option's big tile (a prompt with two options shows
     /// tiles): class without `ic-` (`i-check`, `f-t`).
     pub icon: String,
-    /// Colour of its tile: "good", "bad", "warn", "info", "muted", "t", "ct" or "".
+    /// Colour of its tile: "" or one of [`TONES`] or [`THEMES`].
     pub tone: String,
 }
 
@@ -402,7 +500,7 @@ pub struct Prompt {
     pub secs: f32,
     /// Give the player a cursor so the options can be clicked.
     pub capture: bool,
-    /// "" or a side ("t", "ct"): the side's colours and emblem.
+    /// "" or a side ([`THEMES`]): the side's colours and emblem.
     pub theme: String,
 }
 
@@ -429,9 +527,183 @@ pub struct MenuEntry {
     pub permission: String,
     /// What matters right now ("your turn", the running mode): drawn lit and first.
     pub highlight: bool,
-    /// A folder shared with other plugins' tiles (`"modes"` for game modes):
+    /// A folder shared with other plugins' tiles ([`FOLDER_MODES`] for game modes):
     /// with two or more tiles in it the menu shows one folder tile that opens
     /// them; a lone one is a tile of its own. Empty: no folder.
     pub folder: String,
     pub action: Option<Action>,
+}
+
+/// `ChatMenu::style`: numbered lines in chat.
+pub const MENU_CHAT: u8 = 0;
+/// `ChatMenu::style`: an HTML panel in the centre of the screen.
+pub const MENU_CENTER: u8 = 1;
+/// `ChatMenu::style`: the player's console.
+pub const MENU_CONSOLE: u8 = 2;
+
+/// A menu of numbered options the host draws (`HostApi::menu_open`,
+/// `csrs::menu::Menu`) and picks from with the number keys.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatMenu {
+    pub title: String,
+    /// [`MENU_CHAT`], [`MENU_CENTER`] or [`MENU_CONSOLE`].
+    pub style: u8,
+    /// Offer "0. Exit".
+    pub exit: bool,
+    pub items: Vec<ChatMenuItem>,
+    /// Seconds before the menu closes by itself (0 = never).
+    pub timeout: f32,
+}
+
+impl Default for ChatMenu {
+    fn default() -> Self {
+        ChatMenu { title: String::new(), style: MENU_CHAT, exit: true, items: Vec::new(), timeout: 0.0 }
+    }
+}
+
+/// An option of a [`ChatMenu`]: picking it runs `#[handler] fn <handler>(ctx, payload)`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatMenuItem {
+    pub label: String,
+    pub handler: String,
+    /// msgpack of the handler's payload.
+    pub payload: Vec<u8>,
+    /// Greyed out, can't be picked.
+    pub disabled: bool,
+}
+
+/// `addon/vocab.json`: the kit's vocabulary for the addon's generators and the
+/// tools (see the vocabulary's constants above).
+#[cfg(test)]
+mod vocab_file {
+    use super::*;
+
+    #[derive(Serialize)]
+    struct Pools {
+        tabs: usize,
+        chips: usize,
+        tiles: usize,
+        tiles_per_line: usize,
+        rows: usize,
+        row_actions: usize,
+        grid_rows: usize,
+        grid_cols: usize,
+        status_segs: usize,
+        info_lines: usize,
+        toasts: usize,
+        prompt_options: usize,
+        prompt_duo: usize,
+        switches: usize,
+        columns: usize,
+        column_items: usize,
+        block_rows: usize,
+        block_cols: usize,
+        overlay_slots: usize,
+        overlay_rows: usize,
+        overlay_cols: usize,
+    }
+
+    #[derive(Serialize)]
+    struct Pictures {
+        weapon: &'static str,
+        map: &'static str,
+        icon: &'static str,
+        custom: &'static str,
+        team: &'static str,
+        video: &'static str,
+        fit: &'static str,
+    }
+
+    #[derive(Serialize)]
+    struct Vocab {
+        generated: &'static str,
+        pools: Pools,
+        window_block_pool: (&'static str, &'static str),
+        overlay_pools: [(&'static str, &'static str); OVERLAY_SLOTS],
+        overlay_places: [&'static str; 9],
+        overlay_widths: [&'static str; 4],
+        block_kinds: [&'static str; 12],
+        block_flow_units: u32,
+        window_widths: [&'static str; 3],
+        positions: [&'static str; 3],
+        accents: [&'static str; 8],
+        tones: [&'static str; 5],
+        styles: [&'static str; 2],
+        themes: [&'static str; 2],
+        bar_steps: u32,
+        tile_cards: &'static str,
+        grid_duo: &'static str,
+        pictures: Pictures,
+        weapon_pictures: &'static [&'static str],
+        glove_pictures: &'static [&'static str],
+        map_pictures: &'static [&'static str],
+        map_picture_placeholder: &'static str,
+        game_videos: &'static [&'static str],
+    }
+
+    const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../addon/vocab.json");
+
+    fn vocab() -> Vocab {
+        Vocab {
+            generated: "From crates/csrs-abi/src/ui.rs: edit that, then CSRS_WRITE_VOCAB=1 cargo test -p csrs-abi --features serde vocab_file and python3 addon/make_layout.py.",
+            pools: Pools {
+                tabs: TABS,
+                chips: CHIPS,
+                tiles: TILES,
+                tiles_per_line: TILES_PER_LINE,
+                rows: ROWS,
+                row_actions: ROW_ACTIONS,
+                grid_rows: GRID_ROWS,
+                grid_cols: GRID_COLS,
+                status_segs: STATUS_SEGS,
+                info_lines: INFO_LINES,
+                toasts: TOASTS,
+                prompt_options: PROMPT_OPTIONS,
+                prompt_duo: PROMPT_DUO,
+                switches: SWITCHES,
+                columns: COLUMNS,
+                column_items: COLUMN_ITEMS,
+                block_rows: BLOCK_ROWS,
+                block_cols: BLOCK_COLS,
+                overlay_slots: OVERLAY_SLOTS,
+                overlay_rows: OVERLAY_ROWS,
+                overlay_cols: OVERLAY_COLS,
+            },
+            window_block_pool: WINDOW_BLOCK_POOL,
+            overlay_pools: OVERLAY_POOLS,
+            overlay_places: OVERLAY_PLACES,
+            overlay_widths: OVERLAY_WIDTHS,
+            block_kinds: BLOCK_KINDS,
+            block_flow_units: BLOCK_FLOW_UNITS,
+            window_widths: WINDOW_WIDTHS,
+            positions: POSITIONS,
+            accents: ACCENTS,
+            tones: TONES,
+            styles: STYLES,
+            themes: THEMES,
+            bar_steps: BAR_STEPS,
+            tile_cards: TILE_CARDS,
+            grid_duo: GRID_DUO,
+            pictures: Pictures { weapon: PICTURE_WEAPON, map: PICTURE_MAP, icon: PICTURE_ICON, custom: PICTURE_CUSTOM, team: PICTURE_TEAM, video: PICTURE_VIDEO, fit: PICTURE_FIT },
+            weapon_pictures: &WEAPON_PICTURES,
+            glove_pictures: &GLOVE_PICTURES,
+            map_pictures: &MAP_PICTURES,
+            map_picture_placeholder: MAP_PICTURE_PLACEHOLDER,
+            game_videos: &GAME_VIDEOS,
+        }
+    }
+
+    /// `CSRS_WRITE_VOCAB=1` writes the file; otherwise a stale file fails.
+    #[test]
+    fn vocab_file_is_current() {
+        let want = serde_json::to_string_pretty(&vocab()).unwrap() + "\n";
+        if std::env::var_os("CSRS_WRITE_VOCAB").is_some() {
+            std::fs::write(PATH, &want).unwrap();
+            return;
+        }
+        let have = std::fs::read_to_string(PATH).unwrap_or_default();
+        assert!(have == want, "addon/vocab.json is out of date: run CSRS_WRITE_VOCAB=1 cargo test -p csrs-abi --features serde vocab_file, then python3 addon/make_layout.py");
+    }
 }

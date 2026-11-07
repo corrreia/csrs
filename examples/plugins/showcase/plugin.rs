@@ -122,7 +122,7 @@ fn showcase(ctx: &mut Ctx, args: Args) -> CmdResult {
         "econ" => {
             let who = 76561198000000042u64;
             let before: i64 = ctx.call("econ", "balance", &who)?;
-            let after: i64 = ctx.call("econ", "add", &serde_json_like(who, 25))?;
+            let after: i64 = ctx.call("econ", "add", &AddReq { steamid: who, amount: 25 })?;
             ctx.reply(format!("econ balance {before} -> {after}"));
         }
         "missing" => {
@@ -173,10 +173,6 @@ fn showcase(ctx: &mut Ctx, args: Args) -> CmdResult {
         other => return Err(format!("unknown test '{other}'").into()),
     }
     Ok(())
-}
-
-fn serde_json_like(steamid: u64, amount: i64) -> AddReq {
-    AddReq { steamid, amount }
 }
 
 #[derive(Serialize)]

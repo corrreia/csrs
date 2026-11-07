@@ -18,8 +18,7 @@ use crate::{cfg, logic, vote};
 #[handler]
 fn open_window(ctx: &mut Ctx) {
     let Some(p) = ctx.caller().player() else { return };
-    if vote::active(ctx).is_some() {
-        let _ = vote::reopen(ctx, p);
+    if vote::reopen(ctx, p).is_ok() {
         return;
     }
     let cfg = cfg(ctx);
@@ -170,10 +169,7 @@ pub fn show_nominate(ctx: &Ctx, p: Player, page: usize) {
     let tiles: Vec<Tile> = maps
         .iter()
         .map(|m| {
-            let tile = match m.picture {
-                Some(pic) => Tile::new(m.title.clone()).map(pic),
-                None => Tile::new(m.title.clone()).glyph(m.title.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase()),
-            };
+            let tile = m.tile(&m.title);
             match mark(ctx, &cfg, &st, p, m) {
                 Mark::Free => {
                     let tile = if m.workshop { tile.subtitle(ctx.t(Some(p), "ui_grid_workshop", &[])) } else { tile };
@@ -185,21 +181,15 @@ pub fn show_nominate(ctx: &Ctx, p: Player, page: usize) {
             }
         })
         .collect();
-    let per = ui::TILES;
-    let pages = tiles.len().div_ceil(per).max(1);
-    let page = page.min(pages - 1);
+    let (shown, page, pages) = ui::page(&tiles, page, ui::TILES);
     let mut w = Window::new(ctx.t(Some(p), "ui_grid", &[]))
         .subtitle(ctx.t(Some(p), "ui_grid_sub", &[("have", &st.noms.len().to_string()), ("max", &flow::max_nominations(&cfg).to_string()), ("n", &maps.len().to_string())]))
         .width(Width::Large)
         .back(act("open_window", &()));
-    for t in tiles.into_iter().skip(page * per).take(per) {
-        w = w.tile(t);
+    for t in shown {
+        w = w.tile(t.clone());
     }
-    if pages > 1 {
-        let to = |n: usize| act("open_grid", &n);
-        w = w.pager(format!("{} / {pages}", page + 1), (page > 0).then(|| to(page - 1)), (page + 1 < pages).then(|| to(page + 1)));
-    }
-    w.footer(ctx.t(Some(p), "ui_grid_footer", &[])).show(p);
+    w.paged(page, pages, |n| act("open_grid", &n)).footer(ctx.t(Some(p), "ui_grid_footer", &[])).show(p);
 }
 
 #[handler]

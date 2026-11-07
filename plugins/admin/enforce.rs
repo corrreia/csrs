@@ -5,9 +5,9 @@
 
 use csrs::prelude::*;
 
-use crate::actions::{ban_message, left_text, online, reason_text, s, tell};
+use crate::actions::{ban_message, left_text, reason_text, s, tell};
 use crate::store::{self, Kind};
-use crate::{config, util};
+use crate::util;
 
 /// Kicks a banned player and re-applies a mute (on connect and once Steam validated them).
 fn check_player(ctx: &Ctx, p: Player) -> Result<()> {
@@ -56,7 +56,7 @@ fn admin_player_authorized(ctx: &mut Ctx, p: Player) -> Result<()> {
 #[handler]
 fn admin_expire(ctx: &mut Ctx) {
     for (kind, sid) in store::expire_all(ctx) {
-        let Some(p) = online(ctx, sid) else { continue };
+        let Some(p) = ctx.player_by_steamid(sid) else { continue };
         match kind {
             Kind::Mute => {
                 p.set_voice_muted(false);
@@ -71,11 +71,8 @@ fn admin_expire(ctx: &mut Ctx) {
 /// Starts the expiry timer (once; timers survive hot reloads).
 pub fn start_timers(ctx: &Ctx) {
     const K: &str = "expire_timer";
-    if ctx.kv().get::<TimerId>(K).is_some() {
-        return;
-    }
-    if let Ok(id) = ctx.schedule_every(Duration::from_secs(15), "admin_expire", &()) {
-        let _ = ctx.kv().set(K, &id);
+    if let Err(e) = ctx.ensure_timer(K, || ctx.schedule_every(Duration::from_secs(15), "admin_expire", &())) {
+        warn!("expiry timer: {}", e.message());
     }
 }
 
@@ -87,7 +84,8 @@ fn gag_filter(ctx: &Ctx, args: &Args) -> HookResult {
     if msg.is_empty() {
         return HookResult::Handled;
     }
-    for trigger in config::get(ctx).chat_triggers {
+    let (public, silent) = ctx.chat_triggers();
+    for trigger in [public, silent] {
         if !trigger.is_empty()
             && let Some(cmd) = msg.strip_prefix(trigger.as_str())
             && !cmd.trim().is_empty()
@@ -100,7 +98,6 @@ fn gag_filter(ctx: &Ctx, args: &Args) -> HookResult {
     tell(ctx, p, "you_are_gagged", &[("time", s(left_text(ctx, Some(p), &rec))), ("reason", s(reason))]);
     HookResult::Handled
 }
-
 
 #[command_listener("say")]
 fn admin_say(ctx: &mut Ctx, args: Args) -> HookResult {

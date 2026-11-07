@@ -7,13 +7,15 @@
 //! user name). Without a password it only listens on a loopback address (for an
 //! SSH tunnel), like the API itself.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use csrs_ext::{Client, log};
+use csrs_ext::server::{Request, is_loopback, respond, respond_stream, same};
+use csrs_ext::{Client, Error, Event, OrExit, api, log, summary};
 use serde::Deserialize;
+use serde_json::Value;
 
 const PAGE: &str = include_str!("page.html");
 
@@ -33,52 +35,15 @@ impl Default for Config {
     }
 }
 
+/// Headers on everything the panel serves itself.
+const NO_STORE: &str = "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\n";
+
 struct Panel {
-    api: String,
-    token: String,
+    client: Client,
     password: Option<String>,
     title: String,
     agent: ureq::Agent,
     stream_agent: ureq::Agent,
-}
-
-struct Request {
-    method: String,
-    target: String,
-    auth: Option<String>,
-    body: Vec<u8>,
-}
-
-fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
-    let mut line = String::new();
-    r.read_line(&mut line).ok()?;
-    let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_ascii_uppercase();
-    let target = parts.next()?.to_string();
-    let (mut length, mut auth) = (0usize, None);
-    loop {
-        let mut h = String::new();
-        if r.read_line(&mut h).ok()? == 0 {
-            break;
-        }
-        let h = h.trim_end();
-        if h.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = h.split_once(':') {
-            match k.trim().to_ascii_lowercase().as_str() {
-                "content-length" => length = v.trim().parse().ok()?,
-                "authorization" => auth = Some(v.trim().to_string()),
-                _ => {}
-            }
-        }
-    }
-    if length > 1 << 20 {
-        return None;
-    }
-    let mut body = vec![0u8; length];
-    r.read_exact(&mut body).ok()?;
-    Some(Request { method, target, auth, body })
 }
 
 /// Base64 (standard alphabet) decoding, for Basic auth.
@@ -116,7 +81,7 @@ fn password_ok(auth: Option<&str>, password: &str) -> bool {
     let Some(b64) = auth.and_then(|a| a.strip_prefix("Basic ").or_else(|| a.strip_prefix("basic "))) else { return false };
     let Some(text) = base64_decode(b64.trim()).and_then(|b| String::from_utf8(b).ok()) else { return false };
     let given = text.split_once(':').map(|(_, p)| p).unwrap_or("");
-    given.len() == password.len() && given.bytes().zip(password.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
+    same(given, password)
 }
 
 /// Only these go to the supervisor (everything the page uses).
@@ -126,137 +91,138 @@ fn proxied(path: &str) -> bool {
 
 fn is_stream(path: &str) -> bool {
     let p = path.split('?').next().unwrap_or(path);
-    p == "/api/events" || p == "/api/supervisor/console"
+    api::STREAMS.contains(&p)
 }
 
-fn respond(s: &mut TcpStream, status: u16, ctype: &str, extra: &str, body: &[u8]) {
-    let reason = match status {
-        200 => "OK",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        502 => "Bad Gateway",
-        _ => "Error",
-    };
-    let _ = write!(s, "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\n{extra}Connection: close\r\n\r\n", body.len());
-    let _ = s.write_all(body);
+/// Events carry the severity `summary::describe` gives them, so the page
+/// rates them as the notifiers do (`severity`: info, ok, warning, critical).
+fn with_severity(event: &mut Value) {
+    if let Ok(e) = serde_json::from_value::<Event>(event.clone()) {
+        event["severity"] = Value::String(summary::describe(&e).severity.as_str().to_string());
+    }
+}
+
+/// An event stream's `data:` line with the severity added (other lines as they are).
+fn annotate_line(line: &str) -> String {
+    let Some(data) = line.strip_prefix("data: ") else { return line.to_string() };
+    match serde_json::from_str::<Value>(data) {
+        Ok(mut v) if v.is_object() => {
+            with_severity(&mut v);
+            format!("data: {v}")
+        }
+        _ => line.to_string(),
+    }
+}
+
+fn bad_gateway(out: &mut TcpStream, e: impl std::fmt::Display) {
+    let _ = respond(out, 502, "application/json", NO_STORE, serde_json::json!({"ok": false, "message": format!("supervisor: {e}")}).to_string().as_bytes());
 }
 
 impl Panel {
-    fn serve(&self, stream: TcpStream) {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-        let Ok(read) = stream.try_clone() else { return };
-        let mut reader = BufReader::new(read);
-        let mut out = stream;
-        let Some(req) = read_request(&mut reader) else { return };
+    fn serve(&self, req: Request, out: &mut TcpStream) {
         if let Some(pw) = &self.password
-            && !password_ok(req.auth.as_deref(), pw)
+            && !password_ok(req.header("authorization"), pw)
         {
-            respond(&mut out, 401, "text/plain", "WWW-Authenticate: Basic realm=\"csrs\"\r\n", b"password needed");
+            let _ = respond(out, 401, "text/plain", &format!("WWW-Authenticate: Basic realm=\"csrs\"\r\n{NO_STORE}"), b"password needed");
             return;
         }
         let path = req.target.clone();
         if req.method == "GET" && (path == "/" || path.starts_with("/?")) {
-            let page = PAGE.replace("{{TITLE}}", &html_escape(&self.title));
-            respond(&mut out, 200, "text/html; charset=utf-8", "", page.as_bytes());
+            let _ = respond(out, 200, "text/html; charset=utf-8", NO_STORE, page(&self.title).as_bytes());
             return;
         }
         if !proxied(&path) {
-            respond(&mut out, 404, "text/plain", "", b"not found");
+            let _ = respond(out, 404, "text/plain", NO_STORE, b"not found");
             return;
         }
-        let url = format!("{}{path}", self.api);
-        let auth = format!("Bearer {}", self.token);
+        if req.method != "GET" && req.method != "POST" {
+            let _ = respond(out, 405, "text/plain", NO_STORE, b"use GET or POST");
+            return;
+        }
+        let url = format!("{}{path}", self.client.api());
         if is_stream(&path) {
-            let resp = self.stream_agent.get(&url).header("Authorization", &auth).call();
-            match resp {
-                Ok(mut r) => {
-                    if write!(out, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n").is_err() {
-                        return;
-                    }
-                    let mut body = r.body_mut().with_config().limit(u64::MAX).reader();
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match body.read(&mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                if out.write_all(&buf[..n]).and_then(|_| out.flush()).is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
+            let mut call = self.stream_agent.get(&url);
+            if let Some(a) = self.client.auth() {
+                call = call.header("Authorization", a);
+            }
+            let mut r = match call.call() {
+                Ok(r) => r,
+                Err(e) => return bad_gateway(out, e),
+            };
+            if respond_stream(out, "").is_err() {
+                return;
+            }
+            let events = path.starts_with(api::EVENTS);
+            let body = BufReader::new(r.body_mut().with_config().limit(u64::MAX).reader());
+            for line in body.lines() {
+                let Ok(line) = line else { break };
+                let line = if events { annotate_line(&line) } else { line };
+                if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+                    break;
                 }
-                Err(e) => respond(&mut out, 502, "application/json", "", serde_json::json!({"ok": false, "message": format!("supervisor: {e}")}).to_string().as_bytes()),
             }
             return;
         }
-        let resp = match req.method.as_str() {
-            "POST" => self.agent.post(&url).header("Authorization", &auth).header("Content-Type", "application/json").send(&req.body[..]),
-            _ => self.agent.get(&url).header("Authorization", &auth).call(),
-        };
-        match resp {
-            Ok(mut r) => {
-                let status = r.status().as_u16();
-                let ctype = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/json").to_string();
-                let body = r.body_mut().read_to_vec().unwrap_or_default();
-                respond(&mut out, status, &ctype, "", &body);
+        let auth = self.client.auth();
+        let call = if req.method == "POST" {
+            let mut p = self.agent.post(&url).header("Content-Type", "application/json");
+            if let Some(a) = &auth {
+                p = p.header("Authorization", a);
             }
-            Err(e) => respond(&mut out, 502, "application/json", "", serde_json::json!({"ok": false, "message": format!("supervisor: {e}")}).to_string().as_bytes()),
+            p.send(&req.body[..])
+        } else {
+            let mut g = self.agent.get(&url);
+            if let Some(a) = &auth {
+                g = g.header("Authorization", a);
+            }
+            g.call()
+        };
+        let mut r = match call {
+            Ok(r) => r,
+            Err(e) => return bad_gateway(out, e),
+        };
+        let status = r.status().as_u16();
+        let ctype = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/json").to_string();
+        let mut body = match r.body_mut().read_to_vec() {
+            Ok(b) => b,
+            Err(e) => return bad_gateway(out, e),
+        };
+        if path.starts_with(api::EVENTS_RECENT)
+            && let Ok(mut v) = serde_json::from_slice::<Value>(&body)
+        {
+            v["events"].as_array_mut().into_iter().flatten().for_each(with_severity);
+            body = v.to_string().into_bytes();
         }
+        let _ = respond(out, status, &ctype, NO_STORE, &body);
     }
+}
+
+/// The page, with the server's name as its title.
+fn page(title: &str) -> String {
+    PAGE.replace("{{TITLE}}", &html_escape(title))
 }
 
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn loopback(bind: &str) -> bool {
-    bind.parse::<std::net::SocketAddr>().map(|a| a.ip().is_loopback()).unwrap_or(false)
-}
-
 fn main() {
-    let client = match Client::from_env() {
-        Ok(c) => c,
-        Err(e) => {
-            log(&format!("{e}"));
-            std::process::exit(2);
-        }
-    };
-    let cfg: Config = client.config().unwrap_or_else(|e| {
-        log(&format!("bad config: {e}"));
-        std::process::exit(2);
-    });
-    let password = if cfg.password.is_empty() {
-        None
-    } else {
-        match client.secret("password") {
-            Ok(p) => Some(p),
-            Err(e) => {
-                log(&format!("{e}"));
-                std::process::exit(2);
-            }
-        }
-    };
-    if password.is_none() && !loopback(&cfg.bind) {
-        log(&format!("bind {} is reachable from other machines: set password (a file in secrets/), or bind 127.0.0.1", cfg.bind));
-        std::process::exit(2);
-    }
+    let (client, cfg): (Client, Config) = csrs_ext::start();
+    let password = client
+        .optional_secret("password")
+        .and_then(|p| match p {
+            None if !is_loopback(&cfg.bind) => Err(Error(format!("bind {} is reachable from other machines: set password (a file in secrets/), or bind 127.0.0.1", cfg.bind))),
+            p => Ok(p),
+        })
+        .or_exit();
     let title = if cfg.title.is_empty() { client.instance().to_string() } else { cfg.title.clone() };
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(25))).http_status_as_error(false).build().into();
-    let stream_agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-    let panel = Arc::new(Panel { api: client.api().trim_end_matches('/').to_string(), token: std::env::var("CSRS_TOKEN").unwrap_or_default(), password, title, agent, stream_agent });
-    let listener = match TcpListener::bind(&cfg.bind) {
-        Ok(l) => l,
-        Err(e) => {
-            log(&format!("can't listen on {}: {e}", cfg.bind));
-            std::process::exit(2);
-        }
-    };
-    log(&format!("panel on http://{}/{}", cfg.bind, if panel.password.is_some() { " (password)" } else { " (no password: this machine only)" }));
-    for s in listener.incoming().flatten() {
-        let p = panel.clone();
-        std::thread::spawn(move || p.serve(s));
-    }
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(csrs_ext::CALL_TIMEOUT)).http_status_as_error(false).build().into();
+    // A live stream lasts as long as the page is open.
+    let stream_agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(20))).http_status_as_error(false).build().into();
+    let listener = csrs_ext::server::listen(&cfg.bind).or_exit();
+    log(&format!("panel on http://{}/{}", cfg.bind, if password.is_some() { " (password)" } else { " (no password: this machine only)" }));
+    let panel = Arc::new(Panel { client, password, title, agent, stream_agent });
+    csrs_ext::server::serve(listener, csrs_ext::server::MAX_BODY, move |req, conn| panel.serve(req, conn))
 }
 
 #[cfg(test)]
@@ -278,7 +244,38 @@ mod tests {
     fn routes() {
         assert!(proxied("/api/supervisor") && proxied("/api/match/ready") && !proxied("/etc/passwd") && !proxied("/apix"));
         assert!(is_stream("/api/events?since=3") && is_stream("/api/supervisor/console") && !is_stream("/api/supervisor"));
-        assert!(loopback("127.0.0.1:8090") && !loopback("0.0.0.0:8090"));
-        assert!(PAGE.contains("{{TITLE}}"));
+    }
+
+    #[test]
+    fn the_page_shows_the_title() {
+        let p = page("Mix <1>");
+        assert!(p.contains("Mix &lt;1&gt;") && !p.contains("{{TITLE}}"));
+    }
+
+    /// Every supervisor and event path the page calls is one the supervisor serves.
+    #[test]
+    fn the_page_calls_the_supervisor_by_its_paths() {
+        use csrs_ext::api;
+        let known = [
+            api::STATUS, api::START, api::STOP, api::RESTART, api::CANCEL, api::UPDATE, api::BACKUP, api::EXEC, api::CONSOLE, api::LOGS,
+            api::CRASHES, api::CRASHES_CLEAR, api::QUARANTINE_RELEASE, api::PLUGIN_BUILD, api::EVENTS, api::EVENTS_RECENT,
+        ];
+        let mut called = 0;
+        for start in ["\"/api/supervisor", "\"/api/events"] {
+            for (i, _) in PAGE.match_indices(start) {
+                let path = PAGE[i + 1..].split(['"', '?']).next().unwrap();
+                assert!(known.contains(&path), "the page calls {path}, not a csrs_ext::api path");
+                called += 1;
+            }
+        }
+        assert!(called >= known.len(), "{called} calls");
+    }
+
+    #[test]
+    fn events_carry_their_severity() {
+        let line = annotate_line(r#"data: {"seq":1,"time":0,"type":"update.finished","instance":"main","body":{"ok":false}}"#);
+        assert!(line.contains(r#""severity":"critical""#), "{line}");
+        assert_eq!(annotate_line("id: 1"), "id: 1");
+        assert_eq!(annotate_line(": keepalive"), ": keepalive");
     }
 }

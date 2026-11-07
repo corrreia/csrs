@@ -1,6 +1,7 @@
 //! Crash reports: when the server process dies on a fatal signal (a crash in
 //! a plugin, the core or the game), `logs/crash-<unix time>.txt` gets what is
-//! needed to find the cause:
+//! needed to find the cause (the format the supervisor reads back is
+//! `csrs_ipc::layout::crash`):
 //!
 //! - the signal and the faulting address;
 //! - the plugin whose code was running on that thread (if any);
@@ -19,6 +20,8 @@ use std::ffi::{c_int, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use csrs_ipc::layout::crash;
+
 const SIGNALS: [c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
 const LOG_LINES: usize = 100;
 
@@ -26,9 +29,11 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 static IN_HANDLER: AtomicBool = AtomicBool::new(false);
 /// The previous handlers, by signal number.
 static mut OLD: [std::mem::MaybeUninit<libc::sigaction>; 32] = [const { std::mem::MaybeUninit::uninit() }; 32];
-/// `<logs dir>/crash-` as a C string (the time and `.txt` are added in the handler).
-static mut PREFIX: [u8; 512] = [0; 512];
+/// `<logs dir>/crash-` (the time, `.txt` and the NUL are added in the handler,
+/// in a buffer of `PREFIX_MAX` + 80 bytes). Empty: no report file.
+static mut PREFIX: [u8; PREFIX_MAX] = [0; PREFIX_MAX];
 static mut PREFIX_LEN: usize = 0;
+const PREFIX_MAX: usize = 480;
 /// csrs and CS2 versions.
 static HEADER: Mutex<String> = Mutex::new(String::new());
 /// Loaded plugins, one per line (updated on load/unload).
@@ -43,13 +48,16 @@ pub fn install(logs: &std::path::Path, header: String) {
     if INSTALLED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let prefix = logs.join("crash-");
+    let prefix = logs.join(crash::PREFIX);
     let bytes = prefix.to_string_lossy().into_owned().into_bytes();
-    unsafe {
-        let n = bytes.len().min(480);
-        let dst = &mut *(&raw mut PREFIX);
-        dst[..n].copy_from_slice(&bytes[..n]);
-        PREFIX_LEN = n;
+    if let Some(n) = prefix_len(&bytes) {
+        unsafe {
+            let dst = &mut *(&raw mut PREFIX);
+            dst[..n].copy_from_slice(&bytes);
+            PREFIX_LEN = n;
+        }
+    } else {
+        crate::log::error(&format!("crash reports are off: the logs folder's path is longer than {PREFIX_MAX} bytes ({})", logs.display()));
     }
     *HEADER.lock().unwrap_or_else(|p| p.into_inner()) = header;
     *RECENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(std::collections::VecDeque::with_capacity(LOG_LINES));
@@ -68,6 +76,11 @@ pub fn install(logs: &std::path::Path, header: String) {
             libc::sigaction(sig, &act, (*old.add(sig as usize)).as_mut_ptr());
         }
     }
+}
+
+/// The report path prefix's length, if it fits (a cut path would write the report somewhere else).
+fn prefix_len(bytes: &[u8]) -> Option<usize> {
+    (bytes.len() <= PREFIX_MAX).then_some(bytes.len())
 }
 
 /// The plugin list for the next report.
@@ -151,22 +164,22 @@ extern "C" fn on_signal(sig: c_int, info: *mut libc::siginfo_t, _ctx: *mut c_voi
 }
 
 unsafe fn report(sig: c_int, info: *mut libc::siginfo_t) {
-    // logs/crash-<time>.txt
-    let mut path = [0u8; 560];
+    let mut path = [0u8; PREFIX_MAX + 80];
     let mut n = unsafe { PREFIX_LEN };
-    if n == 0 {
-        return;
-    }
-    let src = unsafe { &*(&raw const PREFIX) };
-    path[..n].copy_from_slice(&src[..n]);
-    let now = unsafe { libc::time(std::ptr::null_mut()) } as u64;
-    let mut dbuf = [0u8; 20];
-    for b in digits(now, &mut dbuf).iter().chain(b".txt") {
-        path[n] = *b;
-        n += 1;
-    }
-    path[n] = 0;
-    let fd = unsafe { libc::open(path.as_ptr() as *const libc::c_char, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o644) };
+    let fd = if n == 0 {
+        -1
+    } else {
+        let src = unsafe { &*(&raw const PREFIX) };
+        path[..n].copy_from_slice(&src[..n]);
+        let now = unsafe { libc::time(std::ptr::null_mut()) } as u64;
+        let mut dbuf = [0u8; 20];
+        for b in digits(now, &mut dbuf).iter().chain(crash::SUFFIX.as_bytes()) {
+            path[n] = *b;
+            n += 1;
+        }
+        path[n] = 0;
+        unsafe { libc::open(path.as_ptr() as *const libc::c_char, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o644) }
+    };
 
     // A one-line summary on the console (LinuxGSM keeps it in its log).
     let summary = |out: c_int| {
@@ -177,6 +190,10 @@ unsafe fn report(sig: c_int, info: *mut libc::siginfo_t) {
             put(out, key.as_bytes());
             put(out, b"' was running");
         }
+        if fd < 0 {
+            put(out, b"; no report written\n");
+            return;
+        }
         put(out, b"; report: ");
         put(out, &path[..n]);
         put(out, b"\n");
@@ -186,21 +203,29 @@ unsafe fn report(sig: c_int, info: *mut libc::siginfo_t) {
         return;
     }
 
-    put(fd, b"csrs crash report\n\n");
+    put(fd, crash::TITLE.as_bytes());
+    put(fd, b"\n\n");
     if let Ok(h) = HEADER.try_lock() {
         put(fd, h.as_bytes());
         put(fd, b"\n");
     }
-    put(fd, b"signal:  ");
+    put(fd, crash::SIGNAL.as_bytes());
+    put(fd, b"  ");
     put(fd, signal_name(sig));
-    put(fd, b"\naddress: ");
+    put(fd, b"\n");
+    put(fd, crash::ADDRESS.as_bytes());
+    put(fd, b" ");
     hex(fd, if info.is_null() { 0 } else { unsafe { (*info).si_addr() as usize } });
-    put(fd, b"\nplugin running on this thread: ");
+    put(fd, b"\n");
+    put(fd, crash::PLUGIN.as_bytes());
+    put(fd, b" ");
     match running_plugin() {
         Some(key) => put(fd, key.as_bytes()),
-        None => put(fd, b"none (the core, the game, or a plugin's own thread)"),
+        None => put(fd, crash::NO_PLUGIN.as_bytes()),
     }
-    put(fd, b"\n\nbacktrace (plugin libraries are cache/loaded/<plugin>-<stamp>-<n>.so):\n");
+    put(fd, b"\n\n");
+    put(fd, crash::BACKTRACE.as_bytes());
+    put(fd, b"\n");
     let mut frames = [std::ptr::null_mut::<c_void>(); 64];
     let count = unsafe { backtrace(frames.as_mut_ptr(), 64) };
     unsafe { backtrace_symbols_fd(frames.as_ptr(), count, fd) };
@@ -236,7 +261,8 @@ fn running_plugin() -> Option<String> {
 /// At start: tells about crash reports nobody has seen yet.
 pub fn announce(logs: &std::path::Path) {
     for (path, first) in reports(logs, usize::MAX).into_iter().rev() {
-        let seen = path.with_extension("seen");
+        let Some(t) = path.file_name().and_then(|n| n.to_str()).and_then(crash::time_of) else { continue };
+        let seen = logs.join(crash::seen_name(t));
         if seen.exists() {
             continue;
         }
@@ -249,7 +275,7 @@ pub fn announce(logs: &std::path::Path) {
 /// The newest `max` reports: (path, summary line).
 pub fn reports(logs: &std::path::Path, max: usize) -> Vec<(std::path::PathBuf, String)> {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(logs)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("crash-") && n.ends_with(".txt"))).collect())
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).and_then(crash::time_of).is_some()).collect())
         .unwrap_or_default();
     files.sort();
     files.reverse();
@@ -257,10 +283,9 @@ pub fn reports(logs: &std::path::Path, max: usize) -> Vec<(std::path::PathBuf, S
         .into_iter()
         .take(max)
         .map(|p| {
-            let text = std::fs::read_to_string(&p).unwrap_or_default();
-            let field = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)).map(str::trim).unwrap_or("?").to_string();
-            let summary = format!("{} (plugin: {})", field("signal:"), field("plugin running on this thread:"));
-            (p, summary)
+            let report = crash::parse(&std::fs::read_to_string(&p).unwrap_or_default());
+            let or = |s: String, none: &str| if s.is_empty() { none.to_string() } else { s };
+            (p, format!("{} (plugin: {})", or(report.signal, "?"), or(report.plugin, "none")))
         })
         .collect()
 }
@@ -281,9 +306,7 @@ pub fn command(logs: &std::path::Path) -> String {
 /// Identity of a library file (size and modification time), to tell whether a
 /// report's frames still match it.
 fn file_id(path: &std::path::Path) -> Option<String> {
-    let m = std::fs::metadata(path).ok()?;
-    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    Some(format!("{}-{t}", m.len()))
+    csrs_util::fs::stamp(path).map(|s| format!("{}-{}", s.len, s.modified_ns / 1_000_000_000))
 }
 
 /// The csrs.so this code is in.
@@ -296,8 +319,7 @@ fn own_library() -> Option<std::path::PathBuf> {
 }
 
 /// csrs and CS2 versions for the report header.
-pub fn header(root: &std::path::Path) -> String {
-    let build = crate::gamedata::cs2_build(root);
+pub fn header(build: &str) -> String {
     let lib = own_library().and_then(|p| file_id(&p)).unwrap_or_else(|| "?".into());
     format!("csrs {} (ABI {}), CS2 build {build}\ncsrs.so: {lib}", env!("CARGO_PKG_VERSION"), csrs_abi::ABI_VERSION)
 }
@@ -305,6 +327,12 @@ pub fn header(root: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_path_is_never_cut() {
+        assert_eq!(prefix_len(&[b'a'; PREFIX_MAX]), Some(PREFIX_MAX));
+        assert_eq!(prefix_len(&[b'a'; PREFIX_MAX + 1]), None, "a cut path writes the report somewhere else");
+    }
 
     #[test]
     fn numbers() {
@@ -317,12 +345,18 @@ mod tests {
     fn lists_reports() {
         let dir = std::env::temp_dir().join(format!("csrs-crash-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("crash-100.txt"), "csrs crash report\n\nsignal:  SIGSEGV (invalid memory access)\nplugin running on this thread: practice\n").unwrap();
-        std::fs::write(dir.join("crash-200.txt"), "signal:  SIGABRT (abort)\nplugin running on this thread: none\n").unwrap();
+        let report = |signal: &str, plugin: &str| format!("{}\n\n{} {signal}\n{} {plugin}\n", crash::TITLE, crash::SIGNAL, crash::PLUGIN);
+        std::fs::write(dir.join(crash::file_name(100)), report("SIGSEGV (invalid memory access)", "practice")).unwrap();
+        std::fs::write(dir.join(crash::file_name(200)), report("SIGABRT (abort)", crash::NO_PLUGIN)).unwrap();
+        std::fs::write(dir.join("notes.txt"), "not a report").unwrap();
         let r = reports(&dir, 10);
-        assert_eq!(r.len(), 2);
-        assert_eq!(r[0].1, "SIGABRT (abort) (plugin: none)");
-        assert!(command(&dir).contains("crash-100.txt  SIGSEGV (invalid memory access) (plugin: practice)"));
+        let names: Vec<_> = r.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["crash-200.txt", "crash-100.txt"], "newest first, reports only");
+        assert!(r[0].1.contains("SIGABRT") && r[1].1.contains("SIGSEGV") && r[1].1.contains("practice"), "{r:?}");
+        assert_eq!(reports(&dir, 1).len(), 1);
+        let listed = command(&dir);
+        let at = |s: &str| listed.find(s).unwrap_or_else(|| panic!("{s} in {listed}"));
+        assert!(at("crash-200.txt") < at("crash-100.txt") && at("practice") > at("crash-100.txt"), "{listed}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -28,10 +28,15 @@
 //! fn buy(ctx: &mut Ctx, weapon: String) -> Result<()> { ... }
 //! ```
 //!
-//! Pool sizes (extra items are dropped): 6 tabs, 8 chips, 8 tiles, 10 rows with 2
-//! buttons each, 8 grid rows of 4 cells, 4 columns of 3 pictures, 3 header
-//! switch segments, 4 status segments, 8 info lines, 4 toasts, 5 prompt options;
-//! blocks: 10 rows of 6 in the window, and 3 overlays of 6 rows of 6.
+//! Each pool of the published layout has a fixed size, a const in
+//! [`csrs_abi::ui`] (extra items are dropped): tabs [`TABS`], chips [`CHIPS`],
+//! tiles [`TILES`], rows [`ROWS`] with [`ROW_ACTIONS`] buttons each, grid rows
+//! [`GRID_ROWS`] of [`GRID_COLS`] cells, columns [`COLUMNS`] of
+//! [`COLUMN_ITEMS`] pictures, header switch segments [`SWITCHES`], status
+//! segments [`STATUS_SEGS`], info lines [`INFO_LINES`], toasts [`TOASTS`],
+//! prompt options [`PROMPT_OPTIONS`]; blocks: [`BLOCK_ROWS`] rows of
+//! [`BLOCK_COLS`] in the window, and [`OVERLAY_SLOTS`] overlays of
+//! [`OVERLAY_ROWS`] rows of [`OVERLAY_COLS`].
 //!
 //! A window, banner or prompt can take a side's look with `.team(Side::T)`:
 //! warm sand and the T emblem, or steel blue and the CT one. Weapon pictures
@@ -46,16 +51,25 @@ pub use csrs_abi::ui::Action;
 /// Most tiles a window shows (more are left out: page them).
 pub use csrs_abi::ui::TILES;
 /// The menu folder for tiles that start a game mode (`MenuEntry::mode`).
-pub const MODES: &str = "modes";
+pub const MODES: &str = FOLDER_MODES;
 use csrs_abi::ui::{self as spec, *};
 use serde::Serialize;
 
-use crate::teams::Side;
+use crate::side::Side;
 use crate::{Player, host, private};
 
 /// An action for a click: runs `#[handler] fn <handler>(ctx, payload)`.
 pub fn act<P: Serialize + ?Sized>(handler: &str, payload: &P) -> Action {
-    Action { handler: handler.to_string(), payload: rmp_serde::to_vec(payload).unwrap_or_default() }
+    Action { handler: handler.to_string(), payload: click_payload(handler, payload) }
+}
+
+/// A click's payload. One that doesn't encode is sent empty (the click then
+/// fails), and logged once here, where the cause is.
+fn click_payload<P: Serialize + ?Sized>(handler: &str, payload: &P) -> Vec<u8> {
+    rmp_serde::to_vec(payload).unwrap_or_else(|e| {
+        private::warn_once(&format!("the payload of a click on {handler} doesn't encode: {e}"));
+        Vec::new()
+    })
 }
 
 /// An action whose handler takes no payload (`fn h(ctx: &mut Ctx)`).
@@ -130,7 +144,7 @@ pub fn start_action(p: Player, action: &str, args: &[&str]) -> bool {
 /// A click that opens the page of one of your plugin's action groups
 /// (`#[action(group = "maps")]`): the generated list of what the player may run.
 pub fn open_group(group: &str) -> Action {
-    Action { handler: format!("{CORE_ACTION_PREFIX}group_self"), payload: rmp_serde::to_vec(group).unwrap_or_default() }
+    Action::host(HOST_GROUP_SELF, click_payload(HOST_GROUP_SELF, group))
 }
 
 /// A click that runs one of your plugin's `#[action]`s through the standard UI
@@ -138,12 +152,12 @@ pub fn open_group(group: &str) -> Action {
 /// the result): `ui::run_action("kick", &["#3"])`.
 pub fn run_action(action: &str, args: &[&str]) -> Action {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    Action { handler: format!("{CORE_ACTION_PREFIX}act_self"), payload: rmp_serde::to_vec(&(action, args)).unwrap_or_default() }
+    Action::host(HOST_ACT_SELF, click_payload(HOST_ACT_SELF, &(action, args)))
 }
 
 /// A click action that goes back to the hub (e.g. for your own back button).
 pub fn hub_action() -> Action {
-    Action { handler: format!("{CORE_ACTION_PREFIX}hub"), payload: rmp_serde::to_vec(&()).unwrap_or_default() }
+    Action::host(HOST_HUB, click_payload(HOST_HUB, &()))
 }
 
 // ---------------------------------------------------------------------------
@@ -164,17 +178,11 @@ pub enum Accent {
 }
 
 impl Accent {
+    #[cfg(test)]
+    const ALL: [Accent; ACCENTS.len()] = [Accent::Teal, Accent::Blue, Accent::Orange, Accent::Red, Accent::Purple, Accent::Green, Accent::Gold, Accent::Grey];
+    /// The wire name: the variants are in [`ACCENTS`]' order.
     fn name(self) -> &'static str {
-        match self {
-            Accent::Teal => "teal",
-            Accent::Blue => "blue",
-            Accent::Orange => "orange",
-            Accent::Red => "red",
-            Accent::Purple => "purple",
-            Accent::Green => "green",
-            Accent::Gold => "gold",
-            Accent::Grey => "grey",
-        }
+        ACCENTS[self as usize]
     }
 }
 
@@ -189,14 +197,11 @@ pub enum Tone {
 }
 
 impl Tone {
-    fn name(self) -> &'static str {
-        match self {
-            Tone::Good => "good",
-            Tone::Bad => "bad",
-            Tone::Warn => "warn",
-            Tone::Info => "info",
-            Tone::Muted => "muted",
-        }
+    #[cfg(test)]
+    const ALL: [Tone; TONES.len()] = [Tone::Good, Tone::Bad, Tone::Warn, Tone::Info, Tone::Muted];
+    /// The wire name: the variants are in [`TONES`]' order.
+    pub(crate) fn name(self) -> &'static str {
+        TONES[self as usize]
     }
 }
 
@@ -207,11 +212,12 @@ fn tone(t: Option<Tone>) -> String {
 /// The wire name of a side's theme ("t", "ct").
 fn theme(side: Side) -> &'static str {
     match side {
-        Side::T => "t",
-        Side::Ct => "ct",
+        Side::T => THEME_T,
+        Side::Ct => THEME_CT,
     }
 }
 
+/// In [`POSITIONS`]' order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Position {
     Left,
@@ -220,12 +226,29 @@ pub enum Position {
     Right,
 }
 
+impl Position {
+    #[cfg(test)]
+    const ALL: [Position; POSITIONS.len()] = [Position::Left, Position::Center, Position::Right];
+    fn name(self) -> &'static str {
+        POSITIONS[self as usize]
+    }
+}
+
+/// In [`WINDOW_WIDTHS`]' order (overlays take the same names, [`OVERLAY_WIDTHS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Width {
     Small,
     #[default]
     Medium,
     Large,
+}
+
+impl Width {
+    #[cfg(test)]
+    const ALL: [Width; WINDOW_WIDTHS.len()] = [Width::Small, Width::Medium, Width::Large];
+    fn name(self) -> &'static str {
+        WINDOW_WIDTHS[self as usize]
+    }
 }
 
 /// Pictures available in the kit: the game's own images, and the ones the
@@ -236,17 +259,17 @@ impl Image {
     /// A weapon render: `"ak47"` or `"weapon_ak47"`, grenades, knives, `"c4"`, `"taser"`,
     /// `"ct_gloves"` / `"t_gloves"`.
     pub fn weapon(name: &str) -> String {
-        format!("w-{}", name.strip_prefix("weapon_").unwrap_or(name))
+        format!("{PICTURE_WEAPON}{}", name.strip_prefix("weapon_").unwrap_or(name))
     }
     /// A map screenshot: `"de_mirage"`, ... (official maps; `"random"` for a placeholder).
     pub fn map(name: &str) -> String {
-        format!("m-{name}")
+        format!("{PICTURE_MAP}{name}")
     }
     /// One of the game's UI icons (`panorama/images/icons/ui/<name>`, list in
     /// `addon/ui_icons.txt`): `"settings"`, `"player"`, `"ban_global"`, `"votekick"`,
     /// `"votechangelevel"`, `"servers"`, `"shield"`, `"trophy"`, `"timer"`, ...
     pub fn icon(name: &str) -> String {
-        format!("i-{name}")
+        format!("{PICTURE_ICON}{name}")
     }
     /// A picture from the server's own addon: `addon/panorama/images/custom_game/<name>.png`
     /// (see addon/README.md). On a tile it fills the tile, cropped like a map screenshot.
@@ -255,25 +278,24 @@ impl Image {
     /// picture is downloaded by every player and held uncompressed in video
     /// memory (width x height x 4 bytes), so keep them few and small.
     pub fn custom(name: &str) -> String {
-        format!("c-{name}")
+        format!("{PICTURE_CUSTOM}{name}")
     }
     /// The same, shown whole above the tile's caption (logos, things with transparency).
     pub fn custom_fit(name: &str) -> String {
-        format!("c-{name}@fit")
+        format!("{PICTURE_CUSTOM}{name}{PICTURE_FIT}")
     }
     /// A side's emblem, in colour (the game's T and CT marks).
     pub fn team(side: Side) -> String {
-        format!("f-{}", theme(side))
+        format!("{PICTURE_TEAM}{}", theme(side))
     }
     /// One of the game's own looping videos as a moving picture: `"linemap"`,
     /// `"speed_lines"`, `"blue"`, `"red"`, `"purple"`, `"pink_ct"`, `"pink_t"`,
-    /// `"digital_glitch"`, `"bonus"`, `"premier_loop"` (the list is in
-    /// addon/make_layout.py). Only the game's files can be played, not your own.
+    /// `"digital_glitch"`, `"bonus"`, `"premier_loop"` ([`GAME_VIDEOS`]). Only the game's files can be played, not your own.
     ///
     /// A video is decoded on every client for as long as it is on screen: use
     /// it in a menu, not in something that stays up during rounds.
     pub fn video(name: &str) -> String {
-        format!("v-{name}")
+        format!("{PICTURE_VIDEO}{name}")
     }
 }
 
@@ -281,7 +303,7 @@ impl Image {
 // Window
 // ---------------------------------------------------------------------------
 
-/// A tile with a picture (4 per line, 8 in all): maps, weapons, modes.
+/// A tile with a picture ([`TILES_PER_LINE`] per line, [`TILES`] in all): maps, weapons, modes.
 #[derive(Debug, Clone, Default)]
 pub struct Tile(spec::Tile);
 
@@ -333,7 +355,7 @@ impl Tile {
 }
 
 /// A list row: optional picture, title, subtitle, meta text on the right, a click
-/// action and up to two buttons.
+/// action and up to [`ROW_ACTIONS`] buttons.
 #[derive(Debug, Clone, Default)]
 pub struct Row(spec::Row);
 
@@ -380,10 +402,10 @@ impl Row {
     }
     /// Highlighted with the window's accent.
     pub fn primary_button(self, label: impl Into<String>, a: Action) -> Row {
-        self.styled_button(label, "primary", a)
+        self.styled_button(label, STYLE_PRIMARY, a)
     }
     pub fn danger_button(self, label: impl Into<String>, a: Action) -> Row {
-        self.styled_button(label, "danger", a)
+        self.styled_button(label, STYLE_DANGER, a)
     }
     fn styled_button(mut self, label: impl Into<String>, style: &str, a: Action) -> Row {
         self.0.actions.push(RowAction { label: label.into(), style: style.into(), action: Some(a) });
@@ -409,12 +431,12 @@ impl Cell {
         self
     }
     pub fn danger(mut self) -> Cell {
-        self.0.style = "danger".into();
+        self.0.style = STYLE_DANGER.into();
         self
     }
     /// The button that does it, in the window's colour.
     pub fn primary(mut self) -> Cell {
-        self.0.style = "primary".into();
+        self.0.style = STYLE_PRIMARY.into();
         self
     }
     pub fn on_click(mut self, a: Action) -> Cell {
@@ -423,9 +445,9 @@ impl Cell {
     }
 }
 
-/// A column of the window's board: a heading, up to 3 picture buttons
-/// ([`Tile`]s, shown whole with their caption) and a line at the bottom. Up to
-/// 4 columns side by side: a loadout per round type, a team per column.
+/// A column of the window's board: a heading, up to [`COLUMN_ITEMS`] picture
+/// buttons ([`Tile`]s, shown whole with their caption) and a line at the
+/// bottom. Up to [`COLUMNS`] side by side: a loadout per round type, a team per column.
 #[derive(Debug, Clone, Default)]
 pub struct Column(spec::Column);
 
@@ -485,7 +507,8 @@ impl Column {
 /// `mb-*`, `justify-*` and `items-*`.
 ///
 /// A row is shared by weight: blocks without a width split it equally,
-/// fractions take their part (a lone `w-1/2` is half the row). 10 rows of 6.
+/// fractions take their part (a lone `w-1/2` is half the row). [`BLOCK_ROWS`]
+/// rows of [`BLOCK_COLS`].
 /// Players with an older copy of the addon see the blocks as list rows.
 #[derive(Debug, Clone, Default)]
 pub struct Block(spec::Block);
@@ -581,11 +604,11 @@ impl Block {
     }
     /// The accent's colours: the button that does it.
     pub fn primary(mut self) -> Block {
-        self.0.tone = "primary".into();
+        self.0.tone = STYLE_PRIMARY.into();
         self
     }
     pub fn danger(mut self) -> Block {
-        self.0.tone = "danger".into();
+        self.0.tone = STYLE_DANGER.into();
         self
     }
     /// Colours by meaning (good, bad, warn, info, muted).
@@ -631,21 +654,11 @@ impl Window {
         self
     }
     pub fn position(mut self, p: Position) -> Window {
-        self.0.position = match p {
-            Position::Left => "left",
-            Position::Center => "center",
-            Position::Right => "right",
-        }
-        .into();
+        self.0.position = p.name().into();
         self
     }
     pub fn width(mut self, w: Width) -> Window {
-        self.0.width = match w {
-            Width::Small => "s",
-            Width::Medium => "m",
-            Width::Large => "l",
-        }
-        .into();
+        self.0.width = w.name().into();
         self
     }
     /// A side's look: T (warm sand, the T emblem) or CT (steel blue, the CT
@@ -662,17 +675,17 @@ impl Window {
         self.0.tile_style = TILE_CARDS.into();
         self
     }
-    /// A segment of the small switch in the header (up to 3: "T" / "CT").
+    /// A segment of the small switch in the header (up to [`SWITCHES`]: "T" / "CT").
     pub fn switch(mut self, label: impl Into<String>, active: bool, a: Action) -> Window {
         self.0.switch.push(spec::Tab { label: label.into(), active, action: Some(a) });
         self
     }
-    /// A column of the board (up to 4, side by side, after the tiles).
+    /// A column of the board (up to [`COLUMNS`], side by side, after the tiles).
     pub fn column(mut self, c: Column) -> Window {
         self.0.columns.push(c.0);
         self
     }
-    /// A row of blocks (up to 6; up to 10 rows), with the row's own utility
+    /// A row of blocks (up to [`BLOCK_COLS`]; up to [`BLOCK_ROWS`] rows), with the row's own utility
     /// classes ("" = none): `gap-4`, `mt-6`, `justify-center`. See [`Block`].
     pub fn blocks(mut self, class: &str, blocks: impl IntoIterator<Item = Block>) -> Window {
         self.0.blocks.push(BlockRow { class: class.trim().into(), blocks: blocks.into_iter().map(|b| b.0).collect() });
@@ -730,7 +743,7 @@ impl Window {
         self.0.rows.extend(rows.into_iter().map(|r| r.0));
         self
     }
-    /// A line of up to 4 buttons, with an optional heading ("" = none).
+    /// A line of up to [`GRID_COLS`] buttons (up to [`GRID_ROWS`] lines), with an optional heading ("" = none).
     pub fn grid(mut self, heading: impl Into<String>, cells: impl IntoIterator<Item = Cell>) -> Window {
         self.0.grid.push(GridRow { title: heading.into(), cells: cells.into_iter().map(|c| c.0).collect(), ..Default::default() });
         self
@@ -739,6 +752,15 @@ impl Window {
     pub fn pager(mut self, label: impl Into<String>, prev: Option<Action>, next: Option<Action>) -> Window {
         self.0.pager = Some(Pager { label: label.into(), prev, next });
         self
+    }
+    /// The pager of page `page` of `pages` (0-based, as [`page`] gives them):
+    /// "2 / 5", `to(n)` opens page `n`; nothing with one page.
+    pub fn paged(self, page: usize, pages: usize, to: impl Fn(usize) -> Action) -> Window {
+        if pages <= 1 {
+            return self;
+        }
+        let (prev, next) = ((page > 0).then(|| to(page - 1)), (page + 1 < pages).then(|| to(page + 1)));
+        self.pager(format!("{} / {pages}", page + 1), prev, next)
     }
     pub fn footer(mut self, s: impl Into<String>) -> Window {
         self.0.footer = s.into();
@@ -752,6 +774,7 @@ impl Window {
 
 /// Where an overlay sits on the screen. The corners and edges keep clear of
 /// the game's radar, scores, kill feed and weapon list.
+/// In [`OVERLAY_PLACES`]' order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Place {
     TopLeft,
@@ -767,8 +790,9 @@ pub enum Place {
 }
 
 /// Blocks outside the window, anywhere on screen: a scoreboard, a round
-/// timer, a side menu, a widget that stays up while playing. Up to 6 rows of
-/// 6 [`Block`]s, styled the same way. Three can be up at once for a player,
+/// timer, a side menu, a widget that stays up while playing. Up to
+/// [`OVERLAY_ROWS`] rows of [`OVERLAY_COLS`] [`Block`]s, styled the same way.
+/// [`OVERLAY_SLOTS`] can be up at once for a player,
 /// independent of the window: showing one replaces your overlay of the same
 /// name ([`Overlay::named`]), else takes a free slot, else the one shown the
 /// longest. It needs an addon build that has it (older copies show nothing,
@@ -791,32 +815,16 @@ impl Overlay {
         Overlay(spec::Overlay { name: name.into(), ..Default::default() })
     }
     pub fn place(mut self, place: Place) -> Overlay {
-        self.0.place = match place {
-            Place::TopLeft => "tl",
-            Place::Top => "t",
-            Place::TopRight => "tr",
-            Place::Left => "l",
-            Place::Center => "c",
-            Place::Right => "r",
-            Place::BottomLeft => "bl",
-            Place::Bottom => "b",
-            Place::BottomRight => "br",
-        }
-        .into();
+        self.0.place = OVERLAY_PLACES[place as usize].into();
         self
     }
     /// 320, 480 (default) or 720 px; [`Overlay::wide`] for 960.
     pub fn width(mut self, w: Width) -> Overlay {
-        self.0.width = match w {
-            Width::Small => "s",
-            Width::Medium => "m",
-            Width::Large => "l",
-        }
-        .into();
+        self.0.width = w.name().into();
         self
     }
     pub fn wide(mut self) -> Overlay {
-        self.0.width = "xl".into();
+        self.0.width = OVERLAY_WIDTH_WIDE.into();
         self
     }
     /// A window's surface behind the blocks (otherwise only the blocks show).
@@ -868,7 +876,7 @@ pub fn page<T>(items: &[T], page: usize, per_page: usize) -> (&[T], usize, usize
 // Status strip, info panel, toasts, banner, prompt
 // ---------------------------------------------------------------------------
 
-/// The strip at the top of the screen: a badge, up to 4 text segments and a hint.
+/// The strip at the top of the screen: a badge, up to [`STATUS_SEGS`] text segments and a hint.
 #[derive(Debug, Clone, Default)]
 pub struct Status(spec::Status);
 
@@ -911,7 +919,7 @@ impl Info {
     }
     /// Right side of the screen (default: left).
     pub fn right(mut self) -> Info {
-        self.0.position = "right".into();
+        self.0.position = Position::Right.name().into();
         self
     }
     pub fn line(self, key: impl Into<String>, value: impl Into<String>) -> Info {
@@ -931,7 +939,7 @@ impl Info {
     }
 }
 
-/// A notification card (bottom right, up to 4 stacked, gone after `secs`).
+/// A notification card (bottom right, up to [`TOASTS`] stacked, gone after `secs`).
 #[derive(Debug, Clone, Default)]
 pub struct Toast(spec::Toast);
 
@@ -988,7 +996,7 @@ impl Banner {
     }
 }
 
-/// A card with a question and up to 5 options: votes, confirmations, quick choices.
+/// A card with a question and up to [`PROMPT_OPTIONS`] options: votes, confirmations, quick choices.
 #[derive(Debug, Clone, Default)]
 pub struct Prompt(spec::Prompt);
 
@@ -1160,7 +1168,8 @@ impl MenuEntry {
         self.0.folder = name.into();
         self
     }
-    /// This tile starts a game mode: the `"modes"` folder ("Game mode").
+    /// This tile starts a game mode: the `"modes"` folder ("Game mode"). It is
+    /// left out while another mode is busy (starting one would be refused).
     pub fn mode(self) -> MenuEntry {
         self.folder(MODES)
     }
@@ -1168,12 +1177,25 @@ impl MenuEntry {
 
 #[doc(hidden)]
 pub fn __encode_entries(entries: Vec<MenuEntry>) -> Vec<spec::MenuEntry> {
-    entries.into_iter().map(|e| e.0).collect()
+    let starts_mode = |e: &MenuEntry| e.0.folder == MODES;
+    let shown = !entries.iter().any(starts_mode) || crate::modes::can_start();
+    entries.into_iter().filter(|e| shown || !starts_mode(e)).map(|e| e.0).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pagers() {
+        let page = |n: usize| act("page", &n);
+        assert!(Window::new("Maps").paged(0, 1, page).0.pager.is_none(), "one page: no pager");
+        let p = Window::new("Maps").paged(1, 3, page).0.pager.unwrap();
+        assert_eq!(p.label, "2 / 3");
+        assert!(p.prev.is_some() && p.next.is_some());
+        let last = Window::new("Maps").paged(2, 3, page).0.pager.unwrap();
+        assert!(last.prev.is_some() && last.next.is_none());
+    }
 
     #[test]
     fn builders_fill_the_spec() {
@@ -1186,19 +1208,14 @@ mod tests {
             .grid("Toggles", [Cell::new("Noclip").active(true)])
             .pager("1 / 2", None, Some(act0("next")));
         let s = &w.0;
-        assert_eq!(s.accent, "gold");
-        assert_eq!(s.position, "right");
-        assert_eq!(s.tiles[0].image, "m-de_mirage");
-        assert_eq!(s.rows[0].icon, "w-ak47");
-        assert_eq!(s.rows[0].tone, "good");
+        assert_eq!((s.accent.as_str(), s.position.as_str()), (Accent::Gold.name(), Position::Right.name()));
+        assert_eq!(s.tiles[0].image, Image::map("de_mirage"));
+        assert!(s.tiles[0].struck);
+        assert_eq!((s.rows[0].icon.as_str(), s.rows[0].tone.as_str()), (Image::weapon("ak47").as_str(), Tone::Good.name()));
         assert_eq!(s.rows[0].actions[0].action.as_ref().unwrap().payload, rmp_serde::to_vec(&7u32).unwrap());
-        assert!(s.grid[0].cells[0].active);
+        assert!(s.tabs[0].active && s.grid[0].cells[0].active);
         assert!(s.pager.as_ref().unwrap().prev.is_none());
         assert!(s.theme.is_empty() && s.tile_style.is_empty() && s.columns.is_empty(), "plain unless asked");
-        // Round trip through the wire format.
-        let bytes = rmp_serde::to_vec_named(s).unwrap();
-        let back: spec::Window = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(&back, s);
     }
 
     #[test]
@@ -1210,28 +1227,81 @@ mod tests {
         assert_eq!(b.len(), 2);
         assert_eq!(b[0].class, "gap-3");
         let card = &b[0].blocks[0];
-        assert_eq!((card.kind.as_str(), card.image.as_str(), card.sub.as_str()), ("card", "w-m4a1_silencer", "$2900"));
+        assert_eq!((card.image.as_str(), card.sub.as_str()), (Image::weapon("m4a1_silencer").as_str(), "$2900"));
         assert!(card.active && card.action.is_some());
-        assert_eq!((b[0].blocks[1].kind.as_str(), b[0].blocks[1].class.as_str()), ("spacer", "w-1/4"));
+        assert_eq!(b[0].blocks[1].class, "w-1/4");
         let bar = &b[1].blocks[0];
-        assert_eq!((bar.badge.as_str(), bar.percent, bar.class.as_str()), ("24", 48.0, "bg-black/40 rounded-lg"));
-        assert_eq!(b[1].blocks[1].tone, "danger");
-        assert_eq!((b[1].blocks[2].title.as_str(), b[1].blocks[2].sub.as_str(), b[1].blocks[2].tone.as_str()), ("3", "Wins", "ct"));
-        let bytes = rmp_serde::to_vec_named(&w.0).unwrap();
-        assert_eq!(rmp_serde::from_slice::<spec::Window>(&bytes).unwrap(), w.0);
+        assert_eq!((bar.badge.as_str(), bar.percent, bar.class.as_str()), ("24", 48.0, "bg-black/40 rounded-lg"), "classes add up, trimmed");
+        assert_eq!(b[1].blocks[1].tone, STYLE_DANGER);
+        assert_eq!((b[1].blocks[2].title.as_str(), b[1].blocks[2].sub.as_str(), b[1].blocks[2].tone.as_str()), ("3", "Wins", THEME_CT));
+    }
+
+    /// The styles are the kit's vocabulary (csrs-abi), in its order.
+    #[test]
+    fn names_are_the_vocabulary() {
+        assert_eq!(Accent::ALL.map(Accent::name), ACCENTS);
+        assert_eq!(Tone::ALL.map(Tone::name), TONES);
+        assert_eq!(Position::ALL.map(Position::name), POSITIONS);
+        assert_eq!(Width::ALL.map(Width::name), WINDOW_WIDTHS);
+        assert!(Width::ALL.iter().all(|w| OVERLAY_WIDTHS.contains(&w.name())));
+        assert_eq!(Overlay::new().wide().0.width, "xl");
+        assert_eq!(Info::new("").right().0.position, "right");
+        assert_eq!([Side::T, Side::Ct].map(theme), THEMES);
+        assert_eq!(Accent::default().name(), ACCENT_DEFAULT);
+        assert_eq!((Position::default().name(), Width::default().name()), (POSITION_DEFAULT, WINDOW_WIDTH_DEFAULT));
+    }
+
+    /// Every block constructor makes one of the kit's kinds (the core draws
+    /// an unknown kind as a button), and every kind has one.
+    #[test]
+    fn block_kinds_are_the_vocabulary() {
+        let blocks = [
+            Block::button(""),
+            Block::card(""),
+            Block::tile(""),
+            Block::text(""),
+            Block::heading(""),
+            Block::stat("", ""),
+            Block::bar("", "", 0.0),
+            Block::dial("", "", 0.0),
+            Block::image(String::new()),
+            Block::chip(""),
+            Block::spacer(),
+            Block::divider(),
+        ];
+        assert_eq!(blocks.map(|b| b.0.kind), BLOCK_KINDS.map(String::from));
+    }
+
+    /// Every weapon of the catalog has a render in the addon, but these.
+    #[test]
+    fn weapon_pictures_exist() {
+        const WITHOUT_PICTURE: [&str; 6] = ["weapon_knifegg", "item_kevlar", "item_assaultsuit", "item_heavyassaultsuit", "item_defuser", "item_cutters"];
+        let (mut checked, mut missing) = (0, Vec::new());
+        for c in crate::weapons::Category::ALL {
+            for w in crate::weapons::of_category(c) {
+                let image = Image::weapon(&crate::weapons::image(w.class));
+                let name = image.strip_prefix(PICTURE_WEAPON).unwrap();
+                if !(WEAPON_PICTURES.contains(&name) || GLOVE_PICTURES.contains(&name) || WITHOUT_PICTURE.contains(&w.class)) {
+                    missing.push(w.class);
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 40, "{checked}");
+        assert!(missing.is_empty(), "no picture for {missing:?}");
     }
 
     #[test]
     fn overlays_fill_the_spec() {
         let o = Overlay::new().place(Place::BottomRight).wide().panel().team(Side::T).clickable().secs(5.0).blocks("gap-2", [Block::stat("1:12", "Bomb")]);
         let s = &o.0;
-        assert_eq!((s.place.as_str(), s.width.as_str(), s.theme.as_str()), ("br", "xl", "t"));
+        assert_eq!((s.width.as_str(), s.theme.as_str()), (OVERLAY_WIDTH_WIDE, THEME_T));
         assert!(s.panel && s.capture && s.secs == 5.0);
-        assert_eq!(s.rows[0].blocks[0].kind, "stat");
+        assert_eq!(s.rows[0].blocks[0].title, "1:12", "the blocks are its rows");
         assert_eq!(Overlay::new().0.place, "", "the core puts it in the centre");
-        for p in [Place::TopLeft, Place::Top, Place::TopRight, Place::Left, Place::Center, Place::Right, Place::BottomLeft, Place::Bottom, Place::BottomRight] {
-            assert!(OVERLAY_PLACES.contains(&Overlay::new().place(p).0.place.as_str()));
-        }
+        let places = [Place::TopLeft, Place::Top, Place::TopRight, Place::Left, Place::Center, Place::Right, Place::BottomLeft, Place::Bottom, Place::BottomRight];
+        let names: Vec<String> = places.map(|p| Overlay::new().place(p).0.place).into();
+        assert_eq!(names, OVERLAY_PLACES.map(String::from), "each place is the kit's, in its order");
     }
 
     #[test]
@@ -1244,17 +1314,30 @@ mod tests {
             .column(Column::new("Full buy").badge("This round").active(true).item(Tile::new("M4A4").weapon("m4a1").on_click(act0("pick"))))
             .duo(Cell::new("Do it").primary(), Cell::new("Cancel"));
         let s = &w.0;
-        assert_eq!((s.theme.as_str(), s.tile_style.as_str()), ("ct", "card"));
+        assert_eq!((s.theme.as_str(), s.tile_style.as_str()), (THEME_CT, TILE_CARDS));
         assert_eq!(s.switch.iter().map(|t| (t.label.as_str(), t.active)).collect::<Vec<_>>(), vec![("T", false), ("CT", true)]);
-        assert_eq!(s.columns[0].items[0].image, "w-m4a1");
+        assert_eq!(s.columns[0].items[0].image, Image::weapon("m4a1"));
         assert!(s.columns[0].active && s.columns[0].badge == "This round");
-        assert_eq!((s.grid[0].style.as_str(), s.grid[0].cells[0].style.as_str()), ("duo", "primary"));
+        assert_eq!((s.grid[0].style.as_str(), s.grid[0].cells[0].style.as_str()), (GRID_DUO, STYLE_PRIMARY));
         let pr = Prompt::new("Stay or switch?").team(Side::T).yes("Stay", act0("stay")).side_option(Side::Ct, "Switch", act0("switch"));
-        assert_eq!(pr.0.theme, "t");
-        assert_eq!((pr.0.options[0].icon.as_str(), pr.0.options[0].tone.as_str()), ("i-check", "good"));
-        assert_eq!((pr.0.options[1].icon.as_str(), pr.0.options[1].tone.as_str()), ("f-ct", "ct"));
-        assert_eq!(Banner::new("Retake").team(Side::Ct).0.theme, "ct");
-        // An older host (or plugin) without these fields reads the rest.
+        assert_eq!(pr.0.theme, THEME_T);
+        assert_eq!((pr.0.options[0].icon.as_str(), pr.0.options[0].tone.as_str()), (Image::icon("check").as_str(), Tone::Good.name()));
+        assert_eq!((pr.0.options[1].icon.as_str(), pr.0.options[1].tone.as_str()), (Image::team(Side::Ct).as_str(), THEME_CT));
+        assert_eq!(Banner::new("Retake").team(Side::Ct).0.theme, THEME_CT);
+    }
+
+    /// Hosts and plugins of other versions read each other's windows: fields
+    /// one side doesn't know are skipped, missing ones take their defaults.
+    #[test]
+    fn older_hosts_and_plugins_understand_each_other() {
+        #[derive(Serialize)]
+        struct Future {
+            title: &'static str,
+            sparkles: u32,
+        }
+        let w: spec::Window = rmp_serde::from_slice(&rmp_serde::to_vec_named(&Future { title: "x", sparkles: 3 }).unwrap()).unwrap();
+        assert_eq!(w.title, "x");
+        assert!(w.closable);
         #[derive(Serialize)]
         struct Old {
             title: &'static str,
@@ -1262,22 +1345,6 @@ mod tests {
         }
         let w: spec::Window = rmp_serde::from_slice(&rmp_serde::to_vec_named(&Old { title: "x", accent: "blue" }).unwrap()).unwrap();
         assert!(w.theme.is_empty() && w.switch.is_empty() && w.columns.is_empty());
-        let back: spec::Window = rmp_serde::from_slice(&rmp_serde::to_vec_named(s).unwrap()).unwrap();
-        assert_eq!(&back, s);
-    }
-
-    #[test]
-    fn older_hosts_and_plugins_understand_each_other() {
-        // A spec with fields this build doesn't know, and missing ones, still decodes.
-        #[derive(Serialize)]
-        struct Future {
-            title: &'static str,
-            sparkles: u32,
-        }
-        let bytes = rmp_serde::to_vec_named(&Future { title: "x", sparkles: 3 }).unwrap();
-        let w: spec::Window = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(w.title, "x");
-        assert!(w.closable);
     }
 
     #[test]

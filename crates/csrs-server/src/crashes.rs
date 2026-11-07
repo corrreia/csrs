@@ -4,29 +4,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use csrs_ipc::layout::crash;
 
-use crate::config::{Crashes as Rules, dur};
+use crate::config::{Crashes as Rules, duration};
 
-/// One unexpected end of the game process.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-#[serde(default)]
-pub struct Crash {
-    /// Unix time.
-    pub time: u64,
-    /// "crash" or "hang".
-    pub kind: String,
-    /// "SIGSEGV (invalid memory access)", "exit code 1", ...
-    pub signal: String,
-    /// The plugin whose code was running ("" = none named).
-    pub plugin: String,
-    /// The report file (in the instance's logs/).
-    pub report: String,
-    pub uptime: u64,
-    /// The process ran in safe mode / vanilla.
-    pub safe_mode: bool,
-    pub vanilla: bool,
-}
+pub use csrs_ipc::status::{Crash, CrashKind};
 
 /// What a crash report says.
 #[derive(Debug, Default, PartialEq)]
@@ -36,44 +18,49 @@ pub struct Report {
     pub plugin: String,
 }
 
-/// The newest `crash-<time>.txt` written at or after `since` (unix time).
+/// Hang dumps (gdb's backtraces of every thread): `logs/hang-<unix time>.txt`,
+/// named like crash reports.
+const HANG_PREFIX: &str = "hang-";
+
+pub fn hang_file_name(unix: u64) -> String {
+    format!("{HANG_PREFIX}{unix}{}", crash::SUFFIX)
+}
+
+/// The Unix time in a hang dump's file name.
+fn hang_time_of(name: &str) -> Option<u64> {
+    name.strip_prefix(HANG_PREFIX)?.strip_suffix(crash::SUFFIX)?.parse().ok()
+}
+
+/// The newest crash report written at or after `since` (the process's start, unix time).
 pub fn newest_report(logs: &Path, since: u64) -> Option<Report> {
+    // The report's name has whole seconds; the start time too, taken a moment before the process ran.
+    const CLOCK_SLACK: u64 = 2;
     let mut best: Option<(u64, PathBuf)> = None;
     for e in std::fs::read_dir(logs).ok()?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(t) = name.strip_prefix("crash-").and_then(|n| n.strip_suffix(".txt")).and_then(|n| n.parse::<u64>().ok()) else { continue };
-        if t + 2 >= since && best.as_ref().is_none_or(|(b, _)| t > *b) {
+        let Some(t) = crash::time_of(&name) else { continue };
+        if t + CLOCK_SLACK >= since && best.as_ref().is_none_or(|(b, _)| t > *b) {
             best = Some((t, e.path()));
         }
     }
     let (_, path) = best?;
     let text = std::fs::read_to_string(&path).ok()?;
-    Some(parse_report(&path, &text))
-}
-
-pub fn parse_report(path: &Path, text: &str) -> Report {
-    let field = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)).map(str::trim).unwrap_or("").to_string();
-    let mut plugin = field("plugin running on this thread:");
-    if plugin.starts_with("none") {
-        plugin.clear();
-    }
-    Report { path: path.to_path_buf(), signal: field("signal:"), plugin }
+    let s = crash::parse(&text);
+    Some(Report { path, signal: s.signal, plugin: s.plugin })
 }
 
 /// `addr2line` over a report's frames from our own libraries; appended to the
 /// report. The libraries are still on disk right after the crash.
 pub fn symbolize(report: &Path) {
     let Ok(text) = std::fs::read_to_string(report) else { return };
-    if text.contains("\nsymbolized backtrace") {
+    if text.contains(crash::SYMBOLIZED) {
         return;
     }
     let mut out = String::new();
-    for (i, line) in text.lines().skip_while(|l| !l.starts_with("backtrace")).skip(1).take_while(|l| !l.trim().is_empty()).enumerate() {
-        let Some((path, rest)) = line.split_once("(+") else { continue };
-        let Some(offset) = rest.split(')').next() else { continue };
+    for (i, (path, offset)) in crash::frames(&text).into_iter().enumerate() {
         let file = Path::new(path);
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if !(name == "csrs.so" || path.contains("/cache/loaded/")) || !file.exists() {
+        if !crash::ours(path) || !file.exists() {
             continue;
         }
         let Ok(o) = std::process::Command::new("addr2line").args(["-f", "-C", "-i", "-e", path, offset]).output() else { return };
@@ -88,8 +75,8 @@ pub fn symbolize(report: &Path) {
         }
     }
     if !out.is_empty() {
-        let full = format!("{text}\nsymbolized backtrace (function, then file:line; inlined calls indented):\n{out}");
-        let _ = std::fs::write(report, full);
+        let full = format!("{text}\n{}\n{out}", crash::SYMBOLIZED);
+        let _ = csrs_util::fs::write_atomic(report, full.as_bytes());
     }
 }
 
@@ -123,9 +110,9 @@ pub struct Decision {
     pub vanilla: bool,
 }
 
-/// Crashes counted for the rules: those after the last `reset_after` quiet period.
+/// Crashes counted for the rules: those of the last `within`.
 fn recent(history: &[Crash], now: u64, within: Duration) -> impl Iterator<Item = &Crash> {
-    history.iter().filter(move |c| c.time + within.as_secs() >= now)
+    history.iter().filter(move |c| c.time.saturating_add(within.as_secs()) >= now)
 }
 
 /// Applies the rules to the history (the newest crash is last).
@@ -134,7 +121,7 @@ pub fn decide(rules: &Rules, history: &[Crash], now: u64, upgraded_at: Option<u6
     let Some(last) = history.last() else { return d };
     let q = &rules.quarantine;
     if q.enabled && !last.plugin.is_empty() {
-        let within = dur(&q.within, Duration::from_secs(3600)).unwrap_or(Duration::MAX / 4);
+        let within = duration(&q.within).unwrap_or(Duration::MAX);
         let window: Vec<&Crash> = recent(history, now, within).collect();
         let last_n = &window[window.len().saturating_sub(q.of_last.max(1) as usize)..];
         let same = last_n.iter().filter(|c| c.plugin == last.plugin).count() as u32;
@@ -143,14 +130,14 @@ pub fn decide(rules: &Rules, history: &[Crash], now: u64, upgraded_at: Option<u6
             return d;
         }
     }
-    if let (Some(at), Some(w)) = (upgraded_at, dur(&rules.rollback_after_upgrade, Duration::from_secs(3600)))
+    if let (Some(at), Some(w)) = (upgraded_at, duration(&rules.rollback_after_upgrade))
         && last.time <= at + w.as_secs() && last.time >= at && !last.vanilla {
             d.rollback = true;
             return d;
         }
     let s = &rules.safe_mode;
     if s.enabled {
-        let within = dur(&s.within, Duration::from_secs(600)).unwrap_or(Duration::MAX / 4);
+        let within = duration(&s.within).unwrap_or(Duration::MAX);
         let n = recent(history, now, within).filter(|c| !c.vanilla).count() as u32;
         if n >= s.crashes.max(1) {
             // Already crashing in safe mode: the game itself (or Metamod) is the problem.
@@ -167,25 +154,32 @@ pub fn decide(rules: &Rules, history: &[Crash], now: u64, upgraded_at: Option<u6
 
 /// Forgets crashes older than `reset_after` of quiet (keeps the list short).
 pub fn prune(history: &mut Vec<Crash>, rules: &Rules, now: u64) {
-    let reset = dur(&rules.reset_after, Duration::from_secs(3600)).map(|d| d.as_secs()).unwrap_or(u64::MAX / 4);
-    if history.last().is_some_and(|c| c.time + reset < now) {
+    let reset = duration(&rules.reset_after).map(|d| d.as_secs()).unwrap_or(u64::MAX);
+    if history.last().is_some_and(|c| c.time.saturating_add(reset) < now) {
         history.clear();
     }
-    let keep = 50;
+    let keep = rules.keep_reports.max(1);
     if history.len() > keep {
         let n = history.len() - keep;
         history.drain(..n);
     }
 }
 
-/// Deletes crash reports beyond the newest `keep`.
+/// Deletes crash reports and hang dumps beyond the newest `keep` of each,
+/// and the core's "seen" markers of reports that are gone.
 pub fn prune_reports(logs: &Path, keep: usize) {
     let Ok(rd) = std::fs::read_dir(logs) else { return };
-    let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("crash-"))).collect();
-    files.sort();
-    if files.len() > keep {
-        for f in &files[..files.len() - keep] {
-            let _ = std::fs::remove_file(f);
+    let names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    for time_of in [crash::time_of, hang_time_of] {
+        let mut files: Vec<(u64, &String)> = names.iter().filter_map(|n| Some((time_of(n)?, n))).collect();
+        files.sort();
+        for (_, f) in files.iter().take(files.len().saturating_sub(keep)) {
+            let _ = std::fs::remove_file(logs.join(f));
+        }
+    }
+    for (t, seen) in names.iter().filter_map(|n| Some((crash::seen_time_of(n)?, n))) {
+        if !logs.join(crash::file_name(t)).exists() {
+            let _ = std::fs::remove_file(logs.join(seen));
         }
     }
 }
@@ -195,24 +189,24 @@ mod tests {
     use super::*;
 
     fn c(time: u64, plugin: &str) -> Crash {
-        Crash { time, kind: "crash".into(), plugin: plugin.into(), ..Default::default() }
+        Crash { time, kind: CrashKind::Crash, plugin: plugin.into(), ..Default::default() }
     }
 
     #[test]
-    fn report_parsing() {
-        let text = "csrs crash report\n\nsignal:  SIGSEGV (invalid memory access)\naddress: 0x0\nplugin running on this thread: match\n\nbacktrace (...):\n";
-        let r = parse_report(Path::new("/x/crash-1.txt"), text);
-        assert_eq!((r.signal.as_str(), r.plugin.as_str()), ("SIGSEGV (invalid memory access)", "match"));
-        let r = parse_report(Path::new("x"), "plugin running on this thread: none (the core, the game, or a plugin's own thread)\n");
-        assert_eq!(r.plugin, "");
-        let dir = std::env::temp_dir().join(format!("csrs-crashes-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("crash-100.txt"), "plugin running on this thread: old\n").unwrap();
-        std::fs::write(dir.join("crash-200.txt"), "plugin running on this thread: new\n").unwrap();
+    fn the_newest_report_is_read_and_old_ones_pruned() {
+        let dir = crate::home::temp_dir("crashes");
+        std::fs::write(dir.join(crash::file_name(100)), format!("{} old\n", crash::PLUGIN)).unwrap();
+        std::fs::write(dir.join(crash::file_name(200)), format!("{} new\n", crash::PLUGIN)).unwrap();
+        std::fs::write(dir.join(crash::seen_name(100)), "").unwrap();
+        std::fs::write(dir.join(crash::seen_name(200)), "").unwrap();
         assert_eq!(newest_report(&dir, 150).unwrap().plugin, "new");
         assert!(newest_report(&dir, 300).is_none(), "older than this process");
+        std::fs::write(dir.join(hang_file_name(100)), "").unwrap();
+        std::fs::write(dir.join(hang_file_name(200)), "").unwrap();
         prune_reports(&dir, 1);
         assert!(!dir.join("crash-100.txt").exists() && dir.join("crash-200.txt").exists());
+        assert!(!dir.join(crash::seen_name(100)).exists() && dir.join(crash::seen_name(200)).exists(), "a marker goes with its report");
+        assert!(!dir.join("hang-100.txt").exists() && dir.join("hang-200.txt").exists(), "hang dumps are pruned too");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -246,6 +240,14 @@ mod tests {
         assert!(d.vanilla && !d.safe_mode, "{d:?}");
         let no_vanilla = Rules { vanilla_fallback: false, ..Rules::default() };
         assert!(decide(&no_vanilla, &safe, now, None).safe_mode);
+    }
+
+    #[test]
+    fn the_history_keeps_as_many_as_the_reports() {
+        let r = Rules { keep_reports: 3, ..Rules::default() };
+        let mut h: Vec<Crash> = (0..10).map(|t| c(1000 + t, "")).collect();
+        prune(&mut h, &r, 1010);
+        assert_eq!(h.iter().map(|c| c.time).collect::<Vec<_>>(), [1007, 1008, 1009]);
     }
 
     #[test]

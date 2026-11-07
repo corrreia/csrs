@@ -61,13 +61,16 @@ game thread adds one to a frame counter every frame; the supervisor reads it.
 A heartbeat sent from a background thread would keep coming while the game
 thread is stuck; this one can't. The page also carries the game thread's id
 (for hang dumps), the phase (loading, running, changing map, hibernating,
-stopping; the shim hooks `ServerHibernationUpdate`), the map and player counts.
+stopping; the shim hooks `ServerHibernationUpdate`); the map and the player
+counts come with `state` over the link.
+Every field is a single atomic, so a game that dies mid-write can't leave the
+supervisor waiting on it; both sides refuse a page of another version.
 
 | Core → supervisor | When |
 |---|---|
 | `hello` | connected: pid, game thread id, csrs and ABI version, CS2 build |
-| `plugins` | the first plugin loads finished (`ready`), and on every change |
-| `state` | map or players changed |
+| `plugins` | the first plugin loads finished (the first one means the game is ready; its `ready` field is always true), and on every change |
+| `state` | map or players changed (where the supervisor takes the player counts from) |
 | `event` | core events and what plugins publish |
 | `hold` / `release` | a plugin delays planned restarts |
 | `restart` | a plugin or an in-game admin asks for one |
@@ -83,7 +86,7 @@ stopping; the shim hooks `ServerHibernationUpdate`), the map and player counts.
 | `stopping` | runs `#[on_server_stopping]`, flushes stores, replies |
 | `load` / `unload` / `build` | loads a built plugin, unloads a deleted one, shows build state |
 | `quarantined` | unloads newly quarantined plugins, asks for released ones |
-| `status` | the supervisor's status, every 5 s (`cr_server`, `ctx.server().status()`) |
+| `status` | the supervisor's status (`csrs_ipc::status::Status`, the JSON of `GET /api/supervisor`), every 5 s (`cr_server`, `ctx.server().status()`) |
 
 The game is started with `$CSRS_DATA` (the instance folder) as the core's data
 root. Without `$CSRS_LINK` the core loads no plugins.
@@ -101,24 +104,35 @@ root. Without `$CSRS_LINK` the core loads no plugins.
 
 The core's paths split in two: the **install root** (`addons/csrs`, a link to
 the package: `bin/`, `gamedata/`, `sdk/`) and the **data root**
-(`$CSRS_DATA`). Package versions sit side by side: `csrs.so` stays pinned in
+(`$CSRS_DATA`). What both sides know about these files (the instance folder,
+where a plugin's store and settings are, backup names, the package layout,
+the crash report format) is stated once, in `csrs_ipc::layout`. Package versions sit side by side: `csrs.so` stays pinned in
 memory while running, so switching `current` never affects the running
 server; the next start loads the new one. Details: [server-admin.md](server-admin.md#the-server-home).
 
 ## The supervisor inside
 
-One thread owns all state (`supervisor::Sup`). Everything else sends it events
-over a channel: the game's output (a thread reads the pty), the game's exit
-(a thread waits on the child), link messages, API and control-socket requests,
-background jobs (update checks, SteamCMD, builds, backups, gdb dumps). Every
-250 ms it does its periodic work: heartbeat and hang checks, the stop
-sequence, planned restarts and notices, schedules, update checks, extensions,
-backups. std threads throughout, no async runtime.
+One thread owns all state (`supervisor::Sup`, split by feature into
+`supervisor/{process,core_link,planner,updates,handoff,requests,status,state}.rs`).
+Everything else sends it events over a channel: the game's output (a thread
+reads the pty), the game's exit (a thread waits on the child), link messages,
+API and control-socket requests, background jobs (update checks, SteamCMD,
+builds, the preflight with its gamedata scan, package installs, backups, gdb
+dumps). The main loop never waits on any of them. Every 250 ms it does its
+periodic work: heartbeat and hang checks, the stop sequence, planned restarts
+and notices, schedules, update checks, extensions, backups. std threads
+throughout, no async runtime.
+
+The API's routes are one table (`routes.rs`: method, path, scopes, handler,
+description; the paths and scopes are named in `csrs_ipc::api` for everything
+that calls them): it decides who may call each route and generates the
+supervisor's half of `/api/openapi.json`. Every other `/api/...` path is the
+core's, forwarded over the link.
 
 - **Starting**: `[plugins] build_before_start` builds everything first (the
   supervisor stays responsive meanwhile, state `building`), then the
-  preflight: the package links, the Metamod line in `gameinfo.gi`,
-  MultiAddonManager's cfg, gamedata. The game gets a pty of its own, its own
+  preflight on a job thread: the package links, the Metamod line in
+  `gameinfo.gi`, MultiAddonManager's cfg, gamedata. The game gets a pty of its own, its own
   session, a clean environment (`LD_LIBRARY_PATH`, `$CSRS_*`) and
   `+servercfgfile csrs-<name>/server.cfg`.
 - **Watching**: no `hello` within `startup` → `csrs.not_loaded`; the frame
@@ -162,6 +176,12 @@ backups. std threads throughout, no async runtime.
 - A plugin that uses async gets its own tokio runtime inside the plugin, shut
   down and joined before unload. Results come back with
   `ctx.post("handler", payload)`, queued for the next frame.
+- The core has one queue of work for the start of the next frame
+  (`state::later`): what players ask for (commands, menu picks, UI clicks,
+  so a slow plugin costs a slow frame instead of a kick), plugins' `post`s and
+  `run_command`s, and console lines logged on other threads. Work on the game
+  thread over `log::SLOW_MS` (half a tick) is logged, the host's and plugin
+  handlers' alike.
 
 ### Load, hot reload, unload
 
@@ -173,8 +193,9 @@ the supervisor sends load { key, lib, source }
        └─ any failure: the old version keeps running, the error is reported
     2. old: Unload handlers, shutdown (threads joined), its game-thread TLS
        destructors run
-    3. host: drop old registrations, register the new handler table, timers
-       find their handlers again by name
+    3. host: drop old registrations (`plugins::plugin_gone`, the one place
+       every per-plugin registry lets go), register the new handler table,
+       timers find their handlers again by name
     4. new: Load handlers (with `is_reload()`)
     5. dlclose the old copy; /proc/self/maps tells if it stayed mapped
 ```
@@ -188,6 +209,18 @@ the supervisor sends load { key, lib, source }
 - Dependencies decide load order; a missing or wrong-version required
   dependency keeps a plugin from loading, with the reason; a required plugin
   can't be unloaded by hand.
+- Each plugin the supervisor told about has one state besides the version it
+  runs (`plugins::Lifecycle`: found, compiling, failed, blocked, unloaded by
+  an admin); `cr_plugins` and `/api/plugins` show it.
+- A plugin can't be called by a name csrs uses where plugin names go:
+  `csrs`, `core` (the core's gamedata), the core's API routes (`server`,
+  `plugins`, `openapi.json`), the supervisor's (`supervisor`, `events`) and
+  the namespaces of csrs's events (`server`,
+  `player`, `plugin`, `map`, `update`...). Such a plugin is blocked, with the
+  reason.
+- A button a plugin draws may run the host's `@csrs:` actions only for that
+  plugin (its actions, groups, its tile) or to move around the menu; one that
+  names another plugin's handler or answers the host's own forms is refused.
 
 ### State
 
@@ -261,7 +294,10 @@ own events and those the core forwards. Extensions read it from
 stopped, so nothing is lost when an extension restarts. A managed extension is
 a separate process the supervisor starts with its own token (scoped by
 `allow`), its config as JSON and a state folder; crates/csrs-ext is the client
-library the bundled extensions (`extensions/`) are written with.
+library the bundled extensions (`extensions/`) are written with. The event
+wire format, the types csrs publishes with their bodies, the type filter and
+the environment an extension gets live in `csrs_ipc::event`, so the
+supervisor, the core and the extensions share one definition.
 
 ## The bundle and instances
 
@@ -277,26 +313,7 @@ stopped.
 
 ## Repository layout
 
-```
-shim/                C++: the Metamod plugin object, KHook hooks, hl2sdk glue
-crates/csrs-core     the core: plugin manager, commands, events, perms, stores, scheduler, UI kit, link
-crates/csrs-ipc      the link: messages, framing, the heartbeat page
-crates/csrs-server   the supervisor (csrs server ...)
-crates/csrs-gamedata gamedata files, patterns, on-disk checks, the CounterStrikeSharp feed
-crates/csrs-abi      the C ABI between core and plugins (+ UI and action wire formats)
-crates/csrs          the plugin SDK
-crates/csrs-macros   #[action], #[command], #[event], ... proc macros
-crates/csrs-perms    the permission engine
-crates/csrs-build    plugin manifests and packaging (shared by the supervisor and `csrs build`)
-crates/csrs-cli      the `csrs` binary: plugin tools + `csrs server`
-crates/csrs-ext      the extension client
-extensions/          csrs-webhook, csrs-discord, csrs-ntfy, csrs-alertmanager, csrs-prometheus
-gamedata/            the core's signatures and offsets
-addon/               the csrs_ui Panorama addon (client side of the UI kit)
-plugins/             match, practice, inventory, admin
-examples/plugins/    demo, stress, econ, showcase, uitest, hello.rs, chaos.rs
-tools/               schemagen, panorama compiler, uitest.py, ci.sh
-```
+Where each part lives: [development](development.md#layout).
 
 Why things are the way they are: [design notes](design-notes.md). The plan the
 supervisor was built from: [supervisor-plan.md](supervisor-plan.md).

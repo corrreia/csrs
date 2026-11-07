@@ -19,20 +19,25 @@ PKG    := $(OUT)/package/addons
 BIN    := $(PKG)/csrs/bin/linuxsteamrt64
 
 # Your own settings (DEPLOY_HOST at least, for the deploy targets) go in
-# local.mk, which git ignores. See docs/development.md.
+# local.mk, which git ignores. See docs/development.md. tools/uitest.py reads
+# them with `make -s print-deploy`.
 -include local.mk
 DEPLOY_HOST ?=
 DEPLOY_USER ?= cs2server
 DEPLOY_HOME ?= /home/cs2server/csrs
-DEPLOY_UNIT ?= csrs-main
+DEPLOY_INSTANCE ?= main
+DEPLOY_UNIT ?= csrs-$(DEPLOY_INSTANCE)
+CSRS_REMOTE = runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) --instance $(DEPLOY_INSTANCE)
 WHEN ?= now
-VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)+$(shell git rev-parse --short HEAD 2>/dev/null || echo dev)$(shell git diff --quiet HEAD 2>/dev/null || echo .dirty)
+CRATE_VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+VERSION := $(CRATE_VERSION)+$(shell git rev-parse --short HEAD 2>/dev/null || echo dev)$(shell git diff --quiet HEAD 2>/dev/null || echo .dirty)
 
 DEFINES := -DMETA_IS_SOURCE2 -DSE_CS2=25 -DSOURCE_ENGINE=25 -DGAME_DLL -DRAD_TELEMETRY_DISABLED \
 	-D_LINUX -DLINUX -DPOSIX -DGNUC -DCOMPILER_GCC -DPLATFORM_64BITS -DX64BITS -D_FILE_OFFSET_BITS=64 \
 	-D_GLIBCXX_USE_CXX11_ABI=0 -DHAVE_STDINT_H -DNDEBUG \
 	-Dstricmp=strcasecmp -D_stricmp=strcasecmp -D_strnicmp=strncasecmp -Dstrnicmp=strncasecmp \
-	-D_snprintf=snprintf -D_vsnprintf=vsnprintf -D_alloca=alloca -Dstrcmpi=strcasecmp
+	-D_snprintf=snprintf -D_vsnprintf=vsnprintf -D_alloca=alloca -Dstrcmpi=strcasecmp \
+	-DCSRS_VERSION='"$(CRATE_VERSION)"'
 
 INCLUDES := -Ishim -I$(OUT)/proto -I$(SDK) -I$(SDK)/thirdparty/protobuf-3.21.8/src -I$(SDK)/public -I$(SDK)/public/engine \
 	-I$(SDK)/public/mathlib -I$(SDK)/public/tier0 -I$(SDK)/public/tier1 -I$(SDK)/public/entity2 \
@@ -68,7 +73,7 @@ $(error DEPLOY_HOST is not set. Put "DEPLOY_HOST = root@<your test server>" in l
 endif
 endif
 
-.PHONY: all rust cli deploy deploy-all deploy-supervisor release clean package addon workshop
+.PHONY: all rust cli deploy deploy-all deploy-supervisor print-deploy release clean package addon workshop
 
 all: $(BIN)/csrs.so package
 
@@ -96,10 +101,12 @@ $(BIN)/csrs.so: $(OBJS) rust shim/exports.map
 		-static-libstdc++ -static-libgcc -Wl,--version-script=shim/exports.map \
 		-Wl,-z,defs -Wl,--as-needed
 
-SDK_CRATES := csrs csrs-abi csrs-macros
+SDK_CRATES := csrs csrs-abi csrs-macros csrs-util csrs-perms
 
+# The package layout the supervisor reads is `package` in crates/csrs-ipc/src/layout.rs;
+# a test in crates/csrs-server/src/packages.rs checks this target writes it.
 package: $(BIN)/csrs.so cli
-	@mkdir -p $(PKG)/metamod $(PKG)/csrs/gamedata $(PKG)/csrs/sdk $(PKG)/csrs/plugins
+	@mkdir -p $(PKG)/metamod $(PKG)/csrs/gamedata $(PKG)/csrs/sdk
 	cp shim/csrs.vdf $(PKG)/metamod/csrs.vdf
 	cp gamedata/gamedata.json $(PKG)/csrs/gamedata/gamedata.json
 	rm -rf $(PKG)/csrs/sdk/*
@@ -118,24 +125,28 @@ cli:
 deploy: all
 	ssh $(DEPLOY_HOST) 'rm -rf /tmp/csrs-deploy && mkdir -p /tmp/csrs-deploy'
 	tar -C $(OUT) -cf - package | ssh $(DEPLOY_HOST) 'tar -C /tmp/csrs-deploy -xf - && chown -R $(DEPLOY_USER): /tmp/csrs-deploy'
-	ssh $(DEPLOY_HOST) 'runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) upgrade --from /tmp/csrs-deploy/package --when $(WHEN)'
+	ssh $(DEPLOY_HOST) '$(CSRS_REMOTE) upgrade --from /tmp/csrs-deploy/package --when $(WHEN)'
 
 deploy-all: all cli
 	ssh $(DEPLOY_HOST) 'rm -rf /tmp/csrs-deploy && mkdir -p /tmp/csrs-deploy'
 	tar -C $(OUT) -cf - package | ssh $(DEPLOY_HOST) 'tar -C /tmp/csrs-deploy -xf - && chown -R $(DEPLOY_USER): /tmp/csrs-deploy'
 	scp -q target/release/csrs $(DEPLOY_HOST):/tmp/csrs-deploy/csrs
-	ssh $(DEPLOY_HOST) 'systemctl stop $(DEPLOY_UNIT); install -m 755 /tmp/csrs-deploy/csrs /usr/local/bin/csrs && runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) install --no-game --package /tmp/csrs-deploy/package; systemctl start $(DEPLOY_UNIT)'
+	# The supervisor starts again even when the install failed; make fails then.
+	ssh $(DEPLOY_HOST) 'systemctl stop $(DEPLOY_UNIT); install -m 755 /tmp/csrs-deploy/csrs /usr/local/bin/csrs && $(CSRS_REMOTE) install --no-game --package /tmp/csrs-deploy/package; s=$$?; systemctl start $(DEPLOY_UNIT); exit $$s'
 
 deploy-supervisor: cli
 	scp -q target/release/csrs $(DEPLOY_HOST):/tmp/csrs.new
-	ssh $(DEPLOY_HOST) 'install -m 755 /tmp/csrs.new /usr/local/bin/csrs && install -o $(DEPLOY_USER) -m 755 /tmp/csrs.new $(DEPLOY_HOME)/packages/csrs/current/csrs && runuser -u $(DEPLOY_USER) -- csrs server --home $(DEPLOY_HOME) reload'
+	ssh $(DEPLOY_HOST) 'install -m 755 /tmp/csrs.new /usr/local/bin/csrs && install -o $(DEPLOY_USER) -m 755 /tmp/csrs.new $(DEPLOY_HOME)/packages/csrs/current/csrs && $(CSRS_REMOTE) reload'
+
+# The deploy settings in effect (local.mk, then the defaults above), one NAME=value a line.
+print-deploy:
+	@printf '%s\n' DEPLOY_HOST=$(DEPLOY_HOST) DEPLOY_USER=$(DEPLOY_USER) DEPLOY_HOME=$(DEPLOY_HOME) DEPLOY_INSTANCE=$(DEPLOY_INSTANCE) 'CSRS_REMOTE=$(CSRS_REMOTE)'
 
 RELEASE_URL ?=
 release: all
 	@mkdir -p $(OUT)/release
 	tar -C $(OUT) -czf $(OUT)/release/csrs-$(VERSION).tar.gz package
-	python3 -c 'import hashlib,json,sys; v,f,u=sys.argv[1:4]; s=hashlib.sha256(open(f,"rb").read()).hexdigest(); n=f.rsplit("/",1)[-1]; json.dump({"version": v, "url": (u.rstrip("/")+"/"+n) if u else n, "sha256": s}, open(sys.argv[4],"w"), indent=2)' \
-		"$(VERSION)" $(OUT)/release/csrs-$(VERSION).tar.gz "$(RELEASE_URL)" $(OUT)/release/latest.json
+	python3 tools/release_manifest.py "$(VERSION)" $(OUT)/release/csrs-$(VERSION).tar.gz "$(RELEASE_URL)" $(OUT)/release/latest.json
 	@cat $(OUT)/release/latest.json; echo
 
 addon:

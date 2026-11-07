@@ -18,24 +18,24 @@
 //! exports `mode_active`, `mode_busy` (a game with two or more humans where
 //! someone got past level 1) and `mode_stop(reason)`.
 //!
-//! From the SDK: `csrs::weapons` (names, loadouts), `csrs::cfgfile` (the mode
-//! cfg files). `life` (respawn, spawn protection) is still local.
+//! From the SDK: `csrs::weapons` (names, loadouts), `csrs::respawn`
+//! (respawns, spawn protection), `csrs::modes` (the mode's lifecycle),
+//! `csrs::cfgfile` (the mode cfg files).
 
 use csrs::action::{Row as ViewRow, View};
+use csrs::modes::{self, MapStart};
 use csrs::prelude::*;
 
 mod config;
 mod game;
 mod ladder;
-mod life;
 mod ui;
-
-use game::tr;
 
 plugin! {
     name: "GunGame",
     author: "csrs",
     description: "GunGame / Arms Race: every kill gives the next weapon, the first to win with the knife wins",
+    chat_prefix: "{gold}[GunGame]{default}",
 }
 
 permissions! {
@@ -44,60 +44,42 @@ permissions! {
     "gungame.use" => { default: true, description: "See your level and the standings" },
 }
 
-/// This plugin's key (its folder name), for `csrs::modes` and rtv's answer.
-pub(crate) const KEY: &str = "gungame";
-
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    colors::set_prefix("{gold}[GunGame]{default}");
-    // Creates config.toml on first load.
-    let _ = config::get(ctx);
-    if game::active(ctx) {
+    if modes::is_on(ctx) {
         ui::draw_all(ctx);
     }
 }
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    // Really unloaded (not a hot reload, not the server going away): put the
-    // server's settings back.
-    if !ctx.is_reload() && !ctx.is_shutdown() && game::leave(ctx) {
-        game::announce(ctx, "gg_off_unload", &[], None);
+    if modes::unloading_while_on(ctx) && game::leave(ctx) {
+        ctx.announce("gg_off_unload", &[]);
     }
 }
 
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) -> Result<()> {
-    if !game::active(ctx) {
-        return Ok(());
-    }
-    if config::get(ctx).keep_on_map_change {
-        // After the map's own configs have run.
-        ctx.schedule_in(Duration::from_secs(3), "gg_reapply", &())?;
-    } else {
+    if modes::map_started(ctx, config::get(ctx).keep_on_map_change, "reapply")? == MapStart::Leave {
         game::leave(ctx);
     }
     Ok(())
 }
 
 #[handler]
-fn gg_reapply(ctx: &mut Ctx) {
-    if game::active(ctx) {
+fn reapply(ctx: &mut Ctx) {
+    if modes::reapplying(ctx) {
         game::enter(ctx);
-        game::announce(ctx, "gg_still_on", &[], None);
+        ctx.announce("gg_still_on", &[]);
     }
 }
 
 #[on_config_change]
-fn settings_changed(ctx: &mut Ctx, names: Vec<String>) {
-    if !game::active(ctx) {
-        return;
+fn settings_changed(ctx: &mut Ctx) {
+    if modes::is_on(ctx) {
+        game::apply_teams(ctx, &config::get(ctx));
+        ui::draw_all(ctx);
     }
-    if names.iter().any(|n| n.ends_with("ffa")) {
-        let ffa = config::get(ctx).ffa;
-        ctx.server_command(format!("mp_teammates_are_enemies {}", if ffa { 1 } else { 0 }));
-    }
-    ui::draw_all(ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -108,88 +90,91 @@ fn settings_changed(ctx: &mut Ctx, names: Vec<String>) {
 #[action(mode, group = "control", permission = "gungame.toggle", image = "i-armsrace", order = 1, title = "Start GunGame",
          confirm = "Start GunGame for everyone?")]
 fn gungame(ctx: &mut Ctx) -> Result<String> {
-    if game::active(ctx) {
-        return Err(tr(ctx, "err_already_on", &[]).into());
+    if modes::is_on(ctx) {
+        return Err(ctx.tr("err_already_on", &[]).into());
     }
     game::enter(ctx);
     let by = ctx.caller().name();
     let lad = config::get(ctx).ladder();
-    game::announce(ctx, "gg_on", &[("name", &by), ("levels", &lad.len().to_string())], None);
+    ctx.announce("gg_on", &[("name", &by), ("levels", &lad.len().to_string())]);
     ui::banner_all(ctx, "ui_banner_start", "ui_banner_start_sub", &[("levels", &lad.len().to_string())], None, csrs::ui::Accent::Gold);
-    Ok(tr(ctx, "ok_started", &[]))
+    Ok(ctx.tr("ok_started", &[]))
 }
 
 /// Turn GunGame off and put the normal server settings back.
 #[action(group = "control", permission = "gungame.toggle", image = "i-stop", order = 2, danger, title = "Stop GunGame",
-         confirm = "Turn GunGame off for everyone?", when = "crate::game::active")]
+         confirm = "Turn GunGame off for everyone?", when = "csrs::modes::is_on")]
 fn ggstop(ctx: &mut Ctx) -> Result<String> {
     if !game::leave(ctx) {
-        return Err(tr(ctx, "err_off", &[]).into());
+        return Err(ctx.tr("err_off", &[]).into());
     }
     let by = ctx.caller().name();
-    game::announce(ctx, "gg_off", &[("name", &by)], None);
-    Ok(tr(ctx, "ok_stopped", &[]))
+    ctx.announce("gg_off", &[("name", &by)]);
+    Ok(ctx.tr("ok_stopped", &[]))
 }
 
 /// Start a new game on this map: everyone back to the first weapon.
 #[action(group = "control", permission = "gungame.admin", image = "i-refresh", order = 3, danger, title = "Restart GunGame",
-         confirm = "Start a new game? Everyone goes back to level 1.", when = "crate::game::active")]
+         confirm = "Start a new game? Everyone goes back to level 1.", when = "csrs::modes::is_on")]
 fn ggrestart(ctx: &mut Ctx) -> Result<String> {
-    if !game::active(ctx) {
-        return Err(tr(ctx, "err_off", &[]).into());
+    if !modes::is_on(ctx) {
+        return Err(ctx.tr("err_off", &[]).into());
     }
     game::new_game(ctx);
     let by = ctx.caller().name();
-    game::announce(ctx, "gg_restarted", &[("name", &by)], None);
-    Ok(tr(ctx, "ok_restarted", &[]))
+    ctx.announce("gg_restarted", &[("name", &by)]);
+    Ok(ctx.tr("ok_restarted", &[]))
 }
 
 /// Choose the weapon ladder (until the server restarts; a running game starts again).
 #[action(group = "control", permission = "gungame.admin", image = "i-gungameprogressive", order = 4, title = "Weapon ladder")]
-fn ggladder(ctx: &mut Ctx, #[param(title = "Ladder", choices = "classic,armsrace,pistols,short,custom")] preset: String) -> Result<String> {
-    let preset = preset.trim().to_ascii_lowercase();
-    if !ladder::PRESETS.contains(&preset.as_str()) {
-        return Err(tr(ctx, "err_preset", &[("presets", &ladder::PRESETS.join(", "))]).into());
-    }
+fn ggladder(ctx: &mut Ctx, #[param(title = "Ladder", choices_from = "ladder_choices")] preset: String) -> Result<String> {
+    let Some(preset) = ladder::preset_named(&preset) else {
+        return Err(ctx.tr("err_preset", &[("presets", &ladder::PRESETS.join(", "))]).into());
+    };
     // The setting's console variable: lasts until restart, like a cfg would.
-    let cvar = "crs_gungame_ladder_preset";
-    if !ctx.set_convar(cvar, &preset) { // csrs-check: ignore (the plugin's own setting)
+    let cvar = csrs::manifest::setting_convar(&ctx.key(), "ladder_preset");
+    if !ctx.set_convar(&cvar, &preset) { // csrs-check: ignore (the plugin's own setting)
         ctx.server_command(format!("{cvar} {preset}"));
     }
     let s = config::get(ctx);
-    let levels = ladder::build(&preset, &s.ladder, s.kills_per_level.max(1), s.special_level_kills.max(1));
+    let levels = ladder::build(preset, &s.ladder, s.kills_per_level.max(1), s.special_level_kills.max(1));
     let n = levels.len().to_string();
-    if game::active(ctx) {
+    if modes::is_on(ctx) {
         game::new_game(ctx);
-        game::announce(ctx, "gg_ladder_changed", &[("ladder", &preset), ("levels", &n)], None);
+        ctx.announce("gg_ladder_changed", &[("ladder", preset), ("levels", &n)]);
     }
-    Ok(tr(ctx, "ok_ladder", &[("ladder", &preset), ("levels", &n)]))
+    Ok(ctx.tr("ok_ladder", &[("ladder", preset), ("levels", &n)]))
+}
+
+fn ladder_choices(_: &Ctx) -> Vec<csrs::action::Choice> {
+    ladder::PRESETS.iter().map(|p| csrs::action::Choice { value: p.to_string(), ..Default::default() }).collect()
 }
 
 /// Put a player on a level (testing, or making up for a crash).
-#[action(group = "control", permission = "gungame.admin", image = "i-leader", order = 5, title = "Set level", when = "crate::game::active")]
+#[action(group = "control", permission = "gungame.admin", image = "i-leader", order = 5, title = "Set level", when = "csrs::modes::is_on")]
 fn ggsetlevel(ctx: &mut Ctx, target: Player, #[param(title = "Level", min = 1)] level: u32) -> Result<String> {
-    if !game::active(ctx) {
-        return Err(tr(ctx, "err_off", &[]).into());
+    if !modes::is_on(ctx) {
+        return Err(ctx.tr("err_off", &[]).into());
     }
     let prog = game::set_level(ctx, target, (level.max(1) - 1) as usize);
     let lad = config::get(ctx).ladder();
     let weapon = game::level_of(&lad, &prog).map(|l| game::weapon_title(ctx, ctx.caller().player(), &l.weapon)).unwrap_or_default();
-    Ok(tr(ctx, "ok_set_level", &[("name", &target.name()), ("level", &(prog.level + 1).to_string()), ("weapon", &weapon)]))
+    Ok(ctx.tr("ok_set_level", &[("name", &target.name()), ("level", &(prog.level + 1).to_string()), ("weapon", &weapon)]))
 }
 
 /// Your level, weapon and the kills to the next one.
-#[action(permission = "gungame.use", image = "i-info", order = 6, title = "My level", player_only, aliases = "gglevel", when = "crate::game::active")]
+#[action(permission = "gungame.use", image = "i-info", order = 6, title = "My level", player_only, aliases = "gglevel", when = "csrs::modes::is_on")]
 fn level(ctx: &mut Ctx) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return Err(tr(ctx, "err_players_only", &[]).into()) };
+    let p = ctx.caller().player_only();
     let g = game::load(ctx);
-    if !g.active {
-        return Err(tr(ctx, "err_off", &[]).into());
+    if !modes::is_on(ctx) {
+        return Err(ctx.tr("err_off", &[]).into());
     }
     let lad = config::get(ctx).ladder();
-    let Some(prog) = g.players.get(&p.slot) else { return Ok(tr(ctx, "ok_level_waiting", &[])) };
+    let Some(prog) = g.players.get(&p.slot) else { return Ok(ctx.tr("ok_level_waiting", &[])) };
     let weapon = game::level_of(&lad, prog).map(|l| game::weapon_title(ctx, Some(p), &l.weapon)).unwrap_or_default();
-    Ok(tr(ctx, "ok_level", &[
+    Ok(ctx.tr("ok_level", &[
         ("level", &(prog.level + 1).to_string()),
         ("total", &lad.len().to_string()),
         ("weapon", &weapon),
@@ -198,16 +183,16 @@ fn level(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Who leads, on which level and weapon.
-#[action(permission = "gungame.use", image = "i-leader", order = 7, title = "Leader", aliases = "ggleader", when = "crate::game::active")]
+#[action(permission = "gungame.use", image = "i-leader", order = 7, title = "Leader", aliases = "ggleader", when = "csrs::modes::is_on")]
 fn leader(ctx: &mut Ctx) -> Result<String> {
     let g = game::load(ctx);
-    if !g.active {
-        return Err(tr(ctx, "err_off", &[]).into());
+    if !modes::is_on(ctx) {
+        return Err(ctx.tr("err_off", &[]).into());
     }
     let lad = config::get(ctx).ladder();
-    let Some((slot, prog)) = g.leader.and_then(|s| g.players.get(&s).map(|p| (s, p))) else { return Ok(tr(ctx, "ok_leader_none", &[])) };
+    let Some((slot, prog)) = g.leader.and_then(|s| g.players.get(&s).map(|p| (s, p))) else { return Ok(ctx.tr("ok_leader_none", &[])) };
     let weapon = game::level_of(&lad, prog).map(|l| game::weapon_title(ctx, ctx.caller().player(), &l.weapon)).unwrap_or_default();
-    Ok(tr(ctx, "ok_leader", &[
+    Ok(ctx.tr("ok_leader", &[
         ("name", &Player::from_slot(slot).name()),
         ("level", &(prog.level + 1).to_string()),
         ("total", &lad.len().to_string()),
@@ -225,7 +210,7 @@ fn top(ctx: &mut Ctx) -> View {
     list.sort_by(|a, b| (b.1.level, b.1.kills).cmp(&(a.1.level, a.1.kills)).then(a.0.cmp(&b.0)));
     let total = lad.len().to_string();
     let mut v = View::new(ctx.t(who, "view_top_title", &[]));
-    if !g.active {
+    if !modes::is_on(ctx) {
         return v.empty(ctx.t(who, "view_top_off", &[]));
     }
     for (i, (slot, prog)) in list.iter().take(20).enumerate() {
@@ -253,149 +238,55 @@ fn top(ctx: &mut Ctx) -> View {
 /// `gungame::mode_active(()) -> bool`: GunGame is on.
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(game::active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 /// `gungame::mode_busy(()) -> bool`: a game worth protecting is running (two
 /// or more humans, someone past level 1, nobody has won yet).
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(game::busy(&game::load(ctx)))
+    Ok(game::busy(ctx, &game::load(ctx)))
 }
 
 /// `gungame::mode_stop(reason) -> bool`: another mode is starting. Ends
 /// GunGame unless it is busy; true if it is off now.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    let g = game::load(ctx);
-    if !g.active {
-        return Ok(true);
-    }
-    if game::busy(&g) {
-        return Ok(false);
-    }
-    game::leave(ctx);
-    game::announce(ctx, "gg_off_reason", &[("reason", reason.trim())], None);
-    Ok(true)
+    let busy = game::busy(ctx, &game::load(ctx));
+    Ok(modes::stop(
+        ctx,
+        busy,
+        |ctx| {
+            game::leave(ctx);
+        },
+        "gg_off_reason",
+        &reason,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use csrs::testing::TestServer;
 
     use crate::game;
 
-    const EN: &str = include_str!("lang/en.toml");
-    const PT: &str = include_str!("lang/pt.toml");
-    const SOURCES: [&str; 5] = [include_str!("plugin.rs"), include_str!("game.rs"), include_str!("ui.rs"), include_str!("config.rs"), include_str!("ladder.rs")];
-
-    /// `key = "value"` lines (keys may be quoted: `"action.gungame" = ...`).
-    fn entries(text: &str) -> Vec<(String, String)> {
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-                assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-                assert!(!k.contains('.') || k.starts_with('"'), "unquoted dotted key {k}");
-                (k.trim_matches('"').to_string(), v.to_string())
-            })
-            .collect()
-    }
-
-    fn keys(text: &str) -> BTreeSet<String> {
-        entries(text).into_iter().map(|e| e.0).collect()
-    }
-
-    fn placeholders(v: &str) -> BTreeSet<String> {
-        const COLOURS: [&str; 11] = ["default", "white", "red", "green", "blue", "gold", "olive", "lime", "grey", "lightred", "yellow"];
-        v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-    }
-
     #[test]
-    fn translations_match() {
-        let (en, pt) = (entries(EN), entries(PT));
-        assert_eq!(keys(EN), keys(PT));
-        assert_eq!(keys(EN).len(), en.len(), "duplicate keys (en)");
-        assert_eq!(keys(PT).len(), pt.len(), "duplicate keys (pt)");
-        for (k, v) in &en {
-            let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-            assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-        }
-    }
-
-    /// Every message key the code uses exists in English.
-    #[test]
-    fn keys_used_exist() {
-        let en = keys(EN);
-        let prefixes = ["gg_", "ui_", "err_", "ok_", "view_", "wpn_"];
-        // Handler and function names look like keys: leave them out.
-        let fns: BTreeSet<&str> = SOURCES.iter().flat_map(|s| s.split("fn ").skip(1)).filter_map(|s| s.split(['(', '<']).next()).collect();
-        let not_keys = ["gg_held", "gg_equipped_at"];
-        let mut missing = BTreeSet::new();
-        for src in SOURCES {
-            for lit in src.split('"').skip(1).step_by(2) {
-                let looks_like_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
-                if looks_like_key && !lit.ends_with('_') && !en.contains(lit) && !fns.contains(lit) && !not_keys.contains(&lit) {
-                    missing.insert(lit.to_string());
-                }
-            }
-        }
-        assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
+    fn translations() {
+        let t = TestServer::start();
+        let sources = csrs::testing::lang::sources(&t);
+        csrs::testing::lang::check(&t, &sources, &["gg_", "ui_", "err_", "ok_", "view_", "wpn_"]);
         // Knives and grenades have translated names.
         use csrs::weapons::{self, Category};
-        for w in weapons::of_category(Category::Grenade).map(|w| w.short()).chain(["knife", "knifegg", "taser"]) {
-            assert!(en.contains(&format!("wpn_{w}")), "missing wpn_{w}");
-        }
+        let names: Vec<String> = weapons::of_category(Category::Grenade).map(|w| w.short()).chain(["knife", "knifegg", "taser"]).map(|w| format!("wpn_{w}")).collect();
+        let missing = csrs::testing::lang::Lang::of(&t).missing(names.iter().map(String::as_str));
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
-    /// Every action has a translated title and summary (and confirmation and
-    /// parameter names where it has them), so the UI never mixes languages.
+    /// Whatever the enter file sets (and `ffa`), the exit file sets back.
     #[test]
-    fn actions_are_translated() {
-        let (en, pt) = (keys(EN), keys(PT));
-        let src = include_str!("plugin.rs");
-        let mut names = Vec::new();
-        for part in src.split("\n#[").skip(1).filter(|p| p.starts_with("action(") || p.starts_with("view(")) {
-            let attr = &part[..part.find(")]\n").unwrap()];
-            let sig = &part[part.find("\nfn ").unwrap() + 4..];
-            let name = &sig[..sig.find('(').unwrap()];
-            let params = &sig[sig.find('(').unwrap() + 1..sig.find(") ->").unwrap()];
-            let mut want = vec![format!("action.{name}"), format!("action.{name}.summary")];
-            if let Some(g) = attr.split("group = \"").nth(1).and_then(|r| r.split('"').next()) {
-                want.push(format!("group.{g}"));
-            }
-            if attr.contains("confirm =") {
-                want.push(format!("action.{name}.confirm"));
-            }
-            // Parameter names: `ident:` at the top level of the list, after `ctx`.
-            let (mut depth, mut cur, mut list) = (0, String::new(), Vec::new());
-            for c in params.chars() {
-                match c {
-                    '(' | '[' | '<' => depth += 1,
-                    ')' | ']' | '>' => depth -= 1,
-                    _ => {}
-                }
-                if c == ',' && depth == 0 {
-                    list.push(std::mem::take(&mut cur));
-                } else {
-                    cur.push(c);
-                }
-            }
-            list.push(cur);
-            for p in list.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).skip(1) {
-                let p = p.rsplit(']').next().unwrap().trim();
-                want.push(format!("action.{name}.{}", p.split(':').next().unwrap().trim()));
-            }
-            for k in want {
-                assert!(en.contains(&k) && pt.contains(&k), "missing translation {k}");
-            }
-            names.push(name.to_string());
-        }
-        let registered: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
-        assert_eq!(names.len(), registered.len(), "{names:?} vs {registered:?}");
+    fn exit_cfg_undoes_the_enter_cfg() {
+        let left = csrs::cfgfile::not_restored(&[game::DEFAULT_ENTER, "mp_teammates_are_enemies 1"], game::DEFAULT_EXIT, &["mp_restartgame"]);
+        assert!(left.is_empty(), "gungame_exit.cfg doesn't restore {left:?}");
     }
 
     fn progress(t: &TestServer, p: csrs::Player) -> Option<crate::ladder::Progress> {
@@ -418,7 +309,7 @@ mod tests {
         t.op(admin);
         let out = t.action(admin, "gungame", &[]);
         assert!(out.ok, "{}", out.message);
-        assert!(t.run(|ctx| game::active(ctx)));
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
         let cmds = t.server_commands();
         assert!(cmds.iter().any(|c| c == "mp_restartgame 5"), "{cmds:?}");
         assert!(cmds.iter().any(|c| c == "mp_teammates_are_enemies 1"));
@@ -426,20 +317,25 @@ mod tests {
         assert!(t.printed_to(bob).iter().any(|l| l.contains("GunGame")));
         let out = t.action(admin, "ggstop", &[]);
         assert!(out.ok, "{}", out.message);
-        assert!(!t.run(|ctx| game::active(ctx)));
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
         assert!(t.server_commands().iter().any(|c| c == "mp_ignore_round_win_conditions 0"));
         assert!(!t.action(admin, "ggstop", &[]).ok);
     }
 
-    /// The core checks other modes (a match being played refuses) because
-    /// `!gungame` is a mode action; the plugin answers the mode exports.
+    /// Another mode being played (a match) refuses `!gungame`; the plugin
+    /// answers the mode exports.
     #[test]
     fn is_a_game_mode() {
         let t = TestServer::start();
         let admin = t.player("Admin");
         t.op(admin);
-        let spec = t.run(|ctx| csrs::__private::ACTIONS.iter().map(|r| (r.spec)(ctx, false)).find(|s| s.name == "gungame").unwrap());
-        assert!(spec.mode);
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(admin, "gungame", &[]).ok);
+        t.chat(admin, "!gungame");
+        assert!(!t.run(|ctx| crate::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| false);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
         let active = |t: &TestServer| t.run(|ctx| crate::mode_active(ctx, ()).unwrap());
         assert!(!active(&t));
         assert!(t.action(admin, "gungame", &[]).ok);
@@ -454,7 +350,7 @@ mod tests {
         let (a, b) = (t.player("Alice"), t.player("Bob"));
         t.op(a);
         assert!(t.action(a, "ggladder", &["short"]).ok);
-        assert_eq!(t.convar("crs_gungame_ladder_preset").as_deref(), Some("short"));
+        assert_eq!(t.convar(&csrs::manifest::setting_convar(&t.key(), "ladder_preset")).as_deref(), Some("short"));
         assert!(t.action(a, "gungame", &[]).ok);
         spawn(&t, a);
         spawn(&t, b);
@@ -465,7 +361,7 @@ mod tests {
         // Alice leads.
         assert_eq!(t.run(|ctx| game::load(ctx).leader), Some(a.slot));
         // Both busy now: two humans, someone past level 1.
-        assert!(t.run(|ctx| game::busy(&game::load(ctx))));
+        assert!(t.run(|ctx| game::busy(ctx, &game::load(ctx))));
         // A knife kill: up for Bob, and a level stolen from Alice.
         kill(&t, b, a, "knife");
         assert_eq!(progress(&t, b).unwrap().level, 1);
@@ -480,7 +376,7 @@ mod tests {
         kill(&t, a, b, "knife");
         let g = t.run(|ctx| game::load(ctx));
         assert!(g.ended && g.winner == "Alice", "{g:?}");
-        assert!(!t.run(|ctx| game::busy(&game::load(ctx))), "a won game isn't busy");
+        assert!(!t.run(|ctx| game::busy(ctx, &game::load(ctx))), "a won game isn't busy");
         // Kills after the win change nothing.
         kill(&t, b, a, "ak47");
         assert_eq!(progress(&t, b).unwrap().level, 0);
@@ -512,13 +408,23 @@ mod tests {
         assert!(t.action(a, "ggsetlevel", &["Alice", "6"]).ok);
         kill(&t, a, b, "knife");
         t.advance(9.0);
-        assert_eq!(*asked.lock().unwrap(), [("now".to_string(), true, "gungame".to_string(), "map_voted".to_string())]);
+        assert_eq!(*asked.lock().unwrap(), [("now".to_string(), true, t.key(), game::MAP_VOTED.to_string())]);
         assert!(t.run(|ctx| game::load(ctx).ended), "waits for the vote");
-        // "Don't change" won: a new game here, now.
-        let r = game::VoteResult { winner: Some("@keep".into()) };
-        assert!(t.run(|ctx| game::map_voted(ctx, r).unwrap()));
+        // rtv answers through the export by that name: "don't change" won,
+        // a new game here, now.
+        let r = RtvResult { tag: String::new(), outcome: "won".into(), winner: Some("@keep".into()) };
+        let key = t.key();
+        assert!(t.run(|ctx| ctx.call::<_, bool>(&key, game::MAP_VOTED, &r)).unwrap());
         let g = t.run(|ctx| game::load(ctx));
-        assert!(g.active && !g.ended && g.players.is_empty(), "{g:?}");
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)) && !g.ended && g.players.is_empty(), "{g:?}");
+    }
+
+    /// What rtv answers with (part of its `VoteResult`).
+    #[derive(serde::Serialize)]
+    struct RtvResult {
+        tag: String,
+        outcome: String,
+        winner: Option<String>,
     }
 
     /// What rtv receives (its `MapVoteRequest`).
@@ -560,7 +466,7 @@ mod tests {
         t.op(a);
         assert!(t.action(a, "gungame", &[]).ok);
         // Idle (nobody past level 1): another mode may stop it.
-        assert!(!t.run(|ctx| game::busy(&game::load(ctx))));
+        assert!(!t.run(|ctx| game::busy(ctx, &game::load(ctx))));
         spawn(&t, a);
         spawn(&t, b);
         kill(&t, a, b, "glock");
@@ -568,7 +474,7 @@ mod tests {
         t.change_map("de_inferno");
         t.advance(3.5);
         let g = t.run(|ctx| game::load(ctx));
-        assert!(g.active && g.number == n + 1 && g.players.is_empty(), "{g:?}");
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)) && g.number == n + 1 && g.players.is_empty(), "{g:?}");
         // An admin can restart and pick a ladder; players see their level.
         assert!(t.action(a, "ggrestart", &[]).ok);
         assert!(!t.action(b, "ggrestart", &[]).ok);

@@ -17,10 +17,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use csrs_gamedata::{GamedataFile, PREPARED_FILE, PreparedFile, Source};
+use csrs_gamedata::{CORE_LABEL, GamedataFile, PREPARED_FILE, PreparedFile, Source};
+use csrs_ipc::layout::package;
 
 use crate::memory::Module;
-use crate::state::{Config, Core, Paths};
+use crate::state::{Core, Paths};
 
 pub use csrs_gamedata::library_suffix;
 
@@ -37,28 +38,25 @@ pub struct GameData {
     pub feed_status: String,
 }
 
-/// The CS2 build id (`?` if unknown); `root` = `game/csgo/addons/csrs`.
+/// The CS2 build id (`?` if unknown); `root` = the core's folder in the game.
+/// Read once, into `Paths::cs2_build`.
 pub fn cs2_build(root: &Path) -> String {
-    root.ancestors().nth(3).map(csrs_gamedata::build_id).unwrap_or_else(|| "?".into())
+    package::game_of_core(root).map(csrs_gamedata::build_id).unwrap_or_else(|| "?".into())
 }
 
-/// At core load: `gamedata/gamedata.json` with the supervisor's fixes for this CS2 build.
-pub fn load_for_startup(paths: &Paths, _cfg: &Config) -> GameData {
-    let mut gamedata = GameData::load(&paths.root.join("gamedata").join("gamedata.json")).unwrap_or_else(|e| {
+/// At core load: the package's gamedata with the supervisor's fixes for this CS2 build.
+pub fn load_for_startup(paths: &Paths) -> GameData {
+    let mut gamedata = GameData::load(&paths.root.join(package::GAMEDATA)).unwrap_or_else(|e| {
         crate::log::error(&format!("gamedata: {e}"));
         GameData::default()
     });
-    let build = cs2_build(&paths.root);
-    let prepared = paths.cache.join(PREPARED_FILE);
-    let fixed = gamedata.apply_prepared(&prepared, &build, "core");
+    let build = &paths.cs2_build;
+    let prepared = paths.instance.cache().join(PREPARED_FILE);
+    let fixed = gamedata.apply_prepared(&prepared, build, CORE_LABEL);
     if fixed > 0 {
         crate::log::info(&format!("gamedata: {fixed} signature(s) fixed for CS2 build {build} (prepared by the supervisor from the feed)"));
     }
-    let missing = gamedata.missing();
-    if !missing.is_empty() {
-        let names: Vec<&str> = missing.iter().map(|(n, _)| n.as_str()).collect();
-        crate::log::warn(&format!("gamedata: {} signature(s) not found ({}): the features using them are off", missing.len(), names.join(", ")));
-    }
+    gamedata.warn_missing("gamedata");
     gamedata
 }
 
@@ -66,7 +64,7 @@ pub fn load_for_startup(paths: &Paths, _cfg: &Config) -> GameData {
 /// fixes for this CS2 build; loaded on first use. None without one.
 pub fn for_plugin<'a>(core: &'a mut Core, key: &str) -> Option<&'a mut GameData> {
     if !core.plugin_gamedata.contains_key(key) {
-        let path = crate::state::plugin_folder(key)?.join("gamedata.json");
+        let path = crate::state::paths().plugin_folder(key)?.join(csrs_abi::manifest::folder::GAMEDATA);
         if !path.is_file() {
             return None;
         }
@@ -74,10 +72,12 @@ pub fn for_plugin<'a>(core: &'a mut Core, key: &str) -> Option<&'a mut GameData>
             crate::log::error(&format!("plugin '{key}' gamedata: {e}"));
             GameData::default()
         });
-        let fixed = gd.apply_prepared(&core.paths.cache.join(PREPARED_FILE), &cs2_build(&core.paths.root), key);
+        let paths = crate::state::paths();
+        let fixed = gd.apply_prepared(&paths.instance.cache().join(PREPARED_FILE), &paths.cs2_build, key);
         if fixed > 0 {
             crate::log::info(&format!("plugin '{key}' gamedata: {fixed} signature(s) fixed for this CS2 build (prepared by the supervisor)"));
         }
+        gd.warn_missing(&format!("plugin '{key}' gamedata"));
         core.plugin_gamedata.insert(key.to_string(), gd);
     }
     core.plugin_gamedata.get_mut(key)
@@ -134,7 +134,7 @@ impl GameData {
     }
 
     /// Uses the feed fixes the supervisor prepared for this CS2 build for the
-    /// file `label` (`core` or a plugin's folder name), each only if it matches
+    /// file `label` ([`CORE_LABEL`] or a plugin's folder name), each only if it matches
     /// exactly once in the running game too. Returns how many.
     pub fn apply_prepared(&mut self, path: &Path, build: &str, label: &str) -> usize {
         let Some(prepared) = PreparedFile::load(path) else {
@@ -200,12 +200,27 @@ impl GameData {
             let module = Module::find(&library_suffix(lib))?;
             module.find_signature(pattern)
         });
-        if r.is_none() && self.signatures.contains_key(name) {
-            crate::log::warn(&format!("gamedata signature '{name}' not found (outdated gamedata?)"));
-        }
         self.resolved.insert(name.to_string(), r);
         r
     }
+
+    /// Resolves every signature once and says which aren't found (`what`: whose file).
+    fn warn_missing(&mut self, what: &str) {
+        let missing = self.missing();
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing.iter().map(|(n, _)| n.as_str()).collect();
+            crate::log::warn(&format!("{what}: {} signature(s) not found ({}; outdated gamedata?): the features using them are off", missing.len(), names.join(", ")));
+        }
+    }
+}
+
+/// The supervisor's check after an update or upgrade: every signature resolves.
+pub fn check() -> csrs_ipc::CheckReport {
+    crate::state::with_core(|c| {
+        let missing = c.gamedata.missing().len();
+        csrs_ipc::CheckReport { ok: missing == 0, text: c.gamedata.describe() }
+    })
+    .unwrap_or_else(|| csrs_ipc::CheckReport { ok: false, text: "the core isn't ready".into() })
 }
 
 /// `cr_gamedata [update]`.
@@ -215,7 +230,6 @@ pub fn command(args: &[String]) -> String {
     }
     crate::state::with_core(|c| c.gamedata.describe()).unwrap_or_default()
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -237,12 +251,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("csrs-gd-prep-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(PREPARED_FILE);
-        std::fs::write(&path, r#"{"build": "1", "feed": "x", "files": {"core": {"signatures": {}}}}"#).unwrap();
+        std::fs::write(&path, r#"{"build": "1", "feed": "x", "files": {"core": {"signatures": {}, "offset_differences": {"X": [1, 2]}}}}"#).unwrap();
         let mut g = GameData::default();
         assert_eq!(g.apply_prepared(&path, "2", "core"), 0);
-        assert!(g.feed_status.contains("not this one"), "{}", g.feed_status);
+        assert!(g.offset_differences.is_empty(), "nothing taken from another build's file");
         assert_eq!(g.apply_prepared(&path, "1", "core"), 0);
-        assert!(g.feed_status.contains("0 fixed"), "{}", g.feed_status);
+        assert_eq!(g.offset_differences.get("X"), Some(&(1, 2)), "this build's file is used");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

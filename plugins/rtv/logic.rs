@@ -2,6 +2,8 @@
 //! rounds left on the map, when the end-of-map vote starts, which maps a vote
 //! offers.
 
+use csrs::rng::Rng;
+
 /// Players needed to rock the vote: `ratio` of the `humans` (rounded up), at
 /// least one and never more than there are.
 pub fn rtv_needed(humans: usize, ratio: f32) -> usize {
@@ -35,15 +37,14 @@ pub fn end_vote_due(time_left: Option<f32>, rounds_left: Option<u32>, secs: u32,
     time_left.is_some_and(|t| t <= secs as f32) || rounds_left.is_some_and(|r| r <= rounds)
 }
 
-/// "12:05" / "1:02:03".
+/// "12:05" / "1:02:03" (whole seconds, rounded).
 pub fn fmt_clock(secs: f32) -> String {
-    let s = secs.max(0.0).round() as u64;
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+    csrs::timer::format::time(secs.max(0.0).round() as u64 * 1000, 0)
 }
 
 /// The maps of a vote: the nominations first (in order), then maps of `pool`
-/// that aren't `excluded` (shuffled with `seed`), `count` in all.
-pub fn vote_maps(nominated: &[String], pool: &[String], excluded: impl Fn(&str) -> bool, count: usize, seed: u64) -> Vec<String> {
+/// that aren't `excluded` (in random order), `count` in all.
+pub fn vote_maps(nominated: &[String], pool: &[String], excluded: impl Fn(&str) -> bool, count: usize, rng: &mut Rng) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let add = |out: &mut Vec<String>, m: &str| {
         if out.len() < count && !m.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(m)) {
@@ -54,20 +55,11 @@ pub fn vote_maps(nominated: &[String], pool: &[String], excluded: impl Fn(&str) 
         add(&mut out, m);
     }
     let mut rest: Vec<&String> = pool.iter().filter(|m| !excluded(m)).collect();
-    shuffle(&mut rest, seed);
+    rng.shuffle(&mut rest);
     for m in rest {
         add(&mut out, m);
     }
     out
-}
-
-/// Fisher-Yates with splitmix64 steps.
-pub fn shuffle<T>(v: &mut [T], seed: u64) {
-    let mut s = seed;
-    for i in (1..v.len()).rev() {
-        s = crate::vote::splitmix(s);
-        v.swap(i, (s % (i as u64 + 1)) as usize);
-    }
 }
 
 /// Map options a vote can hold next to its special option (extend / don't change).
@@ -119,20 +111,15 @@ mod tests {
         let s = |v: &[&str]| v.iter().map(|m| m.to_string()).collect::<Vec<_>>();
         let pool = s(&["a", "b", "c", "d", "e", "f"]);
         // Nominations first, then the pool without excluded or repeated maps.
-        let got = vote_maps(&s(&["x", "b"]), &pool, |m| m == "a" || m == "c", 4, 7);
+        let rng = &mut Rng::new(7);
+        let got = vote_maps(&s(&["x", "b"]), &pool, |m| m == "a" || m == "c", 4, rng);
         assert_eq!(&got[..2], &["x", "b"]);
         assert_eq!(got.len(), 4);
         assert!(got[2..].iter().all(|m| ["d", "e", "f"].contains(&m.as_str())));
         // More nominations than room: the first ones.
-        assert_eq!(vote_maps(&s(&["x", "y", "z"]), &pool, |_| false, 2, 1), s(&["x", "y"]));
+        assert_eq!(vote_maps(&s(&["x", "y", "z"]), &pool, |_| false, 2, rng), s(&["x", "y"]));
         // A small pool gives fewer options.
-        assert_eq!(vote_maps(&[], &s(&["a", "b"]), |m| m == "a", 4, 1), s(&["b"]));
-        // Shuffling depends on the seed but keeps every element.
-        let mut v: Vec<u32> = (0..10).collect();
-        shuffle(&mut v, 42);
-        let mut sorted = v.clone();
-        sorted.sort();
-        assert_eq!(sorted, (0..10).collect::<Vec<_>>());
+        assert_eq!(vote_maps(&[], &s(&["a", "b"]), |m| m == "a", 4, rng), s(&["b"]));
         assert_eq!(map_slots(4, true), 4);
         assert_eq!(map_slots(9, true), 4);
         assert_eq!(map_slots(9, false), 5);

@@ -61,12 +61,10 @@ impl Track {
         if n == 0 { Track::Main } else { Track::Bonus(n) }
     }
 
-    /// The start zone of this track.
     pub fn start(self) -> ZoneKind {
         ZoneKind::Start(self)
     }
 
-    /// The end zone of this track.
     pub fn end(self) -> ZoneKind {
         ZoneKind::End(self)
     }
@@ -198,7 +196,7 @@ impl NamePatterns {
             return None;
         }
         let name = name.to_ascii_lowercase();
-        let first = |pats: &[String]| pats.iter().find_map(|p| match_pattern(p, &name));
+        let first = |pats: &[String]| pats.iter().find_map(|p| crate::glob::capture(p, &name));
         if let Some(n) = first(&self.bonus_start) {
             return Some(n.unwrap_or(1)).filter(|n| *n > 0).map(|n| ZoneKind::Start(Track::Bonus(n)));
         }
@@ -225,29 +223,10 @@ impl NamePatterns {
     }
 }
 
-/// Matches `name` (lowercase) against `pattern` (`#`: one or more digits,
-/// `*`: any text). `Some(None)`: matched without a number; `Some(Some(n))`:
-/// matched, the first `#` read n; `None`: no match.
+/// Matches `name` against a zone pattern.
+#[deprecated(note = "use `csrs::glob::capture`")]
 pub fn match_pattern(pattern: &str, name: &str) -> Option<Option<u32>> {
-    glob(pattern.as_bytes(), name.as_bytes())
-}
-
-fn glob(p: &[u8], s: &[u8]) -> Option<Option<u32>> {
-    match p.first() {
-        None => s.is_empty().then_some(None),
-        Some(b'*') => (0..=s.len()).find_map(|i| glob(&p[1..], &s[i..])),
-        Some(b'#') => {
-            let digits = s.iter().take_while(|b| b.is_ascii_digit()).count();
-            // Longest number first: `b#_start` never reads `b12` as 1.
-            (1..=digits).rev().find_map(|k| {
-                // The first `#` gives the number; later ones only have to match.
-                glob(&p[1..], &s[k..])?;
-                let n = std::str::from_utf8(&s[..k]).ok()?.parse::<u32>().ok()?;
-                Some(Some(n))
-            })
-        }
-        Some(c) => (s.first() == Some(c)).then(|| glob(&p[1..], &s[1..])).flatten(),
-    }
+    crate::glob::capture(pattern, name)
 }
 
 // ---------------------------------------------------------------------------
@@ -272,10 +251,8 @@ pub(crate) mod as_array {
 /// An axis-aligned box in world units.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Aabb {
-    /// Lowest corner.
     #[serde(with = "as_array")]
     pub min: Vector,
-    /// Highest corner.
     #[serde(with = "as_array")]
     pub max: Vector,
 }
@@ -301,7 +278,6 @@ impl Aabb {
         (self.min.x..=self.max.x).contains(&p.x) && (self.min.y..=self.max.y).contains(&p.y) && (self.min.z..=self.max.z).contains(&p.z)
     }
 
-    /// The middle of the box.
     pub fn center(&self) -> Vector {
         Vector::new((self.min.x + self.max.x) / 2.0, (self.min.y + self.max.y) / 2.0, (self.min.z + self.max.z) / 2.0)
     }
@@ -392,16 +368,13 @@ pub struct BoxZone {
     pub kind: String,
     /// Stage, checkpoint or bonus number (0 for the main start and end).
     pub number: u32,
-    /// Lowest corner.
     #[serde(with = "as_array")]
     pub min: Vector,
-    /// Highest corner.
     #[serde(with = "as_array")]
     pub max: Vector,
 }
 
 impl BoxZone {
-    /// A box of `kind`.
     pub fn new(kind: ZoneKind, bx: Aabb) -> BoxZone {
         let (k, n) = kind.parts();
         BoxZone { kind: k.into(), number: n, min: bx.min, max: bx.max }
@@ -412,7 +385,6 @@ impl BoxZone {
         ZoneKind::from_parts(&self.kind, self.number)
     }
 
-    /// Its box.
     pub fn aabb(&self) -> Aabb {
         Aabb::new(self.min, self.max)
     }
@@ -465,6 +437,15 @@ pub struct ZoneFile {
     pub zones: Vec<BoxZone>,
 }
 
+/// The zone files' folder in the plugin's files.
+pub const ZONES_FOLDER: &str = "zones";
+
+impl crate::mapfile::MapFile for ZoneFile {
+    fn from_toml(text: &str, _map: &str) -> Result<ZoneFile, String> {
+        ZoneFile::parse(text)
+    }
+}
+
 impl ZoneFile {
     /// Reads the TOML text of a zone file.
     pub fn parse(text: &str) -> Result<ZoneFile, String> {
@@ -472,15 +453,13 @@ impl ZoneFile {
     }
 
     /// The TOML text, `header` as leading `#` comments.
-    pub fn to_toml(&self, header: &str) -> String {
-        let body = toml::to_string(self).unwrap_or_default();
-        let head: String = header.lines().map(|l| format!("# {l}\n")).collect();
-        format!("{head}{body}")
+    pub fn to_toml(&self, header: &str) -> Result<String, String> {
+        crate::mapfile::to_toml(self, header)
     }
 
     /// The file's name in the plugin's files: `zones/<safe map>.toml`.
     pub fn path(map: &str) -> String {
-        format!("zones/{}.toml", super::safe_map(map))
+        crate::mapfile::file_name(ZONES_FOLDER, map)
     }
 
     /// Whether the map's entity zones count, given the server-wide setting.
@@ -540,22 +519,6 @@ mod tests {
 
     fn all(n: f32) -> Vector {
         v(n, n, n)
-    }
-
-    #[test]
-    fn patterns() {
-        assert_eq!(match_pattern("map_start", "map_start"), Some(None));
-        assert_eq!(match_pattern("s#_start", "s12_start"), Some(Some(12)));
-        assert_eq!(match_pattern("s#_start", "s_start"), None);
-        assert_eq!(match_pattern("s#_start", "sx1_start"), None);
-        assert_eq!(match_pattern("cp#", "cp3"), Some(Some(3)));
-        assert_eq!(match_pattern("cp#", "cp3a"), None);
-        assert_eq!(match_pattern("climb_start*", "climb_startbutton"), Some(None));
-        assert_eq!(match_pattern("climb_start*", "climb_start"), Some(None));
-        assert_eq!(match_pattern("*timer_start*", "bob2_timer_start"), Some(None));
-        assert_eq!(match_pattern("climb_bonus#_start*", "climb_bonus12_startzone"), Some(Some(12)));
-        assert_eq!(match_pattern("*_#_*", "a_7_b"), Some(Some(7)));
-        assert_eq!(match_pattern("*", ""), Some(None));
     }
 
     #[test]
@@ -655,7 +618,7 @@ mod tests {
         f.set_start(Track::Main, v(4.0, 5.0, 6.0), v(0.0, 90.0, 0.0));
         assert_eq!(f.starts.len(), 1);
         assert!(!f.entities_enabled(true), "a drawn start replaces the map's entities");
-        let text = f.to_toml("Zones for surf_test");
+        let text = f.to_toml("Zones for surf_test").unwrap();
         assert!(text.starts_with("# Zones for surf_test\n"));
         assert!(text.contains("min = [21.0, 21.0, 21.0]"), "corners are arrays: {text}");
         let back = ZoneFile::parse(&text).unwrap();

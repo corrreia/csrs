@@ -3,33 +3,11 @@
 //! thrown for the Terrorists when the round goes live. Stored per map in
 //! `data/scenarios/<map>.toml` (see the README for the format).
 
+use csrs::bomb::Site;
 use csrs::grenades::{Flight, GrenadeKind, Throw};
 use csrs::prelude::*;
+use csrs::rng::Rng;
 use csrs::spawns::Spot;
-
-/// Bomb site.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Site {
-    A,
-    B,
-}
-
-impl Site {
-    pub fn parse(s: &str) -> Option<Site> {
-        match s.trim().to_ascii_uppercase().as_str() {
-            "A" => Some(Site::A),
-            "B" => Some(Site::B),
-            _ => None,
-        }
-    }
-
-    pub fn letter(self) -> &'static str {
-        match self {
-            Site::A => "A",
-            Site::B => "B",
-        }
-    }
-}
 
 /// One scripted grenade.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +157,8 @@ pub struct MapScenarios {
     pub scenarios: Vec<Scenario>,
 }
 
+impl csrs::mapfile::MapFile for MapScenarios {}
+
 impl MapScenarios {
     pub fn find(&self, name: &str) -> Option<usize> {
         let name = name.trim();
@@ -188,27 +168,16 @@ impl MapScenarios {
 
 /// Picks the next scenario for `players` people: only playable ones (and
 /// only `site`'s if given), by weight, never `last` again when there is
-/// another choice. `roll` is any random number.
-pub fn pick(list: &[Scenario], players: usize, site: Option<Site>, last: Option<&str>, roll: u64) -> Option<usize> {
+/// another choice.
+pub fn pick(list: &[Scenario], players: usize, site: Option<Site>, last: Option<&str>, rng: &mut Rng) -> Option<usize> {
     let mut candidates: Vec<usize> = (0..list.len()).filter(|&i| list[i].playable(players) && site.is_none_or(|s| list[i].site == s)).collect();
     if candidates.len() > 1
         && let Some(last) = last
     {
         candidates.retain(|&i| !list[i].name.eq_ignore_ascii_case(last));
     }
-    let total: u64 = candidates.iter().map(|&i| list[i].weight as u64).sum();
-    if total == 0 {
-        return None;
-    }
-    let mut r = roll % total;
-    for &i in &candidates {
-        let w = list[i].weight as u64;
-        if r < w {
-            return Some(i);
-        }
-        r -= w;
-    }
-    candidates.last().copied()
+    let weights: Vec<u32> = candidates.iter().map(|&i| list[i].weight).collect();
+    rng.weighted(&weights).map(|w| candidates[w])
 }
 
 #[cfg(test)]
@@ -235,39 +204,41 @@ mod tests {
         list[2].enabled = false;
         list[3].min_players = 6;
         for roll in 0..100 {
-            let i = pick(&list, 4, None, None, roll).unwrap();
+            let i = pick(&list, 4, None, None, &mut Rng::new(roll)).unwrap();
             assert!(i == 0 || i == 1, "picked {}", list[i].name);
         }
-        assert!((0..100).any(|r| pick(&list, 6, None, None, r) == Some(3)), "enough players for 'big'");
+        assert!((0..100).any(|r| pick(&list, 6, None, None, &mut Rng::new(r)) == Some(3)), "enough players for 'big'");
         list[0].max_players = 3;
-        assert!((0..100).all(|r| pick(&list, 4, None, None, r) == Some(1)));
-        assert_eq!(pick(&[], 4, None, None, 1), None);
-        assert_eq!(pick(&[Scenario::new("empty", Site::A)], 4, None, None, 1), None, "no spawns");
+        assert!((0..100).all(|r| pick(&list, 4, None, None, &mut Rng::new(r)) == Some(1)));
+        assert_eq!(pick(&[], 4, None, None, &mut Rng::new(1)), None);
+        assert_eq!(pick(&[Scenario::new("empty", Site::A)], 4, None, None, &mut Rng::new(1)), None, "no spawns");
     }
 
     #[test]
     fn no_immediate_repeat() {
         let list = vec![scen("one", Site::A, 1), scen("two", Site::B, 5)];
         for roll in 0..50 {
-            assert_eq!(pick(&list, 2, None, Some("TWO"), roll), Some(0));
-            assert_eq!(pick(&list, 2, None, Some("one"), roll), Some(1));
+            assert_eq!(pick(&list, 2, None, Some("TWO"), &mut Rng::new(roll)), Some(0));
+            assert_eq!(pick(&list, 2, None, Some("one"), &mut Rng::new(roll)), Some(1));
         }
         // A single scenario repeats rather than nothing.
-        assert_eq!(pick(&list[..1], 2, None, Some("one"), 3), Some(0));
+        assert_eq!(pick(&list[..1], 2, None, Some("one"), &mut Rng::new(3)), Some(0));
     }
 
     #[test]
     fn weights_and_sites() {
         let list = vec![scen("rare", Site::A, 1), scen("common", Site::A, 3), scen("never", Site::A, 0), scen("b", Site::B, 1)];
-        let counts = (0..500u64).fold([0; 4], |mut c, r| {
-            c[pick(&list, 5, None, None, r).unwrap()] += 1;
+        let mut rng = Rng::new(7);
+        let counts = (0..5000).fold([0; 4], |mut c, _| {
+            c[pick(&list, 5, None, None, &mut rng).unwrap()] += 1;
             c
         });
-        assert_eq!(counts, [100, 300, 0, 100]);
+        assert_eq!(counts[2], 0, "weight 0: never");
+        assert!(counts[1] > 2 * counts[0] && counts[1] > 2 * counts[3] && counts[0] > 0 && counts[3] > 0, "by weight: {counts:?}");
         for r in 0..20 {
-            assert_eq!(pick(&list, 5, Some(Site::B), None, r), Some(3));
+            assert_eq!(pick(&list, 5, Some(Site::B), None, &mut Rng::new(r)), Some(3));
         }
-        assert_eq!(pick(&list[..3], 5, Some(Site::B), None, 1), None);
+        assert_eq!(pick(&list[..3], 5, Some(Site::B), None, &mut Rng::new(1)), None);
     }
 
     #[test]
@@ -307,7 +278,7 @@ name = "jungle"
         let read = |text: &str| {
             t.run(|ctx| {
                 ctx.files().write("scenarios/de_x.toml", text).unwrap();
-                spawns::load_as::<MapScenarios>(&ctx.files(), crate::FOLDER, "de_x").unwrap()
+                csrs::mapfile::load_as::<MapScenarios>(&ctx.files(), crate::SCENARIOS.folder, "de_x").unwrap()
             })
         };
         let m = read(text);
@@ -318,8 +289,6 @@ name = "jungle"
         assert_eq!(s.grenades[0].kind, GrenadeKind::Smoke);
         assert_eq!(m.find("a SPLIT"), Some(0));
         assert_eq!(read(&spawns::to_toml(&m, "").unwrap()), m, "what the editor writes reads back");
-        assert_eq!(Site::parse("b"), Some(Site::B));
-        assert_eq!(Site::parse("c"), None);
     }
 
     #[test]

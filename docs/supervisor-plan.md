@@ -66,7 +66,7 @@ The unknowns of §13, and what the live tests on the dev VM (CS2 1.41.8.8) showe
 
 | Question | Answer |
 |---|---|
-| CS2 under a plain pty | works: console input, `quit` (graceful stop in 2 s); `tools/uitest.py` passes 27/27 through `csrs server exec` |
+| CS2 under a plain pty | works: console input, `quit` (graceful stop in 2 s); `tools/uitest.py` passes through `csrs server exec` |
 | Steam's UpToDateCheck | takes `PatchVersion` from `steam.inf` as is (`1.41.8.8`) |
 | `servercfgfile` | exists in CS2 |
 | Frames while hibernating, `ServerHibernationUpdate` | no frames while hibernating; the hook fires both ways; the supervisor shows `hibernating` and doesn't restart (a false hang on waking was found and fixed: a phase change restarts the hang clock) |
@@ -647,14 +647,10 @@ heartbeat page.
 ```rust
 #[repr(C)]
 pub struct Beat {
-    magic: u32, version: u32,
-    pid: u32, game_tid: u32,
+    magic: AtomicU32, version: AtomicU32,
+    pid: AtomicU32, game_tid: AtomicU32,
     frame: AtomicU64,        // +1 every game frame
-    unix_ms: AtomicU64,      // time of the last frame
     phase: AtomicU32,        // loading | running | changing_map | hibernating | stopping
-    humans: AtomicU32, bots: AtomicU32,
-    seq: AtomicU32,          // seqlock for the map name
-    map: [u8; 64],
 }
 ```
 

@@ -10,6 +10,9 @@
 //!   (https://github.com/criskkky/sws2-thirdperson, Apache-2.0).
 //! - Admin fun commands, after SourceMod's funcommands: `!beacon`, `!slap`,
 //!   `!freeze`, `!speed`, `!gravity`, `!noclip`, `!god`, each on players.
+//!   `!speed` and `!noclip` are also names of movement modes (bhop's
+//!   speedometer, kz's noclip): while such a mode runs, the core gives the
+//!   name to it, so `!setspeed` and `!setnoclip` always reach these.
 //!
 //! Each player has one [`Effects`] record, what they should have; actions
 //! only edit it. The tick makes the game match it ([`reconcile`]), again and
@@ -21,6 +24,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use csrs::action::{Outcome, Param, ParamSpec, Players};
 use csrs::entity::{schema_offset, Entity, Vector};
+use csrs::pawns;
 use csrs::prelude::*;
 use csrs::rng::Rng;
 use csrs::schema::{CBeam, CCSPlayerController, CCSPlayerPawn, Color, MoveType_t};
@@ -124,7 +128,7 @@ impl Default for Settings {
 }
 
 fn settings(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_default()
+    ctx.config_or_default()
 }
 
 /// `player.data()` keys: the player's [`Effects`] and [`Applied`].
@@ -247,7 +251,7 @@ fn aimed(ctx: &Ctx, players: Option<Vec<Player>>, others: &str) -> std::result::
 /// "Bob, Ana" (or "5 players" when there are more than three).
 fn names(ctx: &Ctx, players: &[Player]) -> String {
     if players.len() > 3 {
-        return ctx.t(ctx.caller().player(), "n_players", &[("n", &players.len().to_string())]);
+        return ctx.tr("n_players", &[("n", &players.len().to_string())]);
     }
     players.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ")
 }
@@ -256,9 +260,9 @@ fn names(ctx: &Ctx, players: &[Player]) -> String {
 fn tell_targets(ctx: &Ctx, players: &[Player], action: &str) {
     let me = ctx.caller().player();
     let admin = ctx.caller().name();
-    for p in players.iter().copied().filter(|p| Some(*p) != me && !p.is_bot()) {
-        let what = ctx.t(Some(p), &format!("action.{action}"), &[]);
-        p.print_chat(ctx.t(Some(p), "by_admin", &[("name", &admin), ("action", &what)]));
+    for p in players.iter().copied().filter(|p| Some(*p) != me) {
+        let what = csrs::action::title(ctx, p, action);
+        ctx.tell(p, "by_admin", &[("name", &admin), ("action", &what)]);
     }
 }
 
@@ -273,7 +277,7 @@ fn apply(ctx: &Ctx, players: &[Player], action: &str, key: &str, args: &[(&str, 
     let who = names(ctx, players);
     let mut all = vec![("names", who.as_str())];
     all.extend_from_slice(args);
-    Outcome::ok(ctx.t(ctx.caller().player(), key, &all))
+    Outcome::ok(ctx.tr(key, &all))
 }
 
 /// On for everyone unless they all have it already, then off for everyone.
@@ -286,7 +290,7 @@ fn toggle(ctx: &Ctx, players: &[Player], action: &str, field: fn(&mut Effects) -
 /// A multiplier from 1 up to `max` and down to `min`; 1 resets.
 fn multiplier(ctx: &Ctx, v: f32, min: f32, max: f32) -> std::result::Result<f32, String> {
     if !v.is_finite() {
-        return Err(ctx.t(ctx.caller().player(), "bad_value", &[]));
+        return Err(ctx.tr("bad_value", &[]));
     }
     Ok(v.clamp(min, max))
 }
@@ -300,7 +304,7 @@ fn multiplier(ctx: &Ctx, v: f32, min: f32, max: f32) -> std::result::Result<f32,
 fn bighead(ctx: &mut Ctx, players: Option<HeadFor>, #[param(presets = "1,1.5,2,3")] size: Option<f32>) -> Outcome {
     let (players, size) = match (players, size) {
         (Some(HeadFor::Size(n)), None) => (None, Some(n)),
-        (Some(HeadFor::Size(n)), Some(_)) => return Outcome::err(ctx.t(ctx.caller().player(), "no_target", &[("target", &number(n))])),
+        (Some(HeadFor::Size(n)), Some(_)) => return Outcome::err(ctx.tr("no_target", &[("target", &number(n))])),
         (Some(HeadFor::Players(v)), size) => (Some(v), size),
         (None, size) => (None, size),
     };
@@ -312,7 +316,7 @@ fn bighead(ctx: &mut Ctx, players: Option<HeadFor>, #[param(presets = "1,1.5,2,3
     let all_big = players.iter().all(|p| effects(*p).head != 1.0);
     let size = size.unwrap_or(if all_big { 1.0 } else { s.bighead_scale });
     if !size.is_finite() {
-        return Outcome::err(ctx.t(ctx.caller().player(), "bad_size", &[]));
+        return Outcome::err(ctx.tr("bad_size", &[]));
     }
     let size = size.clamp(s.min_scale, s.max_scale);
     let shown = number(size);
@@ -357,11 +361,9 @@ fn bigheadkd(ctx: &mut Ctx, on: Option<bool>) -> Outcome {
     if let Err(e) = ctx.kv().set(K_KD, &on) {
         return Outcome::err(e.message());
     }
-    let who = ctx.caller().player().map(|p| p.name()).unwrap_or_else(|| "console".into());
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        p.print_chat(ctx.t(Some(p), if on { "kd_on" } else { "kd_off" }, &[("name", &who)]));
-    }
-    Outcome::ok(ctx.t(ctx.caller().player(), if on { "kd_on" } else { "kd_off" }, &[("name", &who)]))
+    let who = ctx.caller().name();
+    ctx.announce(if on { "kd_on" } else { "kd_off" }, &[("name", &who)]);
+    Outcome::ok(ctx.tr(if on { "kd_on" } else { "kd_off" }, &[("name", &who)]))
 }
 
 /// A ring and a beep on players, so everyone finds them (again to stop).
@@ -377,7 +379,7 @@ fn slap(ctx: &mut Ctx, players: Players, #[param(presets = "0,5,10,25,50")] dama
     let damage = damage.unwrap_or(s.slap_damage).max(0);
     let alive: Vec<(Player, Pawn)> = players.iter().filter_map(|p| p.pawn().filter(|pawn| pawn.is_alive()).map(|pawn| (*p, pawn))).collect();
     if alive.is_empty() {
-        return Outcome::err(ctx.t(ctx.caller().player(), "none_alive", &[]));
+        return Outcome::err(ctx.tr("none_alive", &[]));
     }
     let mut rng = Rng::from_time();
     for (p, pawn) in &alive {
@@ -399,7 +401,7 @@ fn slap(ctx: &mut Ctx, players: Players, #[param(presets = "0,5,10,25,50")] dama
     }
     let hit: Vec<Player> = alive.iter().map(|(p, _)| *p).collect();
     tell_targets(ctx, &hit, "slap");
-    Outcome::ok(ctx.t(ctx.caller().player(), "slapped", &[("names", &names(ctx, &hit)), ("damage", &damage.to_string())]))
+    Outcome::ok(ctx.tr("slapped", &[("names", &names(ctx, &hit)), ("damage", &damage.to_string())]))
 }
 
 /// Players can't move (again to let go).
@@ -409,7 +411,7 @@ fn freeze(ctx: &mut Ctx, players: Players) -> Outcome {
 }
 
 /// Players run faster or slower (1 is normal).
-#[action(group = "funadmin", permission = "fun.speed", image = "i-fast", order = 5)]
+#[action(group = "funadmin", permission = "fun.speed", image = "i-fast", order = 5, aliases = "setspeed")]
 fn speed(ctx: &mut Ctx, players: Players, #[param(presets = "0.5,1,1.5,2,3")] multiplier: f32) -> Outcome {
     let s = settings(ctx);
     let v = match self::multiplier(ctx, multiplier, s.min_speed, s.max_speed) {
@@ -431,7 +433,7 @@ fn gravity(ctx: &mut Ctx, players: Players, #[param(presets = "0.25,0.5,1,2")] m
 }
 
 /// Players fly through walls (again to stop).
-#[action(group = "funadmin", permission = "fun.noclip", image = "i-map_ghost", order = 7)]
+#[action(group = "funadmin", permission = "fun.noclip", image = "i-map_ghost", order = 7, aliases = "setnoclip")]
 fn noclip(ctx: &mut Ctx, players: Players) -> Outcome {
     toggle(ctx, &players, "noclip", |fx| &mut fx.noclip)
 }
@@ -515,15 +517,13 @@ fn reconcile(ctx: &Ctx, p: Player, fx: &Effects, applied: &mut Applied, s: &Sett
     match (want_move, applied.move_type) {
         (Some(m), _) => {
             if pawn.move_type() != m || pawn.actual_move_type() != m {
-                pawn.set_move_type(m);
-                pawn.set_actual_move_type(m);
+                pawns::set_move_type(pawn, m);
             }
             applied.move_type = Some(m.0);
         }
         (None, Some(mine)) => {
             if pawn.move_type().0 == mine {
-                pawn.set_move_type(MoveType_t::MOVETYPE_WALK);
-                pawn.set_actual_move_type(MoveType_t::MOVETYPE_WALK);
+                pawns::set_move_type(pawn, MoveType_t::MOVETYPE_WALK);
             }
             applied.move_type = None;
         }
@@ -620,10 +620,6 @@ fn heads(ctx: &mut Ctx, _t: Transmit) {
 
 #[on_take_damage]
 fn god_damage(_ctx: &mut Ctx, dmg: Damage) -> HookResult {
-    // Only player pawns have a controller to look up.
-    if dmg.victim.classname() != "player" {
-        return HookResult::Continue;
-    }
     match dmg.victim_player() {
         Some(p) if p.data().get::<Effects>(K_FX).is_some_and(|fx| fx.god) => HookResult::Handled,
         _ => HookResult::Continue,
@@ -697,7 +693,7 @@ fn mutator(ctx: &mut Ctx, on: bool) {
     let proxy = match ctx.kv().get::<u32>(K_RULES).and_then(Entity::from_handle) {
         Some(e) => e,
         None => {
-            let Some(e) = Entity::iter().find(|e| e.classname() == "cs_gamerules") else { return };
+            let Some(e) = ctx.entities_by_class(csrs::gamerules::PROXY_CLASS).into_iter().next() else { return };
             let _ = ctx.kv().set(K_RULES, &e.handle());
             e
         }
@@ -781,17 +777,6 @@ fn set_view(pawn: &Entity, handle: u32) {
 mod tests {
     use super::*;
     use csrs::testing::TestServer;
-    use std::collections::BTreeSet;
-
-    const EN: &str = include_str!("lang/en.toml");
-    const PT: &str = include_str!("lang/pt.toml");
-
-    fn keys(text: &str) -> BTreeSet<String> {
-        text.lines()
-            .filter_map(|l| l.split_once(" = "))
-            .map(|(k, _)| k.trim().trim_matches('"').to_string())
-            .collect()
-    }
 
     fn fx(t: &TestServer, p: Player) -> Effects {
         t.run(|_| effects(p))
@@ -799,13 +784,13 @@ mod tests {
 
     #[test]
     fn kd_sizes() {
-        let s = Settings::default();
+        let s = Settings { kd_step: 0.5, min_scale: 0.5, max_scale: 4.0, ..Settings::default() };
         assert_eq!(kd_scale(10, 10, &s), 1.0);
         assert_eq!(kd_scale(6, 2, &s), 2.0, "KD 3");
         assert_eq!(kd_scale(5, 0, &s), 3.0, "no deaths counts as 1");
         assert_eq!(kd_scale(1, 2, &s), 0.75, "KD 0.5");
         assert_eq!(kd_scale(0, 10, &s), 0.5);
-        assert_eq!(kd_scale(100, 1, &s), s.max_scale);
+        assert_eq!(kd_scale(100, 1, &s), 4.0);
         assert_eq!(kd_scale(0, 0, &Settings { min_scale: 0.8, ..s }), 0.8);
     }
 
@@ -881,7 +866,6 @@ mod tests {
     #[test]
     fn toggles_switch_everyone_together() {
         let t = TestServer::start();
-        // Humans: the fake server keeps bots' player data under one SteamID (0).
         let (admin, a, b) = (t.player("Root"), t.player("Ann"), t.player("Ben"));
         t.op(admin);
         assert_eq!(t.chat(admin, "!beacon Ann"), ["Beacon on: Ann."]);
@@ -912,6 +896,17 @@ mod tests {
         assert_eq!(fx(&t, bot), Effects::default(), "1 resets");
     }
 
+    /// `!speed` and `!noclip` may go to a running movement mode: these names are fun's alone.
+    #[test]
+    fn unambiguous_names() {
+        let t = TestServer::start();
+        let (admin, bot) = (t.player("Admin"), t.bot("Sox"));
+        t.op(admin);
+        assert_eq!(t.chat(admin, "!setspeed Sox 2"), ["Speed 2x: Sox."]);
+        t.chat(admin, "!setnoclip Sox");
+        assert!(fx(&t, bot).noclip);
+    }
+
     #[test]
     fn admin_effects_end_on_death_and_round_start() {
         let t = TestServer::start();
@@ -928,28 +923,15 @@ mod tests {
     }
 
     #[test]
-    fn translations_match() {
-        let (en, pt) = (keys(EN), keys(PT));
-        assert_eq!(en, pt);
-        let src = include_str!("plugin.rs");
-        for k in [
+    fn translations() {
+        let t = TestServer::start();
+        let keys = [
             "players_only", "bad_size", "bad_value", "no_target", "not_others", "none_alive", "head_set", "head_set_kd", "head_set_for", "kd_on", "kd_off", "tp_on", "tp_off", "slapped",
-            "speed_set", "gravity_set", "n_players", "by_admin", "hub_sub", "hub_admin_sub", "group.fun", "group.funadmin",
-        ] {
-            assert!(src.contains(&format!("\"{k}\"")) && en.contains(k), "{k}");
-        }
-        for a in ["thirdperson", "beacon", "freeze", "noclip", "god"] {
-            for k in [format!("{a}_on"), format!("{a}_off")] {
-                assert!(en.contains(&k), "{k}");
-            }
-        }
-        for a in ["bighead", "bigheadkd", "thirdperson", "beacon", "slap", "freeze", "speed", "gravity", "noclip", "god"] {
-            for k in [format!("action.{a}"), format!("action.{a}.summary")] {
-                assert!(en.contains(&k), "{k}");
-            }
-        }
-        for k in ["bighead.players", "bighead.size", "bigheadkd.on", "thirdperson.players", "slap.damage", "speed.multiplier", "gravity.multiplier"] {
-            assert!(en.contains(&format!("action.{k}")), "{k}");
-        }
+            "speed_set", "gravity_set", "n_players", "by_admin", "hub_sub", "hub_admin_sub",
+        ];
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &keys);
+        // Keys made at run time.
+        let built: Vec<String> = ["thirdperson", "beacon", "freeze", "noclip", "god"].iter().flat_map(|a| [format!("{a}_on"), format!("{a}_off")]).collect();
+        assert!(csrs::testing::lang::Lang::of(&t).missing(built.iter().map(String::as_str)).is_empty());
     }
 }

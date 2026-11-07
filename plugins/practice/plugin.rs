@@ -6,19 +6,20 @@
 //! lineups, throw history, bots, noclip/god, spawns, a stopwatch and team
 //! switching.
 //!
-//! Inter-plugin contract (used by the `match` plugin):
-//! - `practice::is_active(()) -> bool`
-//! - `practice::stop(reason: String) -> bool` — leaves practice mode, returns
-//!   whether it was on.
-//! - `is_active` stays true during a `!dryrun` round (practice owns the server).
-//! - On `!prac` this plugin calls `match::state(())`; "knife", "side_choice",
-//!   "live" and "paused" refuse to start practice. Missing plugin = allowed.
+//! A game mode (`csrs::modes`): `!prac` is its `#[action(mode)]` start, so
+//! the core asks before replacing another running mode and refuses while one
+//! is busy (a match being played); it exports `mode_active`, `mode_busy`
+//! (never: practice always makes way) and `mode_stop`. `is_active(()) -> bool`
+//! is `mode_active` under its older name (ranks' default `pause_while`). Both
+//! stay true during a `!dryrun` round (practice owns the server).
 
 use csrs::action::{Row as ViewRow, View};
+use csrs::modes::{self, Hints, MapStart};
 use csrs::prelude::*;
+use csrs::rng::Rng;
+use csrs::spawns;
 
 mod bots;
-mod cfgfile;
 mod config;
 mod extras;
 mod history;
@@ -31,6 +32,7 @@ plugin! {
     name: "Practice",
     author: "csrs",
     description: "Practice mode: lineups, throw history, bots, noclip, spawns (MatchZy-style)",
+    chat_prefix: "{blue}[Practice]{default}",
 }
 
 permissions! {
@@ -39,35 +41,33 @@ permissions! {
     "practice.nades.admin" => { default: op, description: "Delete lineups saved by other players" },
 }
 
-/// Match states in which practice mode can't start. "paused" counts: a paused
-/// match is still a match in progress.
-/// States of the match plugin in which practice mode can't start: a match is
-/// running, or match mode is on and players are readying up ("warmup"; "idle"
-/// is match mode off). Practice and matches are separate modes.
+/// Built-in copies of the cfg files, run when an admin deleted one.
+const DEFAULT_ENTER: &str = include_str!("cfg/prac.cfg");
+const DEFAULT_EXIT: &str = include_str!("cfg/prac_exit.cfg");
+const DEFAULT_DRYRUN: &str = include_str!("cfg/dryrun.cfg");
 
-const K_HINT_TIMER: &str = "hint_timer";
-const K_HINT_N: &str = "hint_n";
-const HINTS: &[&str] = &["hint_1", "hint_2", "hint_3", "hint_4", "hint_5", "hint_6"];
+const HINTS: Hints = Hints {
+    keys: &["hint_1", "hint_2", "hint_3", "hint_4", "hint_5", "hint_6"],
+    min_every_secs: 15,
+    handler: "show_hint",
+    timer_key: "hints_timer",
+    turn_key: "hints_shown",
+};
 const HELP: &[&str] = &["help_1", "help_2", "help_3", "help_4", "help_5", "help_6", "help_7", "help_8"];
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    colors::set_prefix("{blue}[Practice]{default}");
-    // Creates config.toml on first load.
-    let _ = util::config(ctx);
-    if util::active(ctx) {
+    if modes::is_on(ctx) {
         ui::start(ctx);
     }
 }
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    // Really unloaded (not a hot reload): don't leave cheats on behind us. Not
-    // at shutdown: the game is being torn down (touching it crashes) and the
-    // settings go with the process anyway.
-    if !ctx.is_reload() && !ctx.is_shutdown() && util::active(ctx) {
+    // Don't leave cheats on behind us.
+    if modes::unloading_while_on(ctx) {
         leave(ctx);
-        util::announce(ctx, "practice_off_unload", &[]);
+        ctx.announce("practice_off_unload", &[]);
     }
 }
 
@@ -76,39 +76,23 @@ fn unloading(ctx: &mut Ctx) {
 // ---------------------------------------------------------------------------
 
 fn enter(ctx: &Ctx) -> Result<()> {
-    ctx.kv().set(util::K_ACTIVE, &true)?;
+    modes::turn_on(ctx);
     ctx.kv().set(util::K_DRYRUN, &false)?;
     let cfg = util::config(ctx);
-    cfgfile::exec(ctx, &cfg.enter_cfg, cfgfile::Which::Enter);
+    csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     bots::reset(ctx);
-    restart_hints(ctx, cfg.hint_interval_secs)?;
+    HINTS.start(ctx, cfg.hint_interval_secs)?;
     ui::start(ctx);
-    Ok(())
-}
-
-fn restart_hints(ctx: &Ctx, every_secs: u64) -> Result<()> {
-    if let Some(id) = ctx.kv().get::<TimerId>(K_HINT_TIMER) {
-        ctx.cancel(id);
-        ctx.kv().remove(K_HINT_TIMER);
-    }
-    if every_secs > 0 {
-        let id = ctx.schedule_every(Duration::from_secs(every_secs.max(15)), "practice_hint", &())?;
-        ctx.kv().set(K_HINT_TIMER, &id)?;
-    }
     Ok(())
 }
 
 /// Leaves practice mode. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !util::active(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
     }
-    let _ = ctx.kv().set(util::K_ACTIVE, &false);
-    let _ = ctx.kv().set(util::K_DRYRUN, &false);
-    if let Some(id) = ctx.kv().get::<TimerId>(K_HINT_TIMER) {
-        ctx.cancel(id);
-        ctx.kv().remove(K_HINT_TIMER);
-    }
+    ctx.kv().remove(util::K_DRYRUN);
+    HINTS.stop(ctx);
     ui::stop(ctx);
     bots::kick_all(ctx);
     tools::stop_watches(ctx, None);
@@ -120,14 +104,14 @@ fn leave(ctx: &Ctx) -> bool {
         extras::clear_noflash(p);
     }
     let cfg = util::config(ctx);
-    cfgfile::exec(ctx, &cfg.exit_cfg, cfgfile::Which::Exit);
+    csrs::cfgfile::exec(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     true
 }
 
 /// The command list, to everyone (when practice starts).
 fn print_help(ctx: &Ctx) {
     for key in HELP {
-        util::announce(ctx, key, &[]);
+        ctx.announce(key, &[]);
     }
 }
 
@@ -135,25 +119,20 @@ fn print_help(ctx: &Ctx) {
 #[action(mode, group = "mode", permission = "practice.toggle", image = "i-training", order = 1,
          title = "Start practice", confirm = "Start practice mode for everyone?")]
 fn prac(ctx: &mut Ctx) -> Result<String> {
-    if util::active(ctx) && util::dryrun(ctx) {
+    if modes::is_on(ctx) && util::dryrun(ctx) {
         // Like MatchZy: !prac during a dry run goes straight back to practice.
         enter(ctx)?;
-        util::announce_except(ctx, ctx.caller().player(), "dryrun_over", &[]);
-        return Ok(util::tr(ctx, "dryrun_over", &[]));
+        ctx.announce_except(ctx.caller().player(), "dryrun_over", &[]);
+        return Ok(ctx.tr("dryrun_over", &[]));
     }
-    if util::active(ctx) {
-        return Err(util::tr(ctx, "already_active", &[]).into());
-    }
-    // Practice replaces another game mode (match mode before the match...),
-    // unless that one can't be interrupted (a match being played).
-    if let Err(busy) = csrs::modes::take_over(ctx, "practice", "practice starting") {
-        return Err(util::tr(ctx, "mode_busy", &[("plugin", &busy)]).into());
+    if modes::is_on(ctx) {
+        return Err(ctx.tr("already_active", &[]).into());
     }
     enter(ctx)?;
     let by = ctx.caller().name();
-    util::announce_except(ctx, ctx.caller().player(), "practice_on", &[("name", &by)]);
+    ctx.announce_except(ctx.caller().player(), "practice_on", &[("name", &by)]);
     print_help(ctx);
-    Ok(util::tr(ctx, "practice_on", &[("name", &by)]))
+    Ok(ctx.tr("practice_on", &[("name", &by)]))
 }
 
 /// Leave practice mode and restore the normal server settings.
@@ -161,11 +140,11 @@ fn prac(ctx: &mut Ctx) -> Result<String> {
          title = "Exit practice", confirm = "Turn practice mode off for everyone?")]
 fn exitprac(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {
-        return Err(util::tr(ctx, "not_active", &[]).into());
+        return Err(ctx.tr("not_active", &[]).into());
     }
     let by = ctx.caller().name();
-    util::announce_except(ctx, ctx.caller().player(), "practice_off", &[("name", &by)]);
-    Ok(util::tr(ctx, "practice_off", &[("name", &by)]))
+    ctx.announce_except(ctx.caller().player(), "practice_off", &[("name", &by)]);
+    Ok(ctx.tr("practice_off", &[("name", &by)]))
 }
 
 /// `{green}Lineups:{default} !savenade ...` -> ("Lineups", "!savenade ...").
@@ -188,66 +167,48 @@ fn prachelp(ctx: &mut Ctx) -> View {
 }
 
 #[handler]
-fn practice_hint(ctx: &mut Ctx) -> Result<()> {
-    if !util::active(ctx) {
-        if let Some(id) = ctx.kv().get::<TimerId>(K_HINT_TIMER) {
-            ctx.cancel(id);
-            ctx.kv().remove(K_HINT_TIMER);
-        }
-        return Ok(());
-    }
+fn show_hint(ctx: &mut Ctx) -> Result<()> {
     if util::dryrun(ctx) {
         return Ok(());
     }
-    let n = ctx.kv().incr(K_HINT_N)?;
-    util::announce(ctx, HINTS[(n as usize) % HINTS.len()], &[]);
-    Ok(())
+    HINTS.show_next(ctx)
 }
 
 // ---------------------------------------------------------------------------
 // Dry run: one real round from random competitive spawns, then practice again
 // ---------------------------------------------------------------------------
 
-const K_DRYRUN_START: &str = "dryrun_started_ms";
+/// Game time (`ctx.curtime()`) the dry run started at.
+const K_DRYRUN_START: &str = "dry_run_started";
+/// Game seconds after a dry run starts in which a round end is the restart
+/// of its own cfg files (`mp_restartgame`), not the round played.
+const DRYRUN_RESTART_SECS: f32 = 5.0;
 
 /// Play one competitive round (no cheats) from random spawns, then return to practice.
 #[action(group = "mode", permission = "practice.toggle", image = "i-competitive", order = 3,
          title = "Dry run", confirm = "Play one competitive round now?")]
 fn dryrun(ctx: &mut Ctx) -> Result<String> {
-    util::require_active(ctx)?;
+    modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
     if util::dryrun(ctx) {
-        return Err(util::tr(ctx, "dryrun_running", &[]).into());
+        return Err(ctx.tr("dryrun_running", &[]).into());
     }
     ctx.kv().set(util::K_DRYRUN, &true)?;
-    ctx.kv().set(K_DRYRUN_START, &util::now_ms())?;
+    ctx.kv().set(K_DRYRUN_START, &ctx.curtime())?;
     bots::kick_all(ctx);
     tools::hide_spawns(ctx);
     extras::end_fast_forward(ctx);
     let cfg = util::config(ctx);
-    cfgfile::exec(ctx, &cfg.exit_cfg, cfgfile::Which::Exit);
-    cfgfile::exec(ctx, &cfg.dryrun_cfg, cfgfile::Which::DryRun);
+    csrs::cfgfile::exec(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
+    csrs::cfgfile::exec(ctx, &cfg.dryrun_cfg, DEFAULT_DRYRUN);
     let by = ctx.caller().name();
-    util::announce_except(ctx, ctx.caller().player(), "dryrun_started", &[("name", &by)]);
-    Ok(util::tr(ctx, "dryrun_started", &[("name", &by)]))
-}
-
-/// A permutation of 0..n (Fisher-Yates with a small xorshift generator).
-pub fn shuffled(n: usize, seed: u64) -> Vec<usize> {
-    let mut v: Vec<usize> = (0..n).collect();
-    let mut x = seed | 1;
-    for i in (1..n).rev() {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        v.swap(i, (x % (i as u64 + 1)) as usize);
-    }
-    v
+    ctx.announce_except(ctx.caller().player(), "dryrun_started", &[("name", &by)]);
+    Ok(ctx.tr("dryrun_started", &[("name", &by)]))
 }
 
 #[event]
 fn on_round_start(ctx: &mut Ctx, _ev: events::EventRoundStart) -> Result<()> {
-    if util::active(ctx) && util::dryrun(ctx) {
-        ctx.schedule_in(Duration::from_millis(100), "randomize_spawns", &())?;
+    if modes::is_on(ctx) && util::dryrun(ctx) {
+        ctx.schedule_in(csrs::respawn::SETTLE, "randomize_spawns", &())?;
     }
     Ok(())
 }
@@ -258,31 +219,31 @@ fn randomize_spawns(ctx: &mut Ctx) {
     if !util::dryrun(ctx) {
         return;
     }
-    let mut seed = util::now_ms();
+    let mut rng = Rng::from_time();
     for team in [Team::CounterTerrorist, Team::Terrorist] {
-        let spawns = tools::team_spawns(ctx, team);
+        let spots = spawns::competitive_spawns(ctx, team);
         let players: Vec<Player> = ctx.players().filter(|p| p.team() == team && p.is_alive()).collect();
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        for (p, i) in players.into_iter().zip(shuffled(spawns.len(), seed)) {
-            if let Some(pawn) = util::live_pawn(p) {
-                util::teleport(pawn, &spawns[i]);
-            }
+        if spots.is_empty() {
+            continue;
+        }
+        let picks = spawns::assign(players.len(), spots.len(), &mut rng);
+        for (p, i) in players.into_iter().zip(picks) {
+            spawns::teleport(p, &spots[i]);
         }
     }
 }
 
 #[event]
 fn on_round_end(ctx: &mut Ctx, _ev: events::EventRoundEnd) -> Result<()> {
-    if !util::active(ctx) || !util::dryrun(ctx) {
+    if !modes::is_on(ctx) || !util::dryrun(ctx) {
         return Ok(());
     }
-    // Ignore round ends caused by the restarts the dry run cfg itself does.
-    let started = ctx.kv().get::<u64>(K_DRYRUN_START).unwrap_or(0);
-    if util::now_ms().saturating_sub(started) < 5000 {
+    let since = ctx.curtime() - ctx.kv().get::<f32>(K_DRYRUN_START).unwrap_or(f32::MIN);
+    if (0.0..DRYRUN_RESTART_SECS).contains(&since) {
         return Ok(());
     }
     enter(ctx)?;
-    util::announce(ctx, "dryrun_over", &[]);
+    ctx.announce("dryrun_over", &[]);
     Ok(())
 }
 
@@ -293,7 +254,7 @@ fn on_round_end(ctx: &mut Ctx, _ev: events::EventRoundEnd) -> Result<()> {
 /// Game modes (`csrs::modes`): is practice mode on?
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(util::active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
 /// Game modes (`csrs::modes`): practice can always make way for another mode.
@@ -302,33 +263,25 @@ fn mode_busy(_ctx: &mut Ctx, _req: ()) -> Result<bool> {
     Ok(false)
 }
 
-/// Another game mode is starting: leave practice mode. Always off afterwards.
+/// Another game mode is starting: leave practice mode (exit cfg, the bots
+/// kicked, god / noclip / stopwatches off) and tell everyone why. Always off afterwards.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    stop(ctx, reason)?;
-    Ok(true)
+    Ok(modes::stop(
+        ctx,
+        false,
+        |ctx| {
+            leave(ctx);
+        },
+        "practice_off_reason",
+        &reason,
+    ))
 }
 
-/// `practice::is_active(()) -> bool`
+/// `practice::is_active(()) -> bool`: `mode_active` under its older name.
 #[export]
 fn is_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(util::active(ctx))
-}
-
-/// `practice::stop(reason) -> bool`: leaves practice mode (exit cfg, kicks
-/// the bots, clears god/noclip/stopwatches) and tells everyone why. Returns
-/// whether practice mode was on.
-#[export]
-fn stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    let was = leave(ctx);
-    if was {
-        if reason.trim().is_empty() {
-            util::announce(ctx, "practice_off", &[("name", "match")]);
-        } else {
-            util::announce(ctx, "practice_off_reason", &[("reason", reason.trim())]);
-        }
-    }
-    Ok(was)
+    Ok(modes::is_on(ctx))
 }
 
 // ---------------------------------------------------------------------------
@@ -337,7 +290,7 @@ fn stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
 
 #[event]
 fn on_player_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         return Ok(());
     }
     let Some(p) = ev.userid() else { return Ok(()) };
@@ -354,87 +307,73 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
     tools::stop_watches(ctx, None);
     tools::hide_spawns(ctx);
     extras::end_fast_forward(ctx);
-    if util::active(ctx) {
-        if util::config(ctx).keep_on_map_change {
-            // After the map's own configs (gamemode cfg etc.) have run.
-            ctx.schedule_in(Duration::from_secs(3), "reapply_practice", &())?;
-        } else {
-            leave(ctx);
-        }
+    if modes::map_started(ctx, util::config(ctx).keep_on_map_change, "reapply_practice")? == MapStart::Leave {
+        leave(ctx);
     }
     Ok(())
 }
 
 #[handler]
 fn reapply_practice(ctx: &mut Ctx) -> Result<()> {
-    if util::active(ctx) {
+    if modes::reapplying(ctx) {
         enter(ctx)?;
-        util::announce(ctx, "practice_still_on", &[]);
+        ctx.announce("practice_still_on", &[]);
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    /// `key = "value"` pairs of a flat translation file (enough to compare them).
-    fn entries(text: &str) -> Vec<(String, String)> {
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-                assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-                (k.to_string(), v.to_string())
-            })
-            .collect()
-    }
-
-    fn placeholders(v: &str) -> std::collections::BTreeSet<String> {
-        v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).collect()
-    }
+    use csrs::cfgfile::parse;
+    use csrs::testing::TestServer;
 
     #[test]
-    fn shuffles() {
-        for seed in [0, 1, 42, u64::MAX] {
-            let mut v = super::shuffled(10, seed);
-            v.sort();
-            assert_eq!(v, (0..10).collect::<Vec<_>>());
-        }
-        assert!(super::shuffled(0, 5).is_empty());
-        assert_ne!(super::shuffled(10, 1), super::shuffled(10, 2));
+    fn translations() {
+        let t = TestServer::start();
+        let sources = csrs::testing::lang::sources(&t);
+        // Not `bot_`: the console's bot commands start with it too.
+        let prefixes = [
+            "ui_", "nade_", "nades_", "help_", "kind_", "hint_", "practice_", "team_", "timer_", "spawn_", "spawns_", "rethrow_", "pos_", "ff_", "dryrun_", "throw_", "throwindex_",
+            "not_", "noflash_", "noclip_", "no_", "god_", "delay_", "only_", "must_", "already_", "lastindex", "importnade_", "fas_", "detonate_", "convar_", "clear_", "break_", "bots_",
+            "blinded", "back_",
+        ];
+        csrs::testing::lang::check(&t, &sources, &prefixes);
+        let missing = csrs::testing::lang::Lang::of(&t).missing(super::HELP.iter().chain(super::HINTS.keys).copied());
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
+    /// Cheat-protected convars only take a value while cheats are on: the exit
+    /// cfg resets them first and turns cheats off once, after them.
     #[test]
-    fn translations_match() {
-        let en = entries(include_str!("lang/en.toml"));
-        let pt = entries(include_str!("lang/pt.toml"));
-        let keys = |v: &[(String, String)]| v.iter().map(|e| e.0.clone()).collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(keys(&en), keys(&pt));
-        assert_eq!(keys(&en).len(), en.len(), "duplicate keys");
-        for (k, v) in &en {
-            let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-            assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-        }
-        for key in super::HELP.iter().chain(super::HINTS) {
-            assert!(en.iter().any(|e| e.0 == *key), "missing {key}");
-        }
-        // Dotted keys must be quoted, or TOML reads them as nested tables.
-        for (k, _) in &en {
-            assert!(!k.contains('.') || k.starts_with('"'), "unquoted dotted key {k}");
-        }
+    fn exit_cfg_turns_cheats_off_last() {
+        let exit = parse(super::DEFAULT_EXIT);
+        assert_eq!(exit.iter().filter(|l| l.starts_with("sv_cheats")).count(), 1);
+        let cheats_off = exit.iter().position(|l| l.starts_with("sv_cheats")).unwrap();
+        let buddha = exit.iter().position(|l| l.starts_with("buddha ")).unwrap();
+        assert!(buddha < cheats_off);
     }
 
-    /// Every action has a translated title and summary (the UI, help and API show them).
+    /// Whatever the enter file sets, the exit file sets back (`buddha_reset_hp`
+    /// only matters while `buddha` is on).
     #[test]
-    fn actions_translated() {
-        let en = entries(include_str!("lang/en.toml"));
-        let names: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
-        assert!(names.len() >= 45, "{names:?}");
-        for name in names {
-            for key in [format!("\"action.{name}\""), format!("\"action.{name}.summary\"")] {
-                assert!(en.iter().any(|e| e.0 == key), "missing {key}");
-            }
-        }
+    fn exit_cfg_undoes_the_enter_cfg() {
+        let left = csrs::cfgfile::not_restored(&[super::DEFAULT_ENTER], super::DEFAULT_EXIT, &["mp_restartgame", "buddha_reset_hp"]);
+        assert!(left.is_empty(), "prac_exit.cfg doesn't restore {left:?}");
+    }
+
+    /// The round end of the dry run's own restart doesn't end it; the round played does.
+    #[test]
+    fn a_dry_run_is_one_round() {
+        let t = TestServer::start();
+        assert!(t.console_action("prac", &[]).ok);
+        assert!(t.console_action("dryrun", &[]).ok);
+        t.advance(1.0);
+        t.event("round_end", &[]);
+        assert!(t.run(|ctx| crate::util::dryrun(ctx)), "the restart's round end");
+        t.advance(super::DRYRUN_RESTART_SECS + 30.0);
+        t.event("round_end", &[]);
+        assert!(!t.run(|ctx| crate::util::dryrun(ctx)), "the round played");
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)), "back to practice");
     }
 
     #[test]

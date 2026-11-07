@@ -1,15 +1,18 @@
 //! The `HostApi` function table handed to every plugin.
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use csrs_abi::hud::put_varint;
+use csrs_abi::manifest::{CAP_EVENTS, CAP_SERVER};
+use csrs_abi::server::ServerRequest;
 use csrs_abi::*;
 
 use crate::ffi;
-use crate::state::{self, Paths, Timer, with_core, with_stores};
+use crate::ui::is_hud_layout;
+use crate::state::{self, Timer, with_core, with_stores};
 
-pub static PATHS: OnceLock<Paths> = OnceLock::new();
+/// Gamedata index of `SetStateChanged`, set at startup (`h_state_changed`).
 pub static STATE_CHANGED_INDEX: AtomicI32 = AtomicI32::new(-1);
 
 unsafe fn s<'a>(x: Str) -> &'a str {
@@ -22,27 +25,20 @@ unsafe fn give(sink: Sink, ud: *mut c_void, data: &[u8]) {
 
 // --- usermessages -------------------------------------------------------------
 
-fn varint(out: &mut Vec<u8>, mut v: u64) {
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(b);
-            return;
-        }
-        out.push(b | 0x80);
-    }
-}
-
 /// CUserMessageTextMsg { uint32 dest = 1; repeated string param = 2; }
 pub fn encode_text_msg(dest: i32, text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len() + 8);
     out.push(0x08);
-    varint(&mut out, dest as u32 as u64);
+    put_varint(&mut out, dest as u32 as u64);
     out.push(0x12);
-    varint(&mut out, text.len() as u64);
+    put_varint(&mut out, text.len() as u64);
     out.extend_from_slice(text.as_bytes());
     out
+}
+
+/// The TextMsg for `msg`: chat lines need a leading space for colour codes to apply.
+fn text_msg(dest: i32, msg: &str) -> Vec<u8> {
+    if dest == DEST_CHAT && !msg.starts_with(' ') { encode_text_msg(dest, &format!(" {msg}")) } else { encode_text_msg(dest, msg) }
 }
 
 /// Prints to one player (slot >= 0) or the server console (slot < 0).
@@ -51,73 +47,58 @@ pub fn print_to(slot: i32, dest: i32, msg: &str) {
         ffi::con_print(&format!("{msg}\n"));
         return;
     }
-    if !(0..64).contains(&slot) {
-        return;
-    }
     // Bots have no network channel: printing to them crashes the engine.
-    let human = with_core(|c| c.player(slot).is_some_and(|p| !p.bot)).unwrap_or(false);
-    if !human {
+    if !is_human(slot) {
         return;
     }
     if dest == DEST_CONSOLE {
         ffi::client_console_print(slot, &format!("{msg}\n"));
         return;
     }
-    // Chat lines need a leading space for colour codes to apply.
-    let text = if dest == DEST_CHAT && !msg.starts_with(' ') { format!(" {msg}") } else { msg.to_string() };
-    ffi::post_usermessage("TextMsg", &encode_text_msg(dest, &text), 1u64 << slot);
+    ffi::post_usermessage("TextMsg", &text_msg(dest, msg), 1u64 << slot);
 }
 
 /// Center-screen HTML for one (human) player.
 pub fn center_html(slot: i32, html: &str, duration: i32) -> bool {
-    let human = with_core(|c| c.player(slot).is_some_and(|p| !p.bot)).unwrap_or(false);
-    if !human {
+    if !is_human(slot) {
         return false;
     }
     let h = ffi::cstring(html);
     unsafe { ffi::shim_print_center_html(slot, h.as_ptr(), duration) }
 }
 
+/// A connected person (not a bot) in a valid slot.
 fn is_human(slot: i32) -> bool {
-    with_core(|c| c.player(slot).is_some_and(|p| !p.bot)).unwrap_or(false)
+    with_core(|c| c.is_human(slot)).unwrap_or(false)
 }
 
 /// CNETMsg_SetConVar { CMsg_CVars convars = 1 { repeated CVar cvars = 1 { name = 1; value = 2 } } }
 pub fn encode_set_convar(name: &str, value: &str) -> Vec<u8> {
     let mut cvar = Vec::new();
     cvar.push(0x0a);
-    varint(&mut cvar, name.len() as u64);
+    put_varint(&mut cvar, name.len() as u64);
     cvar.extend_from_slice(name.as_bytes());
     cvar.push(0x12);
-    varint(&mut cvar, value.len() as u64);
+    put_varint(&mut cvar, value.len() as u64);
     cvar.extend_from_slice(value.as_bytes());
     let mut cvars = vec![0x0a];
-    varint(&mut cvars, cvar.len() as u64);
+    put_varint(&mut cvars, cvar.len() as u64);
     cvars.extend(cvar);
     let mut msg = vec![0x0a];
-    varint(&mut msg, cvars.len() as u64);
+    put_varint(&mut msg, cvars.len() as u64);
     msg.extend(cvars);
     msg
 }
 
 fn in_game_mask() -> u64 {
-    with_core(|c| {
-        c.players.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| p.in_game && !p.bot)).fold(0u64, |m, (i, _)| m | (1u64 << i))
-    })
-    .unwrap_or(0)
+    with_core(|c| c.humans_in_game().fold(0u64, |m, i| m | (1u64 << i))).unwrap_or(0)
 }
 
 // --- implementations ----------------------------------------------------------
 
 unsafe extern "C" fn h_log(plugin: u32, level: u32, msg: Str) {
     let key = state::plugin_key(plugin).unwrap_or_else(|| format!("plugin#{plugin}"));
-    let level = match level {
-        LOG_WARN => "warning",
-        LOG_ERROR => "error",
-        LOG_DEBUG => "debug",
-        _ => "",
-    };
-    crate::log::line(level, &key, unsafe { s(msg) });
+    crate::log::line(crate::log::Level::of_abi(level), &key, unsafe { s(msg) });
 }
 
 unsafe extern "C" fn h_print(slot: i32, dest: i32, msg: Str) {
@@ -125,11 +106,9 @@ unsafe extern "C" fn h_print(slot: i32, dest: i32, msg: Str) {
 }
 
 unsafe extern "C" fn h_print_all(dest: i32, msg: Str) {
-    let msg = unsafe { s(msg) };
-    let text = if dest == DEST_CHAT && !msg.starts_with(' ') { format!(" {msg}") } else { msg.to_string() };
     let mask = in_game_mask();
     if mask != 0 {
-        ffi::post_usermessage("TextMsg", &encode_text_msg(dest, &text), mask);
+        ffi::post_usermessage("TextMsg", &text_msg(dest, unsafe { s(msg) }), mask);
     }
 }
 
@@ -181,7 +160,7 @@ unsafe extern "C" fn h_player_is_bot(slot: i32) -> bool {
 }
 
 unsafe extern "C" fn h_player_controller(slot: i32) -> *mut c_void {
-    if !(0..64).contains(&slot) {
+    if !(0..MAX_PLAYERS as i32).contains(&slot) {
         return std::ptr::null_mut();
     }
     unsafe { ffi::shim_entity_by_index(slot + 1) }
@@ -317,8 +296,9 @@ unsafe extern "C" fn h_store_get(plugin: u32, scope: u32, key: Str, sink: Sink, 
     let Some(pk) = state::plugin_key(plugin) else { return false };
     let key = unsafe { s(key) };
     let value = with_stores(|st| match scope {
-        SCOPE_PERSISTENT => st.persistent_mut(&pk).0.get(key).cloned(),
-        _ => st.memory.get(&pk).and_then(|m| m.get(key).cloned()),
+        SCOPE_PERSISTENT => st.persistent_get(&pk, key),
+        SCOPE_MEMORY => st.memory.get(&pk).and_then(|m| m.get(key).cloned()),
+        _ => None,
     })
     .flatten();
     match value {
@@ -337,9 +317,10 @@ unsafe extern "C" fn h_store_set(plugin: u32, scope: u32, key: Str, value: Bytes
         SCOPE_PERSISTENT => {
             st.persistent_put(&pk, &key, Some(value));
         }
-        _ => {
+        SCOPE_MEMORY => {
             st.memory.entry(pk).or_default().insert(key, value);
         }
+        _ => {}
     });
 }
 
@@ -348,7 +329,8 @@ unsafe extern "C" fn h_store_remove(plugin: u32, scope: u32, key: Str) -> bool {
     let key = unsafe { s(key) };
     with_stores(|st| match scope {
         SCOPE_PERSISTENT => st.persistent_put(&pk, key, None),
-        _ => st.memory.get_mut(&pk).is_some_and(|m| m.remove(key).is_some()),
+        SCOPE_MEMORY => st.memory.get_mut(&pk).is_some_and(|m| m.remove(key).is_some()),
+        _ => false,
     })
     .unwrap_or(false)
 }
@@ -386,7 +368,7 @@ unsafe extern "C" fn h_schedule(plugin: u32, delay: f32, interval: f32, handler:
             id,
             plugin_key: pk,
             due: std::time::Instant::now() + secs(delay),
-            interval: (interval > 0.0).then(|| secs(interval.max(0.01))),
+            interval: (interval > 0.0).then(|| secs(interval.max(TIMER_MIN_INTERVAL))),
             handler,
             payload,
             flags,
@@ -410,19 +392,21 @@ unsafe extern "C" fn h_post(plugin: u32, handler: Str, payload: Bytes) {
     let Some(pk) = state::plugin_key(plugin) else { return };
     let handler = unsafe { s(handler) }.to_string();
     let payload = unsafe { payload.as_slice() }.to_vec();
-    state::POSTS.lock().unwrap().push((pk, handler, payload));
+    state::later(move || crate::dispatch::run_named(&pk, &handler, &payload));
 }
 
 unsafe extern "C" fn h_config_path(plugin: u32, sink: Sink, ud: *mut c_void) {
-    let (Some(pk), Some(paths)) = (state::plugin_key(plugin), PATHS.get()) else { return };
-    let p = paths.plugin_config(&pk);
+    let Some(pk) = state::plugin_key(plugin) else { return };
+    let p = state::paths().plugin_config(&pk);
     unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
 }
 
 unsafe extern "C" fn h_data_dir(plugin: u32, sink: Sink, ud: *mut c_void) {
-    let (Some(pk), Some(paths)) = (state::plugin_key(plugin), PATHS.get()) else { return };
-    let p = paths.plugin_data(&pk);
-    let _ = std::fs::create_dir_all(&p);
+    let Some(pk) = state::plugin_key(plugin) else { return };
+    let p = state::paths().plugin_data(&pk);
+    if let Err(e) = std::fs::create_dir_all(&p) {
+        crate::log::line(crate::log::Level::Warning, &pk, &format!("can't create its data folder {}: {e}", p.display()));
+    }
     unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
 }
 
@@ -482,18 +466,30 @@ unsafe extern "C" fn h_convar_create(plugin: u32, name: Str, help: Str, default:
             crate::log::warn(&format!("plugin '{pk}': convar '{name}' already exists (engine or another plugin)"));
             return false;
         }
-        let (n, h, d) = (ffi::cstring(&name), ffi::cstring(help), ffi::cstring(default));
-        let handle = unsafe { ffi::shim_convar_create(n.as_ptr(), h.as_ptr(), flags, kind as i32, d.as_ptr()) };
-        if handle.is_null() {
-            return false;
-        }
-        if let Some(saved) = c.saved_convars.remove(&name) {
-            ffi::convar_set(&name, &saved);
-        }
-        c.convars.insert(name, state::PluginConVar { plugin_key: pk, handle });
-        true
+        create_convar(c, &pk, &name, help, default, kind, flags)
     })
     .unwrap_or(false)
+}
+
+/// Makes plugin `key`'s console variable `name`; after a hot reload it gets
+/// back the value it had (`plugins::unload` keeps it in `saved_convars`).
+pub(crate) fn create_convar(c: &mut state::Core, key: &str, name: &str, help: &str, default: &str, kind: u32, flags: u64) -> bool {
+    let (n, h, d) = (ffi::cstring(name), ffi::cstring(help), ffi::cstring(&shim_default(kind, default)));
+    let handle = unsafe { ffi::shim_convar_create(n.as_ptr(), h.as_ptr(), flags, kind as i32, d.as_ptr()) };
+    if handle.is_null() {
+        return false;
+    }
+    if let Some(saved) = c.saved_convars.remove(name) {
+        ffi::convar_set(name, saved.as_str());
+    }
+    c.convars.insert(name.to_string(), state::PluginConVar { plugin_key: key.to_string(), handle });
+    true
+}
+
+/// A default as `shim_convar_create` reads it: a bool's is "1" or "0" (the
+/// shim checks for "1"), whichever spelling the console accepts was given.
+fn shim_default(kind: u32, default: &str) -> String {
+    if kind == CONVAR_BOOL { csrs_abi::settings::normalize(kind, default) } else { default.to_string() }
 }
 
 unsafe extern "C" fn h_convar_replicate(slot: i32, name: Str, value: Str) -> bool {
@@ -507,11 +503,28 @@ pub(crate) fn gamedata_fn(name: &str) -> Option<usize> {
     with_core(|c| c.gamedata.address(name)).flatten()
 }
 
-unsafe extern "C" fn h_entity_create(classname: Str) -> *mut c_void {
+/// A new entity of a class, not spawned yet (null if the game can't make one).
+pub(crate) fn create_entity(classname: &str) -> *mut c_void {
     let Some(f) = gamedata_fn("UTIL_CreateEntityByName") else { return std::ptr::null_mut() };
     let f: unsafe extern "C" fn(*const std::ffi::c_char, i32) -> *mut c_void = unsafe { std::mem::transmute(f) };
-    let c = ffi::cstring(unsafe { s(classname) });
+    let c = ffi::cstring(classname);
     unsafe { f(c.as_ptr(), -1) }
+}
+
+/// Spawns a created entity with its keyvalues.
+pub(crate) fn spawn_entity(entity: *mut c_void, pairs: &[(&str, &str)]) -> bool {
+    let Some(f) = gamedata_fn("CBaseEntity_DispatchSpawn") else { return false };
+    if entity.is_null() {
+        return false;
+    }
+    let owned: Vec<(std::ffi::CString, std::ffi::CString)> = pairs.iter().map(|(k, v)| (ffi::cstring(k), ffi::cstring(v))).collect();
+    let k: Vec<*const std::ffi::c_char> = owned.iter().map(|(k, _)| k.as_ptr()).collect();
+    let v: Vec<*const std::ffi::c_char> = owned.iter().map(|(_, v)| v.as_ptr()).collect();
+    unsafe { ffi::shim_dispatch_spawn_kv(f as *mut c_void, entity, k.as_ptr(), v.as_ptr(), k.len() as i32) }
+}
+
+unsafe extern "C" fn h_entity_create(classname: Str) -> *mut c_void {
+    create_entity(unsafe { s(classname) })
 }
 
 unsafe extern "C" fn h_entity_spawn(entity: *mut c_void) -> bool {
@@ -546,10 +559,10 @@ unsafe extern "C" fn h_entity_accept_input(entity: *mut c_void, input: Str, acti
 
 unsafe extern "C" fn h_menu_open(plugin: u32, slot: i32, spec: Bytes) -> bool {
     let Some(pk) = state::plugin_key(plugin) else { return false };
-    match rmp_serde::from_slice::<crate::menus::MenuSpec>(unsafe { spec.as_slice() }) {
+    match rmp_serde::from_slice::<csrs_abi::ui::ChatMenu>(unsafe { spec.as_slice() }) {
         Ok(spec) => crate::menus::open(slot, pk, spec),
         Err(e) => {
-            crate::log::line("error", &pk, &format!("invalid menu: {e}"));
+            crate::log::line(crate::log::Level::Error, &pk, &format!("invalid menu: {e}"));
             false
         }
     }
@@ -562,21 +575,25 @@ unsafe extern "C" fn h_menu_close(slot: i32) {
 unsafe extern "C" fn h_call_export(plugin: u32, target: Str, func: Str, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
     let (target, func) = (unsafe { s(target) }, unsafe { s(func) });
     let caller = state::plugin_key(plugin).unwrap_or_default();
-    let Some(t) = with_core(|c| c.plugins.handler(target, HandlerKind::Export, func)).flatten() else {
-        return CALL_NOT_FOUND;
-    };
-    let mut call = crate::dispatch::raw_call(HandlerKind::Export);
-    call.payload = payload;
-    call.event_name = Str::new(&caller);
-    call.reply = Some(sink);
-    call.reply_ud = ud;
-    if crate::dispatch::invoke(&t, &mut call, &format!("export '{func}' (called by '{caller}')")) { CALL_OK } else { CALL_FAILED }
+    crate::dispatch::export(target, func, &caller, payload, -1, sink, ud)
 }
 
 unsafe extern "C" fn h_plugin_dir(plugin: u32, sink: Sink, ud: *mut c_void) {
-    let (Some(pk), Some(paths)) = (state::plugin_key(plugin), PATHS.get()) else { return };
-    let p = paths.plugin_dir(&pk);
+    let Some(pk) = state::plugin_key(plugin) else { return };
+    let p = state::paths().plugin_dir(&pk);
     unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
+}
+
+unsafe extern "C" fn h_plugin_key(plugin: u32, sink: Sink, ud: *mut c_void) {
+    if let Some(pk) = state::plugin_key(plugin) {
+        unsafe { give(sink, ud, pk.as_bytes()) }
+    }
+}
+
+unsafe extern "C" fn h_chat_trigger(silent: bool, sink: Sink, ud: *mut c_void) {
+    if let Some(t) = with_core(|c| if silent { c.config.silent_chat_trigger.clone() } else { c.config.chat_trigger.clone() }) {
+        unsafe { give(sink, ud, t.as_bytes()) }
+    }
 }
 
 unsafe extern "C" fn h_send_usermessage(name: Str, data: Bytes, recipients: u64) -> bool {
@@ -588,7 +605,7 @@ unsafe extern "C" fn h_send_usermessage(name: Str, data: Bytes, recipients: u64)
 }
 
 unsafe extern "C" fn h_voice_set_listen(receiver: i32, sender: i32, mode: u32) {
-    unsafe { ffi::shim_voice_set_listen(receiver, sender, mode.min(2) as i32) }
+    unsafe { ffi::shim_voice_set_listen(receiver, sender, mode.min(csrs_abi::LISTEN_HEAR) as i32) }
 }
 
 unsafe extern "C" fn h_voice_set_muted(slot: i32, muted: bool) {
@@ -641,20 +658,11 @@ unsafe extern "C" fn h_entity_set_name(entity: *mut c_void, name: Str) {
 }
 
 unsafe extern "C" fn h_entity_spawn_kv(entity: *mut c_void, keys: Bytes) -> bool {
-    let Some(f) = gamedata_fn("CBaseEntity_DispatchSpawn") else { return false };
-    if entity.is_null() {
-        return false;
-    }
     let Ok(pairs) = rmp_serde::from_slice::<Vec<(String, String)>>(unsafe { keys.as_slice() }) else { return false };
-    let owned: Vec<(std::ffi::CString, std::ffi::CString)> = pairs.iter().map(|(k, v)| (ffi::cstring(k), ffi::cstring(v))).collect();
-    let k: Vec<*const std::ffi::c_char> = owned.iter().map(|(k, _)| k.as_ptr()).collect();
-    let v: Vec<*const std::ffi::c_char> = owned.iter().map(|(_, v)| v.as_ptr()).collect();
-    unsafe { ffi::shim_dispatch_spawn_kv(f as *mut c_void, entity, k.as_ptr(), v.as_ptr(), k.len() as i32) }
+    let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    spawn_entity(entity, &pairs)
 }
 
-fn is_hud_layout(layout: *mut c_void) -> bool {
-    !layout.is_null() && unsafe { ffi::from_cstr(ffi::shim_entity_classname(layout)) } == "custom_hud_layout"
-}
 
 unsafe extern "C" fn h_hud_set_class(layout: *mut c_void, slot: i32, panel: Str, class: Str, status: i32) -> bool {
     if !is_hud_layout(layout) {
@@ -730,27 +738,14 @@ unsafe extern "C" fn h_perms_groups(steamid: u64, sink: Sink, ud: *mut c_void) {
 }
 
 unsafe extern "C" fn h_perms_set_group(steamid: u64, group: Str, add: bool) -> bool {
-    let group = unsafe { s(group) }.to_ascii_lowercase();
+    let group = unsafe { s(group) };
     with_core(|c| {
-        if steamid == 0 || !c.perms.data().groups.contains_key(&group) {
+        if steamid == 0 {
             return false;
         }
-        let changed = if add {
-            c.perms.user_mut(steamid).add_parent(&group);
-            true
-        } else {
-            let removed = c.perms.user_mut(steamid).remove_parent(&group);
-            // Don't leave an empty [users.X] entry behind.
-            if c.perms.user(steamid).is_some_and(|h| h.parents.is_empty() && h.permissions.is_empty() && h.meta.is_empty() && h.name.is_none()) {
-                c.perms.data_mut().users.remove(&steamid.to_string());
-            }
-            removed
-        };
-        if changed {
-            let err = crate::commands::save_perms(c);
-            if !err.is_empty() {
-                crate::log::warn(err.trim());
-            }
+        let changed = if add { c.perms.add_user_group(steamid, group).is_ok() } else { c.perms.remove_user_group(steamid, group) };
+        if changed && let Err(e) = crate::perms::save(c) {
+            crate::log::warn(&e);
         }
         changed
     })
@@ -764,7 +759,7 @@ unsafe extern "C" fn h_ui(plugin: u32, slot: i32, op: u32, spec: Bytes) -> i32 {
 
 unsafe extern "C" fn h_run_command(slot: i32, line: Str) {
     let line = unsafe { s(line) }.to_string();
-    state::PENDING_COMMANDS.lock().unwrap_or_else(|p| p.into_inner()).push((slot, line));
+    state::later(move || crate::commands::run_line(slot, &line));
 }
 
 unsafe extern "C" fn h_vscript_function(entity: *mut c_void, name: Str) -> *mut c_void {
@@ -816,8 +811,7 @@ unsafe extern "C" fn h_emit_sound(entity_index: i32, sound: Str, volume: f32, pi
 }
 
 unsafe extern "C" fn h_game_dir(sink: Sink, ud: *mut c_void) {
-    // addons/csrs -> addons -> csgo
-    if let Some(dir) = PATHS.get().and_then(|p| p.root.parent()).and_then(|p| p.parent()) {
+    if let Some(dir) = csrs_ipc::layout::package::mod_of_core(&state::paths().root) {
         unsafe { give(sink, ud, dir.to_string_lossy().as_bytes()) }
     }
 }
@@ -829,7 +823,6 @@ unsafe extern "C" fn h_plugins_info(sink: Sink, ud: *mut c_void) {
     }
 }
 
-/// The supervisor, for plugins (`csrs::server`): JSON in and out, see csrs-abi `SERVER_*`.
 unsafe extern "C" fn h_modes(query: u32, except: Str, sink: Sink, ud: *mut c_void) {
     let except = unsafe { s(except) };
     let found = match query {
@@ -846,68 +839,50 @@ unsafe extern "C" fn h_shutting_down() -> bool {
     crate::plugins::shutting_down()
 }
 
-unsafe extern "C" fn h_server(plugin: u32, op: u32, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
-    use csrs_abi::{SERVER_BAD, SERVER_DENIED, SERVER_OK, SERVER_QUEUED, SERVER_UNAVAILABLE};
+/// The supervisor, for plugins (`csrs::server`): see csrs-abi `server::ServerRequest`.
+/// `SERVER` and `EVENTS`: whether the plugin has those capabilities (each
+/// plugin's table gets the variant for its manifest, `api_for`).
+unsafe extern "C" fn h_server<const SERVER: bool, const EVENTS: bool>(plugin: u32, op: u32, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
+    let request = match ServerRequest::decode(op, unsafe { payload.as_slice() }) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
     let key = state::plugin_key(plugin).unwrap_or_default();
-    let allows = |cap: &str| with_core(|c| c.plugins.get(&key).is_none_or(|p| p.manifest.allows(cap))).unwrap_or(true);
-    let body: serde_json::Value = if payload.len == 0 { serde_json::Value::Null } else { serde_json::from_slice(unsafe { payload.as_slice() }).unwrap_or(serde_json::Value::Null) };
-    let text = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let sent = |linked: bool| if linked { SERVER_OK } else { SERVER_QUEUED };
-    if !crate::link::supervised() && op != csrs_abi::SERVER_START {
+    match request.capability() {
+        Some(CAP_SERVER) if !SERVER => {
+            refused(CAP_SERVER, "server restart/hold");
+            return SERVER_DENIED;
+        }
+        Some(CAP_EVENTS) if !EVENTS => {
+            refused(CAP_EVENTS, "events publish");
+            return SERVER_DENIED;
+        }
+        _ => {}
+    }
+    if !crate::link::supervised() && request != ServerRequest::Start {
         return SERVER_UNAVAILABLE;
     }
-    match op {
-        csrs_abi::SERVER_START => {
-            if let Ok(b) = serde_json::to_vec(&crate::link::start_info()) {
-                unsafe { give(sink, ud, &b) }
-            }
+    let sent = |linked: bool| if linked { SERVER_OK } else { SERVER_QUEUED };
+    match request {
+        ServerRequest::Start => reply_json(sink, ud, &crate::link::start_info()),
+        ServerRequest::Status => match crate::link::status() {
+            status if status.is_null() => SERVER_UNAVAILABLE,
+            status => reply_json(sink, ud, &status),
+        },
+        ServerRequest::Restart { when, reason } => sent(crate::link::restart(when, &reason, &key)),
+        ServerRequest::Hold { id, reason } => sent(crate::link::hold(&id, &key, &reason)),
+        ServerRequest::Release { id } => sent(crate::link::release(&id, &key)),
+        ServerRequest::Publish { kind, body } => sent(crate::link::send(csrs_ipc::FromCore::Event { kind: format!("{key}.{kind}"), body })),
+    }
+}
+
+fn reply_json(sink: Sink, ud: *mut c_void, v: &impl serde::Serialize) -> i32 {
+    match serde_json::to_vec(v) {
+        Ok(b) => {
+            unsafe { give(sink, ud, &b) };
             SERVER_OK
         }
-        csrs_abi::SERVER_STATUS => {
-            let s = crate::link::status();
-            if s.is_null() {
-                return SERVER_UNAVAILABLE;
-            }
-            if let Ok(b) = serde_json::to_vec(&s) {
-                unsafe { give(sink, ud, &b) }
-            }
-            SERVER_OK
-        }
-        csrs_abi::SERVER_RESTART | csrs_abi::SERVER_HOLD | csrs_abi::SERVER_RELEASE if !allows("server") => {
-            refused("server", "server restart/hold");
-            SERVER_DENIED
-        }
-        csrs_abi::SERVER_RESTART => {
-            let Some(when) = csrs_ipc::When::parse(&text("when")) else { return SERVER_BAD };
-            sent(crate::link::restart(when, &text("reason"), &key))
-        }
-        csrs_abi::SERVER_HOLD => {
-            let id = text("id");
-            if id.is_empty() {
-                return SERVER_BAD;
-            }
-            sent(crate::link::hold(&id, &key, &text("reason")))
-        }
-        csrs_abi::SERVER_RELEASE => {
-            let id = text("id");
-            if id.is_empty() {
-                return SERVER_BAD;
-            }
-            sent(crate::link::release(&id, &key))
-        }
-        csrs_abi::SERVER_PUBLISH if !allows("events") => {
-            refused("events", "events publish");
-            SERVER_DENIED
-        }
-        csrs_abi::SERVER_PUBLISH => {
-            let kind = text("kind");
-            if kind.is_empty() || kind.contains(char::is_whitespace) {
-                return SERVER_BAD;
-            }
-            let body = body.get("body").cloned().unwrap_or(serde_json::Value::Null);
-            sent(crate::link::send(csrs_ipc::FromCore::Event { kind: format!("{key}.{kind}"), body }))
-        }
-        _ => SERVER_BAD,
+        Err(_) => SERVER_UNAVAILABLE,
     }
 }
 
@@ -926,97 +901,96 @@ fn refused(capability: &str, function: &'static str) {
         return;
     }
     let who = state::plugin_key(id).unwrap_or_else(|| "a plugin (from one of its own threads)".into());
-    crate::log::line(
-        "warning",
-        &who,
-        &format!("refused {function}: the plugin did not declare capability '{capability}'; add it to capabilities in [package.metadata.csrs] of its Cargo.toml"),
-    );
+    crate::log::line(crate::log::Level::Warning, &who, &csrs_abi::manifest::refused_text(function, capability));
 }
 
-macro_rules! deny {
-    ($name:ident, $cap:literal, $func:literal, ($($t:ty),*) $(-> $ret:ty = $default:expr)?) => {
-        unsafe extern "C" fn $name($(_: $t),*) $(-> $ret)? {
-            refused($cap, $func);
-            $($default)?
-        }
-    };
+/// The capability that gates `HostApi` function `function` (`manifest::GATED`).
+fn gate_of(function: &str) -> &'static str {
+    csrs_abi::manifest::GATED.iter().find(|(_, functions)| functions.contains(&function)).map(|(cap, _)| *cap).unwrap_or_default()
 }
 
-deny!(d_server_command, "server_commands", "server_command", (Str));
-deny!(d_run_command, "server_commands", "run_command", (i32, Str));
-deny!(d_client_command, "client_commands", "client_command", (i32, Str));
-deny!(d_kick, "kick", "kick", (i32, Str));
-deny!(d_convar_replicate, "convars", "convar_replicate", (i32, Str, Str) -> bool = false);
-deny!(d_entity_create, "entities", "entity_create", (Str) -> *mut c_void = std::ptr::null_mut());
-deny!(d_entity_spawn, "entities", "entity_spawn", (*mut c_void) -> bool = false);
-deny!(d_entity_spawn_kv, "entities", "entity_spawn_kv", (*mut c_void, Bytes) -> bool = false);
-deny!(d_entity_remove, "entities", "entity_remove", (*mut c_void) -> bool = false);
-deny!(d_entity_accept_input, "entities", "entity_accept_input", (*mut c_void, Str, *mut c_void, *mut c_void, Str) -> bool = false);
-deny!(d_entity_set_name, "entities", "entity_set_name", (*mut c_void, Str));
-deny!(d_send_usermessage, "usermessages", "send_usermessage", (Str, Bytes, u64) -> bool = false);
-deny!(d_voice_set_listen, "voice", "voice_set_listen", (i32, i32, u32));
-deny!(d_voice_set_muted, "voice", "voice_set_muted", (i32, bool));
-deny!(d_perms_set_group, "permissions", "perms_set_group", (u64, Str, bool) -> bool = false);
-deny!(d_hud_set_class, "hud", "hud_set_class", (*mut c_void, i32, Str, Str, i32) -> bool = false);
-deny!(d_hud_set_text, "hud", "hud_set_text", (*mut c_void, i32, Str, Str, Str, bool) -> bool = false);
-deny!(d_hud_capture, "hud", "hud_capture", (*mut c_void, i32, i32) -> i32 = -1);
-deny!(d_hud_reset, "hud", "hud_reset", (*mut c_void, i32) -> bool = false);
+/// The refusing stub of each gated function, named after it.
+mod refusing {
+    use super::*;
 
-/// convar_set without `convars`: a plugin may still set the convars it created.
-unsafe extern "C" fn d_convar_set(name: Str, value: Str) -> bool {
-    let n = unsafe { s(name) };
-    let own = crate::dispatch::current()
-        .and_then(state::plugin_key)
-        .is_some_and(|pk| with_core(|c| c.convars.get(n).is_some_and(|cv| cv.plugin_key == pk)).unwrap_or(false));
-    if own {
-        return unsafe { h_convar_set(name, value) };
+    macro_rules! deny {
+        ($func:ident, ($($t:ty),*) $(-> $ret:ty = $default:expr)?) => {
+            pub unsafe extern "C" fn $func($(_: $t),*) $(-> $ret)? {
+                refused(gate_of(stringify!($func)), stringify!($func));
+                $($default)?
+            }
+        };
     }
-    refused("convars", "convar_set");
-    false
+
+    deny!(server_command, (Str));
+    deny!(run_command, (i32, Str));
+    deny!(client_command, (i32, Str));
+    deny!(kick, (i32, Str));
+    deny!(convar_replicate, (i32, Str, Str) -> bool = false);
+    deny!(entity_create, (Str) -> *mut c_void = std::ptr::null_mut());
+    deny!(entity_spawn, (*mut c_void) -> bool = false);
+    deny!(entity_spawn_kv, (*mut c_void, Bytes) -> bool = false);
+    deny!(entity_remove, (*mut c_void) -> bool = false);
+    deny!(entity_accept_input, (*mut c_void, Str, *mut c_void, *mut c_void, Str) -> bool = false);
+    deny!(entity_set_name, (*mut c_void, Str));
+    deny!(send_usermessage, (Str, Bytes, u64) -> bool = false);
+    deny!(voice_set_listen, (i32, i32, u32));
+    deny!(voice_set_muted, (i32, bool));
+    deny!(perms_set_group, (u64, Str, bool) -> bool = false);
+    deny!(hud_set_class, (*mut c_void, i32, Str, Str, i32) -> bool = false);
+    deny!(hud_set_text, (*mut c_void, i32, Str, Str, Str, bool) -> bool = false);
+    deny!(hud_capture, (*mut c_void, i32, i32) -> i32 = -1);
+    deny!(hud_reset, (*mut c_void, i32) -> bool = false);
+
+    /// Without `convars`, a plugin may still set the convars it created.
+    pub unsafe extern "C" fn convar_set(name: Str, value: Str) -> bool {
+        let n = unsafe { s(name) };
+        let own = crate::dispatch::current()
+            .and_then(state::plugin_key)
+            .is_some_and(|pk| with_core(|c| c.convars.get(n).is_some_and(|cv| cv.plugin_key == pk)).unwrap_or(false));
+        if own {
+            return unsafe { h_convar_set(name, value) };
+        }
+        refused(gate_of("convar_set"), "convar_set");
+        false
+    }
 }
+
+/// What a plugin without the capability gets instead (`manifest::restrict`).
+static REFUSING: csrs_abi::manifest::Refusing = csrs_abi::manifest::Refusing {
+    server_command: refusing::server_command,
+    run_command: refusing::run_command,
+    client_command: refusing::client_command,
+    kick: refusing::kick,
+    convar_set: refusing::convar_set,
+    convar_replicate: refusing::convar_replicate,
+    entity_create: refusing::entity_create,
+    entity_spawn: refusing::entity_spawn,
+    entity_spawn_kv: refusing::entity_spawn_kv,
+    entity_remove: refusing::entity_remove,
+    entity_accept_input: refusing::entity_accept_input,
+    entity_set_name: refusing::entity_set_name,
+    send_usermessage: refusing::send_usermessage,
+    voice_set_listen: refusing::voice_set_listen,
+    voice_set_muted: refusing::voice_set_muted,
+    perms_set_group: refusing::perms_set_group,
+    hud_set_class: refusing::hud_set_class,
+    hud_set_text: refusing::hud_set_text,
+    hud_capture: refusing::hud_capture,
+    hud_reset: refusing::hud_reset,
+};
 
 /// The table for a plugin with `manifest`.
 pub fn api_for(manifest: &crate::manifest::Manifest) -> Box<HostApi> {
     let mut api = HOST_API;
-    let m = |cap: &str| manifest.allows(cap);
-    if !m("server_commands") {
-        api.server_command = d_server_command;
-        api.run_command = d_run_command;
-    }
-    if !m("client_commands") {
-        api.client_command = d_client_command;
-    }
-    if !m("kick") {
-        api.kick = d_kick;
-    }
-    if !m("convars") {
-        api.convar_set = d_convar_set;
-        api.convar_replicate = d_convar_replicate;
-    }
-    if !m("entities") {
-        api.entity_create = d_entity_create;
-        api.entity_spawn = d_entity_spawn;
-        api.entity_spawn_kv = d_entity_spawn_kv;
-        api.entity_remove = d_entity_remove;
-        api.entity_accept_input = d_entity_accept_input;
-        api.entity_set_name = d_entity_set_name;
-    }
-    if !m("usermessages") {
-        api.send_usermessage = d_send_usermessage;
-    }
-    if !m("voice") {
-        api.voice_set_listen = d_voice_set_listen;
-        api.voice_set_muted = d_voice_set_muted;
-    }
-    if !m("permissions") {
-        api.perms_set_group = d_perms_set_group;
-    }
-    if !m("hud") {
-        api.hud_set_class = d_hud_set_class;
-        api.hud_set_text = d_hud_set_text;
-        api.hud_capture = d_hud_capture;
-        api.hud_reset = d_hud_reset;
-    }
+    let allows = |cap: &str| manifest.allows(cap);
+    csrs_abi::manifest::restrict(&mut api, &REFUSING, allows);
+    api.server = match (allows(CAP_SERVER), allows(CAP_EVENTS)) {
+        (true, true) => h_server::<true, true>,
+        (true, false) => h_server::<true, false>,
+        (false, true) => h_server::<false, true>,
+        (false, false) => h_server::<false, false>,
+    };
     Box::new(api)
 }
 
@@ -1114,27 +1088,41 @@ pub static HOST_API: HostApi = HostApi {
     perms_groups: h_perms_groups,
     perms_set_group: h_perms_set_group,
     plugins_info: h_plugins_info,
-    server: h_server,
+    server: h_server::<true, true>,
     shutting_down: h_shutting_down,
     modes: h_modes,
+    plugin_key: h_plugin_key,
+    chat_trigger: h_chat_trigger,
 };
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn capability_names_exist() {
-        let src = include_str!("host.rs");
-        let names: Vec<&str> = src.match_indices("m(\"").map(|(i, _)| &src[i + 3..]).map(|r| &r[..r.find('"').unwrap()]).collect();
-        assert!(names.len() >= 9); // + "hooks", checked in plugins.rs
-        for n in names {
-            assert!(csrs_abi::manifest::capability(n).is_some(), "unknown capability {n}");
-        }
-    }
-
-    #[test]
     fn set_convar_encoding() {
         // cvars{ cvar{ name "a", value "1" } }
         assert_eq!(super::encode_set_convar("a", "1"), vec![0x0a, 0x08, 0x0a, 0x06, 0x0a, 0x01, b'a', 0x12, 0x01, b'1']);
+    }
+
+    /// The refusing stub of each gated function names the capability to declare.
+    #[test]
+    fn refusals_name_the_gating_capability() {
+        for (cap, functions) in csrs_abi::manifest::GATED {
+            for f in *functions {
+                assert_eq!(super::gate_of(f), *cap, "{f}");
+            }
+        }
+        assert_eq!(super::gate_of("print"), "", "not gated");
+    }
+
+    /// The shim took only "1" and "true" for a true bool default.
+    #[test]
+    fn bool_defaults_reach_the_shim_as_one_or_zero() {
+        use csrs_abi::{CONVAR_BOOL, CONVAR_INT};
+        for t in ["1", "true", "True", "TRUE"] {
+            assert_eq!(super::shim_default(CONVAR_BOOL, t), "1", "{t}");
+        }
+        assert_eq!(super::shim_default(CONVAR_BOOL, "false"), "0");
+        assert_eq!(super::shim_default(CONVAR_INT, "20"), "20");
     }
 
     #[test]

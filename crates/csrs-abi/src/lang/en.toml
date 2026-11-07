@@ -1,0 +1,14 @@
+# Words the core and the SDK both say (csrs_abi::lang::SHARED): an action
+# refused before it runs (csrs_abi::actions::Refused), a game mode in the way
+# and a command refused before it runs (csrs_abi::command::Refusal).
+action_unavailable = "'{action}' is not available here"
+action_denied = "you don't have access to '{action}' (needs {permission})"
+mode_busy = "{mode} is in progress and can't be stopped now."
+mode_replaced_by = "{this} is starting"
+mode_replace_text = "{mode} is running. Stop it and switch to {this}?"
+mode_again = "Run {command} again within {seconds} seconds to do it."
+mode_stop_failed = "{mode} didn't stop."
+command_no_access = "[csrs] You don't have access to '{name}' (needs {permission})."
+command_players_only = "[csrs] '{name}' can only be used by players."
+command_console_only = "[csrs] '{name}' can only be used from the server console."
+command_usage = "[csrs] usage: {name} {usage}"

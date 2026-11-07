@@ -29,30 +29,37 @@
 //! busy, e.g. a match being played), the start tile is `.mode()`, and the
 //! `mode_active` / `mode_busy` / `mode_stop` exports.
 //!
-//! Built on the SDK: `csrs::teams` (queue, ratio, rotation, scrambles),
-//! `csrs::spawns` (spots, per-map files, teleports), `csrs::weapons::alloc`
+//! Built on the SDK: `csrs::bombmode` (the round flow shared with retakes:
+//! the lineup and its queue, the rotation, placing and equipping players,
+//! the site badge), `csrs::teams` (queue, ratio, rotation, scrambles),
+//! `csrs::spawns` and `csrs::mapfile` (spots, per-map files over the bundled
+//! ones, teleports), `csrs::weapons::alloc`
 //! (round types, item lists, AWPs), `csrs::guns` (the `!guns` menu shared
 //! with retakes, modelled on yonilerner's cs2-retakes-allocator, GPL-3.0;
 //! no code taken), `csrs::bomb` (the site badge), `csrs::grenades` (scripted throws; the
 //! factory signatures are in the core's gamedata) and `csrs::cfgfile`.
 
 use csrs::action::Choice;
+use csrs::mapfile::{Loaded, MapData};
+use csrs::modes::{self, MapStart};
 use csrs::prelude::*;
 use csrs::teams::Side;
 use csrs::ui::MenuEntry;
-use csrs::{cfgfile, guns, spawns};
+use csrs::{cfgfile, guns};
 
 mod config;
 mod editor;
 mod game;
 mod scenario;
 
-use scenario::{MapScenarios, Site};
+use csrs::bomb::Site;
+use scenario::MapScenarios;
 
 plugin! {
     name: "Executes",
     author: "csrs",
     description: "Executes: Terrorists execute onto a site with scripted utility while Counter-Terrorists hold it (splewis-style)",
+    chat_prefix: "{gold}[Executes]{default}",
 }
 
 permissions! {
@@ -61,192 +68,47 @@ permissions! {
     "executes.priority" => { default: false, description: "Front of the executes waiting queue" },
 }
 
-/// This plugin's key (folder name), for `csrs::modes`.
-pub const KEY: &str = "executes";
-/// Folder of the per-map scenario files, in the data folder (the admins') and
-/// in the plugin's own folder (the bundled ones, `<plugin>/scenarios/<map>.toml`).
-pub const FOLDER: &str = "scenarios";
+/// The map's scenarios: the admins' `data/scenarios/<map>.toml` over the one
+/// shipped in `<plugin>/scenarios/<map>.toml`, cached in kv.
+pub const SCENARIOS: MapData = MapData::new("scenarios", "scenarios").note(
+    "The plugin ships scenarios for this map (from JamesIde/cs2-retake-executes, see its scenarios/SOURCES.md); this file replaces them.\nDelete it (or !exreset) to use the bundled ones again.",
+);
+const HEADER: &str = "Executes scenarios, made with the in-game editor (csrs executes plugin).";
 
 /// Namespace of players' weapon choices (`weapons::Prefs`): none, so the
 /// store key is `prefs.<steamid>`.
 pub const PREFS: &str = "";
 
-const K_ACTIVE: &str = "active";
-const K_SCENARIOS: &str = "scenarios";
-
 const DEFAULT_ENTER: &str = include_str!("cfg/executes.cfg");
 const DEFAULT_EXIT: &str = include_str!("cfg/executes_exit.cfg");
 
-// ---------------------------------------------------------------------------
-// Text
-// ---------------------------------------------------------------------------
-
-/// Text in the language of whoever runs the current action or command.
-pub fn tr(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(ctx.caller().player(), key, args)
-}
-
-/// Chat message to one player, in their language (bots are skipped).
-pub fn tell(ctx: &Ctx, p: Player, key: &str, args: &[(&str, &str)]) {
-    if p.is_connected() && !p.is_bot() {
-        p.print_chat(ctx.t(Some(p), key, args));
-    }
-}
-
-/// Every human gets `key` in their own language.
-pub fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        p.print_chat(ctx.t(Some(p), key, args));
-    }
-}
-
 /// An error in the caller's language.
 pub fn fail<T>(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> Result<T> {
-    Err(tr(ctx, key, args).into())
+    Err(ctx.tr(key, args).into())
 }
 
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
 
-pub fn active(ctx: &Ctx) -> bool {
-    ctx.kv().get::<bool>(K_ACTIVE).unwrap_or(false)
+/// The map's scenarios (read again when they belong to another map or a file
+/// changed on disk).
+pub fn scenarios(ctx: &Ctx) -> Loaded<MapScenarios> {
+    SCENARIOS.get(ctx)
 }
 
-/// Where the map's scenarios come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum Source {
-    /// Neither the data folder nor the plugin has a file for this map.
-    #[default]
-    None,
-    /// The plugin's own file, shipped with it.
-    Bundled,
-    /// The data folder's file (`data/scenarios/<map>.toml`): made or changed
-    /// on this server. It wins over the bundled one, even when it is empty.
-    Edited,
-}
-
-/// The current map's scenarios, in memory (read from disk on map start and
-/// by `!exreload`, written by the editor).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Loaded {
-    pub map: String,
-    pub data: MapScenarios,
-    /// Why the file couldn't be read (it is then never overwritten).
-    pub error: Option<String>,
-    pub source: Source,
-    /// The plugin ships scenarios for this map (`!exreset` goes back to them).
-    pub has_bundled: bool,
-    /// The files they were read from, as they were then: a change on disk (a
-    /// hand edit, bundled files added by an update) is read again.
-    pub stamp: Stamp,
-}
-
-/// Modified time (ns) and size of a file, None if it isn't there.
-fn file_stamp(path: &std::path::Path) -> Option<(u64, u64)> {
-    let m = std::fs::metadata(path).ok()?;
-    let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0);
-    Some((modified, m.len()))
-}
-
-/// What the data folder's and the bundled file of a map look like on disk.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stamp {
-    data: Option<(u64, u64)>,
-    bundled: Option<(u64, u64)>,
-}
-
-/// The current [`Stamp`] of `map`'s scenario files (two stats, no reads).
-pub fn stamp(ctx: &Ctx, map: &str) -> Stamp {
-    let name = spawns::file_name(FOLDER, map);
-    Stamp { data: ctx.files().path(&name).ok().and_then(|p| file_stamp(&p)), bundled: file_stamp(&ctx.plugin_dir().join(&name)) }
-}
-
-/// The loaded scenarios (read now if they belong to another map, or if the
-/// files changed on disk since: the cache lives in kv and survives reloads).
-pub fn scenarios(ctx: &Ctx) -> Loaded {
-    let map = ctx.map_name();
-    match ctx.kv().get::<Loaded>(K_SCENARIOS) {
-        Some(l) if l.map == map && l.stamp == stamp(ctx, &map) => l,
-        _ => reload(ctx),
-    }
-}
-
-/// The scenarios shipped in `plugin_dir` for `map` (`scenarios/<map>.toml`),
-/// None if there are none.
-pub fn bundled_in(plugin_dir: &std::path::Path, map: &str) -> std::result::Result<Option<MapScenarios>, String> {
-    let name = spawns::file_name(FOLDER, map);
-    match std::fs::read_to_string(plugin_dir.join(&name)) {
-        Ok(text) => toml::from_str(&text).map(Some).map_err(|e| format!("{name} (bundled): {}", e.message())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{name} (bundled): {e}")),
-    }
-}
-
-/// Whether the data folder has a file for `map` (an admin's, even an empty one).
-pub fn edited(ctx: &Ctx, map: &str) -> bool {
-    ctx.files().exists(&spawns::file_name(FOLDER, map))
-}
-
-/// Reads the map's scenarios: the data folder's file, or if there is none
-/// the bundled one.
-pub fn reload(ctx: &Ctx) -> Loaded {
-    let map = ctx.map_name();
-    let stamp = stamp(ctx, &map);
-    let bundled = bundled_in(&ctx.plugin_dir(), &map);
-    let has_bundled = matches!(bundled, Ok(Some(_)));
-    let read = if edited(ctx, &map) {
-        spawns::load_as::<MapScenarios>(&ctx.files(), FOLDER, &map).map(|d| (d, Source::Edited))
-    } else {
-        bundled.map(|b| b.map_or_else(|| (MapScenarios::default(), Source::None), |d| (d, Source::Bundled)))
-    };
-    let l = match read {
-        Ok((data, source)) => Loaded { map, data, error: None, source, has_bundled, stamp },
-        Err(e) => {
-            warn!("can't read the scenarios: {e}");
-            Loaded { map, data: MapScenarios::default(), error: Some(e), source: Source::None, has_bundled, stamp }
-        }
-    };
-    let _ = ctx.kv().set(K_SCENARIOS, &l);
-    l
-}
-
-/// Keeps `data` as the map's scenarios and writes the file in the data
-/// folder (also when it is empty: a map whose bundled scenarios were all
-/// deleted stays without them).
+/// Keeps `data` as the map's scenarios and writes the data folder's file in
+/// the background (also when it is empty: a map whose bundled scenarios were
+/// all deleted stays without them).
 pub fn store(ctx: &Ctx, data: MapScenarios) -> std::result::Result<(), String> {
-    let l = scenarios(ctx);
-    if let Some(e) = l.error {
-        return Err(e);
-    }
-    let header = if l.has_bundled { BUNDLED_NOTE } else { "" };
-    spawns::save_in_background(ctx, FOLDER, &l.map, &data, header, "save_failed")?;
-    // The stamp of the files before the background write: once it lands, the
-    // next lookup reads the new file (the same scenarios) once.
-    let _ = ctx.kv().set(K_SCENARIOS, &Loaded { map: l.map, data, error: None, source: Source::Edited, has_bundled: l.has_bundled, stamp: l.stamp });
-    Ok(())
+    SCENARIOS.save_in_background(ctx, &data, HEADER, "save_failed")
 }
-
-/// Goes back to the bundled scenarios of this map: deletes the data folder's
-/// file and reads the bundled one. None (and nothing deleted) if the plugin
-/// ships none for this map.
-pub fn reset(ctx: &Ctx) -> std::result::Result<Option<Loaded>, String> {
-    let map = ctx.map_name();
-    if bundled_in(&ctx.plugin_dir(), &map)?.is_none() {
-        return Ok(None);
-    }
-    spawns::delete(&ctx.files(), FOLDER, &map)?;
-    Ok(Some(reload(ctx)))
-}
-
-const BUNDLED_NOTE: &str = "Executes scenarios, made with the in-game editor (csrs executes plugin).\nThe plugin ships scenarios for this map (from JamesIde/cs2-retake-executes, see its scenarios/SOURCES.md); this file replaces them.\nDelete it (or !exreset) to use the bundled ones again.";
 
 #[handler]
 fn save_failed(ctx: &mut Ctx, why: String) {
     error!("couldn't save the scenarios: {why}");
     for p in ctx.players().filter(|p| p.has_permission("executes.edit")) {
-        tell(ctx, p, "save_failed", &[("why", &why)]);
+        ctx.tell(p, "save_failed", &[("why", &why)]);
     }
 }
 
@@ -266,63 +128,58 @@ pub fn scenario_choices(ctx: &Ctx) -> Vec<Choice> {
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    let cfg = config::get(ctx);
-    colors::set_prefix(&cfg.chat_prefix);
-    reload(ctx);
+    // The cache survives hot reloads: read the files again.
+    SCENARIOS.forget(ctx);
 }
 
 #[on_unload]
 fn unloading(ctx: &mut Ctx) {
-    // Really unloaded (not a hot reload, not shutting down): restore the server.
-    if !ctx.is_reload() && !ctx.is_shutdown() && active(ctx) {
+    if modes::unloading_while_on(ctx) {
         leave(ctx);
-        announce(ctx, "off_unload", &[]);
+        ctx.announce("off_unload", &[]);
     }
 }
 
-fn enter(ctx: &Ctx) -> Result<()> {
-    ctx.kv().set(K_ACTIVE, &true)?;
-    let cfg = config::get(ctx);
-    game::reset(ctx);
-    cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
-    game::seat_everyone(ctx);
-    reload(ctx);
-    Ok(())
+fn enter(ctx: &Ctx) {
+    modes::turn_on(ctx);
+    game::start(ctx);
+    cfgfile::exec(ctx, &config::get(ctx).enter_cfg, DEFAULT_ENTER);
 }
 
 /// Ends executes. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !active(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
     }
-    let _ = ctx.kv().set(K_ACTIVE, &false);
-    game::restore(ctx);
-    game::reset(ctx);
-    let cfg = config::get(ctx);
-    cfgfile::exec(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
+    game::stop(ctx);
+    cfgfile::exec(ctx, &config::get(ctx).exit_cfg, DEFAULT_EXIT);
     true
 }
 
 /// Executes can't be replaced right now: people are playing it.
 pub fn busy(ctx: &Ctx) -> bool {
-    active(ctx) && config::get(ctx).busy_while_playing && game::humans_playing(ctx) >= 2
+    modes::is_on(ctx) && config::get(ctx).busy_while_playing && game::humans_playing(ctx) >= 2
 }
 
 /// Start executes for everyone (Terrorists execute a site, Counter-Terrorists hold it).
 #[action(mode, group = "admin", permission = "executes.toggle", image = "i-bomb_c4", order = 1, title = "Start executes",
          confirm = "Start executes for everyone?")]
 fn executes(ctx: &mut Ctx) -> Result<String> {
-    if active(ctx) {
+    if modes::is_on(ctx) {
         return fail(ctx, "already_on", &[]);
     }
-    enter(ctx)?;
+    enter(ctx);
     let by = ctx.caller().name();
-    announce(ctx, "on", &[("name", &by)]);
+    ctx.announce("on", &[("name", &by)]);
+    warn_without_scenarios(ctx);
+    Ok(ctx.tr("on", &[("name", &by)]))
+}
+
+fn warn_without_scenarios(ctx: &Ctx) {
     let l = scenarios(ctx);
     if l.data.scenarios.is_empty() {
-        announce(ctx, "no_scenarios", &[("map", &l.map)]);
+        ctx.announce("no_scenarios", &[("map", &l.map)]);
     }
-    Ok(tr(ctx, "on", &[("name", &by)]))
 }
 
 /// End executes and restore the normal server settings.
@@ -333,8 +190,8 @@ fn exitexecutes(ctx: &mut Ctx) -> Result<String> {
         return fail(ctx, "not_on", &[]);
     }
     let by = ctx.caller().name();
-    announce(ctx, "off", &[("name", &by)]);
-    Ok(tr(ctx, "off", &[("name", &by)]))
+    ctx.announce("off", &[("name", &by)]);
+    Ok(ctx.tr("off", &[("name", &by)]))
 }
 
 /// Only play scenarios of one site from the next round on (or both again).
@@ -343,12 +200,12 @@ fn site(ctx: &mut Ctx, #[param(title = "Site", choices = "A,B,any")] site: Strin
     let site = if site.eq_ignore_ascii_case("any") {
         None
     } else {
-        Some(Site::parse(&site).ok_or_else(|| tr(ctx, "bad_site", &[]))?)
+        Some(Site::parse(&site).ok_or_else(|| ctx.tr("bad_site", &[]))?)
     };
     game::force_site(ctx, site);
     Ok(match site {
-        Some(s) => tr(ctx, "site_forced", &[("site", s.letter())]),
-        None => tr(ctx, "site_any", &[]),
+        Some(s) => ctx.tr("site_forced", &[("site", s.letter())]),
+        None => ctx.tr("site_any", &[]),
     })
 }
 
@@ -362,7 +219,7 @@ fn exnext(ctx: &mut Ctx, #[param(title = "Scenario", presets_from = "crate::scen
         return fail(ctx, "scenario_incomplete", &[("name", &s.name)]);
     }
     game::force_next(ctx, &s.name);
-    Ok(tr(ctx, "next_set", &[("name", &s.name)]))
+    Ok(ctx.tr("next_set", &[("name", &s.name)]))
 }
 
 // ---------------------------------------------------------------------------
@@ -385,7 +242,7 @@ pub fn gun_choices(ctx: &Ctx) -> Vec<Choice> {
 /// Your weapons per side and round type: pistol round, half buy, full buy, sniper.
 #[action(group = "play", image = "i-loadout", order = 3, player_only, close, title = "Guns", aliases = "exguns,weapons")]
 fn guns(ctx: &mut Ctx) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    let p = ctx.caller().player_only();
     guns::open(ctx, p, &guns_menu(ctx));
     Ok(String::new())
 }
@@ -398,7 +255,7 @@ fn gun(
     #[param(title = "Weapon", presets_from = "gun_choices")] weapon: String,
     #[param(title = "Side (skip: both)", choices = "t,ct")] side: Option<String>,
 ) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    let p = ctx.caller().player_only();
     let side = side.as_deref().and_then(Side::parse);
     Ok(guns::describe(ctx, p, &guns::set_by_name(ctx, p, &guns_menu(ctx), &weapon, side))?)
 }
@@ -406,7 +263,7 @@ fn gun(
 /// The sniper rifle you want when one is handed out (on full buys).
 #[action(group = "play", image = "w-awp", order = 5, player_only, title = "Sniper", aliases = "exawp,sniper", hidden = "ui")]
 fn awp(ctx: &mut Ctx, #[param(title = "Sniper (skip: switch the AWP)", choices = "none,awp,ssg08,any")] choice: Option<String>) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    let p = ctx.caller().player_only();
     Ok(guns::sniper(ctx, p, &guns_menu(ctx), choice.as_deref())?)
 }
 
@@ -418,74 +275,55 @@ fn guns_click(ctx: &mut Ctx, c: guns::Click) {
 }
 
 // ---------------------------------------------------------------------------
-// Exports (the game-mode convention)
+// Game modes (csrs::modes)
 // ---------------------------------------------------------------------------
 
-/// `executes::mode_active(()) -> bool`: executes is on.
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    Ok(active(ctx))
+    Ok(modes::is_on(ctx))
 }
 
-/// `executes::mode_busy(()) -> bool`: people are playing executes.
+/// People are playing executes.
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
     Ok(busy(ctx))
 }
 
-/// `executes::mode_stop(reason) -> bool`: another mode is starting; ends
-/// executes unless it is busy. True if it is off afterwards.
+/// Another mode is starting: ends executes unless it is busy. True if it is off now.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    Ok(stop_for(ctx, &reason))
+    Ok(modes::stop(
+        ctx,
+        busy(ctx),
+        |ctx| {
+            leave(ctx);
+        },
+        "off_reason",
+        &reason,
+    ))
 }
-
-pub fn stop_for(ctx: &Ctx, reason: &str) -> bool {
-    if !active(ctx) {
-        return true;
-    }
-    if busy(ctx) {
-        return false;
-    }
-    leave(ctx);
-    if reason.trim().is_empty() {
-        announce(ctx, "off_other_mode", &[]);
-    } else {
-        announce(ctx, "off_reason", &[("reason", reason.trim())]);
-    }
-    true
-}
-
-// ---------------------------------------------------------------------------
-// Map changes
-// ---------------------------------------------------------------------------
 
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) -> Result<()> {
-    reload(ctx);
-    if active(ctx) {
-        game::reset(ctx);
-        if config::get(ctx).keep_on_map_change {
-            // After the map's own configs have run.
-            ctx.schedule_in(Duration::from_secs(3), "reapply", &())?;
-        } else {
+    match modes::map_started(ctx, config::get(ctx).keep_on_map_change, "reapply")? {
+        MapStart::Off => {}
+        MapStart::Leave => {
             leave(ctx);
         }
+        MapStart::Reapply => game::new_map(ctx),
     }
     Ok(())
 }
 
+/// The enter cfg again, after a new map's own configs (the players and the
+/// queue stay as they were).
 #[handler]
-fn reapply(ctx: &mut Ctx) -> Result<()> {
-    if active(ctx) {
-        enter(ctx)?;
-        announce(ctx, "still_on", &[]);
-        let l = scenarios(ctx);
-        if l.data.scenarios.is_empty() {
-            announce(ctx, "no_scenarios", &[("map", &l.map)]);
-        }
+fn reapply(ctx: &mut Ctx) {
+    if modes::reapplying(ctx) {
+        cfgfile::exec(ctx, &config::get(ctx).enter_cfg, DEFAULT_ENTER);
+        ctx.announce("still_on", &[]);
+        warn_without_scenarios(ctx);
     }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -496,21 +334,19 @@ fn reapply(ctx: &mut Ctx) -> Result<()> {
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
     let mut v = Vec::new();
-    if !active(ctx) {
-        // A game mode, for whoever may start it; not while another mode is busy (a match being played).
-        if csrs::modes::busy(ctx, KEY).is_none() {
-            v.push(MenuEntry::action(t("ui_hub_start", &[]), "executes").id("executes").subtitle(t("ui_hub_start_sub", &[])).icon("bomb_c4").mode().order(12));
-        }
+    if !modes::is_on(ctx) {
+        // A game mode, for whoever may start it.
+        v.push(MenuEntry::action(t("ui_hub_start", &[]), "executes").id("executes").subtitle(t("ui_hub_start_sub", &[])).icon("bomb_c4").mode().order(12));
     } else {
         let round = game::round(ctx);
-        let ct_side = p.team() == Team::CounterTerrorist;
+        let ct_side = p.side() == Some(Side::Ct);
         let sub = match (&round.scenario, round.site) {
             (Some(name), Some(site)) if !ct_side || config::get(ctx).tell_ct_site => t("ui_hub_round", &[("name", name), ("site", site.letter())]),
             (Some(_), _) => t("view_info_hold", &[]),
             _ => t("ui_hub_waiting", &[]),
         };
         // The guns menu; the subtitle says this round and what you get.
-        let side = csrs::teams::side_of(p).unwrap_or(Side::T);
+        let side = p.side().unwrap_or(Side::T);
         let sub = format!("{sub} · {}", guns::summary(ctx, p, &guns_menu(ctx), side));
         v.push(MenuEntry::action(t("ui_hub_executes", &[]), "guns").id("executes").subtitle(sub).icon("bomb_c4").highlight(true).order(0));
     }
@@ -528,120 +364,23 @@ mod tests {
 
     use super::{MapScenarios, Site};
 
-    const EN: &str = include_str!("lang/en.toml");
-    const PT: &str = include_str!("lang/pt.toml");
-    const SOURCES: [&str; 3] = [include_str!("plugin.rs"), include_str!("game.rs"), include_str!("editor.rs")];
-
-    /// `key = "value"` lines (keys may be quoted: `"action.exnew" = ...`).
-    fn entries(text: &str) -> Vec<(String, String)> {
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-                assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-                assert!(!k.contains('.') || k.starts_with('"'), "unquoted dotted key {k}");
-                (k.trim_matches('"').to_string(), v.to_string())
-            })
-            .collect()
-    }
-
-    fn keys(text: &str) -> BTreeSet<String> {
-        entries(text).into_iter().map(|e| e.0).collect()
-    }
-
-    fn placeholders(v: &str) -> BTreeSet<String> {
-        const COLOURS: [&str; 12] = ["default", "white", "red", "green", "blue", "gold", "olive", "lime", "grey", "lightred", "yellow", "purple"];
-        v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-    }
+    /// What the plugin's text keys start with (not "round_" alone: settings
+    /// values and event names start so too).
+    const KEYS: [&str; 46] = [
+        "must_be_alive", "already_", "not_on", "off_", "still_", "no_", "starting", "save_failed", "queued", "seated", "left_game", "teams_auto",
+        "moved_", "t_win_rotate", "ct_streak", "scramble", "round_t", "round_ct", "round_spec", "center_", "kind_", "bad_", "name_taken", "scenario_", "next_set", "site_forced", "site_any",
+        "select_first", "file_broken", "source_", "reset_", "created", "selected", "spawn_added", "nade_", "nothing_to_undo", "undone", "setting_changed",
+        "deleted", "teleported", "testing", "throw_failed", "reloaded", "view_", "ui_hub_", "teams_",
+    ];
 
     #[test]
-    fn translations_match() {
-        let (en, pt) = (entries(EN), entries(PT));
-        assert_eq!(keys(EN), keys(PT));
-        assert_eq!(keys(EN).len(), en.len(), "duplicate keys (en)");
-        assert_eq!(keys(PT).len(), pt.len(), "duplicate keys (pt)");
-        for (k, v) in &en {
-            let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-            assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-        }
-    }
-
-    /// Every message key the code uses exists in English.
-    #[test]
-    fn keys_used_exist() {
-        let en = keys(EN);
-        // String literals that are message keys: lowercase words with `_`, used
-        // as the key argument of tr/tell/announce/fail/t.
-        let mut missing = BTreeSet::new();
-        // Function names are matched as whole words (`t(` but not `expect(`).
-        let calls = ["tr(ctx, \"", "tell(ctx, p, \"", "announce(ctx, \"", "fail(ctx, \"", "t(\"", "ctx.t(Some(p), \"", "ctx.t(who, \""];
-        for src in SOURCES {
-            for call in calls {
-                for (at, _) in src.match_indices(call) {
-                    let before = src[..at].chars().next_back().unwrap_or(' ');
-                    if before.is_alphanumeric() || before == '_' || (before == '.' && !call.starts_with("ctx.")) {
-                        continue;
-                    }
-                    let key = src[at + call.len()..].split('"').next().unwrap();
-                    if !en.contains(key) {
-                        missing.insert(key.to_string());
-                    }
-                }
-            }
-        }
-        // Keys made from the SDK's names: round types and grenade kinds.
-        let made = RoundType::ALL.iter().map(|r| r.key().to_string()).chain(GrenadeKind::ALL.iter().map(|k| super::editor::kind_key(*k)));
-        missing.extend(made.filter(|k| !en.contains(k)));
-        assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
-    }
-
-    /// Every action has a translated title, summary, confirmation and parameter names.
-    #[test]
-    fn actions_are_translated() {
-        let (en, pt) = (keys(EN), keys(PT));
-        let mut n = 0;
-        for src in [include_str!("plugin.rs"), include_str!("editor.rs")] {
-            for part in src.split("\n#[").skip(1).filter(|p| p.starts_with("action(") || p.starts_with("view(")) {
-                let attr = &part[..part.find(")]\n").unwrap()];
-                let sig = &part[part.find("\nfn ").unwrap() + 4..];
-                let name = &sig[..sig.find('(').unwrap()];
-                let params = &sig[sig.find('(').unwrap() + 1..sig.find(") ->").unwrap()];
-                let mut want = vec![format!("action.{name}"), format!("action.{name}.summary")];
-                if let Some(g) = attr.split("group = \"").nth(1).and_then(|r| r.split('"').next()) {
-                    want.push(format!("group.{g}"));
-                }
-                if attr.contains("confirm =") {
-                    want.push(format!("action.{name}.confirm"));
-                }
-                let mut depth = 0;
-                let mut cur = String::new();
-                let mut list = Vec::new();
-                for c in params.chars() {
-                    match c {
-                        '(' | '[' | '<' => depth += 1,
-                        ')' | ']' | '>' => depth -= 1,
-                        ',' if depth == 0 => list.push(std::mem::take(&mut cur)),
-                        _ => {}
-                    }
-                    if !(c == ',' && depth == 0) {
-                        cur.push(c);
-                    }
-                }
-                list.push(cur);
-                for p in list.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).skip(1) {
-                    let p = p.rsplit(']').next().unwrap().trim();
-                    let ident = p.split(':').next().unwrap().trim();
-                    want.push(format!("action.{name}.{ident}"));
-                }
-                for k in want {
-                    assert!(en.contains(&k) && pt.contains(&k), "missing translation {k}");
-                }
-                n += 1;
-            }
-        }
-        assert!(n >= 18, "found only {n} actions");
-        assert_eq!(n, csrs::__private::ACTIONS.len(), "every action was checked");
+    fn translations() {
+        let t = TestServer::start();
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &KEYS);
+        // Keys made from the SDK's grenade kinds.
+        let kinds: Vec<String> = GrenadeKind::ALL.iter().map(|k| super::editor::kind_key(*k)).collect();
+        let missing = csrs::testing::lang::Lang::of(&t).missing(kinds.iter().map(String::as_str));
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     /// !guns offers what the loadout lists hand out, and the round's loadout is what was chosen.
@@ -666,7 +405,6 @@ mod tests {
         assert_eq!(prefs.sniper_choice(), SniperPref::Awp);
         let cfg = super::config::Settings::default();
         let table = csrs::weapons::alloc::Table { sniper_percent: 100, ..cfg.table() };
-        assert_eq!(cfg.played(), RoundType::ALL.to_vec());
         let seat = [Seat { id: 1, side: Side::T, prefs }];
         for seed in 0..10 {
             let force = &alloc::allocate(&table, RoundType::Force, &seat, &mut Rng::new(seed))[0].1;
@@ -678,12 +416,11 @@ mod tests {
     }
 
     #[test]
-    fn builtin_cfgs_parse() {
-        let enter = csrs::cfgfile::parse(super::DEFAULT_ENTER);
-        assert!(enter.iter().any(|l| l == "mp_give_player_c4 0"));
-        assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 5"));
-        let exit = csrs::cfgfile::parse(super::DEFAULT_EXIT);
-        assert!(exit.iter().any(|l| l == "mp_give_player_c4 1"));
+    fn builtin_cfgs() {
+        // The restart comes last, so that it starts the game with the settings above it.
+        assert_eq!(csrs::cfgfile::parse(super::DEFAULT_ENTER).last().map(String::as_str), Some("mp_restartgame 5"));
+        let left = csrs::cfgfile::not_restored(&[super::DEFAULT_ENTER], super::DEFAULT_EXIT, &["mp_restartgame"]);
+        assert!(left.is_empty(), "the exit cfg doesn't put back {left:?}");
     }
 
     #[test]
@@ -710,23 +447,34 @@ mod tests {
         assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
     }
 
-    /// Another running mode (a match) is the core's business: `executes` is a mode action.
+    /// Another mode being played (a match) refuses the start, typed or from the menu.
     #[test]
-    fn start_is_a_mode_action() {
+    fn start_waits_for_a_busy_mode() {
         let t = TestServer::start();
-        let spec = t.run(|ctx| csrs::__private::ACTIONS.iter().find(|a| a.name == "executes").map(|a| (a.spec)(ctx, false)));
-        assert!(spec.is_some_and(|s| s.mode));
+        t.change_map("cs_office");
+        let alice = t.player("Alice");
+        t.op(alice);
+        t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+        assert!(!t.action(alice, "executes", &[]).ok);
+        t.chat(alice, "!executes");
+        assert!(!t.run(|ctx| super::mode_active(ctx, ()).unwrap()));
+        t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
+        t.mock_export("match", csrs::modes::STOP, |_: String| true);
+        t.chat(alice, "!executes");
+        t.chat(alice, "!executes");
+        assert!(t.run(|ctx| super::mode_active(ctx, ()).unwrap()), "asked once, then the match was stopped");
     }
 
     #[test]
     fn stops_for_another_mode() {
         let t = TestServer::start();
-        assert!(t.run(|ctx| super::stop_for(ctx, "practice starting")), "off already");
+        assert!(t.run(|ctx| super::mode_stop(ctx, "practice starting".into()).unwrap()), "off already");
         assert!(t.console_action("executes", &[]).ok);
         let bob = t.player("Bob");
-        assert!(t.run(|ctx| super::stop_for(ctx, "practice starting")));
+        assert!(t.run(|ctx| super::mode_stop(ctx, "practice starting".into()).unwrap()));
         assert!(t.printed_to(bob).iter().any(|l| l.contains("practice starting")), "{:?}", t.printed_to(bob));
-        assert!(!t.run(|ctx| super::active(ctx)));
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
     }
 
     #[test]
@@ -735,41 +483,23 @@ mod tests {
         let bob = t.player("Bob");
         assert!(t.console_action("executes", &[]).ok);
         // Bob isn't on a team (the fake server has no teams): picking one seats him.
+        let key = t.run(|_| csrs::teams::stable_key(bob));
         t.command(bob, "jointeam 2");
-        assert!(t.run(|ctx| super::game::roster(ctx).is_playing(&bob.slot)), "seated while there aren't enough players");
+        assert!(t.run(|ctx| super::game::lineup(ctx).roster.is_playing(&key)), "seated while there aren't enough players");
         // Spectators: out of the game.
         t.command(bob, "jointeam 1");
-        assert!(t.run(|ctx| !super::game::roster(ctx).is_playing(&bob.slot)));
+        assert!(t.run(|ctx| !super::game::lineup(ctx).roster.is_playing(&key)));
     }
 
     // --- the bundled scenarios ----------------------------------------------
-
-    /// The plugin folder's `scenarios/*.toml` (the folder `csrs test` gives the server).
-    fn bundled_files(t: &TestServer) -> Vec<String> {
-        let dir = t.run(|ctx| ctx.plugin_dir()).join(super::FOLDER);
-        let mut out: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-            .flatten()
-            .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".toml").map(str::to_string))
-            .collect();
-        out.sort();
-        out
-    }
 
     /// Every bundled file reads, and every scenario can be played by a full
     /// server (9 players: 5 T, 4 CT) with grenades that fly.
     #[test]
     fn bundled_scenarios_are_sound() {
         let t = TestServer::start();
-        let maps = bundled_files(&t);
-        for m in ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_overpass", "de_train"] {
-            assert!(maps.contains(&m.to_string()), "no bundled scenarios for {m}: {maps:?}");
-        }
-        let credits = include_str!("scenarios/SOURCES.md");
-        let dir = t.run(|ctx| ctx.plugin_dir());
-        for map in &maps {
-            let data = super::bundled_in(&dir, map).unwrap_or_else(|e| panic!("{e}")).expect("found");
-            assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in scenarios/SOURCES.md");
+        let expected = ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_overpass", "de_train"];
+        for (map, data) in &csrs::testing::bundled::files::<MapScenarios>(&t, &super::SCENARIOS, &expected) {
             assert!(data.scenarios.len() >= 2, "{map}");
             for site in [Site::A, Site::B] {
                 assert!(data.scenarios.iter().any(|s| s.site == site), "{map}: no {site:?} scenario");
@@ -783,11 +513,11 @@ mod tests {
                 assert!(s.t_spawns.len() >= 5 && s.ct_spawns.len() >= 4, "{what}: {} T and {} CT spawns", s.t_spawns.len(), s.ct_spawns.len());
                 assert!(!s.grenades.is_empty(), "{what}: no utility");
                 for p in s.t_spawns.iter().chain(&s.ct_spawns) {
-                    assert!([p.pos.x, p.pos.y, p.pos.z].iter().all(|v| v.is_finite() && v.abs() < 16384.0), "{what}: {:?}", p.pos);
+                    assert!([p.pos.x, p.pos.y, p.pos.z].into_iter().all(csrs::testing::bundled::on_map), "{what}: {:?}", p.pos);
                 }
                 for g in &s.grenades {
                     assert!(matches!(g.kind, GrenadeKind::Smoke | GrenadeKind::Flash), "{what}: {:?}", g.kind);
-                    assert!(g.pos.iter().all(|v| v.is_finite() && v.abs() < 16384.0), "{what}: {:?}", g.pos);
+                    assert!(g.pos.into_iter().all(csrs::testing::bundled::on_map), "{what}: {:?}", g.pos);
                     let speed = g.velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
                     // Zero: a grenade put down where it pops (dust2's "mid-door-smoke-(instant)").
                     assert!(speed < 2000.0 && (speed > 50.0 || speed == 0.0), "{what}: velocity {:?}", g.velocity);
@@ -797,22 +527,16 @@ mod tests {
         }
     }
 
-    /// Waits for a background save of `map`'s file to land.
+    /// `map`'s file, once the background saves have landed.
     fn wait_for_file(t: &TestServer, map: &str) -> String {
-        let name = csrs::spawns::file_name(super::FOLDER, map);
-        std::iter::repeat_with(|| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            t.run(|ctx| ctx.files().read_string(&name).ok().flatten())
-        })
-        .take(100)
-        .flatten()
-        .next()
-        .unwrap_or_else(|| panic!("{name} was not written"))
+        let name = csrs::mapfile::file_name(super::SCENARIOS.folder, map);
+        t.wait_for_jobs();
+        t.run(|ctx| ctx.files().read_string(&name).ok().flatten()).unwrap_or_else(|| panic!("{name} was not written"))
     }
 
     #[test]
     fn bundled_scenarios_until_an_admin_edits_them() {
-        use super::Source;
+        use csrs::mapfile::Source;
         let t = TestServer::start();
         let admin = t.player("Admin");
         t.op(admin);
@@ -820,7 +544,7 @@ mod tests {
         let bundled = t.run(|ctx| super::scenarios(ctx));
         assert_eq!((bundled.source, bundled.has_bundled), (Source::Bundled, true));
         assert!(bundled.data.scenarios.len() >= 4);
-        assert!(!t.run(|ctx| super::edited(ctx, "de_dust2")), "reading them writes nothing");
+        assert!(!t.run(|ctx| super::SCENARIOS.edited(ctx, "de_dust2")), "reading them writes nothing");
         assert!(!t.action(admin, "exreset", &[]).ok, "nothing edited yet");
         let v = t.action(admin, "exlist", &[]).view.expect("a view");
         assert!(v.text.contains("James Ide"), "the list says where they come from: {}", v.text);
@@ -835,19 +559,13 @@ mod tests {
         assert!(v.rows.iter().any(|r| format!("{r:?}").contains("exreset")), "the way back: {:?}", v.rows);
         // Every scenario deleted: the map stays without them.
         t.run(|ctx| super::store(ctx, MapScenarios::default()).unwrap());
-        let name = csrs::spawns::file_name(super::FOLDER, "de_dust2");
-        for _ in 0..100 {
-            if t.run(|ctx| ctx.files().read_string(&name).unwrap()).is_some_and(|f| !f.contains("[[scenario]]")) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        assert!(!wait_for_file(&t, "de_dust2").contains("[[scenario]]"));
         t.change_map("de_dust2");
         assert!(t.run(|ctx| super::scenarios(ctx)).data.scenarios.is_empty(), "the bundled ones don't come back by themselves");
         // The reset brings them back.
         let out = t.action(admin, "exreset", &[]);
         assert!(out.ok, "{}", out.message);
-        assert!(!t.run(|ctx| super::edited(ctx, "de_dust2")));
+        assert!(!t.run(|ctx| super::SCENARIOS.edited(ctx, "de_dust2")));
         let l = t.run(|ctx| super::scenarios(ctx));
         assert_eq!((l.source, l.data), (Source::Bundled, bundled.data));
         // A map without bundled scenarios has nothing to go back to.

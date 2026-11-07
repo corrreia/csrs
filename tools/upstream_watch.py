@@ -11,7 +11,7 @@ and is named in the body.
   python3 tools/upstream_watch.py             # GITHUB_TOKEN, GITHUB_REPOSITORY
   python3 tools/upstream_watch.py --dry-run   # prints instead of writing
 """
-import json, os, pathlib, re, sys, urllib.error, urllib.request
+import json, os, pathlib, re, sys, tomllib, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -27,7 +27,7 @@ BOT = "github-actions[bot]"
 WATCH = [
     ("cs2", "cs2", None, "game updates break signatures, offsets and engine interfaces"),
     ("cs2-news", "steam-news", 730, "the patch notes (new scripting and HUD classes came this way)"),
-    ("metamod", "metamod", None, "the server runs it; compared with our default in config.rs"),
+    ("metamod", "metamod", None, "the server runs it; compared with our default in crates/csrs-server/pinned.toml"),
     ("multiaddonmanager", "release", "Source2ZE/MultiAddonManager", "delivers the UI addon; compared with our default"),
     ("counterstrikesharp", "release", "roflmuffin/CounterStrikeSharp", "its fixes after an update show what moved"),
     ("cssharp-gamedata", "commits", ("roflmuffin/CounterStrikeSharp", "main", "configs/addons/counterstrikesharp/gamedata/gamedata.json"), "the core's gamedata feed"),
@@ -45,9 +45,12 @@ def get(url, token=None, raw=False):
     return body if raw else json.loads(body)
 
 
+PINNED = ROOT / "crates/csrs-server/pinned.toml"
+
+
 def our_defaults():
-    text = (ROOT / "crates/csrs-server/src/config.rs").read_text()
-    return {k: re.search(rf'{k}: "([^"]+)"', text).group(1) for k in ("metamod", "multiaddonmanager")}
+    pinned = tomllib.loads(PINNED.read_text())
+    return {k: pinned[k] for k in ("metamod", "multiaddonmanager")}
 
 
 def read(kind, what, token):
@@ -138,7 +141,7 @@ def render_body(state, failed, defaults, now):
     ]
     late = behind(state, defaults)
     if late:
-        parts.append("\n**Behind:** " + "; ".join(late) + " (`crates/csrs-server/src/config.rs`).")
+        parts.append("\n**Behind:** " + "; ".join(late) + " (`crates/csrs-server/pinned.toml`).")
     if failed:
         parts.append("\n**Couldn't check:** " + "; ".join(f"{k} ({e})" for k, e in failed.items()))
     saved = json.dumps({k: {"id": v["id"], "text": v["text"], "link": v["link"]} for k, v in state.items()})

@@ -1,31 +1,30 @@
 //! Map changes and map votes.
 //!
-//! A vote is a `Prompt` for every human with the UI kit (live counts, the player's
-//! choice lit, a countdown), a chat menu (`!1`..`!5`) for the others, and `!vote <n>`
-//! for everyone. State lives in the memory store, so it survives hot reloads; the
-//! once-a-second timer is map-scoped. The option with the most votes wins (ties: the
-//! earlier option); no votes, or "keep the current map" winning, changes nothing.
+//! A vote is drawn and counted by `csrs::vote` (a prompt with live counts, a chat
+//! menu without the UI kit) and `!vote <n>` works for everyone. State lives in the
+//! memory store, so it survives hot reloads. The option with the most votes wins
+//! (ties: the earlier option); no votes, or "keep the current map" winning,
+//! changes nothing.
 //!
 //! When the rtv plugin is loaded, `!mapvote` asks it for the vote instead
 //! (`start_map_vote`), so the server only ever shows one map vote; the vote
 //! here is the fallback without rtv.
 
-use std::collections::BTreeMap;
-
 use csrs::maps::{self, Map};
 use csrs::prelude::*;
-use csrs::ui::{self, Accent, Banner, Image, Prompt, Tone, act};
+use csrs::ui::{self, Image, Tone};
+use csrs::vote::{Ballot, Card, MAX_OPTIONS, ResultLines, Tie};
 
 use crate::actions::{Done, need, s, tell_all, tr};
 use crate::config;
 use crate::store::LogEntry;
-use crate::util;
 
 const K_VOTE: &str = "vote";
-/// Most options a vote can have (the prompt shows 5).
-pub const MAX_OPTIONS: usize = 5;
-/// The tag rtv gives votes started through its `start_map_vote` export.
-const RTV_TAG: &str = "ext";
+/// The plugin that runs the server's map votes when it is loaded.
+const RTV: &str = "rtv";
+/// This plugin's tag on the votes rtv runs for it: `cancel_vote` with it
+/// stops only those.
+const RTV_TAG: &str = "admin";
 
 /// rtv's `start_map_vote` request (`MapVoteRequest` in `plugins/rtv/flow.rs`;
 /// the fields left out default there).
@@ -38,6 +37,7 @@ struct RtvMapVote {
     secs: u32,
     /// "now": rtv changes to the winner at once.
     then: String,
+    tag: String,
 }
 
 /// The configured pool (entries with invalid names are skipped).
@@ -45,17 +45,12 @@ pub fn pool(ctx: &Ctx) -> Vec<Map> {
     maps::pool(&config::get(ctx).maps)
 }
 
-/// A map's title for `reader`: its own, or "Workshop <id>" translated.
-pub fn label(ctx: &Ctx, reader: Option<Player>, m: &Map) -> String {
-    if m.has_own_title() { m.title.clone() } else { ctx.t(reader, "workshop_map", &[("id", &m.id)]) }
-}
-
 /// Display name of a map id (pool title, then derived from the name); "" = keep the current map.
 pub fn title(ctx: &Ctx, reader: Option<Player>, id: &str) -> String {
     if id.is_empty() {
         return ctx.t(reader, "vote_keep", &[]);
     }
-    label(ctx, reader, &pool(ctx).into_iter().find(|m| m.is(id)).unwrap_or_else(|| Map::new(id)))
+    maps::label(ctx, reader, &pool(ctx).into_iter().find(|m| m.is(id)).unwrap_or_else(|| Map::new(id)))
 }
 
 /// Every map on the server: the pool first (in its order), then the other
@@ -77,15 +72,7 @@ fn schedule_change(ctx: &Ctx, id: &str) -> Result<(), String> {
         return Err(tr(ctx, "unknown_map", &[("map", s(id))]));
     }
     let delay = config::get(ctx).map_change_delay_secs.clamp(5, 120);
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        let name = title(ctx, Some(p), id);
-        p.print_chat(ctx.t(Some(p), "changing_map", &[("map", &name), ("secs", &delay.to_string())]));
-        if ui::enabled(p) {
-            Banner::new(ctx.t(Some(p), "ui_changing_map", &[])).subtitle(name).accent(Accent::Gold).secs(delay.max(2) as f32).show(p);
-        }
-    }
-    ctx.schedule_in(Duration::from_secs(delay as u64), "admin_changelevel", &id.to_string()).map_err(|e| e.message().to_string())?;
-    Ok(())
+    maps::announce_change(ctx, id, delay, |p| title(ctx, Some(p), id), "admin_changelevel").map_err(|e| e.message().to_string())
 }
 
 /// The menu's "Map" tile: every map on the server as pictures (the current one
@@ -99,11 +86,7 @@ fn admin_map_grid(ctx: &mut Ctx, page: usize) {
     let maps = installed(ctx);
     let mut tiles = vec![Tile::new(ctx.t(Some(p), "ui_map_workshop", &[])).subtitle(ctx.t(Some(p), "ui_map_workshop_sub", &[])).icon("steam_logo_white").on_click(ui::run_action("workshop", &[]))];
     for m in &maps {
-        let name = label(ctx, Some(p), m);
-        let mut tile = match m.picture {
-            Some(pic) => Tile::new(name).map(pic),
-            None => Tile::new(name.clone()).glyph(name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase()),
-        };
+        let mut tile = m.tile(&maps::label(ctx, Some(p), m));
         if m.is(&current) {
             tile = tile.active(true).subtitle(ctx.t(Some(p), "ui_map_grid_now", &[]));
         } else {
@@ -114,33 +97,23 @@ fn admin_map_grid(ctx: &mut Ctx, page: usize) {
         }
         tiles.push(tile);
     }
-    let per = ui::TILES;
-    let pages = tiles.len().div_ceil(per).max(1);
-    let page = page.min(pages - 1);
+    let (shown, page, pages) = ui::page(&tiles, page, ui::TILES);
     let mut w = Window::new(ctx.t(Some(p), "ui_map_grid", &[]))
-        .subtitle(ctx.t(Some(p), "ui_map_grid_sub", &[("map", &maps.iter().find(|m| m.is(&current)).map(|m| label(ctx, Some(p), m)).unwrap_or_else(|| title(ctx, Some(p), &current))), ("n", &maps.len().to_string())]))
+        .subtitle(ctx.t(Some(p), "ui_map_grid_sub", &[("map", &maps.iter().find(|m| m.is(&current)).map(|m| maps::label(ctx, Some(p), m)).unwrap_or_else(|| title(ctx, Some(p), &current))), ("n", &maps.len().to_string())]))
         .width(Width::Large);
-    for t in tiles.into_iter().skip(page * per).take(per) {
-        w = w.tile(t);
+    for t in shown {
+        w = w.tile(t.clone());
     }
-    if pages > 1 {
-        let to = |n: usize| ui::act("admin_map_grid", &n);
-        w = w.pager(format!("{} / {pages}", page + 1), (page > 0).then(|| to(page - 1)), (page + 1 < pages).then(|| to(page + 1)));
-    }
-    w = w.footer(ctx.t(Some(p), "ui_map_grid_footer", &[]));
-    w.show(p);
+    w.paged(page, pages, |n| ui::act("admin_map_grid", &n)).footer(ctx.t(Some(p), "ui_map_grid_footer", &[])).show(p);
 }
 
 #[handler]
 fn admin_changelevel(ctx: &mut Ctx, id: String) {
-    if let Some(cmd) = maps::change_command(&id) {
-        ctx.server_command(cmd);
-    }
+    maps::change_to(ctx, &id);
 }
 
 /// Changes the map now (after the short announcement).
 pub fn change(ctx: &Ctx, id: &str) -> Done {
-    need(ctx, "admin.map")?;
     let id = resolve(ctx, id)?;
     cancel_quietly(ctx);
     schedule_change(ctx, &id)?;
@@ -152,23 +125,14 @@ pub fn change(ctx: &Ctx, id: &str) -> Done {
 // Votes
 // ---------------------------------------------------------------------------
 
+/// A map vote this plugin runs itself (without rtv).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Vote {
     /// Map ids; "" = keep the current map.
     pub options: Vec<String>,
-    /// Slot -> option.
-    pub votes: BTreeMap<i32, usize>,
-    /// Unix milliseconds when it ends.
-    pub ends: u64,
     pub by: String,
-    pub timer: Option<TimerId>,
-}
-
-impl Vote {
-    /// Counts from players still connected.
-    pub fn counts(&self, connected: &[i32]) -> Vec<usize> {
-        util::tally(self.options.len(), self.votes.iter().filter(|(slot, _)| connected.contains(slot)).map(|(_, c)| *c))
-    }
+    pub ballot: Ballot,
 }
 
 /// The options of a vote for `maps`: one map = yes/no ("" = no), several = the maps
@@ -192,29 +156,18 @@ pub fn options(maps: &[String], keep: bool) -> Vec<String> {
     out
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
 pub fn active(ctx: &Ctx) -> Option<Vote> {
     ctx.kv().get::<Vote>(K_VOTE).filter(|v| !v.options.is_empty())
 }
 
 fn save(ctx: &Ctx, v: &Vote) {
-    let _ = ctx.kv().set(K_VOTE, v);
-}
-
-pub fn connected_slots(ctx: &Ctx) -> Vec<i32> {
-    ctx.players().filter(|p| !p.is_bot()).map(|p| p.slot).collect()
-}
-
-pub fn secs_left(v: &Vote) -> u64 {
-    v.ends.saturating_sub(now_ms()).div_ceil(1000)
+    if let Err(e) = ctx.kv().set(K_VOTE, v) {
+        warn!("saving the map vote: {}", e.message());
+    }
 }
 
 /// Starts a vote between `maps` (typed names; one map = yes/no).
 pub fn start(ctx: &Ctx, maps: &[String]) -> Done {
-    need(ctx, "admin.mapvote")?;
     if active(ctx).is_some() {
         return Err(tr(ctx, "vote_running", &[]));
     }
@@ -226,13 +179,19 @@ pub fn start(ctx: &Ctx, maps: &[String]) -> Done {
     let secs = cfg.vote_secs.clamp(5, 120);
     // rtv runs the server's map votes when it is loaded, so only one is ever on
     // screen; this plugin's own vote is the fallback without it.
-    let req = RtvMapVote { maps: ids.clone(), keep: cfg.vote_keep_option, secs, then: "now".into() };
-    if let Ok(started) = ctx.call::<_, bool>("rtv", "start_map_vote", &req) {
-        if !started {
-            return Err(tr(ctx, "vote_running", &[]));
-        }
-        LogEntry::new(ctx, "mapvote").extra(ids.join(", ")).write(ctx);
-        return Ok(tr(ctx, "ok_vote_started", &[]));
+    if rtv_loaded(ctx) {
+        let req = RtvMapVote { maps: ids.clone(), keep: cfg.vote_keep_option, secs, then: "now".into(), tag: RTV_TAG.into() };
+        return match ctx.call::<_, bool>(RTV, "start_map_vote", &req) {
+            Ok(true) => {
+                LogEntry::new(ctx, "mapvote").extra(ids.join(", ")).write(ctx);
+                Ok(tr(ctx, "ok_vote_started", &[]))
+            }
+            Ok(false) => Err(tr(ctx, "vote_running", &[])),
+            Err(e) => {
+                warn!("rtv refused the map vote: {}", e.message());
+                Err(tr(ctx, "failed", &[]))
+            }
+        };
     }
     if ids.is_empty() {
         // No maps given: the pool without the current map.
@@ -243,34 +202,22 @@ pub fn start(ctx: &Ctx, maps: &[String]) -> Done {
         }
     }
     let opts = options(&ids, cfg.vote_keep_option);
-    let timer = ctx.schedule_every_map(Duration::from_secs(1), "admin_vote_tick", &()).ok();
-    let v = Vote { options: opts.clone(), votes: BTreeMap::new(), ends: now_ms() + u64::from(secs) * 1000, by: ctx.caller().name(), timer };
+    let v = Vote { ballot: Ballot::open(ctx, opts.len(), secs, "admin_vote_tick"), options: opts, by: ctx.caller().name() };
     save(ctx, &v);
-    LogEntry::new(ctx, "mapvote").extra(opts.iter().filter(|o| !o.is_empty()).cloned().collect::<Vec<_>>().join(", ")).write(ctx);
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        let list: Vec<String> = opts.iter().enumerate().map(|(i, o)| format!("{}. {}", i + 1, title(ctx, Some(p), o))).collect();
-        p.print_chat(ctx.t(Some(p), "vote_started", &[("admin", &v.by), ("secs", &secs.to_string())]));
-        p.print_chat(ctx.t(Some(p), "vote_options", &[("list", &list.join("  "))]));
-        if ui::enabled(p) {
-            vote_prompt(ctx, p, &v);
-        } else {
-            vote_menu(ctx, p, &v);
-        }
-    }
+    LogEntry::new(ctx, "mapvote").extra(v.options.iter().filter(|o| !o.is_empty()).cloned().collect::<Vec<_>>().join(", ")).write(ctx);
+    let tell = |p: Player| {
+        let list: Vec<String> = v.options.iter().enumerate().map(|(i, o)| format!("{}. {}", i + 1, title(ctx, Some(p), o))).collect();
+        ctx.tell(p, "vote_started", &[("admin", &v.by), ("secs", &secs.to_string())]);
+        ctx.tell(p, "vote_options", &[("list", &list.join("  "))]);
+    };
+    csrs::vote::announce_open(ctx, &v.ballot, tell, |p| card(ctx, p, &v));
     Ok(tr(ctx, "ok_vote_started", &[]))
 }
 
 /// Shows the running vote again to one player (hub tile, `!vote` without a number).
 pub fn reopen(ctx: &Ctx, p: Player) -> Done {
     let Some(v) = active(ctx) else { return Err(tr(ctx, "no_vote", &[])) };
-    if ui::enabled(p) {
-        let mut v2 = v.clone();
-        // Show it with the cursor even if they voted, so they can change their vote.
-        v2.votes.remove(&p.slot);
-        vote_prompt(ctx, p, &v2);
-    } else {
-        vote_menu(ctx, p, &v);
-    }
+    card(ctx, p, &v).reopen(ctx, p, &v.ballot);
     Ok(String::new())
 }
 
@@ -278,18 +225,20 @@ pub fn reopen(ctx: &Ctx, p: Player) -> Done {
 pub fn cast(ctx: &Ctx, p: Player, idx: usize) -> Done {
     need(ctx, "admin.vote")?;
     let Some(mut v) = active(ctx) else { return Err(tr(ctx, "no_vote", &[])) };
-    if p.is_bot() {
-        return Err(tr(ctx, "failed", &[]));
-    }
     let Some(opt) = v.options.get(idx).cloned() else {
         return Err(tr(ctx, "vote_bad_option", &[("n", s(v.options.len().to_string()))]));
     };
-    v.votes.insert(p.slot, idx);
-    save(ctx, &v);
-    for q in ctx.players().filter(|q| !q.is_bot() && ui::enabled(*q)) {
-        vote_prompt(ctx, q, &v);
+    if !v.ballot.cast(p, idx) {
+        return Err(tr(ctx, "failed", &[]));
     }
-    Ok(tr(ctx, "ok_voted", &[("map", s(title(ctx, Some(p), &opt)))]))
+    save(ctx, &v);
+    let done = tr(ctx, "ok_voted", &[("map", s(title(ctx, Some(p), &opt)))]);
+    if over(ctx, &v) {
+        finish(ctx, v);
+    } else {
+        csrs::vote::refresh(ctx, &v.ballot, |q| card(ctx, q, &v));
+    }
+    Ok(done)
 }
 
 #[handler]
@@ -302,55 +251,48 @@ fn admin_vote(ctx: &mut Ctx, idx: usize) {
     }
 }
 
+/// The vote ended: time up, or everyone voted.
+fn over(ctx: &Ctx, v: &Vote) -> bool {
+    v.ballot.over(ctx, config::get(ctx).vote_min_secs, false)
+}
+
 #[handler]
 fn admin_vote_tick(ctx: &mut Ctx) {
-    let Some(v) = active(ctx) else {
-        return;
-    };
-    if now_ms() >= v.ends {
+    let Some(v) = active(ctx) else { return };
+    if over(ctx, &v) {
         finish(ctx, v);
-        return;
-    }
-    for p in ctx.players().filter(|p| !p.is_bot() && ui::enabled(*p)) {
-        vote_prompt(ctx, p, &v);
+    } else {
+        csrs::vote::refresh(ctx, &v.ballot, |p| card(ctx, p, &v));
     }
 }
 
 fn clear(ctx: &Ctx, v: &Vote) {
-    if let Some(t) = v.timer {
-        ctx.cancel(t);
-    }
+    v.ballot.close(ctx);
     ctx.kv().remove(K_VOTE);
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        ui::close_prompt(p);
-    }
 }
 
 fn finish(ctx: &Ctx, v: Vote) {
-    clear(ctx, &v);
-    let counts = v.counts(&connected_slots(ctx));
-    let total: usize = counts.iter().sum();
-    let won = util::winner(&counts).map(|i| v.options[i].clone());
-    let (key, change) = match &won {
+    ctx.kv().remove(K_VOTE);
+    let tally = csrs::vote::close_and_count(ctx, &v.ballot, Tie::First, false);
+    let map = tally.winner().map(|i| v.options[i].clone());
+    let (key, change) = match &map {
         None => ("vote_no_votes", None),
         Some(m) if m.is_empty() => ("vote_kept", None),
         Some(m) if m.eq_ignore_ascii_case(&ctx.map_name()) => ("vote_kept", None),
         Some(m) => ("vote_won", Some(m.clone())),
     };
-    let votes = won.as_ref().and_then(|w| v.options.iter().position(|o| o == w)).map(|i| counts[i]).unwrap_or(0);
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        let map = won.as_deref().map(|m| title(ctx, Some(p), m)).unwrap_or_default();
-        let args = [("map", map.as_str()), ("votes", &votes.to_string()), ("total", &total.to_string())];
-        p.print_chat(ctx.t(Some(p), key, &args));
-        if ui::enabled(p) {
-            let hold = config::get(ctx).vote_result_hold_secs.clamp(3, 30);
-            Banner::new(ctx.t(Some(p), &format!("ui_{key}"), &args)).subtitle(ctx.t(Some(p), "ui_vote_count", &args)).accent(Accent::Gold).secs(hold as f32).show(p);
-        }
-    }
-    info!("map vote over: {:?} (counts {:?})", won, counts);
-    if let Some(m) = change {
-        let hold = config::get(ctx).vote_result_hold_secs.clamp(3, 30);
-        let _ = ctx.schedule_in_map(Duration::from_secs(u64::from(hold)), "admin_change_after_vote", &m);
+    let (votes, total) = (tally.votes().to_string(), tally.total.to_string());
+    let hold = config::get(ctx).vote_result_hold_secs.clamp(3, 30);
+    csrs::vote::announce_result(ctx, hold, |p| {
+        let name = map.as_deref().map(|m| title(ctx, Some(p), m)).unwrap_or_default();
+        let args = [("map", name.as_str()), ("votes", &votes), ("total", &total)];
+        ResultLines { chat: ctx.t(Some(p), key, &args), banner: ctx.t(Some(p), &format!("ui_{key}"), &args), banner_sub: ctx.t(Some(p), "ui_vote_count", &args) }
+    });
+    info!("map vote over: {map:?} (counts {:?})", tally.counts);
+    if let Some(m) = change
+        && let Err(e) = ctx.schedule_in_map(Duration::from_secs(u64::from(hold)), "admin_change_after_vote", &m)
+    {
+        warn!("map vote: the change to {m} couldn't be scheduled: {}", e.message());
     }
 }
 
@@ -361,9 +303,20 @@ fn admin_change_after_vote(ctx: &mut Ctx, map: String) {
     }
 }
 
-/// Stops a map vote rtv runs for this plugin; whether there was one.
+/// The rtv plugin is loaded: it runs the server's map votes.
+fn rtv_loaded(ctx: &Ctx) -> bool {
+    ctx.plugins().iter().any(|p| p.key == RTV && crate::server::is_loaded(p))
+}
+
+/// Stops the map vote rtv runs for this plugin (and no other); whether there was one.
 fn cancel_rtv(ctx: &Ctx) -> bool {
-    ctx.call::<_, bool>("rtv", "cancel_vote", &RTV_TAG.to_string()).unwrap_or(false)
+    if !rtv_loaded(ctx) {
+        return false;
+    }
+    ctx.call::<_, bool>(RTV, "cancel_vote", &RTV_TAG.to_string()).unwrap_or_else(|e| {
+        warn!("rtv's cancel_vote: {}", e.message());
+        false
+    })
 }
 
 fn cancel_quietly(ctx: &Ctx) {
@@ -377,7 +330,6 @@ fn cancel_quietly(ctx: &Ctx) {
 
 /// Stops the running vote (this plugin's, or the one rtv runs for it).
 pub fn cancel(ctx: &Ctx) -> Done {
-    need(ctx, "admin.mapvote")?;
     match active(ctx) {
         Some(v) => clear(ctx, &v),
         None if cancel_rtv(ctx) => {}
@@ -401,40 +353,20 @@ pub fn option_label(ctx: &Ctx, reader: Option<Player>, v: &Vote, i: usize) -> St
     }
 }
 
-/// The server-wide vote card for one player: live counts, their choice lit, a
-/// countdown (cursor until they vote).
-pub fn vote_prompt(ctx: &Ctx, p: Player, v: &Vote) {
-    let counts = v.counts(&connected_slots(ctx));
-    let total: usize = counts.iter().sum();
-    let mine = v.votes.get(&p.slot).copied();
-    let left = secs_left(v);
-    let mut pr = Prompt::new(ctx.t(Some(p), "ui_vote_question", &[("secs", &left.to_string())])).accent(Accent::Gold).secs(left as f32 + 1.0);
-    for (i, count) in counts.iter().enumerate() {
-        let label = option_label(ctx, Some(p), v, i);
-        pr = pr.option_with(format!("{}. {label}", i + 1), count.to_string(), util::percent(*count, total), mine == Some(i), act("admin_vote", &i));
-        // Yes / no (change to one map, or stay): the two big tiles say which is which.
+/// The vote as `p` sees it; a yes / no vote (change to one map, or stay) says
+/// which big tile is which.
+fn card(ctx: &Ctx, p: Player, v: &Vote) -> Card {
+    let mut c = Card::new("admin_vote", ctx.t(Some(p), "vote_menu_title", &[]))
+        .question(ctx.t(Some(p), "ui_vote_question", &[("secs", &v.ballot.secs_left(ctx).to_string())]))
+        .footer(ctx.t(Some(p), "ui_vote_footer", &[]), ctx.t(Some(p), "ui_vote_footer_voted", &[]));
+    for (i, o) in v.options.iter().enumerate() {
+        c = c.option(option_label(ctx, Some(p), v, i));
         if v.options.len() == 2 {
-            let stay = v.options[i].is_empty();
-            pr = pr.styled(Image::icon(if stay { "cancel" } else { "check" }), Some(if stay { Tone::Bad } else { Tone::Good }));
+            let stay = o.is_empty();
+            c = c.styled(Image::icon(if stay { "cancel" } else { "check" }), Some(if stay { Tone::Bad } else { Tone::Good }));
         }
     }
-    pr = match mine {
-        Some(_) => pr.footer(ctx.t(Some(p), "ui_vote_footer_voted", &[])).no_cursor(),
-        None => pr.footer(ctx.t(Some(p), "ui_vote_footer", &[])),
-    };
-    pr.show(p);
-}
-
-/// The vote as a chat menu (players without the UI kit).
-pub fn vote_menu(ctx: &Ctx, p: Player, v: &Vote) {
-    let mut m = Menu::new(ctx.t(Some(p), "vote_menu_title", &[])).timeout(secs_left(v) as f32);
-    for i in 0..v.options.len() {
-        match m.item(option_label(ctx, Some(p), v, i), "admin_vote", &i) {
-            Ok(next) => m = next,
-            Err(_) => return,
-        }
-    }
-    let _ = m.show(p);
+    c
 }
 
 #[on_map_start]
@@ -461,15 +393,43 @@ mod tests {
     }
 
     #[test]
-    fn counts_skip_disconnected() {
-        let mut vote = Vote { options: v(&["a", "b", ""]), ..Default::default() };
-        vote.votes.insert(1, 0);
-        vote.votes.insert(2, 1);
-        vote.votes.insert(3, 1);
-        vote.votes.insert(9, 0);
-        assert_eq!(vote.counts(&[1, 2, 3]), vec![1, 2, 0]);
-        assert_eq!(util::winner(&vote.counts(&[1, 2, 3])), Some(1));
-        assert_eq!(vote.counts(&[1, 9]), vec![2, 0, 0]);
+    fn the_fallback_vote_changes_the_map() {
+        let t = csrs::testing::TestServer::start();
+        let (a, b) = (t.player("A"), t.player("B"));
+        t.console_action("mapvote", &["mirage", "nuke"]);
+        let opts = t.run(|ctx| active(ctx)).map(|v| v.options);
+        assert_eq!(opts, Some(v(&["de_mirage", "de_nuke", ""])));
+        assert!(t.action(a, "vote", &["2"]).ok);
+        assert!(t.action(b, "vote", &["2"]).ok);
+        assert!(!t.action(b, "vote", &["7"]).ok, "no such option");
+        assert_eq!(t.run(|ctx| active(ctx).map(|v| v.ballot.counts(ctx))), Some(vec![0, 2, 0]));
+        // The vote, the result on screen, the announced change.
+        t.advance(25.5 + 4.5 + 7.5);
+        assert!(t.run(|ctx| active(ctx)).is_none());
+        assert!(t.printed_to(a).iter().any(|l| l.contains("won the map vote (2/2")), "{:?}", t.printed_to(a));
+        assert_eq!(t.server_commands(), ["changelevel de_nuke"]);
+    }
+
+    /// Like rtv's: when everyone voted, the vote ends after its minimum time.
+    #[test]
+    fn the_fallback_vote_ends_when_everyone_voted() {
+        let t = csrs::testing::TestServer::start();
+        let (a, b) = (t.player("A"), t.player("B"));
+        t.console_action("mapvote", &["mirage", "nuke"]);
+        assert!(t.action(a, "vote", &["1"]).ok);
+        assert!(t.action(b, "vote", &["2"]).ok);
+        assert!(t.run(|ctx| active(ctx)).is_some(), "open its minimum time");
+        t.advance(5.5);
+        assert!(t.run(|ctx| active(ctx)).is_none(), "everyone voted");
+    }
+
+    /// A loaded rtv that fails is reported, not replaced by this plugin's vote.
+    #[test]
+    fn a_failing_rtv_is_not_bypassed() {
+        let t = csrs::testing::TestServer::start();
+        t.mock_export("rtv", "vote_state", |_: ()| false);
+        assert!(!t.console_action("mapvote", &["mirage", "nuke"]).ok);
+        assert!(t.run(|ctx| active(ctx)).is_none());
     }
 
     #[test]
@@ -497,7 +457,7 @@ mod tests {
         t.console_action("mapvote", &["mirage", "nuke"]);
         assert!(t.run(|ctx| active(ctx)).is_none(), "no second vote on screen");
         let r = asked.lock().unwrap().take().expect("rtv was asked");
-        assert_eq!((r.maps, r.then.as_str(), r.keep), (v(&["de_mirage", "de_nuke"]), "now", true));
+        assert_eq!((r.maps, r.then.as_str(), r.keep, r.tag.as_str()), (v(&["de_mirage", "de_nuke"]), "now", true, RTV_TAG));
         t.console_action("cancelvote", &[]);
         assert_eq!(*cancelled.lock().unwrap(), [RTV_TAG]);
     }

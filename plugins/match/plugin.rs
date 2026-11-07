@@ -8,8 +8,10 @@
 //! Match mode is the starting flag: nothing of a match happens until an admin
 //! turns it on (`!match`, or by setting up a series, starting the veto or
 //! `!start`). Only then can players ready up, do the reminders and the
-//! ready-up panel appear, and can a veto start. It goes off when the match
-//! (or the series) is over, or with `!endmatch`.
+//! ready-up panel appear, can a veto start, and does the warmup cfg run (also
+//! after a map change, with every game mode's settings: `csrs::modes`). It
+//! goes off when the match (or the series) is over, or with `!endmatch`, and
+//! `cfg/match_exit.cfg` sets back what the match's cfg files changed.
 //!
 //! All state lives in the host's memory store (`ctx.kv()`), match history in
 //! the persistent store, so hot reloads never lose a running match. A running
@@ -18,32 +20,35 @@
 //! anyway, the match comes back on the same map at the last round backup,
 //! paused until the players are back.
 //!
-//! Exports for other plugins (e.g. `practice`):
+//! Matches and the other game modes (practice, retakes...) are separate
+//! (`csrs::modes`): match mode is a mode action that ends an idle mode first;
+//! while another mode is on nobody can ready up and no series or veto can
+//! start (the one way through is an admin's `!start force`, which ends the
+//! other modes); a match being played (or a veto) is busy and can't be ended
+//! by another mode.
+//!
+//! Exports for other plugins (`ranks` and `rtv` ask for the state):
 //! - `state(()) -> String`: "idle" | "warmup" (ready-up) | "knife" | "side_choice" | "live" | "paused" | "ended"
 //! - `is_live(()) -> bool`: true during knife, side choice, live and paused.
-//!
-//! Practice and matches are separate modes. While practice mode is on, match
-//! mode can't be turned on, nobody can ready up and no series or veto can
-//! start (the one way through is an admin's `!start force`, which ends
-//! practice and starts the match); while match mode is on, practice mode
-//! can't start. When a match goes to knife or live we also call
-//! `practice::stop("match starting")` (ignored if practice isn't loaded).
-//!
-//! Series (BO1/BO2/BO3/BO5 with map veto, `veto.rs` / `series.rs`) and coaches
-//! (`coach.rs`) build on the same flow. Extra export:
 //! - `series_state(()) -> String`: "off" | "setup" | "veto" | "playing" | "finished"
 //!
-//! Everything players and admins can do is an action (`actions.rs`): one
-//! declaration each gives the console command (`cr_ready`), the chat command
-//! (`!ready`, plus MatchZy-style `.ready`), the steps in the `!menu` hub and
-//! the HTTP API (`POST /api/match/ready`). The veto board, the knife / live
-//! banners and the info panel are this plugin's own screens.
+//! Series (BO1/BO2/BO3/BO5 with map veto, `veto.rs` / `series.rs`) and coaches
+//! (`coach.rs`) build on the same flow. Everything players and admins can do
+//! is an action, declared with what it does (`actions.rs`, `veto.rs`,
+//! `coach.rs`): one declaration each gives the console command (`cr_ready`),
+//! the chat command (`!ready`, and MatchZy-style `.ready`, which runs the same
+//! action), the steps in the `!menu` hub and the HTTP API (`POST
+//! /api/match/ready`). The veto board, the knife / live banners and the info
+//! panel are this plugin's own screens.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
 
 use csrs::action::Outcome;
 use csrs::colors;
+use csrs::gamerules::{self, round_end};
 use csrs::prelude::*;
+use csrs::teams::stable_key;
+use csrs::{Side, modes};
 
 mod actions;
 mod coach;
@@ -52,12 +57,13 @@ mod logic;
 mod series;
 mod veto;
 
-use logic::{MatchRecord, MatchState, Pause, PauseKind, Phase, TEAM_CT, TEAM_T};
+use logic::{MatchRecord, MatchState, Pause, PauseKind, Phase};
 
 plugin! {
     name: "Match",
     author: "csrs",
     description: "Competitive match management: ready system, knife round, pauses, backups, demos (MatchZy-style)",
+    chat_prefix: "{green}[Match]{default}",
 }
 
 permissions! {
@@ -73,6 +79,9 @@ const RECORDING_KEY: &str = "recording";
 const HISTORY_KEY: &str = "history";
 /// The running match, in the persistent store (for recovery after a crash).
 const SAVED_KEY: &str = "running_match";
+/// The match last written to [`SAVED_KEY`] (kv), so the store is written
+/// only when what a recovery needs changes.
+const KEPT_KEY: &str = "kept_match";
 /// A match to recover once the map is up.
 const RECOVER_KEY: &str = "recover";
 const HELD_KEY: &str = "held";
@@ -86,8 +95,6 @@ const TEAM_NAME_MAX: usize = 32;
 #[derive(Serialize, Deserialize, Clone, Debug, csrs::Config)]
 #[serde(default)]
 pub struct Config {
-    /// Chat prefix, with colour tags.
-    pub chat_prefix: String,
     /// Players each team needs; the match starts when both teams have at least
     /// this many players and all of them are ready.
     pub players_per_team: u32,
@@ -166,7 +173,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            chat_prefix: "{green}[Match]{default}".into(),
             players_per_team: 5,
             min_players_to_ready: 1,
             knife_round: true,
@@ -189,7 +195,7 @@ impl Default for Config {
             dot_commands: true,
             max_coaches_per_team: 1,
             series_format: "off".into(),
-            map_pool: series::DEFAULT_POOL.iter().map(|m| m.to_string()).collect(),
+            map_pool: csrs::maps::ACTIVE_DUTY.iter().map(|m| m.to_string()).collect(),
             veto_first: "team1".into(),
             side_type: "standard".into(),
             series_clinch: true,
@@ -206,7 +212,7 @@ impl Default for Config {
     }
 }
 
-/// Runtime changes made with `!matchsettings` (memory; cleared on server restart).
+/// Runtime changes made with `!matchset` (memory; cleared on server restart).
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 struct Overrides {
@@ -216,10 +222,7 @@ struct Overrides {
 }
 
 fn config(ctx: &Ctx) -> Config {
-    let mut c: Config = ctx.config().unwrap_or_else(|e| {
-        warn!("config error, using defaults: {e:?}");
-        Config::default()
-    });
+    let mut c: Config = ctx.config_or_default();
     let o: Overrides = ctx.kv().get(OVERRIDES_KEY).unwrap_or_default();
     if let Some(v) = o.knife_round {
         c.knife_round = v;
@@ -247,61 +250,92 @@ fn load_state(ctx: &Ctx) -> MatchState {
 
 fn save_state(ctx: &Ctx, s: &MatchState) {
     if let Err(e) = ctx.kv().set(STATE_KEY, s) {
-        error!("could not save match state: {e:?}");
+        error!("could not save match state: {}", e.message());
+    }
+    // Match mode's on/off is `MatchState::open` (the pure match logic and the
+    // crash-recovery snapshot need it); `csrs::modes`' flag mirrors it, written
+    // only here.
+    if modes::is_on(ctx) != s.open {
+        if s.open {
+            modes::turn_on(ctx);
+        } else {
+            modes::turn_off(ctx);
+        }
     }
     keep_running_match(ctx, s);
 }
 
-/// While a match runs: kept on disk (crash recovery) and planned restarts wait.
+/// While a match runs: kept on disk (crash recovery) and planned restarts
+/// wait. The store and the supervisor are only asked when that changes (a
+/// match starts, goes live or ends; not every ready or pause).
 fn keep_running_match(ctx: &Ctx, s: &MatchState) {
-    let held = ctx.kv().get::<bool>(HELD_KEY).unwrap_or(false);
-    if s.in_progress() {
-        if let Err(e) = ctx.store().set(SAVED_KEY, s) {
-            error!("could not keep the match for crash recovery: {e:?}");
+    let running = s.in_progress();
+    // What a recovery needs (it starts unpaused).
+    let snapshot = running.then(|| MatchState { pause: None, ..s.clone() });
+    if ctx.kv().get::<MatchState>(KEPT_KEY) != snapshot {
+        match &snapshot {
+            Some(m) => match ctx.store().set(SAVED_KEY, m) {
+                Ok(()) => {
+                    if let Err(e) = ctx.kv().set(KEPT_KEY, m) {
+                        warn!("{}", e.message());
+                    }
+                }
+                Err(e) => error!("could not keep the match for crash recovery: {}", e.message()),
+            },
+            None => {
+                ctx.store().remove(SAVED_KEY);
+                ctx.kv().remove(KEPT_KEY);
+            }
         }
-        if !held {
-            let _ = ctx.server().hold("live", format!("a match is running: {} vs {}", s.team1, s.team2));
-            let _ = ctx.kv().set(HELD_KEY, &true);
-        }
-    } else {
-        if ctx.store().get::<MatchState>(SAVED_KEY).is_some() {
-            ctx.store().remove(SAVED_KEY);
-        }
-        if held {
-            let _ = ctx.server().release("live");
-            let _ = ctx.kv().set(HELD_KEY, &false);
+    }
+    if ctx.kv().get::<bool>(HELD_KEY).unwrap_or(false) != running {
+        let asked = if running { ctx.server().hold("live", format!("a match is running: {} vs {}", s.team1, s.team2)) } else { ctx.server().release("live") };
+        match asked {
+            Ok(_) => {
+                if let Err(e) = ctx.kv().set(HELD_KEY, &running) {
+                    warn!("{}", e.message());
+                }
+            }
+            Err(e) => warn!("planned restarts {}: {e}", if running { "not held" } else { "still held" }),
         }
     }
 }
 
 /// Translated chat message to everyone (each in their language), also logged.
 fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
-    ctx.print_all_t(key, args);
+    ctx.announce(key, args);
     info!("{}", colors::strip(&ctx.t(None, key, args)));
 }
 
-/// True while a ready-up is going on: match mode is on and the match hasn't started.
-fn ready_up_on(_ctx: &Ctx, s: &MatchState, _r: &Roster) -> bool {
-    s.ready_up()
-}
-
-/// Match mode on or off (see `MatchState::open`).
+/// Match mode on or off (see `MatchState::open`). Turned on in warmup, the
+/// warmup settings start; turned off, `cfg/match_exit.cfg` sets back what the
+/// match's cfg files changed.
 pub(crate) fn set_match_open(ctx: &Ctx, open: bool) {
     let mut s = load_state(ctx);
-    if s.open != open {
-        s.open = open;
-        if !open {
-            s.ready.clear();
-            s.forced.clear();
-        }
-        save_state(ctx, &s);
+    if s.open == open {
+        return;
+    }
+    s.open = open;
+    if !open {
+        s.ready.clear();
+        s.forced.clear();
+    }
+    save_state(ctx, &s);
+    if ctx.map_name().is_empty() {
+        return;
+    }
+    if !open {
+        game::exec_cfg(ctx, "match_exit");
+    } else if s.phase == Phase::Warmup {
+        apply_warmup_names(ctx, &s, &config(ctx));
+        enter_warmup_cfg(ctx);
     }
 }
 
-/// Practice mode and match mode have nothing to do with each other: while
-/// people practise, nothing of a match may start. The refusal, if so.
-pub(crate) fn practice_blocks(ctx: &Ctx) -> Option<Outcome> {
-    practice_active(ctx).then(|| fail(ctx, "match_practice", &[]))
+/// Another game mode and a match have nothing to do with each other: while
+/// one is on, nothing of a match may start. The refusal, if so.
+pub(crate) fn other_mode_blocks(ctx: &Ctx) -> Option<Outcome> {
+    modes::active_title(ctx).map(|mode| fail(ctx, "match_other_mode", &[("mode", &mode)]))
 }
 
 /// The series is kept on disk, match mode in memory: after a restart or a hot
@@ -329,7 +363,7 @@ fn show_info(ctx: &Ctx) {
     let s = load_state(ctx);
     let c = config(ctx);
     let r = roster(ctx, &s);
-    let on = ready_up_on(ctx, &s, &r);
+    let on = s.ready_up();
     ready_tags(ctx, &s, &c, on);
     for p in ctx.players().filter(|p| !p.is_bot() && ui::enabled(*p)) {
         if !on {
@@ -338,7 +372,7 @@ fn show_info(ctx: &Ctx) {
         }
         let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
         let need = c.players_per_team.max(1);
-        let me = s.is_ready(ready_key(p));
+        let me = s.is_ready(stable_key(p));
         let ready = r.ct.1 + r.t.1;
         let pct = ready as f32 * 100.0 / (need * 2) as f32;
         let mut info = Info::new(t("ui_info_title", &[]))
@@ -366,16 +400,18 @@ fn ready_tags(ctx: &Ctx, s: &MatchState, c: &Config, on: bool) {
             None
         } else if coach::is_coach(ctx, p) {
             (!c.coach_tag.is_empty()).then(|| c.coach_tag.clone())
-        } else if matches!(side_of(p), TEAM_CT | TEAM_T) {
-            Some(if s.is_ready(ready_key(p)) { c.ready_tag.clone() } else { c.not_ready_tag.clone() })
+        } else if p.side().is_some() {
+            Some(if s.is_ready(stable_key(p)) { c.ready_tag.clone() } else { c.not_ready_tag.clone() })
         } else {
             None
         };
         let own = p.data().get::<Option<String>>(OWN_TAG_KEY).flatten();
         match (want, own) {
             (Some(tag), own) => {
-                if own.is_none() {
-                    let _ = p.data().set(OWN_TAG_KEY, &Some(p.clan_tag()));
+                if own.is_none()
+                    && let Err(e) = p.data().set(OWN_TAG_KEY, &Some(p.clan_tag()))
+                {
+                    warn!("{}'s own clan tag wasn't kept: {}", p.name(), e.message());
                 }
                 if p.clan_tag() != tag {
                     p.set_clan_tag(&tag);
@@ -383,14 +419,16 @@ fn ready_tags(ctx: &Ctx, s: &MatchState, c: &Config, on: bool) {
             }
             (None, Some(own)) => {
                 p.set_clan_tag(&own);
-                let _ = p.data().set(OWN_TAG_KEY, &None::<String>);
+                if let Err(e) = p.data().set(OWN_TAG_KEY, &None::<String>) {
+                    warn!("{}'s clan tag: {}", p.name(), e.message());
+                }
             }
             (None, None) => {}
         }
     }
 }
 
-/// Keeps the panel in step with the game (teams, practice mode, phase) between
+/// Keeps the panel in step with the game (teams, game modes, phase) between
 /// the events that redraw it.
 #[handler]
 fn info_tick(ctx: &mut Ctx) {
@@ -400,10 +438,10 @@ fn info_tick(ctx: &mut Ctx) {
 /// A big banner for everyone with the UI kit (chat already has the text).
 /// Each player sees it in their side's look.
 fn banner_all(ctx: &Ctx, title: &str, sub: &str, accent: csrs::ui::Accent) {
+    let secs = config(ctx).banner_secs.clamp(3.0, 30.0);
     for p in ctx.players().filter(|p| !p.is_bot() && csrs::ui::enabled(*p)) {
-        let secs = config(ctx).banner_secs.clamp(3.0, 30.0);
         let mut b = csrs::ui::Banner::new(ctx.t(Some(p), title, &[])).subtitle(ctx.t(Some(p), sub, &[])).accent(accent).secs(secs);
-        if let Some(side) = csrs::teams::side_of(p) {
+        if let Some(side) = p.side() {
             b = b.team(side);
         }
         b.show(p);
@@ -414,23 +452,10 @@ fn is_admin(caller: Caller) -> bool {
     caller.has_permission(ADMIN)
 }
 
-/// Key used for the ready list: SteamID64, or a per-slot fallback when the
-/// player has no SteamID yet (LAN / not validated).
-fn ready_key(p: Player) -> u64 {
-    match p.steamid() {
-        0 => u64::MAX - p.slot as u64,
-        s => s,
-    }
-}
-
-fn side_of(p: Player) -> u8 {
-    p.team() as u8
-}
-
 /// Team index (0 = team1, 1 = team2) a player belongs to right now.
 fn team_index_of(ctx: &Ctx, s: &MatchState, p: Player) -> Option<usize> {
     let swaps = if s.phase == Phase::Live { game::swaps(ctx, game::rounds_played(ctx)) } else { 0 };
-    s.team_of_side(side_of(p), swaps)
+    Some(s.team_of_side(p.side()?, swaps))
 }
 
 fn pause_kind_name(ctx: &Ctx, p: Option<Player>, kind: PauseKind) -> String {
@@ -441,43 +466,34 @@ fn pause_kind_name(ctx: &Ctx, p: Option<Player>, kind: PauseKind) -> String {
     ctx.t(p, key, &[])
 }
 
-fn practice_active(ctx: &Ctx) -> bool {
-    ctx.call::<(), bool>("practice", "is_active", &()).unwrap_or(false)
-}
-
-/// The match is starting: every other game mode ends (`csrs::modes`).
-fn stop_practice(ctx: &Ctx) {
-    csrs::modes::stop_others(ctx, "match", "match starting");
-}
-
 /// Scores (team1, team2) using the sides of round `round` (0-based).
 fn match_scores(ctx: &Ctx, s: &MatchState, round: u32) -> (i32, i32) {
     let t1ct = logic::team1_is_ct(s.team1_starts_ct, game::swaps(ctx, round));
-    (game::side_score(ctx, logic::side_of_team(0, t1ct)), game::side_score(ctx, logic::side_of_team(1, t1ct)))
+    (csrs::side::score(ctx, logic::side_of_team(0, t1ct)), csrs::side::score(ctx, logic::side_of_team(1, t1ct)))
 }
 
 /// Human players on CT / T with their ready counts.
-struct Roster {
+struct ReadyCount {
     /// (players, ready) for CT and T.
     ct: (u32, u32),
     t: (u32, u32),
     unready: Vec<String>,
 }
 
-fn roster(ctx: &Ctx, s: &MatchState) -> Roster {
-    let mut r = Roster { ct: (0, 0), t: (0, 0), unready: Vec::new() };
+fn roster(ctx: &Ctx, s: &MatchState) -> ReadyCount {
+    let mut r = ReadyCount { ct: (0, 0), t: (0, 0), unready: Vec::new() };
     let coaches = coach::load(ctx);
     for p in ctx.players() {
-        if p.is_bot() || coaches.team_of(ready_key(p)).is_some() {
+        if p.is_bot() || coaches.team_of(stable_key(p)).is_some() {
             continue;
         }
-        let slot = match side_of(p) {
-            TEAM_CT => &mut r.ct,
-            TEAM_T => &mut r.t,
-            _ => continue,
+        let slot = match p.side() {
+            Some(Side::Ct) => &mut r.ct,
+            Some(Side::T) => &mut r.t,
+            None => continue,
         };
         slot.0 += 1;
-        if s.is_ready(ready_key(p)) {
+        if s.is_ready(stable_key(p)) {
             slot.1 += 1;
         } else {
             r.unready.push(p.name());
@@ -486,7 +502,7 @@ fn roster(ctx: &Ctx, s: &MatchState) -> Roster {
     r
 }
 
-fn ready_status_args(r: &Roster, need: u32) -> [(&'static str, String); 5] {
+fn ready_status_args(r: &ReadyCount, need: u32) -> [(&'static str, String); 5] {
     [
         ("ct_ready", r.ct.1.to_string()),
         ("ct_total", r.ct.0.to_string()),
@@ -509,12 +525,17 @@ fn pick_team_name(ctx: &Ctx, s: &MatchState, c: &Config, idx: usize) -> String {
     if !configured.is_empty() {
         return configured;
     }
-    let side = if idx == 0 { TEAM_CT } else { TEAM_T };
+    let side = if idx == 0 { Side::Ct } else { Side::T };
     ctx.players()
-        .filter(|p| !p.is_bot() && side_of(*p) == side)
+        .filter(|p| !p.is_bot() && p.side() == Some(side))
         .map(|p| logic::sanitize_team_name(&format!("team_{}", p.name().replace(' ', "_")), TEAM_NAME_MAX))
         .find(|n| n.len() > 5)
-        .unwrap_or_else(|| format!("Team {}", idx + 1))
+        .unwrap_or_else(|| numbered_team(ctx, idx))
+}
+
+/// "Team 1" / "Team 2", in the server's language (a team name everyone sees).
+fn numbered_team(ctx: &Ctx, idx: usize) -> String {
+    ctx.t(None, "team_numbered", &[("n", &(idx + 1).to_string())])
 }
 
 /// Scoreboard names while in warmup (the !teamN / config names, or nothing).
@@ -536,6 +557,19 @@ fn stop_recording(ctx: &Ctx) {
     }
 }
 
+/// Stops what a running match has going in the game (the side-choice timer,
+/// a pause, the demo) and resets `s` (the caller saves it).
+fn stop_running_match(ctx: &Ctx, s: &mut MatchState, keep_names: bool) {
+    if let Some(t) = s.side_timer {
+        ctx.cancel(TimerId(t));
+    }
+    if s.is_paused() {
+        ctx.server_command("mp_unpause_match");
+    }
+    stop_recording(ctx);
+    s.reset(keep_names);
+}
+
 // ---------------------------------------------------------------------------
 // Phase transitions
 // ---------------------------------------------------------------------------
@@ -549,24 +583,31 @@ fn enter_warmup_cfg(ctx: &Ctx) {
 /// Back to a fresh warmup (after a match, !endmatch or a map change).
 fn reset_to_warmup(ctx: &Ctx, keep_names: bool) {
     let mut s = load_state(ctx);
-    if let Some(t) = s.side_timer {
-        ctx.cancel(TimerId(t));
-    }
-    if s.is_paused() {
-        ctx.server_command("mp_unpause_match");
-    }
-    stop_recording(ctx);
+    stop_running_match(ctx, &mut s, keep_names);
     coach::restore_visibility(ctx);
     if !veto::load(ctx).active() {
         coach::clear(ctx);
     }
-    s.reset(keep_names);
     // The match is over and so is match mode, unless the series has more maps.
     s.open = veto::load(ctx).stage == series::Stage::Playing;
     save_state(ctx, &s);
     let c = config(ctx);
     apply_warmup_names(ctx, &s, &c);
-    enter_warmup_cfg(ctx);
+    if s.open {
+        enter_warmup_cfg(ctx);
+    } else {
+        game::exec_cfg(ctx, "match_exit");
+    }
+}
+
+/// The countdown before knife or live starts (`mp_restartgame`).
+fn countdown(c: &Config) -> u32 {
+    c.phase_countdown_secs.clamp(3, 30)
+}
+
+/// A moment after the `mp_restartgame` of [`countdown`] has happened.
+fn after_restart(c: &Config) -> Duration {
+    Duration::from_secs(u64::from(countdown(c)) + 1)
 }
 
 /// Starts the match (knife or live). Returns false if not in warmup.
@@ -609,13 +650,12 @@ fn start_match(ctx: &Ctx) -> bool {
         let (ct, t) = if s.team1_starts_ct { (&s.team1, &s.team2) } else { (&s.team2, &s.team1) };
         game::set_team_names(ctx, ct, t);
     }
-    stop_practice(ctx);
     if swap {
         ctx.server_command("mp_swapteams");
     }
     if s.phase == Phase::Knife {
         game::exec_cfg(ctx, "knife");
-        ctx.server_command(format!("mp_restartgame {}", c.phase_countdown_secs.clamp(3, 30)));
+        ctx.server_command(format!("mp_restartgame {}", countdown(&c)));
         ctx.server_command("mp_warmup_end");
         for _ in 0..3 {
             announce(ctx, "knife_banner", &[]);
@@ -629,8 +669,7 @@ fn start_match(ctx: &Ctx) -> bool {
 
 /// Everything needed when the match goes live (state must already be Live).
 fn go_live(ctx: &Ctx, s: &mut MatchState, c: &Config, swapped: bool) {
-    stop_practice(ctx);
-    game::exec_cfg(ctx, if game::is_wingman(ctx) { "live_wingman" } else { "live" });
+    game::exec_live_cfg(ctx);
     if c.backups_enabled {
         ctx.server_command(format!("mp_backup_round_file \"{}\"", s.backup_prefix));
         ctx.server_command("mp_backup_round_file_pattern \"%prefix%_round%round%.txt\"");
@@ -642,16 +681,20 @@ fn go_live(ctx: &Ctx, s: &mut MatchState, c: &Config, swapped: bool) {
     if !swapped {
         game::set_team_names(ctx, &ct, &t);
     }
-    ctx.server_command(format!("mp_restartgame {}", c.phase_countdown_secs.clamp(3, 30)));
+    ctx.server_command(format!("mp_restartgame {}", countdown(c)));
     ctx.server_command("mp_warmup_end");
     // After mp_swapteams the game may carry the old names over; set them
     // again once the restart has happened.
-    let _ = ctx.schedule_in_map(Duration::from_secs(3), "apply_live_names", &s.id);
+    if let Err(e) = ctx.schedule_in_map(after_restart(c), "apply_live_names", &s.id) {
+        warn!("the team names may not stick after the restart: {}", e.message());
+    }
 
     stop_recording(ctx);
     s.demo = game::start_demo(ctx, c, &s.id, &s.map, &s.team1, &s.team2);
-    if s.demo.is_some() {
-        let _ = ctx.kv().set(RECORDING_KEY, &s.id);
+    if s.demo.is_some()
+        && let Err(e) = ctx.kv().set(RECORDING_KEY, &s.id)
+    {
+        warn!("the demo won't be stopped by the plugin: {}", e.message());
     }
     save_state(ctx, s);
 
@@ -678,7 +721,7 @@ fn apply_live_names(ctx: &mut Ctx, id: String) {
     veto::update_rosters(ctx, t1ct);
 }
 
-/// If both teams are ready, starts the match (unless practice mode is on).
+/// If both teams are ready, starts the match (unless another game mode is on).
 fn check_start(ctx: &Ctx) {
     let s = load_state(ctx);
     if !s.ready_up() {
@@ -686,8 +729,8 @@ fn check_start(ctx: &Ctx) {
     }
     let c = config(ctx);
     let r = roster(ctx, &s);
-    let ct_ok = logic::team_ready(r.ct.0, r.ct.1, s.is_forced(TEAM_CT), c.players_per_team, c.min_players_to_ready);
-    let t_ok = logic::team_ready(r.t.0, r.t.1, s.is_forced(TEAM_T), c.players_per_team, c.min_players_to_ready);
+    let ct_ok = logic::team_ready(r.ct.0, r.ct.1, s.is_forced(Side::Ct), c.players_per_team, c.min_players_to_ready);
+    let t_ok = logic::team_ready(r.t.0, r.t.1, s.is_forced(Side::T), c.players_per_team, c.min_players_to_ready);
     if !(ct_ok && t_ok) {
         return;
     }
@@ -695,8 +738,8 @@ fn check_start(ctx: &Ctx) {
     if ser.stage == series::Stage::Veto {
         return;
     }
-    if practice_active(ctx) {
-        announce(ctx, "start_practice_active", &[]);
+    if let Some(mode) = modes::active_title(ctx) {
+        announce(ctx, "start_other_mode", &[("mode", &mode)]);
         return;
     }
     if ser.stage == series::Stage::Setup {
@@ -742,7 +785,6 @@ fn choose_side(ctx: &Ctx, switch: bool) {
 #[on_load]
 fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
     let c = config(ctx);
-    colors::set_prefix(&c.chat_prefix);
     if ctx.kv().get::<MatchState>(STATE_KEY).is_none() {
         // A match that was running when the server crashed or hung comes back.
         let start = ctx.server().start();
@@ -757,29 +799,22 @@ fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
             }
         }
         ctx.kv().set(STATE_KEY, &MatchState::default())?;
-        if !ctx.is_reload() && !ctx.map_name().is_empty() {
-            ctx.schedule_in_map(Duration::from_secs(1), "enter_warmup", &())?;
-            if ctx.kv().get::<MatchState>(RECOVER_KEY).is_some() {
-                ctx.schedule_in_map(Duration::from_secs(8), "recover_match", &())?;
-            }
+        if !ctx.is_reload() && !ctx.map_name().is_empty() && ctx.kv().get::<MatchState>(RECOVER_KEY).is_some() {
+            ctx.schedule_in_map(RECOVER_DELAY, "recover_match", &())?;
         }
     }
     sync_series(ctx);
-    // One repeating reminder timer; timers survive hot reloads, so replace the old one.
-    if let Some(id) = ctx.kv().get::<u64>(REMINDER_KEY) {
-        ctx.cancel(TimerId(id));
-    }
     let every = Duration::from_secs(u64::from(c.reminder_interval_secs.max(5)));
-    let id = ctx.schedule_every(every, "reminder", &())?;
-    ctx.kv().set(REMINDER_KEY, &id.0)?;
-    if let Some(id) = ctx.kv().get::<u64>(INFO_TICK_KEY) {
-        ctx.cancel(TimerId(id));
-    }
-    let id = ctx.schedule_every(Duration::from_secs(2), "info_tick", &())?;
-    ctx.kv().set(INFO_TICK_KEY, &id.0)?;
+    ctx.keep_timer(REMINDER_KEY, ctx.schedule_every(every, "reminder", &()))?;
+    ctx.keep_timer(INFO_TICK_KEY, ctx.schedule_every(Duration::from_secs(2), "info_tick", &()))?;
     info!("match plugin loaded (state: {})", load_state(ctx).export_name());
     Ok(())
 }
+
+/// How long after a map starts a crashed match is recovered: a while after
+/// match mode's warmup settings, which follow the map's own configs
+/// (`modes::REAPPLY_DELAY`).
+const RECOVER_DELAY: Duration = Duration::from_secs(modes::REAPPLY_DELAY.as_secs() + 5);
 
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) {
@@ -795,14 +830,21 @@ fn map_started(ctx: &mut Ctx) {
     s.forced.clear();
     if ctx.kv().get::<MatchState>(RECOVER_KEY).is_some() {
         // The crash recovery decides what happens to the saved match.
-        let _ = ctx.kv().set(STATE_KEY, &s);
-        let _ = ctx.schedule_in_map(Duration::from_secs(8), "recover_match", &());
+        if let Err(e) = ctx.kv().set(STATE_KEY, &s) {
+            error!("could not save match state: {}", e.message());
+        }
+        if let Err(e) = ctx.schedule_in_map(RECOVER_DELAY, "recover_match", &()) {
+            error!("the crashed match won't be recovered: {}", e.message());
+        }
     } else {
         save_state(ctx, &s);
     }
     sync_series(ctx);
-    // Let server.cfg / gamemode cfgs run first.
-    let _ = ctx.schedule_in_map(Duration::from_secs(2), "enter_warmup", &());
+    // Match mode on: the warmup settings again, after the map's own configs
+    // (with every other game mode's, `csrs::modes`).
+    if let Err(e) = modes::map_started(ctx, true, "enter_warmup") {
+        error!("the warmup settings won't be applied on this map: {}", e.message());
+    }
 }
 
 /// After a crash: the saved match back on its map, at its last round backup, paused.
@@ -821,12 +863,17 @@ fn recover_match(ctx: &mut Ctx) {
         s.reset(true);
         s.open = true;
         save_state(ctx, &s);
+        apply_warmup_names(ctx, &s, &c);
+        enter_warmup_cfg(ctx);
         announce(ctx, "recover_knife", &[]);
         return;
     }
     s.pause = None;
     go_live(ctx, &mut s, &c, false);
-    let _ = ctx.schedule_in_map(Duration::from_secs(4), "recover_restore", &s.id);
+    // The backup loads after go_live's restart, which would wipe it.
+    if let Err(e) = ctx.schedule_in_map(after_restart(&c), "recover_restore", &s.id) {
+        error!("the recovered match won't go back to its last round: {}", e.message());
+    }
 }
 
 #[handler]
@@ -851,10 +898,11 @@ fn recover_restore(ctx: &mut Ctx, id: String) {
     }
 }
 
+/// Match mode's warmup settings again after a map start (`csrs::modes`).
 #[handler]
 fn enter_warmup(ctx: &mut Ctx) {
     let s = load_state(ctx);
-    if s.phase == Phase::Warmup {
+    if modes::reapplying(ctx) && s.phase == Phase::Warmup {
         let c = config(ctx);
         apply_warmup_names(ctx, &s, &c);
         enter_warmup_cfg(ctx);
@@ -864,7 +912,7 @@ fn enter_warmup(ctx: &mut Ctx) {
 #[on_player_disconnect]
 fn on_disconnect(ctx: &mut Ctx, player: Player) {
     let mut s = load_state(ctx);
-    if s.set_ready(ready_key(player), false) {
+    if s.set_ready(stable_key(player), false) {
         save_state(ctx, &s);
     }
 }
@@ -885,9 +933,9 @@ fn reminder(ctx: &mut Ctx) {
             if veto::auto_ready(ctx) {
                 let coaches = coach::load(ctx);
                 let mut st = load_state(ctx);
-                for p in ctx.players().filter(|p| !p.is_bot() && matches!(side_of(*p), TEAM_CT | TEAM_T)) {
-                    if coaches.team_of(ready_key(p)).is_none() {
-                        st.set_ready(ready_key(p), true);
+                for p in ctx.players().filter(|p| !p.is_bot() && p.side().is_some()) {
+                    if coaches.team_of(stable_key(p)).is_none() {
+                        st.set_ready(stable_key(p), true);
                     }
                 }
                 save_state(ctx, &st);
@@ -908,9 +956,8 @@ fn reminder(ctx: &mut Ctx) {
             if load_state(ctx).phase != Phase::Warmup {
                 return;
             }
-            // Stay quiet until a ready-up is really going on (not for one player
-            // alone, not while people practice).
-            if !ready_up_on(ctx, &s, &r) {
+            // Stay quiet until a ready-up is really going on.
+            if !s.ready_up() {
                 return;
             }
             let c = config(ctx);
@@ -950,14 +997,14 @@ fn reminder(ctx: &mut Ctx) {
 #[event_pre]
 fn knife_round_end(ctx: &mut Ctx, ev: events::EventRoundEnd) -> HookResult {
     let mut s = load_state(ctx);
-    if s.phase != Phase::Knife || ev.reason() == logic::REASON_GAME_COMMENCING || game::in_warmup(ctx) {
+    if s.phase != Phase::Knife || ev.reason() == round_end::GAME_COMMENCING || gamerules::in_warmup(ctx) {
         return HookResult::Continue;
     }
     let ((ct_alive, ct_hp), (t_alive, t_hp)) = game::alive_stats(ctx);
     let winner = logic::knife_winner(ct_alive, ct_hp, t_alive, t_hp, game::coin());
-    info!("knife over: CT {ct_alive} alive / {ct_hp} hp, T {t_alive} alive / {t_hp} hp -> winner side {winner}");
-    ev.set_winner(i32::from(winner));
-    ev.set_reason(logic::knife_reason(winner));
+    info!("knife over: CT {ct_alive} alive / {ct_hp} hp, T {t_alive} alive / {t_hp} hp -> winner {}", winner.short());
+    ev.set_winner(i32::from(winner.team_num()));
+    ev.set_reason(round_end::win_of(winner));
     s.knife_done(winner);
     let c = config(ctx);
     if c.side_choice_timeout_secs > 0
@@ -966,7 +1013,9 @@ fn knife_round_end(ctx: &mut Ctx, ev: events::EventRoundEnd) -> HookResult {
         s.side_timer = Some(id.0);
     }
     save_state(ctx, &s);
-    let _ = ctx.post("after_knife", &s.id);
+    if let Err(e) = ctx.post("after_knife", &s.id) {
+        error!("the knife winners won't be asked for a side: {}", e.message());
+    }
     HookResult::Changed
 }
 
@@ -983,8 +1032,8 @@ fn after_knife(ctx: &mut Ctx, id: String) -> Result<()> {
     announce(ctx, if c.side_choice_timeout_secs > 0 { "knife_won" } else { "knife_won_no_limit" }, &[("team", &team), ("seconds", &secs)]);
     // The winners choose: two big tiles on the UI kit (stay on your side's
     // emblem, switch on the other's), a quick chat menu without it (!1 / !2).
-    for p in ctx.players().filter(|p| !p.is_bot() && side_of(*p) == s.knife_winner) {
-        if let (true, Some(here)) = (csrs::ui::enabled(p), csrs::teams::side_of(p)) {
+    for p in ctx.players().filter(|p| !p.is_bot() && p.side().is_some() && p.side() == s.knife_winner_side()) {
+        if let (true, Some(here)) = (csrs::ui::enabled(p), p.side()) {
             let mut pr = csrs::ui::Prompt::new(ctx.t(Some(p), "menu_side_title", &[]))
                 .team(here)
                 .accent(csrs::ui::Accent::Gold)
@@ -999,14 +1048,20 @@ fn after_knife(ctx: &mut Ctx, id: String) -> Result<()> {
         let menu = Menu::new(ctx.t(Some(p), "menu_side_title", &[]))
             .item(ctx.t(Some(p), "menu_stay", &[]), "side_menu", &false)?
             .item(ctx.t(Some(p), "menu_switch", &[]), "side_menu", &true)?;
-        let _ = menu.show(p);
+        if let Err(e) = menu.show(p) {
+            warn!("side menu for {}: {}", p.name(), e.message());
+        }
     }
     Ok(())
 }
 
+/// A knife winner's click on the side prompt or menu: the `stay` / `switch` action.
 #[handler]
 fn side_menu(ctx: &mut Ctx, switch: bool) {
-    let out = quietly(|| do_side(ctx, switch));
+    let out = {
+        let _quiet = Quiet::new();
+        csrs::action::run_action(ctx, if switch { "switch" } else { "stay" }, &[])
+    };
     if let Some(p) = ctx.caller().player()
         && !out.message().is_empty()
     {
@@ -1062,9 +1117,9 @@ fn on_match_end(ctx: &mut Ctx, _ev: events::EventCsWinPanelMatch) -> Result<()> 
         label: veto::label(ctx).unwrap_or_default(),
     };
     let c = config(ctx);
-    let mut history: Vec<MatchRecord> = ctx.store().get(HISTORY_KEY).unwrap_or_default();
-    logic::push_history(&mut history, rec.clone(), c.history_size);
-    ctx.store().set(HISTORY_KEY, &history)?;
+    if let Err(e) = ctx.store().update(HISTORY_KEY, |history: &mut Vec<MatchRecord>| logic::push_history(history, rec.clone(), c.history_size)) {
+        error!("could not save the match history: {}", e.message());
+    }
 
     let (a, b) = (score1.to_string(), score2.to_string());
     announce(ctx, "end_summary", &[("team1", &rec.team1), ("score1", &a), ("score2", &b), ("team2", &rec.team2), ("map", &rec.map)]);
@@ -1075,7 +1130,7 @@ fn on_match_end(ctx: &mut Ctx, _ev: events::EventCsWinPanelMatch) -> Result<()> 
 
     // Keep the match on screen long enough for GOTV to finish (Get5 rule).
     let tv_delay = game::tv_delay(ctx);
-    let mut restart = game::convar_num(ctx, "mp_match_restart_delay").unwrap_or(25.0).max(0.0) as u64;
+    let mut restart = ctx.convar_as::<f64>("mp_match_restart_delay").unwrap_or(25.0).max(0.0) as u64;
     if s.demo.is_some() {
         let required = tv_delay + 15 + if tv_delay > 0 { 10 } else { 0 };
         if required > restart {
@@ -1125,39 +1180,46 @@ fn after_match(ctx: &mut Ctx, id: String) {
 }
 
 // ---------------------------------------------------------------------------
-// Results of actions (declared in actions.rs)
+// Results of actions
 // ---------------------------------------------------------------------------
 
-/// Set while a dot command or a chat-menu / board click runs an action: the
-/// player already sees the announcements in chat, so they aren't echoed back.
-static QUIET_ECHO: AtomicBool = AtomicBool::new(false);
-
-/// Runs `f` without echoing announcements back to the caller.
-fn quietly<R>(f: impl FnOnce() -> R) -> R {
-    QUIET_ECHO.store(true, Ordering::Relaxed);
-    let r = f();
-    QUIET_ECHO.store(false, Ordering::Relaxed);
-    r
+thread_local! {
+    static QUIET: Cell<bool> = const { Cell::new(false) };
 }
 
-/// True while `quietly` runs (a dot command or a click on our own menus / board).
+/// While alive, an action's announcements aren't echoed back to the caller as
+/// its result: a dot command or a click on the plugin's own menus prints the
+/// result in chat, where the player already sees the announcement. A scoped
+/// flag because those callers reach the action through
+/// `csrs::action::run_action` (for its permission checks), which hands the
+/// action nothing but its arguments.
+struct Quiet(bool);
+
+impl Quiet {
+    fn new() -> Quiet {
+        Quiet(QUIET.with(|q| q.replace(true)))
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        QUIET.with(|q| q.set(self.0));
+    }
+}
+
+/// A [`Quiet`] is alive.
 fn echo_quiet() -> bool {
-    QUIET_ECHO.load(Ordering::Relaxed)
-}
-
-/// A translated line in the caller's language.
-fn text(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> String {
-    ctx.t(ctx.caller().player(), key, args)
+    QUIET.with(Cell::get)
 }
 
 /// Failed: the translated reason for the caller.
 fn fail(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> Outcome {
-    Outcome::err(text(ctx, key, args))
+    Outcome::err(ctx.tr(key, args))
 }
 
 /// Done: a translated line only the caller gets.
 fn done(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> Outcome {
-    Outcome::ok(text(ctx, key, args))
+    Outcome::ok(ctx.tr(key, args))
 }
 
 /// Done, and everyone was told in chat: the caller gets the same line as the
@@ -1167,7 +1229,7 @@ fn echo_text(ctx: &Ctx, line: String) -> Outcome {
 }
 
 fn echo(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> Outcome {
-    echo_text(ctx, text(ctx, key, args))
+    echo_text(ctx, ctx.tr(key, args))
 }
 
 /// Announces to everyone and echoes it to the caller.
@@ -1177,432 +1239,7 @@ fn announced(ctx: &Ctx, key: &str, args: &[(&str, &str)]) -> Outcome {
 }
 
 // ---------------------------------------------------------------------------
-// Player actions
-// ---------------------------------------------------------------------------
-
-/// Why nobody can ready up right now (None: they can).
-fn ready_closed(ctx: &Ctx, s: &MatchState) -> Option<Outcome> {
-    if s.phase != Phase::Warmup {
-        Some(fail(ctx, "ready_unavailable", &[]))
-    } else if practice_active(ctx) {
-        Some(fail(ctx, "ready_practice", &[]))
-    } else if !s.open {
-        Some(fail(ctx, "match_off", &[]))
-    } else {
-        None
-    }
-}
-
-fn do_ready(ctx: &Ctx, p: Player) -> Outcome {
-    let mut s = load_state(ctx);
-    if let Some(no) = ready_closed(ctx, &s) {
-        return no;
-    }
-    let side = side_of(p);
-    if side != TEAM_CT && side != TEAM_T {
-        return fail(ctx, "ready_no_team", &[]);
-    }
-    if coach::is_coach(ctx, p) {
-        return fail(ctx, "coach_no_ready", &[]);
-    }
-    if !s.set_ready(ready_key(p), true) {
-        return fail(ctx, "ready_already", &[]);
-    }
-    save_state(ctx, &s);
-    let r = roster(ctx, &s);
-    let (ready, total) = ((r.ct.1 + r.t.1).to_string(), (r.ct.0 + r.t.0).to_string());
-    announce(ctx, "ready_player_ready", &[("name", &p.name()), ("ready", &ready), ("total", &total)]);
-    check_start(ctx);
-    show_info(ctx);
-    done(ctx, "ready_marked", &[])
-}
-
-fn do_unready(ctx: &Ctx, p: Player) -> Outcome {
-    let mut s = load_state(ctx);
-    if let Some(no) = ready_closed(ctx, &s) {
-        return no;
-    }
-    if !s.set_ready(ready_key(p), false) {
-        return fail(ctx, "ready_not_ready", &[]);
-    }
-    // An unready player cancels a force-ready of their team.
-    s.forced.retain(|t| *t != side_of(p));
-    save_state(ctx, &s);
-    announce(ctx, "ready_player_unready", &[("name", &p.name())]);
-    show_info(ctx);
-    done(ctx, "ready_unmarked", &[])
-}
-
-/// `stay` / `switch`: the knife winners (or an admin who isn't playing, or the console).
-fn do_side(ctx: &Ctx, switch: bool) -> Outcome {
-    let who = ctx.caller();
-    let s = load_state(ctx);
-    if s.phase != Phase::SideChoice {
-        return fail(ctx, "knife_no_choice", &[]);
-    }
-    let allowed = match who {
-        Caller::Console => true,
-        Caller::Player(p) => side_of(p) == s.knife_winner || (is_admin(who) && side_of(p) != TEAM_CT && side_of(p) != TEAM_T),
-    };
-    if !allowed {
-        return fail(ctx, "knife_not_winner", &[("team", s.knife_winner_name())]);
-    }
-    let team = s.knife_winner_name().to_string();
-    choose_side(ctx, switch);
-    echo(ctx, if switch { "knife_switch" } else { "knife_stay" }, &[("team", &team)])
-}
-
-/// `pause` / `tech` (players); `admin`: `forcepause` (admins) or the console.
-fn do_pause(ctx: &Ctx, kind: PauseKind, admin: bool) -> Outcome {
-    let who = ctx.caller();
-    let c = config(ctx);
-    let mut s = load_state(ctx);
-    let admin_pause = who == Caller::Console || admin;
-    if s.phase != Phase::Live {
-        return fail(ctx, "pause_not_live", &[]);
-    }
-    if s.pause.is_some() {
-        return fail(ctx, "pause_already", &[]);
-    }
-    if game::is_halftime(ctx) {
-        return fail(ctx, "pause_halftime", &[]);
-    }
-    if game::is_match_over(ctx) {
-        return fail(ctx, "pause_postgame", &[]);
-    }
-    if game::timeout_active(ctx) {
-        return fail(ctx, "pause_timeout", &[]);
-    }
-    if admin_pause {
-        s.pause = Some(Pause::new(PauseKind::Admin, None));
-        save_state(ctx, &s);
-        ctx.server_command("mp_pause_match");
-        return announced(ctx, "pause_admin", &[]);
-    }
-    let Caller::Player(p) = who else { return Outcome::err("") };
-    let Some(idx) = team_index_of(ctx, &s, p) else {
-        return fail(ctx, "pause_no_team", &[]);
-    };
-    let (enabled, max, used) = match kind {
-        PauseKind::Tech => (c.tech_pauses_enabled, c.max_tech_pauses_per_team, &mut s.tech_pauses[idx]),
-        _ => (c.pauses_enabled, c.max_pauses_per_team, &mut s.pauses[idx]),
-    };
-    if !enabled {
-        return fail(ctx, if kind == PauseKind::Tech { "pause_tech_disabled" } else { "pause_disabled" }, &[]);
-    }
-    if !logic::pause_allowed(*used, max) {
-        let team = s.team_name(idx).to_string();
-        let kind_name = pause_kind_name(ctx, Some(p), kind);
-        return fail(ctx, "pause_none_left", &[("team", &team), ("kind", &kind_name)]);
-    }
-    *used += 1;
-    let count = if max == 0 { String::new() } else { format!(" ({}/{max})", *used) };
-    s.pause = Some(Pause::new(kind, Some(idx)));
-    save_state(ctx, &s);
-    ctx.server_command("mp_pause_match");
-    let team = s.team_name(idx).to_string();
-    for pl in ctx.players() {
-        let kind_name = pause_kind_name(ctx, Some(pl), kind);
-        pl.print_chat(ctx.t(Some(pl), "pause_team", &[("team", &team), ("kind", &kind_name), ("count", &count)]));
-    }
-    info!("{team} called a {kind:?} pause{count}");
-    let kind_name = pause_kind_name(ctx, Some(p), kind);
-    echo(ctx, "pause_team", &[("team", &team), ("kind", &kind_name), ("count", &count)])
-}
-
-fn unpause_now(ctx: &Ctx, s: &mut MatchState) {
-    s.pause = None;
-    save_state(ctx, s);
-    ctx.server_command("mp_unpause_match");
-}
-
-/// `unpause`: both teams must agree; `forceunpause` (admin) or the console resumes at once.
-fn do_unpause(ctx: &Ctx, force: bool) -> Outcome {
-    let who = ctx.caller();
-    let mut s = load_state(ctx);
-    if !s.is_paused() {
-        return fail(ctx, "unpause_not_paused", &[]);
-    }
-    if who == Caller::Console || force {
-        unpause_now(ctx, &mut s);
-        return announced(ctx, "unpause_admin", &[]);
-    }
-    let Caller::Player(p) = who else { return Outcome::err("") };
-    let Some(idx) = team_index_of(ctx, &s, p) else {
-        return fail(ctx, "pause_no_team", &[]);
-    };
-    let team = s.team_name(idx).to_string();
-    let other = s.team_name(1 - idx).to_string();
-    let Some(pause) = s.pause.as_mut() else { return Outcome::err("") };
-    if pause.admin_only() {
-        return fail(ctx, "unpause_admin_only", &[]);
-    }
-    if pause.unpause[idx] {
-        return fail(ctx, "unpause_already", &[("other", &other)]);
-    }
-    if pause.vote(idx) {
-        unpause_now(ctx, &mut s);
-        return announced(ctx, "unpause_resumed", &[]);
-    }
-    save_state(ctx, &s);
-    announced(ctx, "unpause_waiting", &[("team", &team), ("other", &other)])
-}
-
-// ---------------------------------------------------------------------------
-// Admin actions
-// ---------------------------------------------------------------------------
-
-/// Force-start the match (or the series veto). `force`: also stops practice
-/// mode and ignores the series map check.
-fn do_start(ctx: &Ctx, force: bool) -> Outcome {
-    let s = load_state(ctx);
-    if s.phase != Phase::Warmup {
-        return fail(ctx, "start_in_progress", &[]);
-    }
-    if !force && practice_active(ctx) {
-        return fail(ctx, "start_practice_active", &[]);
-    }
-    match veto::load(ctx).stage {
-        series::Stage::Setup => {
-            stop_practice(ctx);
-            set_match_open(ctx, true);
-            return veto::start_veto(ctx);
-        }
-        series::Stage::Veto => return fail(ctx, "veto_already", &[]),
-        _ => {}
-    }
-    if !force && let Some(map) = veto::wrong_map(ctx) {
-        return fail(ctx, "series_wrong_map", &[("map", &map)]);
-    }
-    let out = announced(ctx, "start_admin", &[]);
-    start_match(ctx);
-    out
-}
-
-/// `match`: turn match mode on (open the ready-up).
-fn do_open(ctx: &Ctx) -> Outcome {
-    let s = load_state(ctx);
-    if s.phase != Phase::Warmup {
-        return fail(ctx, "start_in_progress", &[]);
-    }
-    if s.open {
-        return fail(ctx, "match_already_on", &[]);
-    }
-    // Match mode replaces another game mode, unless that one can't be interrupted.
-    if let Err(busy) = csrs::modes::take_over(ctx, "match", "match mode starting") {
-        return fail(ctx, "mode_busy", &[("plugin", &busy)]);
-    }
-    set_match_open(ctx, true);
-    let out = announced(ctx, "match_on", &[]);
-    show_info(ctx);
-    out
-}
-
-/// Force-ready a team: "ct", "t" or "all".
-fn do_forceready(ctx: &Ctx, team: &str) -> Outcome {
-    let who = ctx.caller();
-    let mut s = load_state(ctx);
-    if let Some(no) = ready_closed(ctx, &s) {
-        return no;
-    }
-    let sides: &[u8] = match team.to_ascii_lowercase().as_str() {
-        "" | "all" | "both" => &[TEAM_CT, TEAM_T],
-        "ct" => &[TEAM_CT],
-        "t" => &[TEAM_T],
-        _ => return fail(ctx, "ready_forceready_usage", &[]),
-    };
-    for p in ctx.players().filter(|p| !p.is_bot() && sides.contains(&side_of(*p))) {
-        s.set_ready(ready_key(p), true);
-    }
-    for side in sides {
-        s.force(*side);
-    }
-    save_state(ctx, &s);
-    let team = match sides {
-        [TEAM_CT] => "CT",
-        [TEAM_T] => "T",
-        _ => "CT + T",
-    };
-    let out = announced(ctx, "ready_forced", &[("admin", &who.name()), ("team", team)]);
-    check_start(ctx);
-    out
-}
-
-fn do_endmatch(ctx: &Ctx) -> Outcome {
-    let s = load_state(ctx);
-    if s.phase == Phase::Warmup {
-        if !s.open {
-            return fail(ctx, "end_no_match", &[]);
-        }
-        // Still readying up: match mode off, and a series that hasn't started with it.
-        if matches!(veto::load(ctx).stage, series::Stage::Setup | series::Stage::Veto) {
-            veto::cancel(ctx);
-        }
-        set_match_open(ctx, false);
-        let out = announced(ctx, "match_closed", &[]);
-        show_info(ctx);
-        return out;
-    }
-    let out = announced(ctx, "end_admin", &[]);
-    reset_to_warmup(ctx, false);
-    // An admin ended it: match mode is over even in the middle of a series.
-    set_match_open(ctx, false);
-    out
-}
-
-fn do_restartmatch(ctx: &Ctx) -> Outcome {
-    let mut s = load_state(ctx);
-    if !s.in_progress() {
-        return fail(ctx, "restart_no_match", &[]);
-    }
-    // Keep each team's name with the side it is on right now.
-    let swaps = if s.phase == Phase::Live { game::swaps(ctx, game::rounds_played(ctx)) } else { 0 };
-    let t1ct = logic::team1_is_ct(s.team1_starts_ct, swaps);
-    let (ct, t) = if t1ct { (s.team1.clone(), s.team2.clone()) } else { (s.team2.clone(), s.team1.clone()) };
-    if let Some(timer) = s.side_timer {
-        ctx.cancel(TimerId(timer));
-    }
-    if s.is_paused() {
-        ctx.server_command("mp_unpause_match");
-    }
-    stop_recording(ctx);
-    s.reset(false);
-    s.open = true;
-    s.custom_names = [Some(ct), Some(t)];
-    save_state(ctx, &s);
-    let out = announced(ctx, "restart_admin", &[]);
-    start_match(ctx);
-    out
-}
-
-/// `team1` / `team2`: `idx` 0 or 1.
-fn set_team_name(ctx: &Ctx, idx: usize, raw: &str) -> Outcome {
-    let mut s = load_state(ctx);
-    let n = (idx + 1).to_string();
-    if s.phase != Phase::Warmup {
-        return fail(ctx, "team_locked", &[]);
-    }
-    let name = logic::sanitize_team_name(raw, TEAM_NAME_MAX);
-    if name.is_empty() {
-        return fail(ctx, "team_usage", &[("n", &n)]);
-    }
-    s.custom_names[idx] = Some(name.clone());
-    save_state(ctx, &s);
-    let mut ser = veto::load(ctx);
-    if matches!(ser.stage, series::Stage::Veto | series::Stage::Playing) {
-        ser.teams[idx] = name.clone();
-        veto::save(ctx, &ser);
-    }
-    let c = config(ctx);
-    apply_warmup_names(ctx, &s, &c);
-    announced(ctx, "team_set", &[("n", &n), ("name", &name)])
-}
-
-fn do_restore(ctx: &Ctx, round: u32) -> Outcome {
-    let c = config(ctx);
-    let mut s = load_state(ctx);
-    if s.phase != Phase::Live {
-        return fail(ctx, "restore_not_live", &[]);
-    }
-    if !c.backups_enabled {
-        return fail(ctx, "backups_disabled", &[]);
-    }
-    if game::is_halftime(ctx) {
-        return fail(ctx, "restore_halftime", &[]);
-    }
-    if game::is_match_over(ctx) {
-        return fail(ctx, "pause_postgame", &[]);
-    }
-    let file = logic::backup_file(&s.backup_prefix, round);
-    if let Some(dir) = game::csgo_dir(ctx)
-        && !dir.join(&file).is_file()
-    {
-        return fail(ctx, "restore_missing", &[("round", &round.to_string()), ("file", &file)]);
-    }
-    ctx.server_command(format!("mp_backup_restore_load_autopause {}", u8::from(c.pause_after_restore)));
-    ctx.server_command(format!("mp_backup_restore_load_file \"{file}\""));
-    let out = announced(ctx, "restore_done", &[("round", &round.to_string())]);
-    if c.pause_after_restore && s.pause.is_none() {
-        s.pause = Some(Pause::new(PauseKind::Restore, None));
-        ctx.server_command("mp_pause_match");
-        announce(ctx, "pause_restore", &[]);
-    }
-    save_state(ctx, &s);
-    out
-}
-
-/// The backup rounds of the running match, or the translation key saying why there are none.
-fn backup_rounds(ctx: &Ctx) -> std::result::Result<Vec<u32>, &'static str> {
-    let c = config(ctx);
-    let s = load_state(ctx);
-    if !c.backups_enabled {
-        return Err("backups_disabled");
-    }
-    if s.phase != Phase::Live || s.backup_prefix.is_empty() {
-        return Err("backups_no_match");
-    }
-    match game::list_backups(ctx, &s.backup_prefix) {
-        None => Err("backups_no_dir"),
-        Some(rounds) if rounds.is_empty() => Err("backups_none"),
-        Some(rounds) => Ok(rounds),
-    }
-}
-
-/// `matchset <knife|players|minready|reset> [value]` (warmup, admins).
-fn do_matchset(ctx: &Ctx, setting: &str, value: Option<&str>) -> Outcome {
-    if !is_admin(ctx.caller()) {
-        return fail(ctx, "no_permission", &[]);
-    }
-    if load_state(ctx).phase != Phase::Warmup {
-        return fail(ctx, "settings_locked", &[]);
-    }
-    let mut o: Overrides = ctx.kv().get(OVERRIDES_KEY).unwrap_or_default();
-    let value = value.map(|v| v.trim().to_ascii_lowercase());
-    let who = ctx.caller();
-    let (setting, shown) = match (setting.to_ascii_lowercase().as_str(), value.as_deref()) {
-        ("knife", Some(v @ ("on" | "off" | "1" | "0" | "true" | "false" | "yes" | "no"))) => {
-            let on = logic::truthy(v) || v == "yes";
-            o.knife_round = Some(on);
-            ("knife", on_off(ctx, who, on))
-        }
-        ("players", Some(v)) if v.parse::<u32>().is_ok_and(|n| (1..=32).contains(&n)) => {
-            o.players_per_team = v.parse().ok();
-            ("players", v.to_string())
-        }
-        ("minready", Some(v)) if v.parse::<u32>().is_ok_and(|n| (1..=32).contains(&n)) => {
-            o.min_players_to_ready = v.parse().ok();
-            ("minready", v.to_string())
-        }
-        ("reset", _) => {
-            ctx.kv().remove(OVERRIDES_KEY);
-            return announced(ctx, "settings_reset", &[]);
-        }
-        _ => return fail(ctx, "settings_usage", &[]),
-    };
-    if let Err(e) = ctx.kv().set(OVERRIDES_KEY, &o) {
-        error!("could not save overrides: {e:?}");
-    }
-    let out = announced(ctx, "settings_updated", &[("setting", setting), ("value", &shown)]);
-    check_start(ctx);
-    out
-}
-
-fn on_off(ctx: &Ctx, who: Caller, v: bool) -> String {
-    ctx.t(who.player(), if v { "settings_on" } else { "settings_off" }, &[])
-}
-
-fn limit(ctx: &Ctx, who: Caller, enabled: bool, max: u32) -> String {
-    if !enabled {
-        on_off(ctx, who, false)
-    } else if max == 0 {
-        ctx.t(who.player(), "settings_unlimited", &[])
-    } else {
-        max.to_string()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Exports (contract used by the `practice` plugin)
+// Exports (`ranks` and `rtv` read `state`; the game-mode convention)
 // ---------------------------------------------------------------------------
 
 /// "idle" (match mode off) | "warmup" (ready-up) | "knife" | "side_choice" | "live" | "paused" | "ended"
@@ -1611,7 +1248,6 @@ fn state(ctx: &mut Ctx, _req: ()) -> Result<String> {
     Ok(load_state(ctx).export_name().to_string())
 }
 
-/// True while a match is running: knife, side choice, live or paused.
 /// Game modes (`csrs::modes`): is match mode on (readying up, a veto or a match)?
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
@@ -1639,12 +1275,13 @@ fn mode_stop(ctx: &mut Ctx, _reason: String) -> Result<bool> {
             veto::cancel(ctx);
         }
         set_match_open(ctx, false);
-        announced(ctx, "match_closed", &[]);
+        announce(ctx, "match_closed", &[]);
         show_info(ctx);
     }
     Ok(true)
 }
 
+/// True while a match is running: knife, side choice, live or paused.
 #[export]
 fn is_live(ctx: &mut Ctx, _req: ()) -> Result<bool> {
     Ok(load_state(ctx).in_progress())
@@ -1652,115 +1289,166 @@ fn is_live(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use csrs::testing::TestServer;
 
-    const EN: &str = include_str!("lang/en.toml");
-    const PT: &str = include_str!("lang/pt.toml");
-    const SOURCES: [&str; 4] = [include_str!("plugin.rs"), include_str!("actions.rs"), include_str!("coach.rs"), include_str!("veto.rs")];
+    use super::*;
 
-    /// `key = "value"` lines (keys may be quoted: `"action.ready" = ...`).
-    fn entries(text: &str) -> Vec<(String, String)> {
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-                assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-                (k.trim_matches('"').to_string(), v.to_string())
-            })
-            .collect()
-    }
-
-    fn keys(text: &str) -> BTreeSet<String> {
-        entries(text).into_iter().map(|e| e.0).collect()
-    }
-
-    fn placeholders(v: &str) -> BTreeSet<String> {
-        const COLOURS: [&str; 11] = ["default", "white", "red", "green", "blue", "gold", "olive", "lime", "grey", "lightred", "yellow"];
-        v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-    }
+    /// What the plugin's text keys start with (not "live_" alone: the cfg
+    /// files start so too).
+    const KEYS: [&str; 35] = [
+        "ui_", "view_", "veto_", "series_", "settings_", "ready_", "pause_", "coach_", "knife_", "restore_", "backups_", "last_", "team_", "start_", "end_", "unpause_",
+        "phase_", "live_banner", "live_teams", "live_score", "live_demo", "menu_", "side_ct", "side_t", "restart_", "skipveto_", "match_off", "match_on", "match_already_on", "match_other_mode", "match_closed", "recover_", "recovered", "mode_busy", "force_bad",
+    ];
 
     #[test]
-    fn translations_match() {
-        let (en, pt) = (entries(EN), entries(PT));
-        assert_eq!(keys(EN), keys(PT));
-        assert_eq!(keys(EN).len(), en.len(), "duplicate keys (en)");
-        assert_eq!(keys(PT).len(), pt.len(), "duplicate keys (pt)");
-        for (k, v) in &en {
-            let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-            assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-        }
+    fn translations() {
+        let t = TestServer::start();
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &KEYS);
+        // Keys made from names.
+        let stages = ["off", "setup", "veto", "playing", "finished"].map(|s| format!("series_stage_{s}"));
+        let missing = csrs::testing::lang::Lang::of(&t).missing(stages.iter().map(String::as_str));
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
-    /// Every message key the code uses exists in English.
+    /// The veto commands must not take the admin plugin's `ban` / `pick`.
     #[test]
-    fn keys_used_exist() {
-        let en = keys(EN);
-        let prefixes = [
-            "ui_", "view_", "veto_", "series_", "settings_", "ready_", "pause_", "coach_", "knife_", "restore_", "backups_", "last_", "team_", "start_", "end_",
-            "unpause_", "phase_", "live_", "menu_", "side_", "restart_", "skipveto_", "no_",
-        ];
-        // Handler / timer / cfg names that look like keys.
-        let not_keys = ["coach_kill", "coach_setup", "live_wingman", "series_change_map", "series_current_map_ready", "side_choice", "side_choice_timeout", "side_menu", "veto_after_step", "veto_board", "veto_menu", "restore_presets", "veto_board_again"];
-        let mut missing = BTreeSet::new();
-        for src in SOURCES {
-            for lit in src.split('"').skip(1).step_by(2) {
-                let looks_like_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
-                if looks_like_key && !lit.ends_with('_') && !en.contains(lit) && !not_keys.contains(&lit) {
-                    missing.insert(lit.to_string());
-                }
-            }
-        }
-        assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
+    fn veto_actions_have_their_own_names() {
+        let t = TestServer::start();
+        let exists = |a: &str| t.run(|ctx| csrs::action::spec(ctx, a).is_some());
+        assert!(exists("vban") && !exists("ban") && !exists("pick"));
     }
 
-    /// Every action has a translated title and summary (and confirmation and
-    /// parameter names where it has them), so the UI never mixes languages.
+    /// Match mode off, a map start runs nothing of a match (the other game
+    /// modes' settings stay); on, its warmup settings come back after the map's own.
     #[test]
-    fn actions_are_translated() {
-        let src = include_str!("actions.rs");
-        let (en, pt) = (keys(EN), keys(PT));
-        let mut names = Vec::new();
-        for part in src.split("\n#[").skip(1).filter(|p| p.starts_with("action(") || p.starts_with("view(")) {
-            let attr = &part[..part.find(")]\n").unwrap()];
-            let sig = &part[part.find("\nfn ").unwrap() + 4..];
-            let name = &sig[..sig.find('(').unwrap()];
-            let params = &sig[sig.find('(').unwrap() + 1..sig.find(") ->").unwrap()];
-            let mut want = vec![format!("action.{name}"), format!("action.{name}.summary")];
-            if let Some(g) = attr.split("group = \"").nth(1).and_then(|r| r.split('"').next()) {
-                want.push(format!("group.{g}"));
-            }
-            if attr.contains("confirm =") {
-                want.push(format!("action.{name}.confirm"));
-            }
-            // Parameter names: `ident:` at the top level of the list, after `ctx`.
-            let mut depth = 0;
-            let mut cur = String::new();
-            let mut list = Vec::new();
-            for c in params.chars() {
-                match c {
-                    '(' | '[' | '<' => depth += 1,
-                    ')' | ']' | '>' => depth -= 1,
-                    ',' if depth == 0 => list.push(std::mem::take(&mut cur)),
-                    _ => {}
-                }
-                if !(c == ',' && depth == 0) {
-                    cur.push(c);
-                }
-            }
-            list.push(cur);
-            for p in list.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).skip(1) {
-                let p = p.rsplit(']').next().unwrap().trim();
-                let ident = p.split(':').next().unwrap().trim();
-                want.push(format!("action.{name}.{ident}"));
-            }
-            for k in want {
-                assert!(en.contains(&k) && pt.contains(&k), "missing translation {k}");
-            }
-            names.push(name.to_string());
-        }
-        assert!(names.len() >= 30, "found only {names:?}");
-        // The veto commands must not take the admin plugin's `ban` / `pick`.
-        assert!(names.contains(&"vban".to_string()) && !names.contains(&"ban".to_string()));
+    fn warmup_settings_only_in_match_mode() {
+        let t = TestServer::start();
+        t.change_map("de_inferno");
+        t.advance(modes::REAPPLY_DELAY.as_secs_f32() + 1.0);
+        assert!(!t.server_commands().iter().any(|c| c == "mp_warmup_start"), "{:?}", t.server_commands());
+        assert!(t.console_action("matchmode", &[]).ok);
+        assert!(t.server_commands().iter().any(|c| c == "mp_warmup_start"), "match mode starts the warmup");
+        let before = t.server_commands().len();
+        t.change_map("de_nuke");
+        t.advance(modes::REAPPLY_DELAY.as_secs_f32() - 0.5);
+        assert!(!t.server_commands()[before..].iter().any(|c| c == "mp_warmup_start"), "the map's own configs first");
+        t.advance(1.0);
+        assert!(t.server_commands()[before..].iter().any(|c| c == "mp_warmup_start"));
+        assert!(t.run(|ctx| modes::is_on(ctx)));
+    }
+
+    /// A running match holds planned restarts and is kept for a crash; both
+    /// end with it.
+    #[test]
+    fn a_running_match_is_kept_and_holds_restarts() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        assert!(t.console_action("matchmode", &[]).ok);
+        t.command(p, "say .unready");
+        assert!(t.holds().is_empty(), "readying up holds nothing");
+        assert!(t.run(|ctx| ctx.store().get::<MatchState>(SAVED_KEY)).is_none());
+        let out = t.console_action("start", &[]);
+        assert!(out.ok, "{}", out.message);
+        assert_eq!(t.holds().len(), 1, "{:?}", t.holds());
+        assert!(t.run(|ctx| ctx.store().get::<MatchState>(SAVED_KEY)).is_some_and(|m| m.in_progress()));
+        assert!(t.console_action("endmatch", &[]).ok);
+        assert!(t.holds().is_empty());
+        assert!(t.run(|ctx| ctx.store().get::<MatchState>(SAVED_KEY)).is_none());
+    }
+
+    /// A history another version stored in a shape this one can't read is
+    /// kept, and the match still ends.
+    #[test]
+    fn an_unreadable_history_is_never_saved_over() {
+        let t = TestServer::start();
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "knife_round"), "0");
+        t.run(|ctx| ctx.store().set(HISTORY_KEY, "old history").unwrap());
+        t.player("Ana");
+        assert!(t.console_action("matchmode", &[]).ok);
+        assert!(t.console_action("start", &[]).ok);
+        assert_eq!(t.run(|ctx| load_state(ctx).phase), Phase::Live);
+        t.event("cs_win_panel_match", &[]);
+        assert_eq!(t.run(|ctx| load_state(ctx).phase), Phase::Ended);
+        assert_eq!(t.run(|ctx| ctx.store().get::<String>(HISTORY_KEY)).as_deref(), Some("old history"));
+    }
+
+    /// Dot commands run the actions, with the actions' own checks.
+    #[test]
+    fn dot_commands_run_actions() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        assert!(t.console_action("matchmode", &[]).ok);
+        let out = t.command(p, "say .ready");
+        let no_team = colors::strip(&t.run(|ctx| ctx.t(Some(p), "ready_no_team", &[])));
+        assert!(out.iter().any(|l| l.ends_with(&no_team)), "{out:?}");
+        let out = t.command(p, "say .fp");
+        assert!(out.iter().any(|l| l.contains("match.admin")), "admins only: {out:?}");
+        t.op(p);
+        let out = t.command(p, "say .fp");
+        let not_live = colors::strip(&t.run(|ctx| ctx.t(Some(p), "pause_not_live", &[])));
+        assert!(out.iter().any(|l| l.ends_with(&not_live)), "{out:?}");
+    }
+
+    /// Everything the match's cfg files set, the exit file sets back.
+    #[test]
+    fn the_exit_cfg_undoes_the_match_cfgs() {
+        let enter = [include_str!("cfg/warmup.cfg"), include_str!("cfg/knife.cfg"), include_str!("cfg/live.cfg"), include_str!("cfg/live_wingman.cfg")];
+        let left = csrs::cfgfile::not_restored(&enter, include_str!("cfg/match_exit.cfg"), &["mp_restartgame"]);
+        assert!(left.is_empty(), "cfg/match_exit.cfg doesn't set back {left:?}");
+    }
+
+    /// Match mode off, the warmup's endless pause doesn't stay.
+    #[test]
+    fn ending_match_mode_runs_the_exit_cfg() {
+        let t = TestServer::start();
+        t.change_map("de_inferno");
+        assert!(t.console_action("matchmode", &[]).ok);
+        let before = t.server_commands().len();
+        assert!(t.console_action("endmatch", &[]).ok);
+        assert!(t.server_commands()[before..].iter().any(|c| c == "mp_warmup_pausetimer 0"), "{:?}", &t.server_commands()[before..]);
+    }
+
+    /// `!start force` ends other modes, but doesn't go live beside a busy one.
+    #[test]
+    fn force_start_refuses_beside_a_busy_mode() {
+        let t = TestServer::start();
+        t.change_map("de_inferno");
+        t.mock_export("executes", csrs::modes::ACTIVE, |_: ()| true);
+        t.mock_export("executes", csrs::modes::BUSY, |_: ()| true);
+        t.mock_export("executes", csrs::modes::STOP, |_: String| false);
+        assert!(!t.console_action("start", &[]).ok, "another mode is on");
+        let out = t.console_action("start", &["force"]);
+        assert!(!out.ok, "{}", out.message);
+        assert_eq!(t.run(|ctx| load_state(ctx).phase), Phase::Warmup);
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
+    }
+
+    /// The live team names are set again after the countdown's restart, not during it.
+    #[test]
+    fn live_names_come_back_after_the_restart() {
+        let t = TestServer::start();
+        t.change_map("de_inferno");
+        assert!(t.console_action("matchset", &["knife", "off"]).ok);
+        assert!(t.console_action("matchmode", &[]).ok);
+        assert!(t.console_action("start", &["force"]).ok);
+        assert!(t.server_commands().iter().any(|c| c == "mp_restartgame 5"), "{:?}", t.server_commands());
+        let before = t.server_commands().len();
+        let names = |from: usize| t.server_commands()[from..].iter().filter(|c| c.starts_with("mp_teamname_1")).count();
+        t.advance(4.5);
+        assert_eq!(names(before), 0, "still counting down");
+        t.advance(2.0);
+        assert_eq!(names(before), 1);
+    }
+
+    /// The settings page only shows them.
+    #[test]
+    fn match_settings_view_changes_nothing() {
+        let t = TestServer::start();
+        let admin = t.player("Admin");
+        t.op(admin);
+        assert!(t.action(admin, "matchsettings", &["knife", "off"]).view.is_some());
+        assert!(t.run(|ctx| config(ctx).knife_round), "still the config's");
+        assert!(t.action(admin, "matchset", &["knife", "off"]).ok);
+        assert!(!t.run(|ctx| config(ctx).knife_round));
     }
 }

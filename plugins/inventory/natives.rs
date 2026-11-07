@@ -64,7 +64,8 @@ static GIVE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 /// Player inventories by SteamID64 (rebuilt from the kv store after a hot reload).
 pub static INVENTORIES: Mutex<Option<HashMap<u64, Equipped>>> = Mutex::new(None);
-/// Allow items of the other team when the player has none for their own.
+/// The `fallback_team` setting for the detours, which run without a `Ctx` to
+/// read it: set on load and whenever the settings change.
 pub static FALLBACK_TEAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Our item views per (steamid, team, slot): (pointer, item hash).
 type ViewKey = (u64, u8, i32);
@@ -446,7 +447,8 @@ fn apply(view: CEconItemView, item: &Item, slot: i32, steamid: u64, fresh_id: bo
         view.set_item_id_low((id & 0xFFFF_FFFF) as u32);
         view.set_item_id_high((id >> 32) as u32);
     }
-    view.set_account_id((steamid & 0xFFFF_FFFF) as u32);
+    // The account id is the SteamID64's low half (`Player::account_id`).
+    view.set_account_id(steamid as u32);
     let quality = if slot == SLOT_MELEE { 3 } else if item.stattrak.is_some_and(|s| s >= 0) { 9 } else { 4 };
     view.set_entity_quality(quality);
     if let Some(name) = &item.nametag {
@@ -523,7 +525,7 @@ fn give_replacement(services: *mut c_void, name: *const c_char) -> Option<*mut c
         return None;
     }
     let controller = Pawn(Entity::from_ptr(pawn_ptr)).controller()?;
-    let player = Player::from_slot(controller.index() - 1);
+    let player = controller.player()?;
     let steamid = player.steamid();
     if steamid == 0 {
         return None;

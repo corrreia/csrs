@@ -1,11 +1,9 @@
 //! Pure series + map veto logic (BoN formats, veto sequences, side picks,
-//! series score). No game or host access: only `serde`, so it is unit-tested
-//! on its own. The plugin keeps a [`Series`] in the persistent store.
+//! series score). No game or host access, so it is unit-tested on its own.
+//! The plugin keeps a [`Series`] in the persistent store.
 
+use csrs::maps;
 use serde::{Deserialize, Serialize};
-
-/// Active Duty map pool used when the config has none.
-pub const DEFAULT_POOL: [&str; 7] = ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Format {
@@ -277,7 +275,8 @@ impl Series {
             return Err(VetoError::NotInVeto);
         }
         let mut pool = pool;
-        pool.dedup();
+        let mut seen = std::collections::HashSet::new();
+        pool.retain(|m| seen.insert(m.to_ascii_lowercase()));
         if pool.len() < self.format.maps() {
             return Err(VetoError::PoolTooSmall);
         }
@@ -490,46 +489,31 @@ impl Series {
     }
 }
 
-/// Resolves a typed map name ("mirage", "de_mirage", "MIR") against candidates.
+/// Resolves a typed map name ("mirage", "de_mirage", "Dust2") against
+/// candidates (`maps::find_in`).
 pub fn resolve_map(input: &str, candidates: &[String]) -> Result<String, VetoError> {
+    let list: Vec<maps::Map> = candidates.iter().map(|m| maps::Map::new(m)).collect();
+    if let Some(m) = maps::find_in(&list, input) {
+        return Ok(m.id.clone());
+    }
     let q = input.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return Err(VetoError::UnknownMap);
-    }
-    if let Some(m) = candidates.iter().find(|m| m.to_ascii_lowercase() == q) {
-        return Ok(m.clone());
-    }
-    let short = |m: &String| {
-        let l = m.to_ascii_lowercase();
-        l.split_once('_').map(|(_, r)| r.to_string()).unwrap_or(l)
-    };
-    if let Some(m) = candidates.iter().find(|m| short(m) == q) {
-        return Ok(m.clone());
-    }
-    let found: Vec<&String> = candidates.iter().filter(|m| m.to_ascii_lowercase().contains(&q)).collect();
-    match found.len() {
-        1 => Ok(found[0].clone()),
-        0 => Err(VetoError::UnknownMap),
-        _ => Err(VetoError::AmbiguousMap),
-    }
+    let partial = !q.is_empty() && candidates.iter().filter(|m| m.to_ascii_lowercase().contains(&q)).nth(1).is_some();
+    Err(if partial { VetoError::AmbiguousMap } else { VetoError::UnknownMap })
 }
 
-/// A map name safe for `changelevel` (letters, digits, `_`, `-`); workshop ids are digits.
-pub fn clean_map_name(s: &str) -> String {
-    s.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).collect::<String>().to_ascii_lowercase()
-}
-
-/// "de_mirage, nuke inferno" -> ["de_mirage", "nuke", "inferno"].
+/// The maps of a typed or configured list, as names safe for `changelevel`
+/// ("de_mirage, nuke inferno" -> ["de_mirage", "nuke", "inferno"]).
 pub fn parse_map_list(s: &str) -> Vec<String> {
-    s.split(|c: char| c == ',' || c.is_whitespace()).map(clean_map_name).filter(|m| !m.is_empty()).collect()
+    s.split(|c: char| c == ',' || c.is_whitespace()).map(str::trim).filter(|m| !m.is_empty()).map(maps::safe_key).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A seven-map pool (not `maps::ACTIVE_DUTY`, which follows Valve's map pool).
     fn pool() -> Vec<String> {
-        DEFAULT_POOL.iter().map(|s| s.to_string()).collect()
+        ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train"].map(String::from).to_vec()
     }
     fn teams() -> [String; 2] {
         ["A".into(), "B".into()]
@@ -632,6 +616,10 @@ mod tests {
         let r = s.start_veto("id".into(), teams(), vec!["de_a".into(), "de_b".into()], 0);
         assert_eq!(r, Err(VetoError::PoolTooSmall));
         assert_eq!(s.stage, Stage::Setup);
+        // A map listed twice counts once.
+        let mut s = Series::setup(Format::Bo3, SideMode::Standard, true);
+        let r = s.start_veto("id".into(), teams(), vec!["de_a".into(), "de_b".into(), "DE_A".into()], 0);
+        assert_eq!(r, Err(VetoError::PoolTooSmall));
     }
 
     #[test]
@@ -701,7 +689,7 @@ mod tests {
 
     #[test]
     fn map_lists() {
-        assert_eq!(parse_map_list("de_mirage, nuke;x  Inferno"), vec!["de_mirage", "nukex", "inferno"]);
+        assert_eq!(parse_map_list("de_mirage, nuke;x  Inferno"), vec!["de_mirage", "nuke_x", "inferno"]);
         assert_eq!(parse_map_list("a,,b"), vec!["a", "b"]);
         assert_eq!(SideMode::parse("KNIFE"), Some(SideMode::Knife));
     }

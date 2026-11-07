@@ -62,13 +62,23 @@ pub struct PluginInfo {
     pub version: &'static str,
     pub author: &'static str,
     pub description: &'static str,
+    /// The default of the plugin's `chat_prefix` setting (`""`: none).
+    pub chat_prefix: &'static str,
 }
+
+/// The plugin's `plugin!` declaration; `csrs::testing` reads it too.
+#[linkme::distributed_slice]
+pub static PLUGIN_INFO: [&'static PluginInfo];
 
 #[linkme::distributed_slice]
 pub static HANDLERS: [HandlerReg];
 
 #[linkme::distributed_slice]
 pub static PERMISSION_LISTS: [&'static [PermReg]];
+
+/// The plugin's Cargo.toml (`plugin!`); `csrs::testing` reads its capabilities.
+#[linkme::distributed_slice]
+pub static MANIFESTS: [&'static str];
 
 /// Every `#[derive(Config)]` type of the plugin: loaded when the plugin loads.
 #[linkme::distributed_slice]
@@ -82,13 +92,13 @@ unsafe extern "C" fn settings_export(call: *mut RawCall) -> i32 {
 #[linkme::distributed_slice(HANDLERS)]
 static SETTINGS_EXPORT_REG: HandlerReg = HandlerReg {
     kind: HandlerKind::Export,
-    name: abi::manifest::SETTINGS_EXPORT,
+    name: abi::settings::SETTINGS_EXPORT,
     permission: "",
     usage: "",
     description: "",
     func: settings_export,
     min_args: 0,
-    who: 0,
+    who: WHO_ANY,
 };
 
 unsafe extern "C" fn config_init(call: *mut RawCall) -> i32 {
@@ -109,7 +119,7 @@ static CONFIG_INIT_REG: HandlerReg = HandlerReg {
     description: "",
     func: config_init,
     min_args: 0,
-    who: 0,
+    who: WHO_ANY,
 };
 
 /// Every `#[action]` / `#[view]` of the plugin.
@@ -153,7 +163,7 @@ static ACTIONS_EXPORT_REG: HandlerReg = HandlerReg {
     description: "",
     func: actions_export,
     min_args: 0,
-    who: 0,
+    who: WHO_ANY,
 };
 
 #[linkme::distributed_slice(HANDLERS)]
@@ -165,7 +175,7 @@ static RUN_EXPORT_REG: HandlerReg = HandlerReg {
     description: "",
     func: run_export,
     min_args: 0,
-    who: 0,
+    who: WHO_ANY,
 };
 
 struct Descriptor(PluginDescriptor);
@@ -223,6 +233,8 @@ pub unsafe fn entry(host: *const HostApi, id: u32, info: &'static PluginInfo) ->
 // Handler plumbing
 // ---------------------------------------------------------------------------
 
+/// The text `RawCall::error` points at after a handler failed. It stays valid
+/// until the plugin's next failing handler; the host copies it at once.
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 
 /// Converts handler return values into a result code (`HOOK_*`) or an error.
@@ -264,7 +276,8 @@ pub fn export_reply<T: serde::Serialize, E: Into<Error>>(call: &RawCall, value: 
     Ok(HOOK_CONTINUE)
 }
 
-/// Builds handler arguments from the raw call.
+/// A handler parameter the macros make from the raw call (`Args`, `Event`, a
+/// typed event, `Entity`...).
 pub trait FromCall: Sized {
     fn from_call(call: &RawCall) -> Result<Self, Error>;
 }
@@ -273,7 +286,8 @@ impl FromCall for crate::Args {
     fn from_call(call: &RawCall) -> Result<Self, Error> {
         let argv = if call.argv.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(call.argv, call.argc) } };
         let args: Vec<String> = argv.iter().skip(1).map(|s| unsafe { s.as_str() }.to_string()).collect();
-        Ok(crate::Args { args, raw: unsafe { call.arg_string.as_str() }.to_string() })
+        let caller = (call.caller_slot >= 0).then(|| crate::Player::from_slot(call.caller_slot));
+        Ok(crate::Args { args, raw: unsafe { call.arg_string.as_str() }.to_string(), caller })
     }
 }
 
@@ -347,7 +361,6 @@ impl FromCall for crate::Player {
     }
 }
 
-/// Decodes a `#[handler]` payload.
 pub fn decode_payload<T: serde::de::DeserializeOwned>(call: &RawCall) -> Result<T, Error> {
     let bytes = unsafe { call.payload.as_slice() };
     rmp_serde::from_slice(bytes).map_err(|e| Error::msg(format!("payload decode failed: {e}")))
@@ -381,7 +394,8 @@ pub unsafe fn run_handler(call: *mut RawCall, f: impl FnOnce(&mut Ctx, &RawCall)
 // Sinks
 // ---------------------------------------------------------------------------
 
-/// A setting changed (`#[on_config_change]` runs): the next read looks again.
+/// Called first by every `#[on_config_change]` handler (csrs-macros): a
+/// setting changed, so the next read looks again.
 pub fn settings_changed() {
     crate::config::convars_changed();
 }
@@ -394,21 +408,71 @@ pub unsafe extern "C" fn sink_vec(ud: *mut c_void, data: Bytes) {
 pub fn read_string(f: impl FnOnce(Sink, *mut c_void)) -> String {
     let mut v: Vec<u8> = Vec::new();
     f(sink_vec, &mut v as *mut Vec<u8> as *mut c_void);
-    String::from_utf8(v).unwrap_or_default()
+    String::from_utf8(v).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// What `csrs_plugin_build` returns (see `csrs_abi::manifest::BUILD_SYMBOL`).
 pub fn build_info() -> Str {
     static INFO: OnceLock<String> = OnceLock::new();
-    let info = INFO.get_or_init(|| {
-        format!(
-            "sdk={}\napi={}\nrustc={}\n",
-            env!("CARGO_PKG_VERSION"),
-            csrs_abi::manifest::api_level(std::mem::size_of::<HostApi>()),
-            env!("CSRS_RUSTC")
-        )
-    });
+    let info = INFO.get_or_init(|| csrs_abi::manifest::Build::of_sdk(env!("CARGO_PKG_VERSION"), env!("CSRS_RUSTC")).text());
     Str::new(info)
+}
+
+/// Logs `message` as a warning the first time it comes up (a broken file or
+/// value is met again on every read until it is fixed).
+pub(crate) fn warn_once(message: &str) {
+    static SEEN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+    if SEEN.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).insert(message.to_string()) {
+        crate::warn!("{message}");
+    }
+}
+
+/// This plugin's key (what the host knows it by).
+pub fn plugin_key() -> String {
+    read_string(|sink, ud| unsafe { (host().plugin_key)(plugin_id(), sink, ud) })
+}
+
+/// Logs a failure the caller has no one to report to (`what`: what failed).
+pub(crate) fn warn_failed<T>(what: &str, r: crate::Result<T>) {
+    if let Err(e) = r {
+        warn_once(&format!("{what}: {}", e.message()));
+    }
+}
+
+/// The SDK calls that need a capability: `gated.rs` (also read by `csrs check`).
+macro_rules! gated {
+    ($($pattern:literal => $cap:ident $(($($host:ident),*))?, $what:literal $(, $item:expr)?;)*) => {
+        /// Every row's SDK item and host function still exist with that use.
+        #[allow(dead_code, clippy::let_underscore_untyped)]
+        fn gated_items_exist() {
+            use crate::{Ctx, Player};
+            $($(let _ = $item;)?)*
+            $($($(let _ = |a: &csrs_abi::HostApi| a.$host;)*)?)*
+        }
+
+        /// (capability, gated host function) for each function a row names.
+        #[cfg(test)]
+        const GATED_ROWS: &[(&str, &str)] = &[$($($((csrs_abi::manifest::$cap, stringify!($host)),)*)?)*];
+    };
+}
+include!("gated.rs");
+
+#[cfg(test)]
+mod gated_tests {
+    /// Every function the host refuses without a capability (each field of
+    /// `csrs_abi::manifest::Refusing`) has a row in `gated.rs` under that
+    /// capability, so `csrs check` knows about it.
+    #[test]
+    fn every_gated_host_function_has_a_row() {
+        for (cap, funcs) in csrs_abi::manifest::GATED {
+            for f in *funcs {
+                assert!(super::GATED_ROWS.contains(&(cap, f)), "no row in gated.rs names {f} ({cap})");
+            }
+        }
+        for (cap, f) in super::GATED_ROWS {
+            assert!(csrs_abi::manifest::GATED.iter().any(|(c, fs)| c == cap && fs.contains(f)), "{f} isn't gated by {cap}");
+        }
+    }
 }
 
 pub fn read_bytes(f: impl FnOnce(Sink, *mut c_void) -> bool) -> Option<Vec<u8>> {

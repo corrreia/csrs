@@ -128,11 +128,8 @@ def cmd_dump(args):
 
 def cmd_build(args):
     if args.lz4:
-        kv3.LZ4_MODE = args.lz4
-    mode = kv3.LZ4_MODE
-    if mode == "auto":
-        mode = "hc (system liblz4, like Valve)" if lz4.have_hc() else "fast (pure Python; no liblz4 found)"
-    print("LZ4 compression: %s" % mode)
+        lz4.MODE = args.lz4
+    print("LZ4 compression: %s" % lz4.mode_description())
     files = compiler.compile_addon(args.addon_dir, args.name)
     if args.out_dir:
         for rel, data in files.items():

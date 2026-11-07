@@ -50,13 +50,12 @@
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::entity::{Entity, Team, Vector};
+use crate::entity::{Entity, Vector};
+use crate::side::{Side, Team};
 use crate::files::Files;
 use crate::rng::Rng;
 use crate::schema::{CBaseEntity, CBeam, Color, EntityClass, SpawnPoint};
@@ -78,7 +77,8 @@ pub const CHEST_HEIGHT: f32 = 48.0;
 // Spots
 // ---------------------------------------------------------------------------
 
-/// Which team a spot is for. Written `t`, `ct` or `any` (any case) in files.
+/// Which side a spot is for: a [`Side`] or any. Written `t`, `ct` or `any`
+/// (any case) in files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SpotTeam {
     /// Both teams (and the default).
@@ -91,42 +91,52 @@ pub enum SpotTeam {
 }
 
 impl SpotTeam {
-    /// `t`, `ct`, `any` (also `terrorist`, `counterterrorist`, `both`, and ""
-    /// for any), in any case.
+    /// `t`, `ct` (any name of [`Side::parse`]) or `any` (also `both`, `all`
+    /// and ""), in any case.
     pub fn parse(s: &str) -> Option<SpotTeam> {
         match s.trim().to_ascii_lowercase().as_str() {
             "" | "any" | "both" | "all" => Some(SpotTeam::Any),
-            "t" | "tt" | "terrorist" | "terrorists" => Some(SpotTeam::T),
-            "ct" | "counterterrorist" | "counter-terrorist" | "counterterrorists" | "counter-terrorists" => Some(SpotTeam::Ct),
-            _ => None,
+            other => Side::parse(other).map(SpotTeam::from),
         }
     }
 
     /// `"t"`, `"ct"` or `"any"`.
     pub fn as_str(self) -> &'static str {
+        self.side().map_or("any", Side::short)
+    }
+
+    /// The side it is for (any: none).
+    pub fn side(self) -> Option<Side> {
         match self {
-            SpotTeam::Any => "any",
-            SpotTeam::T => "t",
-            SpotTeam::Ct => "ct",
+            SpotTeam::Any => None,
+            SpotTeam::T => Some(Side::T),
+            SpotTeam::Ct => Some(Side::Ct),
         }
     }
 
     /// The spot team of a game team (spectators and none: any).
     pub fn of(team: Team) -> SpotTeam {
-        match team {
-            Team::Terrorist => SpotTeam::T,
-            Team::CounterTerrorist => SpotTeam::Ct,
-            _ => SpotTeam::Any,
-        }
+        Side::of(team).into()
     }
 
     /// Whether someone of `team` may use it: its own team, or any.
     pub fn fits(self, team: Team) -> bool {
-        match self {
-            SpotTeam::Any => true,
-            SpotTeam::T => team == Team::Terrorist,
-            SpotTeam::Ct => team == Team::CounterTerrorist,
+        self.side().is_none_or(|s| s.team() == team)
+    }
+}
+
+impl From<Side> for SpotTeam {
+    fn from(side: Side) -> SpotTeam {
+        match side {
+            Side::T => SpotTeam::T,
+            Side::Ct => SpotTeam::Ct,
         }
+    }
+}
+
+impl From<Option<Side>> for SpotTeam {
+    fn from(side: Option<Side>) -> SpotTeam {
+        side.map_or(SpotTeam::Any, SpotTeam::from)
     }
 }
 
@@ -205,7 +215,6 @@ impl Spot {
         self
     }
 
-    /// The direction it faces (degrees).
     pub fn yaw(&self) -> f32 {
         self.ang.y
     }
@@ -227,13 +236,12 @@ impl Spot {
 
     /// Distance to a point, in units.
     pub fn distance(&self, to: Vector) -> f32 {
-        dist(self.pos, to)
+        self.pos.distance(to)
     }
 
     /// Squared distance to a point (cheaper, for comparisons).
     pub fn distance2(&self, to: Vector) -> f32 {
-        let (dx, dy, dz) = (self.pos.x - to.x, self.pos.y - to.y, self.pos.z - to.z);
-        dx * dx + dy * dy + dz * dz
+        self.pos.distance2(to)
     }
 }
 
@@ -340,8 +348,9 @@ impl TryFrom<RawSpot> for Spot {
 }
 
 /// Straight-line distance between two points.
+#[deprecated(note = "use `Vector::distance`")]
 pub fn dist(a: Vector, b: Vector) -> f32 {
-    Vector::new(a.x - b.x, a.y - b.y, a.z - b.z).length()
+    a.distance(b)
 }
 
 // ---------------------------------------------------------------------------
@@ -387,7 +396,7 @@ impl SpawnFile {
 
     /// The file's text, `header` as `#` comment lines at the top.
     pub fn to_toml(&self, header: &str) -> String {
-        to_toml(self, header).unwrap_or_default()
+        to_toml(self, header).expect("spots are numbers and text: always TOML")
     }
 
     /// Adds a spot with the next free id (ids are not reused while a higher
@@ -399,18 +408,15 @@ impl SpawnFile {
         id
     }
 
-    /// Removes spot `id`.
     pub fn remove(&mut self, id: u32) -> Option<Spot> {
         let i = self.spawns.iter().position(|s| s.id == id)?;
         Some(self.spawns.remove(i))
     }
 
-    /// Spot `id`.
     pub fn get(&self, id: u32) -> Option<&Spot> {
         self.spawns.iter().find(|s| s.id == id)
     }
 
-    /// Spot `id`, to change it.
     pub fn get_mut(&mut self, id: u32) -> Option<&mut Spot> {
         self.spawns.iter_mut().find(|s| s.id == id)
     }
@@ -450,114 +456,50 @@ impl SpawnFile {
         before - self.spawns.len()
     }
 
-    /// How many spots.
     pub fn len(&self) -> usize {
         self.spawns.len()
     }
 
-    /// No spots at all.
     pub fn is_empty(&self) -> bool {
         self.spawns.is_empty()
     }
 }
 
-/// `<folder>/<safe map>.toml`, relative to the plugin's data folder (folder
-/// "" = the data folder itself).
-pub fn file_name(folder: &str, map: &str) -> String {
-    let folder = folder.trim_matches('/');
-    if folder.is_empty() { format!("{}.toml", crate::maps::safe_name(map)) } else { format!("{folder}/{}.toml", crate::maps::safe_name(map)) }
-}
+pub use crate::mapfile::{delete, file_name, save, save_in_background, to_toml};
 
 /// The spots saved for `map` (an empty file if there is none). The error
 /// says what is wrong with a broken file; leave that file alone (don't save
 /// over it) so the admin's work isn't lost. A small read: fine on the game
 /// thread on map start or from an admin action, not per spawn (cache it).
 pub fn load(files: &Files, folder: &str, map: &str) -> Result<SpawnFile, String> {
-    let name = file_name(folder, map);
-    let mut f = match files.read_string(&name) {
-        Ok(None) => SpawnFile::default(),
-        Ok(Some(text)) => SpawnFile::parse(&text).map_err(|e| format!("{name}: {e}"))?,
-        Err(e) => return Err(format!("{name}: {}", e.message())),
-    };
-    f.map = map.to_string();
-    Ok(f)
+    crate::mapfile::load_as(files, folder, map).map(|mut f: SpawnFile| {
+        f.map = map.to_string();
+        f
+    })
 }
 
 /// Any serde type kept per map in the same place (`T::default()` when there
 /// is no file yet): for plugins whose map data holds spots among other
-/// things (executes' scenarios).
+/// things.
+#[deprecated(note = "implement `csrs::mapfile::MapFile` for the type (an empty `impl` reads plain TOML) and use `csrs::mapfile::load_as`")]
 pub fn load_as<T: DeserializeOwned + Default>(files: &Files, folder: &str, map: &str) -> Result<T, String> {
-    let name = file_name(folder, map);
-    match files.read_string(&name) {
-        Ok(None) => Ok(T::default()),
-        Ok(Some(text)) => toml::from_str(&text).map_err(|e| format!("{name}: {}", e.message())),
-        Err(e) => Err(format!("{name}: {}", e.message())),
+    crate::mapfile::load_as::<Plain<T>>(files, folder, map).map(|p| p.0)
+}
+
+/// Any serde type read as plain TOML.
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+struct Plain<T>(T);
+
+impl<T: DeserializeOwned + Default> crate::mapfile::MapFile for Plain<T> {}
+
+impl crate::mapfile::MapFile for SpawnFile {
+    /// Spots without an id get one; the map is the file's.
+    fn from_toml(text: &str, map: &str) -> Result<SpawnFile, String> {
+        let mut f = SpawnFile::parse(text)?;
+        f.map = map.to_string();
+        Ok(f)
     }
-}
-
-/// The TOML text of `value`, `header` as `#` comment lines at the top.
-pub fn to_toml<T: Serialize>(value: &T, header: &str) -> Result<String, String> {
-    let mut out: String = header.lines().map(|l| format!("# {l}\n")).collect();
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    out.push_str(&toml::to_string(value).map_err(|e| e.to_string())?);
-    Ok(out)
-}
-
-/// Writes `value` (a [`SpawnFile`] or any serde type) as `map`'s file now,
-/// atomically. Blocks on the disk: fine for a few dozen spots; bigger data
-/// goes through [`save_in_background`].
-pub fn save<T: Serialize>(files: &Files, folder: &str, map: &str, value: &T, header: &str) -> Result<(), String> {
-    let name = file_name(folder, map);
-    let text = to_toml(value, header)?;
-    files.write(&name, text).map_err(|e| format!("{name}: {}", e.message()))
-}
-
-/// Like [`save`], but only the serialising happens now: the file is written
-/// on a background thread. Saves of the same file land in order (a newer save
-/// wins even if an older one's thread runs later). A failed write is posted
-/// to `#[handler] fn <report>(ctx, why: String)` (`"<file>: <error>"`).
-pub fn save_in_background<T: Serialize>(ctx: &Ctx, folder: &str, map: &str, value: &T, header: &str, report: &str) -> Result<(), String> {
-    let name = file_name(folder, map);
-    let text = to_toml(value, header)?;
-    let files = ctx.files();
-    let key = files.path(&name).map(|p| p.display().to_string()).map_err(|e| format!("{name}: {}", e.message()))?;
-    let seq = begin_write(&key);
-    let poster = ctx.poster();
-    let report = report.to_string();
-    ctx.spawn(move || {
-        if let Some(Err(e)) = write_if_latest(&key, seq, || files.write(&name, text.as_bytes())) {
-            let _ = poster.post(&report, &format!("{name}: {}", e.message()));
-        }
-    });
-    Ok(())
-}
-
-/// Deletes `map`'s file. True if there was one.
-pub fn delete(files: &Files, folder: &str, map: &str) -> Result<bool, String> {
-    let name = file_name(folder, map);
-    files.remove(&name).map_err(|e| format!("{name}: {}", e.message()))
-}
-
-/// Number of the newest background save of each file (by full path).
-static LATEST: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
-/// Held while a background save writes, so two never overlap.
-static WRITING: Mutex<()> = Mutex::new(());
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Registers a save of `key` (on the game thread: a short lock, no disk).
-fn begin_write(key: &str) -> u64 {
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-    LATEST.lock().unwrap_or_else(|p| p.into_inner()).insert(key.to_string(), seq);
-    seq
-}
-
-/// Runs `write` unless a newer save of `key` was registered (None then).
-fn write_if_latest<R>(key: &str, seq: u64, write: impl FnOnce() -> R) -> Option<R> {
-    let _writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
-    let latest = LATEST.lock().unwrap_or_else(|p| p.into_inner()).get(key).copied();
-    (latest == Some(seq)).then(write)
 }
 
 // ---------------------------------------------------------------------------
@@ -635,9 +577,9 @@ pub fn pick<S: Borrow<Spot>>(spots: &[S], enemies: &[Vector], everyone: &[Vector
     let pos = |i: usize| spots[i].borrow().pos;
     let mut order: Vec<usize> = (0..spots.len()).collect();
     rng.shuffle(&mut order);
-    let free: Vec<usize> = order.iter().copied().filter(|&i| everyone.iter().all(|&o| dist(pos(i), o) >= rule.min_player_distance)).collect();
+    let free: Vec<usize> = order.iter().copied().filter(|&i| everyone.iter().all(|&o| pos(i).distance(o) >= rule.min_player_distance)).collect();
     let pool = if free.is_empty() { order } else { free };
-    let closest_enemy = |i: usize| enemies.iter().map(|&e| dist(pos(i), e)).fold(f32::INFINITY, f32::min);
+    let closest_enemy = |i: usize| enemies.iter().map(|&e| pos(i).distance(e)).fold(f32::INFINITY, f32::min);
     for &i in pool.iter().take(rule.max_attempts.max(1)) {
         if closest_enemy(i) >= rule.min_enemy_distance && !enemies.iter().any(|&e| seen(e, pos(i))) {
             return Some(i);
@@ -661,7 +603,7 @@ pub fn cluster<S: Borrow<Spot>>(spots: &[S], max_gap: f32) -> Vec<Vec<Spot>> {
     let mut parent: Vec<usize> = (0..n).collect();
     for i in 0..n {
         for j in i + 1..n {
-            if dist(spots[i].borrow().pos, spots[j].borrow().pos) <= max_gap {
+            if spots[i].borrow().pos.distance(spots[j].borrow().pos) <= max_gap {
                 let (a, b) = (root(&mut parent, i), root(&mut parent, j));
                 if a != b {
                     parent[a.max(b)] = a.min(b);
@@ -688,7 +630,7 @@ pub fn pair_clusters(a: Vec<Vec<Spot>>, b: Vec<Vec<Spot>>, max_pair: f32) -> Vec
     let mut cand: Vec<(f32, usize, usize)> = Vec::new();
     for (i, x) in ca.iter().enumerate() {
         for (j, y) in cb.iter().enumerate() {
-            let d = dist(*x, *y);
+            let d = x.distance(*y);
             if max_pair <= 0.0 || d <= max_pair {
                 cand.push((d, i, j));
             }
@@ -718,22 +660,27 @@ pub fn line_of_sight(enemy_feet: Vector, spot: Vector) -> bool {
     crate::trace::line(eye, target, crate::trace::MASK_SOLID_BRUSHONLY, None).is_some_and(|h| h.fraction >= 0.99)
 }
 
+/// The spawn entity classes that are `SpawnPoint`s (they can be disabled).
+pub const SPAWN_POINT_CLASSES: [&str; 3] = [T_CLASS, CT_CLASS, DM_CLASS];
+
 /// The map's spawn entities of `class` ([`T_CLASS`], [`CT_CLASS`],
-/// [`DM_CLASS`]...), by entity index, facing their yaw, with the team of the
-/// class. Disabled ones only if asked (arena maps disable most of theirs).
+/// [`DM_CLASS`] or any other point entity), by entity index, facing their
+/// yaw, with the team of the class. Disabled ones only if asked (arena maps
+/// disable most of theirs); entities that aren't [`SPAWN_POINT_CLASSES`]
+/// can't be disabled.
 pub fn map_spawns(ctx: &Ctx, class: &str, include_disabled: bool) -> Vec<Spot> {
     let team = match class {
         T_CLASS => SpotTeam::T,
         CT_CLASS => SpotTeam::Ct,
         _ => SpotTeam::Any,
     };
+    let spawn_point = SPAWN_POINT_CLASSES.contains(&class);
     let mut found: Vec<(i32, Spot)> = ctx
         .entities_by_class(class)
         .into_iter()
         .filter_map(|e| {
-            // SAFETY: the spawn classes are SpawnPoint entities.
-            let sp = unsafe { SpawnPoint::from_entity(e) };
-            if !include_disabled && !sp.enabled() {
+            // SAFETY: SPAWN_POINT_CLASSES are SpawnPoint entities.
+            if spawn_point && !include_disabled && !unsafe { SpawnPoint::from_entity(e) }.enabled() {
                 return None;
             }
             let pos = e.origin()?;
@@ -755,6 +702,36 @@ pub fn team_spawns(ctx: &Ctx, team: Team, include_disabled: bool) -> Vec<Spot> {
         Team::CounterTerrorist => map_spawns(ctx, CT_CLASS, include_disabled),
         _ => Vec::new(),
     }
+}
+
+/// A team's competitive spawns: the enabled ones with the lowest `priority`
+/// value (where the game puts a 5v5 team), by entity index.
+pub fn competitive_spawns(ctx: &Ctx, team: Team) -> Vec<Spot> {
+    let (class, spot_team) = match team {
+        Team::Terrorist => (T_CLASS, SpotTeam::T),
+        Team::CounterTerrorist => (CT_CLASS, SpotTeam::Ct),
+        _ => return Vec::new(),
+    };
+    let mut found: Vec<(i32, i32, Spot)> = ctx
+        .entities_by_class(class)
+        .into_iter()
+        .filter_map(|e| {
+            // SAFETY: team spawn classes are SpawnPoint entities.
+            let sp = unsafe { SpawnPoint::from_entity(e) };
+            if !sp.enabled() {
+                return None;
+            }
+            let pos = e.origin()?;
+            // SAFETY: every entity is a CBaseEntity.
+            let base = unsafe { CBaseEntity::from_entity(e) };
+            let yaw = base.body_component().and_then(|b| b.scene_node()).map(|n| n.abs_rotation().y).unwrap_or_default();
+            Some((sp.priority(), e.index(), Spot::facing(pos, yaw).with_team(spot_team)))
+        })
+        .collect();
+    let best = found.iter().map(|f| f.0).min();
+    found.retain(|f| Some(f.0) == best);
+    found.sort_by_key(|f| f.1);
+    found.into_iter().map(|f| f.2).collect()
 }
 
 /// The map's deathmatch spawns.
@@ -781,11 +758,9 @@ pub fn teleport(p: Player, s: &Spot) -> bool {
 /// How a marker looks.
 #[derive(Debug, Clone, Copy)]
 pub struct MarkerStyle {
-    /// Beam colour.
     pub color: Color,
     /// Beam height above the spot (units).
     pub height: f32,
-    /// Beam width.
     pub width: f32,
 }
 
@@ -852,7 +827,6 @@ pub fn hide_markers(handles: &[u32]) -> usize {
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Markers {
-    /// The kv key.
     pub key: &'static str,
 }
 
@@ -862,7 +836,6 @@ impl Markers {
         Markers { key }
     }
 
-    /// Whether some are shown.
     pub fn is_shown(&self, ctx: &Ctx) -> bool {
         ctx.kv().get::<Vec<u32>>(self.key).is_some_and(|h| !h.is_empty())
     }
@@ -871,7 +844,12 @@ impl Markers {
     pub fn show<S: Borrow<Spot>>(&self, ctx: &Ctx, spots: &[S], style: impl Fn(&Spot) -> MarkerStyle) -> usize {
         self.hide(ctx);
         let handles = show_markers(ctx, spots, style);
-        let _ = ctx.kv().set(self.key, &handles);
+        if let Err(e) = ctx.kv().set(self.key, &handles) {
+            // Without their handles they could never be hidden: take them down now.
+            crate::warn!("spawn markers not kept: {}", e.message());
+            hide_markers(&handles);
+            return 0;
+        }
         handles.len()
     }
 
@@ -1001,15 +979,6 @@ mod tests {
         assert_eq!(rmp_serde::from_slice::<Data>(&bytes).unwrap(), d);
     }
 
-    #[test]
-    fn map_file_names() {
-        assert_eq!(file_name("spawns", "de_dust2"), "spawns/de_dust2.toml");
-        assert_eq!(file_name("/spawns/", "workshop/123/De_X"), "spawns/de_x.toml");
-        assert_eq!(file_name("", "de_dust2"), "de_dust2.toml");
-        assert_eq!(file_name("s", ".."), "s/__.toml");
-        assert_eq!(crate::maps::safe_name(""), "unknown");
-    }
-
     fn temp_files(tag: &str) -> Files {
         let dir = std::env::temp_dir().join(format!("csrs-spawns-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1017,6 +986,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn load_and_save_files() {
         let files = temp_files("io");
         assert_eq!(load(&files, "spawns", "de_x").unwrap(), SpawnFile::new("de_x"), "no file: empty");
@@ -1030,16 +1000,6 @@ mod tests {
         assert!(delete(&files, "spawns", "workshop/1/de_x").unwrap());
         assert!(!delete(&files, "spawns", "workshop/1/de_x").unwrap());
         let _ = std::fs::remove_dir_all(files.root());
-    }
-
-    #[test]
-    fn background_saves_land_in_order() {
-        let first = begin_write("k");
-        let second = begin_write("k");
-        // The older save's thread runs last: skipped, the newer one stays.
-        assert_eq!(write_if_latest("k", second, || 2), Some(2));
-        assert_eq!(write_if_latest("k", first, || 1), None);
-        assert_eq!(write_if_latest("other", first, || 1), None, "unknown file");
     }
 
     // --- picking --------------------------------------------------------------

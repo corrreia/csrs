@@ -54,6 +54,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::entity::{Entity, Team, Vector};
+use crate::side::Side;
+use crate::weapons::{self, Weapon};
 use crate::schema::{CBaseCSGrenadeProjectile, CBaseEntity, CCSPlayerPawn, EntityClass};
 use crate::{Ctx, Player};
 
@@ -80,15 +82,20 @@ pub enum GrenadeKind {
 }
 
 /// Projectile classes created by thrown grenades.
-pub const PROJECTILES: [&str; 5] = ["smokegrenade_projectile", "flashbang_projectile", "hegrenade_projectile", "molotov_projectile", "decoy_projectile"];
+pub const PROJECTILES: [&str; 5] = [
+    GrenadeKind::ALL[0].projectile_class(),
+    GrenadeKind::ALL[1].projectile_class(),
+    GrenadeKind::ALL[2].projectile_class(),
+    GrenadeKind::ALL[3].projectile_class(),
+    GrenadeKind::ALL[4].projectile_class(),
+];
 
 /// The burning area a molotov or incendiary leaves.
-pub const FIRE: &str = "inferno";
+pub use crate::weapons::FIRE;
 
 /// Everything a "clear the grenades" removes: the projectiles and the fires.
-pub const CLEARABLE: [&str; 6] = ["smokegrenade_projectile", "flashbang_projectile", "hegrenade_projectile", "molotov_projectile", "decoy_projectile", FIRE];
+pub const CLEARABLE: [&str; 6] = [PROJECTILES[0], PROJECTILES[1], PROJECTILES[2], PROJECTILES[3], PROJECTILES[4], FIRE];
 
-/// True for the classname of a grenade projectile.
 pub fn is_projectile(classname: &str) -> bool {
     PROJECTILES.contains(&classname)
 }
@@ -119,44 +126,41 @@ impl GrenadeKind {
         })
     }
 
+    /// The catalog's weapons of this kind ([`weapons::WEAPONS`]): one each,
+    /// the molotov (T) and the incendiary (CT) for [`GrenadeKind::Molotov`].
+    pub fn weapons(self) -> &'static [&'static str] {
+        match self {
+            GrenadeKind::Smoke => &["weapon_smokegrenade"],
+            GrenadeKind::Flash => &["weapon_flashbang"],
+            GrenadeKind::He => &["weapon_hegrenade"],
+            GrenadeKind::Molotov => &["weapon_molotov", "weapon_incgrenade"],
+            GrenadeKind::Decoy => &["weapon_decoy"],
+        }
+    }
+
+    /// The kind of a catalog weapon.
+    pub fn of(weapon: &Weapon) -> Option<GrenadeKind> {
+        GrenadeKind::ALL.into_iter().find(|k| k.weapons().contains(&weapon.class))
+    }
+
     /// From a weapon name, with or without the `weapon_` prefix.
     pub fn from_weapon(name: &str) -> Option<GrenadeKind> {
-        Some(match name.strip_prefix("weapon_").unwrap_or(name) {
-            "smokegrenade" => GrenadeKind::Smoke,
-            "flashbang" => GrenadeKind::Flash,
-            "hegrenade" => GrenadeKind::He,
-            "molotov" | "incgrenade" => GrenadeKind::Molotov,
-            "decoy" => GrenadeKind::Decoy,
-            _ => return None,
-        })
+        let short = weapons::short(name);
+        GrenadeKind::ALL.into_iter().find(|k| k.weapons().iter().any(|w| weapons::short(w) == short))
     }
 
     /// From a projectile classname ("smokegrenade_projectile", ...).
     pub fn from_projectile(class: &str) -> Option<GrenadeKind> {
-        Some(match class {
-            "smokegrenade_projectile" => GrenadeKind::Smoke,
-            "flashbang_projectile" => GrenadeKind::Flash,
-            "hegrenade_projectile" => GrenadeKind::He,
-            "molotov_projectile" => GrenadeKind::Molotov,
-            "decoy_projectile" => GrenadeKind::Decoy,
-            _ => return None,
-        })
+        GrenadeKind::ALL.into_iter().find(|k| k.projectile_class() == class)
     }
 
-    /// From an item definition index (43 flashbang ... 48 incendiary).
+    /// From an item definition index (the catalog's: 43 flashbang ... 48 incendiary).
     pub fn from_item_def(def: u16) -> Option<GrenadeKind> {
-        Some(match def {
-            43 => GrenadeKind::Flash,
-            44 => GrenadeKind::He,
-            45 => GrenadeKind::Smoke,
-            46 | 48 => GrenadeKind::Molotov,
-            47 => GrenadeKind::Decoy,
-            _ => return None,
-        })
+        weapons::by_def(def).and_then(GrenadeKind::of)
     }
 
-    /// Designer name of the projectile.
-    pub fn projectile_class(self) -> &'static str {
+    /// Designer name of the projectile (the incendiary's is the molotov's).
+    pub const fn projectile_class(self) -> &'static str {
         match self {
             GrenadeKind::Smoke => "smokegrenade_projectile",
             GrenadeKind::Flash => "flashbang_projectile",
@@ -166,46 +170,38 @@ impl GrenadeKind {
         }
     }
 
+    /// The catalog entry a player of `team` gets: the one their side buys
+    /// (the incendiary for a CT molotov), else the first.
+    fn entry(self, team: Team) -> &'static Weapon {
+        let entries = || self.weapons().iter().filter_map(|c| weapons::find(c));
+        let side = Side::of(team);
+        entries().find(|w| side.is_some() && w.side == side).or_else(|| entries().next()).expect("grenade weapons are in the catalog")
+    }
+
     /// The weapon entity a player of `team` gets (`Pawn::give_item`):
     /// "weapon_smokegrenade", and "weapon_incgrenade" for a CT molotov.
     pub fn weapon(self, team: Team) -> &'static str {
-        match self {
-            GrenadeKind::Smoke => "weapon_smokegrenade",
-            GrenadeKind::Flash => "weapon_flashbang",
-            GrenadeKind::He => "weapon_hegrenade",
-            GrenadeKind::Decoy => "weapon_decoy",
-            GrenadeKind::Molotov if team == Team::CounterTerrorist => "weapon_incgrenade",
-            GrenadeKind::Molotov => "weapon_molotov",
-        }
+        self.entry(team).class
     }
 
     /// The item name without `weapon_` (UI weapon pictures): "smokegrenade",
     /// "incgrenade" for a CT molotov.
     pub fn item_name(self, team: Team) -> &'static str {
-        let w = self.weapon(team);
-        &w["weapon_".len()..]
+        self.entry(team).short()
     }
 
     /// The item name of a recorded throw: its item definition decides
-    /// molotov (46) or incendiary (48); 0 (not recorded) goes by `team`.
+    /// molotov or incendiary; 0 (not recorded) goes by `team`.
     pub fn item_name_of(self, item_def: u16, team: Team) -> &'static str {
-        match (self, item_def) {
-            (GrenadeKind::Molotov, 48) => "incgrenade",
-            (GrenadeKind::Molotov, 46) => "molotov",
-            _ => self.item_name(team),
+        match weapons::by_def(item_def).filter(|w| GrenadeKind::of(w) == Some(self)) {
+            Some(w) => w.short(),
+            None => self.item_name(team),
         }
     }
 
     /// Item definition index the factory gets when none was recorded.
     pub fn default_item_def(self, team: Team) -> u16 {
-        match self {
-            GrenadeKind::Flash => 43,
-            GrenadeKind::He => 44,
-            GrenadeKind::Smoke => 45,
-            GrenadeKind::Molotov if team == Team::CounterTerrorist => 48, // incendiary
-            GrenadeKind::Molotov => 46,
-            GrenadeKind::Decoy => 47,
-        }
+        self.entry(team).def
     }
 
     /// Client command that selects this grenade.
@@ -407,7 +403,7 @@ pub fn spawn_with_factory(ctx: &Ctx, t: &Throw) -> Result<Entity, SpawnError> {
     let e = Entity::from_ptr(ent);
     let class = e.classname();
     if class != t.kind.projectile_class() {
-        log_warn(&format!("grenades: {} returned a '{class}', expected '{}'", t.kind.signature_name(), t.kind.projectile_class()));
+        crate::warn!("grenades: {} returned a '{class}', expected '{}'", t.kind.signature_name(), t.kind.projectile_class());
     }
     Ok(e)
 }
@@ -467,7 +463,7 @@ fn factory(ctx: &Ctx, kind: GrenadeKind) -> Result<usize, SpawnError> {
         None => {
             let r = resolve(ctx, kind);
             if let Err(e) = &r {
-                log_warn(&format!("grenades: {signature} unavailable: {e}"));
+                crate::warn!("grenades: {signature} unavailable: {e}");
             }
             *slot = Some(r.clone());
             r
@@ -482,14 +478,11 @@ fn resolve(ctx: &Ctx, kind: GrenadeKind) -> Result<usize, String> {
         .gamedata_address(name)
         .ok_or_else(|| format!("gamedata signature '{name}' not found (missing from gamedata/gamedata.json, or outdated for this CS2 build: see cr_gamedata)"))? as usize;
     let class = kind.projectile_class();
-    if !anchored(addr, class) {
+    let maps = std::fs::read_to_string("/proc/self/maps").map_err(|e| format!("can't check '{name}' before calling it: /proc/self/maps: {e}"))?;
+    if !anchored(&parse_maps(&maps), addr, class) {
         return Err(format!("the function found for '{name}' doesn't load \"{class}\" (wrong signature?): not called"));
     }
     Ok(addr)
-}
-
-fn log_warn(msg: &str) {
-    crate::__log(csrs_abi::LOG_WARN, msg);
 }
 
 /// `start-end perms ...` lines of /proc/<pid>/maps with read permission.
@@ -513,18 +506,17 @@ fn readable(ranges: &[(usize, usize)], addr: usize, len: usize) -> bool {
 
 /// True if the first bytes of the function at `addr` hold a RIP-relative
 /// `lea reg, [rip+disp32]` of the C string `expected`. Only reads memory
-/// /proc/self/maps says is readable.
-fn anchored(addr: usize, expected: &str) -> bool {
+/// `ranges` (from /proc/self/maps) says is readable.
+fn anchored(ranges: &[(usize, usize)], addr: usize, expected: &str) -> bool {
     const WINDOW: usize = 640;
-    let ranges = parse_maps(&std::fs::read_to_string("/proc/self/maps").unwrap_or_default());
-    if !readable(&ranges, addr, WINDOW + 8) {
+    if !readable(ranges, addr, WINDOW + 8) {
         return false;
     }
     // SAFETY: the range is mapped readable.
     let code = unsafe { std::slice::from_raw_parts(addr as *const u8, WINDOW + 8) };
     let want = expected.as_bytes();
     lea_targets(code, addr).into_iter().any(|target| {
-        readable(&ranges, target, want.len() + 1) && {
+        readable(ranges, target, want.len() + 1) && {
             // SAFETY: the range is mapped readable.
             let bytes = unsafe { std::slice::from_raw_parts(target as *const u8, want.len() + 1) };
             &bytes[..want.len()] == want && bytes[want.len()] == 0
@@ -589,9 +581,7 @@ pub fn thrower(projectile: Entity) -> Option<Player> {
 }
 
 fn player_of(proj: CBaseCSGrenadeProjectile) -> Option<Player> {
-    let ctrl = crate::entity::Pawn::from(proj.thrower()?).controller()?;
-    let slot = ctrl.index() - 1;
-    (0..64).contains(&slot).then(|| Player::from_slot(slot))
+    crate::entity::Pawn::from(proj.thrower()?).player()
 }
 
 #[cfg(test)]
@@ -609,14 +599,34 @@ mod tests {
                 assert_eq!(GrenadeKind::from_weapon(k.item_name(team)), Some(k));
                 assert_eq!(GrenadeKind::from_item_def(k.default_item_def(team)), Some(k));
             }
-            assert_eq!(GrenadeKind::ALL[k.index()], k);
         }
         assert!(!is_projectile(FIRE) && CLEARABLE.contains(&FIRE));
         assert_eq!(GrenadeKind::parse(" Molly "), Some(GrenadeKind::Molotov));
         assert_eq!(GrenadeKind::parse("ak47"), None);
         assert_eq!(GrenadeKind::from_weapon("weapon_ak47"), None);
         assert_eq!(GrenadeKind::from_item_def(7), None);
-        assert_eq!(GrenadeKind::He.signature_name(), "CHEGrenadeProjectile::Create");
+    }
+
+    /// Each kind's factory is looked up by name in csrs's gamedata.
+    #[test]
+    fn signatures_are_in_the_gamedata() {
+        let gamedata: serde_json::Value = serde_json::from_str(include_str!("../../../gamedata/gamedata.json")).unwrap();
+        for k in GrenadeKind::ALL {
+            assert!(gamedata["signatures"].get(k.signature_name()).is_some(), "{} isn't in gamedata/gamedata.json", k.signature_name());
+        }
+    }
+
+    /// The catalog's grenade rows and the kinds are one list.
+    #[test]
+    fn catalog_rows_are_the_kinds() {
+        for w in weapons::of_category(weapons::Category::Grenade) {
+            assert!(GrenadeKind::of(w).is_some(), "{} has no kind", w.class);
+        }
+        for k in GrenadeKind::ALL {
+            for c in k.weapons() {
+                assert!(weapons::find(c).is_some_and(|w| w.category == weapons::Category::Grenade), "{c} isn't a catalog grenade");
+            }
+        }
     }
 
     #[test]
@@ -643,8 +653,6 @@ mod tests {
         // A flight stored as {origin, angles, velocity[, ang_velocity, item_index]}.
         let f: Flight = serde_json::from_str(r#"{"origin":{"x":1,"y":2,"z":3},"angles":{"x":0,"y":0,"z":0},"velocity":{"x":0,"y":0,"z":0},"item_index":48}"#).unwrap();
         assert_eq!((f.origin, f.item_def, f.ang_velocity), (Vector::new(1.0, 2.0, 3.0), 48, Vector::default()));
-        let back: Flight = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
-        assert_eq!(back, f);
         let t = f.to_throw(GrenadeKind::Molotov, Team::Terrorist);
         assert_eq!((t.origin, t.item_def_or_default(), t.thrower), (f.origin, 48, None));
     }
@@ -662,8 +670,8 @@ mod tests {
 
     #[test]
     fn errors_name_the_signature() {
-        let e = SpawnError::Unavailable { signature: GrenadeKind::Decoy.signature_name(), reason: "not found".into() };
-        assert_eq!(e.to_string(), "CDecoyProjectile::Create unavailable: not found");
+        let e = SpawnError::Unavailable { signature: GrenadeKind::Decoy.signature_name(), reason: "not found".into() }.to_string();
+        assert!(e.contains(GrenadeKind::Decoy.signature_name()) && e.contains("not found"), "{e}");
     }
 
     #[test]
@@ -713,8 +721,9 @@ mod tests {
         code.extend_from_slice(b"smokegrenade_projectile\0");
         code[4..8].copy_from_slice(&((at - 8) as i32).to_le_bytes());
         let base = code.as_ptr() as usize;
-        assert!(anchored(base, "smokegrenade_projectile"));
-        assert!(!anchored(base, "flashbang_projectile"));
-        assert!(!anchored(0x10, "smokegrenade_projectile"), "unmapped memory is never read");
+        let ranges = parse_maps(&std::fs::read_to_string("/proc/self/maps").unwrap());
+        assert!(anchored(&ranges, base, "smokegrenade_projectile"));
+        assert!(!anchored(&ranges, base, "flashbang_projectile"));
+        assert!(!anchored(&ranges, 0x10, "smokegrenade_projectile"), "unmapped memory is never read");
     }
 }

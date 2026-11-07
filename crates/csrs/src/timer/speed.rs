@@ -30,7 +30,7 @@ const K_STATS: &str = "speedo_stats";
 
 /// Horizontal speed (units per second) of a velocity.
 pub fn horizontal(v: Vector) -> f32 {
-    (v.x * v.x + v.y * v.y).sqrt()
+    v.horizontal()
 }
 
 /// `v` with its horizontal part scaled down to `cap` (vertical speed kept),
@@ -104,16 +104,15 @@ pub fn enabled(p: Player, default: bool) -> bool {
 
 /// Turns the player's speedometer on or off (taking it off the screen is the plugin's).
 pub fn set_enabled(p: Player, on: bool) {
-    let _ = p.data().set(K_ON, &on);
+    crate::private::warn_failed("speedometer", p.data().set(K_ON, &on));
 }
 
-/// The player's numbers.
 pub fn stats(p: Player) -> Stats {
     p.data().get(K_STATS).unwrap_or_default()
 }
 
 fn save(p: Player, s: &Stats) {
-    let _ = p.data().set(K_STATS, s);
+    crate::private::warn_failed("speedometer", p.data().set(K_STATS, s));
 }
 
 /// Records a jump at `speed` (from `player_jump`) and returns the new numbers.

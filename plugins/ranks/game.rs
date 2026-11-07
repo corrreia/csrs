@@ -9,8 +9,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use csrs::gamerules;
 use csrs::prelude::*;
-use csrs::schema::*;
 use csrs::ui::{Toast, Tone};
 
 use crate::config::{RankDef, cfg};
@@ -49,12 +49,6 @@ pub fn invalidate() {
     stats::forget_mode();
 }
 
-fn in_warmup(ctx: &Ctx) -> bool {
-    let Some(proxy) = ctx.entities_by_class("cs_gamerules").into_iter().next() else { return false };
-    // SAFETY: "cs_gamerules" entities are CCSGameRulesProxy.
-    unsafe { CCSGameRulesProxy::from_entity(proxy) }.game_rules().is_some_and(|r| r.warmup_period())
-}
-
 /// True while another plugin's `pause_while` export says so (missing plugins don't pause).
 fn paused_by_others(ctx: &Ctx, list: &[String]) -> bool {
     list.iter().filter_map(|e| e.split_once('.')).any(|(plugin, export)| ctx.call::<(), bool>(plugin.trim(), export.trim(), &()).unwrap_or(false))
@@ -70,9 +64,9 @@ fn gate(ctx: &Ctx) -> Gate {
     let g = Gate {
         valid: true,
         at: now,
-        warmup: in_warmup(ctx),
+        warmup: gamerules::in_warmup(ctx),
         paused: paused_by_others(ctx, &c.pause_while),
-        ffa: ctx.convar("mp_teammates_are_enemies").is_some_and(|v| matches!(v.trim(), "1" | "true")),
+        ffa: ctx.convar_on("mp_teammates_are_enemies"),
         humans: ctx.players().filter(|p| !p.is_bot()).count() as u32,
     };
     *GATE.lock().unwrap_or_else(|p| p.into_inner()) = g;
@@ -87,10 +81,6 @@ pub fn counting(ctx: &Ctx) -> bool {
     }
     let g = gate(ctx);
     (c.count_warmup || !g.warmup) && !g.paused && g.humans >= c.min_players
-}
-
-fn playing(t: Team) -> bool {
-    csrs::teams::Side::of(t).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -180,22 +170,23 @@ fn rank_changed(ctx: &Ctx, p: Option<Player>, ch: Change, before: Option<usize>,
         "previous_rank": before.map(|i| c.ranks[i].id.clone()).unwrap_or_default(),
         "points": ch.after,
     });
-    let _ = ctx.events().publish(if up { "rank_up" } else { "rank_down" }, &body);
+    let kind = if up { "rank_up" } else { "rank_down" };
+    if let Err(e) = ctx.events().publish(kind, &body) {
+        warn!("ranks: {kind} event: {}", e.message());
+    }
     let Some(p) = p else { return };
     if up {
         if c.announce_rank_up {
-            for q in ctx.players().filter(|q| !q.is_bot()) {
-                q.print_chat(ctx.t(Some(q), "rank_up_all", &[("name", &name), ("rank", &text::rank_chat(ctx, Some(q), rank))]));
-            }
+            ctx.announce_with(None, |q| ctx.t(Some(q), "rank_up_all", &[("name", &name), ("rank", &text::rank_chat(ctx, Some(q), rank))]));
         } else {
-            p.print_chat(ctx.t(Some(p), "rank_up_you", &[("rank", &text::rank_chat(ctx, Some(p), rank))]));
+            ctx.tell(p, "rank_up_you", &[("rank", &text::rank_chat(ctx, Some(p), rank))]);
         }
         Toast::new(ctx.t(Some(p), "ui_rank_up", &[]))
             .text(ctx.t(Some(p), "ui_rank_up_text", &[("rank", &text::rank_name(ctx, Some(p), rank)), ("points", &ch.after.to_string())]))
             .tone(Tone::Good)
             .show(p);
     } else if c.announce_rank_down {
-        p.print_chat(ctx.t(Some(p), "rank_down_you", &[("rank", &text::rank_chat(ctx, Some(p), rank))]));
+        ctx.tell(p, "rank_down_you", &[("rank", &text::rank_chat(ctx, Some(p), rank))]);
     }
     apply_tag(ctx, p);
 }
@@ -225,7 +216,7 @@ fn ranks_on_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
     if !c.count_bots && (attacker.is_bot() || victim.is_bot()) {
         return;
     }
-    let teamkill = !gate(ctx).ffa && playing(victim.team()) && attacker.team() == victim.team();
+    let teamkill = !gate(ctx).ffa && victim.team().is_playing() && attacker.team() == victim.team();
     if teamkill {
         apply(ctx, attacker, Why::Teamkill, |s| {
             s.teamkills += 1;
@@ -252,7 +243,7 @@ fn ranks_on_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
         s.points += loss;
     });
     if let Some(a) = ev.assister().filter(|a| *a != attacker && *a != victim) {
-        if a.is_bot() || (!gate(ctx).ffa && playing(a.team()) && a.team() == victim.team()) {
+        if a.is_bot() || (!gate(ctx).ffa && a.team().is_playing() && a.team() == victim.team()) {
             return;
         }
         let points = if ev.assistedflash() { c.points_assist_flash } else { c.points_assist };
@@ -306,7 +297,7 @@ fn ranks_on_round_end(ctx: &mut Ctx, ev: events::EventRoundEnd) {
     let winner = ev.winner();
     if counting(ctx) && (winner == Team::Terrorist as i32 || winner == Team::CounterTerrorist as i32) {
         let c = cfg();
-        for p in ctx.players().filter(|p| !p.is_bot() && playing(p.team())) {
+        for p in ctx.players().filter(|p| !p.is_bot() && p.team().is_playing()) {
             if p.team() as i32 == winner {
                 apply(ctx, p, Why::RoundWin, |s| {
                     s.rounds_won += 1;
@@ -322,7 +313,10 @@ fn ranks_on_round_end(ctx: &mut Ctx, ev: events::EventRoundEnd) {
     }
     round_summary(ctx);
     // Saved on the next frame, not in the middle of everyone's round_end.
-    let _ = ctx.post("ranks_flush", &());
+    if let Err(e) = ctx.post("ranks_flush", &()) {
+        warn!("ranks: saving after the round: {}", e.message());
+        save(ctx);
+    }
 }
 
 /// Tells each player the points of the round, then starts a new tally.
@@ -335,7 +329,7 @@ pub fn round_summary(ctx: &Ctx) {
     for p in ctx.players().filter(|p| !p.is_bot()) {
         let Some(delta) = tally.get(&p.steamid()).copied().filter(|d| *d != 0) else { continue };
         let total = stats::points(ctx, &scope, p.steamid());
-        p.print_chat(ctx.t(Some(p), "round_summary", &[("points", &text::signed(delta)), ("total", &total.to_string())]));
+        ctx.tell(p, "round_summary", &[("points", &text::signed(delta)), ("total", &total.to_string())]);
     }
 }
 
@@ -415,10 +409,15 @@ fn ranks_map_start(ctx: &mut Ctx) {
 // Clan tag
 // ---------------------------------------------------------------------------
 
-/// True while `match` shows its READY / NOT READY tags: it puts back the tag
-/// it found when the ready-up ends, and the rank tag returns on the next spawn.
+/// The match plugin's `state` export during its ready-up, when it shows
+/// READY / NOT READY clan tags (it owns the tags then, so this check is a
+/// contract with match and not `modes::busy`: match isn't busy while readying up).
+const MATCH_READY_UP: &str = "warmup";
+
+/// True while `match` shows its ready-up tags: it puts back the tag it found
+/// when the ready-up ends, and the rank tag returns on the next spawn.
 fn readying_up(ctx: &Ctx) -> bool {
-    ctx.call::<(), String>("match", "state", &()).is_ok_and(|s| s == "warmup")
+    ctx.call::<(), String>("match", "state", &()).is_ok_and(|s| s == MATCH_READY_UP)
 }
 
 /// Shows the player's rank tag on the scoreboard (when `clan_tag` is on).

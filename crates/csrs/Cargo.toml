@@ -8,6 +8,9 @@ license.workspace = true
 [dependencies]
 csrs-abi = { path = "../csrs-abi", features = ["serde"] }
 csrs-macros = { path = "../csrs-macros" }
+csrs-util = { path = "../csrs-util" }
+# csrs::testing checks permissions with the server's own engine.
+csrs-perms = { path = "../csrs-perms", optional = true }
 linkme = "0.3"
 serde = { version = "1", features = ["derive"] }
 rmp-serde = "1"
@@ -18,4 +21,4 @@ toml_edit = "0.25.15"
 
 [features]
 # csrs::testing: a fake server for plugin unit tests (`csrs test` turns it on).
-testing = []
+testing = ["dep:csrs-perms"]

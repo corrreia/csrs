@@ -2,8 +2,8 @@
 //!
 //! `csrs test` runs the tests at the bottom against a fake server, `csrs
 //! check` checks the manifest and the code, `csrs build` makes a `.so` to
-//! share. Or copy this folder into the server's `addons/csrs/plugins/`: it
-//! is compiled there and hot-reloads when you save.
+//! share. Or copy {{this}} into the server's `instances/<name>/plugins/`:
+//! it is compiled there and hot-reloads when you save.
 use csrs::action::Outcome;
 use csrs::prelude::*;
 
@@ -15,10 +15,11 @@ permissions! {
 }
 
 /// {{title}} settings.
-// `config.toml` in the plugin folder holds the starting values (made from
-// `Default` with these doc comments). `announce` is also the console variable
-// `crs_{{ident}}_announce`, for server.cfg and the console: a value set there
-// lasts until restart (`cr_settings {{name}} save` writes it to config.toml).
+// {{config}} holds the starting values (made from `Default` with these doc
+// comments). `announce` is also a console variable (`crs_<plugin>_announce`,
+// see `csrs::manifest::setting_convar`) for server.cfg and the console: a
+// value set there lasts until restart
+// (`cr_settings {{name}} save` writes it to that file).
 #[derive(Serialize, Deserialize, Config)]
 #[serde(default)]
 struct Settings {
@@ -36,18 +37,17 @@ impl Default for Settings {
 /// console, a form in `!menu` (Commands) and `POST /api/{{name}}/hello`.
 #[action(permission = "{{name}}.use", title = "Hello", image = "i-chatwheel_affirmative")]
 fn hello(ctx: &mut Ctx, #[param(title = "Name")] name: Option<String>) -> Outcome {
-    let me = ctx.caller().player();
-    let who = name.or_else(|| me.map(|p| p.name())).unwrap_or_else(|| "console".into());
+    let who = name.unwrap_or_else(|| ctx.caller().name());
     // The persistent store: saved by the server, survives restarts (ctx.kv() is in memory).
     let count = match ctx.store().update("hellos", |n: &mut u64| *n += 1) {
         Ok(n) => n,
         Err(e) => return Outcome::err(e.message()),
     };
     if ctx.config::<Settings>().is_ok_and(|s| s.announce) {
-        ctx.print_all(format!("{who} says hello"));
+        // Texts come from lang/<language>.toml, in each player's game language.
+        ctx.announce("announced", &[("name", &who)]);
     }
-    // Texts come from lang/<language>.toml, in each player's game language.
-    Outcome::ok(ctx.t(me, "hello", &[("name", &who), ("count", &count.to_string())]))
+    Outcome::ok(ctx.t(ctx.caller().player(), "hello", &[("name", &who), ("count", &count.to_string())]))
 }
 
 /// Start counting again.
@@ -85,8 +85,8 @@ mod tests {
         let (alice, bob) = (t.player("Alice"), t.player("Bob"));
         t.chat(alice, "!hello");
         assert!(!t.printed_to(bob).contains(&"Alice says hello".to_string()), "off by default");
-        // What `crs_{{ident}}_announce 1` in server.cfg or the console does:
-        t.set_convar("crs_{{ident}}_announce", "1");
+        // What setting the convar to 1 in server.cfg or the console does:
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "announce"), "1");
         t.chat(alice, "!hello");
         assert!(t.printed_to(bob).contains(&"Alice says hello".to_string()));
         let file = std::fs::read_to_string(t.config_path()).unwrap();

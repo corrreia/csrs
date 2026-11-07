@@ -19,7 +19,7 @@ void rs_on_level_init(const char *map);
 void rs_on_level_shutdown(void);
 void rs_on_hibernation(bool hibernating);
 void rs_on_events_ready(void);
-bool rs_on_client_connect(int slot, const char *name, uint64_t xuid, const char *network_id);
+void rs_on_client_connect(int slot, const char *name, uint64_t xuid);
 void rs_on_client_put_in_server(int slot, const char *name, uint64_t xuid);
 void rs_on_client_disconnect(int slot, int reason);
 // Called for every console command dispatch (server console, rcon and clients).
@@ -28,7 +28,8 @@ bool rs_on_dispatch_command(int slot, int argc, const char *const *argv, const c
 void rs_on_game_event(const char *name, void *event);
 // Pre-hook for every fired game event. Return true to block it.
 bool rs_on_event_pre(const char *name, void *event);
-// kind: 1 created, 2 spawned, 3 deleted.
+enum { CSRS_ENTITY_CREATED = 1, CSRS_ENTITY_SPAWNED = 2, CSRS_ENTITY_DELETED = 3 };
+// kind: CSRS_ENTITY_*.
 void rs_on_entity(int kind, void *entity);
 // Return true to block the damage.
 bool rs_on_take_damage(void *victim, void *info);
@@ -47,6 +48,8 @@ void shim_client_console_print(int slot, const char *msg);
 
 float shim_curtime(void);
 int shim_tickcount(void);
+// Player slots the server has; CSRS_MAX_PLAYERS before the game is up.
+enum { CSRS_MAX_PLAYERS = 64 };
 int shim_max_clients(void);
 const char *shim_map_name(void);
 
@@ -62,7 +65,6 @@ uint64_t shim_event_get_uint64(void *ev, const char *key);
 float shim_event_get_float(void *ev, const char *key);
 const char *shim_event_get_string(void *ev, const char *key);
 int shim_event_get_player_slot(void *ev, const char *key);
-void *shim_event_get_player_controller(void *ev, const char *key);
 void *shim_event_get_player_pawn(void *ev, const char *key);
 void shim_event_set_int(void *ev, const char *key, int value);
 void shim_event_set_uint64(void *ev, const char *key, uint64_t value);
@@ -94,7 +96,8 @@ bool shim_client_authenticated(int slot);
 bool shim_print_center_html(int slot, const char *html, int duration);
 void shim_set_legacy_listener_fn(void *fn);
 
-// ConVars. type: 0 bool, 1 int, 2 float, 3 string.
+// ConVars. type: CSRS_CONVAR_* (= csrs_abi::CONVAR_*); a bool's def is "1" or "0".
+enum { CSRS_CONVAR_BOOL = 0, CSRS_CONVAR_INT = 1, CSRS_CONVAR_FLOAT = 2, CSRS_CONVAR_STRING = 3 };
 bool shim_convar_get(const char *name, char *out, size_t outlen);
 bool shim_convar_set(const char *name, const char *value);
 void *shim_convar_create(const char *name, const char *help, uint64_t flags, int type, const char *def);
@@ -110,7 +113,8 @@ bool shim_hook_check_transmit(int vtable_index, int slot_offset);
 bool shim_hook_take_damage(void *fn);
 bool shim_hook_fire_output(void *fn);
 
-// Voice: mode 0 = default, 1 = mute, 2 = always hear.
+// Voice: whether a receiver hears a sender (= csrs_abi::LISTEN_*).
+enum { CSRS_LISTEN_DEFAULT = 0, CSRS_LISTEN_MUTE = 1, CSRS_LISTEN_HEAR = 2 };
 void shim_voice_set_listen(int receiver, int sender, int mode);
 void shim_voice_set_muted(int sender, bool muted);
 void shim_voice_reset(int slot);
@@ -159,8 +163,11 @@ bool shim_hud_set_class(void *layout, int slot, const char *panel, const char *c
 bool shim_hud_set_text(void *layout, int slot, const char *panel, const char *var, const char *value, bool set);
 int shim_hud_capture(void *layout, int slot, int set);
 bool shim_hud_reset(void *layout, int slot);
-// Names interned on the layout: 0 panel ids, 1 class names, 2 dialog variable names.
-int shim_hud_count(void *layout, int which);
+// Class names interned on the layout; -1 if unknown.
+int shim_hud_class_count(void *layout);
+// After drawing: marks the layout's networked fields the shim writes as changed
+// (vfunc_index: SetStateChanged from gamedata).
+void shim_hud_mark_changed(void *layout, int vfunc_index);
 
 #ifdef __cplusplus
 }

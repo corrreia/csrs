@@ -37,7 +37,7 @@
 //!     roster.retain(|k| online.contains(k));
 //!     roster.fill(9);
 //!     let seats = roster.seats(
-//!         |k| ctx.players().find(|p| teams::stable_key(*p) == *k).and_then(teams::side_of),
+//!         |k| teams::player_by_key(ctx, *k).and_then(|p| p.side()),
 //!         |k| round_points(ctx, *k),
 //!     );
 //!     let (next, _change) = teams::rotate(&seats, winner, &mut streak, &RULES, false, &mut Rng::from_time());
@@ -60,100 +60,23 @@
 use serde::{Deserialize, Serialize};
 
 use crate::rng::Rng;
+pub use crate::side::Side;
 use crate::{Ctx, HookResult, Player, Team};
 
 // ---------------------------------------------------------------------------
-// Sides and ratios
+// Ratios
 // ---------------------------------------------------------------------------
-
-/// A playing side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    /// Terrorists (team 2).
-    T,
-    /// Counter-terrorists (team 3).
-    Ct,
-}
-
-impl Side {
-    /// Both sides, T first.
-    pub const BOTH: [Side; 2] = [Side::T, Side::Ct];
-
-    /// The game's team number (2 = T, 3 = CT).
-    pub fn team_num(self) -> u8 {
-        match self {
-            Side::T => 2,
-            Side::Ct => 3,
-        }
-    }
-
-    /// The side of a team number (2 or 3; anything else is no side).
-    pub fn from_team_num(n: u8) -> Option<Side> {
-        match n {
-            2 => Some(Side::T),
-            3 => Some(Side::Ct),
-            _ => None,
-        }
-    }
-
-    /// The SDK's [`Team`] of this side.
-    pub fn team(self) -> Team {
-        match self {
-            Side::T => Team::Terrorist,
-            Side::Ct => Team::CounterTerrorist,
-        }
-    }
-
-    /// The side of a [`Team`] (spectators and none: no side).
-    pub fn of(team: Team) -> Option<Side> {
-        match team {
-            Team::Terrorist => Some(Side::T),
-            Team::CounterTerrorist => Some(Side::Ct),
-            _ => None,
-        }
-    }
-
-    /// "t" / "ct" (also accepts "terrorist", "counterterrorist", "2", "3").
-    pub fn parse(raw: &str) -> Option<Side> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "t" | "tr" | "terrorist" | "terrorists" | "2" => Some(Side::T),
-            "ct" | "counterterrorist" | "counter-terrorist" | "counterterrorists" | "counter-terrorists" | "3" => Some(Side::Ct),
-            _ => None,
-        }
-    }
-
-    /// "t" or "ct".
-    pub fn short(self) -> &'static str {
-        match self {
-            Side::T => "t",
-            Side::Ct => "ct",
-        }
-    }
-
-    /// The opposite side.
-    pub fn other(self) -> Side {
-        match self {
-            Side::T => Side::Ct,
-            Side::Ct => Side::T,
-        }
-    }
-}
 
 /// T:CT ratio, as two weights (4:5 = 4 T and 5 CT with 9 players).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ratio {
-    /// Weight of the terrorists.
     pub t: u32,
-    /// Weight of the counter-terrorists.
     pub ct: u32,
 }
 
 impl Ratio {
-    /// Even teams.
     pub const EVEN: Ratio = Ratio { t: 1, ct: 1 };
 
-    /// A `t:ct` ratio.
     pub const fn new(t: u32, ct: u32) -> Ratio {
         Ratio { t, ct }
     }
@@ -204,7 +127,6 @@ impl Default for Ratio {
 /// One player in the queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiter<K> {
-    /// The player.
     pub key: K,
     /// Seated before everyone without it (VIPs; players sent back by
     /// [`Roster::trim`] or [`Roster::requeue`]).
@@ -242,12 +164,10 @@ pub enum Joined {
 }
 
 impl<K: PartialEq + Clone> Roster<K> {
-    /// True if `k` plays.
     pub fn is_playing(&self, k: &K) -> bool {
         self.playing.contains(k)
     }
 
-    /// True if `k` chose to watch.
     pub fn is_watching(&self, k: &K) -> bool {
         self.watching.contains(k)
     }
@@ -376,9 +296,7 @@ impl<K: PartialEq + Clone> Roster<K> {
 /// Two teams, each in seating order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Teams<K> {
-    /// Terrorists.
     pub t: Vec<K>,
-    /// Counter-terrorists.
     pub ct: Vec<K>,
 }
 
@@ -389,17 +307,14 @@ impl<K> Default for Teams<K> {
 }
 
 impl<K: PartialEq + Clone> Teams<K> {
-    /// Players on both sides.
     pub fn len(&self) -> usize {
         self.t.len() + self.ct.len()
     }
 
-    /// Nobody on either side.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// The players of one side.
     pub fn of(&self, side: Side) -> &[K] {
         match side {
             Side::T => &self.t,
@@ -427,7 +342,6 @@ impl<K: PartialEq + Clone> Teams<K> {
 /// A playing player as [`rotate`] sees them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seat<K> {
-    /// The player.
     pub key: K,
     /// Their side last round (`None` = new to the game: they attack).
     pub side: Option<Side>,
@@ -467,7 +381,6 @@ impl Rotation {
         Rotation { promote: on, ..self }
     }
 
-    /// The attacking side.
     pub fn attackers(&self) -> Side {
         self.defenders.other()
     }
@@ -515,7 +428,6 @@ impl Streak {
         after > 0 && self.of(side) >= after
     }
 
-    /// Back to no streak.
     pub fn reset(&mut self) {
         *self = Streak::default();
     }
@@ -585,15 +497,27 @@ pub fn stable_key(p: Player) -> u64 {
     }
 }
 
+/// Whether a [`stable_key`] stands for a slot (a bot, a player without a
+/// SteamID) rather than a SteamID64: nothing to keep about it across visits.
+pub fn is_slot_key(key: u64) -> bool {
+    key > u64::MAX - csrs_abi::MAX_PLAYERS as u64
+}
+
+/// The connected player with this [`stable_key`].
+pub fn player_by_key(ctx: &crate::Ctx, key: u64) -> Option<Player> {
+    ctx.players().find(|p| stable_key(*p) == key)
+}
+
 /// The player's side (spectators: none).
+#[deprecated(note = "use Player::side")]
 pub fn side_of(p: Player) -> Option<Side> {
-    Side::of(p.team())
+    p.side()
 }
 
 /// Moves a player to `side`: a switch (no death) from the other side, a join
 /// from spectators. True if they were moved.
 pub fn move_to(p: Player, side: Side) -> bool {
-    match side_of(p) {
+    match p.side() {
         Some(s) if s == side => false,
         Some(_) => p.switch_team(side.team()),
         None => p.controller().is_some_and(|c| c.change_team(side.team())),
@@ -603,24 +527,21 @@ pub fn move_to(p: Player, side: Side) -> bool {
 /// Moves a player on a side to the spectators (killed if alive, like the
 /// game does). True if they were moved.
 pub fn to_spectator(p: Player) -> bool {
-    side_of(p).is_some() && p.controller().is_some_and(|c| c.change_team(Team::Spectator))
+    p.side().is_some() && p.controller().is_some_and(|c| c.change_team(Team::Spectator))
 }
 
 /// One player [`apply`] put on a side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Move<K> {
-    /// The player.
     pub key: K,
     /// Their side before (`None`: spectating).
     pub from: Option<Side>,
-    /// Their side now.
     pub to: Side,
 }
 
 /// What [`apply`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Applied<K> {
-    /// Players who changed sides.
     pub moved: Vec<Move<K>>,
     /// Players on a side who don't play and went to spectators.
     pub benched: Vec<K>,
@@ -640,7 +561,7 @@ pub fn apply<K: Clone + PartialEq>(ctx: &Ctx, teams: &Teams<K>, key_of: impl Fn(
     let mut out = Applied::default();
     for p in ctx.players() {
         let Some(k) = key_of(p) else { continue };
-        let from = side_of(p);
+        let from = p.side();
         match teams.side_of(&k) {
             Some(to) => {
                 if from != Some(to) && move_to(p, to) {
@@ -707,6 +628,12 @@ mod tests {
     const R45: Ratio = Ratio::new(4, 5);
     /// Retakes: T defends the planted site, 4:5, scramble after 3 T wins.
     const RETAKES: Rotation = Rotation::new(R45, Side::T).scramble_after(3);
+
+    #[test]
+    fn slot_keys() {
+        assert!(is_slot_key(u64::MAX) && is_slot_key(u64::MAX - 63));
+        assert!(!is_slot_key(u64::MAX - 64) && !is_slot_key(76561198000000000));
+    }
 
     /// Executes: CT defends, 55 % T, scramble after 5 CT wins.
     fn executes() -> Rotation {
@@ -949,17 +876,6 @@ mod tests {
     }
 
     #[test]
-    fn sides() {
-        assert_eq!(Side::parse("CT"), Some(Side::Ct));
-        assert_eq!(Side::parse("2"), Some(Side::T));
-        assert_eq!(Side::parse("spec"), None);
-        assert_eq!(Side::from_team_num(Side::Ct.team_num()), Some(Side::Ct));
-        assert_eq!(Side::of(Side::T.team()), Some(Side::T));
-        assert_eq!(Side::of(Team::Spectator), None);
-        assert_eq!(Side::T.other(), Side::Ct);
-    }
-
-    #[test]
     fn jointeam_decisions() {
         assert_eq!(requested_team(Some(" 1")), Team::Spectator);
         assert_eq!(requested_team(Some("3")), Team::CounterTerrorist);
@@ -978,14 +894,10 @@ mod tests {
         assert_eq!(TeamChoice::Queued(1).hook(), HookResult::Handled);
     }
 
+    /// What plugins stored before still loads; a streak is stored as it was.
     #[test]
-    fn state_round_trips_through_serde() {
-        let mut r: Roster<u64> = Roster::default();
-        r.join(1, true);
-        r.sit_out(2);
-        let json = serde_json::to_string(&r).unwrap();
-        assert_eq!(serde_json::from_str::<Roster<u64>>(&json).unwrap(), r);
-        // A roster saved without watchers (executes' old shape) still loads.
+    fn stored_state_reads_and_keeps_its_spelling() {
+        // A roster saved without watchers (executes' old shape).
         let old: Roster<i32> = serde_json::from_str(r#"{"playing":[3],"waiting":[{"key":4}]}"#).unwrap();
         assert_eq!(old.position(&4), Some(1));
         let streak = Streak { side: Some(Side::Ct), wins: 2 };

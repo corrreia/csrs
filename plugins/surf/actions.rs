@@ -6,21 +6,17 @@
 use csrs::action::{Link, Row, SteamId, View};
 use csrs::prelude::*;
 
-use csrs::timer::{Board, Track, ZoneKind, format, game, records};
+use csrs::timer::{Board, Track, ZoneKind, course, format, game, records};
 
 use crate::config;
 use crate::hud;
 use crate::runs;
-use crate::util::{self, time3, track_name, tr};
+use crate::util::{self, time3, track_name};
 use crate::world;
 
 /// The player running a movement action while surf mode is on.
 fn surfer(ctx: &Ctx) -> std::result::Result<Player, String> {
-    let p = util::player(ctx)?;
-    if !world::active() {
-        return Err(tr(ctx, "err_not_active", &[]));
-    }
-    Ok(p)
+    csrs::modes::player(ctx, || ctx.tr("err_not_active", &[]))
 }
 
 /// For `when`: checkpoints are switched on.
@@ -51,14 +47,14 @@ fn stage(ctx: &mut Ctx, #[param(min = 1, max = 99)] number: u32) -> std::result:
     let kind = if number <= 1 { ZoneKind::Start(Track::Main) } else { ZoneKind::Stage(number) };
     runs::send_to(ctx, p, kind)?;
     if number > 1 {
-        return Ok(tr(ctx, "ok_stage_practice", &[("stage", &number.to_string())]));
+        return Ok(ctx.tr("ok_stage_practice", &[("stage", &number.to_string())]));
     }
     Ok(String::new())
 }
 
 /// Times of a track, loaded on demand (outside the HUD).
 fn times(ctx: &Ctx, track: Track) -> Board {
-    world::with(ctx, |w| w.times(ctx, track).clone())
+    world::with(ctx, |w| world::times(ctx, w, track).clone())
 }
 
 /// The tracks worth listing on this map: main, the bonuses it has, and any with times.
@@ -66,7 +62,7 @@ fn tracks(ctx: &Ctx) -> Vec<Track> {
     let mut v = vec![Track::Main];
     let (map, bonuses) = world::with(ctx, |w| {
         w.ensure_scanned(ctx);
-        (w.map.clone(), w.zones.bonuses())
+        (w.map().to_string(), w.zones.bonuses())
     });
     v.extend(bonuses.into_iter().map(Track::Bonus));
     v.extend(records::boards(&ctx.store(), &map).into_iter().map(|b| b.track));
@@ -114,7 +110,7 @@ fn pb(ctx: &mut Ctx, player: Option<SteamId>) -> std::result::Result<View, Strin
     let steamid = match (player, who) {
         (Some(s), _) => s.0,
         (None, Some(p)) => p.steamid(),
-        (None, None) => return Err(tr(ctx, "err_only_players", &[])),
+        (None, None) => return Err(ctx.tr("err_only_players", &[])),
     };
     let mut view = View::new(ctx.t(who, "pb_title", &[("map", &ctx.map_name())])).empty(ctx.t(who, "pb_empty", &[]));
     for track in tracks(ctx) {
@@ -145,21 +141,21 @@ fn wr(ctx: &mut Ctx, #[param(presets = "main,b1,b2")] track: Option<String>) -> 
     let tt = times(ctx, track);
     let name = track_name(ctx, who, track);
     Ok(match tt.record() {
-        Some(r) => tr(ctx, "ok_wr", &[("track", &name), ("time", &time3(r.ms)), ("holder", &r.name), ("players", &tt.times.len().to_string())]),
-        None => tr(ctx, "ok_no_wr", &[("track", &name)]),
+        Some(r) => ctx.tr("ok_wr", &[("track", &name), ("time", &time3(r.ms)), ("holder", &r.name), ("players", &tt.times.len().to_string())]),
+        None => ctx.tr("ok_no_wr", &[("track", &name)]),
     })
 }
 
 /// Turn your speedometer and timer strip on or off.
 #[action(image = "i-timer", group = "play", permission = "surf.use", player_only, order = 9, title = "Speedometer")]
 fn speedometer(ctx: &mut Ctx) -> std::result::Result<String, String> {
-    let p = util::player(ctx)?;
-    let hidden = !p.data().get::<bool>(hud::K_HIDDEN).unwrap_or(false);
-    p.data().set(hud::K_HIDDEN, &hidden).map_err(|e| e.message().to_string())?;
-    if hidden {
-        hud::clear(ctx, p);
+    let p = ctx.caller().player_only();
+    let on = !course::hud_on(p);
+    course::set_hud_on(p, on);
+    if !on {
+        hud::clear(p);
     }
-    Ok(tr(ctx, if hidden { "ok_hud_off" } else { "ok_hud_on" }, &[]))
+    Ok(ctx.tr(if on { "ok_hud_on" } else { "ok_hud_off" }, &[]))
 }
 
 // ---------------------------------------------------------------------------
@@ -175,16 +171,16 @@ const MAX_CPS: usize = 32;
 fn cp(ctx: &mut Ctx) -> std::result::Result<String, String> {
     let p = surfer(ctx)?;
     if !config::get(ctx).checkpoints {
-        return Err(tr(ctx, "err_cps_off", &[]));
+        return Err(ctx.tr("err_cps_off", &[]));
     }
-    let spot = game::spot(p).ok_or_else(|| tr(ctx, "err_dead", &[]))?;
+    let spot = game::spot(p).ok_or_else(|| ctx.tr("err_dead", &[]))?;
     let mut cps: Vec<game::Spot> = p.data().get(K_CPS).unwrap_or_default();
     cps.push(spot);
     if cps.len() > MAX_CPS {
         cps.remove(0);
     }
     p.data().set(K_CPS, &cps).map_err(|e| e.message().to_string())?;
-    Ok(tr(ctx, "ok_cp_saved", &[("n", &cps.len().to_string())]))
+    Ok(ctx.tr("ok_cp_saved", &[("n", &cps.len().to_string())]))
 }
 
 /// Go back to your last checkpoint.
@@ -193,18 +189,18 @@ fn tele(ctx: &mut Ctx) -> std::result::Result<String, String> {
     let p = surfer(ctx)?;
     let cfg = config::get(ctx);
     if !cfg.checkpoints {
-        return Err(tr(ctx, "err_cps_off", &[]));
+        return Err(ctx.tr("err_cps_off", &[]));
     }
     let cps: Vec<game::Spot> = p.data().get(K_CPS).unwrap_or_default();
-    let Some(cp) = cps.last() else { return Err(tr(ctx, "err_no_cp", &[])) };
+    let Some(cp) = cps.last() else { return Err(ctx.tr("err_no_cp", &[])) };
     let was_running = runs::run_of(p).is_running();
     if !game::live_pawn(p).is_some_and(|pawn| game::teleport_to(pawn, cp, true)) {
-        return Err(tr(ctx, "err_dead", &[]));
+        return Err(ctx.tr("err_dead", &[]));
     }
     if cfg.checkpoints_stop_timer {
         runs::reset(p);
         if was_running {
-            return Ok(tr(ctx, "ok_cp_timer_stopped", &[]));
+            return Ok(ctx.tr("ok_cp_timer_stopped", &[]));
         }
     }
     Ok(String::new())

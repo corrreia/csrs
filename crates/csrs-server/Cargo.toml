@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 csrs-ipc = { path = "../csrs-ipc" }
+csrs-util = { path = "../csrs-util" }
 csrs-build = { path = "../csrs-build" }
 csrs-abi = { path = "../csrs-abi" }
 csrs-gamedata = { path = "../csrs-gamedata", features = ["feed"] }
@@ -15,6 +16,10 @@ serde_json = "1"
 toml = "0.9"
 libc = "0.2"
 ureq = "3"
+
+[dev-dependencies]
+# The extensions' client against the real event routes (api.rs tests).
+csrs-ext = { path = "../csrs-ext" }
 
 # A fake `cs2` for the integration tests (tests/supervisor.rs).
 [[bin]]

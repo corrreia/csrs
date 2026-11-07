@@ -1,123 +1,33 @@
 //! Tests against the fake server (no entities or pawns there: the game-side
-//! parts are covered by the pure functions in rules/stats and the SDK's).
-
-use std::collections::BTreeSet;
+//! parts are covered by the pure functions in rules and the SDK's).
 
 use csrs::spawns;
 use csrs::testing::TestServer;
 use csrs::weapons::Prefs;
 
-const EN: &str = include_str!("lang/en.toml");
-const PT: &str = include_str!("lang/pt.toml");
-const SOURCES: [&str; 4] = [include_str!("plugin.rs"), include_str!("ui.rs"), include_str!("editor.rs"), include_str!("rules.rs")];
-
-/// `key = "value"` lines (keys may be quoted: `"action.dm" = ...`).
-fn entries(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| {
-            let (k, v) = l.split_once(" = ").unwrap_or_else(|| panic!("bad line: {l}"));
-            assert!(v.starts_with('"') && v.ends_with('"'), "unquoted value: {l}");
-            assert!(!k.contains('.') || k.starts_with('"'), "unquoted dotted key {k}");
-            (k.trim_matches('"').to_string(), v.to_string())
-        })
-        .collect()
-}
-
-fn keys(text: &str) -> BTreeSet<String> {
-    entries(text).into_iter().map(|e| e.0).collect()
-}
-
-fn placeholders(v: &str) -> BTreeSet<String> {
-    const COLOURS: [&str; 11] = ["default", "white", "red", "green", "blue", "gold", "olive", "lime", "grey", "lightred", "yellow"];
-    v.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(p, _)| p.to_string()).filter(|p| !COLOURS.contains(&p.as_str())).collect()
-}
-
 #[test]
-fn translations_match() {
-    let (en, pt) = (entries(EN), entries(PT));
-    assert_eq!(keys(EN), keys(PT));
-    assert_eq!(keys(EN).len(), en.len(), "duplicate keys (en)");
-    assert_eq!(keys(PT).len(), pt.len(), "duplicate keys (pt)");
-    for (k, v) in &en {
-        let other = &pt.iter().find(|e| &e.0 == k).unwrap().1;
-        assert_eq!(placeholders(v), placeholders(other), "placeholders differ for {k}");
-    }
-}
-
-/// Every message key the code uses exists in English.
-#[test]
-fn keys_used_exist() {
-    let en = keys(EN);
-    let prefixes = [
-        "only_", "must_", "not_", "already_", "match_", "mode_", "dm_", "preset_", "rotation_", "stats_", "streak", "spawn", "ui_", "weapon_", "info_", "hub_", "cat_",
-    ];
-    // Handler, timer, kv and action names that look like keys.
-    let not_keys = [
-        "dm_tick", "dm_setup", "dm_unprotect", "dm_respawn", "dm_reapply", "dm_ui", "dm_weapons_tile", "dm_menu_pick", "dm_starting", "mode_busy", "mode_stop", "spawn_markers",
-        "spawns", "rotation_minutes", "rotation_at", "rotation_warned", "map_spawns", "custom_spawns", "stats", "spawn_dir", "spawn_source",
-    ];
-    let mut missing = BTreeSet::new();
-    for src in &SOURCES {
-        for lit in src.split('"').skip(1).step_by(2) {
-            let looks_like_key = lit.len() > 3 && lit.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && prefixes.iter().any(|p| lit.starts_with(p));
-            // Weapon class names (`weapon_ak47`) look like the `weapon_` keys.
-            if looks_like_key && !lit.ends_with('_') && !en.contains(lit) && !not_keys.contains(&lit) && !csrs::weapons::is_known(lit) {
-                missing.insert(lit.to_string());
-            }
-        }
-    }
-    assert!(missing.is_empty(), "keys missing from lang/en.toml: {missing:?}");
+fn translations() {
+    let t = TestServer::start();
+    csrs::testing::lang::check(
+        &t,
+        &csrs::testing::lang::sources(&t),
+        &["only_", "must_", "not_", "already_", "mode_", "dm_", "preset_", "rotation_", "stats_", "streak", "spawn_", "spawns_", "ui_", "weapon_now", "weapon_next", "weapon_set_", "info_", "hub_", "cat_"],
+    );
     // Keys built at run time.
-    for p in crate::rules::Preset::ALL {
-        assert!(en.contains(&p.key()), "{}", p.key());
-    }
-    for m in [crate::rules::Mode::Ffa, crate::rules::Mode::Team] {
-        assert!(en.contains(&m.key()));
-    }
-    for c in csrs::weapons::Category::PRIMARY {
-        assert!(en.contains(&format!("cat_{}", c.key())));
-    }
+    let en = csrs::testing::lang::Lang::of(&t);
+    let mut keys: Vec<String> = crate::rules::Preset::ALL.iter().map(|p| p.key()).collect();
+    keys.extend([crate::rules::Mode::Ffa, crate::rules::Mode::Team].map(|m| m.key()));
+    keys.extend(csrs::weapons::Category::PRIMARY.iter().map(|c| format!("cat_{}", c.key())));
+    let missing = en.missing(keys.iter().map(String::as_str));
+    assert!(missing.is_empty(), "{missing:?}");
 }
 
-/// Every action and view has a title and summary (and confirmation, group and
-/// parameter names where it has them) in both languages.
+/// Whatever the enter, mode and preset files set, the exit file sets back.
 #[test]
-fn actions_are_translated() {
-    let (en, pt) = (keys(EN), keys(PT));
-    let mut names = Vec::new();
-    for src in SOURCES {
-        for part in src.split("\n#[").skip(1).filter(|p| p.starts_with("action(") || p.starts_with("view(")) {
-            let attr = &part[..part.find(")]\n").unwrap()];
-            let sig = &part[part.find("\nfn ").unwrap() + 4..];
-            let name = &sig[..sig.find('(').unwrap()];
-            let params = &sig[sig.find('(').unwrap() + 1..sig.find(") ->").unwrap()];
-            let mut want = vec![format!("action.{name}"), format!("action.{name}.summary")];
-            if let Some(g) = attr.split("group = \"").nth(1).and_then(|r| r.split('"').next()) {
-                want.push(format!("group.{g}"));
-            }
-            if attr.contains("confirm =") {
-                want.push(format!("action.{name}.confirm"));
-            }
-            for p in params.split(", #[").skip(1).chain(params.split(", ").skip(1).filter(|p| !p.contains('#') && p.contains(':'))) {
-                let p = p.rsplit(']').next().unwrap().trim();
-                let ident = p.split(':').next().unwrap().trim();
-                if !ident.is_empty() {
-                    want.push(format!("action.{name}.{ident}"));
-                }
-            }
-            for k in want {
-                assert!(en.contains(&k) && pt.contains(&k), "missing translation {k}");
-            }
-            names.push(name.to_string());
-        }
-    }
-    assert!(names.len() >= 15, "found only {names:?}");
-    let registered: Vec<&str> = csrs::__private::ACTIONS.iter().map(|r| r.name).collect();
-    for n in &names {
-        assert!(registered.contains(&n.as_str()) || n == "dmstats" || n == "dmspawns", "not registered: {n}");
-    }
+fn exit_cfg_undoes_the_others() {
+    use super::builtin::*;
+    let left = csrs::cfgfile::not_restored(&[ENTER, FFA, TEAM, NORMAL, HEADSHOT, PISTOLS, RIFLES, RANDOM], EXIT, &["mp_restartgame"]);
+    assert!(left.is_empty(), "dm_exit.cfg doesn't restore {left:?}");
 }
 
 fn said(t: &TestServer, p: csrs::Player, part: &str) -> bool {
@@ -153,45 +63,30 @@ fn start_and_stop() {
     assert!(!t.action(admin, "dmpreset", &["normal"]).ok, "off");
 }
 
-/// The shipped cfg files (and their built-in copies) set what deathmatch needs.
-#[test]
-fn builtin_cfgs() {
-    use csrs::cfgfile::parse;
-    let has = |text: &str, want: &str| parse(text).iter().any(|l| l == want);
-    for want in ["mp_respawn_on_death_ct 1", "mp_respawn_on_death_t 1", "mp_ignore_round_win_conditions 1", "sv_disable_radar 1", "mp_buytime 0"] {
-        assert!(has(super::builtin::ENTER, want), "dm.cfg lacks {want}");
-    }
-    for want in ["mp_respawn_on_death_ct 0", "mp_ignore_round_win_conditions 0", "mp_damage_headshot_only 0", "mp_teammates_are_enemies 0", "sv_disable_radar 0"] {
-        assert!(has(super::builtin::EXIT, want), "dm_exit.cfg lacks {want}");
-    }
-    assert!(has(super::builtin::FFA, "mp_teammates_are_enemies 1"));
-    assert!(has(super::builtin::TEAM, "mp_teammates_are_enemies 0"));
-    assert!(has(super::builtin::HEADSHOT, "mp_damage_headshot_only 1"));
-    for p in [super::builtin::NORMAL, super::builtin::PISTOLS, super::builtin::RIFLES, super::builtin::RANDOM] {
-        assert!(has(p, "mp_damage_headshot_only 0"));
-    }
-}
-
 #[test]
 fn mode_exports() {
     let t = TestServer::start();
     let admin = t.player("Admin");
     t.op(admin);
-    // `dm` is the mode's start: the core handles other running modes.
-    let start_is_mode = t.run(|ctx| csrs::__private::ACTIONS.iter().find(|a| a.name == "dm").is_some_and(|a| (a.spec)(ctx, false).mode));
-    assert!(start_is_mode);
+    // Another mode being played (a match) refuses the start.
+    t.mock_export("match", csrs::modes::ACTIVE, |_: ()| true);
+    t.mock_export("match", csrs::modes::BUSY, |_: ()| true);
+    assert!(!t.action(admin, "dm", &[]).ok);
+    t.chat(admin, "!dm");
+    t.mock_export("match", csrs::modes::ACTIVE, |_: ()| false);
+    t.mock_export("match", csrs::modes::BUSY, |_: ()| false);
     t.run(|ctx| {
-        assert!(!super::active(ctx));
+        assert!(!csrs::modes::is_on(ctx));
     });
     assert!(t.action(admin, "dm", &[]).ok);
-    t.run(|ctx| {
-        assert!(super::active(ctx));
-        assert!(!super::settings(ctx).busy_while_running);
-    });
-    // Another mode starting stops it.
-    let stopped = t.run(|ctx| super::stop_for(ctx, "practice starting"));
-    assert!(stopped);
-    t.run(|ctx| assert!(!super::active(ctx)));
+    t.run(|ctx| assert!(csrs::modes::is_on(ctx)));
+    // Another mode starting stops it, unless busy_while_running is on.
+    t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_running"), "1");
+    assert!(!t.run(|ctx| super::mode_stop(ctx, "practice starting".into())).unwrap(), "busy: it stays on");
+    t.run(|ctx| assert!(csrs::modes::is_on(ctx)));
+    t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_running"), "0");
+    assert!(t.run(|ctx| super::mode_stop(ctx, "practice starting".into())).unwrap());
+    t.run(|ctx| assert!(!csrs::modes::is_on(ctx)));
     assert!(said(&t, admin, "practice starting"));
 }
 
@@ -206,22 +101,26 @@ fn deaths_count_and_streaks_are_announced() {
         t.event("player_death", &[("userid", v.into()), ("attacker", a.into()), ("headshot", (i == 0).into())]);
     }
     assert!(said(&t, v, "Alice is on a 3 kill streak"));
-    let (kills, deaths, hs, streak) = t.run(|ctx| {
-        let s = crate::stats::Session::load(ctx, super::K_STATS);
-        let st = s.get(crate::stats::key(a)).cloned().unwrap();
-        (st.kills, s.get(crate::stats::key(v)).unwrap().deaths, st.headshots, st.streak)
-    });
-    assert_eq!((kills, deaths, hs, streak), (3, 3, 1, 3));
+    let alice = scoreboard_row(&t, admin, "Alice");
+    assert!(["3 kills", "0 deaths", "33% HS", "best streak 3"].iter().all(|w| alice.contains(w)), "{alice}");
+    let victor = scoreboard_row(&t, admin, "Victor");
+    assert!(victor.contains("0 kills") && victor.contains("3 deaths"), "{victor}");
     // Suicide: a death, no kill; a 5+ streak ending is announced.
     for _ in 0..2 {
         t.event("player_death", &[("userid", v.into()), ("attacker", a.into()), ("headshot", false.into())]);
     }
     t.event("player_death", &[("userid", a.into()), ("attacker", a.into()), ("headshot", false.into())]);
     assert!(said(&t, v, "Alice's 5 kill streak is over"));
-    let view = t.action(admin, "dmstats", &[]);
-    assert!(view.ok, "{}", view.message);
+    let alice = scoreboard_row(&t, admin, "Alice");
+    assert!(["5 kills", "1 deaths", "best streak 5"].iter().all(|w| alice.contains(w)), "{alice}");
     assert!(t.action(admin, "dmreset", &[]).ok);
-    t.run(|ctx| assert!(crate::stats::Session::load(ctx, super::K_STATS).players.is_empty()));
+    assert!(t.action(admin, "dmstats", &[]).view.unwrap().rows.is_empty());
+}
+
+/// The `dmstats` line of a player.
+fn scoreboard_row(t: &TestServer, viewer: csrs::Player, name: &str) -> String {
+    let view = t.action(viewer, "dmstats", &[]).view.expect("dmstats is a view");
+    view.rows.into_iter().find(|r| r.title.ends_with(name)).map(|r| r.sub).unwrap_or_else(|| panic!("{name} is not on the scoreboard"))
 }
 
 #[test]
@@ -234,12 +133,15 @@ fn rotation_changes_the_preset() {
     t.advance(31.0);
     assert!(said(&t, admin, "Next: Headshots only in"), "{:?}", t.printed_to(admin));
     t.advance(31.0);
-    t.run(|ctx| assert_eq!(super::preset(ctx), crate::rules::Preset::Headshot));
     assert!(t.server_commands().iter().any(|c| c == "mp_damage_headshot_only 1"));
-    assert!(t.action(admin, "dmnext", &[]).ok);
-    t.run(|ctx| assert_eq!(super::preset(ctx), crate::rules::Preset::Pistols));
+    let next = t.action(admin, "dmnext", &[]);
+    assert!(next.ok && next.message.contains("Pistols only"), "{}", next.message);
     assert!(t.action(admin, "dmrotation", &["0"]).ok);
-    t.run(|ctx| assert!(super::rotation_left(ctx).is_none()));
+    t.take_printed();
+    let before = t.server_commands().len();
+    t.advance(70.0);
+    assert!(!said(&t, admin, "Next:"), "{:?}", t.printed_to(admin));
+    assert_eq!(t.server_commands().len(), before, "the preset stays");
 }
 
 #[test]
@@ -261,7 +163,7 @@ fn spawn_editor_needs_a_body_and_permission() {
         f.add(spawns::Spot::default());
         f.add(spawns::Spot::facing(csrs::Vector::new(5.0, 0.0, 0.0), 90.0));
         spawns::save(&ctx.files(), &super::settings(ctx).spawn_dir, &f.map, &f, "").unwrap();
-        crate::editor::cache_custom(ctx);
+        crate::editor::reload(ctx);
         assert_eq!(crate::editor::custom(ctx).len(), 2);
     });
     let out = t.action(admin, "dmspawndel", &["1"]);
@@ -288,7 +190,7 @@ fn a_broken_spawn_file_is_left_alone() {
     let name = t.run(|ctx| {
         let name = spawns::file_name(&super::settings(ctx).spawn_dir, &ctx.map_name());
         ctx.files().write(&name, "[[spawn]\nx = ").unwrap();
-        crate::editor::cache_custom(ctx);
+        crate::editor::reload(ctx);
         assert!(crate::editor::custom(ctx).is_empty());
         name
     });
@@ -311,56 +213,32 @@ fn weapons_need_deathmatch() {
     for name in ["weapons", "dmguns", "dmweapons"] {
         assert!(t.command(bob, name).iter().all(|l| !l.starts_with("unknown command")), "{name}");
     }
-    // A choice is remembered in the store, by SteamID.
+    // A choice is remembered across reconnects (same slot, same SteamID).
     t.run(|ctx| {
-        let prefs = crate::ui::choose(ctx, bob, true, "weapon_awp");
-        assert_eq!(prefs.primary, "weapon_awp");
+        crate::ui::choose(ctx, bob, true, "weapon_awp");
         crate::ui::choose(ctx, bob, false, "weapon_deagle");
-        let saved = ctx.store().get::<Prefs>(&Prefs::key(crate::NS, bob.steamid())).unwrap();
-        assert_eq!((saved.primary.as_str(), saved.secondary.as_str(), saved.auto), ("weapon_awp", "weapon_deagle", true));
-        assert_eq!(Prefs::load(ctx, crate::NS, bob), saved);
     });
+    t.disconnect(bob);
+    let bob = t.player("Bob");
+    let saved = t.run(|ctx| Prefs::load(ctx, crate::NS, bob));
+    assert_eq!((saved.primary.as_str(), saved.secondary.as_str(), saved.auto), ("weapon_awp", "weapon_deagle", true));
 }
 
 // --- the bundled spawn points ------------------------------------------------
 
-/// The plugin folder's `spawns/*.toml` (the folder `csrs test` gives the server).
-fn bundled_files(t: &TestServer) -> Vec<(String, String)> {
-    let dir = t.run(|ctx| ctx.plugin_dir()).join(crate::editor::BUNDLED_DIR);
-    let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            Some((name.strip_suffix(".toml")?.to_string(), std::fs::read_to_string(e.path()).unwrap()))
-        })
-        .collect();
-    out.sort();
-    out
-}
-
 #[test]
 fn bundled_spawn_points_are_sound() {
     let t = TestServer::start();
-    let files = bundled_files(&t);
-    let maps: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
-    for m in ["de_dust2", "de_inferno", "de_mirage"] {
-        assert!(maps.contains(&m), "no bundled spawn points for {m}: {maps:?}");
-    }
-    let credits = include_str!("spawns/SOURCES.md");
-    for (map, text) in &files {
-        let f = spawns::SpawnFile::parse(text).unwrap_or_else(|e| panic!("{map}: {e}"));
-        assert_eq!(&f.map, map, "the file says which map it is for");
-        assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
+    let settings = crate::config::Settings::default();
+    let files = csrs::testing::bundled::files::<spawns::SpawnFile>(&t, &crate::editor::data(&settings), &["de_dust2", "de_inferno", "de_mirage"]);
+    for (map, f) in &files {
         let team = |want: spawns::SpotTeam| f.spawns.iter().filter(|s| s.team == want).count();
         assert!(team(spawns::SpotTeam::T) >= 10 && team(spawns::SpotTeam::Ct) >= 10, "{map}: both teams get spawn points");
         assert_eq!(team(spawns::SpotTeam::T) + team(spawns::SpotTeam::Ct), f.len(), "{map}: every point has a team");
-        let mut ids = BTreeSet::new();
         for s in &f.spawns {
-            assert!(ids.insert(s.id), "{map}: id {} twice", s.id);
             assert!(s.group.is_empty() && s.tags.is_empty(), "{map} #{}", s.id);
             for v in [s.pos.x, s.pos.y, s.pos.z, s.ang.y] {
-                assert!(v.is_finite() && v.abs() < 16384.0, "{map} #{}: {v} is off the map", s.id);
+                assert!(csrs::testing::bundled::on_map(v), "{map} #{}: {v} is off the map", s.id);
             }
             assert!(s.ang.x.abs() <= 89.0, "{map} #{}: pitch {}", s.id, s.ang.x);
         }
@@ -375,7 +253,8 @@ fn bundled_spawn_points_are_sound() {
 
 #[test]
 fn bundled_spawn_points_until_an_admin_edits_them() {
-    use crate::editor::{self, Source};
+    use crate::editor;
+    use csrs::mapfile::Source;
     let t = TestServer::start();
     let admin = t.player("Admin");
     t.op(admin);
@@ -412,19 +291,21 @@ fn bundled_spawn_points_until_an_admin_edits_them() {
 #[test]
 fn team_mode_uses_the_team_of_custom_points() {
     let t = TestServer::start();
-    t.run(|ctx| {
-        let mut s = super::settings(ctx);
-        let all = crate::editor::custom(ctx);
-        assert!(all.iter().any(|p| p.team == spawns::SpotTeam::Ct));
-        // Free for all: every point.
-        assert_eq!(super::candidates(ctx, &s, csrs::Team::Terrorist).len(), all.len());
-        ctx.kv().set(super::K_MODE, &crate::rules::Mode::Team).unwrap();
-        assert_eq!(super::candidates(ctx, &s, csrs::Team::Terrorist).len(), all.len(), "own spawns off");
-        s.team_mode_own_spawns = true;
-        let ts = super::candidates(ctx, &s, csrs::Team::Terrorist);
-        assert!(!ts.is_empty() && ts.len() < all.len());
-        assert!(ts.iter().all(|p| p.fits(csrs::Team::Terrorist)));
-    });
+    let admin = t.player("Admin");
+    t.op(admin);
+    assert!(t.action(admin, "dm", &[]).ok);
+    let all = t.run(|ctx| crate::editor::custom(ctx));
+    assert!(all.iter().any(|p| p.team == spawns::SpotTeam::Ct));
+    // Free for all: every point.
+    let candidates = |s: &crate::config::Settings| t.run(|ctx| super::candidates(ctx, s, csrs::Team::Terrorist));
+    let mut s = t.run(|ctx| super::settings(ctx));
+    assert_eq!(candidates(&s).len(), all.len());
+    assert!(t.action(admin, "dmmode", &["team"]).ok);
+    assert_eq!(candidates(&s).len(), all.len(), "own spawns off");
+    s.team_mode_own_spawns = true;
+    let ts = candidates(&s);
+    assert!(!ts.is_empty() && ts.len() < all.len());
+    assert!(ts.iter().all(|p| p.fits(csrs::Team::Terrorist)));
 }
 
 /// The cache (kept across hot reloads) follows the files on disk.

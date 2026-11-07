@@ -27,8 +27,11 @@ and builds with the newest compatible versions instead; `csrs build --update`
 makes a new one.
 
 `csrs check` reads the code for calls that need a capability (`.kick(`,
-`#[event_pre]`...) and warns about undeclared ones; it reads text, so a line
-can opt out with a `// csrs-check: ignore` comment. `csrs build` says which
+`#[event_pre]`, SDK helpers such as `cfgfile::exec`, `maps::change_to` or
+`bombmode::equip`) and warns about undeclared ones; the list is the SDK's own
+(`crates/csrs/src/gated.rs`, next to the functions it names; every function
+the server refuses has a row). Test code (`#[cfg(test)]`) isn't read. It reads
+text, so a line can opt out with a `// csrs-check: ignore` comment. `csrs build` says which
 glibc the library needs (a server with an older one can't load it).
 
 ### Unit tests against a fake server (`csrs::testing`)
@@ -58,6 +61,53 @@ mod tests {
     }
 }
 ```
+
+It follows the server's rules: permissions go through the server's permission
+engine (`op` grants `*`, `grant`/`deny` set one node, the plugin's
+`permissions!` defaults apply), refused and failed commands get the server's messages (in
+the player's language, in chat when typed in chat; a mode's command typed
+while another mode runs is refused or asked once, as on a server), the
+capabilities in the plugin's Cargo.toml are enforced (an undeclared call is
+refused and shows in `t.logs()`), a kick disconnects the player once the
+handler is over, per-player data is cleared on disconnect, and requests to the
+supervisor are checked as on a server. `t.action(p, ..)` runs an action as
+`p` from the menu (from chat if it is hidden in the UI) with csrs's checks
+(hidden there, the permission, another game mode in the way: mock one with
+`mock_export`), `t.console_action(..)` as the console (a mode's action asks
+once, as `t.console` does); `ctx.call` reaches the plugin's own exports, and
+mocked ones; `t.wait_for_jobs()`
+waits for `ctx.spawn` work and runs what it posted back. `t.key()` is the plugin's id (`ctx.key()` in the plugin; the
+folder's name, which `csrs test` passes in `CSRS_PLUGIN_KEY`);
+`t.set_plugin_dir(dir)` points the plugin's own folder (lang/, bundled files)
+at test files.
+
+Every plugin checks its translations the same way, with one call:
+
+```rust
+#[test]
+fn translations() {
+    let t = TestServer::start();
+    csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["msg_", "err_"]);
+}
+```
+
+`lang::sources(&t)` is every `.rs` file in the plugin's folder (tests too), so a
+file added later is checked as well; give prefixes that only text keys start
+with (`"live_banner"` rather than `"live_"` when a cfg name starts so too).
+
+It reads `lang/*.toml` and `lang/*.json` (flat tables; quote dotted keys), checks that every
+language has English's keys and the same `{placeholders}` (only the tags of
+`colors::TAGS` are colours), that every registered action and view has its
+texts (`action.<name>`, `.summary`, `.confirm` with only its parameters, `.<param>`, `group.<group>`)
+in every language, and that every string literal starting with one of the
+prefixes is a key (in the plugin's files, the SDK's own, or the name of a
+setting or handler). `csrs::testing::lang::Lang` has each check apart.
+
+Per-map data the plugin ships (`csrs::mapfile::MapData`) is checked the same
+way too: `csrs::testing::bundled::files::<T>(&t, &DATA, &["de_dust2", ..])`
+reads every bundled file as the plugin does, by map, and fails when one
+doesn't read, an expected map has none, or a map isn't credited in the
+folder's `SOURCES.md`; `bundled::on_map(v)` is a coordinate inside the world.
 
 Entities, pawns, teams and anything read from game memory are not simulated
 (they come back empty), nor the HUD, sounds or voice: keep that code thin and
@@ -161,16 +211,24 @@ remap any command's permission node in `configs/command_overrides.toml`.
 | API | Lifetime |
 |---|---|
 | `ctx.kv()` | memory; survives hot reloads, cleared on server restart |
-| `ctx.store()` | disk (`data/<plugin>/store.json`); survives restarts |
+| `ctx.store()` | disk (`store.json` in the plugin's data folder: `plugins/<plugin>/data/`, or `data/<plugin>/` for a single file); survives restarts |
 | `player.data()` | per player; cleared on disconnect |
-| `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below) |
+| `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below); `ctx.config_or_default::<T>()` gives the defaults when the file is broken (logged once) |
 | `ctx.files()` | the plugin's own files in its data folder (see below) |
 | `ctx.schedule_in/every(time, "handler", &payload)` | host timers; survive reloads |
+| `ctx.keep_timer(key, ctx.schedule_every(..))` | a timer kept under `key` in `ctx.kv()`: found again after a reload (`kept_timer`), replaced by the next one, cancelled with `cancel_kept_timer` |
+| `ctx.ensure_timer(key, \|\| ctx.schedule_every(..))` | the same, but only when none is kept under `key` yet (a timer that runs as long as the plugin, or the mode, is on) |
 | `ctx.spawn(..)` + `ctx.poster().post("handler", &v)` | background work; joined on unload |
 
 Values are MessagePack-encoded serde types, so a new plugin version can read
-what the old one stored. Globals/statics are wiped on every reload, as with
-Workers.
+what the old one stored as long as the types still match (new fields with
+`#[serde(default)]`). A stored value that doesn't decode as the type asked
+for reads as none in `get` (logged), so never change a value with
+`get().unwrap_or_default()` then `set`: that saves over, and loses, what was
+there. Use `update(key, |v| ..)` (refuses a value it can't read and leaves it
+as it is); a value loaded now and saved later (a cache) is read with
+`try_get`, which returns `Err` for such a value, and is not saved after an
+`Err`. Globals/statics are wiped on every reload, as with Workers.
 
 ### Settings: `config.toml`, and `crs_<plugin>_<setting>` for server.cfg
 
@@ -222,6 +280,12 @@ fn changed(ctx: &mut Ctx, settings: Vec<String>) { /* re-read what you keep */ }
 - A plugin's very first start has no `config.toml` yet, so `server.cfg` can set
   its settings from the next start on. One settings struct per plugin (a
   second one shares the same file and gets a warning).
+- **Every plugin has a `chat_prefix` setting** (`crs_<plugin>_chat_prefix`),
+  with or without a settings struct: text with colour tags the SDK puts
+  before every chat line the plugin sends, `""` for none. The SDK adds it to
+  `config.toml` and follows its changes; the plugin only states its default,
+  in `plugin! { name: "Retakes", chat_prefix: "{gold}[Retakes]{default}" }`
+  (no prefix when left out). Don't add a field for it.
 
 ### Files
 
@@ -278,7 +342,7 @@ own a player's window while another shows the info panel.
 | | |
 |---|---|
 | `Overlay` | blocks outside the window, placed anywhere (scoreboards, timers, side menus) |
-| `Window` | tabs, filter chips, text, blocks (your own layout, Tailwind classes), picture tiles (maps/weapons), list rows with buttons, a button grid, pager, footer; accent, position, width |
+| `Window` | tabs, filter chips, text, blocks (your own layout, Tailwind classes), picture tiles (maps/weapons), list rows with buttons, a button grid, pager (`paged(page, pages, to)` with `ui::page`), footer; accent, position, width |
 | `Status` | strip at the top: badge, 4 segments, hint |
 | `Info` | side panel: key/value lines and a progress bar |
 | `Toast` | stacked notifications (bottom right) |
@@ -381,7 +445,7 @@ Overlay::new().place(Place::TopRight).width(Width::Small).panel().team(Side::T)
 ```
 
 To look at a screen without the game, add it to `preview_states` in
-`crates/csrs-core/src/blocks.rs` and run
+`crates/csrs-core/src/ui/render/preview.rs` (the core's renderer draws it) and run
 `CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs-core preview_states`,
 then `python3 tools/panorama/preview.py addon --state build/preview/blocks/*.json --assets build/preview/assets -o build/preview/blocks.html`.
 Any window a test builds can join them: write its spec as
@@ -450,17 +514,35 @@ fn bans(ctx: &mut Ctx, #[param(default = "1")] page: u32) -> View {
 | HTTP API | `POST /api/<plugin>/ban` with `{"target": "#3", "length": "1d"}`; views are `GET /api/<plugin>/bans?page=2`; `GET /api` and `/api/openapi.json` describe everything |
 
 Parameter types: `Player` (one online player), `Players` (`@all`, `@ct`...),
-`SteamId` (SteamID64 / `STEAM_X:Y:Z` / `[U:1:N]` / online player), `String`
-(one word), `Rest` (the rest of the line), numbers, `bool`, `Span` (`30m`,
-`7d`, `perm`), `Option<T>` (optional). `#[param(...)]`: `title`, `desc`,
+`SteamId` (an individual account's SteamID64 / `STEAM_X:Y:Z` / `[U:1:N]`, or
+an online player; `SteamId::from_text` parses the text forms, `steam2()`
+writes one), `String` (one word), `Rest` (the rest of the line), numbers,
+`bool`, `Span` (`30m`, `1h30m`, `7d`, `3mo`, `perm`; a bare number is
+minutes), `Option<T>` (optional). `#[param(...)]`: `title`, `desc`,
 `default`, `choices = "a,b"` (only those), `presets = "a,b"` (suggestions),
 `min`, `max`. Action options: `group`, `permission`, `image`, `confirm`
 (`{param}` placeholders), `danger`, `aliases`, `hidden = "ui,api,chat,console"`,
-`order`, `player_only`, `title`, `summary` (default: the doc comment),
+`order`, `player_only` (csrs refuses the console; the action takes its
+player with `ctx.caller().player_only()`), `title`, `summary` (default: the doc comment),
 `when = "fn"` (`fn(&Ctx) -> bool`: shown in the UI/API only while true, e.g. a
 feature switched off in config). `min`/`max` are enforced on every surface.
 `csrs::action::surface()` tells an action where it was run from (`console`,
 `chat`, `ui`, `api`); views can have an intro paragraph (`View::text`).
+`csrs::action::run_action(ctx, "name", &args)` runs one of the plugin's
+actions in place (for a custom window's buttons) with the checks csrs makes,
+in its order (`csrs_abi::actions::check`, with the same texts): the surface
+it is hidden on, the permission, and the mode gate (an action that would
+replace another running mode opens its form, which asks first:
+`Outcome::handed_to_ui`, nothing to show). `action::run_in_window(ctx, p,
+"name", &args)` does that for a button of the plugin's own window: the
+message as a toast titled with the action (`action::title(ctx, p, "name")`),
+and true when the window should close (the action worked and is `close`).
+In a `player_only` action, `ctx.caller().player_only()` is the player (csrs
+refuses the console before it runs). `action::spec(ctx, "name")` is an
+action as declared and `action::allowed(ctx, "name")` whether the caller may
+run it, for a view's buttons. What actions say about bad arguments
+(`'x' is not a number`, `missing <target>`) is the SDK's text in the
+caller's language.
 Translations: `action.<name>`, `action.<name>.summary`, `action.<name>.confirm`,
 `action.<name>.<param>` in the plugin's lang files.
 
@@ -511,9 +593,14 @@ tile there. That keeps it small however many plugins are loaded.
   Stop it and switch to Match?" as a page in the UI, the same command again
   within 15 s in chat or the console, `"replace": true` in the API (409
   otherwise); a busy mode refuses. No plugin needs to know which other modes
-  are installed. `csrs::modes::take_over` is for starts that aren't an action
-  (a mode starting by itself on its maps), `csrs::modes::active` tells which
-  mode runs.
+  are installed. `csrs::modes::stop(ctx, busy, leave, off_key, reason)` is the
+  usual `mode_stop` (stays on while busy, otherwise leaves and tells everyone
+  why). `csrs::modes::take_over(ctx)` is for starts that aren't an action (a
+  mode starting by itself on its maps: the stopped modes hear "<Mode> is
+  starting" as their reason; it refuses with the key of a mode that is busy or
+  didn't stop), `csrs::modes::active(ctx)` / `active_title(ctx)` tell which
+  other mode runs. A `.mode()` tile is left out of the menu while another mode is busy
+  (starting would be refused).
 - **Commands a mode shares with others.** Several plugins may have the same
   command name (`!r` in kz and surf, `!guns` in deathmatch and retakes): it
   goes to the plugin whose mode is running, otherwise to the first one loaded.
@@ -576,7 +663,9 @@ language (keys in `crates/csrs-core/lang/en.toml`).
 For a plugin that ships its own Panorama layout (own addon): `Hud::get(layout)`
 finds or creates its `custom_hud_layout` entity; `set_class` / `set_text` /
 `capture` per player or for everyone; clicks arrive in `#[on_hud_click]`.
-csrs clears a slot's HUD state when a new player takes it.
+csrs clears a slot's HUD state when a new player takes it. `Hud::dump(slot)`
+reads a slot's state back from the entity (what clients get; the format
+`tools/panorama/preview.py` reads).
 
 Related: `Entity::spawn_with(&[("key", "value")])` spawns with keyvalues,
 `player.run_command("noclip")` runs a csrs command as that player (next frame),
@@ -605,14 +694,26 @@ Players choose with `!1`..`!9` (8/9 page, 0 exits) or the bindable
 
 `ctx.t(Some(player), "welcome", &[("name", &player.name())])` looks the key up
 in `lang/<player language>.toml|json` (from their `cl_language`), falling back
-to English. Chat text accepts colour tags: `"{green}+100{default} coins"`
-(see `csrs::colors`).
+to English, then to the SDK's own texts (the guns menu, round types
+`round_pistol` / `round_force` / `round_full`, action refusals; a plugin's
+files override them). Chat text accepts colour tags: `"{green}+100{default} coins"`
+(see `csrs::colors`), and chat lines get the plugin's `chat_prefix` setting
+(see Settings).
+
+| Call | Sends |
+|---|---|
+| `ctx.tr(key, args)` | the text in the language of whoever runs the command, action or click |
+| `ctx.tell(p, key, args)` | chat to one connected human, in their language (bots get nothing) |
+| `ctx.announce(key, args)` | chat to every human, each in their language |
+| `ctx.announce_except(p, key, args)` | the same, but not to `p` (an `Option<Player>` works too) |
+| `ctx.announce_with(except, \|p\| line)` | a line made for each human (names translated for them); empty lines aren't sent |
 
 ### ConVars and plugin-to-plugin calls
 
 ```rust
 ctx.create_convar("slay_max", ConVarKind::Int, 3, "max slays per round")?;   // in #[on_load]
 let max: i32 = ctx.convar_as("slay_max").unwrap_or(3);
+let tv = ctx.convar_on("tv_enable");                 // a non-zero number, or true / yes / on
 ctx.set_convar("mp_roundtime", 2.5);
 player.replicate_convar("sv_cheats", "1");           // only that client
 
@@ -627,8 +728,10 @@ Plugin ConVars are removed on unload and keep their value across hot reloads.
 
 ### Game access
 
-`ctx.players()`, `ctx.targets("@ct" | "@all" | "#3" | "name")` (respects
-immunity), `Player` (name, steamid, team, health, pawn, print_chat/center/alert/
+`ctx.players()`, `ctx.player_by_steamid(id)`, `ctx.chat_triggers()` (the
+server's `!` and `/`), `ctx.targets("@ct" | "@all" | "#3" | "name")` (respects
+immunity; `ctx.find_targets` says why nobody was found: `TargetError::NoMatch`
+or `Immune`), `Player` (name, steamid, team, side, health, pawn, print_chat/center/alert/
 center_html/console, kick, client_command, language, give_item,
 remove_weapons, drop_active_weapon, switch_team, slay, replicate_convar,
 set_listen/set_voice_muted, play_sound, has_permission, immunity), `Pawn`
@@ -637,7 +740,12 @@ change_team, switch_team, respawn), entities (`ctx.create_entity`,
 `spawn`, `remove`, `accept_input`, `ctx.entities_by_class`), raw usermessages
 (`ctx.send_usermessage(name, protobuf_bytes)`), and schema access on any
 `Entity`: `ent.get::<i32>("CBaseEntity", "m_iHealth")` / `ent.set(...)`
-(networked fields are marked changed automatically).
+(networked fields are marked changed automatically), or typed with
+`ent.base()` (`schema::CBaseEntity`) and the other generated classes.
+`Controller::player()` / `Pawn::player()` give the player behind an entity.
+`Team` is the game's team (`Team::parse` reads what people type, `is_playing`
+is T or CT) and `Side` one of the two playing sides (`Side::parse`,
+`p.side()`, `side::score(ctx, side)`). `Vector` has `distance`, `horizontal` and `+ - *`.
 
 Signatures and offsets a plugin needs for itself go in `gamedata.json` in
 its folder (the same format as csrs's `gamedata/gamedata.json`), read with
@@ -663,21 +771,31 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 
 | Module | For |
 |---|---|
-| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active` |
-| `csrs::cfgfile` | a mode's enter / exit `.cfg` files, run through the console (`exec(ctx, "cfg/x.cfg", include_str!(..))`) |
-| `csrs::weapons` | every CS2 weapon and item (class, item definition, title, category, clip and reserve, side, price), the names people type, giving a whole `Loadout`, ammo refills, per-player weapon `Prefs`; `weapons::alloc` hands out pistol / half (force) / full-buy rounds from a `Table` (a primary and a pistol list per side and round type, sniper rifles per team, armour, grenades, kits) and the players' choices |
+| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active` / `active_title`; the lifecycle every mode follows: the `active` flag (`is_on`, `set_on`; `turn_on` / `turn_off` in its enter and leave, logging a flag that can't be kept; `require_on` and `player` for its commands), rotating chat tips (`Hints`), `map_started` (a running mode applies its settings again `REAPPLY_DELAY` after the map's own configs, or leaves), for a mode that starts on its maps `map_ready(ctx, delay_secs, "handler")` (the setting's seconds, kept within 0..60) then `on_map(..)` in that handler (start, re-apply, leave or nothing; a new map replaces the pending decision, and a mode someone turned on meanwhile is left as it is), and `unloading_while_on` |
+| `csrs::gamerules` | the running map's game rules (`game_rules`: warmup, freeze time, phases, rounds played, the planted bomb), `in_warmup`, `round_end` reasons and `phase` numbers |
+| `csrs::pawns` | a player's body: the player behind a trigger's activator, a live pawn's position, angles and velocity (`Spot`), teleports, ground / noclip / move types, the player a spectator watches |
+| `csrs::mapfile` | per-map files admins make in game (`<folder>/<map>.toml`): one writer (the newest save wins, a value that can't be written never replaces the file), and `MapData`: the admins' file over the one the plugin ships, cached and read again when either changes, `reset` back to the shipped one, `bundled_maps` (the maps it ships files for) |
+| `csrs::cfgfile` | a mode's enter / exit `.cfg` files, run through the console (`exec(ctx, "cfg/x.cfg", include_str!(..))`), then the admins' `cfg/x_override.cfg` if there is one (their changes survive plugin updates); `not_restored` for a test that the exit file sets back everything the enter files change |
+| `csrs::respawn` | modes that bring players back: `respawn` (a dead player on T or CT who has had a pawn), spawn protection by game time (`protect`, `protected`, `unprotect`), `SETTLE`: how long after a spawn event to move and equip the player |
+| `csrs::stats` | kills, deaths, headshots and streaks for a session (`Session` in kv, by `teams::stable_key`, with a leaderboard), `milestone` streaks, and the numbers shown from them computed one way: `hs_percent` (rounded), `kd` / `kd_text` |
+| `csrs::weapons` | every CS2 weapon and item (class, item definition, title, category, clip and reserve, side, price), the names people type, giving a whole `Loadout`, ammo refills, per-player weapon `Prefs`, a weapon's UI picture (`picture`); `weapons::alloc` hands out pistol / half (force) / full-buy rounds from a `Table` (a primary and a pistol list per side and round type, sniper rifles per team, armour, grenades, kits) and the players' choices (`default_utility` for those who chose none, `effective_sniper`) |
 | `csrs::guns` | the shared `!guns` menu for modes that hand out loadouts by round type (retakes, executes): a profile per side and round type plus a sniper choice, as a UI kit window of blocks in the side's look (the loadout: a column of small weapon cards per round type, the gear line, the sniper switch, a T / CT switch; a weapon opens its picker of weapon cards, four a row) with chat menus as the fallback; `weapon_line` is a card's "$2700 · Rifle"; on round types with money (`Tier::money`) a utility screen per round type (armour, kit, Zeus, grenades bought with the money left after the weapons: `weapons::alloc::buy`, the same function the allocator uses), `zeus` for `!zeus`; `SideTier::team_grenades` caps a side's grenades in all; `set_by_name` for `!gun <weapon> [t\|ct]`, `sniper` for `!awp`, `weapon_choices` for the `!gun` form. It offers exactly the `Table` the allocator uses. Its text is built in (en, pt); a plugin's `lang/` overrides any `guns_*` key. The plugin names one `#[handler]` that calls `guns::click` |
-| `csrs::bomb` | instant defuse and instant plant; the site badge at the start of a round: `show_site` with `BadgeStyle::Overlay` (the default) shows `site_overlay`, the UI kit's overlay at the top of the screen (the site's letter big in the side's look, the plugin's title and line; the vanilla text for players without the kit); `BadgeStyle::Vanilla` sends the game's own localized "Retake Site A!" / "Defend Site A!" (`site_token`: a `#token` centre print the client translates), or `BadgeStyle::Html` draws the bombsite picture with the plugin's text |
-| `csrs::spawns` | spawn points (`Spot` with team, group and tags), the map's own spawns, a per-map spawn file admins edit, picking (nearest, spread out, away from enemies and out of sight, clusters), editor markers |
-| `csrs::teams` | who plays and who waits (`Roster` with priority places), T:CT ratios, rotating teams after a round (promote the winners, scramble after a streak), moving players, refusing manual team joins |
-| `csrs::timer` | timed movement modes: zones from map triggers and buttons or drawn boxes, runs in ticks with stages and checkpoints, records per map, track and style, time formatting, speeds and jump stats |
+| `csrs::bomb` | `Site` (A / B: `parse` what people type, `letter`, the game's `index`, `of_target` for a `func_bomb_target`); instant defuse and instant plant; `spawn_planted` for a round that starts with the bomb down; the site badge at the start of a round: `show_site` with `BadgeStyle::Overlay` (the default) shows `site_overlay`, the UI kit's overlay at the top of the screen (the site's letter big in the side's look, the plugin's title and line; the vanilla text for players without the kit); `BadgeStyle::Vanilla` sends the game's own localized "Retake Site A!" / "Defend Site A!" (`site_token`: a `#token` centre print the client translates), or `BadgeStyle::Html` draws the bombsite picture with the plugin's text |
+| `csrs::bombmode` | the round flow the bomb modes share (retakes, executes): a `Lineup` of who plays and who waits (by `teams::stable_key`, kept across map changes), `next_round` for `round_prestart` (the queue fills the seats, the teams rotate, everyone is moved), `join_team` for the mode's `jointeam` listener, `round_ended`, the round's points the rotation ranks by; `setup_delay` after `round_start`, `alive_sides`, `equip` (each player's choices from a `weapons::alloc::Table`), `show_badges` (the site badge per side) |
+| `csrs::spawns` | spawn points (`Spot` with team, group and tags), the map's own spawns (`competitive_spawns`: where the game puts a 5v5 team), a per-map spawn file admins edit (through `csrs::mapfile`), picking (nearest, spread out, away from enemies and out of sight, clusters), editor markers |
+| `csrs::teams` | a player's `stable_key` (SteamID, or one per slot for bots: `is_slot_key`) and the player with one (`player_by_key`), who plays and who waits (`Roster` with priority places), T:CT ratios, rotating teams after a round (promote the winners, scramble after a streak), moving players, refusing manual team joins |
+| `csrs::timer` | timed movement modes: zones from map triggers and buttons or drawn boxes, runs in ticks with stages and checkpoints, records per map, track and style, time formatting, speeds and jump stats; `timer::course`: the current map's zones, records and box tracker in one cached `Course`, a finished run submitted (`Course::submit`), announced (`announce_or_tell`) and published (`publish_record`, `<plugin>.record`), and each player's HUD switch (`hud_on`) |
 | `csrs::grenades` | throwing a grenade from code through the game's projectile factories (signatures in the core's gamedata, checked with every CS2 update), working out a throw from where someone looks, reading a real throw back |
-| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures), finding a typed name or Workshop link, the running map, how to change to one, recently played maps |
+| `csrs::glob` | name patterns (`*`, `#` numbers, any case) for hidden maps and zone entity names |
+| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures; `label`: the title in a reader's language), finding a typed name or Workshop link, the running map, changing to one (`announce_change`: the chat line and banner, then the plugin's handler calls `change_to`), `ACTIVE_DUTY` and `DEFAULT_POOL`, recently played maps, a map's grid tile (`Map::tile`), a mode's maps by prefix (`has_prefix`: `surf_`, `kz_`) |
 | `csrs::rng` | a seedable random generator, so tests are deterministic |
+| `csrs::time` | wall-clock time: `unix_now`, the server's local time, `utc`, lengths for people (`human`: `2d 3h`), and `delay(secs, min_secs)`: a timer's delay from a seconds setting (floored, at most a day; never a panic on a negative, huge or NaN value) |
+| `csrs::vote` | a vote on screen, drawn and counted the same everywhere: a `Ballot` (votes of the humans still connected, game-time clock, the once-a-second tick the plugin names), a `Card` per player (the plugin's texts; the UI kit prompt with live counts and percentages, a chat menu without the kit), `tally` / `percent` and `decide` (ties: runoff, random, first), and the lifecycle every vote has: `announce_open`, `Ballot::over` (time up, or everyone voted after a minimum time), `close_and_count` (a `Tally`), `announce_result` (a chat line and a banner). The server's map vote is rtv's (below); this is how rtv and admin's fallback run theirs |
 
 State that several plugins share lives in a plugin instead, which the others
 depend on and call: `ranks` (player points, ratings, `duel`, `top`), `rtv`
-(map votes and any other vote: `start_vote`, `start_map_vote`).
+(map votes and any other vote: `start_vote`, `start_map_vote` with your own
+`tag`, `cancel_vote`).
 
 ### The server: restarts, holds, notices, events
 
@@ -688,7 +806,7 @@ coming, and send events to the supervisor's extensions (Discord, webhooks,
 alerting):
 
 ```rust
-use csrs::server::{RestartNotice, StartReason, When};
+use csrs::server::{NoticeKind, RestartNotice, StartReason, When};
 
 #[on_load]
 fn load(ctx: &mut Ctx) -> CmdResult {
@@ -715,7 +833,7 @@ fn end(ctx: &mut Ctx) -> CmdResult {
 
 #[on_restart_notice]                       // when it's planned, then at each countdown step
 fn notice(ctx: &mut Ctx, n: &RestartNotice) {
-    // n.kind: "restart" | "update" | "upgrade" | "stop"; n.seconds = 0 while waiting for empty/free
+    // n.kind: NoticeKind::{Restart, Update, Upgrade, Stop}; n.seconds = 0 while waiting for empty/free
 }
 
 #[on_notice_cancelled]
@@ -768,7 +886,7 @@ to load, or is loaded in a version that doesn't match is not loaded; the
 reason is in the log, `cr_plugins list/info/errors`, the admin Plugins page and
 `GET /api/plugins`. One whose dependencies are still compiling waits for them
 and loads right after. Optional dependencies only decide the order (two plugins
-may optionally use each other; match and practice do). A plugin that other
+may optionally use each other). A plugin that other
 loaded plugins require can't be unloaded (`cr_plugins unload` says who needs
 it); deleting its files unloads them first, and they come back when it does.
 Calls between plugins still go through `ctx.call`, which fails quietly when the

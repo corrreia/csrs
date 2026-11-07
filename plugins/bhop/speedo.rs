@@ -10,6 +10,7 @@
 //! What was drawn last is kept in `player.data()` under `speedo_shown`, next
 //! to the SDK's `speedo_*` keys.
 
+use csrs::i18n::format as fill;
 use csrs::prelude::*;
 use csrs::timer::speed::{self, Reading, units};
 use csrs::ui::{self, Accent, Status, Tone};
@@ -27,7 +28,13 @@ pub fn set_enabled(p: Player, on: bool) {
 /// Forgets the best speed, last jump and streak; drawn again on the next update.
 pub fn reset(p: Player) {
     speed::reset(p);
-    let _ = p.data().set(K_SHOWN, &Shown::default());
+    save_shown(p, &Shown::default());
+}
+
+fn save_shown(p: Player, s: &Shown) {
+    if let Err(e) = p.data().set(K_SHOWN, s) {
+        warn!("bhop: speedometer: {}", e.message());
+    }
 }
 
 /// Translated texts, with `{speed}`/`{n}` placeholders filled by [`show`].
@@ -45,10 +52,6 @@ pub struct Labels {
     pub hops: String,
     /// Centre text: "{speed} u/s · jump {jump} · max {max}"
     pub center: String,
-}
-
-fn fill(template: &str, pairs: &[(&str, &str)]) -> String {
-    pairs.iter().fold(template.to_string(), |acc, (k, v)| acc.replace(&format!("{{{k}}}"), v))
 }
 
 /// The status strip segments of a reading (empty ones are left out by the kit).
@@ -102,7 +105,7 @@ pub fn show(p: Player, r: &Reading, l: &Labels, strip: bool, now: f32, resend_se
         }
         p.print_center(&text);
     }
-    let _ = p.data().set(K_SHOWN, &Shown { text, at: now, strip });
+    save_shown(p, &Shown { text, at: now, strip });
 }
 
 /// Takes the speedometer off the screen (only the strip: centre text fades).
@@ -114,7 +117,7 @@ pub fn hide(p: Player) {
     if shown.strip {
         ui::clear_status(p);
     }
-    let _ = p.data().set(K_SHOWN, &Shown::default());
+    save_shown(p, &Shown::default());
 }
 
 /// Hides and forgets everything (the mode ended).

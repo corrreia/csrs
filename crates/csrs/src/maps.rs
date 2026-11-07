@@ -42,33 +42,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::Ctx;
 
-/// Maps with a picture in the UI kit (`Image::map(name)`).
-const PICTURES: [&str; 23] = [
-    "ar_baggage",
-    "ar_pool_day",
-    "ar_shoots",
-    "ar_shoots_night",
-    "cs_italy",
-    "cs_office",
-    "cs_shelter",
-    "de_ancient",
-    "de_ancient_night",
-    "de_anubis",
-    "de_boulder",
-    "de_cache",
-    "de_debris",
-    "de_dust2",
-    "de_eldorado",
-    "de_fachwerk",
-    "de_inferno",
-    "de_mirage",
-    "de_nuke",
-    "de_overpass",
-    "de_poseidon",
-    "de_train",
-    "de_vertigo",
-];
-
 /// Name prefixes left out of a title (`de_dust2` -> "Dust2") and tried in
 /// front of a typed name (`mirage` -> `de_mirage`).
 const PREFIXES: [&str; 8] = ["de_", "cs_", "ar_", "dz_", "gd_", "aim_", "awp_", "fy_"];
@@ -76,6 +49,22 @@ const PREFIXES: [&str; 8] = ["de_", "cs_", "ar_", "dz_", "gd_", "aim_", "awp_", 
 /// The game's own helper maps, a good default for a "hidden maps" setting
 /// (`*` matches any run of characters, see [`glob`]).
 pub const DEFAULT_HIDE: [&str; 4] = ["*_vanity", "workshop_preview_*", "graphics_settings", "lobby_mapveto"];
+
+/// Valve's Active Duty pool: the maps of competitive play (a match's veto).
+pub const ACTIVE_DUTY: [&str; 7] = ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train"];
+
+/// [`ACTIVE_DUTY`], two former ones and two hostage classics: a default pool
+/// for a plugin that changes maps (`DEFAULT_POOL.map(PoolEntry::new).to_vec()`).
+pub const DEFAULT_POOL: [&str; 11] = {
+    let more = ["de_overpass", "de_vertigo", "cs_office", "cs_italy"];
+    let mut pool = [""; 11];
+    let mut i = 0;
+    while i < pool.len() {
+        pool[i] = if i < ACTIVE_DUTY.len() { ACTIVE_DUTY[i] } else { more[i - ACTIVE_DUTY.len()] };
+        i += 1;
+    }
+    pool
+};
 
 /// A map the server can load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +118,16 @@ impl Map {
     /// placeholder.
     pub fn image(&self) -> String {
         crate::ui::Image::map(self.picture.unwrap_or("random"))
+    }
+
+    /// Its tile in a grid of maps, titled `title`: its picture, or the
+    /// title's first two letters without one.
+    pub fn tile(&self, title: &str) -> crate::ui::Tile {
+        let tile = crate::ui::Tile::new(title);
+        match self.picture {
+            Some(pic) => tile.map(pic),
+            None => tile.glyph(title.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase()),
+        }
     }
 
     /// False when the title is only the `"Workshop <id>"` fallback.
@@ -186,6 +185,37 @@ pub fn change_command(id: &str) -> Option<String> {
     Some(if is_workshop(id) { format!("host_workshop_map {id}") } else { format!("changelevel {id}") })
 }
 
+/// A map's title for `reader`: its own, or "Workshop map <id>" in their
+/// language (the SDK's `map_workshop` text).
+pub fn label(ctx: &Ctx, reader: Option<crate::Player>, m: &Map) -> String {
+    if m.has_own_title() { m.title.clone() } else { ctx.t(reader, "map_workshop", &[("id", &m.id)]) }
+}
+
+/// Tells every human the map changes to `id` in `delay` seconds (a chat line,
+/// and a banner with the UI kit; `title`: the map's name for each), then runs
+/// the plugin's `#[handler] fn <handler>(ctx, id: String)`, which calls
+/// [`change_to`]. The timer goes with the map: if the map changes first, it
+/// doesn't run on the next one. Fails if `id` isn't a map or the timer can't
+/// be set.
+pub fn announce_change(ctx: &Ctx, id: &str, delay: u32, title: impl Fn(crate::Player) -> String, handler: &str) -> crate::Result<()> {
+    if change_command(id).is_none() {
+        return Err(crate::Error::msg(format!("not a map: {id}")));
+    }
+    for p in ctx.players().filter(|p| !p.is_bot()) {
+        let name = title(p);
+        ctx.tell(p, "map_changing", &[("map", &name), ("secs", &delay.to_string())]);
+        if crate::ui::enabled(p) {
+            crate::ui::Banner::new(ctx.t(Some(p), "map_changing_title", &[])).subtitle(name).accent(crate::ui::Accent::Gold).secs(delay.max(2) as f32).show(p);
+        }
+    }
+    ctx.schedule_in_map(std::time::Duration::from_secs(u64::from(delay)), handler, &id.to_string()).map(|_| ())
+}
+
+/// Changes to the map `id` now ([`change_command`]); false if it isn't a map.
+pub fn change_to(ctx: &Ctx, id: &str) -> bool {
+    change_command(id).map(|cmd| ctx.server_command(cmd)).is_some()
+}
+
 /// A title made from an id, without reading anything: "de_dust2" -> "Dust2",
 /// "cs_office" -> "Office", "de_ancient_night" -> "Ancient Night", a Workshop
 /// id -> "Workshop 3070923343" (its real title is in [`workshop`]).
@@ -207,7 +237,7 @@ pub fn title(id: &str) -> String {
 /// The UI kit picture for a map name, if it has one (`de_mirage`; never for a
 /// Workshop id).
 pub fn picture(name: &str) -> Option<&'static str> {
-    PICTURES.iter().find(|m| m.eq_ignore_ascii_case(name)).copied()
+    csrs_abi::ui::MAP_PICTURES.iter().find(|m| m.eq_ignore_ascii_case(name)).copied()
 }
 
 /// A Workshop id from what someone pasted: the id, or a link with `?id=`
@@ -222,31 +252,16 @@ pub fn workshop_id(text: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-/// `*` matches any run of characters, case-insensitive: `*_vanity`,
-/// `workshop_preview_*`, `de_*_night` (the "hidden maps" patterns).
+/// Whether `name` matches a "hidden maps" pattern (`*_vanity`,
+/// `workshop_preview_*`, `de_*_night`).
+#[deprecated(note = "use `csrs::glob::matches`")]
 pub fn glob(pattern: &str, name: &str) -> bool {
-    let (p, n) = (pattern.to_ascii_lowercase(), name.to_ascii_lowercase());
-    let parts: Vec<&str> = p.split('*').collect();
-    if parts.len() == 1 {
-        return p == n;
-    }
-    let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if n.len() < first.len() + last.len() || !n.starts_with(first) || !n.ends_with(last) {
-        return false;
-    }
-    let mut rest = &n[first.len()..n.len() - last.len()];
-    for mid in &parts[1..parts.len() - 1] {
-        match rest.find(mid) {
-            Some(i) => rest = &rest[i + mid.len()..],
-            None => return false,
-        }
-    }
-    true
+    crate::glob::matches(pattern, name)
 }
 
 /// Whether any of `hide` matches the map's id or name.
 fn hidden(hide: &[String], m: &Map) -> bool {
-    hide.iter().any(|h| glob(h, &m.id) || (!m.name.is_empty() && glob(h, &m.name)))
+    hide.iter().any(|h| crate::glob::matches(h, &m.id) || (!m.name.is_empty() && crate::glob::matches(h, &m.name)))
 }
 
 // ---------------------------------------------------------------------------
@@ -389,9 +404,10 @@ pub fn workshop_map(id: &str, publish_data: &str) -> Map {
 fn vpk_map_name(folder: &Path, id: &str) -> Option<String> {
     use std::collections::HashMap;
     use std::sync::Mutex;
-    static SEEN: Mutex<Option<HashMap<PathBuf, (std::time::SystemTime, Option<String>)>>> = Mutex::new(None);
+    use csrs_util::fs::{Stamp, stamp};
+    static SEEN: Mutex<Option<HashMap<PathBuf, (Stamp, Option<String>)>>> = Mutex::new(None);
     let path = [format!("{id}_dir.vpk"), format!("{id}.vpk")].into_iter().map(|f| folder.join(f)).find(|p| p.exists())?;
-    let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+    let stamp = stamp(&path)?;
     let mut g = SEEN.lock().unwrap_or_else(|p| p.into_inner());
     let map = g.get_or_insert_with(HashMap::new);
     if let Some((t, name)) = map.get(&path)
@@ -570,7 +586,7 @@ pub fn recent(ctx: &Ctx) -> Vec<Played> {
 
 /// Saves the list [`recent`] reads.
 pub fn save_recent(ctx: &Ctx, list: &[Played]) {
-    let _ = ctx.store().set(RECENT_KEY, list);
+    crate::private::warn_failed("maps: the recent maps", ctx.store().set(RECENT_KEY, list));
 }
 
 /// Remembers that `played` started (at map start: `Played::of(&current(ctx))`),
@@ -598,6 +614,13 @@ pub fn safe_name(map: &str) -> String {
     safe_key(map.rsplit(['/', '\\']).next().unwrap_or(map))
 }
 
+/// Whether `map` (a name, or a Workshop path: its last part counts) starts
+/// with one of `prefixes`, in any case (`surf_`, `kz_`; empty ones never match).
+pub fn has_prefix<S: AsRef<str>>(map: &str, prefixes: impl IntoIterator<Item = S>) -> bool {
+    let base = map.rsplit(['/', '\\']).next().unwrap_or(map).to_ascii_lowercase();
+    prefixes.into_iter().map(|p| p.as_ref().trim().to_ascii_lowercase()).any(|p| !p.is_empty() && base.starts_with(&p))
+}
+
 /// `s` lower case with anything but letters, digits, `_` and `-` replaced by
 /// `_` (`"unknown"` when empty): any part of a file name or store key.
 pub fn safe_key(s: &str) -> String {
@@ -608,6 +631,26 @@ pub fn safe_key(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_map_names() {
+        assert_eq!(safe_name("surf_beginner"), "surf_beginner");
+        assert_eq!(safe_name("workshop/3070/Surf_Kitsune"), "surf_kitsune");
+        assert_eq!(safe_name("a b.c"), "a_b_c");
+        assert_eq!(safe_name(".."), "__");
+        assert_eq!(safe_name(""), "unknown");
+    }
+
+    #[test]
+    fn map_prefixes() {
+        assert!(has_prefix("surf_beginner", ["surf_"]));
+        assert!(has_prefix("workshop/123/SURF_kitsune", ["surf_"]));
+        assert!(has_prefix("workshop\\123\\kz_x", ["surf_", " KZ_"]));
+        assert!(has_prefix("surf_x", "bhop_, surf_".split(',')));
+        assert!(!has_prefix("de_dust2", ["surf_"]));
+        assert!(!has_prefix("surf_x", [""]));
+        assert!(!has_prefix("kz_surf_x", ["surf_"]));
+    }
 
     #[test]
     fn map_name_from_a_vpk_tree() {
@@ -695,13 +738,6 @@ mod tests {
         assert_eq!((m.id.as_str(), m.name.as_str(), m.title.as_str(), m.workshop), ("3070923343", "fy_pool_day", "Pool Day (Classic)", true));
         assert_eq!(workshop_map("1", "").title, "Workshop 1");
         assert_eq!(kv_value(data, "missing"), None);
-    }
-
-    #[test]
-    fn globs() {
-        assert!(glob("*_vanity", "de_dust2_vanity") && !glob("*_vanity", "de_dust2"));
-        assert!(glob("workshop_preview_*", "workshop_preview_ancient") && glob("graphics_settings", "Graphics_Settings"));
-        assert!(glob("de_*_night", "de_ancient_night") && !glob("de_*_night", "de_night") && !glob("a*b*c", "acb"));
     }
 
     fn list() -> Vec<Map> {

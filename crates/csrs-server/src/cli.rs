@@ -1,10 +1,14 @@
 //! `csrs server ...`: the supervisor's command line. Most commands talk to the
-//! running supervisor over its control socket (`run/supervisor.sock`); `init`,
+//! running supervisor over its control socket (`run/<name>.ctl`); `init`,
 //! `install`, `run`, `systemd`, `config` and `check` work without one.
 
 use std::io::BufRead;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use csrs_ipc::PluginState;
+use csrs_ipc::api as path;
+use csrs_ipc::event::Event;
+use csrs_ipc::status::{Crashes, Extensions, PluginBuilds, Status};
 use serde_json::{Value, json};
 
 use crate::home::{self, Home};
@@ -20,8 +24,9 @@ usage: csrs server [--home <dir>] [--instance <name>] <command>
 setting up
   init [--game <CS2 install>] [--import <old addons/csrs>]
                           make a server home (default ~/csrs, or $CSRS_HOME)
-  install [--package <dir|.tar.gz>] [--validate] [--rust] [--no-game]
+  install [--package <dir|.tar.gz>] [--validate] [--rust] [--no-game] [--force]
                           SteamCMD, CS2, Metamod, MultiAddonManager and csrs
+                          (--force: even while the supervisor runs)
   systemd [--user <name>] print a systemd unit that runs the supervisor
   config                  every setting in effect, and where it comes from
   instances               the servers of this home and their state
@@ -59,18 +64,23 @@ problems
   hold <id> <reason> | release <id>
   extensions              managed extensions and their state";
 
-struct Args {
-    positional: Vec<String>,
-    flags: Vec<String>,
-    values: Vec<(String, String)>,
+/// Command-line arguments: `--name value` for the names in `with_values`,
+/// other `--name` / `-x` as flags, the rest positional; after `--`, `rest`.
+pub struct Args {
+    pub positional: Vec<String>,
+    pub flags: Vec<String>,
+    pub values: Vec<(String, String)>,
+    pub rest: Vec<String>,
 }
 
 impl Args {
-    fn parse(args: &[String], with_values: &[&str]) -> Args {
-        let mut a = Args { positional: Vec::new(), flags: Vec::new(), values: Vec::new() };
+    pub fn parse(args: &[String], with_values: &[&str]) -> Args {
+        let mut a = Args { positional: Vec::new(), flags: Vec::new(), values: Vec::new(), rest: Vec::new() };
         let mut it = args.iter();
         while let Some(x) = it.next() {
-            if let Some(name) = x.strip_prefix("--").or_else(|| x.strip_prefix('-').filter(|n| n.len() == 1)) {
+            if x == "--" {
+                a.rest = it.by_ref().cloned().collect();
+            } else if let Some(name) = x.strip_prefix("--").or_else(|| x.strip_prefix('-').filter(|n| n.len() == 1)) {
                 if with_values.contains(&name) {
                     a.values.push((name.to_string(), it.next().cloned().unwrap_or_default()));
                 } else {
@@ -82,10 +92,10 @@ impl Args {
         }
         a
     }
-    fn flag(&self, n: &str) -> bool {
+    pub fn flag(&self, n: &str) -> bool {
         self.flags.iter().any(|f| f == n)
     }
-    fn value(&self, n: &str) -> Option<&str> {
+    pub fn value(&self, n: &str) -> Option<&str> {
         self.values.iter().rev().find(|(k, _)| k == n).map(|(_, v)| v.as_str())
     }
 }
@@ -105,6 +115,11 @@ fn call(home: &Home, method: &str, path: &str, body: Option<Value>) -> Result<Va
     Ok(v)
 }
 
+/// A `GET` answer, read as the type the supervisor writes it from.
+fn call_as<T: serde::de::DeserializeOwned>(home: &Home, path: &str) -> Result<T, String> {
+    serde_json::from_value(call(home, "GET", path, None)?).map_err(|e| format!("the supervisor's answer to {path} can't be read: {e}"))
+}
+
 fn say(v: &Value) {
     match v.get("message").and_then(Value::as_str) {
         Some(m) => println!("{m}"),
@@ -121,7 +136,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             home_dir = Some(args.remove(i));
         }
     }
-    let mut instance: Option<String> = std::env::var("CSRS_INSTANCE").ok().filter(|s| !s.is_empty());
+    let mut instance: Option<String> = std::env::var(csrs_ipc::ENV_INSTANCE).ok().filter(|s| !s.is_empty());
     if let Some(i) = args.iter().position(|a| a == "--instance" || a == "-i") {
         args.remove(i);
         if i < args.len() {
@@ -167,8 +182,9 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let home = load(&root, inst)?;
             for name in home.cfg.instance_names() {
                 let h = Home::load_instance(&root, Some(&name))?;
-                let state = match unix_request(&h.control_socket(), "GET", "/api/supervisor", None) {
-                    Ok((_, v)) => format!("{} ({})", v["detail"].as_str().unwrap_or(""), v["map"].as_str().unwrap_or("-")),
+                let state = match unix_request(&h.control_socket(), "GET", path::STATUS, None).map(|(_, v)| serde_json::from_value::<Status>(v)) {
+                    Ok(Ok(st)) => format!("{} ({})", st.detail, st.game.map_or("-".into(), |g| g.map)),
+                    Ok(Err(e)) => format!("the supervisor's status can't be read: {e}"),
                     Err(_) => "supervisor not running".into(),
                 };
                 println!("{name:<12} port {:<6} {}  {state}", h.cfg.server.port, h.instance.display());
@@ -186,86 +202,91 @@ pub fn main(args: &[String]) -> Result<(), String> {
         "status" => {
             let a = Args::parse(rest, &[]);
             let home = load(&root, inst)?;
-            let v = call(&home, "GET", "/api/supervisor", None)?;
+            let v = call(&home, "GET", path::STATUS, None)?;
             if a.flag("json") {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             } else {
-                print!("{}", status_text(&v));
+                let st: Status = serde_json::from_value(v).map_err(|e| format!("the supervisor's status can't be read: {e}"))?;
+                print!("{}", status_text(&st));
             }
             Ok(())
         }
-        "start" => say_call(&root, inst, "POST", "/api/supervisor/start", json!({})),
-        "stop" => say_call(&root, inst, "POST", "/api/supervisor/stop", json!({"reason": rest.join(" ")})),
-        "cancel" => say_call(&root, inst, "POST", "/api/supervisor/cancel", json!({})),
+        "start" => say_call(&root, inst, "POST", path::START, json!({})),
+        "stop" => say_call(&root, inst, "POST", path::STOP, json!({"reason": rest.join(" ")})),
+        "cancel" => say_call(&root, inst, "POST", path::CANCEL, json!({})),
         "restart" => {
             let a = Args::parse(rest, &["when", "in"]);
-            say_call(&root, inst, "POST", "/api/supervisor/restart", json!({"when": a.value("when").unwrap_or("now"), "in": a.value("in").unwrap_or(""), "reason": a.positional.join(" ")}))
+            say_call(&root, inst, "POST", path::RESTART, json!({"when": a.value("when").unwrap_or("now"), "in": a.value("in").unwrap_or(""), "reason": a.positional.join(" ")}))
         }
         "update" => {
             let a = Args::parse(rest, &[]);
-            say_call(&root, inst, "POST", "/api/supervisor/update", json!({"check": a.flag("check")}))
+            say_call(&root, inst, "POST", path::UPDATE, json!({"check": a.flag("check")}))
         }
         "upgrade" => {
             let a = Args::parse(rest, &["from", "when"]);
             let from = a.value("from").ok_or("upgrade needs --from <package folder or .tar.gz>")?;
             let from = std::fs::canonicalize(from).map_err(|e| format!("{from}: {e}"))?;
-            say_call(&root, inst, "POST", "/api/supervisor/upgrade", json!({"from": from.display().to_string(), "when": a.value("when").unwrap_or("")}))
+            say_call(&root, inst, "POST", path::UPGRADE, json!({"from": from.display().to_string(), "when": a.value("when").unwrap_or("")}))
         }
-        "rollback" => say_call(&root, inst, "POST", "/api/supervisor/rollback", json!({})),
-        "backup" => say_call(&root, inst, "POST", "/api/supervisor/backup", json!({})),
-        "reload" => say_call(&root, inst, "POST", "/api/supervisor/reload", json!({})),
+        "rollback" => say_call(&root, inst, "POST", path::ROLLBACK, json!({})),
+        "backup" => say_call(&root, inst, "POST", path::BACKUP, json!({})),
+        "reload" => say_call(&root, inst, "POST", path::RELOAD, json!({})),
         "hold" => {
             let id = rest.first().ok_or("hold <id> <reason>")?;
-            say_call(&root, inst, "POST", "/api/supervisor/hold", json!({"id": id, "reason": rest[1..].join(" ")}))
+            say_call(&root, inst, "POST", path::HOLD, json!({"id": id, "reason": rest[1..].join(" ")}))
         }
-        "release" => say_call(&root, inst, "POST", "/api/supervisor/release", json!({"id": rest.first().ok_or("release <id>")?})),
+        "release" => say_call(&root, inst, "POST", path::RELEASE, json!({"id": rest.first().ok_or("release <id>")?})),
         "quarantine" => match rest.first().map(String::as_str) {
-            Some("release") => say_call(&root, inst, "POST", "/api/supervisor/quarantine/release", json!({"plugin": rest.get(1).ok_or("quarantine release <plugin>")?})),
+            Some("release") => say_call(&root, inst, "POST", path::QUARANTINE_RELEASE, json!({"plugin": rest.get(1).ok_or("quarantine release <plugin>")?})),
             _ => {
-                let v = call(&load(&root, inst)?, "GET", "/api/supervisor/crashes", None)?;
-                print_list(&v["quarantined"], |q| format!("{}  since {}  ({}; report {})", q["plugin"].as_str().unwrap_or(""), crate::util::timestamp(q["since"].as_u64().unwrap_or(0)), q["reason"].as_str().unwrap_or(""), q["report"].as_str().unwrap_or("")), "no quarantined plugins");
+                let v: Crashes = call_as(&load(&root, inst)?, path::CRASHES)?;
+                print_list(&v.quarantined, |q| format!("{}  since {}  ({}; report {})", q.plugin, crate::util::timestamp(q.since), q.reason, q.report), "no quarantined plugins");
                 Ok(())
             }
         },
-        "crashes" if rest.first().map(String::as_str) == Some("clear") => say_call(&root, inst, "POST", "/api/supervisor/crashes/clear", json!({})),
+        "crashes" if rest.first().map(String::as_str) == Some("clear") => say_call(&root, inst, "POST", path::CRASHES_CLEAR, json!({})),
         "crashes" => {
-            let v = call(&load(&root, inst)?, "GET", "/api/supervisor/crashes", None)?;
-            print_list(&v["crashes"], |c| {
-                let plugin = c["plugin"].as_str().filter(|p| !p.is_empty()).map(|p| format!(", plugin '{p}'")).unwrap_or_default();
-                format!("{}  {} {}{plugin}, after {}  {}", crate::util::timestamp(c["time"].as_u64().unwrap_or(0)), c["kind"].as_str().unwrap_or(""), c["signal"].as_str().unwrap_or(""), crate::util::format_duration(std::time::Duration::from_secs(c["uptime"].as_u64().unwrap_or(0))), c["report"].as_str().unwrap_or(""))
+            let v: Crashes = call_as(&load(&root, inst)?, path::CRASHES)?;
+            print_list(&v.crashes, |c| {
+                let plugin = if c.plugin.is_empty() { String::new() } else { format!(", plugin '{}'", c.plugin) };
+                format!("{}  {} {}{plugin}, after {}  {}", crate::util::timestamp(c.time), c.kind.as_str(), c.signal, csrs_util::duration::compact(std::time::Duration::from_secs(c.uptime)), c.report)
             }, "no crashes recorded");
-            print_list(&v["quarantined"], |q| format!("quarantined: {} ({})", q["plugin"].as_str().unwrap_or(""), q["reason"].as_str().unwrap_or("")), "");
-            if v["safe_mode"] == true {
+            print_list(&v.quarantined, |q| format!("quarantined: {} ({})", q.plugin, q.reason), "");
+            if v.safe_mode {
                 println!("the next start is in SAFE MODE (no plugins)");
             }
-            if v["vanilla"] == true {
+            if v.vanilla {
                 println!("the next start is VANILLA CS2 (no csrs)");
             }
             Ok(())
         }
         "extensions" => {
-            let v = call(&load(&root, inst)?, "GET", "/api/supervisor/extensions", None)?;
-            print_list(&v["extensions"], |e| {
-                let state = if e["running"] == true { format!("running (pid {}, up {})", e["pid"], crate::util::format_duration(std::time::Duration::from_secs(e["uptime"].as_u64().unwrap_or(0)))) } else { format!("NOT running: {}", e["error"].as_str().filter(|s| !s.is_empty()).or(e["last_exit"].as_str()).unwrap_or("")) };
-                format!("{}  {state}  restarts {}", e["name"].as_str().unwrap_or(""), e["restarts"])
+            let v: Extensions = call_as(&load(&root, inst)?, path::EXTENSIONS)?;
+            print_list(&v.extensions, |e| {
+                let state = if e.running {
+                    format!("running (pid {}, up {})", e.pid.unwrap_or_default(), csrs_util::duration::compact(std::time::Duration::from_secs(e.uptime.unwrap_or_default())))
+                } else {
+                    format!("NOT running: {}", if e.error.is_empty() { &e.last_exit } else { &e.error })
+                };
+                format!("{}  {state}  restarts {}", e.name, e.restarts)
             }, "no extensions configured ([extensions.<name>] in csrs.toml)");
             Ok(())
         }
         "plugins" => {
             let home = load(&root, inst)?;
             if rest.first().map(String::as_str) == Some("build") {
-                return say_call(&root, inst, "POST", "/api/supervisor/plugins/build", json!({"key": rest.get(1).ok_or("plugins build <name>")?}));
+                return say_call(&root, inst, "POST", path::PLUGIN_BUILD, json!({"key": rest.get(1).ok_or("plugins build <name>")?}));
             }
-            let v = call(&home, "GET", "/api/supervisor/plugins", None)?;
-            print_list(&v["plugins"], |p| {
-                let err = p["error"].as_str().map(|e| format!("\n    {}", e.lines().take(6).collect::<Vec<_>>().join("\n    "))).unwrap_or_default();
+            let v: PluginBuilds = call_as(&home, path::PLUGIN_BUILDS)?;
+            print_list(&v.plugins, |p| {
+                let err = p.error.as_deref().map(|e| format!("\n    {}", e.lines().take(6).collect::<Vec<_>>().join("\n    "))).unwrap_or_default();
                 // The build, then what the game made of it (a good build can still fail to load).
-                let game = match (p["game"].as_str(), p["game_reason"].as_str().unwrap_or("")) {
-                    (Some(g), "") => format!(", {g}"),
-                    (Some(g), why) => format!(", {g}: {why}"),
+                let game = match (p.game, p.game_reason.as_deref().unwrap_or("")) {
+                    (Some(g), "") => format!(", {}", g.as_str()),
+                    (Some(g), why) => format!(", {}: {why}", g.as_str()),
                     (None, _) => String::new(),
                 };
-                format!("{}  build {}{game}{err}", p["key"].as_str().unwrap_or(""), p["state"].as_str().unwrap_or(""))
+                format!("{}  build {}{game}{err}", p.key, p.state.as_str())
             }, "no plugins in plugins/");
             Ok(())
         }
@@ -274,8 +295,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
             if a.positional.is_empty() {
                 return Err("exec <console line>...".into());
             }
-            let wait: f64 = a.value("wait").and_then(|w| w.parse().ok()).unwrap_or(1.5);
-            let v = call(&load(&root, inst)?, "POST", "/api/supervisor/exec", Some(json!({"lines": a.positional, "wait": wait, "until": a.value("until")})))?;
+            let wait: f64 = a.value("wait").and_then(|w| w.parse().ok()).unwrap_or(path::DEFAULT_EXEC_WAIT.as_secs_f64());
+            let v = call(&load(&root, inst)?, "POST", path::EXEC, Some(json!({"lines": a.positional, "wait": wait, "until": a.value("until")})))?;
             for l in v["output"].as_array().into_iter().flatten() {
                 println!("{}", l.as_str().unwrap_or(""));
             }
@@ -286,7 +307,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let home = load(&root, inst)?;
             let n: usize = a.value("n").and_then(|n| n.parse().ok()).unwrap_or(100);
             if a.flag("supervisor") {
-                let f = home.logs().join(format!("supervisor-{}.log", crate::util::today()));
+                let f = crate::util::SUPERVISOR_LOG.today(&home.logs());
                 let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
                 let lines: Vec<&str> = text.lines().collect();
                 for l in &lines[lines.len().saturating_sub(n)..] {
@@ -294,12 +315,12 @@ pub fn main(args: &[String]) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            let v = call(&home, "GET", &format!("/api/supervisor/logs?n={n}"), None)?;
+            let v = call(&home, "GET", &format!("{}?n={n}", path::LOGS), None)?;
             for l in v["lines"].as_array().into_iter().flatten() {
                 println!("{}", l.as_str().unwrap_or(""));
             }
             if a.flag("f") || a.flag("follow") {
-                unix_stream(&home.control_socket(), "/api/supervisor/console", |_, d| {
+                unix_stream(&home.control_socket(), path::CONSOLE, |_, d| {
                     println!("{d}");
                     true
                 })?;
@@ -311,13 +332,14 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let home = load(&root, inst)?;
             let types = a.value("types").unwrap_or("");
             let n: usize = a.value("n").and_then(|n| n.parse().ok()).unwrap_or(30);
-            let v = call(&home, "GET", &format!("/api/events/recent?n={n}&types={}", crate::http::encode(types)), None)?;
-            for e in v["events"].as_array().into_iter().flatten() {
+            let v = call(&home, "GET", &format!("{}?n={n}&types={}", path::EVENTS_RECENT, csrs_ipc::url::encode(types)), None)?;
+            let recent: Vec<Event> = serde_json::from_value(v["events"].clone()).map_err(|e| format!("events: {e}"))?;
+            for e in &recent {
                 println!("{}", event_line(e));
             }
             if a.flag("f") || a.flag("follow") {
-                unix_stream(&home.control_socket(), &format!("/api/events?types={}", crate::http::encode(types)), |_, d| {
-                    if let Ok(e) = serde_json::from_str::<Value>(d) {
+                unix_stream(&home.control_socket(), &format!("{}?types={}", path::EVENTS, csrs_ipc::url::encode(types)), |_, d| {
+                    if let Ok(e) = serde_json::from_str::<Event>(d) {
                         println!("{}", event_line(&e));
                     }
                     true
@@ -336,86 +358,82 @@ fn say_call(root: &Path, inst: Option<&str>, method: &str, path: &str, body: Val
     Ok(())
 }
 
-fn print_list(v: &Value, f: impl Fn(&Value) -> String, empty: &str) {
-    match v.as_array() {
-        Some(a) if !a.is_empty() => {
-            for x in a {
-                println!("{}", f(x));
-            }
-        }
-        _ if !empty.is_empty() => println!("{empty}"),
-        _ => {}
+fn print_list<T>(items: &[T], f: impl Fn(&T) -> String, empty: &str) {
+    for x in items {
+        println!("{}", f(x));
+    }
+    if items.is_empty() && !empty.is_empty() {
+        println!("{empty}");
     }
 }
 
-fn event_line(e: &Value) -> String {
-    let t = e["time"].as_u64().unwrap_or(0) / 1000;
-    format!("{}  #{:<5} {:<24} {}", crate::util::timestamp(t), e["seq"], e["type"].as_str().unwrap_or(""), e["body"])
+fn event_line(e: &Event) -> String {
+    format!("{}  #{:<5} {:<24} {}", crate::util::timestamp(e.time / 1000), e.seq, e.kind, e.body)
 }
 
-pub fn status_text(v: &Value) -> String {
-    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-    let mut out = format!("{}: {}\n", s("instance"), s("detail"));
-    if let Some(map) = v["map"].as_str() {
-        out += &format!("  map {map}, {} player(s), {} bot(s)", v["humans"], v["bots"]);
-        if let Some(ms) = v["frame_ms"].as_f64() {
+pub fn status_text(st: &Status) -> String {
+    let mut out = format!("{}: {}\n", st.instance, st.detail);
+    if let Some(g) = &st.game {
+        out += &format!("  map {}, {} player(s), {} bot(s)", g.map, g.humans, g.bots);
+        if let Some(ms) = g.frame_ms {
             out += &format!(", {ms:.1} ms/frame");
         }
-        out += &format!(", phase {}\n", s("phase"));
+        out += &format!(", phase {}\n", g.phase);
     }
-    let ver = &v["versions"];
+    let ver = &st.versions;
+    let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
     out += &format!(
         "  csrs {}{}, CS2 {} (build {}), Metamod {}, MultiAddonManager {}\n",
-        ver["csrs"].as_str().unwrap_or("-"),
-        ver["csrs_previous"].as_str().map(|p| format!(" (previous {p})")).unwrap_or_default(),
-        ver["cs2"].as_str().unwrap_or("-"),
-        ver["cs2_build"].as_str().unwrap_or("-"),
-        ver["metamod"].as_str().unwrap_or("-"),
-        ver["multiaddonmanager"].as_str().unwrap_or("-")
+        or_dash(&ver.csrs),
+        ver.csrs_previous.as_ref().map(|p| format!(" (previous {p})")).unwrap_or_default(),
+        or_dash(&ver.cs2),
+        or_dash(&ver.cs2_build),
+        or_dash(&ver.metamod),
+        or_dash(&ver.multiaddonmanager)
     );
-    if v["safe_mode"] == true {
+    if st.game.as_ref().is_some_and(|g| g.safe_mode) {
         out += "  SAFE MODE: no plugins (after repeated crashes)\n";
     }
-    if v["vanilla"] == true {
+    if st.game.as_ref().is_some_and(|g| g.vanilla) {
         out += "  VANILLA: CS2 without csrs (after repeated crashes)\n";
     }
-    if let Some(p) = v["planned"].as_object() {
-        out += &format!("  planned: {} ({}) {}, asked by {}\n", p["kind"].as_str().unwrap_or(""), p["when"].as_str().unwrap_or(""), p["reason"].as_str().unwrap_or(""), p["by"].as_str().unwrap_or(""));
+    if let Some(p) = &st.planned {
+        out += &format!("  planned: {} ({}) {}, asked by {}\n", p.kind, p.when.as_str(), p.reason, p.by);
     }
-    if let Some(u) = v["update_available"].as_str() {
+    if let Some(u) = &st.update_available {
         out += &format!("  CS2 update available: {u}\n");
     }
-    for h in v["holds"].as_array().into_iter().flatten() {
-        out += &format!("  hold: {} by {}: {}\n", h["id"].as_str().unwrap_or(""), h["by"].as_str().unwrap_or(""), h["reason"].as_str().unwrap_or(""));
+    for h in &st.holds {
+        out += &format!("  hold: {} by {}: {}\n", h.id, h.by, h.reason);
     }
-    if let Some(plugins) = v["plugins"].as_array() {
-        let loaded = plugins.iter().filter(|p| p["state"] == "loaded").count();
+    if let Some(g) = &st.game {
+        let loaded = g.plugins.iter().filter(|p| p.state == PluginState::Loaded).count();
         out += &format!("  plugins: {loaded} loaded");
-        let other: Vec<String> = plugins.iter().filter(|p| p["state"] != "loaded").map(|p| format!("{} ({})", p["key"].as_str().unwrap_or(""), p["state"].as_str().unwrap_or(""))).collect();
+        let other: Vec<String> = g.plugins.iter().filter(|p| p.state != PluginState::Loaded).map(|p| format!("{} ({})", p.key, p.state.as_str())).collect();
         if !other.is_empty() {
             out += &format!(", not: {}", other.join(", "));
         }
         out.push('\n');
     }
-    for q in v["quarantined"].as_array().into_iter().flatten() {
-        out += &format!("  QUARANTINED: {} ({})\n", q["plugin"].as_str().unwrap_or(""), q["reason"].as_str().unwrap_or(""));
+    for q in &st.quarantined {
+        out += &format!("  QUARANTINED: {} ({})\n", q.plugin, q.reason);
     }
-    if let Some(c) = v["last_crash"].as_object() {
-        out += &format!("  last crash: {} {} {}\n", crate::util::timestamp(c["time"].as_u64().unwrap_or(0)), c["signal"].as_str().unwrap_or(""), c["plugin"].as_str().map(|p| if p.is_empty() { String::new() } else { format!("(plugin '{p}')") }).unwrap_or_default());
+    if let Some(c) = &st.last_crash {
+        out += &format!("  last crash: {} {} {}\n", crate::util::timestamp(c.time), c.signal, if c.plugin.is_empty() { String::new() } else { format!("(plugin '{}')", c.plugin) });
     }
-    out += &format!("  restarts {}, crashes {} (recent), linked: {}\n", v["restarts"], v["crashes"], v["linked"]);
+    out += &format!("  restarts {}, crashes {} (recent), linked: {}\n", st.restarts, st.crashes, st.linked);
     out
 }
 
 fn console(home: &Home) -> Result<(), String> {
-    let v = call(home, "GET", "/api/supervisor/logs?n=40", None)?;
+    let v = call(home, "GET", &format!("{}?n=40", path::LOGS), None)?;
     for l in v["lines"].as_array().into_iter().flatten() {
         println!("{}", l.as_str().unwrap_or(""));
     }
     eprintln!("-- connected to {}'s console; type commands, Ctrl-D leaves --", home.name());
     let sock = home.control_socket();
     std::thread::spawn(move || {
-        let _ = unix_stream(&sock, "/api/supervisor/console", |_, d| {
+        let _ = unix_stream(&sock, path::CONSOLE, |_, d| {
             println!("{d}");
             true
         });
@@ -427,7 +445,7 @@ fn console(home: &Home) -> Result<(), String> {
         if line.trim().is_empty() {
             continue;
         }
-        if let Err(e) = call(home, "POST", "/api/supervisor/exec", Some(json!({"lines": [line], "wait": 0}))) {
+        if let Err(e) = call(home, "POST", path::EXEC, Some(json!({"lines": [line], "wait": 0}))) {
             eprintln!("{e}");
         }
     }
@@ -464,7 +482,7 @@ fn check(root: &Path, inst: Option<&str>) -> Result<(), String> {
     let home = load(root, inst)?;
     let mut problems = home.cfg.problems();
     let mut ok = Vec::new();
-    let pv = crate::game::patch_version(&home.csgo());
+    let pv = csrs_gamedata::patch_version(&home.game());
     match &pv {
         Some(v) => ok.push(format!("CS2 {v} in {}", home.install.display())),
         None => problems.push(format!("CS2 is not installed in {} (csrs server install)", home.install.display())),
@@ -483,12 +501,12 @@ fn check(root: &Path, inst: Option<&str>) -> Result<(), String> {
     }
     if pv.is_some() {
         let gi = std::fs::read_to_string(home.csgo().join("gameinfo.gi")).unwrap_or_default();
-        if gi.contains("csgo/addons/metamod") {
+        if gi.contains(&crate::game::metamod_line()) {
             ok.push("gameinfo.gi has the Metamod line".into());
         } else {
             ok.push("gameinfo.gi lacks the Metamod line (it is added at every start)".into());
         }
-        let (lines, missing) = crate::gamedata::prepare(&home);
+        let (lines, missing) = crate::gamedata::prepare_report(&home);
         if missing > 0 {
             problems.push(format!("gamedata: {missing} signature(s) not usable:\n    {}", lines.join("\n    ")));
         } else {
@@ -523,24 +541,19 @@ fn check(root: &Path, inst: Option<&str>) -> Result<(), String> {
             problems.push(format!("extension '{name}': {prog} not found"));
         }
     }
-    if which_cargo(&home).is_none() {
+    if csrs_build::cargo::find(&home.cfg.plugins.cargo).is_none() {
         ok.push("no Rust toolchain: only prebuilt .so plugins can be used (csrs server install --rust)".into());
     }
     for l in &ok {
         println!("ok   {l}");
     }
+    for l in home.cfg.ignored() {
+        println!("note {l}");
+    }
     for p in &problems {
         println!("FAIL {p}");
     }
     if problems.is_empty() { Ok(()) } else { Err(format!("{} problem(s)", problems.len())) }
-}
-
-fn which_cargo(home: &Home) -> Option<PathBuf> {
-    if !home.cfg.plugins.cargo.is_empty() {
-        return Some(PathBuf::from(&home.cfg.plugins.cargo)).filter(|p| p.exists());
-    }
-    let h = std::env::var("HOME").ok()?;
-    Some(Path::new(&h).join(".cargo/bin/cargo")).filter(|p| p.exists()).or_else(|| crate::supervisor::which("cargo").then(|| PathBuf::from("cargo")))
 }
 
 fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), String> {
@@ -550,7 +563,7 @@ fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), Strin
     }
     let home = load(root, inst)?;
     home.make_dirs().map_err(|e| e.to_string())?;
-    if unix_request(&home.control_socket(), "GET", "/api/supervisor", None).is_ok() && !a.flag("force") {
+    if unix_request(&home.control_socket(), "GET", path::STATUS, None).is_ok() && !a.flag("force") {
         return Err("the supervisor is running: stop it first (or use `csrs server update` / `upgrade`), or pass --force".into());
     }
     let mut log = |l: &str| println!("{l}");
@@ -565,7 +578,7 @@ fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), Strin
                 last = std::time::Instant::now();
             }
         })?;
-        println!("CS2 {} installed", crate::game::patch_version(&home.csgo()).unwrap_or_default());
+        println!("CS2 {} installed", csrs_gamedata::patch_version(&home.game()).unwrap_or_default());
     }
     for c in crate::packages::ensure_game_packages(&home, &mut log)? {
         println!("installed {c}");
@@ -576,7 +589,7 @@ fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), Strin
     } else if crate::packages::csrs_current(&home).is_none() {
         // A package next to this binary (a release tarball: csrs + package/).
         let exe = std::env::current_exe().ok();
-        let beside = exe.as_ref().and_then(|e| e.parent()).map(|d| d.join("package")).filter(|p| p.join("addons/csrs").is_dir());
+        let beside = exe.as_ref().and_then(|e| e.parent()).map(|d| d.join("package")).filter(|p| csrs_ipc::layout::package::core(p).is_dir());
         match beside {
             Some(p) => {
                 let (v, _) = crate::packages::install_csrs(&home, &p)?;
@@ -590,7 +603,7 @@ fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), Strin
         println!("gameinfo.gi: added the Metamod line");
     }
     crate::game::write_addons_cfg(&home)?;
-    if a.flag("rust") && which_cargo(&home).is_none() {
+    if a.flag("rust") && csrs_build::cargo::find(&home.cfg.plugins.cargo).is_none() {
         println!("installing Rust (rustup, minimal profile) for building plugins...");
         let script = home.root.join(".rustup-init.sh");
         crate::steam::download("https://sh.rustup.rs", &script)?;
@@ -607,7 +620,7 @@ fn install(root: &Path, inst: Option<&str>, rest: &[String]) -> Result<(), Strin
 /// `instance add`: another server of this home (from the same CS2 install).
 fn instance_add(root: &Path, name: &str, port: Option<&str>, api: Option<&str>) -> Result<(), String> {
     let home = load(root, None)?;
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || name.is_empty() {
+    if !crate::config::valid_name(name) {
         return Err(format!("'{name}': letters, digits, - and _ only"));
     }
     if home.cfg.instance_names().iter().any(|n| n == name) {
@@ -619,18 +632,15 @@ fn instance_add(root: &Path, name: &str, port: Option<&str>, api: Option<&str>) 
         None => home.cfg.server.port + n,
     };
     let api = api.map(str::to_string).unwrap_or_else(|| {
-        let base: std::net::SocketAddr = home.cfg.api.bind.parse().unwrap_or_else(|_| "127.0.0.1:27080".parse().unwrap());
+        let base: std::net::SocketAddr = home.cfg.api.bind.parse().unwrap_or_else(|_| crate::config::Api::default().bind.parse().expect("the default [api] bind is an address"));
         format!("{}:{}", base.ip(), base.port() + n)
     });
     let mut text = std::fs::read_to_string(&home.config_file).unwrap_or_default();
     text += &format!("\n# Another server from the same CS2 install (only what differs from above).\n[instances.{name}.server]\nport = {port}\n\n[instances.{name}.api]\nbind = \"{api}\"\n");
-    crate::util::write_atomic(&home.config_file, text.as_bytes()).map_err(|e| e.to_string())?;
+    csrs_util::fs::write_atomic(&home.config_file, text.as_bytes()).map_err(|e| e.to_string())?;
     let h = Home::load_instance(root, Some(name))?;
     h.make_dirs().map_err(|e| e.to_string())?;
-    let cfg = h.cfg_dir().join("server.cfg");
-    if !cfg.exists() {
-        let _ = std::fs::write(&cfg, format!("// Runs at every map start (CS2's server.cfg for instance {name}).\nhostname \"csrs {name}\"\n"));
-    }
+    let _ = h.default_server_cfg(&format!("csrs {name}"));
     println!("instance '{name}': port {port}, API {api}, folder {}", h.instance.display());
     println!("start it: csrs server -i {name} run (or: csrs server -i {name} systemd)");
     Ok(())
@@ -646,14 +656,48 @@ mod tests {
         assert_eq!(a.value("when"), Some("free"));
         assert!(a.flag("f"));
         assert_eq!(a.positional, vec!["map", "pool"]);
+        let a = Args::parse(&["plugins/x".into(), "--".into(), "--nocapture".into(), "--when".into()], &["when"]);
+        assert_eq!(a.positional, ["plugins/x"]);
+        assert_eq!(a.rest, ["--nocapture", "--when"], "after --: passed on as typed");
+        assert_eq!(a.value("when"), None);
+    }
+
+    /// `csrs server events` prints an event as the supervisor sends it.
+    #[test]
+    fn an_event_line() {
+        let e: Event = serde_json::from_str(r#"{"seq":7,"time":0,"type":"server.crashed","instance":"main","body":{"plugin":"match"}}"#).unwrap();
+        let line = event_line(&e);
+        assert!(line.ends_with(r#"  #7     server.crashed           {"plugin":"match"}"#), "{line}");
+    }
+
+    /// docs/server-admin.md's commands table has every command of the
+    /// usage, with its options.
+    #[test]
+    fn the_docs_table_has_every_command() {
+        let docs = include_str!("../../../docs/server-admin.md");
+        let words = |s: &str| -> Vec<String> { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).filter(|w| !w.is_empty()).map(str::to_string).collect() };
+        let cells: Vec<Vec<String>> = docs.lines().filter(|l| l.starts_with("| `") && !l.starts_with("| `[")).map(|l| words(l[2..].split(" | ").next().unwrap())).collect();
+        let mut checked = 0;
+        for line in USAGE.lines().filter(|l| l.strip_prefix("  ").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_lowercase()))) {
+            for alternative in line.split(" | ").map(str::trim) {
+                let w = words(alternative.split("  ").next().unwrap());
+                let cell = cells.iter().find(|c| c[0] == w[0]).or_else(|| cells.iter().find(|c| c.contains(&w[0]))).unwrap_or_else(|| panic!("docs/server-admin.md: no row for `{}`", w[0]));
+                for flag in w.iter().filter(|x| x.starts_with("--")) {
+                    assert!(cell.contains(flag), "docs/server-admin.md: `{}` lacks {flag}", w[0]);
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 25, "only {checked} commands found in the usage");
     }
 
     #[test]
     fn status_reads_well() {
         let v = json!({"instance": "main", "detail": "running for 1h", "map": "de_dust2", "humans": 3, "bots": 0, "frame_ms": 15.6, "phase": "running",
+            "pid": 7, "uptime": 3600, "last_frame_ago_ms": 3, "safe_mode": false, "vanilla": false, "start": {"reason": "fresh"},
             "versions": {"csrs": "0.1.0", "cs2": "1.41.8.8"}, "holds": [{"id": "live", "by": "match", "reason": "a match is live"}],
-            "plugins": [{"key": "match", "state": "loaded"}, {"key": "x", "state": "failed"}], "restarts": 2, "crashes": 0, "linked": true});
-        let t = status_text(&v);
-        assert!(t.contains("map de_dust2, 3 player(s)") && t.contains("hold: live by match") && t.contains("not: x (failed)"), "{t}");
+            "plugins": [{"key": "match", "state": "loaded"}, {"key": "x", "state": "error"}], "restarts": 2, "crashes": 0, "linked": true});
+        let t = status_text(&serde_json::from_value(v).unwrap());
+        assert!(t.contains("map de_dust2, 3 player(s)") && t.contains("hold: live by match") && t.contains("not: x (error)"), "{t}");
     }
 }

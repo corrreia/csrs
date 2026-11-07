@@ -1,80 +1,77 @@
 //! Command dispatch (console `cr_*`, chat `!cmd` / `/cmd`) and built-in admin commands.
+//!
+//! What players get from the host's commands is in `lang/`. The admin tools
+//! (`plugins`, `perms`, `selftest`, `gamedata`, `crashes`, `settings`,
+//! `server`) answer in English: they are console reports for server owners,
+//! the same words as the logs and the docs they point to.
 
-use csrs_abi::{DEST_CHAT, HandlerKind, Str};
-use csrs_perms::{Contexts, Node, parse_node};
+use csrs_abi::actions::{SURFACE_CHAT, SURFACE_CONSOLE};
+use csrs_abi::command::tokenize;
+use csrs_abi::{DEST_CHAT, HandlerKind, RawCall, STEAMID64_BASE, Str};
+use csrs_perms::{Contexts, Node};
 
 use crate::dispatch;
 use crate::plugins;
-use crate::state::{Command, Core, with_core};
+use crate::state::{Command, Config, Core, paths, with_core};
 
-pub const BUILTINS: &[(&str, &str, &str)] = &[
-    ("plugins", "csrs.plugins", "list | info <name> | load <name> | unload <name> | reload [name] | errors [name] | release <name>"),
-    ("perms", "csrs.perms", "user <target> info|check|set|unset|parent ... | group <name> ... | groups | tree [prefix] | reload | verbose on|off"),
-    ("help", "", "list the commands you can use"),
-    ("selftest", "csrs.selftest", "check gamedata, schema and engine access (run after CS2 updates)"),
-    ("hud", "", "turn the on-screen UI (windows, status, toasts) off or on for you"),
-    ("menu", "", "open or close the menu (bind a key: bind n cr_menu); console: <slot> lists its tiles, <slot> time [runs] times collecting them"),
-    ("uiversion", "", "show which copy of the UI addon your game has, and which one the server expects"),
-    ("uiclick", "csrs.debug", "<slot> <button id>: simulate a UI kit click (testing)"),
-    ("crashes", "csrs.plugins", "the last crash reports (logs/crash-*.txt)"),
-    ("gamedata", "csrs.selftest", "[update]: signatures and where fixes came from; update = check the gamedata feed now"),
-    ("restart", "csrs.server.restart", "[now|empty|free] [reason]: ask the supervisor to restart the server (default: when it is empty)"),
-    ("server", "csrs.server.status", "the supervisor's view: how the server started, planned restarts, holds, quarantined plugins"),
-    ("settings", "csrs.settings", "[plugin] [save|reset]: plugin settings (crs_<plugin>_<setting>); save writes the current values to config.toml"),
+/// csrs's own commands: name, permission node, arguments, what it does.
+pub const BUILTINS: &[(&str, &str, &str, &str)] = &[
+    ("plugins", "csrs.plugins", "list | info <name> | load <name> | unload <name> | reload [name] | errors [name] | release <name>", ""),
+    ("perms", "csrs.perms", "user <target> info|check|set|unset|parent ... | group <name> ... | groups | tree [prefix] | reload | verbose on|off", ""),
+    ("help", "", "", "list the commands you can use"),
+    ("selftest", "csrs.selftest", "", "check gamedata, schema and engine access (run after CS2 updates)"),
+    ("hud", "", "", "turn the on-screen UI (windows, status, toasts) off or on for you"),
+    ("menu", "", "", "open or close the menu (bind a key to it); console: <slot> lists its tiles, <slot> time [runs] times collecting them"),
+    ("uiversion", "", "", "show which copy of the UI addon your game has, and which one the server expects"),
+    ("uiclick", "csrs.debug", "<slot> <button id>", "simulate a UI kit click (testing)"),
+    ("crashes", "csrs.plugins", "", "the last crash reports (logs/crash-*.txt)"),
+    ("gamedata", "csrs.selftest", "[update]", "signatures and where fixes came from; update = check the gamedata feed now"),
+    ("restart", "csrs.server.restart", "[now|empty|free] [reason]", "ask the supervisor to restart the server (default: when it is empty)"),
+    ("server", "csrs.server.status", "", "the supervisor's view: how the server started, planned restarts, holds, quarantined plugins"),
+    ("settings", "csrs.settings", "[plugin] [save|reset]", "plugin settings (crs_<plugin>_<setting>); save writes the current values to config.toml"),
 ];
+
+/// The arguments of built-in command `name`.
+fn usage_of(name: &str) -> &'static str {
+    BUILTINS.iter().find(|(n, ..)| *n == name).map(|(_, _, args, _)| *args).unwrap_or_default()
+}
+
+/// A built-in command's line in `help` and the console: `<arguments>: <what it does>`.
+fn builtin_summary(args: &str, about: &str) -> String {
+    match (args.is_empty(), about.is_empty()) {
+        (_, true) => args.to_string(),
+        (true, _) => about.to_string(),
+        _ => format!("{args}: {about}"),
+    }
+}
 
 /// Menu keys: `!1`..`!9`, `!0` in chat and `cr_1`..`cr_0` in the console (bindable).
 pub const MENU_KEYS: &[&str] = &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
+/// `cr_<name>` in the game's console (the handle unregisters it).
+pub fn register_engine_command(config: &Config, name: &str, help: &str) -> *mut std::ffi::c_void {
+    let (cn, ch) = (crate::ffi::cstring(&config.console_command(name)), crate::ffi::cstring(help));
+    unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) }
+}
+
 pub fn register_builtins(core: &mut Core) {
     for key in MENU_KEYS {
-        let full = format!("{}{}", core.config.command_prefix, key);
-        let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring("[csrs] menu selection"));
-        let handle = unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) };
-        core.commands.insert(
-            key.to_string(),
-            Command {
-                plugin: None,
-                plugin_key: "csrs".into(),
-                func: None,
-                permission: String::new(),
-                usage: String::new(),
-                description: "menu selection".into(),
-                engine_handle: handle,
-                min_args: 0,
-                who: 0,
-            },
-        );
+        let handle = register_engine_command(&core.config, key, "[csrs] menu selection");
+        core.commands.insert(key.to_string(), Command::host("", "", "menu selection", handle));
     }
-    for (name, perm, usage) in BUILTINS {
-        let full = format!("{}{}", core.config.command_prefix, name);
-        let (cn, ch) = (crate::ffi::cstring(&full), crate::ffi::cstring(&format!("[csrs] {usage}")));
-        let handle = unsafe { crate::ffi::shim_register_command(cn.as_ptr(), ch.as_ptr(), 0) };
-        core.commands.insert(
-            name.to_string(),
-            Command {
-                plugin: None,
-                plugin_key: "csrs".into(),
-                func: None,
-                permission: perm.to_string(),
-                usage: usage.to_string(),
-                description: String::new(),
-                engine_handle: handle,
-                min_args: 0,
-                who: 0,
-            },
-        );
+    for (name, perm, args, about) in BUILTINS {
+        let usage = builtin_summary(args, about);
+        let handle = register_engine_command(&core.config, name, &format!("[csrs] {usage}"));
+        core.commands.insert(name.to_string(), Command::host(perm, &usage, "", handle));
     }
 }
 
 /// Loads `configs/command_overrides.toml`: `[commands] slay = "admin.slay"` replaces
 /// the node a command requires (`""` = everyone).
 pub fn load_overrides(core: &mut Core) {
-    let path = core.paths.configs.join("command_overrides.toml");
-    if !path.exists() {
-        let _ = std::fs::write(&path, "# Override the permission node a command requires (\"\" = everyone).\n[commands]\n# slay = \"admin.slay\"\n");
-    }
-    core.overrides_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let path = core.overrides_file.path().to_path_buf();
+    crate::write_default(&path, "# Override the permission node a command requires (\"\" = everyone).\n[commands]\n# slay = \"admin.slay\"\n");
+    core.overrides_file.seen();
     #[derive(serde::Deserialize, Default)]
     struct File {
         #[serde(default)]
@@ -86,34 +83,12 @@ pub fn load_overrides(core: &mut Core) {
     }
 }
 
-/// Splits a command line into arguments, honouring double quotes.
-pub fn tokenize(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut has = false;
-    for ch in s.chars() {
-        match ch {
-            '"' => {
-                quoted = !quoted;
-                has = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if has {
-                    out.push(std::mem::take(&mut cur));
-                    has = false;
-                }
-            }
-            c => {
-                cur.push(c);
-                has = true;
-            }
-        }
+/// Every second: an edited command_overrides.toml applies.
+pub fn watch_overrides(core: &mut Core) {
+    if core.config.auto_reload && core.overrides_file.changed() {
+        load_overrides(core);
+        crate::log::info("command_overrides.toml changed, reloaded");
     }
-    if has {
-        out.push(cur);
-    }
-    out
 }
 
 pub struct ChatCommand {
@@ -162,7 +137,7 @@ pub fn reply(slot: i32, from_chat: bool, msg: &str) {
 fn run_listeners(slot: i32, first: &str, argv: &[String], arg_string: &str) -> bool {
     let targets: Vec<crate::state::Target> = with_core(|c| {
         let mut t = c.command_listeners.get(first).cloned().unwrap_or_default();
-        if let Some(all) = c.command_listeners.get("*") {
+        if let Some(all) = c.command_listeners.get(csrs_abi::ANY_NAME) {
             t.extend(all.iter().cloned());
         }
         t
@@ -175,7 +150,7 @@ fn run_listeners(slot: i32, first: &str, argv: &[String], arg_string: &str) -> b
     dispatch::run_interceptors(
         &targets,
         || {
-            let mut call = dispatch::raw_call(HandlerKind::CommandListener);
+            let mut call = RawCall::new(HandlerKind::CommandListener);
             call.caller_slot = slot;
             call.argv = strs.as_ptr();
             call.argc = strs.len();
@@ -183,7 +158,7 @@ fn run_listeners(slot: i32, first: &str, argv: &[String], arg_string: &str) -> b
             call.event_name = Str::new(first);
             call
         },
-        &format!("command listener '{first}'"),
+        Some(first),
     )
 }
 
@@ -208,8 +183,8 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
             return false;
         };
         let Some(chat) = parse_chat(arg_string, &public, &silent) else { return false };
-        if let Ok(n) = chat.name.parse::<u32>()
-            && n <= 9
+        if MENU_KEYS.contains(&chat.name.as_str())
+            && let Ok(n) = chat.name.parse::<u32>()
             && crate::menus::is_open(slot)
         {
             crate::state::later(move || {
@@ -269,7 +244,7 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
         primary
     } else {
         let all: Vec<Command> = std::iter::once(primary.clone()).chain(alternates).collect();
-        let is_mode = |c: &Command| with_core(|core| core.plugins.handler(&c.plugin_key, HandlerKind::Export, crate::modes::ACTIVE).is_some()).unwrap_or(false);
+        let is_mode = |c: &Command| with_core(|core| crate::modes::is_mode(core, &c.plugin_key)).unwrap_or(false);
         all.iter().find(|c| crate::modes::is_active(&c.plugin_key)).or_else(|| all.iter().find(|c| !is_mode(c))).cloned().unwrap_or(primary)
     };
     let Some((cmd, allowed)) = with_core(|c| {
@@ -283,20 +258,8 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
     .flatten() else {
         return;
     };
-    if !allowed {
-        reply(slot, from_chat, &format!("[csrs] You don't have access to '{name}' (needs {}).", cmd.permission));
-        return;
-    }
-    if cmd.who == csrs_abi::WHO_PLAYER && slot < 0 {
-        reply(slot, from_chat, &format!("[csrs] '{name}' can only be used by players."));
-        return;
-    }
-    if cmd.who == csrs_abi::WHO_CONSOLE && slot >= 0 {
-        reply(slot, from_chat, &format!("[csrs] '{name}' can only be used from the server console."));
-        return;
-    }
-    if (argv.len().saturating_sub(1) as u32) < cmd.min_args {
-        reply(slot, from_chat, &format!("[csrs] usage: {name} {}", cmd.usage));
+    if let Err(refusal) = csrs_abi::command::check(slot, allowed, &cmd.permission, cmd.who, cmd.min_args, &cmd.usage, argv.len().saturating_sub(1)) {
+        reply(slot, from_chat, &crate::lang::of(slot).f(refusal.lang_key(), &refusal.args(name)));
         return;
     }
     match cmd.func {
@@ -309,13 +272,13 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
         Some(func) => {
             // An action that starts a game mode while another runs (`modes`).
             if let Some(spec) = crate::actions::spec_for_command(&cmd.plugin_key, name, slot)
-                && let Err(refused) = crate::actions::gate_or_ask(&cmd.plugin_key, &spec, slot, if from_chat || slot >= 0 { "chat" } else { "console" })
+                && let Err(refused) = crate::actions::gate_or_ask(&cmd.plugin_key, &spec, slot, if from_chat { SURFACE_CHAT } else { SURFACE_CONSOLE })
             {
                 reply(slot, from_chat, &refused.message);
                 return;
             }
             let strs: Vec<Str> = argv.iter().map(|a| Str::new(a)).collect();
-            let mut call = dispatch::raw_call(HandlerKind::Command);
+            let mut call = RawCall::new(HandlerKind::Command);
             call.caller_slot = slot;
             call.argv = strs.as_ptr();
             call.argc = strs.len();
@@ -323,7 +286,7 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
             call.from_chat = from_chat;
             call.silent = silent;
             let target = crate::state::Target { plugin: cmd.plugin.unwrap_or(0), plugin_key: cmd.plugin_key.clone(), func };
-            if !dispatch::invoke(&target, &mut call, &format!("command '{name}'")) {
+            if !dispatch::invoke(&target, &mut call, Some(name)) {
                 let err = unsafe { call.error.as_str() }.to_string();
                 reply(slot, from_chat, &format!("[{}] {err}", cmd.plugin_key));
             }
@@ -340,29 +303,30 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
         "plugins" => cmd_plugins(args),
         "perms" => cmd_perms(args),
         "help" => cmd_help(slot),
-        "selftest" => cmd_selftest(),
+        "selftest" => selftest().0,
         "server" => crate::link::command(),
         "restart" => {
             let (when, rest) = match args.first().and_then(|a| csrs_ipc::When::parse(a)) {
                 Some(w) => (w, &args[1..]),
-                None => (csrs_ipc::When::Empty, args),
+                None => (csrs_ipc::When::default(), args),
             };
             let reason = if rest.is_empty() { "asked in game".to_string() } else { rest.join(" ") };
             let by = if slot < 0 { "console".to_string() } else { with_core(|c| c.player(slot).map(|p| p.name.clone())).flatten().unwrap_or_else(|| format!("#{slot}")) };
+            let l = crate::lang::of(slot);
             if !crate::link::supervised() {
-                "[csrs] not started by the supervisor: nobody to restart the server".to_string()
+                l.t("restart_unsupervised")
             } else if crate::link::restart(when, &reason, &by) {
-                format!("[csrs] restart asked for ({}): {reason}", when.as_str())
+                l.f("restart_asked", &[("when", when.as_str()), ("reason", &reason)])
             } else {
-                "[csrs] the supervisor isn't linked right now; the request is sent when it is back".to_string()
+                l.t("restart_queued")
             }
         }
         "settings" => crate::settings::command(args),
         "gamedata" => crate::gamedata::command(args),
-        "crashes" => crate::state::with_core(|c| crate::crash::command(&c.paths.logs)).unwrap_or_default(),
+        "crashes" => crate::crash::command(&paths().instance.logs()),
         "uiclick" if slot < 0 => match (args.first().and_then(|s| s.parse::<i32>().ok()), args.get(1)) {
             (Some(s), Some(b)) => format!("[csrs] click {b} on slot {s}: {}", if crate::simulate_hud_click(s, b) { "routed" } else { "not ours" }),
-            _ => "[csrs] usage: uiclick <slot> <button id>".into(),
+            _ => format!("[csrs] usage: uiclick {}", usage_of("uiclick")),
         },
         "menu" if slot >= 0 => {
             crate::hub::toggle(slot);
@@ -376,19 +340,12 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
         },
         "uiversion" if slot >= 0 => {
             crate::ui::show_build(slot);
-            format!(
-                "[csrs] The server expects UI addon {}. Your game's copy is shown at the left edge of the screen for {} seconds; no code there, or another one, means an older copy: quit CS2, restart Steam, start CS2.",
-                crate::ui::ADDON_BUILD,
-                crate::ui::BUILD_SECS
-            )
+            crate::lang::of(slot).f("ui_version", &[("build", crate::ui::ADDON_BUILD), ("seconds", &crate::ui::BUILD_SECS.to_string())])
         }
         "uiversion" => format!("[csrs] The server expects UI addon {}.", crate::ui::ADDON_BUILD),
         "hud" if slot >= 0 => {
-            if crate::ui::toggle(slot) {
-                "[csrs] On-screen UI on. Type !hud to turn it off.".to_string()
-            } else {
-                "[csrs] On-screen UI off: plugins use chat menus for you. Type !hud to turn it back on.".to_string()
-            }
+            let key = if crate::ui::toggle(slot) { "hud_on" } else { "hud_off" };
+            crate::lang::of(slot).f(key, &[("command", &crate::state::chat_command("hud"))])
         }
         _ => String::new(),
     };
@@ -397,12 +354,8 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
     }
 }
 
-/// `cr_selftest`'s text (also the supervisor's check after updates).
-pub fn selftest_text() -> String {
-    cmd_selftest()
-}
-
-fn cmd_selftest() -> String {
+/// `cr_selftest`: the report, and how many checks failed (also the supervisor's check after updates).
+pub fn selftest() -> (String, u32) {
     let mut out = String::from("[csrs] self-test:");
     let mut ok = 0;
     let mut fail = 0;
@@ -443,18 +396,19 @@ fn cmd_selftest() -> String {
     let events = with_core(|c| c.events_ready).unwrap_or(false);
     check("game event manager", events, String::new());
     // Full usermessage pipeline (allocate, parse, post) with no recipients.
-    let posted = crate::ffi::post_usermessage("TextMsg", &crate::host::encode_text_msg(3, "csrs selftest"), 0);
+    let posted = crate::ffi::post_usermessage("TextMsg", &crate::host::encode_text_msg(DEST_CHAT, "csrs selftest"), 0);
     check("usermessage TextMsg (no recipients)", posted, String::new());
     out.push_str(&format!("\n  {ok} passed, {fail} failed"));
-    out
+    (out, fail)
 }
 
 fn cmd_help(slot: i32) -> String {
+    let l = crate::lang::of(slot);
     with_core(|c| {
         let mut names: Vec<(&String, &Command)> =
             c.commands.iter().filter(|(n, cmd)| !MENU_KEYS.contains(&n.as_str()) && c.has_permission(slot, &cmd.permission)).collect();
         names.sort_by_key(|(n, _)| *n);
-        let mut out = format!("[csrs] commands (console: {}<name>, chat: {}<name>):", c.config.command_prefix, c.config.chat_trigger);
+        let mut out = l.f("help", &[("console", &c.config.console_command("<name>")), ("chat", &c.config.chat_command("<name>"))]);
         for (n, cmd) in names {
             let desc = if cmd.description.is_empty() { &cmd.usage } else { &cmd.description };
             out.push_str(&format!("\n  {n} [{}] {desc}", cmd.plugin_key));
@@ -482,7 +436,7 @@ fn cmd_plugins(args: &[String]) -> String {
                     out.push_str(&format!("\n  {:<16} ({})", "", p.reason));
                 }
             }
-            let mapped = plugins::mapped_plugin_libraries(&c.paths.cache.join("loaded"));
+            let mapped = plugins::mapped_plugin_libraries(&paths().loaded());
             out.push_str(&format!("\n  plugin libraries mapped in memory: {mapped}"));
             out
         })
@@ -531,7 +485,7 @@ fn cmd_plugins(args: &[String]) -> String {
             if let Some(p) = c.plugins.get(&k) {
                 out.push_str(&format!("\n  source: {}\n  reloads: {}", p.source.display(), p.reloads));
                 for h in &p.handlers {
-                    out.push_str(&format!("\n  {:<18} {}{}", crate::state::handler_kind_name(h.kind), h.name, if h.permission.is_empty() { String::new() } else { format!(" [{}]", h.permission) }));
+                    out.push_str(&format!("\n  {:<18} {}{}", h.kind.name(), h.name, if h.permission.is_empty() { String::new() } else { format!(" [{}]", h.permission) }));
                 }
                 for perm in &p.perms {
                     out.push_str(&format!("\n  permission {:<24} default={}", perm.node, perm.default));
@@ -541,10 +495,11 @@ fn cmd_plugins(args: &[String]) -> String {
         })
         .unwrap_or_default(),
         ("load", Some(k)) | ("reload", Some(k)) => match plugins::reload_key(&k) {
-            Ok(m) => format!("[csrs] {m}"),
-            Err(e) => format!("[csrs] {e}"),
+            Ok(m) | Err(m) => format!("[csrs] {m}"),
         },
-        ("reload", None) => format!("[csrs] {}", plugins::reload_all()),
+        ("reload", None) => match plugins::reload_all() {
+            Ok(m) | Err(m) => format!("[csrs] {m}"),
+        },
         ("release", Some(k)) => crate::link::release_quarantine(&k, "console"),
         ("unload", Some(k)) => match plugins::unload_by_admin(&k) {
             Ok(()) => format!("[csrs] unloaded '{k}' (it reloads when its source changes)"),
@@ -552,31 +507,30 @@ fn cmd_plugins(args: &[String]) -> String {
         },
         ("errors", k) => with_core(|c| {
             let mut out = String::new();
-            for (key, e) in &c.plugins.errors {
-                if k.as_ref().is_none_or(|k| k == key) {
-                    out.push_str(&format!("[csrs] {key}:\n{e}\n"));
-                }
-            }
-            for (key, b) in &c.plugins.blocked {
-                if k.as_ref().is_none_or(|k| k == key) && !b.waiting {
-                    out.push_str(&format!("[csrs] {key}: not loaded: {}\n", b.reason));
+            let mut states: Vec<_> = c.plugins.states.iter().filter(|(key, _)| k.as_ref().is_none_or(|k| k == *key)).collect();
+            states.sort_by_key(|(key, _)| key.as_str());
+            for (key, state) in states {
+                match state {
+                    plugins::Lifecycle::Failed(e) => out.push_str(&format!("[csrs] {key}:\n{e}\n")),
+                    plugins::Lifecycle::Blocked(b) if !b.waiting => out.push_str(&format!("[csrs] {key}: not loaded: {}\n", b.reason)),
+                    _ => {}
                 }
             }
             if out.is_empty() { "[csrs] no errors".into() } else { out }
         })
         .unwrap_or_default(),
-        _ => format!("[csrs] usage: plugins {}", BUILTINS[0].2),
+        _ => format!("[csrs] usage: plugins {}", usage_of("plugins")),
     }
 }
 
 /// Resolves a player argument: SteamID64, `#slot`, or part of a connected player's name.
 fn resolve_target(c: &Core, arg: &str) -> Result<(u64, String), String> {
     if let Ok(id) = arg.parse::<u64>()
-        && id > 76561197960265728
+        && id > STEAMID64_BASE
     {
         return Ok((id, id.to_string()));
     }
-    if let Some(slot) = arg.strip_prefix('#').and_then(|s| s.parse::<i32>().ok()) {
+    if let Some(slot) = csrs_abi::actions::target::parse_slot(arg) {
         return c.player(slot).map(|p| (p.steamid, p.name.clone())).ok_or_else(|| format!("no player in slot {slot}"));
     }
     let lower = arg.to_ascii_lowercase();
@@ -588,16 +542,27 @@ fn resolve_target(c: &Core, arg: &str) -> Result<(u64, String), String> {
     }
 }
 
-/// Parses trailing `key=value` contexts and `--temp <seconds>`.
-fn parse_node_options(args: &[String]) -> Result<(Contexts, Option<u64>), String> {
+/// `<node> [true|false] [key=value...] [--temp <duration>]` of `perms ... set`.
+fn node_from_args(node: &str, opts: &[&str]) -> Result<Node, String> {
+    let (value, opts) = match opts.first() {
+        Some(&"true") => (true, &opts[1..]),
+        Some(&"false") => (false, &opts[1..]),
+        _ => (true, opts),
+    };
+    let (context, expires) = parse_node_options(opts)?;
+    Node::parse(node, value, context, expires).map_err(|e| e.to_string())
+}
+
+/// Parses trailing `key=value` contexts and `--temp <duration>`.
+fn parse_node_options(args: &[&str]) -> Result<(Contexts, Option<u64>), String> {
     let mut ctx = Contexts::new();
     let mut expires = None;
     let mut i = 0;
     while i < args.len() {
-        let a = &args[i];
+        let a = args[i];
         if a == "--temp" {
-            let secs: u64 = args.get(i + 1).and_then(|s| parse_duration(s)).ok_or("--temp needs a duration like 3600, 30m, 2h, 7d")?;
-            expires = Some(csrs_perms::now_unix() + secs);
+            let secs = args.get(i + 1).and_then(|s| csrs_util::duration::parse(s, csrs_util::duration::SECOND).ok()).ok_or("--temp needs a duration like 3600, 30m, 2h, 7d")?;
+            expires = Some(csrs_util::time::unix_secs() + secs.as_secs());
             i += 2;
             continue;
         }
@@ -611,25 +576,11 @@ fn parse_node_options(args: &[String]) -> Result<(Contexts, Option<u64>), String
     Ok((ctx, expires))
 }
 
-fn parse_duration(s: &str) -> Option<u64> {
-    let (num, mult) = match s.chars().last()? {
-        's' => (&s[..s.len() - 1], 1),
-        'm' => (&s[..s.len() - 1], 60),
-        'h' => (&s[..s.len() - 1], 3600),
-        'd' => (&s[..s.len() - 1], 86400),
-        _ => (s, 1),
-    };
-    num.parse::<u64>().ok().map(|n| n * mult)
-}
-
-pub fn save_perms(c: &mut Core) -> String {
-    let path = c.paths.permissions();
-    match c.perms.data().save(&path) {
-        Ok(()) => {
-            c.perms_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-            String::new()
-        }
-        Err(e) => format!("\n[csrs] failed to save permissions: {e}"),
+/// `perms::save` as the end of a `cr_perms` reply.
+fn saved(c: &mut Core) -> String {
+    match crate::perms::save(c) {
+        Ok(()) => String::new(),
+        Err(e) => format!("\n[csrs] {e}"),
     }
 }
 
@@ -643,7 +594,7 @@ fn describe_holder(h: &csrs_perms::Holder) -> String {
     }
     for n in &h.permissions {
         let ctx = if n.context.is_empty() { String::new() } else { format!(" {:?}", n.context.0) };
-        let exp = n.expires.map(|e| format!(" (expires in {}s)", e.saturating_sub(csrs_perms::now_unix()))).unwrap_or_default();
+        let exp = n.expires.map(|e| format!(" (expires in {}s)", e.saturating_sub(csrs_util::time::unix_secs()))).unwrap_or_default();
         out.push_str(&format!("\n  {}{}{ctx}{exp}", if n.value { "" } else { "-" }, n.key));
     }
     for (k, v) in &h.meta {
@@ -653,15 +604,12 @@ fn describe_holder(h: &csrs_perms::Holder) -> String {
 }
 
 fn cmd_perms(args: &[String]) -> String {
-    let usage = format!("[csrs] usage: perms {}", BUILTINS[1].2);
+    let usage = format!("[csrs] usage: perms {}", usage_of("perms"));
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     with_core(|c| -> String {
         match a.as_slice() {
-            ["reload"] => match csrs_perms::Data::load(&c.paths.permissions()) {
-                Ok(d) => {
-                    c.perms.replace_data(d);
-                    "[csrs] permissions reloaded".into()
-                }
+            ["reload"] => match crate::perms::reload(c) {
+                Ok(()) => "[csrs] permissions reloaded".into(),
                 Err(e) => format!("[csrs] {e}"),
             },
             ["verbose", v] => {
@@ -702,47 +650,33 @@ fn cmd_perms(args: &[String]) -> String {
                         format!("[csrs] {label}: {node} = {} (via {:?})", d.value, d.source)
                     }
                     ["set", node, opts @ ..] => {
-                        let (value, opts) = match opts.first() {
-                            Some(&"true") => (true, &opts[1..]),
-                            Some(&"false") => (false, &opts[1..]),
-                            _ => (true, opts),
-                        };
-                        let opts: Vec<String> = opts.iter().map(|s| s.to_string()).collect();
-                        let (context, expires) = match parse_node_options(&opts) {
-                            Ok(x) => x,
+                        let node = match node_from_args(node, opts) {
+                            Ok(n) => n,
                             Err(e) => return format!("[csrs] {e}"),
                         };
-                        let (key, pos) = match parse_node(node) {
-                            Ok(x) => x,
-                            Err(e) => return format!("[csrs] {e}"),
-                        };
-                        let node = Node { key: key.clone(), value: value && pos, context, expires };
-                        let v = node.value;
+                        let (key, v) = (node.key.clone(), node.value);
                         c.perms.user_mut(steamid).set_node(node);
                         let name_known = c.players.iter().flatten().find(|p| p.steamid == steamid).map(|p| p.name.clone());
                         if let Some(n) = name_known {
                             c.perms.user_mut(steamid).name = Some(n);
                         }
-                        format!("[csrs] set {key} = {v} for {label}{}", save_perms(c))
+                        format!("[csrs] set {key} = {v} for {label}{}", saved(c))
                     }
                     ["unset", node] => {
                         let removed = c.perms.user_mut(steamid).unset_node(node);
-                        format!("[csrs] {} {node} for {label}{}", if removed { "unset" } else { "no such node" }, save_perms(c))
+                        format!("[csrs] {} {node} for {label}{}", if removed { "unset" } else { "no such node" }, saved(c))
                     }
-                    ["parent", "add", group] | ["group", "add", group] => {
-                        if !c.perms.data().groups.contains_key(&group.to_ascii_lowercase()) {
-                            return format!("[csrs] unknown group '{group}'");
-                        }
-                        c.perms.user_mut(steamid).add_parent(group);
-                        format!("[csrs] {label} now inherits {group}{}", save_perms(c))
-                    }
+                    ["parent", "add", group] | ["group", "add", group] => match c.perms.add_user_group(steamid, group) {
+                        Ok(()) => format!("[csrs] {label} now inherits {group}{}", saved(c)),
+                        Err(e) => format!("[csrs] {e}"),
+                    },
                     ["parent", "remove", group] | ["group", "remove", group] => {
-                        let removed = c.perms.user_mut(steamid).remove_parent(group);
-                        format!("[csrs] {} {group} from {label}{}", if removed { "removed" } else { "not a parent:" }, save_perms(c))
+                        let removed = c.perms.remove_user_group(steamid, group);
+                        format!("[csrs] {} {group} from {label}{}", if removed { "removed" } else { "not a parent:" }, saved(c))
                     }
                     ["meta", key, value] => {
-                        c.perms.user_mut(steamid).meta.insert(key.to_ascii_lowercase(), value.to_string());
-                        format!("[csrs] meta {key} = {value} for {label}{}", save_perms(c))
+                        c.perms.user_mut(steamid).set_meta(key, value);
+                        format!("[csrs] meta {key} = {value} for {label}{}", saved(c))
                     }
                     _ => usage.clone(),
                 }
@@ -751,76 +685,65 @@ fn cmd_perms(args: &[String]) -> String {
                 let name = name.to_ascii_lowercase();
                 match rest {
                     ["create"] => match c.perms.create_group(&name) {
-                        Ok(()) => format!("[csrs] created group {name}{}", save_perms(c)),
+                        Ok(()) => format!("[csrs] created group {name}{}", saved(c)),
                         Err(e) => format!("[csrs] {e}"),
                     },
                     ["delete"] => {
                         let ok = c.perms.delete_group(&name);
-                        format!("[csrs] {} group {name}{}", if ok { "deleted" } else { "no such" }, save_perms(c))
+                        format!("[csrs] {} group {name}{}", if ok { "deleted" } else { "no such" }, saved(c))
                     }
                     [] | ["info"] => match c.perms.data().groups.get(&name) {
                         Some(g) => format!("[csrs] group {name}{}", describe_holder(g)),
                         None => format!("[csrs] unknown group '{name}'"),
                     },
                     ["set", node, opts @ ..] => {
-                        let (value, opts) = match opts.first() {
-                            Some(&"true") => (true, &opts[1..]),
-                            Some(&"false") => (false, &opts[1..]),
-                            _ => (true, opts),
-                        };
-                        let opts: Vec<String> = opts.iter().map(|s| s.to_string()).collect();
-                        let (context, expires) = match parse_node_options(&opts) {
-                            Ok(x) => x,
+                        let node = match node_from_args(node, opts) {
+                            Ok(n) => n,
                             Err(e) => return format!("[csrs] {e}"),
                         };
-                        let (key, pos) = match parse_node(node) {
-                            Ok(x) => x,
-                            Err(e) => return format!("[csrs] {e}"),
-                        };
-                        let node = Node { key: key.clone(), value: value && pos, context, expires };
-                        let v = node.value;
+                        let (key, v) = (node.key.clone(), node.value);
                         match c.perms.group_mut(&name) {
                             Ok(g) => g.set_node(node),
                             Err(e) => return format!("[csrs] {e}"),
                         }
-                        format!("[csrs] set {key} = {v} on group {name}{}", save_perms(c))
+                        format!("[csrs] set {key} = {v} on group {name}{}", saved(c))
                     }
                     ["unset", node] => match c.perms.group_mut(&name) {
                         Ok(g) => {
                             let r = g.unset_node(node);
-                            format!("[csrs] {} {node} on {name}{}", if r { "unset" } else { "no such node" }, save_perms(c))
+                            format!("[csrs] {} {node} on {name}{}", if r { "unset" } else { "no such node" }, saved(c))
                         }
                         Err(e) => format!("[csrs] {e}"),
                     },
                     ["parent", "add", parent] => {
-                        if !c.perms.data().groups.contains_key(&parent.to_ascii_lowercase()) {
+                        if !c.perms.has_group(parent) {
                             return format!("[csrs] unknown group '{parent}'");
                         }
                         match c.perms.group_mut(&name) {
                             Ok(g) => g.add_parent(parent),
                             Err(e) => return format!("[csrs] {e}"),
                         }
-                        format!("[csrs] {name} now inherits {parent}{}", save_perms(c))
+                        format!("[csrs] {name} now inherits {parent}{}", saved(c))
                     }
                     ["parent", "remove", parent] => match c.perms.group_mut(&name) {
                         Ok(g) => {
                             g.remove_parent(parent);
-                            format!("[csrs] removed parent {parent} from {name}{}", save_perms(c))
+                            format!("[csrs] removed parent {parent} from {name}{}", saved(c))
                         }
                         Err(e) => format!("[csrs] {e}"),
                     },
                     ["weight", w] => match (w.parse::<i32>(), c.perms.group_mut(&name)) {
                         (Ok(w), Ok(g)) => {
                             g.weight = w;
-                            format!("[csrs] {name} weight = {w}{}", save_perms(c))
+                            format!("[csrs] {name} weight = {w}{}", saved(c))
                         }
                         (Err(_), _) => "[csrs] weight must be a number".into(),
                         (_, Err(e)) => format!("[csrs] {e}"),
                     },
                     ["meta", key, value] => match c.perms.group_mut(&name) {
                         Ok(g) => {
-                            g.meta.insert(key.to_ascii_lowercase(), value.to_string());
-                            format!("[csrs] meta {key} = {value} on {name}{}", save_perms(c))
+                            g.set_meta(key, value);
+                            format!("[csrs] meta {key} = {value} on {name}{}", saved(c))
                         }
                         Err(e) => format!("[csrs] {e}"),
                     },
@@ -838,12 +761,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tokenizes_quotes() {
-        assert_eq!(tokenize(r#"slay "bot bob" 5"#), vec!["slay", "bot bob", "5"]);
-        assert_eq!(tokenize("  a   b "), vec!["a", "b"]);
-        assert_eq!(tokenize(r#"x """#), vec!["x", ""]);
-        assert_eq!(parse_duration("2h"), Some(7200));
-        assert_eq!(parse_duration("90"), Some(90));
+    fn temporary_nodes_take_durations() {
+        let (_, expires) = parse_node_options(&["--temp".into(), "2h".into()]).unwrap();
+        assert!(expires.unwrap().abs_diff(csrs_util::time::unix_secs() + 7200) <= 1);
+        let (_, expires) = parse_node_options(&["--temp".into(), "90".into()]).unwrap();
+        assert!(expires.unwrap().abs_diff(csrs_util::time::unix_secs() + 90) <= 1, "a bare number is seconds");
+        assert!(parse_node_options(&["--temp".into(), "soon".into()]).is_err());
     }
 
     #[test]

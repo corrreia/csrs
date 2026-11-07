@@ -462,42 +462,21 @@ fn uitest_settings(ctx: &mut Ctx) -> CmdResult {
     Ok(())
 }
 
-/// `cr_uitest_read <slot>`: what the kit's HUD entity holds for a slot, read
-/// back from the entity itself (the networked state a client would get): the
-/// classes that are on (`#panel.class`) and the texts (`name = "value"`).
+/// `cr_uitest_read <slot>`: what the kit's HUD entity holds for a slot
+/// (`Hud::dump`: the classes that are on and the texts, as the HUD dump
+/// `tools/panorama/preview.py` parses).
 #[command("uitest_read", usage = "<slot>", who = "console", min_args = 1)]
 fn uitest_read(ctx: &mut Ctx, args: Args) -> CmdResult {
-    use csrs::hud::Hud;
-    use csrs::schema::*;
     let slot: usize = args.parse(0, "slot")?;
-    let hud = Hud::find("panorama/layout/custom_game/csrs_ui.xml").ok_or("the UI kit's entity doesn't exist (no map loaded, or the kit is off)")?;
-    let e = unsafe { CCSCustomHudLayout::from_entity(hud.entity()) };
-    let panels: Vec<String> = e.panel_ids().iter().collect();
-    let classes: Vec<String> = e.class_names().iter().collect();
-    let vars: Vec<String> = e.dialog_variable_names().iter().collect();
-    let name = |v: &[String], i: u16| v.get(i as usize).cloned().unwrap_or_else(|| format!("?{i}"));
-    // The entity has a state per player slot the server can have: a slot past
-    // that doesn't exist, and nothing can be drawn for it.
-    ctx.reply(format!("uitest-read slot {slot} begin (slots: {})", e.player_layout_states().iter().count()));
-    if let Some(s) = e.player_layout_states().iter().nth(slot) {
-        ctx.reply(format!("capture = {}", s.input_capture_enabled()));
-        // A few per line: console lines are cut when they get long.
-        let on: Vec<String> = s
-            .has_classes()
-            .iter()
-            .filter(|c| c.class_status().0 == 1)
-            .map(|c| format!("#{}.{}", name(&panels, c.panel_id_index()), name(&classes, c.class_name_index())))
-            .collect();
-        for chunk in on.chunks(8) {
-            ctx.reply(format!("on: {}", chunk.join(" ")));
-        }
-        for d in s.dialog_variable_strings().iter().filter(|d| d.is_set()) {
-            ctx.reply(format!("var {} = {:?}", name(&vars, d.dialog_variable_index()), d.value()));
-        }
+    let hud = csrs::hud::Hud::find(KIT_LAYOUT).ok_or("the UI kit's entity doesn't exist (no map loaded, or the kit is off)")?;
+    for line in hud.dump(slot) {
+        ctx.reply(line);
     }
-    ctx.reply(format!("uitest-read slot {slot} end"));
     Ok(())
 }
+
+/// The UI kit's layout (the core's `ui_layout`, at its default).
+const KIT_LAYOUT: &str = "panorama/layout/custom_game/csrs_ui.xml";
 
 /// uitest::calls(()) -> the recorded calls.
 #[export]

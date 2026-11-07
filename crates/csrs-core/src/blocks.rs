@@ -15,13 +15,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use csrs_abi::ui::{Action, Block, BlockRow, BLOCK_COLS, BLOCK_KINDS, BLOCK_ROWS};
-
-/// Flow units in a full row (w-1/2 = 30, w-1/3 = 20, w-1/5 = 12, w-1/12 = 5).
-pub const UNITS: u32 = 60;
-
-/// The bar's steps (5% each): `bar-0`..`bar-20`.
-const BAR_STEPS: f32 = 20.0;
+use csrs_abi::ui::{Action, Block, BlockRow, BAR_STEPS, BLOCK_COLS, BLOCK_FLOW_UNITS as UNITS, BLOCK_KINDS, BLOCK_ROWS, OVERLAY_COLS, OVERLAY_ROWS, STYLES, THEMES, TONES};
 
 struct Known {
     cell: HashSet<&'static str>,
@@ -50,7 +44,6 @@ fn known() -> &'static Known {
     })
 }
 
-/// What one utility token is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Util {
     /// A class the addon has.
@@ -94,10 +87,13 @@ fn panorama_name(t: &str) -> Option<String> {
     ok.then(|| format!("{variant}{body}"))
 }
 
-/// One utility of a cell.
 pub fn cell_util(token: &str) -> Option<Util> {
     let t = token.trim().to_ascii_lowercase();
     if let Some(w) = fraction(&t) {
+        return Some(Util::Weight(w));
+    }
+    // A flow weight by its own name (what `w-1/2` becomes).
+    if let Some(w) = t.strip_prefix("fw-").and_then(|w| w.parse().ok()).filter(|w| (1..=UNITS).contains(w)) {
         return Some(Util::Weight(w));
     }
     if matches!(t.as_str(), "grow" | "flex-1" | "flex-grow") {
@@ -107,7 +103,6 @@ pub fn cell_util(token: &str) -> Option<Util> {
     known().cell.contains(name.as_str()).then_some(Util::Class(name))
 }
 
-/// One utility of a row.
 pub fn row_util(token: &str) -> Option<String> {
     let name = panorama_name(&token.trim().to_ascii_lowercase())?;
     known().row.contains(name.as_str()).then_some(name)
@@ -147,9 +142,10 @@ pub struct Plan {
     pub unknown: Vec<String>,
 }
 
-fn bar_step(p: f32) -> u32 {
-    let p = if p.is_finite() { p.clamp(0.0, 100.0) } else { 0.0 };
-    (p / 100.0 * BAR_STEPS).round() as u32
+/// The step of a fill (0..=100 %) on bars and dials: 0..=`BAR_STEPS`.
+pub fn bar_step(percent: f32) -> u32 {
+    let p = if percent.is_finite() { percent.clamp(0.0, 100.0) } else { 0.0 };
+    (p / 100.0 * BAR_STEPS as f32).round() as u32
 }
 
 /// The cells' widths: fraction cells keep theirs, shares split what is left,
@@ -178,11 +174,11 @@ fn weights(sizes: &[Size], justified: bool, cols: usize) -> (Vec<Option<u32>>, O
     (out, spacer)
 }
 
+/// A block's tone: a button style, a tone or a side.
 fn tone(t: &str) -> Option<&'static str> {
-    ["primary", "danger", "good", "bad", "warn", "info", "muted", "t", "ct"].into_iter().find(|x| *x == t)
+    STYLES.into_iter().chain(TONES).chain(THEMES).find(|x| *x == t)
 }
 
-/// The window's pool and the overlay's.
 #[derive(Debug, Clone, Copy)]
 pub struct Pool {
     pub rows: usize,
@@ -190,7 +186,7 @@ pub struct Pool {
 }
 
 pub const WINDOW: Pool = Pool { rows: BLOCK_ROWS, cols: BLOCK_COLS };
-pub const OVERLAY: Pool = Pool { rows: csrs_abi::ui::OVERLAY_ROWS, cols: csrs_abi::ui::OVERLAY_COLS };
+pub const OVERLAY: Pool = Pool { rows: OVERLAY_ROWS, cols: OVERLAY_COLS };
 
 /// Lays out blocks on a pool (extra rows and cells are left out).
 pub fn plan(rows: &[BlockRow], pool: Pool, icon: impl Fn(&str) -> Option<String>) -> Plan {
@@ -214,7 +210,6 @@ pub fn plan(rows: &[BlockRow], pool: Pool, icon: impl Fn(&str) -> Option<String>
             let mut size = Size::Share;
             for t in b.class.split_whitespace() {
                 match cell_util(t) {
-                    Some(Util::Class(c)) if c.starts_with("fw-") => size = Size::Frac(c[3..].parse().unwrap_or(UNITS)),
                     Some(Util::Class(c)) => {
                         if c.starts_with("w-") {
                             size = Size::Own;
@@ -343,7 +338,7 @@ mod tests {
         // The overlay's pool is smaller.
         let rows = vec![BlockRow { class: String::new(), blocks: vec![block("", ""); 9] }; 9];
         let p = plan(&rows, OVERLAY, icon);
-        assert_eq!((p.rows.len(), p.rows[0].cells.len()), (csrs_abi::ui::OVERLAY_ROWS, csrs_abi::ui::OVERLAY_COLS));
+        assert_eq!((p.rows.len(), p.rows[0].cells.len()), (OVERLAY_ROWS, OVERLAY_COLS));
     }
 
     #[test]
@@ -431,10 +426,10 @@ mod tests {
         for w in 1..=UNITS {
             assert!(known().cell.contains(format!("fw-{w}").as_str()), "fw-{w}");
         }
-        for s in 0..=20 {
+        for s in 0..=BAR_STEPS {
             assert!(css.contains(&format!(".bk.bar-{s} ")), "bar-{s}");
         }
-        for t in ["primary", "danger", "good", "bad", "warn", "info", "muted", "t", "ct"] {
+        for t in STYLES.into_iter().chain(TONES).chain(THEMES) {
             assert!(css.contains(&format!(".bk.tone-{t} ")), "tone-{t}");
         }
         for c in ["has-img", "has-title", "has-sub", "has-badge", "inert", "active", "disabled"] {
@@ -447,222 +442,6 @@ mod tests {
         }
         for c in known().row.iter() {
             assert!(css.contains(&format!(".bkr.{c}")), "no rule for row {c}");
-        }
-    }
-}
-
-/// Sample screens as preview states (tools/panorama/preview.py), written only
-/// when asked: `CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs-core preview_states`.
-#[cfg(test)]
-mod preview {
-    use super::*;
-    use csrs_abi::ui::BlockRow;
-
-    fn b(kind: &str, title: &str, class: &str) -> Block {
-        Block { kind: kind.into(), title: title.into(), class: class.into(), action: Some(Action { handler: "h".into(), payload: vec![] }), ..Default::default() }
-    }
-    fn with(mut x: Block, f: impl FnOnce(&mut Block)) -> Block {
-        f(&mut x);
-        x
-    }
-    fn row(class: &str, blocks: Vec<Block>) -> BlockRow {
-        BlockRow { class: class.into(), blocks }
-    }
-
-    fn state(title: &str, sub: &str, win: &[&str], rows: &[BlockRow]) -> serde_json::Value {
-        let icon = |s: &str| (!s.is_empty()).then(|| format!("ic-{s}"));
-        let p = plan(rows, WINDOW, icon);
-        let mut classes: Vec<String> = win.iter().map(|c| format!("#win.{c}")).collect();
-        classes.extend(["#win.open", "#ui.winopen", "#win_close.on", "#w_blocks.on"].map(String::from));
-        let mut vars = serde_json::Map::new();
-        vars.insert("w_title".into(), title.into());
-        vars.insert("w_sub".into(), sub.into());
-        for (r, row) in p.rows.iter().enumerate() {
-            classes.push(format!("#br{r}.on"));
-            classes.extend(row.classes.iter().map(|c| format!("#br{r}.{c}")));
-            for (c, cell) in row.cells.iter().enumerate() {
-                let id = format!("b{r}_{c}");
-                classes.push(format!("#{id}.on"));
-                classes.extend(cell.classes.iter().map(|k| format!("#{id}.{k}")));
-                if let Some(i) = &cell.image {
-                    classes.push(format!("#{id}_img.{i}"));
-                }
-                vars.insert(format!("bt{r}_{c}"), cell.title.clone().into());
-                vars.insert(format!("bs{r}_{c}"), cell.sub.clone().into());
-                vars.insert(format!("bb{r}_{c}"), cell.badge.clone().into());
-            }
-        }
-        assert!(p.unknown.is_empty(), "{title}: {:?}", p.unknown);
-        serde_json::json!({ "classes": classes, "vars": vars })
-    }
-
-    #[test]
-    fn preview_states() {
-        let Ok(dir) = std::env::var("CSRS_PREVIEW_DIR") else { return };
-        let dir = std::path::Path::new(&dir);
-        std::fs::create_dir_all(dir).unwrap();
-        let card = |t: &str, w: &str, price: &str| with(b("card", t, ""), |x| {
-            x.image = format!("w-{w}");
-            x.sub = price.into();
-        });
-        let rifles = vec![
-            row("", vec![b("heading", "Full buy · rifle", "")]),
-            row("gap-3", vec![
-                with(card("M4A1-S", "m4a1_silencer", "$2900"), |x| x.active = true),
-                card("M4A4", "m4a1", "$3100"),
-                card("FAMAS", "famas", "$1950"),
-                with(card("AUG", "aug", "$3300"), |x| x.badge = "new".into()),
-            ]),
-            row("mt-2", vec![b("heading", "Pistol", "")]),
-            row("gap-3", vec![
-                with(card("USP-S", "usp_silencer", "$200"), |x| x.active = true),
-                card("P250", "p250", "$300"),
-                card("Five-SeveN", "fiveseven", "$500"),
-                card("Desert Eagle", "deagle", "$700"),
-            ]),
-            row("mt-4 items-center", vec![
-                with(b("text", "Snipers only for the players who asked: switch it on to get an AWP on full buys.", "text-sm w-2/3"), |x| x.action = None),
-                with(b("button", "Done", ""), |x| x.tone = "primary".into()),
-            ]),
-        ];
-        let stats = vec![
-            row("gap-3", vec![
-                with(b("stat", "24", ""), |x| x.sub = "Kills".into()),
-                with(b("stat", "1.32", "text-emerald-400"), |x| x.sub = "K/D".into()),
-                with(b("stat", "87", ""), |x| x.sub = "ADR".into()),
-                with(b("stat", "#3", "bg-amber-500/20 border-amber-400 text-amber-300"), |x| x.sub = "Rank".into()),
-            ]),
-            row("mt-4 gap-3", vec![
-                with(b("bar", "Headshots", ""), |x| {
-                    x.badge = "48%".into();
-                    x.percent = 48.0;
-                }),
-                with(b("bar", "Clutches won", "sel-border-ct-400"), |x| {
-                    x.badge = "7 / 12".into();
-                    x.percent = 58.0;
-                    x.tone = "ct".into();
-                }),
-            ]),
-            row("mt-4", vec![b("heading", "Next map", "")]),
-            row("gap-3", vec![
-                with(b("tile", "Mirage", ""), |x| { x.image = "m-de_mirage".into(); x.sub = "4 votes".into(); x.active = true; }),
-                with(b("tile", "Inferno", ""), |x| { x.image = "m-de_inferno".into(); x.sub = "2 votes".into(); }),
-                with(b("tile", "Nuke", "grayscale opacity-60"), |x| { x.image = "m-de_nuke".into(); x.sub = "banned".into(); }),
-            ]),
-        ];
-        let free = vec![
-            row("gap-2", vec![
-                b("chip", "All", "sel-bg-rose-500"),
-                with(b("chip", "Rifles", "sel-bg-rose-500"), |x| x.active = true),
-                b("chip", "SMGs", "sel-bg-rose-500"),
-                b("chip", "Heavy", "sel-bg-rose-500"),
-                b("spacer", "", "w-1/3"),
-            ]),
-            row("mt-4 gap-4", vec![
-                with(b("button", "Daily drop", "w-2/3 h-32 bg-gradient-none bg-rose-600 hover:bg-rose-500 rounded-xl text-3xl font-black tracking-widest shadow-lg"), |x| x.sub = "Open it before the next map".into()),
-                with(b("card", "Butterfly", "bg-slate-900 border-fuchsia-400 rounded-xl hover:scale-105 hover-glow"), |x| {
-                    x.image = "w-knife_butterfly".into();
-                    x.badge = "rare".into();
-                    x.sub = "Fade".into();
-                }),
-            ]),
-            row("mt-4 gap-2", vec![
-                with(b("button", "Accept", "bg-emerald-600 hover:bg-emerald-500 border-0 rounded-full"), |x| x.image = "i-check".into()),
-                with(b("button", "Decline", "bg-transparent border-2 border-slate-500 hover:border-white rounded-full"), |x| x.image = "i-cancel".into()),
-                b("divider", "", "w-1/12 bg-transparent"),
-                b("button", "Later", "bg-transparent text-slate-400 hover:text-white normal-case font-normal"),
-            ]),
-        ];
-        // bg-gradient-none is not a class: the sample must show that warnings work.
-        let free_check = plan(&free, WINDOW, |_| None);
-        assert_eq!(free_check.unknown, vec!["bg-gradient-none".to_string()]);
-        let free: Vec<BlockRow> = free.into_iter().map(|mut r| {
-            for b in &mut r.blocks {
-                b.class = b.class.replace("bg-gradient-none ", "");
-            }
-            r
-        }).collect();
-        // The site overlay of retakes (csrs::bomb::site_overlay), over the game.
-        for (name, theme, colour, title, sub) in [("site-ct", "ct", "ct-400", "Retake B", "Full buy · 3 vs 4"), ("site-t", "t", "t-400", "Defend A", "Pistol round · 5 vs 4")] {
-            let rows = vec![row("items-center gap-4", vec![
-                with(b("text", if title.ends_with('B') { "B" } else { "A" }, &format!("w-20 text-6xl font-black font-condensed text-center text-{colour}")), |x| x.action = None),
-                with(b("text", title, "content-center text-3xl font-condensed uppercase tracking-wide text-white sub-base"), |x| {
-                    x.sub = sub.into();
-                    x.action = None;
-                }),
-            ])];
-            let p = plan(&rows, OVERLAY, |_| None);
-            assert!(p.unknown.is_empty(), "{:?}", p.unknown);
-            let mut classes: Vec<String> = ["#ov.on", "#ov.ov-t", "#ov.ov-w-m", "#ov.ov-panel"].map(String::from).to_vec();
-            classes.push(format!("#ov.th-{theme}"));
-            let mut vars = serde_json::Map::new();
-            for (r, row) in p.rows.iter().enumerate() {
-                classes.push(format!("#or{r}.on"));
-                classes.extend(row.classes.iter().map(|c| format!("#or{r}.{c}")));
-                for (c, cell) in row.cells.iter().enumerate() {
-                    classes.push(format!("#o{r}_{c}.on"));
-                    classes.extend(cell.classes.iter().map(|k| format!("#o{r}_{c}.{k}")));
-                    vars.insert(format!("ot{r}_{c}"), cell.title.clone().into());
-                    vars.insert(format!("os{r}_{c}"), cell.sub.clone().into());
-                    vars.insert(format!("ob{r}_{c}"), cell.badge.clone().into());
-                }
-            }
-            std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&serde_json::json!({ "classes": classes, "vars": vars })).unwrap()).unwrap();
-        }
-        // Windows other tests wrote as specs (`<name>.window.json`): the
-        // window's own parts, then its blocks.
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let path = e.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".window.json")) else { continue };
-            let w: csrs_abi::ui::Window = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            let mut win: Vec<String> = Vec::new();
-            if !w.theme.is_empty() {
-                win.push(format!("th-{}", w.theme));
-            }
-            win.push(format!("acc-{}", if w.accent.is_empty() { "teal" } else { &w.accent }));
-            if ["s", "l"].contains(&w.width.as_str()) {
-                win.push(format!("w-{}", w.width));
-            }
-            let mut s = state(&w.title, &w.subtitle, &win.iter().map(String::as_str).collect::<Vec<_>>(), &w.blocks);
-            let classes = s["classes"].as_array_mut().unwrap();
-            let mut extra: Vec<String> = Vec::new();
-            if !w.switch.is_empty() {
-                extra.push("#w_switch.on".into());
-                for (i, t) in w.switch.iter().enumerate() {
-                    extra.push(format!("#sw{i}.on"));
-                    if t.active {
-                        extra.push(format!("#sw{i}.active"));
-                    }
-                }
-            }
-            if w.back.is_some() {
-                extra.push("#win_back.on".into());
-            }
-            if !w.footer.is_empty() {
-                extra.push("#w_foot.on".into());
-            }
-            if w.pager.is_some() {
-                extra.push("#w_pager.on".into());
-            }
-            classes.extend(extra.into_iter().map(serde_json::Value::from));
-            let vars = s["vars"].as_object_mut().unwrap();
-            for (i, t) in w.switch.iter().enumerate() {
-                vars.insert(format!("sw{i}"), t.label.clone().into());
-            }
-            vars.insert("w_foot".into(), w.footer.clone().into());
-            if let Some(p) = &w.pager {
-                vars.insert("w_page".into(), p.label.clone().into());
-            }
-            std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&s).unwrap()).unwrap();
-        }
-        for (name, title, sub, win, rows) in [
-            ("1-rifles-ct", "Your loadout", "Counter-Terrorist", vec!["th-ct", "acc-blue", "w-l"], rifles.clone()),
-            ("2-rifles-t", "Your loadout", "Terrorist", vec!["th-t", "acc-orange", "w-l"], rifles),
-            ("3-stats", "Match stats", "Mirage · round 14", vec!["acc-teal", "w-l"], stats),
-            ("4-free", "Store", "Built from utility classes only", vec!["acc-purple", "w-l"], free),
-        ] {
-            let s = state(title, sub, &win, &rows);
-            std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&s).unwrap()).unwrap();
         }
     }
 }

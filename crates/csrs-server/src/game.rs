@@ -3,9 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
+use csrs_ipc::layout::package;
+
 use crate::home::Home;
 
-const METAMOD_LINE: &str = "csgo/addons/metamod";
+/// Metamod's search path in gameinfo.gi (its folder, from the game folder).
+pub fn metamod_line() -> String {
+    format!("{}/{}", package::MOD, package::METAMOD)
+}
 
 /// Puts Metamod's search path into gameinfo.gi (CS2 updates remove it).
 /// Returns whether the file changed. Line endings are kept (the file is CRLF).
@@ -14,7 +19,7 @@ pub fn patch_gameinfo(csgo: &Path) -> Result<bool, String> {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     match add_metamod(&text) {
         Some(new) => {
-            crate::util::write_atomic(&path, new.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+            csrs_util::fs::write_atomic(&path, new.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
             Ok(true)
         }
         None => Ok(false),
@@ -26,17 +31,19 @@ pub fn unpatch_gameinfo(csgo: &Path) -> Result<bool, String> {
     let path = csgo.join("gameinfo.gi");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let kept: Vec<&str> = text.split(nl).filter(|l| !(l.contains(METAMOD_LINE) && l.trim_start().starts_with("Game"))).collect();
+    let line = metamod_line();
+    let kept: Vec<&str> = text.split(nl).filter(|l| !(l.contains(&line) && l.trim_start().starts_with("Game"))).collect();
     let new = kept.join(nl);
     if new == text {
         return Ok(false);
     }
-    crate::util::write_atomic(&path, new.as_bytes()).map_err(|e| e.to_string())?;
+    csrs_util::fs::write_atomic(&path, new.as_bytes()).map_err(|e| e.to_string())?;
     Ok(true)
 }
 
 fn add_metamod(text: &str) -> Option<String> {
-    if text.lines().any(|l| l.contains(METAMOD_LINE) && l.trim_start().starts_with("Game")) {
+    let metamod = metamod_line();
+    if text.lines().any(|l| l.contains(&metamod) && l.trim_start().starts_with("Game")) {
         return None;
     }
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -45,34 +52,14 @@ fn add_metamod(text: &str) -> Option<String> {
     let mut done = false;
     for line in text.split_inclusive('\n') {
         let t = line.trim();
-        if !done && t.split_whitespace().collect::<Vec<_>>() == ["Game", "csgo"] {
+        if !done && t.split_whitespace().collect::<Vec<_>>() == ["Game", package::MOD] {
             let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-            out.push_str(&format!("{indent}Game\t{METAMOD_LINE}{nl}"));
+            out.push_str(&format!("{indent}Game\t{metamod}{nl}"));
             done = true;
         }
         out.push_str(line);
     }
     done.then_some(out)
-}
-
-/// `PatchVersion` from `game/csgo/steam.inf` (what Steam's UpToDateCheck takes).
-pub fn patch_version(csgo: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(csgo.join("steam.inf")).ok()?;
-    text.lines().find_map(|l| l.trim().strip_prefix("PatchVersion=")).map(|v| v.trim().to_string())
-}
-
-/// SteamCMD's build id of the install (`steamapps/appmanifest_730.acf`).
-pub fn build_id(install: &Path, app: u32) -> Option<String> {
-    let text = std::fs::read_to_string(install.join(format!("steamapps/appmanifest_{app}.acf"))).ok()?;
-    text.lines().find_map(|l| {
-        let l = l.trim();
-        l.strip_prefix("\"buildid\"").map(|v| v.trim().trim_matches('"').to_string())
-    })
-}
-
-/// The csrs package's version (its `VERSION` file).
-pub fn package_version(pkg: &Path) -> Option<String> {
-    std::fs::read_to_string(pkg.join("VERSION")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 fn relink(link: &Path, target: &Path) -> std::io::Result<()> {
@@ -84,7 +71,7 @@ fn relink(link: &Path, target: &Path) -> std::io::Result<()> {
     if link.symlink_metadata().is_ok() {
         if link.is_dir() && !link.symlink_metadata()?.file_type().is_symlink() {
             // An old manual install in the way: keep it aside.
-            let aside = link.with_file_name(format!("{}.old-{}", link.file_name().unwrap().to_string_lossy(), crate::util::unix_now()));
+            let aside = link.with_file_name(format!("{}.old-{}", link.file_name().unwrap().to_string_lossy(), csrs_util::time::unix_secs()));
             std::fs::rename(link, aside)?;
         } else {
             std::fs::remove_file(link)?;
@@ -103,15 +90,15 @@ pub fn link(home: &Home) -> Result<(), String> {
         return Err(format!("CS2 is not installed at {} (run `csrs server install`)", home.install.display()));
     }
     let pkg = home.csrs_current();
-    if !pkg.join("addons/csrs/bin/linuxsteamrt64/csrs.so").exists() {
-        return Err(format!("no csrs package at {} (run `csrs server install` or `csrs server upgrade csrs --from <dir>`)", pkg.display()));
+    if !package::library(&pkg).exists() {
+        return Err(format!("no csrs package at {} (run `csrs server install` or `csrs server upgrade --from <dir>`)", pkg.display()));
     }
     let e = |what: &str, err: std::io::Error| format!("{what}: {err}");
-    relink(&csgo.join("addons/csrs"), &pkg.join("addons/csrs")).map_err(|x| e("addons/csrs", x))?;
-    let vdf_dir = csgo.join("addons/metamod");
-    std::fs::create_dir_all(&vdf_dir).map_err(|x| e("addons/metamod", x))?;
-    std::fs::copy(pkg.join("addons/metamod/csrs.vdf"), vdf_dir.join("csrs.vdf")).map_err(|x| e("csrs.vdf", x))?;
-    relink(&csgo.join("cfg").join(format!("csrs-{}", home.name())), &home.cfg_dir()).map_err(|x| e("cfg link", x))?;
+    relink(&home.game().join(package::CORE_IN_GAME), &package::core(&pkg)).map_err(|x| e(package::CORE, x))?;
+    let vdf = csgo.join(package::METAMOD_VDF);
+    std::fs::create_dir_all(vdf.parent().unwrap_or(&csgo)).map_err(|x| e(package::METAMOD, x))?;
+    std::fs::copy(pkg.join(package::METAMOD_VDF), &vdf).map_err(|x| e(package::METAMOD_VDF, x))?;
+    relink(&csgo.join("cfg").join(home.cfg_link_name()), &home.cfg_dir()).map_err(|x| e("cfg link", x))?;
     Ok(())
 }
 
@@ -127,7 +114,7 @@ pub fn write_addons_cfg(home: &Home) -> Result<(), String> {
     }
     let dir = home.csgo().join("cfg/multiaddonmanager");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    crate::util::write_atomic(&dir.join("multiaddonmanager.cfg"), text.as_bytes()).map_err(|e| e.to_string())
+    csrs_util::fs::write_atomic(&dir.join("multiaddonmanager.cfg"), text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// How the game is started.
@@ -175,7 +162,7 @@ pub fn command(home: &Home, o: &LaunchOptions) -> Launch {
         rest.extend(["+sv_hibernate_when_empty".into(), "0".into()]);
     }
     // CS2 runs it at every map start (instances/<name>/cfg/server.cfg).
-    rest.extend(["+servercfgfile".into(), format!("csrs-{}/server.cfg", home.name())]);
+    rest.extend(["+servercfgfile".into(), format!("{}/{}", home.cfg_link_name(), crate::home::SERVER_CFG)]);
     rest.extend(s.args.iter().cloned());
     if !o.map.is_empty() {
         rest.extend(["+map".into(), o.map.clone()]);
@@ -218,24 +205,12 @@ mod tests {
         let new = add_metamod(GI).unwrap();
         assert!(new.contains("\t\t\tGame\tcsgo/addons/metamod\r\n\t\t\tGame\tcsgo\r\n"), "{new:?}");
         assert!(add_metamod(&new).is_none(), "only once");
-        let dir = std::env::temp_dir().join(format!("csrs-gi-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::home::temp_dir("gi");
         std::fs::write(dir.join("gameinfo.gi"), GI).unwrap();
         assert!(patch_gameinfo(&dir).unwrap());
         assert!(!patch_gameinfo(&dir).unwrap());
         assert!(unpatch_gameinfo(&dir).unwrap());
         assert_eq!(std::fs::read_to_string(dir.join("gameinfo.gi")).unwrap(), GI);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn versions() {
-        let dir = std::env::temp_dir().join(format!("csrs-inf-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("steamapps")).unwrap();
-        std::fs::write(dir.join("steam.inf"), "ClientVersion=2000922\nPatchVersion=1.41.8.8\nProductName=cs2\n").unwrap();
-        assert_eq!(patch_version(&dir).as_deref(), Some("1.41.8.8"));
-        std::fs::write(dir.join("steamapps/appmanifest_730.acf"), "\"AppState\"\n{\n\t\"appid\"\t\t\"730\"\n\t\"buildid\"\t\t\"20514393\"\n}\n").unwrap();
-        assert_eq!(build_id(&dir, 730).as_deref(), Some("20514393"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

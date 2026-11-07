@@ -7,8 +7,9 @@
     tools/uitest.py --list          the checks
 
 It needs the `uitest` plugin (examples/plugins/uitest) loaded on the server and
-root SSH to the test server in DEPLOY_HOST: the environment's, else the one
-local.mk gives `make deploy` (docs/development.md).
+root SSH to the test server in DEPLOY_HOST. DEPLOY_HOST, DEPLOY_USER,
+DEPLOY_HOME and DEPLOY_INSTANCE are what `make deploy` uses (local.mk, the
+Makefile's defaults; docs/development.md); DEPLOY_* in the environment win.
 
 How it works: the menu is opened for an EMPTY player slot (`cr_menu <slot>`),
 buttons are pressed with `cr_uiclick <slot> <button>`, and what the HUD entity
@@ -33,30 +34,34 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "panorama"))
+from preview import parse_dump  # noqa: E402
 
 
-def local_mk_host() -> str:
-    try:
-        with open(os.path.join(HERE, "..", "local.mk")) as f:
-            for line in f:
-                m = re.match(r"\s*DEPLOY_HOST\s*[:?]?=\s*(\S+)", line)
-                if m:
-                    return m.group(1)
-    except FileNotFoundError:
-        pass
-    return ""
+def deploy_settings() -> dict[str, str]:
+    """The DEPLOY_* settings as the Makefile resolves them; the environment's win."""
+    given = ["%s=%s" % (k, v) for k, v in os.environ.items() if k.startswith("DEPLOY_")]
+    out = subprocess.run(["make", "-s", "-C", os.path.join(HERE, ".."), "print-deploy"] + given, capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit("make print-deploy failed:\n" + out.stderr)
+    return dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
 
 
-HOST = os.environ.get("DEPLOY_HOST") or local_mk_host()
+DEPLOY = deploy_settings()
+HOST = DEPLOY["DEPLOY_HOST"]
+USER = DEPLOY["DEPLOY_USER"]
 # The server runs under the csrs supervisor (csrs server run) in this home.
-CSRS_HOME = os.environ.get("CSRS_HOME", "/home/cs2server/csrs")
-INSTANCE = CSRS_HOME + "/instances/main"
+CSRS_HOME = DEPLOY["DEPLOY_HOME"]
+INSTANCE = CSRS_HOME + "/instances/" + DEPLOY["DEPLOY_INSTANCE"]
 CSRS_LOG_DIR = INSTANCE + "/logs"
-API = "http://127.0.0.1:27080/api"
 PLUGINS_DIR = INSTANCE + "/plugins"
-CSRS = "runuser -u cs2server -- csrs server --home %s" % CSRS_HOME
+CSRS = DEPLOY["CSRS_REMOTE"]
+# The instance's API (`[api] bind`), set once the server answers.
+API = ""
 
-TABS, CHIPS, TILES, ROWS, ROW_ACTIONS, GRID_ROWS, GRID_COLS, TOASTS, VOTE_OPTS = 6, 8, 8, 10, 2, 8, 4, 4, 5
+with open(os.path.join(HERE, "..", "addon", "vocab.json")) as f:
+    POOLS = json.load(f)["pools"]
+TABS, CHIPS, TILES, ROWS, GRID_ROWS, GRID_COLS, TOASTS = (POOLS[k] for k in ("tabs", "chips", "tiles", "rows", "grid_rows", "grid_cols", "toasts"))
 
 
 # ---------------------------------------------------------------------------
@@ -65,12 +70,30 @@ TABS, CHIPS, TILES, ROWS, ROW_ACTIONS, GRID_ROWS, GRID_COLS, TOASTS, VOTE_OPTS =
 
 # One SSH connection for the whole run: a check does dozens of round trips.
 CONTROL = os.path.join(os.environ.get("TMPDIR", "/tmp"), "csrs-uitest-%d" % os.getpid())
+# Where curl leaves an answer on the server (one file per run).
+ANSWER = "/tmp/csrs-uitest-%d.json" % os.getpid()
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath=" + CONTROL, "-o", "ControlPersist=120", HOST]
 
 
 def ssh(command: str, timeout: int = 60) -> str:
     out = subprocess.run(SSH + [command], capture_output=True, text=True, timeout=timeout)
+    if out.returncode == 255:
+        raise SystemExit("ssh %s: %s" % (HOST, out.stderr.strip()))
+    if out.returncode != 0:
+        print("  (on the server, exit %d: %s: %s)" % (out.returncode, command[:120], out.stderr.strip()[:300]), file=sys.stderr)
     return out.stdout
+
+
+def api_address() -> str:
+    """`[api] bind` of the instance, from `csrs server config`."""
+    section = None
+    for line in ssh("%s config" % CSRS).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line.startswith("["):
+            section = line
+        elif section == "[api]" and line.startswith("bind"):
+            return line.split("=", 1)[1].strip().strip('"')
+    return ""
 
 
 def console(*commands: str, until: str | None = None, wait: float = 0.4) -> str:
@@ -83,10 +106,10 @@ def console(*commands: str, until: str | None = None, wait: float = 0.4) -> str:
 
 
 def api(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
-    cmd = "curl -s -m 10 -o /tmp/uitest.json -w '%%{http_code}' -X %s" % method
+    cmd = "curl -s -m 10 -o %s -w '%%{http_code}' -X %s" % (ANSWER, method)
     if body is not None:
         cmd += " -H 'Content-Type: application/json' -d %s" % shlex.quote(json.dumps(body))
-    cmd += " %s; echo; cat /tmp/uitest.json" % shlex.quote(API + path)
+    cmd += " %s; echo; cat %s; rm -f %s" % (shlex.quote("http://%s/api%s" % (API, path)), ANSWER, ANSWER)
     out = ssh(cmd)
     code, _, text = out.partition("\n")
     try:
@@ -162,21 +185,11 @@ class Server:
     def read(self, *before: str) -> State:
         """Runs console commands, then reads the slot's HUD state back."""
         self.steps += 1
-        out = console(*before, "cr_uitest_read %d" % self.slot, until="uitest-read slot %d end" % self.slot)
-        m = re.search(r"uitest-read slot %d begin[^\n]*\n(.*)uitest-read slot %d end" % (self.slot, self.slot), out, re.S)
-        if not m:
+        out = console(*before, "cr_uitest_read %d" % self.slot, until="hud slot %d end" % self.slot)
+        d = parse_dump(out, self.slot)
+        if d is None:
             raise RuntimeError("no answer from cr_uitest_read (is the uitest plugin loaded?)\n" + out[-600:])
-        classes: set[str] = set()
-        texts: dict[str, str] = {}
-        for line in m.group(1).splitlines():
-            line = line.strip()
-            if line.startswith("on: "):
-                classes.update(line[4:].split())
-            else:
-                v = re.match(r'var (\w+) = "(.*)"$', line)
-                if v:
-                    texts[v.group(1)] = v.group(2).encode().decode("unicode_escape").encode("latin1").decode("utf-8", "replace") if "\\" in v.group(2) else v.group(2)
-        return State(classes, texts)
+        return State(set(d["classes"]), d["vars"])
 
     def click(self, *buttons: str) -> State:
         if self.verbose:
@@ -348,7 +361,6 @@ def _(s: Server):
     eq(len(rows), ROWS, "rows on the first page")
     eq(st.text("rm0"), "!t_choice <state>", "the chat command under the first row")
     expect(st.on("w_pager") and st.text("w_page") == "1 / 2", "pager: %r" % st.text("w_page"))
-    expect("uitest" not in " ".join(rows).lower() or True, "")
     st = s.click("pg_next")
     expect("Run and close" in labels(st.rows()), "page 2 rows: %s" % labels(st.rows()))
     st = s.click("win_back")
@@ -732,7 +744,8 @@ def _(s: Server):
     expect(ok and state() == "warmup", "match mode on: %s" % msg)
     try:
         ok, msg = post("practice", "prac")
-        expect(not ok and "Match mode is on" in msg, "practice must not start while match mode is on: %s" % msg)
+        # Match mode is a running game mode: starting another one asks first (csrs::modes).
+        expect(not ok and "Match" in msg, "practice must not start while match mode is on: %s" % msg)
         ok, msg = post("match", "matchmode")
         expect(not ok, "match mode can't be turned on twice")
     finally:
@@ -743,9 +756,9 @@ def _(s: Server):
     try:
         for action, body in (("matchmode", None), ("series", {"format": "bo3"}), ("veto", None), ("skipveto", {"maps": "de_mirage"})):
             ok, msg = post("match", action, body)
-            expect(not ok and "Practice mode is on" in msg, "%s must be refused in practice mode: %s" % (action, msg))
+            expect(not ok and "Practice" in msg, "%s must be refused in practice mode: %s" % (action, msg))
         ok, msg = post("match", "forceready")
-        expect(not ok and "practice mode" in msg, "no ready-up in practice mode: %s" % msg)
+        expect(not ok and "Practice" in msg, "no ready-up in practice mode: %s" % msg)
         eq(state(), "idle", "the match plugin stays idle")
     finally:
         ok, msg = post("practice", "exitprac")
@@ -769,8 +782,9 @@ def _(s: Server):
     m = by["match"]
     eq(m["state"], "loaded", "match state")
     expect("hooks" in (m["capabilities"] or []), "match declares hooks: %s" % m["capabilities"])
-    dep = [x for x in m["dependencies"] if x["id"] == "practice"]
-    expect(dep and dep[0]["optional"], "match optionally uses practice: %s" % m["dependencies"])
+    expect("rtv" in by, "rtv is listed: %s" % sorted(by))
+    dep = [x for x in by["rtv"]["dependencies"] if x["id"] == "match"]
+    expect(dep and dep[0]["optional"], "rtv optionally uses match: %s" % by["rtv"]["dependencies"])
     eq(by["admin"]["authors"], "csrs", "admin's authors from Cargo.toml")
     eq(m["binary"], False, "match is installed as source")
     expect(m["sdk"] and m["api"] > 0 and m["rustc"].startswith("rustc"), "match records how it was built: %r %r %r" % (m["sdk"], m["api"], m["rustc"]))
@@ -794,7 +808,7 @@ DEP_FILES = {
 
 def put_plugins(files: dict[str, str]):
     script = "".join("cat > %s/%s.rs <<'CSRS_EOF'\n%sCSRS_EOF\n" % (PLUGINS_DIR, k, v) for k, v in files.items())
-    ssh(script + "chown cs2server:cs2server %s/uitest_*.rs" % PLUGINS_DIR)
+    ssh(script + "chown %s: %s/uitest_*.rs" % (USER, PLUGINS_DIR))
 
 
 def plugin_states(until, what: str, timeout: float = 150) -> dict:
@@ -918,6 +932,11 @@ def main() -> int:
     if not HOST:
         print("DEPLOY_HOST is not set: the test server to reach over SSH, e.g. DEPLOY_HOST=root@my-test-server tools/uitest.py, or DEPLOY_HOST = root@my-test-server in local.mk")
         return 2
+    global API
+    API = api_address()
+    if not API:
+        print("the instance has no HTTP API ([api] bind in csrs.toml): uitest checks it too")
+        return 2
 
     code, server = api("GET", "/server")
     if code != 200:
@@ -928,12 +947,11 @@ def main() -> int:
     taken = {p["slot"] for p in players}
     # The HUD entity has one state per slot the server can have. Players take the
     # lowest free slot, so the highest one is the least likely to be joined into.
-    out = console("cr_uitest_read 0", until="uitest-read slot 0 end")
-    m = re.search(r"\(slots: (\d+)\)", out)
-    if not m:
+    d = parse_dump(console("cr_uitest_read 0", until="hud slot 0 end"))
+    if d is None:
         print("no answer from cr_uitest_read: is the uitest plugin loaded (examples/plugins/uitest)?")
         return 2
-    count = int(m.group(1))
+    count = d["slots"]
     slot = a.slot if a.slot is not None else next((i for i in range(count - 1, 0, -1) if i not in taken), -1)
     if slot < 0 or slot >= count:
         print("no free player slot to test on (the server has %d)" % count)

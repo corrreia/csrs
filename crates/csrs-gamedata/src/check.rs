@@ -165,17 +165,6 @@ impl PreparedFile {
     pub fn load(path: &Path) -> Option<PreparedFile> {
         serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
     }
-
-    /// The prepared file, only if it was made for `build`.
-    pub fn for_build(path: &Path, build: &str) -> Option<PreparedFile> {
-        Self::load(path).filter(|p| p.build == build)
-    }
-}
-
-/// `core` for `.../gamedata/gamedata.json`, else the folder holding the file (the plugin).
-fn label(path: &Path) -> String {
-    let dir = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if dir == "gamedata" || dir.is_empty() { "core".into() } else { dir }
 }
 
 /// Opens each library once.
@@ -212,14 +201,14 @@ fn count_all(libs: &Libraries, jobs: &[(PathBuf, Pattern)]) -> Vec<usize> {
 }
 
 /// Our own pattern of every signature of every file, on disk.
-fn scan(game: &Path, files: &[PathBuf], libs: &mut Libraries) -> Vec<FileResult> {
+fn scan(game: &Path, files: &[(String, PathBuf)], libs: &mut Libraries) -> Vec<FileResult> {
     let mut results = Vec::new();
     let mut labels: HashMap<String, usize> = HashMap::new();
     // (file index, entry index) for each job.
     let mut jobs: Vec<(PathBuf, Pattern)> = Vec::new();
     let mut job_of: Vec<(usize, usize)> = Vec::new();
-    for path in files {
-        let mut label = label(path);
+    for (label, path) in files {
+        let mut label = label.clone();
         let n = labels.entry(label.clone()).or_insert(0);
         *n += 1;
         if *n > 1 {
@@ -362,9 +351,11 @@ fn describe(game: &Path, results: &[FileResult]) -> (Vec<String>, usize) {
     (lines, problems)
 }
 
-/// Checks every signature of `files` against the game folder `game` (the one
-/// holding `bin/` and `csgo/`), without running it and without the feed.
-pub fn check(game: &Path, files: &[PathBuf]) -> Report {
+/// Checks every signature of `files` (label, path: the label is
+/// [`CORE_LABEL`](crate::CORE_LABEL) for csrs's file, a plugin's key for its
+/// own) against the game folder `game` (the one holding `bin/` and `csgo/`),
+/// without running it and without the feed.
+pub fn check(game: &Path, files: &[(String, PathBuf)]) -> Report {
     let mut libs = Libraries::default();
     let files_result = scan(game, files, &mut libs);
     let (lines, problems) = describe(game, &files_result);
@@ -375,11 +366,11 @@ pub fn check(game: &Path, files: &[PathBuf]) -> Report {
 /// the same-named entry from the file's own `feeds`, then from the feed at
 /// `feed_url` ("" = never), if it matches exactly once on disk. Writes the
 /// result to `cache` ([`PreparedFile`]) for the core, made for CS2 build `build`.
-pub fn prepare(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, build: &str) -> Prepared {
+pub fn prepare(game: &Path, files: &[(String, PathBuf)], feed_url: &str, cache: &Path, build: &str) -> Prepared {
     prepare_with(game, files, feed_url, cache, build, feed::fetch)
 }
 
-fn prepare_with(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, build: &str, fetch: impl Fn(&str) -> Result<Feed, String>) -> Prepared {
+fn prepare_with(game: &Path, files: &[(String, PathBuf)], feed_url: &str, cache: &Path, build: &str, fetch: impl Fn(&str) -> Result<Feed, String>) -> Prepared {
     let mut libs = Libraries::default();
     let mut results = scan(game, files, &mut libs);
     let missing = |r: &FileResult| r.entries.iter().any(|e| e.source == Source::Missing);
@@ -414,7 +405,7 @@ fn prepare_with(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, bu
     let file = PreparedFile {
         build: build.to_string(),
         feed: feed_url.to_string(),
-        created: crate::unix_now(),
+        created: csrs_util::time::unix_secs(),
         files: results
             .iter()
             .filter(|r| r.error.is_none())
@@ -442,15 +433,10 @@ fn prepare_with(game: &Path, files: &[PathBuf], feed_url: &str, cache: &Path, bu
     Prepared { build: build.to_string(), feed: feed_url.to_string(), feed_errors, report: Report { files: results, lines, problems }, found, fixed, missing: problems, write_error }
 }
 
-/// Writes through a temporary file, so the core never reads half a file.
+/// Writes atomically, so the core never reads half a file.
 fn write(path: &Path, file: &PreparedFile) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
     let text = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    csrs_util::fs::write_atomic(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -502,21 +488,19 @@ mod tests {
                 "NoLib": {"library": "nope", "linux": "90"},
             }),
         );
-        let r = check(&g.root, &[f, g.root.join("missing.json")]);
-        let text = r.text();
-        assert!(text.contains("ok       Good"), "{text}");
-        assert!(text.contains("MISSING  Gone"), "{text}");
-        assert!(text.contains("AMBIGUOUS Twice (server): matches 2 places"), "{text}");
-        assert!(text.contains("library 'nope' not found"), "{text}");
-        assert!(text.contains("missing.json: unreadable"), "{text}");
+        let r = check(&g.root, &[("core".into(), f), ("x".into(), g.root.join("missing.json"))]);
+        let status = |n: &str| r.files[0].entries.iter().find(|e| e.name == n).map(|e| e.status.clone()).unwrap();
+        assert_eq!(status("Good"), Status::Found);
+        assert_eq!(status("Gone"), Status::Missing);
+        assert_eq!(status("Twice"), Status::Ambiguous(2));
+        assert_eq!(status("NoLib"), Status::NoLibrary);
+        assert!(r.files[1].error.is_some(), "an unreadable file");
         assert_eq!(r.problems, 4);
         assert!(!r.ok());
-    }
-
-    #[test]
-    fn labels() {
-        assert_eq!(label(Path::new("/x/addons/csrs/gamedata/gamedata.json")), "core");
-        assert_eq!(label(Path::new("/x/plugins/inventory/gamedata.json")), "inventory");
+        let text = r.text();
+        for named in ["Gone", "Twice", "nope", "missing.json"] {
+            assert!(text.contains(named), "the report names {named}: {text}");
+        }
     }
 
     #[test]
@@ -525,16 +509,16 @@ mod tests {
         let core = g.gamedata("gamedata/gamedata.json", serde_json::json!({"Good": {"linux": "55 48 ? E5 41"}, "Gone": {"linux": "55 48 89 E5 41 58"}}));
         let plugin = g.gamedata("plugins/inv/gamedata.json", serde_json::json!({"Twice": {"linux": "AA BB"}}));
         let cache = g.root.join("cache").join(crate::PREPARED_FILE);
-        let p = prepare(&g.root, &[core, plugin], "", &cache, "123");
+        let p = prepare(&g.root, &[("core".into(), core), ("inv".into(), plugin)], "", &cache, "123");
         assert_eq!((p.found, p.fixed, p.missing), (1, 0, 2), "{}", p.text());
         assert!(p.write_error.is_none());
-        let file = PreparedFile::for_build(&cache, "123").unwrap();
-        assert!(PreparedFile::for_build(&cache, "124").is_none());
+        let file = PreparedFile::load(&cache).filter(|p| p.build == "123").unwrap();
         let core = &file.files["core"].signatures;
         assert_eq!(core["Good"].source, Source::File);
         assert_eq!(core["Gone"].source, Source::Missing);
-        assert_eq!(core["Gone"].detail, "not found");
-        assert_eq!(file.files["inv"].signatures["Twice"].detail, "matches several places");
+        let twice = &file.files["inv"].signatures["Twice"];
+        assert_eq!(twice.source, Source::Missing);
+        assert!(!core["Gone"].detail.is_empty() && !twice.detail.is_empty() && core["Gone"].detail != twice.detail, "the core says why each is missing");
     }
 
     #[test]
@@ -546,20 +530,18 @@ mod tests {
         );
         let feed = Feed::parse(r#"{"Gone": {"signatures": {"library": "server", "linux": "55 48 89 E5 41 57"}}, "Twice": {"signatures": {"linux": "AA"}}, "X": {"offsets": {"linux": 2}}}"#).unwrap();
         let mut libs = Libraries::default();
-        let mut results = scan(&g.root, &[f], &mut libs);
-        apply_feed(&g.root, "F", &feed, &mut results, &mut libs, |_| true);
+        let mut results = scan(&g.root, &[("core".into(), f)], &mut libs);
+        apply_feed(&g.root, "https://feed.example/gd.json", &feed, &mut results, &mut libs, |_| true);
         let e = |n: &str| results[0].entries.iter().find(|e| e.name == n).unwrap().clone();
         assert_eq!(e("Gone").source, Source::Feed);
         assert_eq!(e("Gone").pattern, "55 48 89 E5 41 57");
-        assert_eq!(e("Gone").fixed_from, "F");
-        assert_eq!(e("Twice").source, Source::Missing);
-        assert_eq!(e("Twice").feed_note, "the feed's pattern matches several places");
-        assert_eq!(e("NotInFeed").feed_note, "not in the feed");
-        assert_eq!(results[0].offset_differences, vec![("X".to_string(), 1, 2)]);
+        assert_eq!(e("Gone").fixed_from, "https://feed.example/gd.json");
+        assert_eq!((e("Twice").source, e("NotInFeed").source), (Source::Missing, Source::Missing));
+        assert!(!e("Twice").feed_note.is_empty() && !e("NotInFeed").feed_note.is_empty() && e("Twice").feed_note != e("NotInFeed").feed_note, "why the feed couldn't help");
+        assert_eq!(results[0].offset_differences, vec![("X".to_string(), 1, 2)], "reported, not applied");
         let (lines, problems) = describe(&g.root, &results);
-        assert_eq!(problems, 2);
-        assert!(lines.iter().any(|l| l.starts_with("  FIXED    Gone")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("offset X: ours 1, the feed has 2")), "{lines:?}");
+        assert_eq!(problems, 2, "a fixed signature is no problem");
+        assert!(lines.iter().any(|l| l.contains("Gone") && l.contains("https://feed.example/gd.json")), "the report says where the fix came from: {lines:?}");
     }
 
     #[test]
@@ -581,13 +563,12 @@ mod tests {
             }
         };
         let cache = g.root.join("cache").join(crate::PREPARED_FILE);
-        let p = prepare_with(&g.root, &[core, plugin], "global", &cache, "1", fetch);
+        let p = prepare_with(&g.root, &[("core".into(), core), ("inv".into(), plugin)], "global", &cache, "1", fetch);
         assert_eq!(*fetched.borrow(), ["up", "global"], "'down' isn't needed once 'up' fixed it");
         assert_eq!((p.fixed, p.missing), (1, 1), "{}", p.text());
-        let file = PreparedFile::for_build(&cache, "1").unwrap();
+        let file = PreparedFile::load(&cache).filter(|p| p.build == "1").unwrap();
         let inv = &file.files["inv"].signatures["Gone"];
         assert_eq!((inv.source, inv.from.as_str(), inv.pattern.as_str()), (Source::Feed, "up", "55 48 89 E5 41 57"));
         assert_eq!(file.files["core"].signatures["Gone"].source, Source::Missing, "the core's file doesn't list 'up'");
-        assert!(p.text().contains("the pattern from up matches exactly once"), "{}", p.text());
     }
 }

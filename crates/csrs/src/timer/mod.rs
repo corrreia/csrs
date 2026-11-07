@@ -15,6 +15,9 @@
 //! - [`records`]: personal bests, the record, top N, ranks and stage records
 //!   per map, track and style ([`Board`]), kept in the plugin's store, with a
 //!   per-map cache ([`Records`]).
+//! - [`course`]: the current map as a mode plays it ([`Course`]: zones,
+//!   records, the box tracker, kept by a [`CourseCache`]), a finished run
+//!   submitted, announced and published, and each player's HUD switch.
 //! - [`format`](mod@format): times and differences as text (`0:12.345`, `12.34`, `+0.530`).
 //! - [`speed`]: horizontal speed, a speed cap, and the speedometer numbers
 //!   (last jump, best speed, hop streak) per player.
@@ -54,6 +57,7 @@
 //! }
 //! ```
 
+pub mod course;
 pub mod format;
 pub mod game;
 pub mod jumps;
@@ -63,6 +67,7 @@ pub mod run;
 pub mod speed;
 pub mod zones;
 
+pub use course::{Course, CourseCache};
 pub use map::{BoxTracker, MapZones};
 pub use records::{Board, BoardId, Records, StageBest, Submitted, Time};
 pub use run::{Effect, Finish, Phase, Run, ZoneEvent};
@@ -92,12 +97,7 @@ pub fn secs_to_ticks(secs: f64) -> i64 {
     (secs * TICK_RATE as f64).round() as i64
 }
 
-/// Unix seconds now (when a record was set).
-pub fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-pub(crate) use crate::maps::{safe_key, safe_name as safe_map};
+pub use crate::time::unix_now;
 
 #[cfg(test)]
 mod tests {
@@ -115,13 +115,5 @@ mod tests {
         assert_eq!(ticks_to_secs(96), 1.5);
         // Different tick counts never give the same milliseconds.
         assert!((0..2000).all(|t| ticks_to_ms(t) < ticks_to_ms(t + 1)));
-    }
-
-    #[test]
-    fn map_names() {
-        assert_eq!(safe_map("surf_beginner"), "surf_beginner");
-        assert_eq!(safe_map("workshop/3070/Surf_Kitsune"), "surf_kitsune");
-        assert_eq!(safe_map("a b.c"), "a_b_c");
-        assert_eq!(safe_map(""), "unknown");
     }
 }

@@ -1,11 +1,18 @@
 [package]
 name = "csrs-build"
-description = "csrs plugin manifests and packaging, shared by the host and the csrs CLI"
+description = "csrs plugins: what one is on disk, its manifest, and how it is built (the supervisor and the csrs CLI)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-csrs-abi = { path = "../csrs-abi" }
+csrs-abi = { path = "../csrs-abi", features = ["serde"] }
+csrs-util = { path = "../csrs-util", optional = true }
 semver = "1"
 toml = "0.9"
+
+[features]
+default = ["build"]
+# Generating a plugin's cargo package and running cargo (the supervisor, the
+# csrs CLI). The core only reads plugins.
+build = ["dep:csrs-util"]

@@ -41,16 +41,13 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use csrs_abi::{Bytes, Str};
+use csrs_abi::Str;
 
 use crate::entity::Entity;
 use crate::schema::{CCSCustomHudLayout, EntityClass};
 use crate::{ClientMessage, Player, host};
 
-/// Entity class name of custom HUD layouts.
-pub const CLASSNAME: &str = "custom_hud_layout";
-/// Client-to-server usermessage id of a HUD click (`CS_UM_CustomHudClicked`).
-pub const CLICK_MESSAGE: i32 = 390;
+pub use csrs_abi::hud::{CLICK_MESSAGE, LAYOUT_CLASSNAME as CLASSNAME};
 
 /// Handle to one layout's `custom_hud_layout` entity.
 #[derive(Clone, Copy)]
@@ -159,6 +156,38 @@ impl Hud {
     pub fn reset(&self, who: Option<&Player>) -> bool {
         unsafe { (host().hud_reset)(self.entity.as_ptr(), slot(who)) }
     }
+
+    /// What the entity holds for player `slot`, read back from the entity
+    /// itself (the networked state a client gets), as lines: `hud slot N
+    /// begin (slots: M)`, `capture = ..`, `on: #panel.class ...` (the classes
+    /// that are on, a few per line: console lines are cut when long), `var
+    /// name = "value"`, `hud slot N end`. `tools/panorama/preview.py` reads
+    /// this dump. A slot past the entity's states has only the two markers.
+    pub fn dump(&self, slot: usize) -> Vec<String> {
+        // SAFETY: a Hud's entity is a custom_hud_layout.
+        let e = unsafe { CCSCustomHudLayout::from_entity(self.entity) };
+        let panels: Vec<String> = e.panel_ids().iter().collect();
+        let classes: Vec<String> = e.class_names().iter().collect();
+        let vars: Vec<String> = e.dialog_variable_names().iter().collect();
+        let name = |v: &[String], i: u16| v.get(i as usize).cloned().unwrap_or_else(|| format!("?{i}"));
+        let mut out = vec![format!("hud slot {slot} begin (slots: {})", e.player_layout_states().iter().count())];
+        if let Some(s) = e.player_layout_states().iter().nth(slot) {
+            out.push(format!("capture = {}", s.input_capture_enabled()));
+            let on: Vec<String> =
+                s.has_classes().iter().filter(|c| c.class_status().0 == 1).map(|c| format!("#{}.{}", name(&panels, c.panel_id_index()), name(&classes, c.class_name_index()))).collect();
+            out.extend(on.chunks(8).map(|chunk| format!("on: {}", chunk.join(" "))));
+            out.extend(s.dialog_variable_strings().iter().filter(|d| d.is_set()).map(|d| format!("var {} = {:?}", name(&vars, d.dialog_variable_index()), d.value())));
+        }
+        out.push(format!("hud slot {slot} end"));
+        out
+    }
+
+    /// The player slots the entity holds something for (a class or a text).
+    pub fn used_slots(&self) -> Vec<usize> {
+        // SAFETY: a Hud's entity is a custom_hud_layout.
+        let e = unsafe { CCSCustomHudLayout::from_entity(self.entity) };
+        e.player_layout_states().iter().enumerate().filter(|(_, s)| !s.has_classes().is_empty() || !s.dialog_variable_strings().is_empty()).map(|(i, _)| i).collect()
+    }
 }
 
 fn slot(who: Option<&Player>) -> i32 {
@@ -181,7 +210,7 @@ impl HudClick {
         if msg.kind != CLICK_MESSAGE {
             return None;
         }
-        let (handle, button) = decode_click(&msg.data)?;
+        let (handle, button) = csrs_abi::hud::decode_click(&msg.data)?;
         Some(HudClick { player: msg.player, layout: handle.and_then(from_packed), button })
     }
 
@@ -196,81 +225,15 @@ impl HudClick {
     }
 }
 
-/// The entity behind a handle in its network ("packed") form: index in the low 14
-/// bits, the low 10 bits of the serial above (CEntityHandle::ToPackedInt).
+/// The entity behind a handle in its network ("packed") form.
 fn from_packed(packed: u32) -> Option<Entity> {
-    let e = Entity::from_index((packed & 0x3FFF) as i32)?;
-    (((e.handle() >> 15) & 0x3FF) == (packed >> 14)).then_some(e)
-}
-
-/// `optional uint32 custom_hud_layout = 1; optional string button_id = 2;`
-fn decode_click(mut b: &[u8]) -> Option<(Option<u32>, String)> {
-    fn varint(b: &mut &[u8]) -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..64).step_by(7) {
-            let (&x, rest) = b.split_first()?;
-            *b = rest;
-            v |= u64::from(x & 0x7f) << shift;
-            if x & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
-    }
-    let (mut handle, mut button) = (None, String::new());
-    while !b.is_empty() {
-        let key = varint(&mut b)?;
-        match (key >> 3, key & 7) {
-            (1, 0) => handle = Some(varint(&mut b)? as u32),
-            (2, 2) => {
-                let n = varint(&mut b)? as usize;
-                if n > b.len() {
-                    return None;
-                }
-                button = String::from_utf8_lossy(&b[..n]).into_owned();
-                b = &b[n..];
-            }
-            (_, 0) => {
-                varint(&mut b)?;
-            }
-            (_, 2) => {
-                let n = varint(&mut b)? as usize;
-                b = b.get(n..)?;
-            }
-            (_, 5) => b = b.get(4..)?,
-            (_, 1) => b = b.get(8..)?,
-            _ => return None,
-        }
-    }
-    Some((handle.filter(|h| *h != 0xFF_FFFF), button))
+    let e = Entity::from_index(csrs_abi::hud::packed_index(packed) as i32)?;
+    (csrs_abi::hud::to_packed(e.handle()) == packed).then_some(e)
 }
 
 impl crate::private::FromCall for HudClick {
     fn from_call(call: &csrs_abi::RawCall) -> Result<Self, crate::Error> {
         let msg = ClientMessage::from_call(call)?;
         HudClick::from_message(&msg).ok_or_else(|| "not a HUD click".into())
-    }
-}
-
-/// Keyvalues for `Entity::spawn_with`.
-pub(crate) fn spawn_kv(entity: &Entity, keys: &[(&str, &str)]) -> bool {
-    let data = rmp_serde::to_vec(&keys.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>()).unwrap_or_default();
-    unsafe { (host().entity_spawn_kv)(entity.as_ptr(), Bytes::new(&data)) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decodes_click() {
-        // field 1 = 0x123456 (varint), field 2 = "close"
-        let mut m = vec![0x08, 0xd6, 0xe8, 0x48, 0x12, 5];
-        m.extend_from_slice(b"close");
-        assert_eq!(decode_click(&m), Some((Some(0x123456), "close".into())));
-        // default handle means none; unknown fields are skipped
-        let m = [0x08, 0xff, 0xff, 0xff, 0x07, 0x18, 1, 0x12, 1, b'x'];
-        assert_eq!(decode_click(&m), Some((None, "x".into())));
-        assert_eq!(decode_click(&[0x12, 9, b'a']), None);
     }
 }

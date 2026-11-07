@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Runs on the game server as root: hot-reloads plugin "stress" N times through
 # the supervisor and reports RSS and how many plugin copies stay mapped.
-#   stress-reload.sh [N] [csrs home]
+#   stress-reload.sh [N] [csrs home] [user] [instance]
+# (the defaults are the Makefile's DEPLOY_HOME, DEPLOY_USER and DEPLOY_INSTANCE)
 n=${1:-1000}
 home=${2:-/home/cs2server/csrs}
-csrs() { runuser -u cs2server -- csrs server --home "$home" "$@"; }
+user=${3:-cs2server}
+instance=${4:-main}
+csrs() { runuser -u "$user" -- csrs server --home "$home" --instance "$instance" "$@"; }
 pid=$(pidof cs2)
-L=$home/instances/main/logs/csrs-$(date +%Y%m%d).log
+# The core's log of today: csrs_ipc::layout::core_log (csrs-<local YYYYMMDD>.log in the instance's logs).
+L=$home/instances/$instance/logs/csrs-$(date +%Y%m%d).log
 rss() { grep VmRSS /proc/$pid/status | awk "{print \$2}"; }
 before=$(rss); pinned0=$(grep -a -c pinned "$L")
 start=$(date +%s)

@@ -3,6 +3,7 @@
 
 use csrs::prelude::*;
 
+use csrs::bombmode::Seating;
 use csrs::teams::{Ratio, Rotation, Side};
 use csrs::weapons::Armor;
 use csrs::weapons::alloc::{self, RoundType, SideTier, Table, Tier};
@@ -13,8 +14,6 @@ use crate::stats::Rules;
 #[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
 #[serde(default)]
 pub struct Settings {
-    /// Chat prefix, with colour tags.
-    pub chat_prefix: String,
     /// Config file run when retakes starts (relative to the plugin folder).
     pub enter_cfg: String,
     /// Config file run when retakes ends.
@@ -189,7 +188,6 @@ fn list(items: &[&str]) -> Vec<String> {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            chat_prefix: "{gold}[Retakes]{default}".into(),
             enter_cfg: "cfg/retakes.cfg".into(),
             exit_cfg: "cfg/retakes_exit.cfg".into(),
             max_players: 9,
@@ -276,6 +274,10 @@ impl Settings {
         Rotation::new(self.ratio(), Side::T).scramble_after(self.scramble_after_t_wins)
     }
 
+    pub fn seating(&self) -> Seating {
+        Seating { auto_queue: self.auto_queue, ..Seating::new(self.rotation(), self.max_players.max(1) as usize) }
+    }
+
     pub fn auto_plant(&self) -> bool {
         !self.plant_mode.trim().eq_ignore_ascii_case("manual")
     }
@@ -355,8 +357,5 @@ fn armor(raw: &str) -> Armor {
 
 /// The current settings (defaults if the file is broken, so a typo never stops the mode).
 pub fn get(ctx: &Ctx) -> Settings {
-    ctx.config::<Settings>().unwrap_or_else(|e| {
-        warn!("retakes: bad config, using defaults: {}", e.message());
-        Settings::default()
-    })
+    ctx.config_or_default()
 }

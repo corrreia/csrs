@@ -6,14 +6,16 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use csrs_ext::{Client, Event, log};
+use csrs_ext::event::kind;
+use csrs_ext::server::{Request, respond};
+use csrs_ext::status::{State, Status};
+use csrs_ext::{Client, Event, OrExit, log, summary};
 use serde::Deserialize;
-use serde_json::Value;
+
+const TYPES: &[&str] = &[kind::SERVER_CRASHED, kind::SERVER_HUNG, kind::SERVER_STARTED, kind::UPDATE_FINISHED];
 
 #[derive(Deserialize, Debug)]
 #[serde(default)]
@@ -32,7 +34,7 @@ impl Default for Config {
 #[derive(Default, Debug)]
 struct Metrics {
     /// The last status, if the last poll worked.
-    status: Option<Value>,
+    status: Option<Status>,
     instance: String,
     crashes: u64,
     hangs: u64,
@@ -44,11 +46,11 @@ struct Metrics {
 impl Metrics {
     fn on_event(&mut self, e: &Event) {
         match e.kind.as_str() {
-            "server.crashed" => self.crashes += 1,
-            "server.hung" => self.hangs += 1,
-            "server.started" if !matches!(e.reason(), None | Some("fresh")) => self.restarts += 1,
-            "update.finished" if e.ok() == Some(false) => self.updates_failed += 1,
-            "update.finished" => self.updates_ok += 1,
+            kind::SERVER_CRASHED => self.crashes += 1,
+            kind::SERVER_HUNG => self.hangs += 1,
+            kind::SERVER_STARTED if !summary::routine_start(e) => self.restarts += 1,
+            kind::UPDATE_FINISHED if e.ok() == Some(false) => self.updates_failed += 1,
+            kind::UPDATE_FINISHED => self.updates_ok += 1,
             _ => {}
         }
     }
@@ -59,14 +61,9 @@ fn esc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
 }
 
-fn num(v: Option<&Value>) -> Option<f64> {
-    v.and_then(Value::as_f64)
-}
-
-/// The `/metrics` text.
 fn render(m: &Metrics) -> String {
     let st = m.status.as_ref();
-    let instance = st.and_then(|s| s.get("instance")).and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(&m.instance);
+    let instance = st.map(|s| s.instance.as_str()).filter(|s| !s.is_empty()).unwrap_or(&m.instance);
     let server = format!("server=\"{}\"", esc(instance));
     let mut out = String::new();
     let mut metric = |name: &str, kind: &str, help: &str, values: Vec<(String, f64)>| {
@@ -77,33 +74,42 @@ fn render(m: &Metrics) -> String {
         }
     };
     metric("csrs_supervisor_reachable", "gauge", "Whether the last status poll reached the supervisor.", vec![(String::new(), if st.is_some() { 1.0 } else { 0.0 })]);
-    let up = st.and_then(|s| s.get("state")).and_then(Value::as_str) == Some("running");
+    let up = st.is_some_and(|s| s.state == State::Running);
     metric("csrs_up", "gauge", "Whether the game server is running.", vec![(String::new(), if up { 1.0 } else { 0.0 })]);
     if let Some(s) = st {
+        let game = s.game.as_ref();
         metric("csrs_players", "gauge", "Players on the server.", vec![
-            ("kind=\"human\"".into(), num(s.get("humans")).unwrap_or(0.0)),
-            ("kind=\"bot\"".into(), num(s.get("bots")).unwrap_or(0.0)),
+            ("kind=\"human\"".into(), game.map(|g| g.humans as f64).unwrap_or(0.0)),
+            ("kind=\"bot\"".into(), game.map(|g| g.bots as f64).unwrap_or(0.0)),
         ]);
-        if let Some(u) = num(s.get("uptime")) {
-            metric("csrs_uptime_seconds", "gauge", "How long the game process has been running.", vec![(String::new(), u)]);
+        if let Some(g) = game {
+            metric("csrs_uptime_seconds", "gauge", "How long the game process has been running.", vec![(String::new(), g.uptime as f64)]);
         }
-        if let Some(f) = num(s.get("frame_ms")) {
+        if let Some(f) = game.and_then(|g| g.frame_ms) {
             metric("csrs_frame_ms", "gauge", "Recent game frame time in milliseconds.", vec![(String::new(), f)]);
         }
-        let mut by_state: BTreeMap<String, f64> = BTreeMap::new();
-        for p in s.get("plugins").and_then(Value::as_array).into_iter().flatten() {
-            let state = p.get("state").and_then(Value::as_str).unwrap_or("unknown").to_string();
-            *by_state.entry(state).or_default() += 1.0;
+        let mut by_state: BTreeMap<&str, f64> = BTreeMap::new();
+        for p in game.map(|g| g.plugins.as_slice()).unwrap_or_default() {
+            *by_state.entry(p.state.as_str()).or_default() += 1.0;
         }
         if !by_state.is_empty() {
-            metric("csrs_plugins", "gauge", "Plugins by state.", by_state.into_iter().map(|(k, v)| (format!("state=\"{}\"", esc(&k)), v)).collect());
+            metric("csrs_plugins", "gauge", "Plugins by state.", by_state.into_iter().map(|(k, v)| (format!("state=\"{}\"", esc(k)), v)).collect());
         }
+        let v = &s.versions;
         let mut info = Vec::new();
-        if let Some(v) = s.get("versions").and_then(Value::as_object) {
-            for (k, val) in v {
-                if let Some(t) = val.as_str() {
-                    info.push(format!("{}=\"{}\"", k.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_"), esc(t)));
-                }
+        for (k, val) in [
+            ("cs2", &v.cs2),
+            ("cs2_build", &v.cs2_build),
+            ("cs2_running", &v.cs2_running),
+            ("csrs", &v.csrs),
+            ("csrs_previous", &v.csrs_previous),
+            ("csrs_running", &v.csrs_running),
+            ("metamod", &v.metamod),
+            ("multiaddonmanager", &v.multiaddonmanager),
+            ("supervisor", &Some(v.supervisor.clone())),
+        ] {
+            if let Some(t) = val.as_deref().filter(|t| !t.is_empty()) {
+                info.push(format!("{k}=\"{}\"", esc(t)));
             }
         }
         if !info.is_empty() {
@@ -117,65 +123,40 @@ fn render(m: &Metrics) -> String {
     out
 }
 
-fn serve(conn: TcpStream, metrics: &Mutex<Metrics>) {
-    let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut reader = BufReader::new(match conn.try_clone() {
-        Ok(c) => c,
-        Err(_) => return,
-    });
-    let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
-        return;
-    }
-    // Skip the headers.
-    loop {
-        let mut h = String::new();
-        match reader.read_line(&mut h) {
-            Ok(0) | Err(_) => break,
-            Ok(_) if h.trim().is_empty() => break,
-            _ => {}
-        }
-    }
-    let path = line.split_whitespace().nth(1).unwrap_or("/");
-    let (status, ctype, body) = match path.split('?').next().unwrap_or("/") {
-        "/metrics" => ("200 OK", "text/plain; version=0.0.4", render(&metrics.lock().unwrap())),
-        "/" => ("200 OK", "text/html", "<a href=\"/metrics\">metrics</a>\n".to_string()),
-        _ => ("404 Not Found", "text/plain", "not found\n".to_string()),
+/// A thread that panicked holding the metrics left them as they were: go on with them.
+fn lock(m: &Mutex<Metrics>) -> MutexGuard<'_, Metrics> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn answer(req: &Request, metrics: &Mutex<Metrics>, out: &mut dyn std::io::Write) {
+    let (status, ctype, body) = match req.path.as_str() {
+        "/metrics" => (200, "text/plain; version=0.0.4", render(&lock(metrics))),
+        "/" => (200, "text/html", "<a href=\"/metrics\">metrics</a>\n".to_string()),
+        _ => (404, "text/plain", "not found\n".to_string()),
     };
-    let mut conn = conn;
-    let _ = write!(conn, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let _ = respond(out, status, ctype, "", body.as_bytes());
 }
 
 fn main() {
-    let client = Client::from_env().unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
-    let cfg: Config = client.config().unwrap_or_else(|e| {
-        log(&e.0);
-        std::process::exit(2);
-    });
+    let (client, cfg): (Client, Config) = csrs_ext::start();
     let metrics = Arc::new(Mutex::new(Metrics { instance: client.instance().to_string(), ..Default::default() }));
-    let listener = TcpListener::bind(&cfg.bind).unwrap_or_else(|e| {
-        log(&format!("can't listen on {}: {e}", cfg.bind));
-        std::process::exit(2);
-    });
+    let listener = csrs_ext::server::listen(&cfg.bind).or_exit();
     log(&format!("serving http://{}/metrics", cfg.bind));
 
     {
         let (client, metrics) = (client.clone(), metrics.clone());
         let every = Duration::from_secs(cfg.interval.max(1));
         std::thread::spawn(move || {
-            let mut failing = false;
+            let mut failing: Option<String> = None;
             loop {
                 let st = client.status();
-                if let Err(e) = &st
-                    && !failing
-                {
-                    log(&format!("status: {e}"));
+                match (&st, &failing) {
+                    (Err(e), last) if last.as_deref() != Some(e.0.as_str()) => log(&format!("status: {e}")),
+                    (Ok(_), Some(_)) => log("status: the supervisor answers again"),
+                    _ => {}
                 }
-                failing = st.is_err();
-                metrics.lock().unwrap().status = st.ok();
+                failing = st.as_ref().err().map(|e| e.0.clone());
+                lock(&metrics).status = st.ok();
                 std::thread::sleep(every);
             }
         });
@@ -183,18 +164,13 @@ fn main() {
     {
         let (client, metrics) = (client.clone(), metrics.clone());
         std::thread::spawn(move || {
-            let err = client.run(&["server.crashed", "server.hung", "server.started", "update.finished"], |e| {
-                metrics.lock().unwrap().on_event(e);
+            csrs_ext::stop(client.run(TYPES, |e| {
+                lock(&metrics).on_event(e);
                 Ok(())
-            });
-            log(&format!("event stream stopped: {err}"));
-            std::process::exit(1);
+            }))
         });
     }
-    for conn in listener.incoming().flatten() {
-        let metrics = metrics.clone();
-        std::thread::spawn(move || serve(conn, &metrics));
-    }
+    csrs_ext::server::serve(listener, 0, move |req, conn| answer(&req, &metrics, conn))
 }
 
 #[cfg(test)]
@@ -210,11 +186,13 @@ mod tests {
         assert!(text.contains("csrs_up{server=\"fallback\"} 0"));
         assert!(!text.contains("csrs_players"));
 
-        m.status = Some(json!({
+        m.status = Some(serde_json::from_value(json!({
             "state": "running", "instance": "main", "uptime": 120, "humans": 3, "bots": 1, "frame_ms": 1.25,
+            "pid": 7, "map": "de_dust2", "phase": "running", "last_frame_ago_ms": 2, "safe_mode": false, "vanilla": false, "start": {"reason": "fresh"},
             "versions": {"csrs": "0.1.0", "cs2": "1.41.8.8"},
-            "plugins": [{"key": "match", "state": "loaded"}, {"key": "x", "state": "loaded"}, {"key": "y", "state": "failed"}],
-        }));
+            "plugins": [{"key": "match", "state": "loaded"}, {"key": "x", "state": "loaded"}, {"key": "y", "state": "error"}],
+        }))
+        .unwrap());
         for (kind, body) in [("server.crashed", json!({})), ("server.started", json!({"reason": "crash"})), ("server.started", json!({"reason": "fresh"})), ("update.finished", json!({"ok": false}))] {
             m.on_event(&Event { kind: kind.into(), body, ..Default::default() });
         }
@@ -226,7 +204,7 @@ mod tests {
             "csrs_uptime_seconds{server=\"main\"} 120",
             "csrs_frame_ms{server=\"main\"} 1.25",
             "csrs_plugins{server=\"main\",state=\"loaded\"} 2",
-            "csrs_plugins{server=\"main\",state=\"failed\"} 1",
+            "csrs_plugins{server=\"main\",state=\"error\"} 1",
             "csrs_info{server=\"main\",cs2=\"1.41.8.8\",csrs=\"0.1.0\"} 1",
             "csrs_crashes_total{server=\"main\"} 1",
             "csrs_restarts_total{server=\"main\"} 1",
@@ -240,17 +218,13 @@ mod tests {
 
     #[test]
     fn http_endpoint() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        use std::io::Write;
+        let listener = csrs_ext::server::listen("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let metrics = Arc::new(Mutex::new(Metrics::default()));
-        let m2 = metrics.clone();
-        std::thread::spawn(move || {
-            for c in listener.incoming().flatten() {
-                serve(c, &m2);
-            }
-        });
+        std::thread::spawn(move || csrs_ext::server::serve(listener, 0, move |req, conn| answer(&req, &metrics, conn)));
         let get = |path: &str| {
-            let mut s = TcpStream::connect(addr).unwrap();
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
             write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
             let mut out = String::new();
             std::io::Read::read_to_string(&mut s, &mut out).unwrap();

@@ -2,16 +2,21 @@
 //!
 //! The supervisor creates it before each launch ([`BeatPage::create`]); the core
 //! maps it at load ([`BeatPage::open`]) and the game thread calls
-//! [`Beat::tick`] every frame (one relaxed atomic add and one store).
+//! [`Beat::tick`] every frame (one relaxed atomic add).
+//!
+//! Every field is a single atomic, so a reader never waits for a writer: the
+//! supervisor's main loop reads it, and a game that dies mid-write must not be
+//! able to stall it. The map and the player counts go over the link
+//! (`FromCore::State`).
 
 use std::ffi::CString;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const MAGIC: u32 = 0x6373_6273; // "csbs"
-const VERSION: u32 = 1;
+/// Both sides refuse a page of another version ([`BeatPage::open`], [`Snapshot::valid`]).
+const VERSION: u32 = 3;
 const SIZE: usize = 4096;
-const MAP_LEN: usize = 64;
 
 /// What the game is doing (stored in [`Beat::phase`]).
 #[repr(u32)]
@@ -55,30 +60,18 @@ pub struct Beat {
     version: AtomicU32,
     pid: AtomicU32,
     game_tid: AtomicU32,
-    /// +1 every game frame.
     frame: AtomicU64,
-    /// Wall-clock time of the last frame, in milliseconds.
-    unix_ms: AtomicU64,
     phase: AtomicU32,
-    humans: AtomicU32,
-    bots: AtomicU32,
-    /// Seqlock for `map`: odd while it is being written.
-    seq: AtomicU32,
-    map: [AtomicU32; MAP_LEN / 4],
 }
 
-/// A consistent copy of the page.
+/// A copy of the page.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Snapshot {
     pub valid: bool,
     pub pid: u32,
     pub game_tid: u32,
     pub frame: u64,
-    pub unix_ms: u64,
     pub phase: u32,
-    pub humans: u32,
-    pub bots: u32,
-    pub map: String,
 }
 
 impl Snapshot {
@@ -87,67 +80,26 @@ impl Snapshot {
     }
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
 impl Beat {
     /// Every game frame (game thread).
     #[inline]
     pub fn tick(&self) {
         self.frame.fetch_add(1, Ordering::Relaxed);
-        self.unix_ms.store(now_ms(), Ordering::Relaxed);
     }
     pub fn set_phase(&self, p: Phase) {
         self.phase.store(p as u32, Ordering::Release);
-    }
-    pub fn phase(&self) -> Phase {
-        Phase::from_u32(self.phase.load(Ordering::Acquire))
     }
     pub fn set_ids(&self, pid: u32, game_tid: u32) {
         self.pid.store(pid, Ordering::Relaxed);
         self.game_tid.store(game_tid, Ordering::Release);
     }
-    pub fn set_players(&self, humans: u32, bots: u32) {
-        self.humans.store(humans, Ordering::Relaxed);
-        self.bots.store(bots, Ordering::Relaxed);
-    }
-    pub fn set_map(&self, map: &str) {
-        let mut bytes = [0u8; MAP_LEN];
-        let n = map.len().min(MAP_LEN - 1);
-        bytes[..n].copy_from_slice(&map.as_bytes()[..n]);
-        self.seq.fetch_add(1, Ordering::AcqRel);
-        for (i, w) in self.map.iter().enumerate() {
-            w.store(u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()), Ordering::Relaxed);
-        }
-        self.seq.fetch_add(1, Ordering::AcqRel);
-    }
     pub fn snapshot(&self) -> Snapshot {
-        let map = loop {
-            let s1 = self.seq.load(Ordering::Acquire);
-            if s1 % 2 == 1 {
-                std::hint::spin_loop();
-                continue;
-            }
-            let mut bytes = [0u8; MAP_LEN];
-            for (i, w) in self.map.iter().enumerate() {
-                bytes[i * 4..i * 4 + 4].copy_from_slice(&w.load(Ordering::Relaxed).to_le_bytes());
-            }
-            if self.seq.load(Ordering::Acquire) == s1 {
-                let end = bytes.iter().position(|b| *b == 0).unwrap_or(MAP_LEN);
-                break String::from_utf8_lossy(&bytes[..end]).into_owned();
-            }
-        };
         Snapshot {
             valid: self.magic.load(Ordering::Acquire) == MAGIC && self.version.load(Ordering::Relaxed) == VERSION,
             pid: self.pid.load(Ordering::Relaxed),
             game_tid: self.game_tid.load(Ordering::Acquire),
             frame: self.frame.load(Ordering::Relaxed),
-            unix_ms: self.unix_ms.load(Ordering::Relaxed),
             phase: self.phase.load(Ordering::Acquire),
-            humans: self.humans.load(Ordering::Relaxed),
-            bots: self.bots.load(Ordering::Relaxed),
-            map,
         }
     }
 }
@@ -229,18 +181,13 @@ mod tests {
         let sup = BeatPage::create(&path).unwrap();
         let core = BeatPage::open(&path).unwrap();
         core.beat().set_ids(10, 11);
-        core.beat().set_map("de_dust2");
         core.beat().set_phase(Phase::Running);
         core.beat().tick();
         core.beat().tick();
-        core.beat().set_players(3, 2);
         let s = sup.beat().snapshot();
         assert!(s.valid);
-        assert_eq!((s.pid, s.game_tid, s.frame, s.humans, s.bots), (10, 11, 2, 3, 2));
-        assert_eq!(s.map, "de_dust2");
+        assert_eq!((s.pid, s.game_tid, s.frame), (10, 11, 2));
         assert_eq!(s.phase(), Phase::Running);
-        core.beat().set_map(&"x".repeat(200));
-        assert_eq!(sup.beat().snapshot().map.len(), 63);
         // A fresh page for the next launch resets it.
         drop(sup);
         let sup = BeatPage::create(&path).unwrap();

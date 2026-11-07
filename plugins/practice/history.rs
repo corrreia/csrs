@@ -12,7 +12,10 @@ use csrs::grenades::{self, Flight, GrenadeKind, SpawnError};
 use csrs::prelude::*;
 use csrs::schema::CCSPlayerPawn;
 
-use crate::util::{self, Spot, kind_name};
+use csrs::modes;
+use csrs::pawns::{self, Spot};
+
+use crate::util::{self, kind_name};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Throw {
@@ -119,12 +122,12 @@ fn save_history(p: Player, h: &History) {
 
 #[event]
 fn on_grenade_thrown(ctx: &mut Ctx, ev: events::EventGrenadeThrown) {
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         return;
     }
     let Some(p) = ev.userid().filter(|p| !p.is_bot()) else { return };
-    let Some(pawn) = util::live_pawn(p) else { return };
-    let Some(spot) = util::spot_of(pawn) else { return };
+    let Some(pawn) = pawns::live_pawn(p) else { return };
+    let Some(spot) = pawns::spot_of(pawn) else { return };
     let kind = GrenadeKind::from_weapon(&ev.weapon());
     let now = ctx.curtime();
     let mut h = history(ctx, p);
@@ -147,7 +150,7 @@ const K_OWN: &str = "own_projectiles";
 
 #[on_entity_spawned]
 fn on_spawned(ctx: &mut Ctx, e: Entity) -> Result<()> {
-    if !grenades::is_projectile(&e.classname()) || !util::active(ctx) {
+    if !grenades::is_projectile(&e.classname()) || !modes::is_on(ctx) {
         return Ok(());
     }
     // Velocity and thrower are set after spawning: read it next frame.
@@ -162,11 +165,11 @@ struct NadeTime {
 }
 
 /// Entity index -> thrower and throw time, for the detonation messages.
-const K_TIMES: &str = "nade_times";
+const K_TIMES: &str = "detonation_times";
 
 #[handler]
 fn record_projectile(ctx: &mut Ctx, handle: u32) {
-    if !util::active(ctx) {
+    if !modes::is_on(ctx) {
         return;
     }
     let own: Vec<u32> = ctx.kv().get(K_OWN).unwrap_or_default();
@@ -183,7 +186,7 @@ fn record_projectile(ctx: &mut Ctx, handle: u32) {
     let mut h = history(ctx, p);
     if !h.attach(kind, now, data) {
         // No grenade_thrown seen for it: record the throw from here.
-        let spot = util::live_pawn(p).and_then(util::spot_of);
+        let spot = pawns::live_pawn(p).and_then(pawns::spot_of);
         if let Some(spot) = spot {
             h.push(Throw { spot, kind: Some(kind), at: now, projectile: Some(data), delay: 0.0 }, util::config(ctx).history_size);
         }
@@ -200,7 +203,7 @@ fn detonated(ctx: &Ctx, entity_index: i32) {
     let mut m: BTreeMap<i32, NadeTime> = ctx.kv().get(K_TIMES).unwrap_or_default();
     let Some(t) = m.remove(&entity_index) else { return };
     let _ = ctx.kv().set(K_TIMES, &m);
-    if !util::active(ctx) || util::dryrun(ctx) || !util::config(ctx).show_detonation_times {
+    if !modes::is_on(ctx) || util::dryrun(ctx) || !util::config(ctx).show_detonation_times {
         return;
     }
     let p = Player::from_slot(t.slot);
@@ -210,7 +213,7 @@ fn detonated(ctx: &Ctx, entity_index: i32) {
     if crate::ui::toasts(ctx, p) {
         crate::ui::toast(&ctx.t(Some(p), "ui_toast_pop", &[("kind", &kind)]), &ctx.t(Some(p), "ui_toast_pop_secs", &[("secs", &secs)]), p);
     } else {
-        util::tell(ctx, p, "detonate_time", &[("kind", &kind), ("secs", &secs)]);
+        ctx.tell(p, "detonate_time", &[("kind", &kind), ("secs", &secs)]);
     }
 }
 
@@ -245,7 +248,7 @@ pub fn reset_map_state(ctx: &Ctx) {
 // ---------------------------------------------------------------------------
 
 /// The caller's newest throws (newest first), for the UI's pickers.
-pub fn throw_choices(ctx: &Ctx) -> Vec<Choice> {
+pub fn history_choices(ctx: &Ctx) -> Vec<Choice> {
     let Some(p) = ctx.caller().player() else { return Vec::new() };
     let h = history(ctx, p);
     let team = p.team();
@@ -262,12 +265,12 @@ pub fn throw_choices(ctx: &Ctx) -> Vec<Choice> {
 /// Teleports to throw `i` and says which one it is.
 fn go_to(ctx: &Ctx, p: Player, pawn: CCSPlayerPawn, h: &History, i: usize) -> String {
     let t = &h.throws[i];
-    util::teleport(pawn, &t.spot);
+    pawns::teleport_to(pawn, &t.spot, false);
     if let Some(kind) = t.kind {
         p.client_command(kind.slot_command());
     }
     let kind = kind_name(ctx, Some(p), t.kind);
-    util::tr(ctx, "throw_teleport", &[("n", &(i + 1).to_string()), ("total", &h.throws.len().to_string()), ("kind", &kind)])
+    ctx.tr("throw_teleport", &[("n", &(i + 1).to_string()), ("total", &h.throws.len().to_string()), ("kind", &kind)])
 }
 
 /// Shared shape of !last / !back / !forward.
@@ -275,35 +278,35 @@ fn browse(ctx: &Ctx, step: impl FnOnce(&mut History) -> Option<usize>) -> Result
     let p = util::practice_player(ctx)?;
     let mut h = history(ctx, p);
     if h.throws.is_empty() {
-        return Err(util::tr(ctx, "no_throws", &[]).into());
+        return Err(ctx.tr("no_throws", &[]).into());
     }
     let pawn = util::alive_pawn(ctx, p)?;
-    let i = step(&mut h).ok_or_else(|| util::tr(ctx, "no_throws", &[]))?;
+    let i = step(&mut h).ok_or_else(|| ctx.tr("no_throws", &[]))?;
     let msg = go_to(ctx, p, pawn, &h, i);
     save_history(p, &h);
     Ok(msg)
 }
 
 /// Go back to where you threw your last grenade.
-#[action(group = "throws", permission = "practice.use", image = "i-undo", order = 21, player_only, title = "Last throw", close, when = "crate::util::active")]
+#[action(group = "throws", permission = "practice.use", image = "i-undo", order = 21, player_only, title = "Last throw", close, when = "csrs::modes::is_on")]
 fn last(ctx: &mut Ctx) -> Result<String> {
     browse(ctx, History::last)
 }
 
 /// Step back through your grenade throws, or jump to throw number N.
-#[action(group = "throws", permission = "practice.use", image = "i-back", order = 22, player_only, title = "Back", close, when = "crate::util::active")]
-fn back(ctx: &mut Ctx, #[param(title = "Throw number", presets_from = "throw_choices")] number: Option<u32>) -> Result<String> {
+#[action(group = "throws", permission = "practice.use", image = "i-back", order = 22, player_only, title = "Back", close, when = "csrs::modes::is_on")]
+fn back(ctx: &mut Ctx, #[param(title = "Throw number", presets_from = "history_choices")] number: Option<u32>) -> Result<String> {
     let Some(n) = number else { return browse(ctx, History::back) };
     let p = util::practice_player(ctx)?;
     let total = history(ctx, p).throws.len();
     if total > 0 && !(1..=total).contains(&(n as usize)) {
-        return Err(util::tr(ctx, "back_range", &[("total", &total.to_string())]).into());
+        return Err(ctx.tr("back_range", &[("total", &total.to_string())]).into());
     }
     browse(ctx, |h| h.goto(n as usize))
 }
 
 /// Step forward through your grenade throws.
-#[action(group = "throws", permission = "practice.use", image = "i-skip", order = 23, player_only, title = "Forward", close, when = "crate::util::active")]
+#[action(group = "throws", permission = "practice.use", image = "i-skip", order = 23, player_only, title = "Forward", close, when = "csrs::modes::is_on")]
 fn forward(ctx: &mut Ctx) -> Result<String> {
     browse(ctx, History::forward)
 }
@@ -323,7 +326,7 @@ fn rethrow_now(ctx: &Ctx, p: Player, t: &Throw) -> std::result::Result<(), Strin
     let why = |key: &str| ctx.t(Some(p), key, &[("kind", &kind_txt)]);
     let (Some(kind), Some(data)) = (t.kind, t.projectile) else { return Err(why("rethrow_no_data")) };
     let mut throw = data.to_throw(kind, p.team());
-    if let Some(pawn) = util::live_pawn(p) {
+    if let Some(pawn) = pawns::live_pawn(p) {
         throw = throw.with_thrower(pawn);
     }
     // A flashbang without its factory falls back to a plain launched entity.
@@ -349,7 +352,7 @@ struct DelayedThrow {
 fn throw_or_schedule(ctx: &Ctx, p: Player, t: &Throw) -> Result<()> {
     if t.delay > 0.0 {
         let job = DelayedThrow { slot: p.slot, steamid: p.steamid(), throw: t.clone() };
-        ctx.schedule_in(Duration::from_secs_f32(t.delay.min(MAX_DELAY)), "delayed_throw", &job)?;
+        ctx.schedule_in(csrs::time::delay(t.delay.min(MAX_DELAY), 0.0), "delayed_throw", &job)?;
     } else {
         rethrow_now(ctx, p, t)?;
     }
@@ -359,7 +362,7 @@ fn throw_or_schedule(ctx: &Ctx, p: Player, t: &Throw) -> Result<()> {
 #[handler]
 fn delayed_throw(ctx: &mut Ctx, job: DelayedThrow) {
     let p = Player::from_slot(job.slot);
-    if util::active(ctx)
+    if modes::is_on(ctx)
         && p.is_connected()
         && p.steamid() == job.steamid
         && let Err(why) = rethrow_now(ctx, p, &job.throw)
@@ -371,14 +374,14 @@ fn delayed_throw(ctx: &mut Ctx, job: DelayedThrow) {
 const MAX_DELAY: f32 = 30.0;
 
 /// Throw your last grenade again, from where it left your hand.
-#[action(group = "throws", permission = "practice.use", image = "w-hegrenade", order = 20, player_only, title = "Rethrow", when = "crate::util::active")]
+#[action(group = "throws", permission = "practice.use", image = "w-hegrenade", order = 20, player_only, title = "Rethrow", when = "csrs::modes::is_on")]
 fn rethrow(ctx: &mut Ctx) -> Result<String> {
     let p = util::practice_player(ctx)?;
     let h = history(ctx, p);
-    let t = h.throws.last().ok_or_else(|| util::tr(ctx, "no_throws", &[]))?;
+    let t = h.throws.last().ok_or_else(|| ctx.tr("no_throws", &[]))?;
     let n = h.throws.len().to_string();
     throw_or_schedule(ctx, p, t)?;
-    Ok(util::tr(ctx, "throwindex_throwing", &[("n", &n), ("total", &n)]))
+    Ok(ctx.tr("throwindex_throwing", &[("n", &n), ("total", &n)]))
 }
 
 /// Parses !throwindex numbers: the valid ones, and a message for each bad one.
@@ -395,26 +398,26 @@ pub fn parse_indices(text: &str, total: usize) -> (Vec<usize>, Vec<(String, bool
 }
 
 /// Throw grenades from your history again (numbers from !lastindex; several at once).
-#[action(group = "throws", permission = "practice.use", image = "i-round_hash", order = 24, player_only, title = "Throw by number", when = "crate::util::active")]
-fn throwindex(ctx: &mut Ctx, #[param(presets_from = "throw_choices")] numbers: Rest) -> Result<String> {
+#[action(group = "throws", permission = "practice.use", image = "i-round_hash", order = 24, player_only, title = "Throw by number", when = "csrs::modes::is_on")]
+fn throwindex(ctx: &mut Ctx, #[param(presets_from = "history_choices")] numbers: Rest) -> Result<String> {
     let p = util::practice_player(ctx)?;
     let h = history(ctx, p);
     if h.throws.is_empty() {
-        return Err(util::tr(ctx, "no_throws", &[]).into());
+        return Err(ctx.tr("no_throws", &[]).into());
     }
     let total = h.throws.len().to_string();
     let (ok, bad) = parse_indices(&numbers, h.throws.len());
     let mut lines = Vec::new();
     for (arg, is_number) in &bad {
-        lines.push(if *is_number { util::tr(ctx, "back_range", &[("total", &total)]) } else { util::tr(ctx, "not_a_number", &[("arg", arg)]) });
+        lines.push(if *is_number { ctx.tr("back_range", &[("total", &total)]) } else { ctx.tr("not_a_number", &[("arg", arg)]) });
     }
     for n in &ok {
         throw_or_schedule(ctx, p, &h.throws[n - 1])?;
-        lines.push(util::tr(ctx, "throwindex_throwing", &[("n", &n.to_string()), ("total", &total)]));
+        lines.push(ctx.tr("throwindex_throwing", &[("n", &n.to_string()), ("total", &total)]));
     }
     if ok.is_empty() {
         if lines.is_empty() {
-            lines.push(util::tr(ctx, "throwindex_usage", &[("total", &total)]));
+            lines.push(ctx.tr("throwindex_usage", &[("total", &total)]));
         }
         return Err(lines.join(" ").into());
     }
@@ -422,12 +425,12 @@ fn throwindex(ctx: &mut Ctx, #[param(presets_from = "throw_choices")] numbers: R
 }
 
 /// The number of your last grenade throw (for !throwindex and !back).
-#[action(group = "throws", permission = "practice.use", image = "i-info_i", order = 25, player_only, title = "Last throw number", when = "crate::util::active")]
+#[action(group = "throws", permission = "practice.use", image = "i-info_i", order = 25, player_only, title = "Last throw number", when = "csrs::modes::is_on")]
 fn lastindex(ctx: &mut Ctx) -> Result<Outcome> {
     let p = util::practice_player(ctx)?;
     match history(ctx, p).throws.len() {
-        0 => Err(util::tr(ctx, "no_throws", &[]).into()),
-        n => Ok(Outcome::ok(util::tr(ctx, "lastindex", &[("n", &n.to_string())])).data(&n)),
+        0 => Err(ctx.tr("no_throws", &[]).into()),
+        n => Ok(Outcome::ok(ctx.tr("lastindex", &[("n", &n.to_string())])).data(&n)),
     }
 }
 
@@ -438,16 +441,16 @@ pub fn parse_delay(s: &str) -> Option<f32> {
 }
 
 /// Wait this long before re-throwing your last grenade (!rethrow / !throwindex); 0 = no delay.
-#[action(group = "throws", permission = "practice.use", image = "i-hourglass", order = 26, player_only, title = "Rethrow delay", when = "crate::util::active")]
+#[action(group = "throws", permission = "practice.use", image = "i-hourglass", order = 26, player_only, title = "Rethrow delay", when = "csrs::modes::is_on")]
 fn delay(ctx: &mut Ctx, #[param(presets = "0,0.5,1,1.5,2,3,5,10", min = 0, max = 30)] seconds: String) -> Result<String> {
     let p = util::practice_player(ctx)?;
-    let secs = parse_delay(&seconds).ok_or_else(|| util::tr(ctx, "delay_usage", &[("max", &MAX_DELAY.to_string())]))?;
+    let secs = parse_delay(&seconds).ok_or_else(|| ctx.tr("delay_usage", &[("max", &MAX_DELAY.to_string())]))?;
     let mut h = history(ctx, p);
     let n = h.throws.len();
-    let t = h.throws.last_mut().ok_or_else(|| util::tr(ctx, "no_throws", &[]))?;
+    let t = h.throws.last_mut().ok_or_else(|| ctx.tr("no_throws", &[]))?;
     t.delay = secs;
     save_history(p, &h);
-    Ok(util::tr(ctx, "delay_set", &[("secs", &util::secs(f64::from(secs))), ("n", &n.to_string())]))
+    Ok(ctx.tr("delay_set", &[("secs", &util::secs(f64::from(secs))), ("n", &n.to_string())]))
 }
 
 #[cfg(test)]

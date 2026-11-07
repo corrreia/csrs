@@ -11,10 +11,21 @@
 //!
 //! The core never blocks the game thread on any of this: the socket is
 //! handled by background threads, the page is one atomic store per frame.
+//!
+//! It also holds what the supervisor shares with the other programs around
+//! it: the files both sides know ([`layout`]), the extension protocol
+//! ([`event`], [`sse`], [`api`]) and the small HTTP they speak ([`http`]).
 
+pub mod api;
 pub mod beat;
+pub mod event;
 mod frame;
 pub mod glob;
+pub mod http;
+pub mod layout;
+pub mod sse;
+pub mod status;
+pub mod url;
 
 pub use beat::{Beat, BeatPage, Phase};
 pub use frame::{read_frame, write_frame};
@@ -25,83 +36,20 @@ use serde_json::Value;
 /// Bumped on incompatible changes to the messages.
 pub const PROTOCOL: u32 = 1;
 
-/// Environment variables the supervisor gives the game.
+/// Environment variables the supervisor gives the game (extensions get
+/// [`event::env`]).
 pub const ENV_LINK: &str = "CSRS_LINK";
 pub const ENV_BEAT: &str = "CSRS_BEAT";
+/// The instance folder ([`layout::Instance`]).
 pub const ENV_DATA: &str = "CSRS_DATA";
+/// The instance's name: given to extensions, and read by `csrs server`
+/// (which instance to talk to). The game gets it in [`ToCore::Welcome`].
 pub const ENV_INSTANCE: &str = "CSRS_INSTANCE";
 /// Set (to anything) when the supervisor starts the game in safe mode: no plugins.
 pub const ENV_SAFE_MODE: &str = "CSRS_SAFE_MODE";
 
-/// When a restart should happen.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum When {
-    /// Now (with the notices still shown if there are players).
-    Now,
-    /// When no human players are on.
-    #[default]
-    Empty,
-    /// When nothing holds it (no plugin or extension said "not now").
-    Free,
-}
-
-impl When {
-    pub fn parse(s: &str) -> Option<When> {
-        Some(match s.trim().to_ascii_lowercase().as_str() {
-            "now" | "asap" => When::Now,
-            "empty" | "when_empty" => When::Empty,
-            "free" | "when_free" => When::Free,
-            _ => return None,
-        })
-    }
-    pub fn as_str(self) -> &'static str {
-        match self {
-            When::Now => "now",
-            When::Empty => "empty",
-            When::Free => "free",
-        }
-    }
-}
-
-/// Why this game process was started.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(tag = "reason", rename_all = "snake_case")]
-pub enum StartReason {
-    /// First start (or after the supervisor was started).
-    #[default]
-    Fresh,
-    /// A planned restart (admin, schedule, plugin, extension).
-    Planned { why: String },
-    /// The previous process crashed.
-    Crash {
-        /// The crash report, if the core wrote one.
-        report: String,
-        /// The plugin whose code was running, if any.
-        plugin: String,
-        /// "SIGSEGV", "exit code 1", ...
-        signal: String,
-    },
-    /// The previous process stopped running frames and was killed.
-    Hang { report: String, plugin: String },
-    /// CS2 was updated.
-    Update { from: String, to: String },
-    /// A csrs, Metamod or MultiAddonManager package changed.
-    Upgrade { package: String, from: String, to: String },
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(default)]
-pub struct StartInfo {
-    #[serde(flatten)]
-    pub reason: StartReason,
-    /// The map that was running before.
-    pub previous_map: String,
-    /// How long the previous process ran, in seconds (0 = unknown).
-    pub previous_uptime: u64,
-    /// Started without plugins after repeated crashes.
-    pub safe_mode: bool,
-}
+// Plugins see these too (the core passes them on), so they live in csrs-abi.
+pub use csrs_abi::server::{Notice, NoticeCancelled, NoticeKind, StartInfo, StartReason, When};
 
 /// A plugin the supervisor keeps from loading after it crashed the server.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -114,17 +62,44 @@ pub struct Quarantine {
     pub since: u64,
 }
 
-/// What players and plugins are told before a planned restart or stop.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(default)]
-pub struct Notice {
-    /// "restart", "update", "upgrade", "stop".
-    pub kind: String,
-    /// Unix time (seconds) it happens; 0 = when the server is empty / free.
-    pub at: u64,
-    pub reason: String,
-    /// Seconds left when this notice was sent (0 = waiting for empty/free).
-    pub seconds: u64,
+/// A plugin's state in the game (the core's `csrs_abi::manifest::STATE_*`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginState {
+    Loaded,
+    Compiling,
+    /// Waiting for a plugin it depends on.
+    Waiting,
+    /// Not loaded on purpose (quarantined, safe mode, a missing dependency...).
+    Blocked,
+    #[default]
+    Error,
+    Unloaded,
+    /// A state this side doesn't know (a core of another version).
+    #[serde(other)]
+    Unknown,
+}
+
+impl PluginState {
+    const ALL: [PluginState; 6] = [PluginState::Loaded, PluginState::Compiling, PluginState::Waiting, PluginState::Blocked, PluginState::Error, PluginState::Unloaded];
+
+    pub fn as_str(self) -> &'static str {
+        use csrs_abi::manifest::*;
+        match self {
+            PluginState::Loaded => STATE_LOADED,
+            PluginState::Compiling => STATE_COMPILING,
+            PluginState::Waiting => STATE_WAITING,
+            PluginState::Blocked => STATE_BLOCKED,
+            PluginState::Error => STATE_ERROR,
+            PluginState::Unloaded => STATE_UNLOADED,
+            PluginState::Unknown => "unknown",
+        }
+    }
+
+    /// The state the core spells `s` (`csrs_abi::manifest::STATE_*`).
+    pub fn parse(s: &str) -> PluginState {
+        PluginState::ALL.into_iter().find(|v| v.as_str() == s).unwrap_or(PluginState::Unknown)
+    }
 }
 
 /// A plugin's state, as the supervisor learns it.
@@ -132,9 +107,54 @@ pub struct Notice {
 #[serde(default)]
 pub struct PluginBrief {
     pub key: String,
-    pub state: String,
+    pub state: PluginState,
     pub reason: String,
     pub version: String,
+}
+
+/// A plugin build's progress, for the core to show (`cr_plugins`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildState {
+    Building,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the supervisor asks the core to check after an update or upgrade.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    /// The core's self-test (schema fields, gamedata, the entity system...).
+    Selftest,
+    /// Every signature resolved in the running game.
+    Gamedata,
+    /// Every plugin loaded.
+    Plugins,
+    #[serde(other)]
+    Unknown,
+}
+
+impl Check {
+    pub const ALL: [Check; 3] = [Check::Selftest, Check::Gamedata, Check::Plugins];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Check::Selftest => "selftest",
+            Check::Gamedata => "gamedata",
+            Check::Plugins => "plugins",
+            Check::Unknown => "unknown",
+        }
+    }
+}
+
+/// The body of the core's reply to [`ToCore::Check`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct CheckReport {
+    pub ok: bool,
+    /// What the check found, for the report.
+    pub text: String,
 }
 
 /// Core → supervisor.
@@ -145,15 +165,17 @@ pub enum FromCore {
     Hello {
         protocol: u32,
         pid: u32,
-        /// Kernel thread id of the game thread (for hang dumps).
+        /// Kernel thread id of the game thread (for hang dumps; also on the heartbeat page).
         game_tid: u32,
         csrs: String,
         abi: u32,
         cs2_build: String,
     },
     /// Plugin states: after the first loads finished, and whenever they change.
+    /// `ready` is always true (the first one means the game is ready); drop it
+    /// at the next [`PROTOCOL`] bump.
     Plugins { ready: bool, plugins: Vec<PluginBrief> },
-    /// Map or players changed.
+    /// Map or players changed: where the supervisor learns the player counts.
     State { map: String, humans: u32, bots: u32 },
     /// Something happened (core events and what plugins publish).
     Event { kind: String, body: Value },
@@ -188,9 +210,11 @@ pub enum ToCore {
     NoticeCancelled { reason: String },
     /// An HTTP API request for the core's routes (`/api/<plugin>/...`).
     Api { id: u64, method: String, path: String, query: Vec<(String, String)>, body: String },
-    /// `selftest`, `plugins`, `gamedata`, `status`.
-    Check { id: u64, what: String },
+    /// Answered with a [`CheckReport`].
+    Check { id: u64, what: Check },
     /// The server is about to stop: run `#[on_server_stopping]`, flush stores, reply.
+    /// After `grace_ms` the supervisor sends `quit` to the console
+    /// (`u64::MAX`: no limit, `stop_grace` is off).
     Stopping { id: u64, grace_ms: u64 },
     /// Load (or hot-reload) a plugin the supervisor built; `reload`: even the
     /// same build that is already loaded (its gamedata got fixes).
@@ -204,7 +228,7 @@ pub enum ToCore {
     /// The plugin's source is gone: unload it.
     Unload { key: String },
     /// A build started or failed (shown by `cr_plugins`).
-    Build { key: String, state: String, error: String },
+    Build { key: String, state: BuildState, error: String },
     /// The quarantine list changed.
     Quarantined { quarantined: Vec<Quarantine> },
     /// Current supervisor status (for `cr_server`), as JSON.
@@ -215,25 +239,38 @@ pub enum ToCore {
 mod tests {
     use super::*;
 
+    /// The supervisor reads the core's `STATE_*` spelling into
+    /// `PluginState`: a rename on one side would make every plugin `Unknown`
+    /// (not loaded) to the supervisor.
     #[test]
-    fn messages_round_trip() {
-        let m = FromCore::Hello { protocol: PROTOCOL, pid: 1, game_tid: 2, csrs: "0.1".into(), abi: 2, cs2_build: "1.41".into() };
-        let j = serde_json::to_string(&m).unwrap();
-        assert!(j.contains("\"type\":\"hello\""), "{j}");
-        assert_eq!(serde_json::from_str::<FromCore>(&j).unwrap(), m);
+    fn plugin_states_are_the_cores_spelling() {
+        for v in PluginState::ALL {
+            assert_eq!(PluginState::parse(v.as_str()), v);
+            assert_eq!(serde_json::to_value(v).unwrap(), Value::String(v.as_str().into()), "the wire spelling of {v:?}");
+        }
+        assert_eq!(PluginState::parse("later"), PluginState::Unknown);
+    }
 
-        let s = StartInfo { reason: StartReason::Crash { report: "r".into(), plugin: "match".into(), signal: "SIGSEGV".into() }, previous_map: "de_dust2".into(), ..Default::default() };
-        let w = ToCore::Welcome { protocol: PROTOCOL, supervisor: "0.1".into(), instance: "main".into(), start: s.clone(), quarantined: vec![] };
-        let j = serde_json::to_string(&w).unwrap();
-        assert!(j.contains("\"reason\":\"crash\""), "{j}");
-        assert_eq!(serde_json::from_str::<ToCore>(&j).unwrap(), w);
-        assert_eq!(serde_json::from_str::<StartInfo>(r#"{"reason":"fresh"}"#).unwrap(), StartInfo::default());
+    /// Both sides read the handshake before they compare `protocol`, so its
+    /// shape can't change with the protocol.
+    #[test]
+    fn the_handshake_keeps_its_shape() {
+        let hello = FromCore::Hello { protocol: 7, pid: 1, game_tid: 2, csrs: "0.1".into(), abi: 2, cs2_build: "1.41".into() };
+        assert_eq!(serde_json::to_value(&hello).unwrap(), serde_json::json!({"type": "hello", "protocol": 7, "pid": 1, "game_tid": 2, "csrs": "0.1", "abi": 2, "cs2_build": "1.41"}));
+        let start = StartInfo { reason: StartReason::Crash { report: "r".into(), plugin: "match".into(), signal: "SIGSEGV".into() }, previous_map: "de_dust2".into(), ..Default::default() };
+        let v = serde_json::to_value(ToCore::Welcome { protocol: 7, supervisor: "0.1".into(), instance: "main".into(), start, quarantined: vec![] }).unwrap();
+        assert_eq!((&v["type"], &v["protocol"], &v["instance"], &v["start"]["reason"]), (&serde_json::json!("welcome"), &serde_json::json!(7), &serde_json::json!("main"), &serde_json::json!("crash")));
     }
 
     #[test]
-    fn when() {
-        assert_eq!(When::parse("when_empty"), Some(When::Empty));
-        assert_eq!(When::parse("NOW"), Some(When::Now));
-        assert_eq!(When::parse("x"), None);
+    fn typed_fields_keep_their_spelling() {
+        let b = ToCore::Build { key: "k".into(), state: BuildState::Failed, error: String::new() };
+        assert!(serde_json::to_string(&b).unwrap().contains("\"state\":\"failed\""));
+        let c = ToCore::Check { id: 1, what: Check::Selftest };
+        assert!(serde_json::to_string(&c).unwrap().contains("\"what\":\"selftest\""));
+        assert_eq!(serde_json::from_str::<ToCore>(r#"{"type":"check","id":1,"what":"status"}"#).unwrap(), ToCore::Check { id: 1, what: Check::Unknown });
+        for what in Check::ALL {
+            assert_eq!(serde_json::to_value(what).unwrap(), Value::String(what.as_str().into()), "one spelling of {what:?}");
+        }
     }
 }

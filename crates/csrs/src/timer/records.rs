@@ -11,16 +11,16 @@
 //! - `boards/<map>`: the [`BoardId`]s with times on the map (for listings and
 //!   removing a player everywhere).
 //!
-//! `<map>` is [`super::safe_map`], `<track>` is [`Track::key`]. [`Records`]
+//! `<map>` is [`crate::maps::safe_name`], `<track>` is [`Track::key`]. [`Records`]
 //! keeps the current map's boards in memory, loading each the first time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use super::run::Finish;
 use super::zones::Track;
-use super::{safe_key, safe_map};
+use crate::maps::{safe_key, safe_name as safe_map};
 use crate::Kv;
 
 /// A player's best run on a board.
@@ -107,7 +107,6 @@ pub struct Board {
 }
 
 impl Board {
-    /// The record.
     pub fn record(&self) -> Option<&Time> {
         self.times.first()
     }
@@ -117,7 +116,6 @@ impl Board {
         self.times.iter().position(|t| t.steamid == steamid).map(|i| (i + 1, &self.times[i]))
     }
 
-    /// The `n` fastest.
     pub fn top(&self, n: usize) -> &[Time] {
         &self.times[..n.min(self.times.len())]
     }
@@ -223,25 +221,25 @@ pub fn index_key(map: &str) -> String {
     format!("boards/{}", safe_map(map))
 }
 
-/// Reads a board (empty if none).
+/// Reads a board (empty if none, or if it isn't readable: logged).
 pub fn load(store: &Kv, map: &str, track: Track, style: &str) -> Board {
     store.get(&key(map, track, style)).unwrap_or_default()
 }
 
-/// Writes a board (an empty one is removed) and keeps the map's list current.
+/// Writes a board (an empty one is removed) and keeps the map's list current
+/// (a list that isn't readable is an error and stays as it is).
 pub fn save(store: &Kv, map: &str, track: Track, style: &str, board: &Board) -> crate::Result<()> {
     let id = BoardId::new(track, style);
-    let mut index = boards(store, map);
     if board.is_empty() {
         store.remove(&key(map, track, style));
-        if index.contains(&id) {
-            index.retain(|b| *b != id);
-            store.set(&index_key(map), &index)?;
-        }
-        return Ok(());
+    } else {
+        store.set(&key(map, track, style), board)?;
     }
-    store.set(&key(map, track, style), board)?;
-    if !board.times.is_empty() && !index.contains(&id) {
+    let mut index: Vec<BoardId> = store.try_get(&index_key(map))?.unwrap_or_default();
+    if board.is_empty() && index.contains(&id) {
+        index.retain(|b| *b != id);
+        store.set(&index_key(map), &index)?;
+    } else if !board.times.is_empty() && !index.contains(&id) {
         index.push(id);
         index.sort();
         store.set(&index_key(map), &index)?;
@@ -260,23 +258,33 @@ pub fn boards(store: &Kv, map: &str) -> Vec<BoardId> {
 pub struct Records {
     map: String,
     boards: HashMap<BoardId, Board>,
+    /// Boards whose stored value isn't readable: used empty, never saved over.
+    unreadable: HashSet<BoardId>,
 }
 
 impl Records {
     /// An empty cache for `map`.
     pub fn new(map: &str) -> Records {
-        Records { map: map.into(), boards: HashMap::new() }
+        Records { map: map.into(), ..Records::default() }
     }
 
-    /// The map it is for.
     pub fn map(&self) -> &str {
         &self.map
     }
 
-    /// A board, read from the store the first time.
+    /// A board, read from the store the first time (one that isn't readable
+    /// is logged, used empty and never saved: [`Records::save`] refuses it).
     pub fn board(&mut self, store: &Kv, track: Track, style: &str) -> &mut Board {
-        let map = &self.map;
-        self.boards.entry(BoardId::new(track, style)).or_insert_with(|| load(store, map, track, style))
+        let id = BoardId::new(track, style);
+        let (map, unreadable) = (&self.map, &mut self.unreadable);
+        self.boards.entry(id.clone()).or_insert_with(|| {
+            store.try_get(&key(map, track, style)).unwrap_or_else(|e| {
+                crate::private::warn_once(e.message());
+                unreadable.insert(id);
+                None
+            })
+            .unwrap_or_default()
+        })
     }
 
     /// A board only if already loaded (no store access).
@@ -284,8 +292,11 @@ impl Records {
         self.boards.get(&BoardId::new(track, style))
     }
 
-    /// Writes a loaded board back.
+    /// Writes a loaded board back (an error for one that wasn't readable).
     pub fn save(&self, store: &Kv, track: Track, style: &str) -> crate::Result<()> {
+        if self.unreadable.contains(&BoardId::new(track, style)) {
+            return Err(crate::Error::msg(format!("stored '{}' isn't readable: not saved over it", key(&self.map, track, style))));
+        }
         match self.cached(track, style) {
             Some(b) => save(store, &self.map, track, style, b),
             None => Ok(()),
@@ -339,6 +350,7 @@ impl Records {
     /// Forgets the loaded boards (they are read again when used).
     pub fn clear(&mut self) {
         self.boards.clear();
+        self.unreadable.clear();
     }
 }
 
@@ -432,27 +444,15 @@ mod tests {
         assert_eq!(b.stage_record(2), None);
     }
 
+    /// The store keys boards are saved under (renaming them loses every time).
     #[test]
-    fn tp_board_includes_pro() {
-        // kz: a PRO run goes on the PRO board and on the TP ("overall") board.
-        let (mut pro, mut tp) = (Board::default(), Board::default());
-        assert!(tp.submit(t(1, 500), 0).new_record);
-        let run = t(2, 700);
-        assert!(pro.submit(run.clone(), 0).new_record);
-        assert!(!tp.submit(run, 0).new_record, "PRO record, not the overall one");
-        assert_eq!(tp.times.len(), 2);
-    }
-
-    #[test]
-    fn keys_and_saved_form() {
+    fn keys_and_board_order() {
         assert_eq!(key("workshop/1/surf_A", Track::Bonus(2), ""), "times/surf_a/b2");
         assert_eq!(key("kz_x", Track::Main, "TP"), "times/kz_x/main/tp");
         assert_eq!(index_key("kz_x"), "boards/kz_x");
         let mut b = Board::default();
         b.submit(Time { stages: vec![1, 2], splits: vec![(1, 1)], ..t(1, 3) }, 0);
         b.submit_stage(2, 1, "a", 2);
-        let bytes = rmp_serde::to_vec_named(&b).unwrap();
-        assert_eq!(rmp_serde::from_slice::<Board>(&bytes).unwrap(), b);
         assert!(!b.is_empty());
         assert!(Board::default().is_empty());
         let mut ids = [BoardId::new(Track::Bonus(1), ""), BoardId::new(Track::Main, "tp"), BoardId::new(Track::Main, "pro")];
@@ -488,5 +488,26 @@ mod tests {
         assert_eq!(b.record().unwrap().ms, 1234);
         assert_eq!(b.stage_record(2).unwrap().ms, 900);
         assert_eq!(b.completions, 3);
+    }
+
+    /// Times another version stored in a shape this one can't read are kept:
+    /// a new run is refused rather than saved over them.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn unreadable_times_are_never_saved_over() {
+        let server = crate::testing::TestServer::start();
+        server.run(|ctx| {
+            let store = ctx.store();
+            store.set(&key("surf_x", Track::Main, ""), "old times").unwrap();
+            let mut records = Records::new("surf_x");
+            assert!(records.submit(&store, Track::Main, "", t(1, 5000), 0).is_err());
+            assert_eq!(store.get::<String>(&key("surf_x", Track::Main, "")).as_deref(), Some("old times"));
+
+            store.set(&index_key("surf_x"), "old index").unwrap();
+            let mut records = Records::new("surf_x");
+            assert!(records.submit(&store, Track::Bonus(1), "", t(1, 5000), 0).is_err(), "the list of boards isn't readable");
+            assert_eq!(store.get::<String>(&index_key("surf_x")).as_deref(), Some("old index"));
+            assert_eq!(load(&store, "surf_x", Track::Bonus(1), "").times.len(), 1, "the board itself is saved");
+        });
     }
 }

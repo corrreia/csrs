@@ -1,30 +1,23 @@
-//! The logic behind the admin actions (`commands.rs` declares them): permission
-//! and immunity checks, player actions (kick, slay, respawn, team), bans/mutes/
-//! gags and their enforcement. Every function checks the caller itself, so a
-//! click, a command or an API call from someone without the node (or on an
-//! immune player) does nothing.
+//! The logic behind the admin actions (`commands.rs` declares them): immunity
+//! checks and the permission nodes beyond the action's own (csrs checks that
+//! one before the action runs), player actions (kick, slay, respawn, team),
+//! bans/mutes/gags and their enforcement.
 
+use csrs::TargetError;
+use csrs::action::SteamId;
 use csrs::prelude::*;
 
+use crate::config;
 use crate::store::{self, Kind, LogEntry, Record};
-use crate::{config, util};
 
 /// Result of one step: a message for whoever did it (already translated).
 pub type Done = std::result::Result<String, String>;
-
-/// One result as an action outcome (errors in red in chat).
-pub fn out(r: Done) -> csrs::action::Outcome {
-    match r {
-        Ok(m) => csrs::action::Outcome::ok(m),
-        Err(e) => csrs::action::Outcome::err(format!("{{red}}{e}")),
-    }
-}
 
 /// Results for several players as one outcome (a summary when there are many).
 /// Succeeds if anything was done.
 pub fn combine(ctx: &Ctx, results: Vec<Done>) -> csrs::action::Outcome {
     if results.len() == 1 {
-        return out(results.into_iter().next().unwrap_or(Ok(String::new())));
+        return results.into_iter().next().unwrap_or(Ok(String::new())).into();
     }
     let ok = results.iter().filter(|r| r.is_ok()).count();
     let errors: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
@@ -96,19 +89,22 @@ pub fn reason_text(ctx: &Ctx, reader: Option<Player>, raw: &str) -> String {
     raw.to_string()
 }
 
+/// Seconds of a `Span` (`None` = permanent).
+pub fn secs(span: csrs::action::Span) -> Option<u64> {
+    span.0.map(|d| d.as_secs())
+}
+
 /// "2d 3h" or "permanent".
 pub fn duration_text(ctx: &Ctx, reader: Option<Player>, d: Option<u64>) -> String {
     match d {
-        Some(secs) => util::fmt_duration(secs),
+        Some(secs) => csrs::time::human(secs),
         None => ctx.t(reader, "permanent", &[]),
     }
 }
 
 /// Every human gets `key` in their own language (chat).
 pub fn tell_all(ctx: &Ctx, key: &str, args: &[(&str, A)]) {
-    for p in ctx.players().filter(|p| !p.is_bot()) {
-        p.print_chat(text(ctx, Some(p), key, args));
-    }
+    ctx.announce_with(None, |p| text(ctx, Some(p), key, args));
 }
 
 /// One player gets `key` in chat (bots are skipped).
@@ -134,7 +130,8 @@ pub fn label(name: &str, sid: u64) -> String {
 // Checks
 // ---------------------------------------------------------------------------
 
-/// The caller has `node` (the console always has).
+/// The caller has `node` (the console always has). For nodes beyond the
+/// running action's own, which csrs checked before it ran.
 pub fn need(ctx: &Ctx, node: &str) -> Result<(), String> {
     if ctx.caller().has_permission(node) { Ok(()) } else { Err(tr(ctx, "no_access", &[("node", s(node))])) }
 }
@@ -143,33 +140,35 @@ pub fn has(ctx: &Ctx, node: &str) -> bool {
     ctx.caller().has_permission(node)
 }
 
-/// The caller may act on `target`: immunity (and not on themselves unless `allow_self`).
-pub fn touch(ctx: &Ctx, target: Player, allow_self: bool) -> Result<(), String> {
-    let Some(me) = ctx.caller().player() else { return Ok(()) };
-    if me == target {
-        return if allow_self { Ok(()) } else { Err(tr(ctx, "not_yourself", &[])) };
+/// Whether the caller may act on `target`: immunity, and themselves only with
+/// `allow_self` (slay, respawn, team).
+pub fn may_touch(ctx: &Ctx, target: Player, allow_self: bool) -> bool {
+    match ctx.caller() {
+        Caller::Player(me) if me == target => allow_self,
+        caller => caller.can_target(&target),
     }
-    if util::immunity_allows(Some(me.immunity()), target.immunity()) {
+}
+
+/// [`may_touch`], with why not.
+pub fn touch(ctx: &Ctx, target: Player, allow_self: bool) -> Result<(), String> {
+    if may_touch(ctx, target, allow_self) {
         Ok(())
+    } else if ctx.caller().player() == Some(target) {
+        Err(tr(ctx, "not_yourself", &[]))
     } else {
         Err(tr(ctx, "immune", &[("name", s(target.name()))]))
     }
 }
 
-/// The connected human with this SteamID.
-pub fn online(ctx: &Ctx, sid: u64) -> Option<Player> {
-    (sid != 0).then(|| ctx.players().find(|p| !p.is_bot() && p.steamid() == sid)).flatten()
-}
-
 /// Heaviest group weight of a SteamID (direct groups).
 pub fn weight_of(ctx: &Ctx, sid: u64) -> i32 {
-    util::max_weight(&ctx.user_groups(sid), &ctx.permission_groups())
+    crate::util::max_weight(&ctx.user_groups(sid), &ctx.permission_groups())
 }
 
 /// The caller may act on an offline SteamID: their heaviest group must weigh at
 /// least as much as the target's (immunity isn't known for offline players).
 pub fn touch_offline(ctx: &Ctx, sid: u64) -> Result<(), String> {
-    if let Some(p) = online(ctx, sid) {
+    if let Some(p) = ctx.player_by_steamid(sid) {
         return touch(ctx, p, false);
     }
     let Some(me) = ctx.caller().player() else { return Ok(()) };
@@ -182,11 +181,14 @@ pub fn touch_offline(ctx: &Ctx, sid: u64) -> Result<(), String> {
 /// Resolves a command target (`@all`, `#slot`, a name, or a SteamID of a connected
 /// player). Immune players are left out for player callers.
 pub fn targets(ctx: &Ctx, pattern: &str) -> Result<Vec<Player>, String> {
-    if let Some(sid) = util::parse_steamid(pattern) {
-        return online(ctx, sid).map(|p| vec![p]).ok_or_else(|| tr(ctx, "not_online", &[("id", s(sid.to_string()))]));
+    if let Some(SteamId(sid)) = SteamId::from_text(pattern) {
+        return ctx.player_by_steamid(sid).map(|p| vec![p]).ok_or_else(|| tr(ctx, "not_online", &[("id", s(sid.to_string()))]));
     }
-    ctx.targets(pattern).map_err(|e| {
-        let key = if e.message().contains("immunity") { "target_immune" } else { "no_target" };
+    ctx.find_targets(pattern).map_err(|e| {
+        let key = match e {
+            TargetError::Immune => "target_immune",
+            TargetError::NoMatch => "no_target",
+        };
         tr(ctx, key, &[("target", s(pattern))])
     })
 }
@@ -202,7 +204,6 @@ pub fn one_target(ctx: &Ctx, pattern: &str) -> Result<Player, String> {
 // ---------------------------------------------------------------------------
 
 pub fn slay(ctx: &Ctx, p: Player) -> Done {
-    need(ctx, "admin.slay")?;
     touch(ctx, p, true)?;
     if !p.is_alive() {
         return Err(tr(ctx, "not_alive", &[("name", s(p.name()))]));
@@ -214,9 +215,8 @@ pub fn slay(ctx: &Ctx, p: Player) -> Done {
 }
 
 pub fn respawn(ctx: &Ctx, p: Player) -> Done {
-    need(ctx, "admin.respawn")?;
     touch(ctx, p, true)?;
-    if !matches!(p.team(), Team::Terrorist | Team::CounterTerrorist) {
+    if !p.team().is_playing() {
         return Err(tr(ctx, "respawn_team", &[("name", s(p.name()))]));
     }
     if !p.controller().is_some_and(|c| c.respawn()) {
@@ -236,17 +236,7 @@ pub fn team_key(t: Team) -> &'static str {
     }
 }
 
-pub fn parse_team(s: &str) -> Option<Team> {
-    match s.to_ascii_lowercase().as_str() {
-        "ct" | "3" | "counter" | "counterterrorist" | "counter-terrorist" => Some(Team::CounterTerrorist),
-        "t" | "2" | "tr" | "terrorist" | "terrorists" => Some(Team::Terrorist),
-        "spec" | "1" | "s" | "spectator" | "spectators" | "specs" => Some(Team::Spectator),
-        _ => None,
-    }
-}
-
 pub fn set_team(ctx: &Ctx, p: Player, team: Team) -> Done {
-    need(ctx, "admin.team")?;
     touch(ctx, p, true)?;
     let Some(c) = p.controller() else { return Err(tr(ctx, "failed", &[])) };
     let from = p.team();
@@ -255,7 +245,7 @@ pub fn set_team(ctx: &Ctx, p: Player, team: Team) -> Done {
     }
     // Alive players keep their life when swapped between CT and T; everything else
     // goes through the normal team change (as the game does).
-    let ok = if team != Team::Spectator && p.is_alive() && matches!(from, Team::Terrorist | Team::CounterTerrorist) { c.switch_team(team) } else { c.change_team(team) };
+    let ok = if team != Team::Spectator && p.is_alive() && from.is_playing() { c.switch_team(team) } else { c.change_team(team) };
     if !ok {
         return Err(tr(ctx, "failed", &[]));
     }
@@ -266,7 +256,6 @@ pub fn set_team(ctx: &Ctx, p: Player, team: Team) -> Done {
 }
 
 pub fn kick(ctx: &Ctx, p: Player, reason: &str) -> Done {
-    need(ctx, "admin.kick")?;
     touch(ctx, p, false)?;
     let name = p.name();
     LogEntry::new(ctx, "kick").target(p).reason(reason).write(ctx);
@@ -291,7 +280,7 @@ pub enum Subject {
 /// Bans, mutes or gags a player for `dur` seconds (`None` = permanent).
 pub fn punish(ctx: &Ctx, kind: Kind, who: Subject, dur: Option<u64>, reason: &str) -> Done {
     let who = match who {
-        Subject::Offline(sid) => online(ctx, sid).map(Subject::Online).unwrap_or(who),
+        Subject::Offline(sid) => ctx.player_by_steamid(sid).map(Subject::Online).unwrap_or(who),
         o => o,
     };
     let (sid, name, player) = match who {
@@ -311,7 +300,7 @@ pub fn punish(ctx: &Ctx, kind: Kind, who: Subject, dur: Option<u64>, reason: &st
         }
     };
     let caller = ctx.caller();
-    let now = util::now();
+    let now = csrs::time::unix_now();
     let rec = Record {
         name: name.clone(),
         reason: reason.to_string(),
@@ -320,7 +309,7 @@ pub fn punish(ctx: &Ctx, kind: Kind, who: Subject, dur: Option<u64>, reason: &st
         created: now,
         expires: dur.map(|d| now.saturating_add(d)),
     };
-    store::put(ctx, kind, sid, rec.clone());
+    store::put(ctx, kind, sid, rec.clone()).map_err(|_| tr(ctx, "failed", &[]))?;
     let mut entry = LogEntry::new(ctx, kind.name()).target_sid(&name, sid).reason(reason).duration(dur);
     if player.is_none() {
         entry = entry.extra("offline");
@@ -348,14 +337,14 @@ pub fn punish(ctx: &Ctx, kind: Kind, who: Subject, dur: Option<u64>, reason: &st
 /// Lifts a ban, mute or gag.
 pub fn lift(ctx: &Ctx, kind: Kind, sid: u64) -> Done {
     need(ctx, if kind == Kind::Ban { "admin.unban" } else { kind.node() })?;
-    let Some(rec) = store::take(ctx, kind, sid) else {
+    let Some(rec) = store::take(ctx, kind, sid).map_err(|_| tr(ctx, "failed", &[]))? else {
         return Err(tr(ctx, &format!("not_{}", kind.name()), &[("id", s(sid.to_string()))]));
     };
     let action = format!("un{}", kind.name());
     LogEntry::new(ctx, &action).target_sid(&rec.name, sid).write(ctx);
-    let shown = online(ctx, sid).map(|p| p.name()).unwrap_or_else(|| label(&rec.name, sid));
+    let shown = ctx.player_by_steamid(sid).map(|p| p.name()).unwrap_or_else(|| label(&rec.name, sid));
     let args = [("admin", s(ctx.caller().name())), ("name", s(&shown))];
-    if let Some(p) = online(ctx, sid) {
+    if let Some(p) = ctx.player_by_steamid(sid) {
         if kind == Kind::Mute {
             p.set_voice_muted(false);
         }
@@ -366,7 +355,7 @@ pub fn lift(ctx: &Ctx, kind: Kind, sid: u64) -> Done {
         };
         tell(ctx, p, key, &args);
     }
-    if kind != Kind::Ban && online(ctx, sid).is_some() {
+    if kind != Kind::Ban && ctx.player_by_steamid(sid).is_some() {
         announce(ctx, &format!("did_{action}"), &args);
     }
     Ok(tr(ctx, &format!("ok_{action}"), &args[1..]))
@@ -374,15 +363,15 @@ pub fn lift(ctx: &Ctx, kind: Kind, sid: u64) -> Done {
 
 /// What a banned player sees when kicked.
 pub fn ban_message(ctx: &Ctx, p: Player, rec: &Record) -> String {
-    let left = rec.remaining(util::now());
+    let left = rec.remaining(csrs::time::unix_now());
     let key = if left.is_some() { "ban_msg" } else { "ban_msg_perm" };
     text(ctx, Some(p), key, &[("reason", A::Reason(rec.reason.clone())), ("time", A::Dur(left)), ("admin", s(&rec.admin))])
 }
 
 /// "30m left" / "permanent".
 pub fn left_text(ctx: &Ctx, reader: Option<Player>, rec: &Record) -> String {
-    match rec.remaining(util::now()) {
-        Some(secs) => ctx.t(reader, "time_left", &[("time", &util::fmt_duration(secs))]),
+    match rec.remaining(csrs::time::unix_now()) {
+        Some(secs) => ctx.t(reader, "time_left", &[("time", &csrs::time::human(secs))]),
         None => ctx.t(reader, "permanent", &[]),
     }
 }
@@ -392,11 +381,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn teams() {
-        assert_eq!(parse_team("CT"), Some(Team::CounterTerrorist));
-        assert_eq!(parse_team("t"), Some(Team::Terrorist));
-        assert_eq!(parse_team("spec"), Some(Team::Spectator));
-        assert_eq!(parse_team("x"), None);
+    fn labels() {
         assert_eq!(label("", 7), "7");
         assert_eq!(label("bob", 7), "bob");
     }

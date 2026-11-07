@@ -24,7 +24,6 @@ config = { url = "my-webhook" }        # a file in secrets/ holding the URL
 | `template` | `""` | the body; empty sends the event as JSON (below) |
 | `content_type` | `application/json` | content type of a templated body |
 | `timeout` | `15` | seconds per request |
-| `types` | `["*"]` | event types (globs); usually set with `events` instead |
 
 Without a template the body is the event plus a summary:
 
