@@ -412,8 +412,8 @@ fn handle(m: ToCore) {
             crate::dispatch::broadcast(HandlerKind::NoticeCancelled, |c| c.payload = csrs_abi::Bytes::new(&payload));
         }
         ToCore::Api { id, method, path, query, body } => {
-            let (status, text) = crate::api::handle(&method, &path, query, body);
-            reply(id, status, serde_json::from_str(&text).unwrap_or(Value::String(text)));
+            let (status, body) = crate::api::handle(&method, &path, query, body);
+            reply(id, status, body);
         }
         ToCore::Check { id, what } => reply(id, 200, ev::body(&check(what))),
         ToCore::Stopping { id, grace_ms } => {
