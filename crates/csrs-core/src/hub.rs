@@ -163,6 +163,22 @@ impl HostAction {
     }
 }
 
+impl HostAction {
+    /// May a button `plugin` drew (not the host) do this? Its own actions,
+    /// groups, page and tile, and moving around the menu; never another
+    /// plugin's (the host would run it on that plugin's behalf), nor answering
+    /// the host's own forms.
+    fn may_be_drawn_by(&self, plugin: &str) -> bool {
+        use HostAction::*;
+        match self {
+            Hub | Tab(_) | Page(_) | Folder(_) | Hud | Commands | Players => true,
+            Launch { plugin: p, .. } | Plugin(p) | Group { plugin: p, .. } | Act { plugin: p, .. } => p == plugin,
+            ActSelf { .. } | GroupSelf(_) => true,
+            Player(_) | Pick { .. } | Skip | FormPick { .. } | FormType(_) | Type | Confirm | Replace | Cancel | FormPage(_) | Back => false,
+        }
+    }
+}
+
 /// A plugin's buttons that name its own action or group, as the host's.
 fn resolve_self(plugin: &str, a: HostAction) -> HostAction {
     match a {
@@ -861,6 +877,9 @@ pub fn host_click(slot: i32, plugin: &str, a: &Action) {
         Ok(h) => resolve_self(plugin, h),
         Err(e) => return crate::log::line("warn", plugin, &format!("bad button {}: {e}", a.handler)),
     };
+    if plugin != HOST && !action.may_be_drawn_by(plugin) {
+        return crate::log::line("warn", plugin, &format!("button {} refused: a plugin's button may only run its own actions, groups and tiles, or move around the menu", a.handler));
+    }
     if crate::flow::click(slot, &action) {
         return;
     }
@@ -954,6 +973,19 @@ hidden = true
         // The file written on first run parses and matches the built-in menu.
         assert_eq!(MenuConfig::parse(DEFAULT_FILE).unwrap(), MenuConfig::default());
         assert!(MenuConfig::parse("").unwrap() == MenuConfig::default());
+    }
+
+    #[test]
+    fn plugin_buttons_only_reach_their_own_plugin() {
+        let drawn_by = |plugin: &str, a: HostAction| resolve_self(plugin, a).may_be_drawn_by(plugin);
+        assert!(drawn_by("practice", HostAction::ActSelf { action: "spray".into(), args: Vec::new() }));
+        assert!(drawn_by("practice", HostAction::GroupSelf("nades".into())));
+        assert!(drawn_by("practice", HostAction::Hub) && drawn_by("practice", HostAction::Tab("play".into())));
+        assert!(drawn_by("practice", HostAction::Launch { plugin: "practice".into(), handler: "open".into(), payload: Vec::new() }));
+        assert!(!drawn_by("practice", HostAction::Launch { plugin: "admin".into(), handler: "ban".into(), payload: Vec::new() }), "another plugin's handler");
+        assert!(!drawn_by("practice", HostAction::Act { plugin: "admin".into(), action: "ban".into(), args: vec!["#1".into()] }));
+        assert!(!drawn_by("practice", HostAction::Group { plugin: "admin".into(), group: "players".into() }));
+        assert!(!drawn_by("practice", HostAction::Confirm), "the host's own form");
     }
 
     #[test]
