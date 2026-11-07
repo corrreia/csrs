@@ -147,6 +147,16 @@ pub mod target {
     pub const SELECTORS: [&str; 8] = [ALL, BOTS, HUMANS, ALIVE, DEAD, CT, T, ME];
     /// Before a slot number: `#3`.
     pub const SLOT: char = '#';
+
+    /// The argument naming the player in `slot`: `#3`.
+    pub fn slot(slot: impl std::fmt::Display) -> String {
+        format!("{SLOT}{slot}")
+    }
+
+    /// The slot an argument such as `#3` names.
+    pub fn parse_slot(arg: &str) -> Option<i32> {
+        arg.strip_prefix(SLOT)?.parse().ok()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -331,6 +341,14 @@ pub struct Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_arguments() {
+        assert_eq!(target::slot(3), "#3");
+        assert_eq!(target::parse_slot(&target::slot(12)), Some(12));
+        assert_eq!(target::parse_slot("3"), None);
+        assert_eq!(target::parse_slot("#x"), None);
+    }
 
     #[test]
     fn surface_before_permission() {

@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use csrs_abi::actions::{kind, ActionSpec, Outcome, View, SKIPPED_ARG, SURFACE_UI};
+use csrs_abi::actions::{kind, target, ActionSpec, Outcome, View, SKIPPED_ARG, SURFACE_UI};
 use csrs_abi::ui::*;
 
 use crate::actions::{self, chat_usage, Gate};
@@ -303,7 +303,7 @@ fn draw_players(slot: i32, page: usize) {
         w.rows.push(Row {
             title: name.clone(),
             sub: if *bot { l.t("bot") } else { sid.to_string() },
-            meta: format!("#{i}"),
+            meta: target::slot(i),
             icon: "i-player".into(),
             action: Some(HostAction::Player(*i).action()),
             ..Default::default()
@@ -331,7 +331,7 @@ fn draw_player(slot: i32, target: i32, page: usize) {
             if by_steamid && bot {
                 continue;
             }
-            let arg = if by_steamid { sid.to_string() } else { format!("#{target}") };
+            let arg = if by_steamid { sid.to_string() } else { csrs_abi::actions::target::slot(target) };
             let mut row = action_row(&plugin, s, vec![arg]);
             row.meta = String::new();
             all.push(row);
@@ -429,7 +429,7 @@ pub fn start_from_command(slot: i32, plugin: &str, action: &str, args: Vec<Strin
 
 /// A value as people read it (`#3` -> the player's name).
 fn display(value: &str) -> String {
-    if let Some(n) = value.strip_prefix('#').and_then(|s| s.parse::<usize>().ok()) {
+    if let Some(n) = target::parse_slot(value).and_then(|n| usize::try_from(n).ok()) {
         return with_core(|c| c.players.get(n).and_then(|p| p.as_ref().map(|p| p.name.clone()))).flatten().unwrap_or_else(|| value.to_string());
     }
     value.to_string()
@@ -475,18 +475,17 @@ fn step(slot: i32) {
         kind::PLAYER | kind::PLAYERS | kind::STEAMID => {
             let players: Vec<_> = online().into_iter().filter(|(_, _, bot, _)| p.kind != kind::STEAMID || !bot).collect();
             if p.kind == kind::PLAYERS {
-                use csrs_abi::actions::target;
                 for (v, name) in [(target::ALL, l.t("everyone")), (target::CT, l.t("team_ct")), (target::T, l.t("team_t")), (target::HUMANS, l.t("humans")), (target::BOTS, l.t("bots"))] {
                     w.chips.push(Tab { label: name.clone(), active: false, action: Some(pick(v, &name)) });
                 }
             }
             let (rows, page, pages) = paged(&players, page, ROWS_PER_PAGE);
             for (i, n, bot, sid) in rows {
-                let value = if p.kind == kind::STEAMID { sid.to_string() } else { format!("#{i}") };
+                let value = if p.kind == kind::STEAMID { sid.to_string() } else { target::slot(i) };
                 w.rows.push(Row {
                     title: n.clone(),
                     sub: if *bot { l.t("bot") } else { sid.to_string() },
-                    meta: format!("#{i}"),
+                    meta: target::slot(i),
                     icon: "i-player".into(),
                     action: Some(pick(&value, n)),
                     ..Default::default()
