@@ -42,6 +42,7 @@ nade_desc = "{grey}Notas:{default} {desc}"
 nade_delete_not_found = "Não há nenhum lineup chamado {green}{name}{default} neste mapa."
 nade_not_yours = "Só {author} ou um admin pode apagar {green}{name}{default}."
 nade_deleted = "Lineup {green}{name}{default} apagado."
+nade_store_unreadable = "Os lineups guardados deste mapa não se conseguem ler (outra versão do plugin guardou-os): nada foi alterado."
 
 no_throws = "Ainda não atiraste nenhuma granada."
 throw_teleport = "Granada {green}{n}/{total}{default} ({kind})."

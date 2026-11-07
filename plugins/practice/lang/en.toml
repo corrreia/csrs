@@ -42,6 +42,7 @@ nade_desc = "{grey}Notes:{default} {desc}"
 nade_delete_not_found = "There is no lineup called {green}{name}{default} on this map."
 nade_not_yours = "Only {author} or an admin can delete {green}{name}{default}."
 nade_deleted = "Lineup {green}{name}{default} deleted."
+nade_store_unreadable = "This map's saved lineups can't be read (another version of the plugin saved them): nothing was changed."
 
 no_throws = "You haven't thrown a grenade yet."
 throw_teleport = "Throw {green}{n}/{total}{default} ({kind})."
