@@ -8,7 +8,7 @@ use crate::stats::Stats;
 
 /// What a cfg file or the console does to a setting.
 fn set(t: &TestServer, name: &str, value: &str) {
-    t.set_convar(&csrs::manifest::setting_convar(&t.key(), name), value); // csrs-check: ignore
+    t.set_convar(&csrs::manifest::setting_convar(&t.key(), name), value);
 }
 
 fn kill(t: &TestServer, attacker: Player, victim: Player, headshot: bool) {

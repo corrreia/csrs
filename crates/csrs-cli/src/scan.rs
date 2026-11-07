@@ -3,7 +3,7 @@
 //! called `kick`); the server's check is the real one. A line with the
 //! comment `csrs-check: ignore` is not counted.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use csrs_build::plugin::{SourceKind, rust_files};
 
@@ -20,22 +20,33 @@ include!("../../csrs/src/gated.rs");
 /// Marks a line the check should not count (e.g. a call that is refused on purpose).
 pub const IGNORE: &str = "csrs-check: ignore";
 
-/// Code without comments, ignored lines and `#[cfg(test)]` items (tests may do anything).
-fn code_only(text: &str) -> String {
+/// Code without comments, ignored lines and `#[cfg(test)]` items (tests may
+/// do anything), and the names of the test modules it declares out of line
+/// (`#[cfg(test)] mod tests;`).
+fn code_only(text: &str) -> (String, Vec<String>) {
     let mut code: String =
         text.lines().filter(|l| !l.contains(IGNORE)).map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    let mut test_mods = Vec::new();
     while let Some(start) = code.find("#[cfg(test)]") {
+        let after = start + "#[cfg(test)]".len();
+        let Some(stop) = code[after..].find(['{', ';']).map(|i| after + i) else { break };
+        if code.as_bytes()[stop] == b';' {
+            if let Some(name) = code[after..stop].trim().strip_prefix("mod ").map(str::trim) {
+                test_mods.push(name.to_string());
+            }
+            code.replace_range(start..=stop, "");
+            continue;
+        }
         // The item after the attribute ends at its matching closing brace.
-        let Some(open) = code[start..].find('{').map(|i| start + i) else { break };
         let mut depth = 0;
         let mut end = code.len();
-        for (i, c) in code[open..].char_indices() {
+        for (i, c) in code[stop..].char_indices() {
             match c {
                 '{' => depth += 1,
                 '}' => {
                     depth -= 1;
                     if depth == 0 {
-                        end = open + i + 1;
+                        end = stop + i + 1;
                         break;
                     }
                 }
@@ -44,12 +55,33 @@ fn code_only(text: &str) -> String {
         }
         code.replace_range(start..end, "");
     }
-    code
+    (code, test_mods)
+}
+
+/// Where the modules a file declares live: next to it for a crate root or a
+/// `mod.rs`, in the folder named after it otherwise.
+fn module_dir(file: &Path) -> PathBuf {
+    let dir = file.parent().unwrap_or(Path::new(""));
+    match file.file_stem().and_then(|s| s.to_str()) {
+        Some("plugin" | "lib" | "main" | "mod") => dir.to_path_buf(),
+        Some(stem) => dir.join(stem),
+        None => dir.to_path_buf(),
+    }
 }
 
 /// Capabilities the code seems to use: (capability, an example of why).
 pub fn capabilities(path: &Path, kind: SourceKind) -> Vec<(String, String)> {
-    let code: Vec<String> = rust_files(path, kind).iter().filter_map(|f| std::fs::read_to_string(f).ok()).map(|t| code_only(&t)).collect();
+    let files: Vec<(PathBuf, String, Vec<String>)> = rust_files(path, kind)
+        .into_iter()
+        .filter_map(|f| {
+            let (code, test_mods) = code_only(&std::fs::read_to_string(&f).ok()?);
+            Some((f, code, test_mods))
+        })
+        .collect();
+    // Out-of-line test modules are tests too.
+    let tests: Vec<PathBuf> = files.iter().flat_map(|(f, _, mods)| mods.iter().map(|m| module_dir(f).join(m))).collect();
+    let is_test = |f: &Path| tests.iter().any(|t| f.with_extension("") == *t || f.starts_with(t));
+    let code: Vec<&str> = files.iter().filter(|(f, _, _)| !is_test(f)).map(|(_, c, _)| c.as_str()).collect();
     let mut out: Vec<(String, String)> = Vec::new();
     for (pattern, cap, what) in PATTERNS {
         if code.iter().any(|c| c.contains(pattern)) && !out.iter().any(|(c, _)| c == cap) {
@@ -84,5 +116,20 @@ mod tests {
         for (_, cap, _) in PATTERNS {
             assert!(csrs_abi::manifest::capability(cap).is_some(), "{cap}");
         }
+    }
+
+    /// `#[cfg(test)] mod tests;` hides neither the code after it nor anything
+    /// else; the test file it names is not scanned.
+    #[test]
+    fn out_of_line_test_modules() {
+        let dir = std::env::temp_dir().join(format!("csrs-scan-mods-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("game")).unwrap();
+        std::fs::write(dir.join("plugin.rs"), "mod game;\n#[cfg(test)]\nmod tests;\nfn after() { e.accept_input(); }\n").unwrap();
+        std::fs::write(dir.join("tests.rs"), "fn t() { ctx.set_convar(\"x\", 1); }\n").unwrap();
+        std::fs::write(dir.join("game.rs"), "#[cfg(test)] mod checks;\nfn kick(p: Player) { p.kick(\"x\"); }\n").unwrap();
+        std::fs::write(dir.join("game/checks.rs"), "fn t() { ctx.server_command(\"x\"); }\n").unwrap();
+        let caps: Vec<String> = capabilities(&dir, SourceKind::Folder).into_iter().map(|(c, _)| c).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(caps, ["kick", "entities"]);
     }
 }
