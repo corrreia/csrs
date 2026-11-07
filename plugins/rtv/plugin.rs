@@ -143,7 +143,7 @@ impl Default for Settings {
             extend_rounds: 6,
             change_delay_secs: 7,
             tile_lit_missing: 2,
-            maps: ["de_ancient", "de_anubis", "de_dust2", "de_inferno", "de_mirage", "de_nuke", "de_train", "de_overpass", "de_vertigo", "cs_office", "cs_italy"].map(PoolEntry::new).to_vec(),
+            maps: maps::DEFAULT_POOL.map(PoolEntry::new).to_vec(),
             map_list_hide: maps::DEFAULT_HIDE.map(String::from).to_vec(),
         }
     }
@@ -151,13 +151,6 @@ impl Default for Settings {
 
 pub fn cfg(ctx: &Ctx) -> Settings {
     ctx.config_or_default()
-}
-
-fn out(r: Result<String, String>) -> Outcome {
-    match r {
-        Ok(m) => Outcome::ok(m),
-        Err(e) => Outcome::err(format!("{{red}}{e}")),
-    }
 }
 
 #[on_load]
@@ -200,20 +193,20 @@ fn on_leave(ctx: &mut Ctx, p: Player) {
 /// Rock the vote: ask for a vote to change the map.
 #[action(permission = "rtv.use", title = "Rock the vote", image = "i-votechangelevel", player_only, aliases = "rockthevote", order = 1)]
 fn rtv(ctx: &mut Ctx) -> Outcome {
-    let Some(p) = ctx.caller().player() else { return Outcome::err("") };
-    out(flow::rtv(ctx, p))
+    let p = ctx.caller().player_only();
+    Outcome::from(flow::rtv(ctx, p))
 }
 
 /// Nominate a map for the next vote (without a map: the list of maps).
 #[action(permission = "rtv.nominate", title = "Nominate a map", image = "i-bookmark_filled", player_only, order = 2)]
 fn nominate(ctx: &mut Ctx, #[param(title = "Map")] map: Option<Rest>) -> Outcome {
-    let Some(p) = ctx.caller().player() else { return Outcome::err("") };
+    let p = ctx.caller().player_only();
     match map.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-        Some(m) => out(flow::nominate(ctx, p, m)),
+        Some(m) => Outcome::from(flow::nominate(ctx, p, m)),
         None => {
             let cfg = cfg(ctx);
             if let Some(k) = flow::nominate_closed(ctx, &cfg, &flow::state(ctx)) {
-                return out(Err(ctx.t(Some(p), k, &[])));
+                return Outcome::err(ctx.t(Some(p), k, &[]));
             }
             window::show_nominate(ctx, p, 0);
             Outcome::ok("")
@@ -224,11 +217,11 @@ fn nominate(ctx: &mut Ctx, #[param(title = "Map")] map: Option<Rest>) -> Outcome
 /// Vote in the running map vote (without an option: show the vote again).
 #[action(permission = "rtv.vote", title = "Vote", image = "i-vote_check", player_only, when = "vote_running", order = 3)]
 fn votemap(ctx: &mut Ctx, #[param(title = "Option", choices_from = "crate::vote_choices")] option: Option<u32>) -> Outcome {
-    let Some(p) = ctx.caller().player() else { return Outcome::err("") };
+    let p = ctx.caller().player_only();
     match option {
-        Some(n) if n >= 1 => out(vote::cast(ctx, p, n as usize - 1)),
-        Some(_) => out(Err(ctx.t(Some(p), "vote_bad_option", &[("n", &vote::MAX_OPTIONS.to_string())]))),
-        None => out(vote::reopen(ctx, p).map(|_| String::new())),
+        Some(n) if n >= 1 => Outcome::from(vote::cast(ctx, p, n as usize - 1)),
+        Some(_) => Outcome::err(ctx.t(Some(p), "vote_bad_option", &[("n", &vote::MAX_OPTIONS.to_string())])),
+        None => Outcome::from(vote::reopen(ctx, p).map(|_| String::new())),
     }
 }
 
@@ -238,13 +231,13 @@ fn forcertv(ctx: &mut Ctx) -> Outcome {
     let cfg = cfg(ctx);
     let reader = ctx.caller().player();
     if let Some(k) = flow::blocked(ctx, &cfg) {
-        return out(Err(ctx.t(reader, k, &[])));
+        return Outcome::err(ctx.t(reader, k, &[]));
     }
     let st = flow::state(ctx);
     if st.changing || st.pending.is_some() {
-        return out(Err(ctx.t(reader, "err_changing", &[])));
+        return Outcome::err(ctx.t(reader, "err_changing", &[]));
     }
-    out(flow::start_rtv_vote(ctx, &ctx.caller().name()).map(|_| ctx.t(reader, "ok_forced", &[])))
+    Outcome::from(flow::start_rtv_vote(ctx, &ctx.caller().name()).map(|_| ctx.t(reader, "ok_forced", &[])))
 }
 
 /// Stop the running map vote.
@@ -252,10 +245,10 @@ fn forcertv(ctx: &mut Ctx) -> Outcome {
 fn cancelrtv(ctx: &mut Ctx) -> Outcome {
     let reader = ctx.caller().player();
     if !vote::cancel(ctx, None) {
-        return out(Err(ctx.t(reader, "vote_none", &[])));
+        return Outcome::err(ctx.t(reader, "vote_none", &[]));
     }
     ctx.announce("vote_cancelled", &[("name", &ctx.caller().name())]);
-    out(Ok(ctx.t(reader, "ok_cancelled", &[])))
+    Outcome::ok(ctx.t(reader, "ok_cancelled", &[]))
 }
 
 /// The next map, and the maps nominated for the next vote.

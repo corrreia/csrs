@@ -313,7 +313,7 @@ own a player's window while another shows the info panel.
 | | |
 |---|---|
 | `Overlay` | blocks outside the window, placed anywhere (scoreboards, timers, side menus) |
-| `Window` | tabs, filter chips, text, blocks (your own layout, Tailwind classes), picture tiles (maps/weapons), list rows with buttons, a button grid, pager, footer; accent, position, width |
+| `Window` | tabs, filter chips, text, blocks (your own layout, Tailwind classes), picture tiles (maps/weapons), list rows with buttons, a button grid, pager (`paged(page, pages, to)` with `ui::page`), footer; accent, position, width |
 | `Status` | strip at the top: badge, 4 segments, hint |
 | `Info` | side panel: key/value lines and a progress bar |
 | `Toast` | stacked notifications (bottom right) |
@@ -508,7 +508,9 @@ replace another running mode opens its form, which asks first:
 message as a toast titled with the action (`action::title(ctx, p, "name")`),
 and true when the window should close (the action worked and is `close`).
 In a `player_only` action, `ctx.caller().player_only()` is the player (csrs
-refuses the console before it runs). What actions say about bad arguments
+refuses the console before it runs). `action::spec(ctx, "name")` is an
+action as declared and `action::allowed(ctx, "name")` whether the caller may
+run it, for a view's buttons. What actions say about bad arguments
 (`'x' is not a number`, `missing <target>`) is the SDK's text in the
 caller's language.
 Translations: `action.<name>`, `action.<name>.summary`, `action.<name>.confirm`,
@@ -691,7 +693,8 @@ Plugin ConVars are removed on unload and keep their value across hot reloads.
 
 ### Game access
 
-`ctx.players()`, `ctx.targets("@ct" | "@all" | "#3" | "name")` (respects
+`ctx.players()`, `ctx.player_by_steamid(id)`, `ctx.chat_triggers()` (the
+server's `!` and `/`), `ctx.targets("@ct" | "@all" | "#3" | "name")` (respects
 immunity; `ctx.find_targets` says why nobody was found: `TargetError::NoMatch`
 or `Immune`), `Player` (name, steamid, team, side, health, pawn, print_chat/center/alert/
 center_html/console, kick, client_command, language, give_item,
@@ -707,7 +710,7 @@ change_team, switch_team, respawn), entities (`ctx.create_entity`,
 `Controller::player()` / `Pawn::player()` give the player behind an entity.
 `Team` is the game's team (`Team::parse` reads what people type, `is_playing`
 is T or CT) and `Side` one of the two playing sides (`Side::parse`,
-`p.side()`). `Vector` has `distance`, `horizontal` and `+ - *`.
+`p.side()`, `side::score(ctx, side)`). `Vector` has `distance`, `horizontal` and `+ - *`.
 
 Signatures and offsets a plugin needs for itself go in `gamedata.json` in
 its folder (the same format as csrs's `gamedata/gamedata.json`), read with
@@ -749,10 +752,10 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 | `csrs::timer` | timed movement modes: zones from map triggers and buttons or drawn boxes, runs in ticks with stages and checkpoints, records per map, track and style, time formatting, speeds and jump stats; `timer::course`: the current map's zones, records and box tracker in one cached `Course`, a finished run submitted (`Course::submit`), announced (`announce_or_tell`) and published (`publish_record`, `<plugin>.record`), and each player's HUD switch (`hud_on`) |
 | `csrs::grenades` | throwing a grenade from code through the game's projectile factories (signatures in the core's gamedata, checked with every CS2 update), working out a throw from where someone looks, reading a real throw back |
 | `csrs::glob` | name patterns (`*`, `#` numbers, any case) for hidden maps and zone entity names |
-| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures), finding a typed name or Workshop link, the running map, how to change to one, recently played maps, a map's grid tile (`Map::tile`), a mode's maps by prefix (`has_prefix`: `surf_`, `kz_`) |
+| `csrs::maps` | the maps a server can load (installed and downloaded Workshop maps, with titles and pictures; `label`: the title in a reader's language), finding a typed name or Workshop link, the running map, changing to one (`announce_change`: the chat line and banner, then the plugin's handler calls `change_to`), `DEFAULT_POOL`, recently played maps, a map's grid tile (`Map::tile`), a mode's maps by prefix (`has_prefix`: `surf_`, `kz_`) |
 | `csrs::rng` | a seedable random generator, so tests are deterministic |
 | `csrs::time` | wall-clock time: `unix_now`, the server's local time, `utc`, and lengths for people (`human`: `2d 3h`) |
-| `csrs::vote` | a vote on screen, drawn and counted the same everywhere: a `Ballot` (votes of the humans still connected, game-time clock, the once-a-second tick the plugin names), a `Card` per player (the plugin's texts; the UI kit prompt with live counts and percentages, a chat menu without the kit), `tally` / `percent` and `decide` (ties: runoff, random, first). The server's map vote is rtv's (below); this is how rtv and admin's fallback draw theirs |
+| `csrs::vote` | a vote on screen, drawn and counted the same everywhere: a `Ballot` (votes of the humans still connected, game-time clock, the once-a-second tick the plugin names), a `Card` per player (the plugin's texts; the UI kit prompt with live counts and percentages, a chat menu without the kit), `tally` / `percent` and `decide` (ties: runoff, random, first), and the lifecycle every vote has: `announce_open`, `Ballot::over` (time up, or everyone voted after a minimum time), `close_and_count` (a `Tally`), `announce_result` (a chat line and a banner). The server's map vote is rtv's (below); this is how rtv and admin's fallback run theirs |
 
 State that several plugins share lives in a plugin instead, which the others
 depend on and call: `ranks` (player points, ratings, `duel`, `top`), `rtv`

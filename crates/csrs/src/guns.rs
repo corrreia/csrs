@@ -735,12 +735,7 @@ fn picker(ctx: &Ctx, p: Player, g: &Guns, v: &View, prefs: &Prefs, side: Side, s
         }
         w = w.blocks("gap-3", row);
     }
-    if pages > 1 {
-        let prev = (page > 0).then(|| act(g, Click::Page(page - 1)));
-        let next = (page + 1 < pages).then(|| act(g, Click::Page(page + 1)));
-        w = w.pager(format!("{} / {pages}", page + 1), prev, next);
-    }
-    w
+    w.paged(page, pages, |n| act(g, Click::Page(n)))
 }
 
 /// The chat menus: a side's round types, a round's choices, a list.

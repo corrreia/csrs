@@ -2106,6 +2106,26 @@ mod helper_tests {
         assert_eq!(t.console("test_count_to x"), ["<n>: 'x' is not a number"], "English for the console");
     }
 
+    /// A vote is over when its time is up, or once everyone voted and it was
+    /// open its minimum time (unless it runs its full time).
+    #[test]
+    fn votes_end_when_everyone_voted() {
+        use crate::vote::Ballot;
+        let t = TestServer::start();
+        let (a, b) = (t.player("A"), t.player("B"));
+        let now = t.run(|ctx| ctx.curtime());
+        let mut ballot = Ballot { options: 2, started: now, ends: now + 20.0, ..Default::default() };
+        ballot.cast(a, 0);
+        assert!(!t.run(|ctx| ballot.over(ctx, 5, false)), "B hasn't voted");
+        ballot.cast(b, 1);
+        assert!(!t.run(|ctx| ballot.over(ctx, 5, false)), "not open 5 s yet");
+        t.advance(5.1);
+        assert!(t.run(|ctx| ballot.over(ctx, 5, false)));
+        assert!(!t.run(|ctx| ballot.over(ctx, 5, true)), "full time");
+        t.advance(15.0);
+        assert!(t.run(|ctx| ballot.over(ctx, 5, true)));
+    }
+
     #[crate::command("run_in_place")]
     fn run_in_place(ctx: &mut crate::Ctx, args: crate::Args) -> crate::CmdResult {
         let out = crate::action::run_action(ctx, args.req(0, "action")?, &[]);

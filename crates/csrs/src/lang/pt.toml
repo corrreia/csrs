@@ -1,4 +1,4 @@
-# Os textos do próprio SDK: o menu de armas (csrs::guns), os tipos de ronda
+# Os textos do próprio SDK: o menu de armas (csrs::guns), as mudanças de mapa (csrs::maps), os tipos de ronda
 # (weapons::alloc::RoundType::key), o que uma ação diz dos argumentos e as
 # recusas (csrs::action) e os padrões de alvos (Ctx::targets). As palavras que
 # o core também diz estão em csrs_abi::lang::SHARED. O lang/pt.toml de um
@@ -23,6 +23,11 @@ action_arg_no_steamid = "{name} não tem SteamID (bot?)"
 # Padrões de alvos (Ctx::targets)
 targets_no_match = "nenhum jogador corresponde a '{pattern}'"
 targets_immune = "não podes escolher '{pattern}' (imunidade)"
+
+# Mapas (csrs::maps)
+map_workshop = "Mapa da Workshop {id}"
+map_changing = "A mudar o mapa para {green}{map}{default} daqui a {secs}s."
+map_changing_title = "A mudar de mapa"
 
 # Tipos de ronda
 round_pistol = "Ronda de pistolas"

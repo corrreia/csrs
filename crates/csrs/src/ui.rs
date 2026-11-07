@@ -738,6 +738,15 @@ impl Window {
         self.0.pager = Some(Pager { label: label.into(), prev, next });
         self
     }
+    /// The pager of page `page` of `pages` (0-based, as [`page`] gives them):
+    /// "2 / 5", `to(n)` opens page `n`; nothing with one page.
+    pub fn paged(self, page: usize, pages: usize, to: impl Fn(usize) -> Action) -> Window {
+        if pages <= 1 {
+            return self;
+        }
+        let (prev, next) = ((page > 0).then(|| to(page - 1)), (page + 1 < pages).then(|| to(page + 1)));
+        self.pager(format!("{} / {pages}", page + 1), prev, next)
+    }
     pub fn footer(mut self, s: impl Into<String>) -> Window {
         self.0.footer = s.into();
         self
@@ -1160,6 +1169,17 @@ pub fn __encode_entries(entries: Vec<MenuEntry>) -> Vec<spec::MenuEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pagers() {
+        let page = |n: usize| act("page", &n);
+        assert!(Window::new("Maps").paged(0, 1, page).0.pager.is_none(), "one page: no pager");
+        let p = Window::new("Maps").paged(1, 3, page).0.pager.unwrap();
+        assert_eq!(p.label, "2 / 3");
+        assert!(p.prev.is_some() && p.next.is_some());
+        let last = Window::new("Maps").paged(2, 3, page).0.pager.unwrap();
+        assert!(last.prev.is_some() && last.next.is_none());
+    }
 
     #[test]
     fn builders_fill_the_spec() {

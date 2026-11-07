@@ -35,6 +35,8 @@ pub struct Config {
     pub announcement_secs: u32,
     /// Map vote length in seconds.
     pub vote_secs: u32,
+    /// Seconds a map vote stays open at least before it ends because everyone voted.
+    pub vote_min_secs: u32,
     /// Add a "keep the current map" option to map votes between several maps.
     pub vote_keep_option: bool,
     /// Actions kept in the audit log shown in the admin window.
@@ -63,24 +65,11 @@ impl Default for Config {
             disruptive_action_delay_secs: 5,
             announcement_secs: 6,
             vote_secs: 25,
+            vote_min_secs: 5,
             vote_keep_option: true,
             log_size: 200,
             log_file: true,
-            maps: [
-                "de_ancient",
-                "de_anubis",
-                "de_dust2",
-                "de_inferno",
-                "de_mirage",
-                "de_nuke",
-                "de_train",
-                "de_overpass",
-                "de_vertigo",
-                "cs_office",
-                "cs_italy",
-            ]
-            .map(PoolEntry::new)
-            .to_vec(),
+            maps: maps::DEFAULT_POOL.map(PoolEntry::new).to_vec(),
             map_list_hide: maps::DEFAULT_HIDE.map(String::from).to_vec(),
         }
     }

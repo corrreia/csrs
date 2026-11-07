@@ -73,8 +73,6 @@ you_are_gagged = "{red}You are gagged{default} ({time}): {reason}. Chat commands
 
 # --- maps and votes ---
 unknown_map = "Unknown map '{map}' (not in the pool and not installed)."
-workshop_map = "Workshop {id}"
-changing_map = "Changing map to {green}{map}{default} in {secs}s..."
 ok_map = "Changing map to {map}."
 vote_keep = "Keep the current map"
 vote_yes = "Yes, change to {map}"
@@ -194,7 +192,6 @@ ui_status_gagged = "Gagged ({time}) by {admin}: {reason}"
 ui_no_group_defs = "No permission groups are defined (configs/permissions.toml)."
 ui_log_empty = "No admin actions yet."
 ui_ago = "{time} ago"
-ui_changing_map = "CHANGING MAP"
 ui_vote_question = "Map vote · {secs}s"
 ui_vote_footer = "Click an option, or type !vote <number>"
 ui_vote_footer_voted = "Thanks! Change your vote with !vote <number>"

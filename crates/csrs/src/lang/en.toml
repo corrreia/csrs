@@ -1,4 +1,4 @@
-# The SDK's own texts: the guns menu (csrs::guns), round types
+# The SDK's own texts: the guns menu (csrs::guns), map changes (csrs::maps), round types
 # (weapons::alloc::RoundType::key), what an action says about its arguments
 # and refusals (csrs::action) and target patterns (Ctx::targets). The words
 # the core says too (an action refused, a mode in the way) are in
@@ -23,6 +23,11 @@ action_arg_no_steamid = "{name} has no SteamID (bot?)"
 # Target patterns (Ctx::targets)
 targets_no_match = "no player matches '{pattern}'"
 targets_immune = "you can't target '{pattern}' (immunity)"
+
+# Maps (csrs::maps)
+map_workshop = "Workshop map {id}"
+map_changing = "Changing the map to {green}{map}{default} in {secs}s."
+map_changing_title = "Changing map"
 
 # Round types
 round_pistol = "Pistol round"
