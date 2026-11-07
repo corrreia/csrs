@@ -58,6 +58,8 @@ pub struct Plugin {
     pub author: String,
     pub description: String,
     pub source: PathBuf,
+    /// Installed as a compiled library rather than source the server builds.
+    pub binary: bool,
     pub lib_path: PathBuf,
     handle: *mut c_void,
     pub handlers: Vec<Handler>,
@@ -75,6 +77,8 @@ pub struct Plugin {
 pub struct Blocked {
     pub lib: PathBuf,
     pub source: PathBuf,
+    /// As [`Plugin::binary`].
+    pub binary: bool,
     pub manifest: Manifest,
     pub reason: String,
     /// Only waiting for dependencies that are still compiling or loading.
@@ -195,8 +199,8 @@ pub fn reserved(key: &str) -> Option<&'static str> {
     }
 }
 
-/// Can plugin `key` with `m` load now? `console`: the console command prefix (for the hints).
-pub fn resolve(p: &Plugins, key: &str, m: &Manifest, console: &str) -> Result<(), Block> {
+/// Can plugin `key` with `m` load now? `config` names the commands in the hints.
+pub fn resolve(p: &Plugins, key: &str, m: &Manifest, config: &state::Config) -> Result<(), Block> {
     if let Some(what) = reserved(key) {
         return Err(block(format!("its name '{key}' is {what}: rename the plugin")));
     }
@@ -227,10 +231,11 @@ pub fn resolve(p: &Plugins, key: &str, m: &Manifest, console: &str) -> Result<()
             continue;
         }
         let id = &d.id;
+        let plugins = config.console_command("plugins");
         return Err(block(match state {
             Some(Lifecycle::Blocked(b)) => format!("requires '{id}', which is not loaded: {}", b.reason),
-            Some(Lifecycle::Failed(_)) => format!("requires '{id}', which failed to load (see: {console}plugins errors {id})"),
-            Some(Lifecycle::Unloaded) => format!("requires '{id}', which was unloaded (load it with: {console}plugins load {id})"),
+            Some(Lifecycle::Failed(_)) => format!("requires '{id}', which failed to load (see: {plugins} errors {id})"),
+            Some(Lifecycle::Unloaded) => format!("requires '{id}', which was unloaded (load it with: {plugins} load {id})"),
             _ => format!("requires the plugin '{id}' ({}), which is not installed: add it to plugins/", d.req_text),
         }));
     }
@@ -254,7 +259,7 @@ pub fn retry_blocked() {
             for k in keys {
                 let outcome = {
                     let b = core.plugins.blocked(&k).unwrap();
-                    resolve(&core.plugins, &k, &b.manifest, &core.config.command_prefix)
+                    resolve(&core.plugins, &k, &b.manifest, &core.config)
                 };
                 let Some(Lifecycle::Blocked(b)) = core.plugins.states.get_mut(&k) else { continue };
                 match outcome {
@@ -311,6 +316,7 @@ pub fn unload_with_dependents(key: &str) {
             core.plugins.get(&d).map(|p| Blocked {
                 lib: p.origin.clone(),
                 source: p.source.clone(),
+                binary: p.binary,
                 manifest: p.manifest.clone(),
                 reason: format!("requires '{key}', which was removed"),
                 waiting: false,
@@ -354,9 +360,9 @@ pub fn error_summary(e: &str) -> String {
     line.trim().chars().take(300).collect()
 }
 
-fn manifest_status(p: &Plugins, key: &str, m: &Manifest, source: &Path) -> PluginStatus {
+fn manifest_status(p: &Plugins, key: &str, m: &Manifest, binary: bool) -> PluginStatus {
     PluginStatus {
-        binary: is_binary(source),
+        binary,
         sdk: m.build.sdk.clone(),
         api: m.build.api,
         rustc: m.build.rustc.clone(),
@@ -387,7 +393,7 @@ fn manifest_status(p: &Plugins, key: &str, m: &Manifest, source: &Path) -> Plugi
 pub fn statuses(p: &Plugins) -> Vec<PluginStatus> {
     let mut out: std::collections::BTreeMap<String, PluginStatus> = Default::default();
     for pl in &p.loaded {
-        let mut st = manifest_status(p, &pl.key, &pl.manifest, &pl.source);
+        let mut st = manifest_status(p, &pl.key, &pl.manifest, pl.binary);
         st.name = pl.name.clone();
         st.version = pl.version.clone();
         if st.authors.is_empty() {
@@ -412,7 +418,7 @@ pub fn statuses(p: &Plugins) -> Vec<PluginStatus> {
             Lifecycle::Blocked(b) => PluginStatus {
                 state: if b.waiting { mf::STATE_WAITING } else { mf::STATE_BLOCKED }.into(),
                 reason: b.reason.clone(),
-                ..manifest_status(p, k, &b.manifest, &b.source)
+                ..manifest_status(p, k, &b.manifest, b.binary)
             },
             Lifecycle::Compiling => plain(mf::STATE_COMPILING, ""),
             Lifecycle::Failed(e) => plain(mf::STATE_ERROR, &error_summary(e)),
@@ -460,7 +466,14 @@ pub fn failed(key: &str, error: &str) {
 /// Not loaded for a reason the supervisor gave (quarantine, safe mode).
 pub fn mark_blocked(key: &str, source: &str, reason: &str) {
     log::warn(&format!("plugin '{key}' not loaded: {reason}"));
-    with_core(|core| core.plugins.set(key, Lifecycle::Blocked(Blocked { lib: PathBuf::new(), source: PathBuf::from(source), manifest: Manifest::default(), reason: reason.to_string(), waiting: false })));
+    with_core(|core| core.plugins.set(key, Lifecycle::Blocked(Blocked {
+            lib: PathBuf::new(),
+            source: PathBuf::from(source),
+            binary: is_binary(Path::new(source)),
+            manifest: Manifest::default(),
+            reason: reason.to_string(),
+            waiting: false,
+        })));
 }
 
 /// The source is gone: unload it (and what needs it).
@@ -518,7 +531,7 @@ fn read_manifest(handle: *mut c_void, key: &str) -> Result<Manifest, String> {
 }
 
 /// Installed as a compiled library rather than source the server builds.
-pub fn is_binary(source: &Path) -> bool {
+fn is_binary(source: &Path) -> bool {
     let key = csrs_build::plugin::plugin_key(source).unwrap_or_default();
     csrs_build::plugin::source_kind(source, &key).is_some_and(SourceKind::is_prebuilt)
 }
@@ -559,7 +572,7 @@ fn open(key: &str, lib: &Path) -> Result<Opened, OpenError> {
     };
     // Dependencies are checked before any of the plugin's code runs.
     let manifest = read_manifest(handle, key).inspect_err(|_| close())?;
-    if let Some(Err(b)) = with_core(|core| resolve(&core.plugins, key, &manifest, &core.config.command_prefix)) {
+    if let Some(Err(b)) = with_core(|core| resolve(&core.plugins, key, &manifest, &core.config)) {
         close();
         return Err(OpenError::Blocked(b, manifest));
     }
@@ -574,7 +587,7 @@ fn open(key: &str, lib: &Path) -> Result<Opened, OpenError> {
     Ok(Opened { handle, lib_path, desc, id, manifest, api })
 }
 
-fn build_plugin(key: &str, source: &Path, origin: &Path, o: Opened) -> Plugin {
+fn build_plugin(key: &str, source: &Path, binary: bool, origin: &Path, o: Opened) -> Plugin {
     let d = unsafe { &*o.desc };
     let s = |x: Str| unsafe { x.as_str() }.to_string();
     let handlers = (0..d.handler_count)
@@ -610,6 +623,7 @@ fn build_plugin(key: &str, source: &Path, origin: &Path, o: Opened) -> Plugin {
         author: s(d.author),
         description: s(d.description),
         source: source.to_path_buf(),
+        binary,
         lib_path: o.lib_path.clone(),
         handle: o.handle,
         handlers,
@@ -629,6 +643,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
             core.plugins.set(key, Lifecycle::Found);
         }
     });
+    let binary = is_binary(source);
     let opened = match open(key, lib) {
         Ok(o) => o,
         Err(OpenError::Failed(e)) => {
@@ -647,13 +662,13 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
                 log::error(&format!("plugin '{key}' not loaded: {}{note}", b.reason));
             }
             with_core(|core| {
-                core.plugins.set(key, Lifecycle::Blocked(Blocked { lib: lib.to_path_buf(), source: source.to_path_buf(), manifest, reason: b.reason.clone(), waiting: b.waiting }));
+                core.plugins.set(key, Lifecycle::Blocked(Blocked { lib: lib.to_path_buf(), source: source.to_path_buf(), binary, manifest, reason: b.reason.clone(), waiting: b.waiting }));
             });
             retry_blocked();
             return Err(b.reason);
         }
     };
-    let mut plugin = build_plugin(key, source, lib, opened);
+    let mut plugin = build_plugin(key, source, binary, lib, opened);
     let mut refused = Vec::new();
     if !plugin.manifest.allows(CAP_HOOKS) {
         plugin.handlers.retain(|h| {
@@ -950,7 +965,7 @@ fn remember_for_crashes() {
             .iter()
             .map(|p| {
                 let lib = p.lib_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                format!("  {} {} ({}; SDK {}; {lib})\n", p.key, p.version, if is_binary(&p.source) { "compiled .so" } else { "source" }, if p.manifest.build.sdk.is_empty() { "?" } else { &p.manifest.build.sdk })
+                format!("  {} {} ({}; SDK {}; {lib})\n", p.key, p.version, if p.binary { "compiled .so" } else { "source" }, if p.manifest.build.sdk.is_empty() { "?" } else { &p.manifest.build.sdk })
             })
             .collect::<String>()
     })
@@ -1033,12 +1048,12 @@ pub fn unload_all() {
     }
 }
 
-/// `cr_plugins load|reload <name>`: the supervisor builds it again and sends it.
 /// Why plugins can't be (re)built here, if they can't.
 fn unsupervised() -> Result<(), String> {
     if crate::link::supervised() { Ok(()) } else { Err("plugins are loaded by the supervisor (csrs server run)".into()) }
 }
 
+/// `cr_plugins load|reload <name>`: the supervisor builds it again and sends it.
 pub fn reload_key(key: &str) -> Result<String, String> {
     unsupervised()?;
     with_core(|core| {
@@ -1087,6 +1102,7 @@ mod tests {
             author: String::new(),
             description: String::new(),
             source: PathBuf::new(),
+            binary: false,
             lib_path: PathBuf::new(),
             handle: std::ptr::null_mut(),
             handlers: Vec::new(),
@@ -1101,11 +1117,11 @@ mod tests {
     }
 
     fn waiting(p: &mut Plugins, key: &str, deps: &str) {
-        p.set(key, Lifecycle::Blocked(Blocked { lib: PathBuf::new(), source: PathBuf::new(), manifest: manifest(deps), reason: "waiting".into(), waiting: true }));
+        p.set(key, Lifecycle::Blocked(Blocked { lib: PathBuf::new(), source: PathBuf::new(), binary: false, manifest: manifest(deps), reason: "waiting".into(), waiting: true }));
     }
 
     fn check(p: &Plugins, key: &str, deps: &str) -> Result<(), (String, bool)> {
-        resolve(p, key, &manifest(deps), "cr_").map_err(|b| (b.reason, b.waiting))
+        resolve(p, key, &manifest(deps), &state::Config::default()).map_err(|b| (b.reason, b.waiting))
     }
 
     #[test]

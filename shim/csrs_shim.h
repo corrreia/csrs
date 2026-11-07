@@ -28,7 +28,8 @@ bool rs_on_dispatch_command(int slot, int argc, const char *const *argv, const c
 void rs_on_game_event(const char *name, void *event);
 // Pre-hook for every fired game event. Return true to block it.
 bool rs_on_event_pre(const char *name, void *event);
-// kind: 1 created, 2 spawned, 3 deleted.
+enum { CSRS_ENTITY_CREATED = 1, CSRS_ENTITY_SPAWNED = 2, CSRS_ENTITY_DELETED = 3 };
+// kind: CSRS_ENTITY_*.
 void rs_on_entity(int kind, void *entity);
 // Return true to block the damage.
 bool rs_on_take_damage(void *victim, void *info);
@@ -93,7 +94,8 @@ bool shim_client_authenticated(int slot);
 bool shim_print_center_html(int slot, const char *html, int duration);
 void shim_set_legacy_listener_fn(void *fn);
 
-// ConVars. type: 0 bool, 1 int, 2 float, 3 string.
+// ConVars. type: CSRS_CONVAR_* (= csrs_abi::CONVAR_*); a bool's def is "1" or "0".
+enum { CSRS_CONVAR_BOOL = 0, CSRS_CONVAR_INT = 1, CSRS_CONVAR_FLOAT = 2, CSRS_CONVAR_STRING = 3 };
 bool shim_convar_get(const char *name, char *out, size_t outlen);
 bool shim_convar_set(const char *name, const char *value);
 void *shim_convar_create(const char *name, const char *help, uint64_t flags, int type, const char *def);
@@ -159,7 +161,8 @@ bool shim_hud_set_class(void *layout, int slot, const char *panel, const char *c
 bool shim_hud_set_text(void *layout, int slot, const char *panel, const char *var, const char *value, bool set);
 int shim_hud_capture(void *layout, int slot, int set);
 bool shim_hud_reset(void *layout, int slot);
-// Names interned on the layout: 0 panel ids, 1 class names, 2 dialog variable names.
+// Names interned on the layout, which: CSRS_HUD_COUNT_*.
+enum { CSRS_HUD_COUNT_PANELS = 0, CSRS_HUD_COUNT_CLASSES = 1, CSRS_HUD_COUNT_VARS = 2 };
 int shim_hud_count(void *layout, int which);
 // After drawing: marks the layout's networked fields the shim writes as changed
 // (vfunc_index: SetStateChanged from gamedata).

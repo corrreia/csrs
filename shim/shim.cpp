@@ -96,17 +96,17 @@ public:
 	void OnEntityCreated(CEntityInstance *e) override
 	{
 		if (g_alive && e)
-			rs_on_entity(1, e);
+			rs_on_entity(CSRS_ENTITY_CREATED, e);
 	}
 	void OnEntitySpawned(CEntityInstance *e) override
 	{
 		if (g_alive && e)
-			rs_on_entity(2, e);
+			rs_on_entity(CSRS_ENTITY_SPAWNED, e);
 	}
 	void OnEntityDeleted(CEntityInstance *e) override
 	{
 		if (g_alive && e)
-			rs_on_entity(3, e);
+			rs_on_entity(CSRS_ENTITY_DELETED, e);
 	}
 };
 static CsrsEntityListener g_entityListener;
@@ -774,9 +774,9 @@ void *shim_convar_create(const char *name, const char *help, uint64_t flags, int
 	ConVarRefAbstract *ref = nullptr;
 	switch (type)
 	{
-		case 0: ref = new CConVar<bool>(n, flags, h, def && (strcmp(def, "1") == 0 || strcmp(def, "true") == 0)); break;
-		case 1: ref = new CConVar<int>(n, flags, h, def ? atoi(def) : 0); break;
-		case 2: ref = new CConVar<float>(n, flags, h, def ? (float)atof(def) : 0.0f); break;
+		case CSRS_CONVAR_BOOL: ref = new CConVar<bool>(n, flags, h, def && strcmp(def, "1") == 0); break;
+		case CSRS_CONVAR_INT: ref = new CConVar<int>(n, flags, h, def ? atoi(def) : 0); break;
+		case CSRS_CONVAR_FLOAT: ref = new CConVar<float>(n, flags, h, def ? (float)atof(def) : 0.0f); break;
 		default: ref = new CConVar<CUtlString>(n, flags, h, CUtlString(def ? def : "")); break;
 	}
 	return new CsConVar{type, ref};
@@ -790,9 +790,9 @@ void shim_convar_destroy(void *handle)
 		g_SMAPI->UnregisterConVar(g_PLAPI, cv->ref);
 	switch (cv->type)
 	{
-		case 0: delete static_cast<CConVar<bool> *>(cv->ref); break;
-		case 1: delete static_cast<CConVar<int> *>(cv->ref); break;
-		case 2: delete static_cast<CConVar<float> *>(cv->ref); break;
+		case CSRS_CONVAR_BOOL: delete static_cast<CConVar<bool> *>(cv->ref); break;
+		case CSRS_CONVAR_INT: delete static_cast<CConVar<int> *>(cv->ref); break;
+		case CSRS_CONVAR_FLOAT: delete static_cast<CConVar<float> *>(cv->ref); break;
 		default: delete static_cast<CConVar<CUtlString> *>(cv->ref); break;
 	}
 	delete cv;
@@ -1228,14 +1228,13 @@ static int HudIntern(void *layout, int32_t offset, const char *s)
 	return v->AddToTail(CUtlString(s));
 }
 
-// Names interned on the layout entity: 0 panel ids, 1 class names, 2 dialog
-// variable names (the game client keeps 1024 of each). -1 if unknown.
+// Names interned on the layout entity (the game client keeps 1024 of each). -1 if unknown.
 int shim_hud_count(void *layout, int which)
 {
 	const CsHudLayoutInfo &o = HudInfo();
-	if (!o.ok || !layout || which < 0 || which > 2)
+	if (!o.ok || !layout || which < CSRS_HUD_COUNT_PANELS || which > CSRS_HUD_COUNT_VARS)
 		return -1;
-	int32_t off = which == 0 ? o.panelIds : which == 1 ? o.classNames : o.varNames;
+	int32_t off = which == CSRS_HUD_COUNT_PANELS ? o.panelIds : which == CSRS_HUD_COUNT_CLASSES ? o.classNames : o.varNames;
 	return reinterpret_cast<CUtlVector<CUtlString> *>(static_cast<char *>(layout) + off)->Count();
 }
 

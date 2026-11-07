@@ -74,7 +74,7 @@ pub fn run(home: Home) -> Result<(), String> {
     }
     let _lock = lock(&home)?;
     util::log_init(&home.logs());
-    for log in [util::CONSOLE_LOG, util::SUPERVISOR_LOG] {
+    for log in util::LOGS {
         log.prune(&home.logs(), home.cfg.logs.keep_days);
     }
     for note in home.cfg.ignored() {

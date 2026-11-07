@@ -2,6 +2,14 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 
+/// `rs_on_entity`'s kinds (`CSRS_ENTITY_*`).
+pub const ENTITY_CREATED: i32 = 1;
+pub const ENTITY_SPAWNED: i32 = 2;
+pub const ENTITY_DELETED: i32 = 3;
+
+/// `shim_hud_count`'s `which` for class names (`CSRS_HUD_COUNT_CLASSES`).
+pub const HUD_COUNT_CLASSES: i32 = 1;
+
 unsafe extern "C" {
     pub fn shim_con_print(msg: *const c_char);
     pub fn shim_server_command(cmd: *const c_char);
@@ -167,7 +175,23 @@ mod tests {
     #[test]
     fn the_shim_spells_the_shared_values() {
         let header = include_str!("../../../shim/csrs_shim.h");
-        for (name, value) in [("CSRS_LISTEN_DEFAULT", csrs_abi::LISTEN_DEFAULT), ("CSRS_LISTEN_MUTE", csrs_abi::LISTEN_MUTE), ("CSRS_LISTEN_HEAR", csrs_abi::LISTEN_HEAR)] {
+        let shared: [(&str, i64); 13] = [
+            ("CSRS_LISTEN_DEFAULT", csrs_abi::LISTEN_DEFAULT.into()),
+            ("CSRS_LISTEN_MUTE", csrs_abi::LISTEN_MUTE.into()),
+            ("CSRS_LISTEN_HEAR", csrs_abi::LISTEN_HEAR.into()),
+            ("CSRS_CONVAR_BOOL", csrs_abi::CONVAR_BOOL.into()),
+            ("CSRS_CONVAR_INT", csrs_abi::CONVAR_INT.into()),
+            ("CSRS_CONVAR_FLOAT", csrs_abi::CONVAR_FLOAT.into()),
+            ("CSRS_CONVAR_STRING", csrs_abi::CONVAR_STRING.into()),
+            ("CSRS_ENTITY_CREATED", super::ENTITY_CREATED.into()),
+            ("CSRS_ENTITY_SPAWNED", super::ENTITY_SPAWNED.into()),
+            ("CSRS_ENTITY_DELETED", super::ENTITY_DELETED.into()),
+            ("CSRS_HUD_COUNT_CLASSES", super::HUD_COUNT_CLASSES.into()),
+            // Not used by the core, but the shim's range check depends on them.
+            ("CSRS_HUD_COUNT_PANELS", 0),
+            ("CSRS_HUD_COUNT_VARS", 2),
+        ];
+        for (name, value) in shared {
             assert!(header.contains(&format!("{name} = {value}")), "{name} in csrs_shim.h");
         }
         use csrs_ipc::layout::package::{CORE, LIBRARY};

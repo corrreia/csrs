@@ -849,7 +849,7 @@ impl Drop for TestServer {
 
 /// The plugin's config.toml in this test.
 fn config_file(s: &State) -> PathBuf {
-    s.temp.join(&s.key).join("config.toml")
+    s.temp.join(&s.key).join(csrs_abi::manifest::folder::CONFIG)
 }
 
 /// The plain settings of a config.toml as console text.
@@ -933,7 +933,7 @@ fn has_permission(slot: i32, node: &str) -> bool {
                 Err((None, e)) => panic!("csrs::testing: permission '{}': {e:?}", r.node),
             }
         }
-        let contexts = csrs_perms::Contexts::new().with("server", "main").with("map", &s.map);
+        let contexts = csrs_perms::Contexts::live("main", &s.map);
         engine.has(Some(if p.bot { 0 } else { p.steamid }), node, &contexts)
     })
 }

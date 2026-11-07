@@ -64,7 +64,7 @@ pub fn load_for_startup(paths: &Paths) -> GameData {
 /// fixes for this CS2 build; loaded on first use. None without one.
 pub fn for_plugin<'a>(core: &'a mut Core, key: &str) -> Option<&'a mut GameData> {
     if !core.plugin_gamedata.contains_key(key) {
-        let path = crate::state::paths().plugin_folder(key)?.join(csrs_build::plugin::GAMEDATA);
+        let path = crate::state::paths().plugin_folder(key)?.join(csrs_abi::manifest::folder::GAMEDATA);
         if !path.is_file() {
             return None;
         }

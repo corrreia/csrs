@@ -30,6 +30,11 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("settings", "csrs.settings", "[plugin] [save|reset]: plugin settings (crs_<plugin>_<setting>); save writes the current values to config.toml"),
 ];
 
+/// The usage text of built-in command `name`.
+fn usage_of(name: &str) -> &'static str {
+    BUILTINS.iter().find(|(n, _, _)| *n == name).map(|(_, _, usage)| *usage).unwrap_or_default()
+}
+
 /// Menu keys: `!1`..`!9`, `!0` in chat and `cr_1`..`cr_0` in the console (bindable).
 pub const MENU_KEYS: &[&str] = &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
@@ -380,7 +385,7 @@ pub fn selftest() -> (String, u32) {
     let events = with_core(|c| c.events_ready).unwrap_or(false);
     check("game event manager", events, String::new());
     // Full usermessage pipeline (allocate, parse, post) with no recipients.
-    let posted = crate::ffi::post_usermessage("TextMsg", &crate::host::encode_text_msg(3, "csrs selftest"), 0);
+    let posted = crate::ffi::post_usermessage("TextMsg", &crate::host::encode_text_msg(DEST_CHAT, "csrs selftest"), 0);
     check("usermessage TextMsg (no recipients)", posted, String::new());
     out.push_str(&format!("\n  {ok} passed, {fail} failed"));
     (out, fail)
@@ -503,7 +508,7 @@ fn cmd_plugins(args: &[String]) -> String {
             if out.is_empty() { "[csrs] no errors".into() } else { out }
         })
         .unwrap_or_default(),
-        _ => format!("[csrs] usage: plugins {}", BUILTINS[0].2),
+        _ => format!("[csrs] usage: plugins {}", usage_of("plugins")),
     }
 }
 
@@ -514,7 +519,7 @@ fn resolve_target(c: &Core, arg: &str) -> Result<(u64, String), String> {
     {
         return Ok((id, id.to_string()));
     }
-    if let Some(slot) = arg.strip_prefix('#').and_then(|s| s.parse::<i32>().ok()) {
+    if let Some(slot) = csrs_abi::actions::target::parse_slot(arg) {
         return c.player(slot).map(|p| (p.steamid, p.name.clone())).ok_or_else(|| format!("no player in slot {slot}"));
     }
     let lower = arg.to_ascii_lowercase();
@@ -526,13 +531,24 @@ fn resolve_target(c: &Core, arg: &str) -> Result<(u64, String), String> {
     }
 }
 
+/// `<node> [true|false] [key=value...] [--temp <duration>]` of `perms ... set`.
+fn node_from_args(node: &str, opts: &[&str]) -> Result<Node, String> {
+    let (value, opts) = match opts.first() {
+        Some(&"true") => (true, &opts[1..]),
+        Some(&"false") => (false, &opts[1..]),
+        _ => (true, opts),
+    };
+    let (context, expires) = parse_node_options(opts)?;
+    Node::parse(node, value, context, expires).map_err(|e| e.to_string())
+}
+
 /// Parses trailing `key=value` contexts and `--temp <seconds>`.
-fn parse_node_options(args: &[String]) -> Result<(Contexts, Option<u64>), String> {
+fn parse_node_options(args: &[&str]) -> Result<(Contexts, Option<u64>), String> {
     let mut ctx = Contexts::new();
     let mut expires = None;
     let mut i = 0;
     while i < args.len() {
-        let a = &args[i];
+        let a = args[i];
         if a == "--temp" {
             let secs = args.get(i + 1).and_then(|s| csrs_util::duration::parse(s, csrs_util::duration::SECOND).ok()).ok_or("--temp needs a duration like 3600, 30m, 2h, 7d")?;
             expires = Some(csrs_util::time::unix_secs() + secs.as_secs());
@@ -577,7 +593,7 @@ fn describe_holder(h: &csrs_perms::Holder) -> String {
 }
 
 fn cmd_perms(args: &[String]) -> String {
-    let usage = format!("[csrs] usage: perms {}", BUILTINS[1].2);
+    let usage = format!("[csrs] usage: perms {}", usage_of("perms"));
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     with_core(|c| -> String {
         match a.as_slice() {
@@ -623,17 +639,7 @@ fn cmd_perms(args: &[String]) -> String {
                         format!("[csrs] {label}: {node} = {} (via {:?})", d.value, d.source)
                     }
                     ["set", node, opts @ ..] => {
-                        let (value, opts) = match opts.first() {
-                            Some(&"true") => (true, &opts[1..]),
-                            Some(&"false") => (false, &opts[1..]),
-                            _ => (true, opts),
-                        };
-                        let opts: Vec<String> = opts.iter().map(|s| s.to_string()).collect();
-                        let (context, expires) = match parse_node_options(&opts) {
-                            Ok(x) => x,
-                            Err(e) => return format!("[csrs] {e}"),
-                        };
-                        let node = match Node::parse(node, value, context, expires) {
+                        let node = match node_from_args(node, opts) {
                             Ok(n) => n,
                             Err(e) => return format!("[csrs] {e}"),
                         };
@@ -680,17 +686,7 @@ fn cmd_perms(args: &[String]) -> String {
                         None => format!("[csrs] unknown group '{name}'"),
                     },
                     ["set", node, opts @ ..] => {
-                        let (value, opts) = match opts.first() {
-                            Some(&"true") => (true, &opts[1..]),
-                            Some(&"false") => (false, &opts[1..]),
-                            _ => (true, opts),
-                        };
-                        let opts: Vec<String> = opts.iter().map(|s| s.to_string()).collect();
-                        let (context, expires) = match parse_node_options(&opts) {
-                            Ok(x) => x,
-                            Err(e) => return format!("[csrs] {e}"),
-                        };
-                        let node = match Node::parse(node, value, context, expires) {
+                        let node = match node_from_args(node, opts) {
                             Ok(n) => n,
                             Err(e) => return format!("[csrs] {e}"),
                         };

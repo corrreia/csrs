@@ -36,6 +36,16 @@ use crate::{Bytes, Str};
 /// Optional symbol: `extern "C" fn() -> Str` returning the plugin's Cargo.toml.
 pub const MANIFEST_SYMBOL: &[u8] = b"csrs_plugin_manifest\0";
 
+/// Files the server keeps in a folder plugin's folder, next to its sources.
+pub mod folder {
+    /// Its settings.
+    pub const CONFIG: &str = "config.toml";
+    /// Its own gamedata (signatures and offsets).
+    pub const GAMEDATA: &str = "gamedata.json";
+    /// What it keeps at runtime (its store, files it writes).
+    pub const DATA: &str = "data";
+}
+
 /// Optional symbol: `extern "C" fn() -> Str` describing how the plugin was
 /// built (`Build::text`).
 pub const BUILD_SYMBOL: &[u8] = b"csrs_plugin_build\0";
@@ -218,16 +228,73 @@ impl Build {
 #[cfg(feature = "serde")]
 pub use crate::settings::{CONFIG_CHANGE_PREFIX, SECRET_MARK, SETTINGS_EXPORT, SettingSpec, looks_secret, setting_convar};
 
-/// The capabilities a plugin's Cargo.toml declares (`[package.metadata.csrs]
-/// capabilities`); `None` without a `[package.metadata.csrs]` table: such a
-/// plugin is not checked (everything allowed). As strict as the core's
-/// manifest reading, so `csrs test` refuses what the server refuses.
+/// A plugin's `[package.metadata.csrs]` table, checked as the server checks
+/// it before loading the plugin, except for the syntax of the version
+/// requirements and the capability names (`csrs_build::manifest::Manifest`
+/// checks those, `csrs check` too).
+#[cfg(feature = "serde")]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Metadata {
+    /// The csrs versions it works with, as written.
+    pub csrs: Option<String>,
+    /// As written (duplicates and unknown names included).
+    pub capabilities: Vec<String>,
+    pub dependencies: Vec<DependencySpec>,
+    /// Keys this csrs doesn't know.
+    pub unknown_keys: Vec<String>,
+}
+
+/// One entry of `[package.metadata.csrs.dependencies]`.
+#[cfg(feature = "serde")]
+#[derive(Debug, Clone, PartialEq)]
+pub struct DependencySpec {
+    /// The plugin's id (its name in plugins/).
+    pub id: String,
+    /// The version requirement as written ("*" when none).
+    pub version: String,
+    pub optional: bool,
+}
+
+#[cfg(feature = "serde")]
+impl Metadata {
+    /// Reads a parsed Cargo.toml; `None` without a `[package.metadata.csrs]`
+    /// table: such a plugin is not checked (everything allowed).
+    pub fn of(cargo_toml: &toml::Table) -> Result<Option<Metadata>, String> {
+        let Some(csrs) = cargo_toml.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("csrs")) else { return Ok(None) };
+        let csrs = csrs.as_table().ok_or("[package.metadata.csrs] must be a table")?;
+        let mut m = Metadata::default();
+        for (k, v) in csrs {
+            match k.as_str() {
+                "csrs" => m.csrs = Some(v.as_str().ok_or("metadata.csrs.csrs must be a version requirement string")?.to_string()),
+                "capabilities" => m.capabilities = capability_names(v)?,
+                "dependencies" => {
+                    let deps = v.as_table().ok_or("[package.metadata.csrs.dependencies] must be a table")?;
+                    for (id, spec) in deps {
+                        let (version, optional) = match spec {
+                            toml::Value::String(s) => (s.clone(), false),
+                            toml::Value::Table(t) => {
+                                let version = t.get("version").map(|v| v.as_str().ok_or(format!("dependency '{id}': version must be a string")));
+                                let optional = t.get("optional").map(|v| v.as_bool().ok_or(format!("dependency '{id}': optional must be true or false")));
+                                (version.transpose()?.unwrap_or("*").to_string(), optional.transpose()?.unwrap_or(false))
+                            }
+                            _ => return Err(format!("dependency '{id}' must be a version string or {{ version, optional }}")),
+                        };
+                        m.dependencies.push(DependencySpec { id: id.clone(), version, optional });
+                    }
+                }
+                other => m.unknown_keys.push(other.to_string()),
+            }
+        }
+        Ok(Some(m))
+    }
+}
+
+/// The capabilities a plugin's Cargo.toml declares; `None` without a
+/// `[package.metadata.csrs]` table (see [`Metadata::of`]).
 #[cfg(feature = "serde")]
 pub fn declared_capabilities(cargo_toml: &str) -> Result<Option<Vec<String>>, String> {
     let doc: toml::Table = toml::from_str(cargo_toml).map_err(|e| format!("invalid Cargo.toml: {e}"))?;
-    let Some(csrs) = doc.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("csrs")) else { return Ok(None) };
-    let csrs = csrs.as_table().ok_or("[package.metadata.csrs] must be a table")?;
-    Ok(Some(csrs.get("capabilities").map(capability_names).transpose()?.unwrap_or_default()))
+    Ok(Metadata::of(&doc)?.map(|m| m.capabilities))
 }
 
 /// The names in a `capabilities` value, as written.
@@ -335,5 +402,10 @@ mod tests {
         assert!(declared("[package.metadata.csrs]\ncapabilities = [\"hooks\", 1]\n").is_err());
         assert!(declared("[package.metadata.csrs]\ncapabilities = \"hooks\"\n").is_err());
         assert!(declared("[package.metadata]\ncsrs = 1\n").is_err());
+        // The rest of the table too, as the server reads it.
+        assert!(declared("[package.metadata.csrs]\ncsrs = 1\n").is_err());
+        assert!(declared("[package.metadata.csrs]\ndependencies = 1\n").is_err());
+        assert!(declared("[package.metadata.csrs.dependencies]\ny = 3\n").is_err());
+        assert!(declared("[package.metadata.csrs.dependencies]\ny = { optional = \"yes\" }\n").is_err());
     }
 }
