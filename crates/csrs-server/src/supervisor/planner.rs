@@ -87,32 +87,38 @@ impl Sup {
     }
 
     /// Plans a restart of `kind`: when `when` holds (or at `deadline`), the
-    /// server stops and starts again with `start`.
-    pub(super) fn plan(&mut self, kind: NoticeKind, when: When, deadline: Option<u64>, reason: &str, by: &str, start: StartReason) {
-        self.plan_window(kind, when, "", deadline, reason, by, start);
+    /// server stops and starts again with `start`. A stopped server starts
+    /// (or updates) right away; one busy or starting refuses (the error says why).
+    pub(super) fn plan(&mut self, kind: NoticeKind, when: When, deadline: Option<u64>, reason: &str, by: &str, start: StartReason) -> Result<(), String> {
+        self.plan_window(kind, when, "", deadline, reason, by, start)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn plan_window(&mut self, kind: NoticeKind, when: When, window: &str, deadline: Option<u64>, reason: &str, by: &str, start: StartReason) {
+    pub(super) fn plan_window(&mut self, kind: NoticeKind, when: When, window: &str, deadline: Option<u64>, reason: &str, by: &str, start: StartReason) -> Result<(), String> {
         // An update replaces a plain restart (it restarts too); otherwise the newest wins.
         if let Some(p) = &self.planned
             && p.kind == NoticeKind::Update
             && kind == NoticeKind::Restart
         {
             info!("a restart was asked for while an update is planned: the update restarts the server");
-            return;
+            return Ok(());
         }
         let p = Planned { kind, when, window: window.into(), deadline: None, reason: reason.into(), by: by.into(), start, sent: Vec::new() };
         if !matches!(self.run, Run::Running(_)) {
+            if !matches!(self.run, Run::Stopped(_) | Run::Waiting { .. }) {
+                let why = format!("the {} can't be planned now ({})", kind.as_str(), self.state_text());
+                warn!("{why}: {reason}");
+                return Err(why);
+            }
             match p.after() {
-                After::Restart(r) if matches!(self.run, Run::Stopped(_) | Run::Waiting { .. }) => {
+                After::Restart(r) => {
                     self.saved.edit().stopped = false;
                     self.start_game(r);
                 }
                 After::Update { from } => self.run_update(from),
-                _ => {}
+                After::Nothing | After::Exit => {}
             }
-            return;
+            return Ok(());
         }
         let max_hold = duration(&self.home().cfg.restart.max_hold);
         let deadline = deadline.or_else(|| if when == When::Free { max_hold.map(|d| unix_now() + d.as_secs()) } else { None });
@@ -133,6 +139,7 @@ impl Sup {
         if self.humans() > 0 && when != When::Now {
             self.send(&ToCore::Notice { notice: n });
         }
+        Ok(())
     }
 
     pub(super) fn planned_tick(&mut self) {
@@ -142,7 +149,8 @@ impl Sup {
         if !matches!(self.run, Run::Running(_)) {
             return;
         }
-        if self.proc().is_some_and(|x| x.stopping.is_some()) {
+        // A re-exec about to happen carries the plan on to the new supervisor.
+        if self.proc().is_some_and(|x| x.stopping.is_some()) || self.reexec_at.is_some() {
             return;
         }
         let now_u = unix_now();
@@ -199,8 +207,27 @@ impl Sup {
             let when = When::parse(&s.when).unwrap_or(When::Empty);
             let deadline = duration(&s.max_wait).map(|d| now_u + d.as_secs());
             if self.planned.is_none() {
-                self.plan(NoticeKind::Restart, when, deadline, &format!("scheduled restart ({})", s.at), "schedule", StartReason::Planned { why: format!("scheduled restart ({})", s.at) });
+                let _ = self.plan(NoticeKind::Restart, when, deadline, &format!("scheduled restart ({})", s.at), "schedule", StartReason::Planned { why: format!("scheduled restart ({})", s.at) });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// While SteamCMD runs, neither another update (a second SteamCMD) nor a
+    /// restart is planned, and the request hears so.
+    #[test]
+    fn nothing_is_planned_while_busy() {
+        let mut sup = Sup::for_tests("planner");
+        sup.run = Run::Busy("updating CS2".into());
+        let update = sup.plan(NoticeKind::Update, When::Now, None, "update", "admin", StartReason::Update { from: "1".into(), to: String::new() });
+        let restart = sup.plan(NoticeKind::Restart, When::Now, None, "restart", "admin", StartReason::Planned { why: "restart".into() });
+        assert_eq!(update.unwrap_err(), "the update can't be planned now (updating CS2)");
+        assert!(restart.is_err());
+        assert!(matches!(&sup.run, Run::Busy(w) if w == "updating CS2"));
+        std::fs::remove_dir_all(&sup.home().root).ok();
     }
 }

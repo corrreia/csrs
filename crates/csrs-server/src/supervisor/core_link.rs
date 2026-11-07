@@ -1,14 +1,13 @@
 //! The link to the core in the game: its messages to the supervisor.
 
 use std::os::unix::net::UnixStream;
+use std::time::Instant;
 
 use csrs_ipc::event::{self as ev, kind};
-use csrs_ipc::{FromCore, PluginBrief, PluginState, ToCore};
+use csrs_ipc::{FromCore, NoticeKind, PluginBrief, PluginState, StartReason, ToCore};
 
-use csrs_ipc::NoticeKind;
 use super::process::{CoreHello, Run, StopStep};
-use super::{Ev, Sup, now, reason_name};
-use csrs_ipc::StartReason;
+use super::{Ev, Sup};
 use crate::{info, warn};
 
 impl Sup {
@@ -78,7 +77,7 @@ impl Sup {
                 }
                 if first_ready {
                     let (map, reason, start) = match self.proc() {
-                        Some(p) => (p.game.map.clone(), reason_name(&p.game.start.reason), p.game.start.clone()),
+                        Some(p) => (p.game.map.clone(), p.game.start.reason.name().into(), p.game.start.clone()),
                         None => return,
                     };
                     let bad: Vec<&PluginBrief> = plugins.iter().filter(|p| p.state != PluginState::Loaded).collect();
@@ -108,7 +107,7 @@ impl Sup {
             FromCore::Release { id, plugin } => self.release(&id, &plugin),
             FromCore::Restart { when, reason, by } => {
                 info!("{by} asks for a restart ({}): {reason}", when.as_str());
-                self.plan(NoticeKind::Restart, when, None, &reason, &by, StartReason::Planned { why: reason.clone() });
+                let _ = self.plan(NoticeKind::Restart, when, None, &reason, &by, StartReason::Planned { why: reason.clone() });
             }
             FromCore::Reply { id, status, body } => {
                 if let Some(tx) = self.pending.remove(&id) {
@@ -121,7 +120,7 @@ impl Sup {
                         && let Some(st) = &mut p.stopping
                         && st.step == StopStep::AskCore
                     {
-                        st.deadline = Some(now());
+                        st.deadline = Some(Instant::now());
                     }
                     return;
                 }

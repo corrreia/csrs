@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use csrs_ipc::NoticeKind;
 use super::process::Run;
 use csrs_ipc::status::State;
-use super::{Ev, Job, Shared, Sup, now};
+use super::{Ev, Job, Shared, Sup};
 use crate::config::{Choice, Policy, duration};
 use crate::home::Home;
 use crate::{error, info, warn};
@@ -25,7 +25,7 @@ use csrs_util::time::unix_secs as unix_now;
 const CHECKS_TIMEOUT: Duration = Duration::from_secs(900);
 
 fn checks_deadline() -> Instant {
-    now() + CHECKS_TIMEOUT
+    Instant::now() + CHECKS_TIMEOUT
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,12 +121,12 @@ impl Sup {
         let deadline = duration(&u.max_wait).map(|d| unix_now() + d.as_secs());
         let reason = format!("CS2 update {from} -> {to}");
         let start = StartReason::Update { from, to: String::new() };
-        match Policy::of(&u.policy) {
-            Policy::Manual => {}
+        let _ = match Policy::of(&u.policy) {
+            Policy::Manual => Ok(()),
             Policy::Asap => self.plan(NoticeKind::Update, When::Now, None, &reason, "steam", start),
             Policy::Window => self.plan_window(NoticeKind::Update, When::Now, &u.window, deadline, &reason, "steam", start),
             p => self.plan(NoticeKind::Update, p.when(), deadline, &reason, "steam", start),
-        }
+        };
     }
 
     pub(super) fn run_update(&mut self, from: String) {
@@ -173,7 +173,7 @@ impl Sup {
         self.event(kind::GAMEDATA_FIXED, &ev::GamedataFixed { files: changed.clone() });
         for label in &changed {
             if label == csrs_gamedata::CORE_LABEL {
-                self.plan(NoticeKind::Restart, When::Empty, None, "signatures fixed from the gamedata feed", "gamedata", StartReason::Planned { why: "gamedata fixes".into() });
+                let _ = self.plan(NoticeKind::Restart, When::Empty, None, "signatures fixed from the gamedata feed", "gamedata", StartReason::Planned { why: "gamedata fixes".into() });
             } else if let Some(msg) = self.builds.reload_msg(label) {
                 info!("reloading plugin '{label}' with its gamedata fixes");
                 self.send(&msg);
@@ -215,7 +215,7 @@ impl Sup {
     pub(super) fn checks_tick(&mut self) {
         let Some(c) = &mut self.checks else { return };
         let not_loaded = matches!(&self.run, Run::Running(p) if p.not_loaded);
-        if now() > c.deadline || not_loaded {
+        if Instant::now() > c.deadline || not_loaded {
             c.lines.push(String::new());
             c.lines.push(if not_loaded { "LIVE: csrs didn't load after the change".into() } else { "LIVE: no answer from the server in time".into() });
             c.problems += 1;
@@ -323,16 +323,19 @@ impl Sup {
         let start = StartReason::Upgrade { package: "csrs".into(), from: prev, to: v.clone() };
         // The package carries a new supervisor: switch to it first (the game keeps running).
         if crate::bundle::newer(self.home()) && matches!(self.run, Run::Running(_) | Run::Stopped(_) | Run::Waiting { .. }) {
+            // The new supervisor carries the plan on; a stopped server it starts itself.
             let running = matches!(self.run, Run::Running(_));
             if running {
-                self.planned = Some(super::planner::Planned { kind: NoticeKind::Upgrade, when, window: String::new(), deadline, reason, by: job.by.clone(), start: start.clone(), sent: Vec::new() });
+                let _ = self.plan(NoticeKind::Upgrade, when, deadline, &reason, &job.by, start.clone());
             }
             answer(&job, 200, format!("csrs {v} installed; the supervisor switches to it, then the server restarts with it ({})", when.as_str()));
             self.reexec_soon(if running { None } else { Some(start) });
             return;
         }
-        self.plan(NoticeKind::Upgrade, when, deadline, &reason, &job.by, start);
-        answer(&job, 200, format!("csrs {v} installed; the server restarts with it ({})", when.as_str()));
+        match self.plan(NoticeKind::Upgrade, when, deadline, &reason, &job.by, start) {
+            Ok(()) => answer(&job, 200, format!("csrs {v} installed; the server restarts with it ({})", when.as_str())),
+            Err(e) => answer(&job, 200, format!("csrs {v} installed; the next start uses it ({e})")),
+        }
     }
 
     pub(super) fn on_update_done(&mut self, result: Result<(), String>, from: String) {

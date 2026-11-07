@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::planner::{Hold, Planned};
 use super::process::{GameInfo, Proc, Run, read_output};
 use super::updates::Checks;
-use super::{Ev, Sup, now};
+use super::{Ev, Sup};
 use crate::{info, warn};
 use csrs_util::duration::compact as format_duration;
 
@@ -86,7 +86,7 @@ impl Sup {
             })
             .ok();
         let beat = BeatPage::open(&self.home().beat_file()).ok();
-        let started = now().checked_sub(Duration::from_secs(h.uptime)).unwrap_or_else(now);
+        let started = Instant::now().checked_sub(Duration::from_secs(h.uptime)).unwrap_or_else(Instant::now);
         self.holds.extend(h.holds);
         info!("took over the running game (pid {pid}, up {})", format_duration(Duration::from_secs(h.uptime)));
         self.run = Run::Running(Box::new(Proc::new(h.game, input, started, beat, Phase::Running)));
@@ -111,24 +111,9 @@ impl Sup {
     /// Execs the binary again, handing the game over: the csrs package's own
     /// (the bundle), else the one running. Returns only if that failed.
     fn reexec(&mut self, start: Option<StartReason>) -> Result<(), String> {
-        use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
         let handoff_path = self.home().run.join(format!("{}.handoff.json", self.home().name()));
-        let carried = Carried { planned: self.planned.clone(), checks: self.checks.take(), start };
-        let holds: Vec<Hold> = self.holds.iter().filter(|h| !h.from_core).cloned().collect();
-        let (h, fd) = match &self.run {
-            Run::Running(p) if p.stopping.is_none() => {
-                let fd = p.input.as_raw_fd();
-                (Handoff { fd, uptime: p.started.elapsed().as_secs(), game: p.game.clone(), holds, carried }, Some(fd))
-            }
-            Run::Running(_) => return self.keep(carried, "the server is stopping"),
-            Run::Busy(w) => {
-                let why = format!("busy: {w}");
-                return self.keep(carried, &why);
-            }
-            Run::Building { .. } | Run::Preparing => return self.keep(carried, "the server is starting"),
-            Run::Stopped(_) | Run::Waiting { .. } => (Handoff { fd: -1, uptime: 0, game: GameInfo::default(), holds, carried }, None),
-        };
+        let (h, fd) = self.handoff(start)?;
         let text = serde_json::to_string(&h).map_err(|e| e.to_string())?;
         if let Err(e) = std::fs::write(&handoff_path, text) {
             self.checks = h.carried.checks;
@@ -138,7 +123,7 @@ impl Sup {
             unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
         }
         self.ext.stop_all();
-        self.save();
+        self.saved.save();
         let exe = crate::bundle::binary_to_exec(self.home());
         info!("re-executing {} (the game keeps running)", exe.display());
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -152,7 +137,33 @@ impl Sup {
         Err(format!("exec {}: {err}", exe.display()))
     }
 
-    fn keep(&mut self, carried: Carried, why: &str) -> Result<(), String> {
+    /// What the new process takes over, and the game's console fd it inherits;
+    /// an error while the game is between states (the report stays here).
+    fn handoff(&mut self, start: Option<StartReason>) -> Result<(Handoff, Option<i32>), String> {
+        use std::os::fd::AsRawFd;
+        // The start the crash backoff waits for keeps its reason.
+        let start = match &self.run {
+            Run::Waiting { reason, .. } => start.or_else(|| Some(reason.clone())),
+            _ => start,
+        };
+        let carried = Carried { planned: self.planned.clone(), checks: self.checks.take(), start };
+        let holds: Vec<Hold> = self.holds.iter().filter(|h| !h.from_core).cloned().collect();
+        match &self.run {
+            Run::Running(p) if p.stopping.is_none() => {
+                let fd = p.input.as_raw_fd();
+                Ok((Handoff { fd, uptime: p.started.elapsed().as_secs(), game: p.game.clone(), holds, carried }, Some(fd)))
+            }
+            Run::Running(_) => self.keep(carried, "the server is stopping"),
+            Run::Busy(w) => {
+                let why = format!("busy: {w}");
+                self.keep(carried, &why)
+            }
+            Run::Building { .. } | Run::Preparing => self.keep(carried, "the server is starting"),
+            Run::Stopped(_) | Run::Waiting { .. } => Ok((Handoff { fd: -1, uptime: 0, game: GameInfo::default(), holds, carried }, None)),
+        }
+    }
+
+    fn keep<T>(&mut self, carried: Carried, why: &str) -> Result<T, String> {
         self.checks = carried.checks;
         Err(why.to_string())
     }
@@ -177,5 +188,17 @@ mod tests {
         // And what this one writes reads back.
         let again: Handoff = serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
         assert_eq!((again.game.pid, again.holds.len(), again.carried.planned.unwrap().start), (42, 1, StartReason::Upgrade { package: "csrs".into(), from: "a".into(), to: "b".into() }));
+    }
+
+    /// A reload while the game waits out the crash backoff: the new
+    /// supervisor starts it as after the crash, not as a first start.
+    #[test]
+    fn a_reload_in_the_crash_backoff_keeps_the_crash() {
+        let mut sup = Sup::for_tests("handoff");
+        let crash = StartReason::Crash { report: "crash-1.txt".into(), plugin: "match".into(), signal: "SIGSEGV".into() };
+        sup.run = Run::Waiting { until: Instant::now() + Duration::from_secs(5), reason: crash.clone() };
+        let (h, fd) = sup.handoff(None).unwrap();
+        assert_eq!((h.carried.start, h.fd, fd), (Some(crash), -1, None));
+        std::fs::remove_dir_all(&sup.home().root).ok();
     }
 }

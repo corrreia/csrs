@@ -168,26 +168,26 @@ struct Periodic {
 
 impl Periodic {
     fn after(first: Duration) -> Periodic {
-        Periodic { next: now() + first, busy: false }
+        Periodic { next: Instant::now() + first, busy: false }
     }
     fn due(&self) -> bool {
-        !self.busy && now() >= self.next
+        !self.busy && Instant::now() >= self.next
     }
     /// A run starts; the next one in `every`.
     fn begin(&mut self, every: Duration) {
-        self.next = now() + every;
+        self.next = Instant::now() + every;
         self.busy = true;
     }
     /// Nothing to do this time; look again in `every`.
     fn later(&mut self, every: Duration) {
-        self.next = now() + every;
+        self.next = Instant::now() + every;
     }
     fn done(&mut self) {
         self.busy = false;
     }
     /// The next run as soon as the current one (if any) is done.
     fn soon(&mut self) {
-        self.next = now();
+        self.next = Instant::now();
     }
 }
 
@@ -225,18 +225,9 @@ pub struct Sup {
     reexec_at: Option<(Instant, Option<StartReason>)>,
 }
 
-fn now() -> Instant {
-    Instant::now()
-}
-
 /// The next daily backup's unix time (never without a valid `[backups] daily`).
 fn next_backup(home: &Home) -> u64 {
     crate::util::parse_clock(&home.cfg.backups.daily).map(|c| crate::util::next_clock(unix_now(), c)).unwrap_or(u64::MAX)
-}
-
-/// A start reason's name (`fresh`, `crash`...), as `StartReason` serializes it.
-fn reason_name(r: &StartReason) -> String {
-    serde_json::to_value(r).ok().and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or_default()
 }
 
 impl Sup {
@@ -263,12 +254,12 @@ impl Sup {
             update_available: None,
             schedules,
             checks: None,
-            started_at: now(),
+            started_at: Instant::now(),
             last_crash: None,
             ext,
             builds: crate::builds::Builder::default(),
             next_backup,
-            last_status_sent: now(),
+            last_status_sent: Instant::now(),
             last_uptime: 0,
             channel_check: Periodic::after(Duration::from_secs(60)),
             gamedata_check: Periodic::after(Duration::from_secs(120)),
@@ -277,12 +268,15 @@ impl Sup {
         }
     }
 
-    fn home(&self) -> &Home {
-        &self.sh.home
+    /// A main loop nobody runs, on a fresh home.
+    #[cfg(test)]
+    fn for_tests(tag: &str) -> Sup {
+        let (tx, rx) = channel();
+        Sup::new(Arc::new(Shared::new(crate::home::temp_home(tag), tx, String::new())), rx)
     }
 
-    fn save(&mut self) {
-        self.saved.save();
+    fn home(&self) -> &Home {
+        &self.sh.home
     }
 
     fn event(&self, kind: &str, body: &impl Serialize) {
@@ -351,7 +345,7 @@ impl Sup {
             }
         }
         self.ext.stop_all();
-        self.save();
+        self.saved.save();
         info!("supervisor stopped");
     }
 
@@ -399,14 +393,14 @@ impl Sup {
             }
         }
         if let Run::Waiting { until, reason } = &self.run
-            && now() >= *until
+            && Instant::now() >= *until
             && !self.exiting
         {
             let reason = reason.clone();
             self.start_game(reason);
         }
         if let Run::Building { reason, deadline: Some(deadline) } = &self.run
-            && now() >= *deadline
+            && Instant::now() >= *deadline
         {
             let reason = reason.clone();
             warn!("plugins are still building after [plugins] timeout: starting anyway (they load when ready)");
@@ -421,7 +415,7 @@ impl Sup {
         self.checks_tick();
         self.ext.tick(&self.sh);
         if self.link.is_some() && self.last_status_sent.elapsed() >= Duration::from_secs(5) {
-            self.last_status_sent = now();
+            self.last_status_sent = Instant::now();
             let status = self.status_json();
             self.send(&ToCore::Status { status });
         }
@@ -434,7 +428,7 @@ impl Sup {
         }
         self.reexec_tick();
         if self.saved.dirty() {
-            self.save();
+            self.saved.save();
         }
     }
 
