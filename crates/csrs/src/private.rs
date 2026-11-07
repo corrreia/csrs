@@ -387,7 +387,8 @@ pub unsafe fn run_handler(call: *mut RawCall, f: impl FnOnce(&mut Ctx, &RawCall)
 // Sinks
 // ---------------------------------------------------------------------------
 
-/// A setting changed (`#[on_config_change]` runs): the next read looks again.
+/// Called first by every `#[on_config_change]` handler (csrs-macros): a
+/// setting changed, so the next read looks again.
 pub fn settings_changed() {
     crate::config::convars_changed();
 }

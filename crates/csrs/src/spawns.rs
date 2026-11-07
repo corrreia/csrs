@@ -347,7 +347,8 @@ impl TryFrom<RawSpot> for Spot {
     }
 }
 
-/// Straight-line distance between two points ([`Vector::distance`]).
+/// Straight-line distance between two points.
+#[deprecated(note = "use `Vector::distance`")]
 pub fn dist(a: Vector, b: Vector) -> f32 {
     a.distance(b)
 }
@@ -479,7 +480,8 @@ pub fn load(files: &Files, folder: &str, map: &str) -> Result<SpawnFile, String>
 
 /// Any serde type kept per map in the same place (`T::default()` when there
 /// is no file yet): for plugins whose map data holds spots among other
-/// things (executes' scenarios).
+/// things.
+#[deprecated(note = "implement `csrs::mapfile::MapFile` for the type (an empty `impl` reads plain TOML) and use `csrs::mapfile::load_as`")]
 pub fn load_as<T: DeserializeOwned + Default>(files: &Files, folder: &str, map: &str) -> Result<T, String> {
     crate::mapfile::load_as::<Plain<T>>(files, folder, map).map(|p| p.0)
 }
@@ -575,9 +577,9 @@ pub fn pick<S: Borrow<Spot>>(spots: &[S], enemies: &[Vector], everyone: &[Vector
     let pos = |i: usize| spots[i].borrow().pos;
     let mut order: Vec<usize> = (0..spots.len()).collect();
     rng.shuffle(&mut order);
-    let free: Vec<usize> = order.iter().copied().filter(|&i| everyone.iter().all(|&o| dist(pos(i), o) >= rule.min_player_distance)).collect();
+    let free: Vec<usize> = order.iter().copied().filter(|&i| everyone.iter().all(|&o| pos(i).distance(o) >= rule.min_player_distance)).collect();
     let pool = if free.is_empty() { order } else { free };
-    let closest_enemy = |i: usize| enemies.iter().map(|&e| dist(pos(i), e)).fold(f32::INFINITY, f32::min);
+    let closest_enemy = |i: usize| enemies.iter().map(|&e| pos(i).distance(e)).fold(f32::INFINITY, f32::min);
     for &i in pool.iter().take(rule.max_attempts.max(1)) {
         if closest_enemy(i) >= rule.min_enemy_distance && !enemies.iter().any(|&e| seen(e, pos(i))) {
             return Some(i);
@@ -601,7 +603,7 @@ pub fn cluster<S: Borrow<Spot>>(spots: &[S], max_gap: f32) -> Vec<Vec<Spot>> {
     let mut parent: Vec<usize> = (0..n).collect();
     for i in 0..n {
         for j in i + 1..n {
-            if dist(spots[i].borrow().pos, spots[j].borrow().pos) <= max_gap {
+            if spots[i].borrow().pos.distance(spots[j].borrow().pos) <= max_gap {
                 let (a, b) = (root(&mut parent, i), root(&mut parent, j));
                 if a != b {
                     parent[a.max(b)] = a.min(b);
@@ -628,7 +630,7 @@ pub fn pair_clusters(a: Vec<Vec<Spot>>, b: Vec<Vec<Spot>>, max_pair: f32) -> Vec
     let mut cand: Vec<(f32, usize, usize)> = Vec::new();
     for (i, x) in ca.iter().enumerate() {
         for (j, y) in cb.iter().enumerate() {
-            let d = dist(*x, *y);
+            let d = x.distance(*y);
             if max_pair <= 0.0 || d <= max_pair {
                 cand.push((d, i, j));
             }
@@ -984,6 +986,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn load_and_save_files() {
         let files = temp_files("io");
         assert_eq!(load(&files, "spawns", "de_x").unwrap(), SpawnFile::new("de_x"), "no file: empty");

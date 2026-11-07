@@ -241,14 +241,15 @@ pub fn workshop_id(text: &str) -> Option<String> {
 }
 
 /// Whether `name` matches a "hidden maps" pattern (`*_vanity`,
-/// `workshop_preview_*`, `de_*_night`): [`crate::glob::matches`].
+/// `workshop_preview_*`, `de_*_night`).
+#[deprecated(note = "use `csrs::glob::matches`")]
 pub fn glob(pattern: &str, name: &str) -> bool {
     crate::glob::matches(pattern, name)
 }
 
 /// Whether any of `hide` matches the map's id or name.
 fn hidden(hide: &[String], m: &Map) -> bool {
-    hide.iter().any(|h| glob(h, &m.id) || (!m.name.is_empty() && glob(h, &m.name)))
+    hide.iter().any(|h| crate::glob::matches(h, &m.id) || (!m.name.is_empty() && crate::glob::matches(h, &m.name)))
 }
 
 // ---------------------------------------------------------------------------

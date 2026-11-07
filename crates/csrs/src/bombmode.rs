@@ -73,7 +73,11 @@ pub fn setup_delay(ms: u64) -> Duration {
     Duration::from_millis(ms).min(MAX_SETUP_DELAY)
 }
 
-pub use crate::teams::player_by_key as player;
+/// The connected player with this stable key.
+#[deprecated(note = "use `csrs::teams::player_by_key`")]
+pub fn player(ctx: &crate::Ctx, key: u64) -> Option<crate::Player> {
+    crate::teams::player_by_key(ctx, key)
+}
 
 /// How a mode seats its players.
 #[derive(Debug, Clone, PartialEq)]
@@ -240,7 +244,7 @@ impl Lineup {
             teams::TeamChoice::Locked => JoinTeam::Locked,
             teams::TeamChoice::Queued(_) if self.roster.playing.len() < seating.seat_below => {
                 self.roster.seat(key);
-                let seats = self.roster.seats(|k| player(ctx, *k).and_then(|q| q.side()), |_| 0);
+                let seats = self.roster.seats(|k| crate::teams::player_by_key(ctx, *k).and_then(|q| q.side()), |_| 0);
                 let (teams, _) = teams::rotate(&seats, None, &mut Streak::default(), &seating.rotation, false, &mut Rng::from_time());
                 teams::apply(ctx, &teams, |q| seating.counts(q).then(|| stable_key(q)));
                 JoinTeam::Seated
@@ -256,7 +260,7 @@ impl Lineup {
 /// The playing roster's live players on each side: (T, CT).
 pub fn alive_sides(ctx: &Ctx, roster: &Roster<u64>) -> (Vec<Player>, Vec<Player>) {
     let (mut t, mut ct) = (Vec::new(), Vec::new());
-    for p in roster.playing.iter().filter_map(|k| player(ctx, *k)).filter(|p| p.is_alive()) {
+    for p in roster.playing.iter().filter_map(|k| crate::teams::player_by_key(ctx, *k)).filter(|p| p.is_alive()) {
         match p.side() {
             Some(Side::T) => t.push(p),
             Some(Side::Ct) => ct.push(p),
