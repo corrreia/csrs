@@ -14,7 +14,7 @@
 //! stay true during a `!dryrun` round (practice owns the server).
 
 use csrs::action::{Row as ViewRow, View};
-use csrs::modes::{self, MapStart};
+use csrs::modes::{self, Hints, MapStart};
 use csrs::prelude::*;
 use csrs::rng::Rng;
 use csrs::spawns;
@@ -45,16 +45,18 @@ const DEFAULT_ENTER: &str = include_str!("cfg/prac.cfg");
 const DEFAULT_EXIT: &str = include_str!("cfg/prac_exit.cfg");
 const DEFAULT_DRYRUN: &str = include_str!("cfg/dryrun.cfg");
 
-const K_HINT_TIMER: &str = "hints_timer";
-const K_HINT_N: &str = "hints_shown";
-const HINTS: &[&str] = &["hint_1", "hint_2", "hint_3", "hint_4", "hint_5", "hint_6"];
+const HINTS: Hints = Hints {
+    keys: &["hint_1", "hint_2", "hint_3", "hint_4", "hint_5", "hint_6"],
+    min_every_secs: 15,
+    handler: "show_hint",
+    timer_key: "hints_timer",
+    turn_key: "hints_shown",
+};
 const HELP: &[&str] = &["help_1", "help_2", "help_3", "help_4", "help_5", "help_6", "help_7", "help_8"];
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{blue}[Practice]{default}");
-    // Creates config.toml on first load.
-    let _ = util::config(ctx);
     if modes::is_on(ctx) {
         ui::start(ctx);
     }
@@ -74,34 +76,23 @@ fn unloading(ctx: &mut Ctx) {
 // ---------------------------------------------------------------------------
 
 fn enter(ctx: &Ctx) -> Result<()> {
-    modes::set_on(ctx, true)?;
+    modes::turn_on(ctx);
     ctx.kv().set(util::K_DRYRUN, &false)?;
     let cfg = util::config(ctx);
     csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     bots::reset(ctx);
-    restart_hints(ctx, cfg.hint_interval_secs)?;
+    HINTS.start(ctx, cfg.hint_interval_secs)?;
     ui::start(ctx);
-    Ok(())
-}
-
-fn restart_hints(ctx: &Ctx, every_secs: u64) -> Result<()> {
-    ctx.cancel_kept_timer(K_HINT_TIMER);
-    if every_secs > 0 {
-        ctx.keep_timer(K_HINT_TIMER, ctx.schedule_every(Duration::from_secs(every_secs.max(15)), "show_hint", &()))?;
-    }
     Ok(())
 }
 
 /// Leaves practice mode. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    if !modes::is_on(ctx) {
+    if !modes::turn_off(ctx) {
         return false;
     }
-    if let Err(e) = modes::set_on(ctx, false) {
-        error!("practice still reads as on: {}", e.message());
-    }
     ctx.kv().remove(util::K_DRYRUN);
-    ctx.cancel_kept_timer(K_HINT_TIMER);
+    HINTS.stop(ctx);
     ui::stop(ctx);
     bots::kick_all(ctx);
     tools::stop_watches(ctx, None);
@@ -177,16 +168,10 @@ fn prachelp(ctx: &mut Ctx) -> View {
 
 #[handler]
 fn show_hint(ctx: &mut Ctx) -> Result<()> {
-    if !modes::is_on(ctx) {
-        ctx.cancel_kept_timer(K_HINT_TIMER);
-        return Ok(());
-    }
     if util::dryrun(ctx) {
         return Ok(());
     }
-    let n = ctx.kv().incr(K_HINT_N)?;
-    ctx.announce(HINTS[(n as usize) % HINTS.len()], &[]);
-    Ok(())
+    HINTS.show_next(ctx)
 }
 
 // ---------------------------------------------------------------------------
@@ -356,7 +341,7 @@ mod tests {
             "blinded", "back_",
         ];
         csrs::testing::lang::check(&t, &sources, &prefixes);
-        let missing = csrs::testing::lang::Lang::of(&t).missing(super::HELP.iter().chain(super::HINTS).copied());
+        let missing = csrs::testing::lang::Lang::of(&t).missing(super::HELP.iter().chain(super::HINTS.keys).copied());
         assert!(missing.is_empty(), "{missing:?}");
     }
 

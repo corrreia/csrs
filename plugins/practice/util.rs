@@ -30,9 +30,7 @@ pub fn kind_name(ctx: &Ctx, p: Option<Player>, kind: Option<GrenadeKind>) -> Str
 /// The player running a practice action (they are `player_only`), or the
 /// reason they can't (in their language): practice mode is off.
 pub fn practice_player(ctx: &Ctx) -> std::result::Result<Player, String> {
-    let p = ctx.caller().player_only();
-    modes::require_on(ctx, || ctx.tr("not_active", &[]))?;
-    Ok(p)
+    modes::player(ctx, || ctx.tr("not_active", &[]))
 }
 
 /// The player's live pawn, or why not (in the caller's language).
@@ -50,7 +48,6 @@ pub fn movement(pawn: CCSPlayerPawn) -> Option<CCSPlayer_MovementServices> {
     pawn.movement_services().map(|m| unsafe { m.cast::<CCSPlayer_MovementServices>() })
 }
 
-/// Formats seconds as "12.34".
 pub fn secs(v: f64) -> String {
     format!("{v:.2}")
 }
