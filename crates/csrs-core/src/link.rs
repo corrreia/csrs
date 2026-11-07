@@ -292,9 +292,6 @@ fn report_state() {
     })
     .unwrap_or_default();
     let map = crate::ffi::map_name();
-    if let Some(b) = BEAT.get() {
-        b.beat().set_players(humans, bots);
-    }
     let changed = with_state(|s| {
         let now = (map.clone(), humans, bots);
         let changed = s.last_state != now;

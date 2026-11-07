@@ -647,14 +647,10 @@ heartbeat page.
 ```rust
 #[repr(C)]
 pub struct Beat {
-    magic: u32, version: u32,
-    pid: u32, game_tid: u32,
+    magic: AtomicU32, version: AtomicU32,
+    pid: AtomicU32, game_tid: AtomicU32,
     frame: AtomicU64,        // +1 every game frame
-    unix_ms: AtomicU64,      // time of the last frame
     phase: AtomicU32,        // loading | running | changing_map | hibernating | stopping
-    humans: AtomicU32, bots: AtomicU32,
-    seq: AtomicU32,          // seqlock for the map name
-    map: [u8; 64],
 }
 ```
 

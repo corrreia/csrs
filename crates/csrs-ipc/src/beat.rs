@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const MAGIC: u32 = 0x6373_6273; // "csbs"
 /// Both sides refuse a page of another version ([`BeatPage::open`], [`Snapshot::valid`]).
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const SIZE: usize = 4096;
 
 /// What the game is doing (stored in [`Beat::phase`]).
@@ -62,8 +62,6 @@ pub struct Beat {
     game_tid: AtomicU32,
     frame: AtomicU64,
     phase: AtomicU32,
-    humans: AtomicU32,
-    bots: AtomicU32,
 }
 
 /// A copy of the page.
@@ -74,8 +72,6 @@ pub struct Snapshot {
     pub game_tid: u32,
     pub frame: u64,
     pub phase: u32,
-    pub humans: u32,
-    pub bots: u32,
 }
 
 impl Snapshot {
@@ -97,12 +93,6 @@ impl Beat {
         self.pid.store(pid, Ordering::Relaxed);
         self.game_tid.store(game_tid, Ordering::Release);
     }
-    /// Supervisors before the counts came only over the link (`FromCore::State`)
-    /// read them here, so the core keeps them current.
-    pub fn set_players(&self, humans: u32, bots: u32) {
-        self.humans.store(humans, Ordering::Relaxed);
-        self.bots.store(bots, Ordering::Relaxed);
-    }
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             valid: self.magic.load(Ordering::Acquire) == MAGIC && self.version.load(Ordering::Relaxed) == VERSION,
@@ -110,8 +100,6 @@ impl Beat {
             game_tid: self.game_tid.load(Ordering::Acquire),
             frame: self.frame.load(Ordering::Relaxed),
             phase: self.phase.load(Ordering::Acquire),
-            humans: self.humans.load(Ordering::Relaxed),
-            bots: self.bots.load(Ordering::Relaxed),
         }
     }
 }
@@ -196,10 +184,9 @@ mod tests {
         core.beat().set_phase(Phase::Running);
         core.beat().tick();
         core.beat().tick();
-        core.beat().set_players(3, 2);
         let s = sup.beat().snapshot();
         assert!(s.valid);
-        assert_eq!((s.pid, s.game_tid, s.frame, s.humans, s.bots), (10, 11, 2, 3, 2));
+        assert_eq!((s.pid, s.game_tid, s.frame), (10, 11, 2));
         assert_eq!(s.phase(), Phase::Running);
         // A fresh page for the next launch resets it.
         drop(sup);
