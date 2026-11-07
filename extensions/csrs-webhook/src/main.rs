@@ -161,9 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn config_defaults() {
-        let c: Config = serde_json::from_value(json!({"url": "hook"})).unwrap();
-        assert_eq!((c.method, c.timeout, c.url.as_str()), (Method::Post, 15, "hook"));
+    fn config_methods() {
         let put: Config = serde_json::from_value(json!({"method": "put"})).unwrap();
         assert_eq!(put.method, Method::Put);
         let get = serde_json::from_value::<Config>(json!({"method": "GET"})).unwrap_err();

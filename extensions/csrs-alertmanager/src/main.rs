@@ -288,6 +288,7 @@ mod tests {
     #[test]
     fn state_survives_a_restart() {
         let dir = std::env::temp_dir().join(format!("csrs-am-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let client = Client::new("http://x", "").with_state_dir(&dir);
         let mut a = Alerts::default();
         a.on_event(&Config::default(), &ev("server.hung", json!({})), 42);

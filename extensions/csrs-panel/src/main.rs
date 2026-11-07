@@ -128,8 +128,7 @@ impl Panel {
         }
         let path = req.target.clone();
         if req.method == "GET" && (path == "/" || path.starts_with("/?")) {
-            let page = PAGE.replace("{{TITLE}}", &html_escape(&self.title));
-            let _ = respond(out, 200, "text/html; charset=utf-8", NO_STORE, page.as_bytes());
+            let _ = respond(out, 200, "text/html; charset=utf-8", NO_STORE, page(&self.title).as_bytes());
             return;
         }
         if !proxied(&path) {
@@ -198,6 +197,11 @@ impl Panel {
     }
 }
 
+/// The page, with the server's name as its title.
+fn page(title: &str) -> String {
+    PAGE.replace("{{TITLE}}", &html_escape(title))
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -240,7 +244,12 @@ mod tests {
     fn routes() {
         assert!(proxied("/api/supervisor") && proxied("/api/match/ready") && !proxied("/etc/passwd") && !proxied("/apix"));
         assert!(is_stream("/api/events?since=3") && is_stream("/api/supervisor/console") && !is_stream("/api/supervisor"));
-        assert!(PAGE.contains("{{TITLE}}"));
+    }
+
+    #[test]
+    fn the_page_shows_the_title() {
+        let p = page("Mix <1>");
+        assert!(p.contains("Mix &lt;1&gt;") && !p.contains("{{TITLE}}"));
     }
 
     /// Every supervisor and event path the page calls is one the supervisor serves.
