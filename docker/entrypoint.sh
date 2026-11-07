@@ -3,9 +3,16 @@
 set -e
 H=${CSRS_HOME:-/home/csrs}
 [ -f "$H/csrs.toml" ] || csrs server --home "$H" init
-# Pterodactyl gives the port to use in SERVER_PORT.
-if [ -n "$SERVER_PORT" ] && ! grep -q "^port = $SERVER_PORT\$" "$H/csrs.toml"; then
-  sed -i "s/^# port = 27015$/port = $SERVER_PORT/; s/^port = [0-9]*$/port = $SERVER_PORT/" "$H/csrs.toml"
+# Pterodactyl gives the port to use in SERVER_PORT: it becomes the only
+# `port` line of [server] (other sections, like [instances.*.server], keep theirs).
+if [ -n "$SERVER_PORT" ]; then
+  awk -v port="$SERVER_PORT" '
+    /^[ \t]*\[/ { server = $0 ~ /^[ \t]*\[server\][ \t]*(#.*)?$/; print; if (server) { print "port = " port; done = 1 }; next }
+    server && /^[ \t]*#?[ \t]*port[ \t]*=/ { next }
+    { print }
+    END { if (!done) printf "\n[server]\nport = %s\n", port }
+  ' "$H/csrs.toml" > "$H/csrs.toml.new"
+  if cmp -s "$H/csrs.toml" "$H/csrs.toml.new"; then rm "$H/csrs.toml.new"; else mv "$H/csrs.toml.new" "$H/csrs.toml"; fi
 fi
 if [ -n "$CSRS_API_TOKEN" ]; then
   printf '%s' "$CSRS_API_TOKEN" > "$H/secrets/api" && chmod 600 "$H/secrets/api"
