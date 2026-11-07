@@ -66,7 +66,7 @@ fn gate(ctx: &Ctx) -> Gate {
         at: now,
         warmup: gamerules::in_warmup(ctx),
         paused: paused_by_others(ctx, &c.pause_while),
-        ffa: ctx.convar("mp_teammates_are_enemies").is_some_and(|v| matches!(v.trim(), "1" | "true")),
+        ffa: ctx.convar_on("mp_teammates_are_enemies"),
         humans: ctx.players().filter(|p| !p.is_bot()).count() as u32,
     };
     *GATE.lock().unwrap_or_else(|p| p.into_inner()) = g;

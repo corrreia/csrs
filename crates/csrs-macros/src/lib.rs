@@ -395,11 +395,11 @@ pub fn on_check_transmit(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn on_client_usermessage(attr: TokenStream, item: TokenStream) -> TokenStream {
     let name = if attr.is_empty() {
-        Ok("*".to_string())
+        Ok(csrs_abi::ANY_NAME.to_string())
     } else {
         syn::parse::<syn::Lit>(attr).and_then(|lit| match &lit {
             syn::Lit::Int(i) => Ok(i.base10_digits().to_string()),
-            syn::Lit::Str(s) if s.value() == "*" || s.value().parse::<u32>().is_ok() => Ok(s.value()),
+            syn::Lit::Str(s) if s.value() == csrs_abi::ANY_NAME || s.value().parse::<u32>().is_ok() => Ok(s.value()),
             other => Err(syn::Error::new_spanned(other, "expected a message type number or \"*\"")),
         })
     };

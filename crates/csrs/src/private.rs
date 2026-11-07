@@ -270,7 +270,8 @@ pub fn export_reply<T: serde::Serialize, E: Into<Error>>(call: &RawCall, value: 
     Ok(HOOK_CONTINUE)
 }
 
-/// Builds handler arguments from the raw call.
+/// A handler parameter the macros make from the raw call (`Args`, `Event`, a
+/// typed event, `Entity`...).
 pub trait FromCall: Sized {
     fn from_call(call: &RawCall) -> Result<Self, Error>;
 }
@@ -387,7 +388,8 @@ pub unsafe fn run_handler(call: *mut RawCall, f: impl FnOnce(&mut Ctx, &RawCall)
 // Sinks
 // ---------------------------------------------------------------------------
 
-/// A setting changed (`#[on_config_change]` runs): the next read looks again.
+/// Called first by every `#[on_config_change]` handler (csrs-macros): a
+/// setting changed, so the next read looks again.
 pub fn settings_changed() {
     crate::config::convars_changed();
 }

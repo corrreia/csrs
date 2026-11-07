@@ -104,7 +104,7 @@ pub fn force_next(ctx: &Ctx, name: &str) {
 }
 
 pub fn humans_playing(ctx: &Ctx) -> usize {
-    lineup(ctx).roster.playing.iter().filter_map(|k| bombmode::player(ctx, *k)).filter(|p| !p.is_bot()).count()
+    lineup(ctx).roster.playing.iter().filter_map(|k| teams::player_by_key(ctx, *k)).filter(|p| !p.is_bot()).count()
 }
 
 // ---------------------------------------------------------------------------
@@ -208,7 +208,7 @@ pub fn prepare_round(ctx: &Ctx) -> Round {
     let next = l.next_round(ctx, &cfg.seating(), &mut rng);
     save_lineup(ctx, &l);
     let tell = |k: &u64, key: &str, args: &[(&str, &str)]| {
-        if let Some(p) = bombmode::player(ctx, *k) {
+        if let Some(p) = teams::player_by_key(ctx, *k) {
             ctx.tell(p, key, args);
         }
     };

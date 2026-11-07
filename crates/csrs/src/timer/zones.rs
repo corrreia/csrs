@@ -196,7 +196,7 @@ impl NamePatterns {
             return None;
         }
         let name = name.to_ascii_lowercase();
-        let first = |pats: &[String]| pats.iter().find_map(|p| match_pattern(p, &name));
+        let first = |pats: &[String]| pats.iter().find_map(|p| crate::glob::capture(p, &name));
         if let Some(n) = first(&self.bonus_start) {
             return Some(n.unwrap_or(1)).filter(|n| *n > 0).map(|n| ZoneKind::Start(Track::Bonus(n)));
         }
@@ -223,9 +223,8 @@ impl NamePatterns {
     }
 }
 
-/// Matches `name` against `pattern` ([`crate::glob::capture`]: `#` one or
-/// more digits, `*` any text). `Some(None)`: matched without a number;
-/// `Some(Some(n))`: matched, the first `#` read n; `None`: no match.
+/// Matches `name` against a zone pattern.
+#[deprecated(note = "use `csrs::glob::capture`")]
 pub fn match_pattern(pattern: &str, name: &str) -> Option<Option<u32>> {
     crate::glob::capture(pattern, name)
 }
@@ -524,18 +523,18 @@ mod tests {
 
     #[test]
     fn patterns() {
-        assert_eq!(match_pattern("map_start", "map_start"), Some(None));
-        assert_eq!(match_pattern("s#_start", "s12_start"), Some(Some(12)));
-        assert_eq!(match_pattern("s#_start", "s_start"), None);
-        assert_eq!(match_pattern("s#_start", "sx1_start"), None);
-        assert_eq!(match_pattern("cp#", "cp3"), Some(Some(3)));
-        assert_eq!(match_pattern("cp#", "cp3a"), None);
-        assert_eq!(match_pattern("climb_start*", "climb_startbutton"), Some(None));
-        assert_eq!(match_pattern("climb_start*", "climb_start"), Some(None));
-        assert_eq!(match_pattern("*timer_start*", "bob2_timer_start"), Some(None));
-        assert_eq!(match_pattern("climb_bonus#_start*", "climb_bonus12_startzone"), Some(Some(12)));
-        assert_eq!(match_pattern("*_#_*", "a_7_b"), Some(Some(7)));
-        assert_eq!(match_pattern("*", ""), Some(None));
+        assert_eq!(crate::glob::capture("map_start", "map_start"), Some(None));
+        assert_eq!(crate::glob::capture("s#_start", "s12_start"), Some(Some(12)));
+        assert_eq!(crate::glob::capture("s#_start", "s_start"), None);
+        assert_eq!(crate::glob::capture("s#_start", "sx1_start"), None);
+        assert_eq!(crate::glob::capture("cp#", "cp3"), Some(Some(3)));
+        assert_eq!(crate::glob::capture("cp#", "cp3a"), None);
+        assert_eq!(crate::glob::capture("climb_start*", "climb_startbutton"), Some(None));
+        assert_eq!(crate::glob::capture("climb_start*", "climb_start"), Some(None));
+        assert_eq!(crate::glob::capture("*timer_start*", "bob2_timer_start"), Some(None));
+        assert_eq!(crate::glob::capture("climb_bonus#_start*", "climb_bonus12_startzone"), Some(Some(12)));
+        assert_eq!(crate::glob::capture("*_#_*", "a_7_b"), Some(Some(7)));
+        assert_eq!(crate::glob::capture("*", ""), Some(None));
     }
 
     #[test]

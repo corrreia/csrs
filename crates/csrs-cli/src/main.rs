@@ -110,10 +110,13 @@ fn cache_dir() -> PathBuf {
 
 /// Generates the plugin's package (as a server would) and returns its Cargo.toml and library file name.
 fn prepare(p: &Plugin, a: &Args, opts: &Options) -> Result<(PathBuf, String), String> {
-    let sdk = sdk_dir(a)?;
-    // One package folder per plugin path, so two plugins with the same name don't collide.
-    let tag = format!("{}-{:x}", p.key, package::fnv1a(p.path.to_string_lossy().bytes()));
-    package::write_package(&p.key, &p.path, p.kind, &sdk, &cache_dir().join("pkg").join(tag), opts)
+    package::write_package(&p.key, &p.path, p.kind, &sdk_dir(a)?, &package_dir(p), opts)
+}
+
+/// The plugin's generated package: one folder per plugin path, so two plugins
+/// with the same name don't collide.
+fn package_dir(p: &Plugin) -> PathBuf {
+    cache_dir().join("pkg").join(format!("{}-{:x}", p.key, package::fnv1a(p.path.to_string_lossy().bytes())))
 }
 
 fn cargo_target_dir() -> PathBuf {
@@ -169,7 +172,8 @@ fn new_in(base: &Path, args: &[String]) -> Result<(), String> {
             .replacen("use csrs::action::Outcome;", &format!("//!\n//! ```cargo\n{block}//! ```\nuse csrs::action::Outcome;"), 1)
             .replace("ctx.t(me, \"hello\", &[(\"name\", &who), (\"count\", &count.to_string())])", "format!(\"Hello, {who}! ({count} so far)\")")
             .replace("ctx.t(ctx.caller().player(), \"reset\", &[])", "\"The hello counter starts again.\"")
-            .replace("    // Texts come from lang/<language>.toml, in each player's game language.\n", "");
+            .replace("ctx.announce(\"announced\", &[(\"name\", &who)])", "ctx.announce_with(None, |_| format!(\"{who} says hello\"))")
+            .replace("        // Texts come from lang/<language>.toml, in each player's game language.\n", "");
         std::fs::write(&file, code).map_err(|e| e.to_string())?;
         println!("created {}\n  next: csrs test {0}", file.display());
         return Ok(());
@@ -178,15 +182,16 @@ fn new_in(base: &Path, args: &[String]) -> Result<(), String> {
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
-    std::fs::create_dir_all(dir.join(csrs_abi::manifest::folder::LANG)).map_err(|e| e.to_string())?;
+    let lang = dir.join(csrs_abi::manifest::folder::LANG);
+    std::fs::create_dir_all(&lang).map_err(|e| e.to_string())?;
     let files = [
-        ("Cargo.toml", manifest),
-        ("plugin.rs", code),
-        ("lang/en.toml", fill(include_str!("../templates/en.toml.tpl"))),
-        ("lang/pt.toml", fill(include_str!("../templates/pt.toml.tpl"))),
+        (dir.join("Cargo.toml"), manifest),
+        (dir.join("plugin.rs"), code),
+        (lang.join("en.toml"), fill(include_str!("../templates/en.toml.tpl"))),
+        (lang.join("pt.toml"), fill(include_str!("../templates/pt.toml.tpl"))),
     ];
-    for (f, text) in files {
-        std::fs::write(dir.join(f), text).map_err(|e| e.to_string())?;
+    for (path, text) in files {
+        std::fs::write(path, text).map_err(|e| e.to_string())?;
     }
     println!("created {name}/ (Cargo.toml, plugin.rs, lang/)\n  next: cd {name} && csrs test");
     Ok(())
@@ -296,16 +301,16 @@ fn build(args: &[String]) -> Result<(), String> {
     let p = plugin_at(a.positional.first())?;
     let text = plugin::plugin_manifest_text(&p.path, p.kind)?;
     let m = Manifest::parse(&p.key, &text).map_err(|e| format!("manifest: {e}"))?;
-    let (manifest, lib_file) = prepare(&p, &a, &Options { strip: a.flag("strip"), testing: false, workspace: false })?;
-    let pkg_dir = manifest.parent().unwrap_or(Path::new(".")).to_path_buf();
-    // Build with the plugin's Cargo.lock if it has one (`--update` refreshes it).
-    let locked = !a.flag("update") && package::use_lock(&p.path, p.kind, &pkg_dir)?;
-    if a.flag("update") {
-        let _ = std::fs::remove_file(pkg_dir.join("Cargo.lock"));
-    }
-    let mut build = csrs_build::cargo::build(&csrs_build::cargo::program(""), &manifest, &cargo_target_dir(), locked);
-    build.arg("--message-format=short");
-    run_cargo(build, &[], &[]).map_err(|e| if locked { format!("{e} (the plugin's Cargo.lock doesn't fit: `csrs build --update` makes a new one)") } else { e })?;
+    let pkg_dir = package_dir(&p);
+    let opts = Options { strip: a.flag("strip"), testing: false, workspace: false };
+    // With the plugin's Cargo.lock if it has one (`--update` makes a new one).
+    let mut locked = false;
+    let lib = package::build_solo(&p.key, &p.path, p.kind, &sdk_dir(&a)?, &pkg_dir, &opts, &cargo_target_dir(), !a.flag("update"), package::OutdatedLock::Fail, |manifest, lock| {
+        locked = lock;
+        let mut build = csrs_build::cargo::build(&csrs_build::cargo::program(""), manifest, &cargo_target_dir(), locked);
+        build.arg("--message-format=short");
+        run_cargo(build, &[], &[]).map_err(|e| if locked { format!("{e} (the plugin's Cargo.lock doesn't fit: `csrs build --update` makes a new one)") } else { e })
+    })?;
     // Ship the exact versions: servers build with them (`--locked`).
     let mut wrote_lock = false;
     if p.kind == SourceKind::Folder
@@ -317,7 +322,6 @@ fn build(args: &[String]) -> Result<(), String> {
             Err(e) => println!("  warning: could not write {}: {e}; servers will build it with the newest compatible versions", p.path.join("Cargo.lock").display()),
         }
     }
-    let lib = csrs_build::cargo::output_dir(&cargo_target_dir()).join(&lib_file);
     let bytes = std::fs::read(&lib).map_err(|e| format!("{}: {e}", lib.display()))?;
 
     let out = PathBuf::from(a.value("out").unwrap_or("dist"));
@@ -389,7 +393,7 @@ mod tests {
         let block = plugin::manifest_block(&code).unwrap().expect("a ```cargo block");
         assert!(Manifest::parse("hello-x", &block).unwrap().declared);
         // It has no lang/ folder: every text is written in the code.
-        assert!(!code.contains("ctx.t("), "a translated text is left:\n{code}");
+        assert!(!code.contains("ctx.t(") && !code.contains("ctx.announce("), "a translated text is left:\n{code}");
         assert!(!code.contains("{{") && code.contains("configs/plugins/hello-x.toml") && code.contains("this file"), "{code}");
         std::fs::remove_dir_all(&dir).ok();
     }

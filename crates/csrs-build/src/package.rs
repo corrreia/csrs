@@ -141,6 +141,53 @@ pub fn use_lock(path: &Path, kind: SourceKind, dir: &Path) -> Result<bool, Strin
     }
 }
 
+/// What [`build_solo`] does when the plugin's Cargo.lock doesn't fit its
+/// Cargo.toml or the SDK any more.
+pub enum OutdatedLock<'a> {
+    /// Fail with cargo's error (`csrs build`: the author makes a new lock).
+    Fail,
+    /// Call the function (to say so), then build again with the newest
+    /// compatible versions (a server: the plugin still loads).
+    Unlock(&'a dyn Fn()),
+}
+
+/// Builds the plugin at `path` alone, on its own package in `dir`
+/// ([`write_package`]): with the versions of its Cargo.lock if it ships one
+/// and `plugin_lock` is true, else the newest compatible ones (the package's
+/// old copy of the lock is dropped). `cargo` runs `cargo build` of the
+/// package's Cargo.toml into `target_dir` ([`crate::cargo::build`], `--locked`
+/// when asked) and returns cargo's error output when it fails. Returns the
+/// library's path.
+#[allow(clippy::too_many_arguments)]
+pub fn build_solo(
+    key: &str,
+    path: &Path,
+    kind: SourceKind,
+    sdk: &Path,
+    dir: &Path,
+    opts: &Options,
+    target_dir: &Path,
+    plugin_lock: bool,
+    outdated: OutdatedLock,
+    mut cargo: impl FnMut(&Path, bool) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let (manifest, lib_file) = write_package(key, path, kind, sdk, dir, opts)?;
+    let locked = if plugin_lock {
+        use_lock(path, kind, dir)?
+    } else {
+        let _ = std::fs::remove_file(dir.join("Cargo.lock"));
+        false
+    };
+    match (cargo(&manifest, locked), outdated) {
+        (Err(e), OutdatedLock::Unlock(warn)) if locked && crate::cargo::lock_outdated(&e) => {
+            warn();
+            cargo(&manifest, false)?;
+        }
+        (result, _) => result?,
+    }
+    Ok(crate::cargo::output_dir(target_dir).join(lib_file))
+}
+
 /// FNV-1a: a stable name for build folders (the same input, the same folder).
 pub fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
     bytes.into_iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
@@ -163,6 +210,39 @@ mod tests {
         assert!(!use_lock(&plugin.join("x.rs"), SourceKind::SingleFile, &pkg).unwrap());
         // A lock that can't be copied: an error, not an unlocked build.
         assert!(use_lock(&plugin, SourceKind::Folder, &dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A solo build with the plugin's lock, without it (`--update`), and what
+    /// an outdated lock does.
+    #[test]
+    fn solo_builds() {
+        let dir = std::env::temp_dir().join(format!("csrs-solo-{}", std::process::id()));
+        let (plugin, pkg, target) = (dir.join("solo-p"), dir.join("pkg"), dir.join("target"));
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("Cargo.toml"), "[package]\nname = \"solo-p\"\n").unwrap();
+        std::fs::write(plugin.join("plugin.rs"), "").unwrap();
+        std::fs::write(plugin.join("Cargo.lock"), "version = 4\n").unwrap();
+        let build = |plugin_lock, outdated, runs: &mut Vec<bool>| {
+            build_solo("solo-p", &plugin, SourceKind::Folder, Path::new("/sdk"), &pkg, &Options::default(), &target, plugin_lock, outdated, |manifest, locked| {
+                assert_eq!(manifest, pkg.join("Cargo.toml"));
+                runs.push(locked);
+                if locked { Err("error: the lock file Cargo.lock needs to be updated but --locked was passed".into()) } else { Ok(()) }
+            })
+        };
+        let mut runs = Vec::new();
+        let warned = std::cell::Cell::new(false);
+        let warn = || warned.set(true);
+        assert_eq!(build(true, OutdatedLock::Unlock(&warn), &mut runs).unwrap(), crate::cargo::output_dir(&target).join("libsolo_p.so"));
+        assert_eq!((runs.as_slice(), warned.get()), ([true, false].as_slice(), true), "again without the lock");
+        runs.clear();
+        assert!(build(true, OutdatedLock::Fail, &mut runs).unwrap_err().contains("needs to be updated"));
+        assert_eq!(runs, [true]);
+        runs.clear();
+        assert!(pkg.join("Cargo.lock").exists());
+        build(false, OutdatedLock::Fail, &mut runs).unwrap();
+        assert_eq!(runs, [false]);
+        assert!(!pkg.join("Cargo.lock").exists(), "the old copy is dropped");
         let _ = std::fs::remove_dir_all(dir);
     }
 

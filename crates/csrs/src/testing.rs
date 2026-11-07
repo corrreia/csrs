@@ -379,7 +379,7 @@ impl TestServer {
         // Command listeners first, as in the game (game commands such as
         // `jointeam` reach only them); one that handles it stops the command.
         let mut listened = false;
-        for h in handlers().filter(|h| h.kind == HandlerKind::CommandListener && (h.name.eq_ignore_ascii_case(&name) || h.name == "*")) {
+        for h in handlers_for(HandlerKind::CommandListener, &name) {
             listened = true;
             let mut call = RawCall::new(HandlerKind::CommandListener);
             call.caller_slot = slot;
@@ -408,9 +408,8 @@ impl TestServer {
         match csrs_abi::command::check(slot, allowed, h.permission, h.who, h.min_args, h.usage, tokens.len() - 1) {
             Err(refusal) => {
                 // As the core replies: the shared words in the caller's language, where they typed.
-                let language = player(slot, |p| p.language.clone()).unwrap_or_default();
-                let text = crate::i18n::builtin(&language, refusal.lang_key()).unwrap_or_else(|| refusal.lang_key().to_string());
-                print_to(slot, if from_chat { DEST_CHAT } else { DEST_CONSOLE }, &crate::i18n::format(&text, &refusal.args(&name)));
+                let language = crate::i18n::language_of((slot >= 0).then(|| Player::from_slot(slot)));
+                print_to(slot, if from_chat { DEST_CHAT } else { DEST_CONSOLE }, &crate::i18n::builtin_text(&language, refusal.lang_key(), &refusal.args(&name)));
             }
             Ok(()) => {
                 let mut call = RawCall::new(HandlerKind::Command);
@@ -478,7 +477,7 @@ impl TestServer {
         let ev_name = ev.name.clone();
         let mut hook = HOOK_CONTINUE;
         for kind in [HandlerKind::EventPre, HandlerKind::Event] {
-            for h in handlers().filter(|h| h.kind == kind && (h.name.eq_ignore_ascii_case(name) || h.name == "*")) {
+            for h in handlers_for(kind, name) {
                 let mut call = RawCall::new(kind);
                 call.event = ptr;
                 call.event_name = Str::new(&ev_name);
@@ -872,6 +871,15 @@ fn config_values(path: &std::path::Path) -> HashMap<String, String> {
 fn handlers() -> impl Iterator<Item = &'static HandlerReg> {
     let hooks = with(|s| s.allows(CAP_HOOKS));
     HANDLERS.iter().filter(move |h| hooks || !h.kind.intercepts())
+}
+
+/// The handlers of `kind` for `name` in the core's order: the exact name's,
+/// then the wildcard ones for the kinds that take [`csrs_abi::ANY_NAME`]
+/// (pre-hooks and command listeners; not game events after they fired).
+fn handlers_for(kind: HandlerKind, name: &str) -> impl Iterator<Item = &'static HandlerReg> {
+    let named = handlers().filter(move |h| h.kind == kind && h.name.eq_ignore_ascii_case(name));
+    let any = matches!(kind, HandlerKind::EventPre | HandlerKind::CommandListener);
+    named.chain(handlers().filter(move |h| any && h.kind == kind && h.name == csrs_abi::ANY_NAME))
 }
 
 /// The capabilities in the plugin's Cargo.toml (`plugin!` embeds it).
@@ -1550,7 +1558,6 @@ static TEST_API: HostApi = HostApi {
 // Like the server: a function of a capability the plugin didn't declare is
 // refused and logged once per function.
 
-/// Logs a refused call, once per function.
 fn refused_in(st: &mut State, capability: &str, function: &str) {
     let line = format!("warning: {}", csrs_abi::manifest::refused_text(function, capability));
     if !st.logs.contains(&line) {
@@ -1870,6 +1877,30 @@ mod host_tests {
 
     crate::permissions! {
         "test.secret" => { default: false, description: "Test" },
+    }
+
+    static PRE_HOOKS_RAN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+    #[crate::event_pre("*")]
+    fn pre_any(_ctx: &mut Ctx, ev: crate::Event) -> crate::HookResult {
+        if ev.name() == "order_probe" {
+            PRE_HOOKS_RAN.lock().unwrap().push("any");
+        }
+        crate::HookResult::Continue
+    }
+
+    #[crate::event_pre("order_probe")]
+    fn pre_named(_ctx: &mut Ctx, _ev: crate::Event) -> crate::HookResult {
+        PRE_HOOKS_RAN.lock().unwrap().push("named");
+        crate::HookResult::Continue
+    }
+
+    /// As in the core: pre-hooks of the event's name, then the wildcard ones.
+    #[test]
+    fn named_pre_hooks_run_before_wildcard_ones() {
+        let t = TestServer::start();
+        t.event("order_probe", &[]);
+        assert_eq!(*PRE_HOOKS_RAN.lock().unwrap(), ["named", "any"]);
     }
 
     #[test]

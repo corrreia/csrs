@@ -21,7 +21,8 @@
 //!
 //! #[on_restart_notice]
 //! fn notice(ctx: &mut Ctx, n: &RestartNotice) {
-//!     ctx.print_all(format!("Server restart in {}s: {}", n.seconds, n.reason));
+//!     // restart_in = "Server restart in {secs}s: {reason}" in lang/en.toml, ...
+//!     ctx.announce("restart_in", &[("secs", &n.seconds.to_string()), ("reason", &n.reason)]);
 //! }
 //! ```
 //!

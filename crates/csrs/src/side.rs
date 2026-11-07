@@ -100,7 +100,6 @@ impl Side {
         self.team().short_name()
     }
 
-    /// The opposite side.
     pub fn other(self) -> Side {
         match self {
             Side::T => Side::Ct,

@@ -288,7 +288,7 @@ pub struct Core {
     pub last_scan: Instant,
     pub last_flush: Instant,
     pub frame: u64,
-    /// Pre-hooks and command listeners by name ("*" = all).
+    /// Pre-hooks and command listeners by name ([`csrs_abi::ANY_NAME`] = all).
     pub events_pre: HashMap<String, Vec<Target>>,
     pub command_listeners: HashMap<String, Vec<Target>>,
     /// Handlers per kind (every kind that has any), for hot paths; rebuilt on (un)load.

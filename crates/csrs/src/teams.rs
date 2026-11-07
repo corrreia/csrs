@@ -381,7 +381,6 @@ impl Rotation {
         Rotation { promote: on, ..self }
     }
 
-    /// The attacking side.
     pub fn attackers(&self) -> Side {
         self.defenders.other()
     }

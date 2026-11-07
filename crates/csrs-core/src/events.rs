@@ -38,7 +38,7 @@ pub fn on_events_ready() {
 pub fn on_event_pre(name: &str, event: *mut std::ffi::c_void) -> bool {
     let targets: Vec<crate::state::Target> = with_core(|core| {
         let mut t = core.events_pre.get(name).cloned().unwrap_or_default();
-        if let Some(all) = core.events_pre.get("*") {
+        if let Some(all) = core.events_pre.get(csrs_abi::ANY_NAME) {
             t.extend(all.iter().cloned());
         }
         t

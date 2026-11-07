@@ -84,6 +84,23 @@ pub fn builtin_keys() -> impl Iterator<Item = &'static str> {
     builtin_tables()[0].1.keys().map(String::as_str)
 }
 
+/// The language `reader` reads (their `cl_language`), English for the console
+/// or when the game hasn't said.
+pub(crate) fn language_of(reader: Option<crate::Player>) -> String {
+    reader.map(|p| p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| DEFAULT_LANGUAGE.into())
+}
+
+/// The SDK's own text `key` in a language with `args` filled in (the key
+/// itself if the SDK has no such text).
+pub(crate) fn builtin_text(language: &str, key: &str, args: &[(&str, &str)]) -> String {
+    format(&builtin(language, key).unwrap_or_else(|| key.to_string()), args)
+}
+
+/// The `lang/` folder of a plugin's folder.
+pub(crate) fn lang_dir(plugin_dir: &Path) -> std::path::PathBuf {
+    plugin_dir.join(csrs_abi::manifest::folder::LANG)
+}
+
 /// Drops cached files so edited translations are picked up.
 pub fn reload() {
     *CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -127,6 +144,14 @@ mod tests {
         let empty = std::env::temp_dir().join("csrs-i18n-no-such-dir");
         assert_eq!(super::lookup(&empty, "portuguese", "round_pistol").as_deref(), Some("Ronda de pistolas"));
         assert!(super::Lookup::new(&empty, "english").is_empty(), "the SDK's texts aren't the plugin's files");
+    }
+
+    #[test]
+    fn builtin_texts_filled_in() {
+        assert_eq!(super::language_of(None), super::DEFAULT_LANGUAGE, "the console reads English");
+        assert_eq!(super::builtin_text("portuguese", "args_missing", &[("what", "n")]), "falta o argumento <n>");
+        assert_eq!(super::builtin_text("", "args_missing", &[("what", "n")]), "missing argument <n>");
+        assert_eq!(super::builtin_text("english", "no_such_text", &[]), "no_such_text");
     }
 
     /// The SDK's own texts have the same keys and placeholders in every language.

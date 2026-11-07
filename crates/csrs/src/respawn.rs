@@ -61,7 +61,6 @@ pub fn protect(ctx: &Ctx, p: Player, secs: f32) {
     }
 }
 
-/// Ends `p`'s protection now.
 pub fn unprotect(p: Player) {
     crate::private::warn_failed("spawn protection", p.data().set(PROTECTED_UNTIL, &0.0f32));
 }

@@ -18,12 +18,12 @@
 //!   defuse that would make it is done at once, one that can't blows the bomb.
 
 use csrs::bomb::{self, Site, SiteRole, Verdict};
-use csrs::bombmode::{self, player};
+use csrs::bombmode;
 use csrs::gamerules::{self, round_end};
 use csrs::prelude::*;
 use csrs::rng::Rng;
 use csrs::spawns::{self, SpawnFile, Spot};
-use csrs::teams::{Change, Side, stable_key as key};
+use csrs::teams::{Change, Side, player_by_key as player, stable_key as key};
 use csrs::ui::{self, Accent, Banner};
 use csrs::weapons::alloc::{self, RoundType};
 

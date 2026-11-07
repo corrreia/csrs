@@ -137,7 +137,7 @@ pub fn reply(slot: i32, from_chat: bool, msg: &str) {
 fn run_listeners(slot: i32, first: &str, argv: &[String], arg_string: &str) -> bool {
     let targets: Vec<crate::state::Target> = with_core(|c| {
         let mut t = c.command_listeners.get(first).cloned().unwrap_or_default();
-        if let Some(all) = c.command_listeners.get("*") {
+        if let Some(all) = c.command_listeners.get(csrs_abi::ANY_NAME) {
             t.extend(all.iter().cloned());
         }
         t

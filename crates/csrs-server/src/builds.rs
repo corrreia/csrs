@@ -409,23 +409,15 @@ fn build_solo(home: &Home, key: &str, source: &Path, kind: SourceKind, sdk: &Pat
     let target_dir = cache.join("target-solo");
     let dir = cache.join("solo").join(key);
     let opts = package::Options { strip: home.cfg.plugins.strip, testing: false, workspace: false };
-    let (manifest, lib_file) = package::write_package(key, source, kind, sdk, &dir, &opts)?;
-    let mut locked = package::use_lock(source, kind, &dir)?;
-    let output = loop {
-        let (mut cargo, cargo_bin) = cargo_build(home, &manifest, &target_dir, locked);
+    let warn = || log("warn", &format!("plugin '{key}': its Cargo.lock doesn't fit its Cargo.toml or this csrs SDK any more; building with the newest compatible versions instead"));
+    let lib = package::build_solo(key, source, kind, sdk, &dir, &opts, &target_dir, true, package::OutdatedLock::Unlock(&warn), |manifest, locked| {
+        let (mut cargo, cargo_bin) = cargo_build(home, manifest, &target_dir, locked);
         cargo.arg("--message-format=short");
         let output = cargo.output().map_err(|e| csrs_build::cargo::not_runnable(&cargo_bin, &e))?;
-        if locked && !output.status.success() && csrs_build::cargo::lock_outdated(&String::from_utf8_lossy(&output.stderr)) {
-            log("warn", &format!("plugin '{key}': its Cargo.lock doesn't fit its Cargo.toml or this csrs SDK any more; building with the newest compatible versions instead"));
-            locked = false;
-            continue;
-        }
-        break output;
-    };
-    if !output.status.success() {
-        return Err(csrs_build::cargo::errors(&String::from_utf8_lossy(&output.stderr), 40));
-    }
-    keep_built(home, key, &csrs_build::cargo::output_dir(&target_dir).join(&lib_file))
+        if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).into_owned()) }
+    })
+    .map_err(|e| csrs_build::cargo::errors(&e, 40))?;
+    keep_built(home, key, &lib)
 }
 
 fn worker(home: Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender<ToCore>) {

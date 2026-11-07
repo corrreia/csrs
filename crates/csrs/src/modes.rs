@@ -119,10 +119,7 @@ pub fn active_title(ctx: &Ctx) -> Option<String> {
 /// or couldn't be asked).
 pub fn stop_others(ctx: &Ctx) -> Vec<String> {
     let me = crate::private::plugin_key();
-    let reason = crate::i18n::format(
-        &crate::i18n::builtin(crate::i18n::DEFAULT_LANGUAGE, "mode_replaced_by").unwrap_or_default(),
-        &[("this", &title(ctx, &me))],
-    );
+    let reason = crate::i18n::builtin_text(crate::i18n::DEFAULT_LANGUAGE, "mode_replaced_by", &[("this", &title(ctx, &me))]);
     let others = ctx.plugins().into_iter().filter(|p| p.state == STATE_LOADED && p.key != me).map(|p| p.key);
     let mut still_running = Vec::new();
     for k in others {
