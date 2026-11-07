@@ -258,7 +258,7 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
         return;
     };
     if let Err(refusal) = csrs_abi::command::check(slot, allowed, &cmd.permission, cmd.who, cmd.min_args, &cmd.usage, argv.len().saturating_sub(1)) {
-        reply(slot, from_chat, &refusal.text(name));
+        reply(slot, from_chat, &crate::lang::of(slot).f(refusal.lang_key(), &refusal.args(name)));
         return;
     }
     match cmd.func {

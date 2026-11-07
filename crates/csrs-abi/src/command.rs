@@ -47,15 +47,37 @@ pub enum Refusal<'a> {
     Usage { usage: &'a str },
 }
 
-impl Refusal<'_> {
-    /// What the caller is told about command `name`.
-    pub fn text(&self, name: &str) -> String {
+impl<'a> Refusal<'a> {
+    /// Its text's key in the core's `lang/*.toml`.
+    pub fn lang_key(&self) -> &'static str {
         match self {
-            Refusal::NoAccess { permission } => format!("[csrs] You don't have access to '{name}' (needs {permission})."),
-            Refusal::PlayersOnly => format!("[csrs] '{name}' can only be used by players."),
-            Refusal::ConsoleOnly => format!("[csrs] '{name}' can only be used from the server console."),
-            Refusal::Usage { usage } => format!("[csrs] usage: {name} {usage}"),
+            Refusal::NoAccess { .. } => "command_no_access",
+            Refusal::PlayersOnly => "command_players_only",
+            Refusal::ConsoleOnly => "command_console_only",
+            Refusal::Usage { .. } => "command_usage",
         }
+    }
+
+    /// The placeholders its text fills, for command `name`.
+    pub fn args<'b>(&'b self, name: &'b str) -> [(&'static str, &'b str); 3] {
+        let (permission, usage) = match self {
+            Refusal::NoAccess { permission } => (*permission, ""),
+            Refusal::Usage { usage } => ("", *usage),
+            _ => ("", ""),
+        };
+        [("name", name), ("permission", permission), ("usage", usage)]
+    }
+
+    /// What the caller is told about command `name`, in English: the test
+    /// server's words (the core's `lang/en.toml` has the same, tested there).
+    pub fn text(&self, name: &str) -> String {
+        let english = match self {
+            Refusal::NoAccess { .. } => "[csrs] You don't have access to '{name}' (needs {permission}).",
+            Refusal::PlayersOnly => "[csrs] '{name}' can only be used by players.",
+            Refusal::ConsoleOnly => "[csrs] '{name}' can only be used from the server console.",
+            Refusal::Usage { .. } => "[csrs] usage: {name} {usage}",
+        };
+        crate::lang::fill(english, &self.args(name))
     }
 }
 

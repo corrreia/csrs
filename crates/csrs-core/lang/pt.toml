@@ -74,6 +74,11 @@ action_unknown = "{plugin} não tem a ação '{action}'"
 action_unavailable = "'{action}' não está disponível aqui"
 action_denied = "não tens acesso a '{action}' (precisa de {permission})"
 action_failed = "'{action}' falhou (ver o registo do servidor)"
+# Um comando que não pode correr.
+command_no_access = "[csrs] Não tens acesso a '{name}' (precisa de {permission})."
+command_players_only = "[csrs] '{name}' só pode ser usado por jogadores."
+command_console_only = "[csrs] '{name}' só pode ser usado na consola do servidor."
+command_usage = "[csrs] uso: {name} {usage}"
 
 # Os comandos do próprio csrs.
 help = "[csrs] comandos (consola: {console}, chat: {chat}):"
