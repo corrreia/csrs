@@ -172,7 +172,7 @@ fn source_text(ctx: &Ctx, who: Option<Player>, map: &str) -> Option<String> {
 /// Teleport to custom spawn point N.
 #[action(group = "dmspawns", permission = "deathmatch.spawns", image = "i-map_onmap", order = 23, player_only, title = "Go to spawn", close)]
 fn dmspawngo(ctx: &mut Ctx, #[param(title = "Number", min = 1)] number: u32) -> Result<String> {
-    let p = ctx.caller().player().ok_or_else(|| ctx.tr("only_players", &[]))?;
+    let p = ctx.caller().player_only();
     let f = loaded(ctx).data;
     let s = f.get(number).ok_or_else(|| unknown(ctx, number, &f))?;
     if !spawns::teleport(p, s) {

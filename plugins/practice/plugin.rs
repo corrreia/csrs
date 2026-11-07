@@ -101,8 +101,10 @@ fn leave(ctx: &Ctx) -> bool {
     if !modes::is_on(ctx) {
         return false;
     }
-    let _ = modes::set_on(ctx, false);
-    let _ = ctx.kv().set(util::K_DRYRUN, &false);
+    if let Err(e) = modes::set_on(ctx, false) {
+        error!("practice still reads as on: {}", e.message());
+    }
+    ctx.kv().remove(util::K_DRYRUN);
     if let Some(id) = ctx.kv().get::<TimerId>(K_HINT_TIMER) {
         ctx.cancel(id);
         ctx.kv().remove(K_HINT_TIMER);
@@ -201,7 +203,11 @@ fn show_hint(ctx: &mut Ctx) -> Result<()> {
 // Dry run: one real round from random competitive spawns, then practice again
 // ---------------------------------------------------------------------------
 
-const K_DRYRUN_START: &str = "dry_run_started_ms";
+/// Game time (`ctx.curtime()`) the dry run started at.
+const K_DRYRUN_START: &str = "dry_run_started";
+/// Game seconds after a dry run starts in which a round end is the restart
+/// of its own cfg files (`mp_restartgame`), not the round played.
+const DRYRUN_RESTART_SECS: f32 = 5.0;
 
 /// Play one competitive round (no cheats) from random spawns, then return to practice.
 #[action(group = "mode", permission = "practice.toggle", image = "i-competitive", order = 3,
@@ -212,7 +218,7 @@ fn dryrun(ctx: &mut Ctx) -> Result<String> {
         return Err(ctx.tr("dryrun_running", &[]).into());
     }
     ctx.kv().set(util::K_DRYRUN, &true)?;
-    ctx.kv().set(K_DRYRUN_START, &csrs::time::unix_ms())?;
+    ctx.kv().set(K_DRYRUN_START, &ctx.curtime())?;
     bots::kick_all(ctx);
     tools::hide_spawns(ctx);
     extras::end_fast_forward(ctx);
@@ -240,7 +246,7 @@ fn randomize_spawns(ctx: &mut Ctx) {
     }
     let mut rng = Rng::from_time();
     for team in [Team::CounterTerrorist, Team::Terrorist] {
-        let spots = tools::team_spawns(ctx, team);
+        let spots = spawns::competitive_spawns(ctx, team);
         let players: Vec<Player> = ctx.players().filter(|p| p.team() == team && p.is_alive()).collect();
         if spots.is_empty() {
             continue;
@@ -257,9 +263,8 @@ fn on_round_end(ctx: &mut Ctx, _ev: events::EventRoundEnd) -> Result<()> {
     if !modes::is_on(ctx) || !util::dryrun(ctx) {
         return Ok(());
     }
-    // Ignore round ends caused by the restarts the dry run cfg itself does.
-    let started = ctx.kv().get::<u64>(K_DRYRUN_START).unwrap_or(0);
-    if csrs::time::unix_ms().saturating_sub(started) < 5000 {
+    let since = ctx.curtime() - ctx.kv().get::<f32>(K_DRYRUN_START).unwrap_or(f32::MIN);
+    if (0.0..DRYRUN_RESTART_SECS).contains(&since) {
         return Ok(());
     }
     enter(ctx)?;
@@ -287,10 +292,15 @@ fn mode_busy(_ctx: &mut Ctx, _req: ()) -> Result<bool> {
 /// kicked, god / noclip / stopwatches off) and tell everyone why. Always off afterwards.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    if leave(ctx) {
-        ctx.announce("practice_off_reason", &[("reason", reason.trim())]);
-    }
-    Ok(true)
+    Ok(modes::stop(
+        ctx,
+        false,
+        |ctx| {
+            leave(ctx);
+        },
+        "practice_off_reason",
+        &reason,
+    ))
 }
 
 /// `practice::is_active(()) -> bool`: `mode_active` under its older name.
@@ -380,6 +390,21 @@ mod tests {
     fn exit_cfg_undoes_the_enter_cfg() {
         let left = csrs::cfgfile::not_restored(&[super::DEFAULT_ENTER], super::DEFAULT_EXIT, &["mp_restartgame", "buddha_reset_hp"]);
         assert!(left.is_empty(), "prac_exit.cfg doesn't restore {left:?}");
+    }
+
+    /// The round end of the dry run's own restart doesn't end it; the round played does.
+    #[test]
+    fn a_dry_run_is_one_round() {
+        let t = TestServer::start();
+        assert!(t.console_action("prac", &[]).ok);
+        assert!(t.console_action("dryrun", &[]).ok);
+        t.advance(1.0);
+        t.event("round_end", &[]);
+        assert!(t.run(|ctx| crate::util::dryrun(ctx)), "the restart's round end");
+        t.advance(super::DRYRUN_RESTART_SECS + 30.0);
+        t.event("round_end", &[]);
+        assert!(!t.run(|ctx| crate::util::dryrun(ctx)), "the round played");
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)), "back to practice");
     }
 
     #[test]

@@ -8,7 +8,7 @@ mod model;
 mod natives;
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use csrs::action::{Link, Outcome, Row as ViewRow, SteamId, View};
 use csrs::prelude::*;
@@ -73,7 +73,10 @@ impl Default for Config {
 
 const KV_INVENTORIES: &str = "inventories";
 const KV_POLL_TIMER: &str = "poll_timer";
-const IN_USE: u64 = 1 << 5;
+/// How long one request to the website may take.
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+/// A refresh pass is running (the next one waits for it).
+static POLLING: AtomicBool = AtomicBool::new(false);
 
 /// The settings; defaults if `config.toml` is broken.
 fn config(ctx: &Ctx) -> Config {
@@ -97,6 +100,11 @@ fn equipped_url(service: &str, steamid: u64) -> String {
     format!("{}/api/equipped/v5/{steamid}.json", service.trim_end_matches('/'))
 }
 
+/// The HTTP client for the website (requests give up after [`HTTP_TIMEOUT`]).
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(HTTP_TIMEOUT)).build().into()
+}
+
 /// The body of a GET (blocks: background threads only).
 fn get_text(agent: &ureq::Agent, url: &str) -> std::result::Result<String, String> {
     agent.get(url).call().map_err(|e| e.to_string()).and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()))
@@ -111,7 +119,7 @@ fn fetch(ctx: &Ctx, player: Player, manual: bool) {
     let poster = ctx.poster();
     let url = equipped_url(&config(ctx).url, steamid);
     ctx.spawn(move || {
-        let _ = match get_text(&ureq::Agent::new_with_defaults(), &url) {
+        let _ = match get_text(&agent(), &url) {
             Ok(body) => poster.post("inventory_fetched", &(player.slot, steamid, body, manual)),
             Err(e) => poster.post("inventory_failed", &(player.slot, steamid, e, manual)),
         };
@@ -215,17 +223,25 @@ fn inventory_fetched(ctx: &mut Ctx, data: (i32, u64, String, bool)) -> Result<()
     Ok(())
 }
 
-/// Automatic refresh: re-checks every human player's loadout in one background pass.
+/// Automatic refresh: re-checks every human player's loadout in one
+/// background pass; skipped while the previous pass still runs.
 #[handler]
 fn poll_inventories(ctx: &mut Ctx) {
     let targets: Vec<(i32, u64)> = ctx.players().filter(|p| !p.is_bot() && p.steamid() != 0).map(|p| (p.slot, p.steamid())).collect();
-    if targets.is_empty() {
+    if targets.is_empty() || POLLING.swap(true, Ordering::AcqRel) {
         return;
     }
     let service = config(ctx).url;
     let poster = ctx.poster();
     ctx.spawn(move || {
-        let agent = ureq::Agent::new_with_defaults();
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                POLLING.store(false, Ordering::Release);
+            }
+        }
+        let _done = Done;
+        let agent = agent();
         for (slot, steamid) in targets {
             if csrs::shutting_down() {
                 return;
@@ -293,7 +309,7 @@ fn regive(ctx: &Ctx, player: Player, new: &Equipped, old: Option<&Equipped>) -> 
     }
     let Some(ws) = CCSPlayerPawn::try_from(pawn).ok().and_then(|p| p.weapon_services()) else { return Ok(()) };
     let active = pawn.active_weapon().map(|w| w.handle());
-    let steam_low = (player.steamid() & 0xFFFF_FFFF) as u32;
+    let steam_low = player.account_id();
     let mut targets = Vec::new();
     for weapon in ws.my_weapons().iter().flatten() {
         let ent = weapon.as_entity();
@@ -359,13 +375,13 @@ fn spray_now(ctx: &Ctx, player: Player) -> Result<bool> {
         .and_then(|p| p.movement_services())
         .map(|m| unsafe { m.cast::<CCSPlayer_MovementServices>() }.left())
         .unwrap_or_default();
-    let decal_ent = ctx.create_entity("player_spray_decal").ok_or("could not create spray")?;
+    let decal_ent = ctx.create_entity("player_spray_decal").ok_or("could not create a player_spray_decal")?;
     let decal = unsafe { CPlayerSprayDecal::from_entity(decal_ent) };
     decal.set_end_pos(end);
     decal.set_start(end);
     decal.set_left(left);
     decal.set_normal(normal);
-    decal.set_account_id((player.steamid() & 0xFFFF_FFFF) as u32);
+    decal.set_account_id(player.account_id());
     decal.set_player(item.def.unwrap_or(0) as i32);
     decal.set_tint_id(item.tint.unwrap_or(0));
     decal_ent.spawn();
@@ -387,7 +403,7 @@ fn spray_cooldown_left(cfg: &Config, player: Player) -> u64 {
 /// Spray your equipped graffiti where you are looking.
 #[action(player_only, image = "i-sticker", order = 2, when = "spraying_enabled")]
 fn spray(ctx: &mut Ctx) -> Outcome {
-    let Some(player) = ctx.caller().player() else { return Outcome::err(ctx.tr("only_players", &[])) };
+    let player = ctx.caller().player_only();
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(player), key, args);
     let cfg = config(ctx);
     if !cfg.spray_enabled {
@@ -406,7 +422,10 @@ fn spray(ctx: &mut Ctx) -> Outcome {
             Outcome::ok(t("spray_done", &[]))
         }
         Ok(false) => Outcome::err(t("spray_blocked", &[])),
-        Err(e) => Outcome::err(e.message()),
+        Err(e) => {
+            warn!("spraying: {}", e.message());
+            Outcome::err(t("spray_failed", &[]))
+        }
     }
 }
 
@@ -427,7 +446,7 @@ fn fix_spray(ctx: &mut Ctx, handle: u32) {
     if account == 0 {
         return;
     }
-    let Some(player) = ctx.players().find(|p| (p.steamid() & 0xFFFF_FFFF) as u32 == account) else { return };
+    let Some(player) = ctx.players().find(|p| p.account_id() == account) else { return };
     if let Some(item) = graffiti(player.steamid()) {
         decal.set_player(item.def.unwrap_or(0) as i32);
         decal.set_tint_id(item.tint.unwrap_or(0));
@@ -451,7 +470,7 @@ fn tick(ctx: &mut Ctx) -> Result<()> {
         else {
             continue;
         };
-        let pressed = buttons & IN_USE != 0;
+        let pressed = buttons & InputBitMask_t::IN_USE.0 as u64 != 0;
         let was: bool = player.data().get("use_down").unwrap_or(false);
         if pressed != was {
             player.data().set("use_down", &pressed)?;
@@ -492,7 +511,7 @@ fn failed(ctx: &Ctx, slot: i32, steamid: u64, error: &str, manual: bool) {
 /// Refresh your skins from the website now.
 #[action(permission = "inventory.ws", player_only, image = "i-refresh", order = 1, when = "refresh_enabled")]
 fn ws(ctx: &mut Ctx) -> Outcome {
-    let Some(player) = ctx.caller().player() else { return Outcome::err(ctx.tr("only_players", &[])) };
+    let player = ctx.caller().player_only();
     let cfg = config(ctx);
     if !cfg.ws_enabled {
         return Outcome::err(ctx.t(Some(player), "ws_disabled", &[]));
@@ -695,8 +714,7 @@ fn wscheck(ctx: &mut Ctx, steamid: SteamId) -> Outcome {
     let who = ctx.caller().player().map(|p| (p.slot, p.steamid()));
     let poster = ctx.poster();
     ctx.spawn(move || {
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
-        let _ = poster.post("check_answered", &(who, steamid, get_text(&agent, &url)));
+        let _ = poster.post("check_answered", &(who, steamid, get_text(&agent(), &url)));
     });
     Outcome::ok(ctx.tr("wscheck_fetching", &[("steamid", &steamid.to_string())]))
 }
@@ -755,7 +773,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        csrs::testing::lang::check(&t, &[include_str!("plugin.rs")], &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wscheck_", "only_"]);
+        csrs::testing::lang::check(&t, &[include_str!("plugin.rs")], &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wscheck_"]);
     }
 
     /// Settings changed while running apply at once: the refresh timer follows `refresh_interval`.

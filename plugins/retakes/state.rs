@@ -1,5 +1,6 @@
 //! The running session (host memory: survives hot reloads) and the map's spawns.
 
+use csrs::bomb::Site;
 use csrs::bombmode::Lineup;
 use csrs::mapfile::{Loaded, MapData};
 use csrs::prelude::*;
@@ -16,8 +17,6 @@ pub const SPAWNS: MapData = MapData::new("spawns", "spawns").note(
 );
 /// Tag of T spawns where the bomb is planted.
 pub const PLANTER: &str = "planter";
-/// The two bomb sites.
-pub const SITES: [&str; 2] = ["A", "B"];
 /// Namespace of players' weapon choices (`weapons::Prefs`): none, so the
 /// store key stays `prefs.<steamid>`.
 pub const PREFS: &str = "";
@@ -32,10 +31,10 @@ pub struct Session {
     #[serde(flatten)]
     pub lineup: Lineup,
     /// The site of the current round.
-    pub site: Option<String>,
+    pub site: Option<Site>,
     pub round_type: Option<RoundType>,
-    /// An admin forced this site ("A" / "B") for the next rounds.
-    pub forced_site: Option<String>,
+    /// An admin forced this site for the next rounds.
+    pub forced_site: Option<Site>,
     /// The planter of the current round.
     pub planter: Option<u64>,
     /// Bumped at every round start: timers of an old round do nothing.
@@ -81,24 +80,22 @@ pub fn save_spawns(ctx: &Ctx, set: &SpawnFile) -> std::result::Result<(), String
     SPAWNS.save(ctx, set, &header)
 }
 
-/// Sites that can be played: at least one planter spawn and one CT spawn.
-pub fn playable_sites(set: &SpawnFile) -> Vec<String> {
-    SITES
-        .iter()
-        .filter(|site| set.of(site, Some(Team::Terrorist)).iter().any(|s| s.has_tag(PLANTER)) && !set.of(site, Some(Team::CounterTerrorist)).is_empty())
-        .map(|s| s.to_string())
+/// Sites that can be played: at least one planter spawn and one CT spawn
+/// (a spawn's group is its site's letter).
+pub fn playable_sites(set: &SpawnFile) -> Vec<Site> {
+    Site::ALL
+        .into_iter()
+        .filter(|site| set.of(site.letter(), Some(Team::Terrorist)).iter().any(|s| s.has_tag(PLANTER)) && !set.of(site.letter(), Some(Team::CounterTerrorist)).is_empty())
         .collect()
+}
+
+/// "A, B": sites as a list for people.
+pub fn site_list(sites: &[Site], sep: &str) -> String {
+    sites.iter().map(|s| s.letter()).collect::<Vec<_>>().join(sep)
 }
 
 /// The spawn editor is on. Not `MARKERS.is_shown`: an editor turned on for
 /// a map without spawns has no markers yet but must show the first one added.
 pub fn editor_on(ctx: &Ctx) -> bool {
     ctx.kv().get::<Vec<u32>>(MARKERS.key).is_some()
-}
-
-/// "A" / "B" from what people type ("a", "b", "siteb"...).
-pub fn parse_site(raw: &str) -> Option<String> {
-    let s = raw.trim().to_ascii_uppercase();
-    let s = s.trim_start_matches("SITE").trim();
-    SITES.iter().find(|x| **x == s).map(|x| x.to_string())
 }

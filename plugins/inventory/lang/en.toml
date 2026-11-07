@@ -8,6 +8,7 @@ auto_updated = "{green}Your loadout changed{default} — applied."
 spray_cooldown = "{red}Wait {secs}s{default} before spraying again."
 spray_none = "You have no graffiti equipped (equip one on the website)."
 spray_blocked = "Can't spray here — aim at a nearby wall."
+spray_failed = "The spray could not be made."
 
 # UI kit toasts (plain text)
 ui_toast_skins = "Loadout updated"
@@ -51,5 +52,4 @@ loadout_graffiti = "graffiti"
 loadout_none = "none"
 wscheck_title = "Loadout of {steamid}"
 wscheck_failed = "{red}Could not load {steamid}'s loadout{default} ({error})."
-only_players = "Only players can do this."
 wscheck_fetching = "Fetching the loadout of {steamid}…"

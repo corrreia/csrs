@@ -61,7 +61,7 @@ fn team_name(ctx: &Ctx, team: usize) -> String {
 /// Coach a team (warmup): you don't play, you watch and talk to your team.
 #[action(group = "match", title = "Coach", image = "i-teacher", player_only, order = 10)]
 fn coach(ctx: &mut Ctx, #[param(title = "Side (skip: the team you're on)", choices = "ct,t")] side: Option<String>) -> Outcome {
-    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    let p = ctx.caller().player_only();
     if load_state(ctx).phase != Phase::Warmup {
         return fail(ctx, "coach_warmup_only", &[]);
     }
@@ -102,7 +102,7 @@ fn coach(ctx: &mut Ctx, #[param(title = "Side (skip: the team you're on)", choic
 /// Stop coaching (warmup).
 #[action(group = "match", title = "Stop coaching", image = "i-teacher", player_only, order = 11)]
 fn uncoach(ctx: &mut Ctx) -> Outcome {
-    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    let p = ctx.caller().player_only();
     if load_state(ctx).phase != Phase::Warmup {
         return fail(ctx, "coach_warmup_only", &[]);
     }
@@ -129,10 +129,15 @@ fn set_visible(p: Player, visible: bool) {
     pawn.set_render(Color::rgba(255, 255, 255, a));
 }
 
-/// The map's coach spots, `spawns/coach/<map>.txt` in the plugin folder.
+/// The map's coach spots, `spawns/coach/<map>.txt`: the admins' file in the
+/// plugin's data folder, else the one the plugin ships.
 fn coach_spawns(ctx: &Ctx) -> Vec<logic::CoachSpawn> {
-    let path = ctx.plugin_dir().join("spawns").join("coach").join(format!("{}.txt", csrs::maps::safe_name(&ctx.map_name())));
-    std::fs::read_to_string(path).map(|t| logic::parse_coach_spawns(&t)).unwrap_or_default()
+    let rel = format!("spawns/coach/{}.txt", csrs::maps::safe_name(&ctx.map_name()));
+    let admins = ctx.files().read_string(&rel).unwrap_or_else(|e| {
+        warn!("{rel} in the data folder: {}", e.message());
+        None
+    });
+    admins.or_else(|| std::fs::read_to_string(ctx.plugin_dir().join(&rel)).ok()).map(|t| logic::parse_coach_spawns(&t)).unwrap_or_default()
 }
 
 /// Gives a coach's C4 to an alive teammate who isn't a coach.
@@ -273,5 +278,35 @@ pub fn restore_visibility(ctx: &Ctx) {
     let coaches = load(ctx);
     for (p, _) in coach_players(ctx, &coaches) {
         set_visible(p, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use csrs::testing::TestServer;
+
+    /// Every shipped file reads in full (one spot per side).
+    #[test]
+    fn shipped_coach_spots_read() {
+        let dir = TestServer::start().run(|ctx| ctx.plugin_dir()).join("spawns/coach");
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            let spots = crate::logic::parse_coach_spawns(&text);
+            assert_eq!(spots.len(), 2, "{}", e.path().display());
+            assert!(spots.iter().any(|s| s.side == csrs::Side::Ct) && spots.iter().any(|s| s.side == csrs::Side::T), "{}", e.path().display());
+        }
+    }
+
+    /// The admins' file in the data folder wins over the one the plugin ships.
+    #[test]
+    fn admins_coach_spots_win() {
+        let t = TestServer::start();
+        t.change_map("de_dust2");
+        let shipped = t.run(|ctx| super::coach_spawns(ctx));
+        assert!(!shipped.is_empty(), "the plugin ships spots for de_dust2");
+        t.run(|ctx| ctx.files().write("spawns/coach/de_dust2.txt", "t 1 2 3 0 90 0\n").unwrap());
+        let spots = t.run(|ctx| super::coach_spawns(ctx));
+        assert_eq!(spots.len(), 1);
+        assert_eq!(spots[0].pos, [1.0, 2.0, 3.0]);
     }
 }

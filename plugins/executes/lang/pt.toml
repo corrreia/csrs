@@ -1,13 +1,11 @@
 # Plugin executes - português (Portugal). As etiquetas {green} são cores do chat; os outros {nomes} são preenchidos.
 
-only_players = "Este comando só pode ser usado por jogadores."
 must_be_alive = "Tens de estar vivo para fazer isso."
 already_on = "O executes já está ligado."
 not_on = "O executes está desligado. Um admin liga-o com {green}!executes{default}."
 on = "{green}Executes LIGADO{default} (por {name}). Os Terroristas executam um bombsite, os Contra-Terroristas defendem-no."
 off = "{red}Executes DESLIGADO{default} (por {name})."
 off_reason = "{red}Executes DESLIGADO{default}: {reason}"
-off_other_mode = "{red}Executes DESLIGADO{default}: vai começar outro modo de jogo."
 off_unload = "{red}Executes DESLIGADO{default}: o plugin executes foi descarregado."
 still_on = "O executes continua ligado neste mapa."
 no_scenarios = "{red}Ainda não há cenários de executes para {map}.{default} Um admin cria-os com {green}!exnew{default}; até lá as rondas são normais."

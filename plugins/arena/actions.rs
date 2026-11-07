@@ -111,7 +111,7 @@ fn guns(ctx: &mut Ctx) -> View {
             .link(Link::new(ctx.tr("view_top", &[]), "top", &[])),
     );
     let st = round::load(ctx);
-    if st.active {
+    if csrs::modes::is_on(ctx) {
         let row = match st.fights.iter().position(|f| f.a == id || f.b == id) {
             Some(i) => {
                 let f = &st.fights[i];

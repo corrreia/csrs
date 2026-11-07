@@ -37,6 +37,7 @@ start_all_ready = "Estão todos prontos. {green}A partida vai começar!{default}
 start_admin = "Um {red}admin{default} iniciou a partida!"
 start_in_progress = "Já há uma partida a decorrer. Usa {green}!endmatch{default} ou {green}!restartmatch{default}."
 start_other_mode = "{gold}{mode} está ativo.{default} Um admin tem de escrever {green}!start force{default} para o terminar e iniciar a partida."
+force_bad = "'{value}' não é sim/não (ou 'force')."
 
 # ronda de faca
 knife_banner = "{olive}FACA! {lime}FACA! {green}FACA!"
@@ -98,7 +99,6 @@ last_none = "Ainda não há partidas registadas."
 
 # nomes das equipas
 team_set = "A equipa {n} chama-se agora {green}{name}{default}."
-only_players = "Só jogadores podem fazer isso."
 team_numbered = "Equipa {n}"
 team_locked = "Os nomes das equipas não podem ser alterados depois de a partida começar."
 team_usage = "Uso: !team{n} <nome>"

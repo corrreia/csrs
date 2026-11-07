@@ -52,7 +52,8 @@ mod editor;
 mod game;
 mod scenario;
 
-use scenario::{MapScenarios, Site};
+use csrs::bomb::Site;
+use scenario::MapScenarios;
 
 plugin! {
     name: "Executes",
@@ -250,7 +251,7 @@ pub fn gun_choices(ctx: &Ctx) -> Vec<Choice> {
 /// Your weapons per side and round type: pistol round, half buy, full buy, sniper.
 #[action(group = "play", image = "i-loadout", order = 3, player_only, close, title = "Guns", aliases = "exguns,weapons")]
 fn guns(ctx: &mut Ctx) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    let p = ctx.caller().player_only();
     guns::open(ctx, p, &guns_menu(ctx));
     Ok(String::new())
 }
@@ -263,7 +264,7 @@ fn gun(
     #[param(title = "Weapon", presets_from = "gun_choices")] weapon: String,
     #[param(title = "Side (skip: both)", choices = "t,ct")] side: Option<String>,
 ) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    let p = ctx.caller().player_only();
     let side = side.as_deref().and_then(Side::parse);
     Ok(guns::describe(ctx, p, &guns::set_by_name(ctx, p, &guns_menu(ctx), &weapon, side))?)
 }
@@ -271,7 +272,7 @@ fn gun(
 /// The sniper rifle you want when one is handed out (on full buys).
 #[action(group = "play", image = "w-awp", order = 5, player_only, title = "Sniper", aliases = "exawp,sniper", hidden = "ui")]
 fn awp(ctx: &mut Ctx, #[param(title = "Sniper (skip: switch the AWP)", choices = "none,awp,ssg08,any")] choice: Option<String>) -> Result<String> {
-    let Some(p) = ctx.caller().player() else { return fail(ctx, "only_players", &[]) };
+    let p = ctx.caller().player_only();
     Ok(guns::sniper(ctx, p, &guns_menu(ctx), choice.as_deref())?)
 }
 
@@ -300,23 +301,15 @@ fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 /// Another mode is starting: ends executes unless it is busy. True if it is off now.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    Ok(stop_for(ctx, &reason))
-}
-
-pub fn stop_for(ctx: &Ctx, reason: &str) -> bool {
-    if !active(ctx) {
-        return true;
-    }
-    if busy(ctx) {
-        return false;
-    }
-    leave(ctx);
-    if reason.trim().is_empty() {
-        ctx.announce("off_other_mode", &[]);
-    } else {
-        ctx.announce("off_reason", &[("reason", reason.trim())]);
-    }
-    true
+    Ok(modes::stop(
+        ctx,
+        busy(ctx),
+        |ctx| {
+            leave(ctx);
+        },
+        "off_reason",
+        &reason,
+    ))
 }
 
 #[on_map_start]
@@ -384,8 +377,8 @@ mod tests {
 
     const SOURCES: [&str; 3] = [include_str!("plugin.rs"), include_str!("game.rs"), include_str!("editor.rs")];
     /// What the plugin's text keys start with.
-    const KEYS: [&str; 45] = [
-        "only_players", "must_be_alive", "already_", "not_on", "off_", "still_", "no_", "starting", "save_failed", "queued", "seated", "left_game", "teams_auto",
+    const KEYS: [&str; 44] = [
+        "must_be_alive", "already_", "not_on", "off_", "still_", "no_", "starting", "save_failed", "queued", "seated", "left_game", "teams_auto",
         "moved_", "t_win_rotate", "ct_streak", "scramble", "round_", "center_", "kind_", "bad_", "name_taken", "scenario_", "next_set", "site_forced", "site_any",
         "select_first", "file_broken", "source_", "reset_", "created", "selected", "spawn_added", "nade_", "nothing_to_undo", "undone", "setting_changed",
         "deleted", "teleported", "testing", "throw_failed", "reloaded", "view_", "ui_hub_", "teams_",
@@ -441,12 +434,8 @@ mod tests {
         assert_eq!(enter.last().map(String::as_str), Some("mp_restartgame 5"));
         let exit = csrs::cfgfile::parse(super::DEFAULT_EXIT);
         assert!(exit.iter().any(|l| l == "mp_give_player_c4 1"));
-        // Leaving puts back everything entering changed.
-        let name = |l: &String| l.split_whitespace().next().unwrap_or_default().to_string();
-        let undone: BTreeSet<String> = exit.iter().map(name).collect();
-        for c in enter.iter().map(name).filter(|c| c != "mp_warmup_end" && c != "mp_restartgame") {
-            assert!(undone.contains(&c), "the exit cfg doesn't put {c} back");
-        }
+        let left = csrs::cfgfile::not_restored(&[super::DEFAULT_ENTER], super::DEFAULT_EXIT, &["mp_restartgame"]);
+        assert!(left.is_empty(), "the exit cfg doesn't put back {left:?}");
     }
 
     #[test]
@@ -484,10 +473,10 @@ mod tests {
     #[test]
     fn stops_for_another_mode() {
         let t = TestServer::start();
-        assert!(t.run(|ctx| super::stop_for(ctx, "practice starting")), "off already");
+        assert!(t.run(|ctx| super::mode_stop(ctx, "practice starting".into()).unwrap()), "off already");
         assert!(t.console_action("executes", &[]).ok);
         let bob = t.player("Bob");
-        assert!(t.run(|ctx| super::stop_for(ctx, "practice starting")));
+        assert!(t.run(|ctx| super::mode_stop(ctx, "practice starting".into()).unwrap()));
         assert!(t.printed_to(bob).iter().any(|l| l.contains("practice starting")), "{:?}", t.printed_to(bob));
         assert!(!t.run(|ctx| super::active(ctx)));
     }

@@ -102,9 +102,12 @@ fn mode_exports() {
         assert!(csrs::modes::is_on(ctx));
         assert!(!super::settings(ctx).busy_while_running);
     });
-    // Another mode starting stops it.
-    let stopped = t.run(|ctx| super::stop_for(ctx, "practice starting"));
-    assert!(stopped);
+    // Another mode starting stops it, unless busy_while_running is on.
+    t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_running"), "1"); // csrs-check: ignore
+    assert!(!t.run(|ctx| super::mode_stop(ctx, "practice starting".into())).unwrap(), "busy: it stays on");
+    t.run(|ctx| assert!(csrs::modes::is_on(ctx)));
+    t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_running"), "0"); // csrs-check: ignore
+    assert!(t.run(|ctx| super::mode_stop(ctx, "practice starting".into())).unwrap());
     t.run(|ctx| assert!(!csrs::modes::is_on(ctx)));
     assert!(said(&t, admin, "practice starting"));
 }

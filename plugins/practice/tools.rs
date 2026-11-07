@@ -61,10 +61,6 @@ pub fn clear_god(p: Player) {
 
 #[on_take_damage]
 fn block_god_damage(ctx: &mut Ctx, dmg: Damage) -> HookResult {
-    // Only player pawns have a controller to look up.
-    if dmg.victim.classname() != "player" {
-        return HookResult::Continue;
-    }
     let Some(p) = dmg.victim_player() else { return HookResult::Continue };
     if god_on(p) && modes::is_on(ctx) {
         return HookResult::Handled;
@@ -91,18 +87,14 @@ fn clear(ctx: &mut Ctx) -> Result<String> {
 // spawns
 // ---------------------------------------------------------------------------
 
-/// The team's competitive spawns, numbered from 1 in this order.
-pub fn team_spawns(ctx: &Ctx, team: Team) -> Vec<Spot> {
-    spawns::competitive_spawns(ctx, team)
-}
-
-fn side(team: Team) -> &'static str {
-    if team == Team::CounterTerrorist { "CT" } else { "T" }
+/// "CT" / "T", as spawns are labelled.
+fn side(team: Team) -> String {
+    team.short_name().to_ascii_uppercase()
 }
 
 /// Numbers of a team's spawns, for the UI's pickers.
 fn spawn_choices(ctx: &Ctx, team: Team) -> Vec<Choice> {
-    (1..=team_spawns(ctx, team).len()).map(|n| Choice { value: n.to_string(), label: format!("{} {n}", side(team)), ..Default::default() }).collect()
+    (1..=spawns::competitive_spawns(ctx, team).len()).map(|n| Choice { value: n.to_string(), label: format!("{} {n}", side(team)), ..Default::default() }).collect()
 }
 
 pub fn own_spawn_choices(ctx: &Ctx) -> Vec<Choice> {
@@ -123,7 +115,7 @@ pub fn t_spawn_choices(ctx: &Ctx) -> Vec<Choice> {
 fn go_to_spawn(ctx: &Ctx, number: u32, team: Option<Team>, cmd: &str) -> Result<String> {
     let p = util::practice_player(ctx)?;
     let team = team.unwrap_or_else(|| p.team());
-    let spawns = team_spawns(ctx, team);
+    let spawns = spawns::competitive_spawns(ctx, team);
     if spawns.is_empty() {
         return Err(ctx.tr("spawn_none", &[]).into());
     }
@@ -134,7 +126,7 @@ fn go_to_spawn(ctx: &Ctx, number: u32, team: Option<Team>, cmd: &str) -> Result<
     }
     util::alive_pawn(ctx, p)?;
     spawns::teleport(p, &spawns[n - 1]);
-    Ok(ctx.tr("spawn_moved", &[("side", side(team)), ("n", &n.to_string()), ("count", &count)]))
+    Ok(ctx.tr("spawn_moved", &[("side", &side(team)), ("n", &n.to_string()), ("count", &count)]))
 }
 
 /// Teleport to your team's competitive spawn N.
@@ -166,12 +158,12 @@ pub fn pick_spawn(spots: &[Spot], from: Vector, farthest: bool) -> Option<usize>
 fn best_spawn(ctx: &Ctx, farthest: bool) -> Result<String> {
     let p = util::practice_player(ctx)?;
     let team = p.team();
-    let spawns = team_spawns(ctx, team);
+    let spawns = spawns::competitive_spawns(ctx, team);
     let pawn = util::alive_pawn(ctx, p)?;
     let from = pawn.as_entity().origin().unwrap_or_default();
     let i = pick_spawn(&spawns, from, farthest).ok_or_else(|| ctx.tr("spawn_none", &[]))?;
     spawns::teleport(p, &spawns[i]);
-    Ok(ctx.tr("spawn_moved", &[("side", side(team)), ("n", &(i + 1).to_string()), ("count", &spawns.len().to_string())]))
+    Ok(ctx.tr("spawn_moved", &[("side", &side(team)), ("n", &(i + 1).to_string()), ("count", &spawns.len().to_string())]))
 }
 
 /// Teleport to your team's spawn closest to you.
@@ -200,8 +192,8 @@ pub fn spawns_shown(ctx: &Ctx) -> bool {
 
 /// A 100-unit vertical beam on each competitive spawn (CT blue, T orange).
 fn show_spawns(ctx: &Ctx) -> usize {
-    let mut all = team_spawns(ctx, Team::CounterTerrorist);
-    all.extend(team_spawns(ctx, Team::Terrorist));
+    let mut all = spawns::competitive_spawns(ctx, Team::CounterTerrorist);
+    all.extend(spawns::competitive_spawns(ctx, Team::Terrorist));
     MARKERS.show(ctx, &all, |s| {
         let (r, g, b) = if s.fits(Team::CounterTerrorist) { (0, 0, 255) } else { (255, 165, 0) };
         MarkerStyle { width: 5.0, ..MarkerStyle::rgb(r, g, b).height(100.0) }

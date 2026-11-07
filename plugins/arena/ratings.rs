@@ -161,9 +161,12 @@ pub fn best(ctx: &Ctx, id: Pid) -> u32 {
 pub fn reached(ctx: &Ctx, id: Pid, arena: u32) {
     let was = best(ctx, id);
     if arena > 0 && (was == 0 || arena < was) && !is_slot_key(id) {
-        let _ = ctx.store().set(&best_key(id), &arena);
-        if was == 0 {
-            let _ = ctx.store().update(K_BEST_IDS, |ids: &mut Vec<Pid>| ids.push(id));
+        if let Err(e) = ctx.store().set(&best_key(id), &arena) {
+            warn!("arena: {id}'s best arena isn't kept: {}", e.message());
+        } else if was == 0
+            && let Err(e) = ctx.store().update(K_BEST_IDS, |ids: &mut Vec<Pid>| ids.push(id))
+        {
+            warn!("arena: a reset won't clear {id}'s best arena: {}", e.message());
         }
     }
 }

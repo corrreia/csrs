@@ -3,34 +3,11 @@
 //! thrown for the Terrorists when the round goes live. Stored per map in
 //! `data/scenarios/<map>.toml` (see the README for the format).
 
+use csrs::bomb::Site;
 use csrs::grenades::{Flight, GrenadeKind, Throw};
 use csrs::prelude::*;
 use csrs::rng::Rng;
 use csrs::spawns::Spot;
-
-/// Bomb site.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Site {
-    A,
-    B,
-}
-
-impl Site {
-    pub fn parse(s: &str) -> Option<Site> {
-        match s.trim().to_ascii_uppercase().as_str() {
-            "A" => Some(Site::A),
-            "B" => Some(Site::B),
-            _ => None,
-        }
-    }
-
-    pub fn letter(self) -> &'static str {
-        match self {
-            Site::A => "A",
-            Site::B => "B",
-        }
-    }
-}
 
 /// One scripted grenade.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -312,8 +289,6 @@ name = "jungle"
         assert_eq!(s.grenades[0].kind, GrenadeKind::Smoke);
         assert_eq!(m.find("a SPLIT"), Some(0));
         assert_eq!(read(&spawns::to_toml(&m, "").unwrap()), m, "what the editor writes reads back");
-        assert_eq!(Site::parse("b"), Some(Site::B));
-        assert_eq!(Site::parse("c"), None);
     }
 
     #[test]

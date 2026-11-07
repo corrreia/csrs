@@ -3,7 +3,7 @@
 //! queue), the scenario of each round, teleports, loadouts, the bomb, the
 //! bomb sites, the scripted utility, and the team rotation before each round.
 
-use csrs::bomb::SiteRole;
+use csrs::bomb::{Site, SiteRole};
 use csrs::bombmode::{self, JoinTeam, Lineup};
 use csrs::grenades;
 use csrs::prelude::*;
@@ -13,7 +13,7 @@ use csrs::spawns;
 use csrs::teams::{self, Change, Side, stable_key};
 use csrs::weapons::alloc::RoundType;
 
-use crate::scenario::{self, Scenario, Site};
+use crate::scenario::{self, Scenario};
 use crate::config;
 
 const K_ROUND: &str = "round";
@@ -376,8 +376,7 @@ fn setup_round(ctx: &mut Ctx, id: u64) {
 pub fn set_sites(ctx: &Ctx, keep: Option<Site>) {
     for e in ctx.entities_by_class("func_bomb_target") {
         // SAFETY: "func_bomb_target" entities are CBombTarget.
-        let b = unsafe { CBombTarget::from_entity(e) };
-        let site = if b.is_bomb_site_b() { Site::B } else { Site::A };
+        let site = Site::of_target(unsafe { CBombTarget::from_entity(e) });
         let on = keep.is_none_or(|k| k == site);
         e.accept_input(if on { "Enable" } else { "Disable" }, "", None, None);
     }
@@ -461,7 +460,7 @@ mod tests {
     use csrs::spawns::Spot;
 
     fn scenario(name: &str) -> crate::scenario::Scenario {
-        let mut s = crate::scenario::Scenario::new(name, crate::scenario::Site::A);
+        let mut s = crate::scenario::Scenario::new(name, csrs::bomb::Site::A);
         s.t_spawns.push(Spot::default());
         s.ct_spawns.push(Spot::default());
         s

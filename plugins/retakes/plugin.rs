@@ -105,22 +105,6 @@ fn busy(ctx: &Ctx) -> bool {
     state::active(ctx) && state::load(ctx).live && settings::get(ctx).busy_while_playing
 }
 
-/// Another mode is starting: end retakes unless it is busy. True if it is off now.
-fn stop_for(ctx: &Ctx, reason: &str) -> bool {
-    if !state::active(ctx) {
-        return true;
-    }
-    if busy(ctx) {
-        return false;
-    }
-    actions::stop(ctx);
-    if reason.trim().is_empty() {
-        ctx.announce("retakes_off_unload", &[]);
-    } else {
-        ctx.announce("retakes_off_reason", &[("reason", reason.trim())]);
-    }
-    true
-}
 
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
@@ -134,7 +118,15 @@ fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    Ok(stop_for(ctx, &reason))
+    Ok(modes::stop(
+        ctx,
+        busy(ctx),
+        |ctx| {
+            actions::stop(ctx);
+        },
+        "retakes_off_reason",
+        &reason,
+    ))
 }
 
 /// `retakes::is_active(()) -> bool`
@@ -178,12 +170,8 @@ mod tests {
         assert!(enter.iter().any(|l| l == "mp_give_player_c4 0"));
         let exit = parse(include_str!("cfg/retakes_exit.cfg"));
         assert!(exit.iter().any(|l| l == "mp_give_player_c4 1"));
-        // Leaving puts back everything entering changed.
-        let name = |l: &String| l.split_whitespace().next().unwrap_or_default().to_string();
-        let undone: BTreeSet<String> = exit.iter().map(name).collect();
-        for c in enter.iter().map(name).filter(|c| c != "mp_warmup_end" && c != "mp_restartgame") {
-            assert!(undone.contains(&c), "the exit cfg doesn't put {c} back");
-        }
+        let left = csrs::cfgfile::not_restored(&[include_str!("cfg/retakes.cfg")], include_str!("cfg/retakes_exit.cfg"), &["mp_restartgame"]);
+        assert!(left.is_empty(), "the exit cfg doesn't put back {left:?}");
     }
 
     /// A session kept by the previous version (before a hot reload) still reads.
@@ -285,10 +273,10 @@ mod tests {
         write_spawns(&t, &site_a());
         assert!(t.action(admin, "retakes", &[]).ok);
         assert!(!t.run(|ctx| super::busy(ctx)));
-        assert!(t.run(|ctx| super::stop_for(ctx, "practice starting")));
+        assert!(t.run(|ctx| super::mode_stop(ctx, "practice starting".into()).unwrap()));
         assert!(!t.run(|ctx| state::active(ctx)));
         assert!(t.printed_to(admin).iter().any(|l| l.contains("practice starting")));
-        assert!(t.run(|ctx| super::stop_for(ctx, "")), "already off");
+        assert!(t.run(|ctx| super::mode_stop(ctx, String::new()).unwrap()), "already off");
     }
 
     #[test]
@@ -419,21 +407,21 @@ mod tests {
             assert_eq!(&set.map, map, "the file says which map it is for");
             assert_eq!(csrs::mapfile::file_name(state::SPAWNS.bundled, map), format!("spawns/{map}.toml"), "{map}: a name the loader finds");
             assert!(credits.contains(&format!("`{map}`")), "{map} is not credited in spawns/SOURCES.md");
-            assert_eq!(state::playable_sites(&set), vec!["A".to_string(), "B".to_string()], "{map}");
+            assert_eq!(state::playable_sites(&set), csrs::bomb::Site::ALL, "{map}");
             let mut ids = BTreeSet::new();
             for s in &set.spawns {
                 assert!(ids.insert(s.id), "{map}: id {} twice", s.id);
                 assert!(s.team != SpotTeam::Any, "{map} #{}: no team", s.id);
-                assert!(state::SITES.contains(&s.group.as_str()), "{map} #{}: site '{}'", s.id, s.group);
+                assert!(csrs::bomb::Site::parse(&s.group).is_some_and(|site| site.letter() == s.group), "{map} #{}: site '{}'", s.id, s.group);
                 assert!(!s.has_tag(state::PLANTER) || s.team == SpotTeam::T, "{map} #{}: a CT planter", s.id);
                 for v in [s.pos.x, s.pos.y, s.pos.z, s.ang.y] {
                     assert!(v.is_finite() && v.abs() < 16384.0, "{map} #{}: {v} is off the map", s.id);
                 }
                 assert!(s.ang.x.abs() <= 89.0 && s.ang.y.abs() <= 360.0, "{map} #{}: angles {:?}", s.id, s.ang);
             }
-            for site in state::SITES {
-                let ts = set.of(site, Some(csrs::Team::Terrorist)).len();
-                let cts = set.of(site, Some(csrs::Team::CounterTerrorist)).len();
+            for site in csrs::bomb::Site::ALL {
+                let ts = set.of(site.letter(), Some(csrs::Team::Terrorist)).len();
+                let cts = set.of(site.letter(), Some(csrs::Team::CounterTerrorist)).len();
                 assert!(ts >= 4 && cts >= 5, "{map} {site}: {ts} T and {cts} CT spawns");
             }
         }

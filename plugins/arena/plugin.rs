@@ -56,8 +56,6 @@ fn loaded(ctx: &mut Ctx) {
     colors::set_prefix("{gold}[Arena]{default}");
     // Creates config.toml on first load.
     let _ = config::get(ctx);
-    // The mode's on/off flag follows the state (also a state kept from before the flag).
-    round::save(ctx, &round::load(ctx));
 }
 
 #[on_unload]
@@ -84,7 +82,8 @@ fn enter(ctx: &Ctx) -> std::result::Result<usize, String> {
         return Err(ctx.tr("no_arenas", &[("map", &found.map), ("count", &found.arenas.len().to_string())]));
     }
     let present: Vec<u64> = round::participants(ctx, true).into_iter().map(stable_key).collect();
-    let mut st = round::State { active: true, ladder: round::by_rating(ctx, &present), ..Default::default() };
+    let mut st = round::State { ladder: round::by_rating(ctx, &present), ..Default::default() };
+    modes::set_on(ctx, true).map_err(|e| e.message().to_string())?;
     cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     round::plan_next(ctx, &mut st, &cfg);
     round::save(ctx, &st);
@@ -93,11 +92,13 @@ fn enter(ctx: &Ctx) -> std::result::Result<usize, String> {
 
 /// Leaves the mode. Returns whether it was on.
 fn leave(ctx: &Ctx) -> bool {
-    let mut st = round::load(ctx);
-    if !st.active {
+    if !modes::is_on(ctx) {
         return false;
     }
-    st.active = false;
+    if let Err(e) = modes::set_on(ctx, false) {
+        error!("arena: the mode still reads as on: {}", e.message());
+    }
+    let mut st = round::load(ctx);
     st.running = false;
     st.fights.clear();
     st.waiting.clear();
@@ -146,23 +147,26 @@ fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
 /// `arena::mode_busy(()) -> bool`: only if `busy_while_playing` is on and a round is being fought.
 #[export]
 fn mode_busy(ctx: &mut Ctx, _req: ()) -> Result<bool> {
-    let st = round::load(ctx);
-    Ok(st.active && config::get(ctx).busy_while_playing && !st.fights.is_empty())
+    Ok(busy(ctx))
+}
+
+fn busy(ctx: &Ctx) -> bool {
+    modes::is_on(ctx) && config::get(ctx).busy_while_playing && !round::load(ctx).fights.is_empty()
 }
 
 /// `arena::mode_stop(reason) -> bool`: another mode is starting; leaves the
-/// arena mode. True: it is off now.
+/// arena mode unless it is busy. True: it is off now.
 #[export]
 fn mode_stop(ctx: &mut Ctx, reason: String) -> Result<bool> {
-    Ok(stop_for(ctx, &reason))
-}
-
-/// Leaves the mode because another one starts, telling everyone why. True: it is off.
-fn stop_for(ctx: &Ctx, reason: &str) -> bool {
-    if leave(ctx) {
-        ctx.announce("arena_off_reason", &[("reason", reason.trim())]);
-    }
-    true
+    Ok(modes::stop(
+        ctx,
+        busy(ctx),
+        |ctx| {
+            leave(ctx);
+        },
+        "arena_off_reason",
+        &reason,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -173,14 +177,15 @@ fn stop_for(ctx: &Ctx, reason: &str) -> bool {
 fn map_started(ctx: &mut Ctx) -> Result<()> {
     let cfg = config::get(ctx);
     let mut st = round::load(ctx);
-    if st.active {
+    let on = modes::is_on(ctx);
+    if on {
         st.fights.clear();
         st.waiting.clear();
         st.running = false;
         st.finalized = true;
         round::save(ctx, &st);
     }
-    if st.active || (cfg.autostart && cfg.is_arena_map(&ctx.map_name())) {
+    if on || (cfg.autostart && cfg.is_arena_map(&ctx.map_name())) {
         // After the map's own configs have run and its entities exist.
         ctx.schedule_in(Duration::from_secs_f32(cfg.map_start_delay_secs.max(0.5)), "map_ready", &ctx.map_name())?;
     }
@@ -194,7 +199,7 @@ fn map_ready(ctx: &mut Ctx, map: String) {
     }
     let cfg = config::get(ctx);
     let mut st = round::load(ctx);
-    if st.active {
+    if modes::is_on(ctx) {
         let found = arenas::refresh(ctx, &cfg);
         if found.arenas.len() < cfg.min_arenas.max(1) as usize {
             leave(ctx);
@@ -226,7 +231,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
     let st = round::load(ctx);
     let admin = MenuEntry::group(t("hub_admin", &[]), "manage").subtitle(t("hub_admin_sub", &[])).section("admin").icon("settings_sliders").order(60);
-    if !st.active {
+    if !modes::is_on(ctx) {
         // Another mode that can't be interrupted (a match being played).
         if modes::busy(ctx).is_some() {
             return vec![admin];
@@ -317,11 +322,24 @@ mod tests {
     fn mode_exports() {
         let t = TestServer::start();
         define_arenas(&t, 1);
-        assert!(t.run(|ctx| super::stop_for(ctx, "retakes starting")), "it is off (it wasn't on)");
+        let stop = || t.run(|ctx| super::mode_stop(ctx, "retakes starting".into())).unwrap();
+        assert!(stop(), "it is off (it wasn't on)");
         assert!(t.console_action("arena", &[]).ok);
         assert!(t.run(|ctx| super::mode_active(ctx, ())).unwrap());
         assert!(!t.run(|ctx| super::mode_busy(ctx, ())).unwrap(), "busy_while_playing is off");
-        assert!(t.run(|ctx| super::stop_for(ctx, "retakes starting")));
+        // Busy: a round is being fought and busy_while_playing is on.
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_playing"), "1"); // csrs-check: ignore
+        let (a, b) = (t.player("A"), t.player("B"));
+        t.run(|ctx| {
+            let mut st = crate::round::load(ctx);
+            st.fights = vec![crate::round::Fight { a: stable_key(a), b: stable_key(b), kind: crate::ladder::RoundType::Rifle, winner: None, decided: false, rated: true }];
+            crate::round::save(ctx, &st);
+        });
+        assert!(t.run(|ctx| super::mode_busy(ctx, ())).unwrap());
+        assert!(!stop(), "a busy arena stays on");
+        assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "busy_while_playing"), "0"); // csrs-check: ignore
+        assert!(stop());
         assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
     }
 

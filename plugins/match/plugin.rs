@@ -10,7 +10,8 @@
 //! `!start`). Only then can players ready up, do the reminders and the
 //! ready-up panel appear, can a veto start, and does the warmup cfg run (also
 //! after a map change, with every game mode's settings: `csrs::modes`). It
-//! goes off when the match (or the series) is over, or with `!endmatch`.
+//! goes off when the match (or the series) is over, or with `!endmatch`, and
+//! `cfg/match_exit.cfg` sets back what the match's cfg files changed.
 //!
 //! All state lives in the host's memory store (`ctx.kv()`), match history in
 //! the persistent store, so hot reloads never lose a running match. A running
@@ -304,7 +305,8 @@ fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
 }
 
 /// Match mode on or off (see `MatchState::open`). Turned on in warmup, the
-/// warmup settings start.
+/// warmup settings start; turned off, `cfg/match_exit.cfg` sets back what the
+/// match's cfg files changed.
 pub(crate) fn set_match_open(ctx: &Ctx, open: bool) {
     let mut s = load_state(ctx);
     if s.open == open {
@@ -316,7 +318,12 @@ pub(crate) fn set_match_open(ctx: &Ctx, open: bool) {
         s.forced.clear();
     }
     save_state(ctx, &s);
-    if open && s.phase == Phase::Warmup && !ctx.map_name().is_empty() {
+    if ctx.map_name().is_empty() {
+        return;
+    }
+    if !open {
+        game::exec_cfg(ctx, "match_exit");
+    } else if s.phase == Phase::Warmup {
         apply_warmup_names(ctx, &s, &config(ctx));
         enter_warmup_cfg(ctx);
     }
@@ -590,12 +597,19 @@ fn reset_to_warmup(ctx: &Ctx, keep_names: bool) {
     apply_warmup_names(ctx, &s, &c);
     if s.open {
         enter_warmup_cfg(ctx);
+    } else {
+        game::exec_cfg(ctx, "match_exit");
     }
 }
 
 /// The countdown before knife or live starts (`mp_restartgame`).
 fn countdown(c: &Config) -> u32 {
     c.phase_countdown_secs.clamp(3, 30)
+}
+
+/// A moment after the `mp_restartgame` of [`countdown`] has happened.
+fn after_restart(c: &Config) -> Duration {
+    Duration::from_secs(u64::from(countdown(c)) + 1)
 }
 
 /// Starts the match (knife or live). Returns false if not in warmup.
@@ -675,7 +689,7 @@ fn go_live(ctx: &Ctx, s: &mut MatchState, c: &Config, swapped: bool) {
     ctx.server_command("mp_warmup_end");
     // After mp_swapteams the game may carry the old names over; set them
     // again once the restart has happened.
-    if let Err(e) = ctx.schedule_in_map(Duration::from_secs(3), "apply_live_names", &s.id) {
+    if let Err(e) = ctx.schedule_in_map(after_restart(c), "apply_live_names", &s.id) {
         warn!("the team names may not stick after the restart: {}", e.message());
     }
 
@@ -811,9 +825,10 @@ fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
-/// How long after a map starts a crashed match is recovered: after the
-/// map's own configs and match mode's warmup settings (`modes::REAPPLY_DELAY`).
-const RECOVER_DELAY: Duration = Duration::from_secs(8);
+/// How long after a map starts a crashed match is recovered: a while after
+/// match mode's warmup settings, which follow the map's own configs
+/// (`modes::REAPPLY_DELAY`).
+const RECOVER_DELAY: Duration = Duration::from_secs(modes::REAPPLY_DELAY.as_secs() + 5);
 
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) {
@@ -869,7 +884,8 @@ fn recover_match(ctx: &mut Ctx) {
     }
     s.pause = None;
     go_live(ctx, &mut s, &c, false);
-    if let Err(e) = ctx.schedule_in_map(Duration::from_secs(4), "recover_restore", &s.id) {
+    // The backup loads after go_live's restart, which would wipe it.
+    if let Err(e) = ctx.schedule_in_map(after_restart(&c), "recover_restore", &s.id) {
         error!("the recovered match won't go back to its last round: {}", e.message());
     }
 }
@@ -1292,7 +1308,7 @@ mod tests {
     /// What the plugin's text keys start with.
     const KEYS: [&str; 32] = [
         "ui_", "view_", "veto_", "series_", "settings_", "ready_", "pause_", "coach_", "knife_", "restore_", "backups_", "last_", "team_", "start_", "end_", "unpause_",
-        "phase_", "live_", "menu_", "side_ct", "side_t", "restart_", "skipveto_", "match_off", "match_on", "match_already_on", "match_other_mode", "match_closed", "recover_", "recovered", "mode_busy", "only_players",
+        "phase_", "live_", "menu_", "side_ct", "side_t", "restart_", "skipveto_", "match_off", "match_on", "match_already_on", "match_other_mode", "match_closed", "recover_", "recovered", "mode_busy", "force_bad",
     ];
 
     #[test]
@@ -1368,6 +1384,42 @@ mod tests {
         let out = t.command(p, "say .fp");
         let not_live = colors::strip(&t.run(|ctx| ctx.t(Some(p), "pause_not_live", &[])));
         assert!(out.iter().any(|l| l.ends_with(&not_live)), "{out:?}");
+    }
+
+    /// Everything the match's cfg files set, the exit file sets back.
+    #[test]
+    fn the_exit_cfg_undoes_the_match_cfgs() {
+        let enter = [include_str!("cfg/warmup.cfg"), include_str!("cfg/knife.cfg"), include_str!("cfg/live.cfg"), include_str!("cfg/live_wingman.cfg")];
+        let left = csrs::cfgfile::not_restored(&enter, include_str!("cfg/match_exit.cfg"), &["mp_restartgame"]);
+        assert!(left.is_empty(), "cfg/match_exit.cfg doesn't set back {left:?}");
+    }
+
+    /// Match mode off, the warmup's endless pause doesn't stay.
+    #[test]
+    fn ending_match_mode_runs_the_exit_cfg() {
+        let t = TestServer::start();
+        t.change_map("de_inferno");
+        assert!(t.console_action("matchmode", &[]).ok);
+        let before = t.server_commands().len();
+        assert!(t.console_action("endmatch", &[]).ok);
+        assert!(t.server_commands()[before..].iter().any(|c| c == "mp_warmup_pausetimer 0"), "{:?}", &t.server_commands()[before..]);
+    }
+
+    /// The live team names are set again after the countdown's restart, not during it.
+    #[test]
+    fn live_names_come_back_after_the_restart() {
+        let t = TestServer::start();
+        t.change_map("de_inferno");
+        assert!(t.console_action("matchset", &["knife", "off"]).ok);
+        assert!(t.console_action("matchmode", &[]).ok);
+        assert!(t.console_action("start", &["force"]).ok);
+        assert!(t.server_commands().iter().any(|c| c == "mp_restartgame 5"), "{:?}", t.server_commands());
+        let before = t.server_commands().len();
+        let names = |from: usize| t.server_commands()[from..].iter().filter(|c| c.starts_with("mp_teamname_1")).count();
+        t.advance(4.5);
+        assert_eq!(names(before), 0, "still counting down");
+        t.advance(2.0);
+        assert_eq!(names(before), 1);
     }
 
     /// The settings page only shows them.
