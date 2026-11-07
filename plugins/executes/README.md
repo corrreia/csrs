@@ -99,7 +99,7 @@ then walk the spawns with `!exspawn t` and `!exspawn ct`, then
 
 | Setting | Default | |
 |---|---|---|
-| `chat_prefix` | `{gold}[Executes]{default}` | |
+| `chat_prefix` | `{gold}[Executes]{default}` | Before the plugin's chat lines (`""`: none). Every plugin has it. |
 | `enter_cfg` / `exit_cfg` | `cfg/executes.cfg` / `cfg/executes_exit.cfg` | Server settings on start and stop. |
 | `keep_on_map_change` | true | Re-run the enter cfg after a map change. |
 | `setup_delay_ms` | 100 | After a round starts, players are placed and equipped this much later. |

@@ -35,6 +35,7 @@ plugin! {
     name: "GunGame",
     author: "csrs",
     description: "GunGame / Arms Race: every kill gives the next weapon, the first to win with the knife wins",
+    chat_prefix: "{gold}[GunGame]{default}",
 }
 
 permissions! {
@@ -45,7 +46,6 @@ permissions! {
 
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
-    colors::set_prefix("{gold}[GunGame]{default}");
     if modes::is_on(ctx) {
         ui::draw_all(ctx);
     }

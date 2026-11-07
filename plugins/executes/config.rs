@@ -10,8 +10,6 @@ use csrs::weapons::alloc::{self, RoundType, Table};
 #[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
 #[serde(default)]
 pub struct Settings {
-    /// Chat prefix, with colour tags.
-    pub chat_prefix: String,
     /// Config file run when executes starts (relative to the plugin folder).
     pub enter_cfg: String,
     /// Config file run when executes ends.
@@ -97,7 +95,6 @@ fn list(items: &[&str]) -> Vec<String> {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            chat_prefix: "{gold}[Executes]{default}".into(),
             enter_cfg: "cfg/executes.cfg".into(),
             exit_cfg: "cfg/executes_exit.cfg".into(),
             keep_on_map_change: true,

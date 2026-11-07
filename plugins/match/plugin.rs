@@ -63,6 +63,7 @@ plugin! {
     name: "Match",
     author: "csrs",
     description: "Competitive match management: ready system, knife round, pauses, backups, demos (MatchZy-style)",
+    chat_prefix: "{green}[Match]{default}",
 }
 
 permissions! {
@@ -94,8 +95,6 @@ const TEAM_NAME_MAX: usize = 32;
 #[derive(Serialize, Deserialize, Clone, Debug, csrs::Config)]
 #[serde(default)]
 pub struct Config {
-    /// Chat prefix, with colour tags.
-    pub chat_prefix: String,
     /// Players each team needs; the match starts when both teams have at least
     /// this many players and all of them are ready.
     pub players_per_team: u32,
@@ -174,7 +173,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            chat_prefix: "{green}[Match]{default}".into(),
             players_per_team: 5,
             min_players_to_ready: 1,
             knife_round: true,
@@ -787,7 +785,6 @@ fn choose_side(ctx: &Ctx, switch: bool) {
 #[on_load]
 fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
     let c = config(ctx);
-    colors::set_prefix(&c.chat_prefix);
     if ctx.kv().get::<MatchState>(STATE_KEY).is_none() {
         // A match that was running when the server crashed or hung comes back.
         let start = ctx.server().start();
@@ -812,11 +809,6 @@ fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
     ctx.keep_timer(INFO_TICK_KEY, ctx.schedule_every(Duration::from_secs(2), "info_tick", &()))?;
     info!("match plugin loaded (state: {})", load_state(ctx).export_name());
     Ok(())
-}
-
-#[on_config_change]
-fn config_changed(ctx: &mut Ctx, _changed: Vec<String>) {
-    colors::set_prefix(&config(ctx).chat_prefix);
 }
 
 /// How long after a map starts a crashed match is recovered: a while after

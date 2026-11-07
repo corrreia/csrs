@@ -30,6 +30,7 @@ plugin! {
     name: "Ranks",
     author: "csrs",
     description: "Player stats and ranks: points (or ELO), rank names, !rank, !top, !stats",
+    chat_prefix: "{gold}[Ranks]{default}",
 }
 
 permissions! {
@@ -52,7 +53,6 @@ fn start_timer(ctx: &Ctx) {
 
 #[on_load]
 fn load(ctx: &mut Ctx) {
-    colors::set_prefix("{gold}[Ranks]{default}");
     stats::clear_memory();
     game::clear_memory();
     config::reload(ctx);

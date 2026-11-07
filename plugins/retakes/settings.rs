@@ -14,8 +14,6 @@ use crate::stats::Rules;
 #[derive(Debug, Clone, Serialize, Deserialize, csrs::Config)]
 #[serde(default)]
 pub struct Settings {
-    /// Chat prefix, with colour tags.
-    pub chat_prefix: String,
     /// Config file run when retakes starts (relative to the plugin folder).
     pub enter_cfg: String,
     /// Config file run when retakes ends.
@@ -190,7 +188,6 @@ fn list(items: &[&str]) -> Vec<String> {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            chat_prefix: "{gold}[Retakes]{default}".into(),
             enter_cfg: "cfg/retakes.cfg".into(),
             exit_cfg: "cfg/retakes_exit.cfg".into(),
             max_players: 9,
