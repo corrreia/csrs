@@ -409,14 +409,22 @@ mod tests {
         kill(&t, a, b, "knife");
         t.advance(9.0);
         assert_eq!(*asked.lock().unwrap(), [("now".to_string(), true, t.key(), game::MAP_VOTED.to_string())]);
-        // rtv answers through the export by that name.
-        assert!(csrs::__private::HANDLERS.iter().any(|h| h.name == game::MAP_VOTED && matches!(h.kind, csrs::__private::abi::HandlerKind::Export)));
         assert!(t.run(|ctx| game::load(ctx).ended), "waits for the vote");
-        // "Don't change" won: a new game here, now.
-        let r = game::VoteResult { winner: Some("@keep".into()) };
-        assert!(t.run(|ctx| game::map_voted(ctx, r).unwrap()));
+        // rtv answers through the export by that name: "don't change" won,
+        // a new game here, now.
+        let r = RtvResult { tag: String::new(), outcome: "won".into(), winner: Some("@keep".into()) };
+        let key = t.key();
+        assert!(t.run(|ctx| ctx.call::<_, bool>(&key, game::MAP_VOTED, &r)).unwrap());
         let g = t.run(|ctx| game::load(ctx));
         assert!(t.run(|ctx| csrs::modes::is_on(ctx)) && !g.ended && g.players.is_empty(), "{g:?}");
+    }
+
+    /// What rtv answers with (part of its `VoteResult`).
+    #[derive(serde::Serialize)]
+    struct RtvResult {
+        tag: String,
+        outcome: String,
+        winner: Option<String>,
     }
 
     /// What rtv receives (its `MapVoteRequest`).
