@@ -81,6 +81,18 @@ pub const PLUGIN_CONFIG: &str = "config.toml";
 /// A folder plugin's own signatures, in its folder.
 pub const PLUGIN_GAMEDATA: &str = "gamedata.json";
 
+/// The core's log, one file per day in [`Instance::logs`]
+/// (`csrs-YYYYMMDD.log`); the supervisor prunes them with its own.
+pub mod core_log {
+    pub const PREFIX: &str = "csrs-";
+    pub const SUFFIX: &str = ".log";
+
+    /// The file of `day` (`YYYYMMDD`).
+    pub fn file_name(day: &str) -> String {
+        format!("{PREFIX}{day}{SUFFIX}")
+    }
+}
+
 /// Names inside a day's backup folder (`backups/<YYYYMMDD>/`).
 pub mod backup {
     /// A plugin's store.
@@ -232,6 +244,7 @@ mod tests {
         assert_eq!(i.plugin_config("m", None), Path::new("/i/configs/plugins/m.toml"));
         assert_eq!(i.plugin_config("m", Some(Path::new("/p/m"))), Path::new("/p/m/config.toml"));
         assert_eq!(backup::store("m"), "m.store.json");
+        assert_eq!(core_log::file_name("20240102"), "csrs-20240102.log");
     }
 
     #[test]

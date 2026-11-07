@@ -86,6 +86,10 @@ pub struct DatedFiles {
 pub const SUPERVISOR_LOG: DatedFiles = DatedFiles { prefix: "supervisor-", suffix: ".log" };
 /// The game's console (logs/).
 pub const CONSOLE_LOG: DatedFiles = DatedFiles { prefix: "console-", suffix: ".log" };
+/// The core's log (logs/), written by the core.
+pub const CORE_LOG: DatedFiles = DatedFiles { prefix: csrs_ipc::layout::core_log::PREFIX, suffix: csrs_ipc::layout::core_log::SUFFIX };
+/// Every daily log in logs/, pruned at start after `[logs] keep_days`.
+pub const LOGS: [DatedFiles; 3] = [CONSOLE_LOG, SUPERVISOR_LOG, CORE_LOG];
 /// The event log (events/).
 pub const EVENT_LOG: DatedFiles = DatedFiles { prefix: "events-", suffix: ".jsonl" };
 
@@ -222,6 +226,24 @@ mod tests {
         assert!(lock_file(&p, libc::LOCK_EX | libc::LOCK_NB).unwrap().is_none(), "held by the first");
         drop(held);
         assert!(lock_file(&p, libc::LOCK_SH | libc::LOCK_NB).unwrap().is_some());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn every_log_is_pruned() {
+        let dir = std::env::temp_dir().join(format!("csrs-logs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86400);
+        let files = ["console-20200101.log".to_string(), "supervisor-20200101.log".into(), csrs_ipc::layout::core_log::file_name("20200101")];
+        for f in &files {
+            std::fs::File::create(dir.join(f)).unwrap().set_modified(old).unwrap();
+        }
+        for log in LOGS {
+            log.prune(&dir, 14);
+        }
+        for f in &files {
+            assert!(!dir.join(f).exists(), "{f} is pruned");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

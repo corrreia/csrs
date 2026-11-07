@@ -23,7 +23,7 @@ fn write_file(line: &str) -> bool {
     let day = now.compact_date();
     let mut guard = FILE.lock().unwrap_or_else(|p| p.into_inner());
     if guard.as_ref().is_none_or(|(d, _)| *d != day)
-        && let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(format!("csrs-{day}.log")))
+        && let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(csrs_ipc::layout::core_log::file_name(&day)))
     {
         *guard = Some((day, f));
     }
