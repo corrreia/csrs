@@ -285,7 +285,8 @@ fn changed(ctx: &mut Ctx, settings: Vec<String>) { /* re-read what you keep */ }
   before every chat line the plugin sends, `""` for none. The SDK adds it to
   `config.toml` and follows its changes; the plugin only states its default,
   in `plugin! { name: "Retakes", chat_prefix: "{gold}[Retakes]{default}" }`
-  (no prefix when left out). Don't add a field for it.
+  (no prefix when left out). The setting is the only prefix: plugin code
+  can't set or skip it, so don't add a field for it or write one into texts.
 
 ### Files
 

@@ -17,8 +17,6 @@ pub use csrs_abi::colors::*;
 
 /// The `chat_prefix` setting's current value.
 static SETTING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-/// A prefix set with [`set_prefix`]: it wins over the setting.
-static SET_IN_CODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// The `chat_prefix` setting, read from the same config.toml as the plugin's own settings.
 #[derive(Serialize, Deserialize)]
@@ -49,26 +47,15 @@ fn chat_prefix_setting_changed(ctx: &mut Ctx) {
     apply_setting(ctx);
 }
 
-/// Fixes the chat prefix in code, over the `chat_prefix` setting (which then
-/// no longer applies). Prefer stating the default in `plugin!`, which admins
-/// can change.
-pub fn set_prefix(prefix: &str) {
-    *SET_IN_CODE.lock().unwrap_or_else(|p| p.into_inner()) = Some(prefix.to_string());
-}
-
 /// A fresh plugin load: no prefix yet.
 #[cfg(feature = "testing")]
 pub(crate) fn reset() {
     SETTING.lock().unwrap_or_else(|p| p.into_inner()).clear();
-    *SET_IN_CODE.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// Applies the plugin's chat prefix and colour tags to a chat line.
 pub fn chat_line(text: &str) -> String {
-    let prefix = match SET_IN_CODE.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-        Some(p) => p,
-        None => SETTING.lock().unwrap_or_else(|p| p.into_inner()).clone(),
-    };
+    let prefix = SETTING.lock().unwrap_or_else(|p| p.into_inner()).clone();
     if prefix.is_empty() { apply(text) } else { apply(&format!("{prefix} {text}")) }
 }
 
@@ -103,19 +90,5 @@ mod tests {
         std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("chat_prefix = \"\"", "chat_prefix = \"[Edited]\"")).unwrap();
         t.tick();
         assert_eq!(chat_line(&t, p), "[Edited] hello");
-    }
-
-    /// Plugins written before the setting call `set_prefix` in `#[on_load]`: theirs still shows.
-    #[test]
-    fn a_prefix_set_in_code_wins() {
-        let t = TestServer::start();
-        let p = t.player("Ann");
-        super::set_prefix("[Code]");
-        t.set_convar(&csrs_abi::settings::setting_convar(&t.key(), "chat_prefix"), "[Setting]");
-        assert_eq!(chat_line(&t, p), "[Code] hello");
-        drop(t);
-        let t = TestServer::start();
-        let p = t.player("Ann");
-        assert_eq!(chat_line(&t, p), "hello", "a new load starts without it");
     }
 }
