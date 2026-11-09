@@ -130,8 +130,11 @@ pub fn decide(rules: &Rules, history: &[Crash], now: u64, upgraded_at: Option<u6
             return d;
         }
     }
+    // Only a process started after the install loaded the new version: a crash
+    // of the one still running the old version follows the other rules.
     if let (Some(at), Some(w)) = (upgraded_at, duration(&rules.rollback_after_upgrade))
-        && last.time <= at + w.as_secs() && last.time >= at && !last.vanilla {
+        && last.time <= at + w.as_secs() && last.time >= at && !last.vanilla
+        && last.time.saturating_sub(last.uptime) >= at {
             d.rollback = true;
             return d;
         }
@@ -240,6 +243,20 @@ mod tests {
         assert!(d.vanilla && !d.safe_mode, "{d:?}");
         let no_vanilla = Rules { vanilla_fallback: false, ..Rules::default() };
         assert!(decide(&no_vanilla, &safe, now, None).safe_mode);
+    }
+
+    /// The process that was running when csrs was installed still runs the old
+    /// version: its crash isn't the new version's.
+    #[test]
+    fn a_crash_of_the_process_from_before_the_upgrade_does_not_roll_back() {
+        let r = Rules::default();
+        let now = 10_000;
+        let started_before = Crash { uptime: 7200, ..c(now - 10, "") };
+        assert_eq!(decide(&r, &[started_before], now, Some(now - 300)), Decision::default());
+        let started_after = Crash { uptime: 200, ..c(now - 10, "") };
+        assert!(decide(&r, &[started_after], now, Some(now - 300)).rollback);
+        let started_at_the_install = Crash { uptime: 290, ..c(now - 10, "") };
+        assert!(decide(&r, &[started_at_the_install], now, Some(now - 300)).rollback);
     }
 
     #[test]

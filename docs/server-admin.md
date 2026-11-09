@@ -185,8 +185,9 @@ csrs server upgrade --from build/package --when empty
 unpacks the package as a new version in `packages/csrs/`, points `current` at
 it (the running server keeps the old one mapped), checks the gamedata, and
 restarts per `--when`; then the same checks and report as an update. If the
-new version doesn't load, or crashes within `[crashes] rollback_after_upgrade`,
-the supervisor goes back to the previous version by itself
+new version doesn't load, or crashes within `[crashes] rollback_after_upgrade`
+(a server started with it: a crash of the one still running the old version
+isn't counted against the upgrade), the supervisor goes back to the previous version by itself
 (`upgrade.rolled_back`). `csrs server rollback` does it by hand.
 
 Metamod and MultiAddonManager are pinned in `[versions]`: change the version
