@@ -431,7 +431,7 @@ mod tests {
         let names = |bind: &str, hosts: &[&str]| allowed_hosts(bind, &hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>());
         assert_eq!(names("127.0.0.1:8090", &[]), Some(vec![]));
         assert_eq!(names("[::1]:8090", &[]), Some(vec![]));
-        assert_eq!(names("10.0.0.5:8090", &[]), Some(vec!["10.0.0.5".to_string()]));
+        assert_eq!(names("192.0.2.5:8090", &[]), Some(vec!["192.0.2.5".to_string()]));
         assert_eq!(names("0.0.0.0:8090", &[]), None);
         assert_eq!(names("[::]:8090", &[]), None);
         assert_eq!(names("0.0.0.0:8090", &["panel.example.com"]), Some(vec!["panel.example.com".to_string()]));
