@@ -179,7 +179,7 @@ pub fn restart(sh: &Arc<Shared>, c: &Call) -> Reply {
         Ok(d) => d,
         Err(e) => return err(400, format!("in: {e}")),
     };
-    ask(sh, Req::Restart { when, reason: c.s("reason"), by: c.by.clone(), delay })
+    ask(sh, Req::Restart { when, reason: c.s("reason"), by: c.by.clone(), delay, admin: c.who.may(csrs_ipc::api::SCOPE_ADMIN) })
 }
 pub fn cancel(sh: &Arc<Shared>, c: &Call) -> Reply {
     ask(sh, Req::Cancel { by: c.by.clone() })

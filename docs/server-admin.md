@@ -359,7 +359,8 @@ Build the program (`cargo build --release -p csrs-discord`) and copy it to
 supervisor starts it with its token and config, restarts it with a backoff
 when it exits, and shows it in `csrs server extensions`. Scopes for `allow`:
 `events`, `status`, `actions` (or `actions:<plugin>.*`), `hold`, `restart`,
-`console`, `admin`. `events` decides which events it gets (globs; it overrides
+`console`, `admin` (a `restart` without `admin` doesn't start a server an admin
+stopped: it is refused, 409). `events` decides which events it gets (globs; it overrides
 what the extension asks for). An extension that remembers where it stopped in
 the event log gets every event once it is back, even the ones from while it
 was restarting; on its very first run it starts from now, or with

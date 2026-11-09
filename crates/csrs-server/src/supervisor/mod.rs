@@ -66,7 +66,8 @@ pub enum Req {
     Status,
     Start,
     Stop { reason: String, by: String },
-    Restart { when: When, reason: String, by: String, delay: Option<Duration> },
+    /// `admin`: the caller has the admin scope; only then does it start a server an admin stopped.
+    Restart { when: When, reason: String, by: String, delay: Option<Duration>, admin: bool },
     Cancel { by: String },
     Update { check_only: bool },
     Upgrade { from: PathBuf, when: When, by: String },
