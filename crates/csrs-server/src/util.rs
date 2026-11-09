@@ -141,6 +141,15 @@ pub fn log_init(dir: &Path) {
     *LOG.lock().unwrap_or_else(|p| p.into_inner()) = Some((dir.to_path_buf(), String::new(), None));
 }
 
+/// Opens one of the supervisor's logs to append, for its user only (0600; a
+/// file from before is tightened too): exec'd console lines can hold passwords.
+pub fn open_private_log(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let f = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path).ok()?;
+    let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    Some(f)
+}
+
 pub fn log(level: &str, msg: &str) {
     let now = local_now();
     let line = format!("{} [{level}] {msg}", now.date_time());
@@ -149,7 +158,7 @@ pub fn log(level: &str, msg: &str) {
     if let Some((dir, day, file)) = g.as_mut() {
         let t = now.compact_date();
         if *day != t || file.is_none() {
-            *file = std::fs::OpenOptions::new().create(true).append(true).open(SUPERVISOR_LOG.of(dir, &t)).ok();
+            *file = open_private_log(&SUPERVISOR_LOG.of(dir, &t));
             *day = t;
         }
         if let Some(f) = file {

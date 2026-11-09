@@ -56,7 +56,7 @@ impl Events {
         let today = csrs_util::time::local_now().compact_date();
         let mut prune = false;
         if g.day != today || g.file.is_none() {
-            g.file = std::fs::OpenOptions::new().create(true).append(true).open(EVENT_LOG.of(&self.dir, &today)).ok();
+            g.file = crate::util::open_private_log(&EVENT_LOG.of(&self.dir, &today));
             if !g.day.is_empty() {
                 let cutoff = csrs_util::time::unix_ms().saturating_sub(self.keep_days * 86_400_000);
                 while g.events.front().is_some_and(|e| e.time < cutoff) {

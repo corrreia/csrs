@@ -78,10 +78,10 @@ quarantined plugins).
     data/                       stores of single-file plugins
     cfg/                        server.cfg (runs at every map start), map cfgs
     cache/                      plugin builds, prepared gamedata
-    logs/                       console-*.log, supervisor-*.log, csrs-*.log, crash-*.txt, hang-*.txt
-    backups/<YYYYMMDD>/         daily backups
-    events/                     the event log
-    reports/                    one report per CS2 update and csrs upgrade (latest.txt)
+    logs/                       console-*.log, supervisor-*.log, csrs-*.log, crash-*.txt, hang-*.txt (mode 0700)
+    backups/<YYYYMMDD>/         daily backups (mode 0700)
+    events/                     the event log (mode 0700)
+    reports/                    one report per CS2 update and csrs upgrade (latest.txt) (mode 0700)
     extensions/<name>/          each extension's own folder
     supervisor-state.json       crash history, quarantine, last map
   secrets/                      one file per secret (GSLT, tokens, webhooks), mode 0700
@@ -486,6 +486,11 @@ plugin's `store.json` and `config.toml`, `permissions.toml` and the other
 configs, the instance's cfg files and csrs.toml; `keep_days` (7) are kept.
 
 ## Logs
+
+Only the server's user can read them: `logs/` is mode 0700 and the
+supervisor's own logs 0600 (what was typed in the console, an
+`rcon_password` too, lands in them). The supervisor sets these modes at every
+start.
 
 | File (in `instances/main/logs/`) | What |
 |---|---|
