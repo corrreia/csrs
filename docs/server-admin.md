@@ -78,10 +78,10 @@ quarantined plugins).
     data/                       stores of single-file plugins
     cfg/                        server.cfg (runs at every map start), map cfgs
     cache/                      plugin builds, prepared gamedata
-    logs/                       console-*.log, supervisor-*.log, csrs-*.log, crash-*.txt, hang-*.txt
-    backups/<YYYYMMDD>/         daily backups
-    events/                     the event log
-    reports/                    one report per CS2 update and csrs upgrade (latest.txt)
+    logs/                       console-*.log, supervisor-*.log, csrs-*.log, crash-*.txt, hang-*.txt (mode 0700)
+    backups/<YYYYMMDD>/         daily backups (mode 0700)
+    events/                     the event log (mode 0700)
+    reports/                    one report per CS2 update and csrs upgrade (latest.txt) (mode 0700)
     extensions/<name>/          each extension's own folder
     supervisor-state.json       crash history, quarantine, last map
   secrets/                      one file per secret (GSLT, tokens, webhooks), mode 0700
@@ -118,7 +118,7 @@ are noted by `csrs server check` and in the log.
 | `[updates.csrs]` | `policy` (`"when_empty"`; `asap`, `when_free`, `manual`) and `max_wait` (`"2h"`): when an upgrade restarts the server (`upgrade --when` overrides it); `channel` (`""`): a release manifest to install new versions from (below); `check_every` (`"5m"`) |
 | `[versions]` | `metamod` (`"2.0.0-git1483"`), `multiaddonmanager` (`"1.7.2"`), `multiaddonmanager_runtime` (`"steamrt3"`): the versions csrs is tested with, pinned in crates/csrs-server/pinned.toml; `keep` (3 csrs versions kept) |
 | `[steamcmd]` | `app` (730; the core looks up gamedata fixes by app 730's build), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
-| `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token) |
+| `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token), `max_connections` (256: connections served at once, open event and console streams included; more are closed right away) |
 | `[plugins]` | `watch` (true: rebuild and reload on change), `build_before_start` (true), `start_with_last_builds` (true: when every plugin has a build from before, start with those and rebuild behind; each hot-reloads when ready), `cargo` (`""`: ~/.cargo/bin/cargo, then PATH), `strip` (false: no debug info, smaller but backtraces lose file:line), `priority` (`"idle"`; `low`, `normal`: how builds compete with the game for the CPU), `timeout` (`"15m"`) |
 | `[gamedata]` | `feed` (`"https://gamedata.cssharp.dev/latest.json"`; `""` = never; a gamedata file's own `feeds` are tried first), `recheck` (`"30m"`: while signatures are broken, look at the feeds again and reload the plugins that got fixes; csrs's own fixes restart the server when it's empty; `"off"`) |
 | `[backups]` | `enabled` (true), `daily` (`"04:30"`), `keep_days` (7) |
@@ -185,8 +185,9 @@ csrs server upgrade --from build/package --when empty
 unpacks the package as a new version in `packages/csrs/`, points `current` at
 it (the running server keeps the old one mapped), checks the gamedata, and
 restarts per `--when`; then the same checks and report as an update. If the
-new version doesn't load, or crashes within `[crashes] rollback_after_upgrade`,
-the supervisor goes back to the previous version by itself
+new version doesn't load, or crashes within `[crashes] rollback_after_upgrade`
+(a server started with it: a crash of the one still running the old version
+isn't counted against the upgrade), the supervisor goes back to the previous version by itself
 (`upgrade.rolled_back`). `csrs server rollback` does it by hand.
 
 Metamod and MultiAddonManager are pinned in `[versions]`: change the version
@@ -206,8 +207,9 @@ the supervisor checks it every `check_every`. The manifest is
 the manifest; `make release` writes both files into `build/release/`). A new
 version is downloaded, its checksum checked, installed like `upgrade`, and the
 server restarts with it per `policy` (`manual`: only the `upgrade.available`
-event). A version that was rolled back is never installed from the channel
-again.
+event). A version that was rolled back from (after a failure or with
+`csrs server rollback`) is never installed from the channel again;
+`upgrade --from` still installs it on purpose.
 
 ## Several servers from one install
 
@@ -307,18 +309,27 @@ routes answer in a few milliseconds.
   `peer-update` / `peer-upgraded` (between instances of one install);
   `GET /api/supervisor/crashes`, `extensions`, `plugins`, `logs?n=200`,
   `config`, `console` (server-sent events). `GET /api/openapi.json` describes
-  every route with the scope it needs. A body that isn't JSON, or a value that
+  every route with the scope it needs (`logs` and `console` read the console,
+  so they need the `console` scope, like `exec`). A body that isn't JSON, or a value that
   isn't valid (`"when": "emtpy"`, `"in": "soon"`), is refused (400); a
   `restart` or `update` while CS2 is being updated or the server is starting
   is refused too (409).
 - **Events**: `GET /api/events?since=<seq>&types=server.*,update.*` (server-sent
   events), `/api/events/last`, `/api/events/recent?n=50`.
 
+A request must arrive within 30 seconds, its head (request line and headers)
+within 16 KiB and 100 headers, its body within 4 MiB; anything else is refused
+(400) before the token is looked at. At most `[api] max_connections` (256) are
+served at once; more are closed right away.
+
 Who may do what:
 
 - without a token (`[api] token` empty): everything, but the API only listens
   on a loopback address and refuses web browsers (requests with an `Origin`)
-  and other host names (DNS rebinding);
+  and other host names (DNS rebinding). Anything on this machine that can
+  connect to `127.0.0.1` is the admin then: every local account and process,
+  not just the server user (it can stop the server, run console lines, install
+  packages). On a machine shared with other accounts, set a token;
 - with an admin token (16+ characters, in a file in `secrets/`): every request
   needs `Authorization: Bearer <token>`; only then may `bind` be a public
   address, and browsers may call it;
@@ -358,7 +369,8 @@ Build the program (`cargo build --release -p csrs-discord`) and copy it to
 supervisor starts it with its token and config, restarts it with a backoff
 when it exits, and shows it in `csrs server extensions`. Scopes for `allow`:
 `events`, `status`, `actions` (or `actions:<plugin>.*`), `hold`, `restart`,
-`console`, `admin`. `events` decides which events it gets (globs; it overrides
+`console`, `admin` (a `restart` without `admin` doesn't start a server an admin
+stopped: it is refused, 409). `events` decides which events it gets (globs; it overrides
 what the extension asks for). An extension that remembers where it stopped in
 the event log gets every event once it is back, even the ones from while it
 was restarting; on its very first run it starts from now, or with
@@ -474,6 +486,11 @@ plugin's `store.json` and `config.toml`, `permissions.toml` and the other
 configs, the instance's cfg files and csrs.toml; `keep_days` (7) are kept.
 
 ## Logs
+
+Only the server's user can read them: `logs/` is mode 0700 and the
+supervisor's own logs 0600 (what was typed in the console, an
+`rcon_password` too, lands in them). The supervisor sets these modes at every
+start.
 
 | File (in `instances/main/logs/`) | What |
 |---|---|

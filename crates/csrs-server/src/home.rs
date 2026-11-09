@@ -211,6 +211,11 @@ impl Home {
         std::fs::create_dir_all(&self.secrets)?;
         set_mode(&self.secrets, 0o700);
         set_mode(&self.run, 0o700);
+        // Console lines run through exec (passwords too), events, backups and
+        // reports: for the server's user only.
+        for d in [self.logs(), self.events_dir(), self.backups(), self.reports()] {
+            set_mode(&d, 0o700);
+        }
         Ok(())
     }
 }
@@ -315,6 +320,32 @@ mod tests {
         assert_eq!(h.secret("gslt").as_deref(), Some("ABC"));
         // init twice keeps the file
         assert!(init(&h.root, None, None).unwrap().contains("kept"));
+        std::fs::remove_dir_all(&h.root).ok();
+    }
+
+    /// logs/ (console lines run through exec), events/, backups/ and reports/
+    /// are the server user's only, and so are the logs the supervisor writes,
+    /// also ones from before.
+    #[test]
+    fn logs_and_records_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let h = temp_home("private");
+        set_mode(&h.logs(), 0o755);
+        let console_log = crate::util::CONSOLE_LOG.today(&h.logs());
+        std::fs::write(&console_log, "").unwrap();
+        set_mode(&console_log, 0o644);
+        h.make_dirs().unwrap();
+        for d in [h.logs(), h.events_dir(), h.backups(), h.reports()] {
+            assert_eq!(mode(&d), 0o700, "{}", d.display());
+        }
+        crate::console::Console::new(h.logs()).push("> rcon_password x");
+        assert_eq!(mode(&console_log), 0o600, "an older log is tightened");
+        crate::events::Events::open(h.events_dir(), "main", 7).publish("x.y", serde_json::json!({}));
+        assert_eq!(mode(&crate::util::EVENT_LOG.today(&h.events_dir())), 0o600);
+        let supervisor_log = crate::util::SUPERVISOR_LOG.today(&h.logs());
+        assert!(crate::util::open_private_log(&supervisor_log).is_some());
+        assert_eq!(mode(&supervisor_log), 0o600);
         std::fs::remove_dir_all(&h.root).ok();
     }
 

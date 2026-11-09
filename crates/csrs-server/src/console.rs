@@ -34,7 +34,7 @@ impl Console {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let today = csrs_util::time::local_now().compact_date();
         if g.day != today || g.file.is_none() {
-            g.file = std::fs::OpenOptions::new().create(true).append(true).open(crate::util::CONSOLE_LOG.of(&self.dir, &today)).ok();
+            g.file = crate::util::open_private_log(&crate::util::CONSOLE_LOG.of(&self.dir, &today));
             g.day = today;
         }
         if let Some(f) = g.file.as_mut() {
