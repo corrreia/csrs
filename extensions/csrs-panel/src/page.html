@@ -123,8 +123,11 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const dur = (s) => { s = Math.floor(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h}h ${m}m` : m ? `${m}m ${s % 60}s` : `${s}s`; };
 const when = (unix) => unix ? new Date(unix * 1000).toLocaleString() : "";
 
+// The panel answers /api/... only with this header (other sites can't send it).
+const PAGE_HEADERS = { "X-Csrs-Panel": "1" };
 async function api(method, path, body) {
-  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  const headers = body ? { ...PAGE_HEADERS, "Content-Type": "application/json" } : PAGE_HEADERS;
+  const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
   let v; try { v = await r.json(); } catch { v = { ok: false, message: `HTTP ${r.status}` }; }
   v.__status = r.status;
   return v;
@@ -136,7 +139,7 @@ async function act(path, body) { const v = await api("POST", path, body || {}); 
 async function stream(path, onEvent) {
   for (;;) {
     try {
-      const r = await fetch(path);
+      const r = await fetch(path, { headers: PAGE_HEADERS });
       const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
       for (;;) {
         const { value, done } = await reader.read(); if (done) break;
@@ -157,6 +160,10 @@ async function stream(path, onEvent) {
   }
 }
 
+// The panel's own markup in a Server row; any other value is text (escaped),
+// whatever it starts with.
+class Markup { constructor(html) { this.html = html; } }
+
 function render(st) {
   const state = st.__status >= 500 && !st.state ? "down" : (st.state || "down");
   const pill = $("state"); pill.textContent = state; pill.className = "pill " + state;
@@ -171,12 +178,12 @@ function render(st) {
     ["CS2", `${v.cs2 || "—"} (build ${v.cs2_build || "—"})`],
     ["Metamod / MAM", `${v.metamod || "—"} / ${v.multiaddonmanager || "—"}`],
   ];
-  if (st.update_available) rows.push(["Update", `<span class="warn">CS2 ${esc(st.update_available)} is out</span>`]);
-  if (st.planned) rows.push(["Planned", `${esc(st.planned.kind)} (${esc(st.planned.when)}): ${esc(st.planned.reason)} — by ${esc(st.planned.by)}${st.planned.deadline ? ", at the latest " + when(st.planned.deadline) : ""}`]);
-  for (const h of st.holds || []) rows.push(["Hold", `${esc(h.id)} by ${esc(h.by)}: ${esc(h.reason)}`]);
-  if (st.safe_mode) rows.push(["Mode", `<span class="warn">safe mode: no plugins (after repeated crashes)</span>`]);
-  if (st.vanilla) rows.push(["Mode", `<span class="bad">vanilla CS2: no csrs (after repeated crashes)</span>`]);
-  $("server").innerHTML = rows.map(([k, val]) => `<dt>${k}</dt><dd>${typeof val === "string" && val.startsWith("<") ? val : esc(val)}</dd>`).join("");
+  if (st.update_available) rows.push(["Update", new Markup(`<span class="warn">CS2 ${esc(st.update_available)} is out</span>`)]);
+  if (st.planned) rows.push(["Planned", `${st.planned.kind} (${st.planned.when}): ${st.planned.reason} — by ${st.planned.by}${st.planned.deadline ? ", at the latest " + when(st.planned.deadline) : ""}`]);
+  for (const h of st.holds || []) rows.push(["Hold", `${h.id} by ${h.by}: ${h.reason}`]);
+  if (st.safe_mode) rows.push(["Mode", new Markup(`<span class="warn">safe mode: no plugins (after repeated crashes)</span>`)]);
+  if (st.vanilla) rows.push(["Mode", new Markup(`<span class="bad">vanilla CS2: no csrs (after repeated crashes)</span>`)]);
+  $("server").innerHTML = rows.map(([k, val]) => `<dt>${esc(k)}</dt><dd>${val instanceof Markup ? val.html : esc(val)}</dd>`).join("");
   const pl = st.plugins || [];
   $("plugins").innerHTML = pl.length ? `<table><tr><th>Plugin</th><th>Version</th><th>State</th><th></th></tr>${pl.map((p) => `<tr><td>${esc(p.key)}</td><td class="muted">${esc(p.version)}</td><td class="${p.state === "loaded" ? "ok" : "warn"}">${esc(p.state)}${p.reason ? `<div class="muted">${esc(p.reason)}</div>` : ""}</td><td><button data-build="${esc(p.key)}" title="Build it again and reload">Rebuild</button></td></tr>`).join("")}</table>` : `<div class="empty">no plugins loaded</div>`;
 }
@@ -186,9 +193,9 @@ async function refresh() {
   render(st);
   const players = (sv.players || []);
   $("pcount").textContent = players.length ? `(${players.length})` : "";
-  $("players").innerHTML = players.length ? `<table><tr><th>#</th><th>Name</th><th>SteamID</th></tr>${players.map((p) => `<tr><td class="muted">${p.slot}</td><td>${esc(p.name)}${p.bot ? ' <span class="muted">(bot)</span>' : ""}</td><td class="muted">${esc(p.bot ? "" : p.steamid)}</td></tr>`).join("")}</table>` : `<div class="empty">${sv.__status === 200 ? "nobody on" : esc(sv.message || "the game isn't running")}</div>`;
+  $("players").innerHTML = players.length ? `<table><tr><th>#</th><th>Name</th><th>SteamID</th></tr>${players.map((p) => `<tr><td class="muted">${esc(p.slot)}</td><td>${esc(p.name)}${p.bot ? ' <span class="muted">(bot)</span>' : ""}</td><td class="muted">${esc(p.bot ? "" : p.steamid)}</td></tr>`).join("")}</table>` : `<div class="empty">${sv.__status === 200 ? "nobody on" : esc(sv.message || "the game isn't running")}</div>`;
   const list = (cr.crashes || []).slice(-8).reverse();
-  let html = list.length ? `<table>${list.map((c) => `<tr><td class="muted">${when(c.time)}</td><td class="bad">${esc(c.kind)}</td><td>${esc(c.signal)}${c.plugin ? ` — plugin <b>${esc(c.plugin)}</b>` : ""}<div class="muted">${esc(c.report)}</div></td></tr>`).join("")}</table>` : `<div class="empty">no crashes</div>`;
+  let html = list.length ? `<table>${list.map((c) => `<tr><td class="muted">${esc(when(c.time))}</td><td class="bad">${esc(c.kind)}</td><td>${esc(c.signal)}${c.plugin ? ` — plugin <b>${esc(c.plugin)}</b>` : ""}<div class="muted">${esc(c.report)}</div></td></tr>`).join("")}</table>` : `<div class="empty">no crashes</div>`;
   for (const q of cr.quarantined || []) html += `<div class="row" style="margin-top:8px"><span class="warn">quarantined: <b>${esc(q.plugin)}</b> (${esc(q.reason)})</span><button data-release="${esc(q.plugin)}">Release</button></div>`;
   $("crashes").innerHTML = html;
 }
@@ -237,7 +244,7 @@ const tone = (severity) => ({critical: "bad", warning: "warn", ok: "ok"})[severi
 function showEvent(e) {
   const t = new Date(e.time).toLocaleTimeString();
   const body = JSON.stringify(e.body);
-  append(evbox, `<div class="ev"><span class="t">${t}</span><span class="k ${tone(e.severity)}">${esc(e.type)}</span><span class="muted">${esc(body.length > 160 ? body.slice(0, 160) + "…" : body)}</span></div>`, 400);
+  append(evbox, `<div class="ev"><span class="t">${esc(t)}</span><span class="k ${tone(e.severity)}">${esc(e.type)}</span><span class="muted">${esc(body.length > 160 ? body.slice(0, 160) + "…" : body)}</span></div>`, 400);
 }
 (async () => {
   const v = await api("GET", "/api/events/recent?n=60");
@@ -272,7 +279,7 @@ $("a-action").onchange = async () => {
     if (p.choices && p.choices.length) return `<label>${label}<select name="${esc(p.name)}">${p.optional ? '<option value="">—</option>' : ""}${p.choices.map((c) => `<option ${c === p.default ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label>`;
     if (p.kind === "bool") return `<label>${label}<select name="${esc(p.name)}">${p.optional ? '<option value="">—</option>' : ""}<option value="true">yes</option><option value="false">no</option></select></label>`;
     const type = p.kind === "int" || p.kind === "float" ? "number" : "text";
-    return `<label>${label}<input type="${type}" name="${esc(p.name)}" value="${esc(p.default || "")}" ${p.min !== null && p.min !== undefined ? `min="${p.min}"` : ""} ${p.max !== null && p.max !== undefined ? `max="${p.max}"` : ""} ${p.kind === "float" ? 'step="any"' : ""} list="dl-${esc(p.name)}">${(p.presets || []).length ? `<datalist id="dl-${esc(p.name)}">${p.presets.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>` : ""}</label>`;
+    return `<label>${label}<input type="${type}" name="${esc(p.name)}" value="${esc(p.default || "")}" ${p.min !== null && p.min !== undefined ? `min="${esc(p.min)}"` : ""} ${p.max !== null && p.max !== undefined ? `max="${esc(p.max)}"` : ""} ${p.kind === "float" ? 'step="any"' : ""} list="dl-${esc(p.name)}">${(p.presets || []).length ? `<datalist id="dl-${esc(p.name)}">${p.presets.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>` : ""}</label>`;
   };
   $("a-form").innerHTML = (s.params || []).map(field).join("") + `<div><button class="${s.danger ? "danger" : "primary"}">${esc(s.kind === "view" ? "Show" : "Run")}</button></div>`;
   $("a-form").onsubmit = async (e) => {
