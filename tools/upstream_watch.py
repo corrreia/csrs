@@ -10,6 +10,7 @@ and is named in the body.
 
   python3 tools/upstream_watch.py             # GITHUB_TOKEN, GITHUB_REPOSITORY
   python3 tools/upstream_watch.py --dry-run   # prints instead of writing
+  python3 tools/upstream_watch.py --show N    # issue N for triage: trusted comments only
 """
 import json, os, pathlib, re, sys, tomllib, urllib.error, urllib.request
 from datetime import datetime, timezone
@@ -188,6 +189,37 @@ def ours(issue):
     return issue.get("author_association") in TRUSTED or (issue.get("user") or {}).get("login") == BOT
 
 
+def render_issue(issue, comments):
+    """Issue `issue` as the triage reads it: its title, its body and only the
+    comments of trusted authors (anyone can comment on a public repository's
+    issue). None when the issue itself isn't ours."""
+    if not ours(issue):
+        return None
+    parts = [f"# #{issue['number']} {issue['title']}", issue.get("body") or ""]
+    kept = [c for c in comments if ours(c)]
+    for c in kept:
+        parts.append(f"\n---\n{(c.get('user') or {}).get('login', '?')} ({c.get('created_at', '')[:10]}):\n\n{c.get('body') or ''}")
+    if len(kept) < len(comments):
+        parts.append(f"\n---\n({len(comments) - len(kept)} comment(s) by people outside the repository left out.)")
+    return "\n".join(parts) + "\n"
+
+
+def show(repo, token, number):
+    """Prints issue `number` for triage (render_issue); fails when it isn't ours."""
+    base = f"https://api.github.com/repos/{repo}/issues/{number}"
+    comments, page = [], 1
+    while True:
+        batch = get(f"{base}/comments?per_page=100&page={page}", token)
+        comments += batch
+        if len(batch) < 100:
+            break
+        page += 1
+    text = render_issue(get(base, token), comments)
+    if text is None:
+        sys.exit(f"issue #{number} wasn't opened by the workflow or a maintainer: not triaged")
+    print(text, end="")
+
+
 def source_title(key):
     return f"Upstream: {key} "
 
@@ -209,6 +241,11 @@ def main():
     dry = "--dry-run" in sys.argv
     token = os.environ.get("GITHUB_TOKEN")
     repo = os.environ.get("GITHUB_REPOSITORY", "corrreia/csrs")
+    if "--show" in sys.argv:
+        number = sys.argv[sys.argv.index("--show") + 1:][:1]
+        if not number or not number[0].isdigit():
+            sys.exit("--show needs an issue number")
+        return show(repo, token, int(number[0]))
     if not token and not dry:
         sys.exit("GITHUB_TOKEN is not set (or use --dry-run)")
     issues = Issues(repo, token, dry)
