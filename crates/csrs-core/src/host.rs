@@ -1168,18 +1168,18 @@ mod tests {
         let mut core = crate::state::Core::for_tests();
         core.plugins.loaded.push(Plugin::for_tests(7, "admin", vec![export(csrs_abi::actions::RUN_EXPORT, host_only), export("balance", public)]));
         core.plugins.loaded.push(Plugin::for_tests(8, "nocaps", Vec::new()));
-        *crate::state::CORE.lock().unwrap() = Some(core);
         *crate::state::PLUGIN_KEYS.lock().unwrap() = Some([(7, "admin".to_string()), (8, "nocaps".to_string())].into());
+        crate::state::with_test_core(core, || {
 
-        let call = |func: &str| unsafe { super::h_call_export(8, Str::new("admin"), Str::new(func), Bytes::new(&[]), ignore, std::ptr::null_mut()) };
-        assert_eq!(call(csrs_abi::actions::RUN_EXPORT), CALL_NOT_FOUND);
-        assert!(CALLS.lock().unwrap().is_empty(), "the host-only export didn't run");
-        assert_eq!(call("balance"), CALL_OK);
-        assert_eq!(CALLS.lock().unwrap().pop(), Some(("balance", CALLER_PLUGIN, "nocaps".to_string())), "a plugin caller, not the console (-1)");
-        // csrs itself still runs actions through it.
-        assert!(crate::dispatch::call_export("admin", csrs_abi::actions::RUN_EXPORT, &[], -1).is_some());
-        assert_eq!(CALLS.lock().unwrap().pop(), Some((csrs_abi::actions::RUN_EXPORT, -1, crate::state::HOST.to_string())));
-        *crate::state::CORE.lock().unwrap() = None;
+            let call = |func: &str| unsafe { super::h_call_export(8, Str::new("admin"), Str::new(func), Bytes::new(&[]), ignore, std::ptr::null_mut()) };
+            assert_eq!(call(csrs_abi::actions::RUN_EXPORT), CALL_NOT_FOUND);
+            assert!(CALLS.lock().unwrap().is_empty(), "the host-only export didn't run");
+            assert_eq!(call("balance"), CALL_OK);
+            assert_eq!(CALLS.lock().unwrap().pop(), Some(("balance", CALLER_PLUGIN, "nocaps".to_string())), "a plugin caller, not the console (-1)");
+            // csrs itself still runs actions through it.
+            assert!(crate::dispatch::call_export("admin", csrs_abi::actions::RUN_EXPORT, &[], -1).is_some());
+            assert_eq!(CALLS.lock().unwrap().pop(), Some((csrs_abi::actions::RUN_EXPORT, -1, crate::state::HOST.to_string())));
+        });
     }
 
     #[test]

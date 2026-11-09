@@ -71,6 +71,9 @@ struct Form {
     picks: Vec<Option<(String, String)>>,
     /// Which of `picks` the chat message is for.
     typing_for: Option<usize>,
+    /// Who each `#slot` argument was when it was chosen: the slot's
+    /// [`PlayerInfo::connection`](crate::state::PlayerInfo::connection) then (0: nobody).
+    bound: HashMap<i32, u64>,
 }
 
 #[derive(Default)]
@@ -412,8 +415,9 @@ pub fn start(slot: i32, plugin: &str, action: &str, args: Vec<String>) {
     }
     let shown = args.iter().map(|a| display(a)).collect();
     let fixed = args.len();
+    let bound = bindings(&args);
     with(|s| {
-        s.forms.insert(slot, Form { plugin: plugin.into(), spec, args, shown, fixed, page: 0, typing: false, picks: Vec::new(), typing_for: None });
+        s.forms.insert(slot, Form { plugin: plugin.into(), spec, args, shown, fixed, page: 0, typing: false, picks: Vec::new(), typing_for: None, bound });
     });
     step(slot);
 }
@@ -433,6 +437,46 @@ fn display(value: &str) -> String {
         return with_core(|c| c.players.get(n).and_then(|p| p.as_ref().map(|p| p.name.clone()))).flatten().unwrap_or_else(|| value.to_string());
     }
     value.to_string()
+}
+
+/// The connection in `slot` now (0: nobody).
+fn connection_in(slot: i32) -> u64 {
+    with_core(|c| c.player(slot).map(|p| p.connection)).flatten().unwrap_or(0)
+}
+
+/// Who the `#slot` arguments among `args` are now.
+fn bindings(args: &[String]) -> HashMap<i32, u64> {
+    args.iter().filter_map(|a| target::parse_slot(a)).map(|n| (n, connection_in(n))).collect()
+}
+
+/// True if every `#slot` argument of the form is still who it was when it
+/// was chosen (one chosen on the confirming screen itself is).
+fn same_targets(f: &Form) -> bool {
+    f.args.iter().filter_map(|a| target::parse_slot(a)).all(|n| f.bound.get(&n).is_none_or(|c| *c == connection_in(n)))
+}
+
+/// Forms aimed at the player in `gone` end: who had one, and its title.
+fn drop_forms_aimed_at(forms: &mut HashMap<i32, Form>, gone: i32) -> Vec<(i32, String)> {
+    let mut dropped = Vec::new();
+    forms.retain(|owner, f| {
+        let aimed = f.args.iter().any(|a| target::parse_slot(a) == Some(gone));
+        if aimed {
+            dropped.push((*owner, f.spec.title.clone()));
+        }
+        !aimed
+    });
+    dropped
+}
+
+/// The player in `gone` left: forms aimed at them end, and whoever had one
+/// is told and back on the page they came from.
+pub fn target_left(gone: i32) {
+    for (owner, title) in with(|s| drop_forms_aimed_at(&mut s.forms, gone)) {
+        if owner != gone {
+            ui::host_toast(owner, &title, &lang::of(owner).t("left"), "bad");
+            show(owner);
+        }
+    }
 }
 
 /// Draws the page for the next missing argument, or confirms / runs.
@@ -685,6 +729,11 @@ fn run(slot: i32) {
         return;
     }
     let Some(f) = with(|s| s.forms.remove(&slot)) else { return };
+    // The player it was aimed at left, and someone else has the slot now.
+    if !same_targets(&f) {
+        ui::host_toast(slot, &f.spec.title, &lang::of(slot).t("left"), "bad");
+        return show(slot);
+    }
     if f.spec.is_view() {
         let args: Vec<String> = f.args.iter().map(|a| if a == SKIPPED_ARG { String::new() } else { a.clone() }).collect();
         return open_view(slot, &f.plugin, &f.spec.name, args);
@@ -810,8 +859,10 @@ fn ask_in_chat(slot: i32, title: &str) {
 
 fn push(slot: i32, value: String, label: String) {
     let shown = if label.is_empty() { display(&value) } else { label };
+    let binding = target::parse_slot(&value).map(|n| (n, connection_in(n)));
     let ok = with(|s| {
         s.forms.get_mut(&slot).map(|f| {
+            f.bound.extend(binding);
             f.args.push(value);
             f.shown.push(shown);
             f.page = 0;
@@ -921,6 +972,46 @@ mod tests {
         assert!(!inline(&maps));
         let many = ParamSpec { kind: kind::CHOICE.into(), choices: (0..9).map(|i| c(&i.to_string())).collect(), ..Default::default() };
         assert!(!inline(&many));
+    }
+
+    /// A staged action aimed at `#1` doesn't land on whoever takes slot 1
+    /// after its player left: the form ends when they leave, and confirming
+    /// one whose slot changed hands is refused.
+    #[test]
+    fn a_form_stays_with_the_player_it_was_aimed_at() {
+        use crate::state::{Core, PlayerInfo, with_test_core};
+        let mut core = Core::for_tests();
+        core.players[1] = Some(PlayerInfo::new("Alice".into(), 76561198008066729, true));
+        core.players[5] = Some(PlayerInfo::new("Admin".into(), 76561198000000005, true));
+        with_test_core(core, || {
+            let ban = ActionSpec { name: "ban".into(), title: "Ban".into(), ..Default::default() };
+            let form = |args: Vec<String>| Form {
+                plugin: "admin".into(),
+                spec: ban.clone(),
+                shown: args.iter().map(|a| display(a)).collect(),
+                bound: bindings(&args),
+                fixed: args.len(),
+                args,
+                page: 0,
+                typing: false,
+                picks: Vec::new(),
+                typing_for: None,
+            };
+            let staged = form(vec!["#1".into(), "1d".into()]);
+            assert_eq!(staged.shown[0], "Alice");
+            assert!(same_targets(&staged), "Alice is still there");
+
+            // Alice leaves, Bob takes slot 1 (a bot too: SteamID 0 like every bot).
+            with_core(|c| c.players[1] = Some(PlayerInfo::new("Bob".into(), 0, true)));
+            assert!(!same_targets(&staged), "confirming would ban Bob");
+            let chosen_now = form(vec!["#1".into()]);
+            assert!(same_targets(&chosen_now), "Bob, picked as Bob");
+
+            // Forms aimed at a player who leaves end; others' stay.
+            let mut forms: HashMap<i32, Form> = [(5, form(vec!["#1".into()])), (6, form(vec!["#5".into()])), (7, form(vec!["#11".into()]))].into();
+            assert_eq!(drop_forms_aimed_at(&mut forms, 1), vec![(5, "Ban".to_string())]);
+            assert!(!forms.contains_key(&5) && forms.contains_key(&6) && forms.contains_key(&7));
+        });
     }
 
     /// Pages end with the map (every window is gone) and with their plugin.

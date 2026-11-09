@@ -91,6 +91,13 @@ pub fn reset_slot(slot: i32) {
     menus::forget_slot(slot);
 }
 
+/// A player left: everything about their slot goes, and so do other
+/// players' forms aimed at them.
+pub fn player_left(slot: i32) {
+    reset_slot(slot);
+    flow::target_left(slot);
+}
+
 /// New map: the kit's entity, and every window with it, is gone.
 pub fn on_map_start() {
     render::on_map_start();

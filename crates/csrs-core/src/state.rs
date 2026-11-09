@@ -196,12 +196,19 @@ pub struct PlayerInfo {
     pub steamid: u64,
     pub bot: bool,
     pub in_game: bool,
+    /// This connection, from 1: whoever takes the slot next has another one
+    /// (bots too, who all have SteamID 0).
+    pub connection: u64,
 }
 
+/// The last [`PlayerInfo::connection`] given out.
+static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl PlayerInfo {
-    /// A player as the engine names them: bots have no SteamID (`xuid` 0).
+    /// A new connection as the engine names it: bots have no SteamID (`xuid` 0).
     pub fn new(name: String, xuid: u64, in_game: bool) -> PlayerInfo {
-        PlayerInfo { name, steamid: xuid, bot: xuid == 0, in_game }
+        let connection = CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        PlayerInfo { name, steamid: xuid, bot: xuid == 0, in_game, connection }
     }
 }
 
@@ -352,6 +359,22 @@ impl Core {
         }
         d.value
     }
+}
+
+/// Runs `f` with `core` as the core state, one test at a time (unit tests).
+#[cfg(test)]
+pub fn with_test_core<R>(core: Core, f: impl FnOnce() -> R) -> R {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    struct Uninstall;
+    impl Drop for Uninstall {
+        fn drop(&mut self) {
+            *CORE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+    }
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    *CORE.lock().unwrap_or_else(|p| p.into_inner()) = Some(core);
+    let _uninstall = Uninstall;
+    f()
 }
 
 #[cfg(test)]
