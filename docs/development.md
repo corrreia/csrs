@@ -74,6 +74,12 @@ make deploy-supervisor  # the csrs binary → csrs server reload (the game keeps
 make deploy-all         # both: stops the supervisor, installs both, starts it again
 ```
 
+On the server, root unpacks each upload into a fresh directory only it can
+write (`mktemp -d`), installs `/usr/local/bin/csrs` from there and removes it
+afterwards; the server user only reads the package from it, and the copy of
+the binary in the server user's home is written as that user (`runuser`).
+`tools/test_deploy.py` runs the targets against stubs to check this.
+
 A change to the core or the shim needs `make deploy`; a change to the
 supervisor needs `make deploy-supervisor` (or `deploy-all` when the link
 protocol changed); a plugin is copied into `instances/main/plugins/` and the
@@ -158,11 +164,17 @@ It keeps one open issue, "Upstream watch", whose body shows where each one
 is, and opens an issue per change (label `upstream`; a source that moves again
 while its issue is open gets a comment there). It only reads back issues
 opened by the workflow or a maintainer. Then Claude (the workflow's
-`triage` job, `CLAUDE_CODE_OAUTH_TOKEN`) takes each one: it closes the issue
+`triage` job, `CLAUDE_CODE_OAUTH_TOKEN`) takes each one. It reads the issue
+from what `upstream_watch.py --show` prints: the body and only the comments of
+the workflow and maintainers (anyone can comment on an issue; the others are
+left out), and its shell tools are limited to git, `cargo`, `csrs`,
+`tools/ci.sh` and the `gh` commands it needs (no `curl` or `python3`). It closes the issue
 when csrs needs nothing, opens a PR that closes it, or labels it `needs-human`
 (anything needing CS2, the dev server or a player). It never merges. Run the
 workflow by hand with an issue number to triage that one again; `@claude` in
-an issue or PR from someone with write access asks it directly (`claude.yml`),
+an issue or PR from someone with write access asks it directly (`claude.yml`;
+only those people can start it, but once started it reads the whole thread,
+other people's comments included, so ask it only on threads you trust),
 and every PR from a branch of this repository gets a review
 (`claude-code-review.yml`; a fork's PR gets CI only). `--dry-run` prints
 instead of writing; to add a source, add a line to `WATCH`.

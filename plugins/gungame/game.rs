@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use csrs::modes;
 use csrs::prelude::*;
 use csrs::respawn;
+use csrs::teams;
 use csrs::weapons::{self, Armor, Loadout};
 
 use crate::config::{self, Settings};
@@ -31,6 +32,9 @@ pub struct Game {
     pub number: u32,
     /// Progress by player slot (cleared when the slot changes hands).
     pub players: BTreeMap<i32, Progress>,
+    /// Progress of players who left this game, by SteamID64: theirs again
+    /// when they come back (a reconnect is not a late join).
+    pub left: BTreeMap<u64, Progress>,
     pub leader: Option<i32>,
     pub winner: String,
 }
@@ -141,6 +145,7 @@ pub fn leave(ctx: &Ctx) -> bool {
     let mut g = load(ctx);
     g.ended = false;
     g.players.clear();
+    g.left.clear();
     g.leader = None;
     save(ctx, &g);
     for p in ctx.players() {
@@ -162,6 +167,7 @@ pub fn new_game(ctx: &Ctx) {
     g.ended = false;
     g.winner.clear();
     g.players.clear();
+    g.left.clear();
     g.leader = None;
     g.number += 1;
     save(ctx, &g);
@@ -208,7 +214,11 @@ fn gg_spawn(ctx: &mut Ctx, ev: events::EventPlayerSpawn) -> Result<()> {
         return Ok(());
     }
     let s = config::get(ctx);
-    if !g.players.contains_key(&p.slot) {
+    if let Some(prog) = g.left.remove(&teams::stable_key(p)).filter(|_| !g.players.contains_key(&p.slot)) {
+        // Back in the same game: where they left off.
+        g.players.insert(p.slot, prog);
+        save(ctx, &g);
+    } else if !g.players.contains_key(&p.slot) {
         // A late joiner starts at the handicap level.
         let others: Vec<usize> = g.players.iter().filter(|(k, _)| **k != p.slot && connected(**k)).map(|(_, v)| v.level).collect();
         let level = ladder::handicap(&s.ladder(), s.handicap(), &others);
@@ -531,7 +541,11 @@ fn gg_connect(ctx: &mut Ctx, p: Player) {
 #[on_player_disconnect]
 fn gg_disconnect(ctx: &mut Ctx, p: Player) {
     let mut g = load(ctx);
-    if g.players.remove(&p.slot).is_some() {
+    if let Some(prog) = g.players.remove(&p.slot) {
+        let key = teams::stable_key(p);
+        if !teams::is_slot_key(key) {
+            g.left.insert(key, prog);
+        }
         g.leader = leader_of(&g).filter(|l| *l != p.slot);
         save(ctx, &g);
         if modes::is_on(ctx) {

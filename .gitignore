@@ -6,6 +6,8 @@ __pycache__/
 /plugins/*/data/
 /examples/plugins/*/data/
 .claude/worktrees/
+# The upstream-watch triage's copy of its issue (.github/workflows/upstream-watch.yml)
+/.triage/
 # The developer's own settings (DEPLOY_HOST, STEAM_USER)
 /local.mk
 # Valve's event definitions, downloaded by tools/schemagen/gen.py

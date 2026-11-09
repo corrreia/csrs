@@ -459,6 +459,34 @@ mod tests {
         assert!(progress(&t, d).is_none());
     }
 
+    /// A player who leaves and comes back during the same game gets their own
+    /// level back, not the late joiner's handicap (finding
+    /// plugins/gungame/game.rs:gg_spawn:reconnect-handicap).
+    #[test]
+    fn reconnecting_keeps_the_level() {
+        let t = TestServer::start();
+        let (a, b, c) = (t.player("Alice"), t.player("Bob"), t.player("Carol"));
+        t.op(b);
+        assert!(t.action(b, "gungame", &[]).ok);
+        for p in [a, b, c] {
+            spawn(&t, p);
+        }
+        assert!(t.action(b, "ggsetlevel", &["Bob", "10"]).ok);
+        assert!(t.action(b, "ggsetlevel", &["Carol", "5"]).ok);
+        kill(&t, a, b, "glock");
+        let before = progress(&t, a).unwrap();
+        assert!(before.level < 4, "{before:?}");
+        t.disconnect(a);
+        let back = t.player("Alice");
+        assert_eq!(back.slot, a.slot);
+        spawn(&t, back);
+        assert_eq!(progress(&t, back), Some(before), "where she left off, not Carol's level");
+        // A new game forgets who left.
+        t.disconnect(back);
+        assert!(t.action(b, "ggrestart", &[]).ok);
+        assert!(t.run(|ctx| game::load(ctx).left.is_empty()));
+    }
+
     #[test]
     fn modes_and_map_changes() {
         let t = TestServer::start();

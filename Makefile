@@ -122,21 +122,23 @@ package: $(BIN)/csrs.so cli
 cli:
 	$(CARGO) build --release -p csrs-cli
 
+# The remote side of the deploys runs as root. Root unpacks what it gets on
+# stdin into a fresh directory only it can write (mktemp -d), opens it for
+# reaching (711) but not listing or changing, installs from there and
+# removes it at the end; the server user reads the package and changes
+# nothing in it. What goes into the server user's home is written as that
+# user (runuser).
+DEPLOY_STAGE = d=$$(mktemp -d /tmp/csrs-deploy.XXXXXX) && trap "rm -rf \"$$d\"" EXIT && tar --no-same-owner -C "$$d" -xf - && chmod -R u+rwX,go=rX "$$d" && chmod 711 "$$d"
+
 deploy: all
-	ssh $(DEPLOY_HOST) 'rm -rf /tmp/csrs-deploy && mkdir -p /tmp/csrs-deploy'
-	tar -C $(OUT) -cf - package | ssh $(DEPLOY_HOST) 'tar -C /tmp/csrs-deploy -xf - && chown -R $(DEPLOY_USER): /tmp/csrs-deploy'
-	ssh $(DEPLOY_HOST) '$(CSRS_REMOTE) upgrade --from /tmp/csrs-deploy/package --when $(WHEN)'
+	tar -C $(OUT) -cf - package | ssh $(DEPLOY_HOST) '$(DEPLOY_STAGE) && $(CSRS_REMOTE) upgrade --from "$$d/package" --when $(WHEN)'
 
 deploy-all: all cli
-	ssh $(DEPLOY_HOST) 'rm -rf /tmp/csrs-deploy && mkdir -p /tmp/csrs-deploy'
-	tar -C $(OUT) -cf - package | ssh $(DEPLOY_HOST) 'tar -C /tmp/csrs-deploy -xf - && chown -R $(DEPLOY_USER): /tmp/csrs-deploy'
-	scp -q target/release/csrs $(DEPLOY_HOST):/tmp/csrs-deploy/csrs
 	# The supervisor starts again even when the install failed; make fails then.
-	ssh $(DEPLOY_HOST) 'systemctl stop $(DEPLOY_UNIT); install -m 755 /tmp/csrs-deploy/csrs /usr/local/bin/csrs && $(CSRS_REMOTE) install --no-game --package /tmp/csrs-deploy/package; s=$$?; systemctl start $(DEPLOY_UNIT); exit $$s'
+	tar -C $(OUT) -cf - package -C $(CURDIR)/target/release csrs | ssh $(DEPLOY_HOST) '$(DEPLOY_STAGE) && { systemctl stop $(DEPLOY_UNIT); install -m 755 "$$d/csrs" /usr/local/bin/csrs && $(CSRS_REMOTE) install --no-game --package "$$d/package"; s=$$?; systemctl start $(DEPLOY_UNIT); exit $$s; }'
 
 deploy-supervisor: cli
-	scp -q target/release/csrs $(DEPLOY_HOST):/tmp/csrs.new
-	ssh $(DEPLOY_HOST) 'install -m 755 /tmp/csrs.new /usr/local/bin/csrs && install -o $(DEPLOY_USER) -m 755 /tmp/csrs.new $(DEPLOY_HOME)/packages/csrs/current/csrs && $(CSRS_REMOTE) reload'
+	tar -C $(CURDIR)/target/release -cf - csrs | ssh $(DEPLOY_HOST) '$(DEPLOY_STAGE) && install -m 755 "$$d/csrs" /usr/local/bin/csrs && runuser -u $(DEPLOY_USER) -- install -m 755 /usr/local/bin/csrs $(DEPLOY_HOME)/packages/csrs/current/csrs && $(CSRS_REMOTE) reload'
 
 # The deploy settings in effect (local.mk, then the defaults above), one NAME=value a line.
 print-deploy:
