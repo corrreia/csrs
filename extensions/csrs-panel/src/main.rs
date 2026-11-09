@@ -443,6 +443,22 @@ mod tests {
         assert_eq!(rx.try_iter().count(), 1);
     }
 
+    /// Data in the Server table is text whatever it starts with (a map named
+    /// `<img onerror=...>`); only rows built as `new Markup(...)` are HTML, and
+    /// those escape what they show.
+    #[test]
+    fn the_page_escapes_server_rows() {
+        assert!(!PAGE.contains(r#"startsWith("<")"#), "a value's first character must not make it HTML");
+        assert!(PAGE.contains("<dd>${val instanceof Markup ? val.html : esc(val)}</dd>"));
+        let mut marked = 0;
+        for (i, _) in PAGE.match_indices("new Markup(`") {
+            let html = PAGE[i..].split("`)").next().unwrap();
+            assert!(html.match_indices("${").all(|(j, _)| html[j..].starts_with("${esc(")), "{html}");
+            marked += 1;
+        }
+        assert!(marked >= 3, "{marked}");
+    }
+
     #[test]
     fn the_page_sends_its_header() {
         assert!(PAGE.contains(r#"const PAGE_HEADERS = { "X-Csrs-Panel": "1" };"#));
