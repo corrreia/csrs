@@ -16,7 +16,8 @@ or the golden knife in the Arms Race ladder) wins.
   off, you get it on your next spawn.
 - **Handicap**: a player who joins late starts on the lowest level (or the
   average level) of the other players. A handicap never puts anyone on a
-  grenade level, a knife level or the last level.
+  grenade level, a knife level or the last level. A player who leaves and
+  comes back during the same game gets their own level back instead.
 - **Respawn and protection**: you respawn right after you die and are
   protected for a short time after spawning. The protection ends when you
   fire. You can play free-for-all or in two teams (`ffa`).
