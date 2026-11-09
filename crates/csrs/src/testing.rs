@@ -1424,12 +1424,17 @@ unsafe extern "C" fn t_call_export(_: u32, target: Str, func: Str, payload: Byte
         None => CALL_FAILED,
     }
 }
-/// An export of the plugin itself, as the core reaches it: `ctx.call(&ctx.key(), ..)`.
+/// An export of the plugin itself, as the core reaches it: `ctx.call(&ctx.key(), ..)`
+/// (csrs's own exports aren't there; the caller is a plugin).
 fn own_export(target: &str, func: &str, payload: &[u8], sink: Sink, ud: *mut c_void) -> i32 {
     let key = with(|st| st.key.clone());
+    if func.starts_with(csrs_abi::HOST_EXPORT_PREFIX) {
+        return CALL_NOT_FOUND;
+    }
     let Some(h) = handlers().find(|h| target == key && h.kind == HandlerKind::Export && h.name == func) else { return CALL_NOT_FOUND };
     let mut call = RawCall::new(HandlerKind::Export);
     call.payload = Bytes::new(payload);
+    call.caller_slot = csrs_abi::CALLER_PLUGIN;
     call.event_name = Str::new(&key);
     call.reply = Some(sink);
     call.reply_ud = ud;
@@ -1973,6 +1978,23 @@ mod host_tests {
         assert_eq!(t.command(b, "secret x"), ["the secret"]);
     }
 
+    /// A `cl_language` that isn't a language's name reads English (it was a
+    /// path into the plugin's folder: `../data/store` read its store).
+    #[test]
+    fn a_language_is_no_path() {
+        let t = TestServer::start();
+        let plugin = t.temp_dir().join("plugin");
+        t.set_plugin_dir(&plugin);
+        std::fs::create_dir_all(plugin.join("lang")).unwrap();
+        std::fs::create_dir_all(plugin.join("data")).unwrap();
+        std::fs::write(plugin.join("lang/en.toml"), "greet = \"EN-TEXT\"\n").unwrap();
+        std::fs::write(plugin.join("data/store.json"), r#"{"greet": "6869"}"#).unwrap();
+        let p = t.player("Ann");
+        t.set_language(p, "../data/store");
+        assert_eq!(t.run(|ctx| ctx.t(Some(p), "greet", &[])), "EN-TEXT");
+        assert_eq!(crate::i18n::language_of(Some(p)), crate::i18n::DEFAULT_LANGUAGE);
+    }
+
     /// What `Args::req` and `Args::parse` say is in the caller's language.
     #[test]
     fn argument_errors_are_in_the_callers_language() {
@@ -2396,5 +2418,55 @@ mod helper_tests {
         t.change_map("de_nuke");
         assert!(t.run(|ctx| SPAWNS.reset::<SpawnFile>(ctx).unwrap()).is_none());
         assert_eq!(t.run(|ctx| SPAWNS.get::<SpawnFile>(ctx)).source, Source::None);
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+    use crate::Caller;
+
+    /// Who called, as an export sees it.
+    #[crate::export]
+    fn caller_of_export(ctx: &mut crate::Ctx, node: String) -> crate::Result<(String, bool)> {
+        let who = ctx.caller();
+        Ok((format!("{who:?}"), who.has_permission(&node)))
+    }
+
+    /// Runs this plugin's `__csrs_run` the way a core delivers an export call from `caller`.
+    fn run_export_from(caller: &str) -> (i32, Vec<u8>) {
+        let h = handlers().find(|h| h.kind == HandlerKind::Export && h.name == csrs_abi::actions::RUN_EXPORT).expect("every plugin has it");
+        let req = rmp_serde::to_vec_named(&csrs_abi::actions::RunRequest { action: "no_such_action".into(), args: Vec::new(), surface: "console".into() }).unwrap();
+        let mut reply: Vec<u8> = Vec::new();
+        let mut call = RawCall::new(HandlerKind::Export);
+        call.payload = Bytes::new(&req);
+        call.event_name = Str::new(caller);
+        call.reply = Some(private::sink_vec);
+        call.reply_ud = &mut reply as *mut Vec<u8> as *mut c_void;
+        let rc = unsafe { (h.func)(&mut call) };
+        (rc, reply)
+    }
+
+    /// Another plugin's `ctx.call` reaches neither csrs's own exports (they
+    /// run actions after csrs's checks) nor anything as the console.
+    #[test]
+    fn other_plugins_call_as_plugins() {
+        let t = TestServer::start();
+        let key = t.key();
+        let refused = t.run(|ctx| ctx.call::<_, csrs_abi::actions::Outcome>(&key, csrs_abi::actions::RUN_EXPORT, &csrs_abi::actions::RunRequest::default()));
+        assert!(refused.is_err_and(|e| e.message().contains("not found")), "csrs's own export isn't there for plugins");
+        let (who, may): (String, bool) = t.run(|ctx| ctx.call(&key, "caller_of_export", &"admin.cheats".to_string())).unwrap();
+        assert_eq!((who.as_str(), may), ("Plugin", false), "a plugin caller, with no permissions");
+        assert!(!Caller::Plugin.can_target(&t.player("Ann")));
+        assert_eq!(Caller::Plugin.player(), None);
+
+        // A core from before CALLER_PLUGIN delivers another plugin's call as the console:
+        // the SDK's `__csrs_run` refuses whoever isn't csrs.
+        let (rc, reply) = run_export_from("nocaps");
+        assert_eq!((rc, reply.is_empty()), (RESULT_ERROR, true), "refused before running anything");
+        let (rc, reply) = run_export_from(csrs_abi::HOST_KEY);
+        assert_eq!(rc, RESULT_OK);
+        let outcome: csrs_abi::actions::Outcome = rmp_serde::from_slice(&reply).unwrap();
+        assert!(!outcome.ok, "csrs still runs actions through it (this one is unknown)");
     }
 }

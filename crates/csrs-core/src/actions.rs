@@ -69,14 +69,15 @@ pub fn brief(plugin: &str, slot: i32) -> Vec<BriefSpec> {
     specs(plugin, slot).into_iter().map(BriefSpec::from).collect()
 }
 
-/// True if `slot` may use what `permission` guards (the console may use anything).
-fn may(slot: i32, permission: &str) -> bool {
-    slot < 0 || with_core(|c| c.has_permission(slot, permission)).unwrap_or(false)
+/// True if `slot` may use `plugin`'s action `action`, which declares `permission`
+/// (command overrides applied; the console may use anything).
+fn may(plugin: &str, slot: i32, action: &str, permission: &str) -> bool {
+    slot < 0 || with_core(|c| c.has_permission(slot, &crate::commands::effective_permission(c, plugin, action, permission))).unwrap_or(false)
 }
 
 /// The actions a player sees on a surface, as the menu needs them.
 pub fn visible_brief(plugin: &str, slot: i32, surface: &str) -> Vec<BriefSpec> {
-    brief(plugin, slot).into_iter().filter(|s| !s.hidden_on(surface) && may(slot, &s.permission)).collect()
+    brief(plugin, slot).into_iter().filter(|s| !s.hidden_on(surface) && may(plugin, slot, &s.name, &s.permission)).collect()
 }
 
 /// One action's complete spec, with its computed choices and presets.
@@ -99,14 +100,14 @@ pub fn drop_plugin(plugin: &str) {
     gate::drop_plugin(plugin);
 }
 
-/// True if `slot` may run it.
-pub fn allowed(slot: i32, spec: &ActionSpec) -> bool {
-    may(slot, &spec.permission)
+/// True if `slot` may run `plugin`'s action `spec`.
+pub fn allowed(plugin: &str, slot: i32, spec: &ActionSpec) -> bool {
+    may(plugin, slot, &spec.name, &spec.permission)
 }
 
 /// Actions a player sees on a surface.
 pub fn visible(plugin: &str, slot: i32, surface: &str) -> Vec<ActionSpec> {
-    let mut v: Vec<ActionSpec> = specs(plugin, slot).into_iter().filter(|s| !s.hidden_on(surface) && allowed(slot, s)).collect();
+    let mut v: Vec<ActionSpec> = specs(plugin, slot).into_iter().filter(|s| !s.hidden_on(surface) && allowed(plugin, slot, s)).collect();
     v.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
     v
 }
@@ -117,7 +118,7 @@ pub fn run(plugin: &str, action: &str, args: Vec<String>, slot: i32, surface: &s
     let Some(spec) = spec(plugin, action, slot) else {
         return refuse("action_unknown", &[("plugin", plugin), ("action", action)]);
     };
-    if let Err(r) = csrs_abi::actions::check(&spec, surface, allowed(slot, &spec)) {
+    if let Err(r) = csrs_abi::actions::check(&spec, surface, allowed(plugin, slot, &spec)) {
         return refuse(r.text_key(), &r.args(action));
     }
     if let Err(refused) = gate::gate_or_ask(plugin, &spec, slot, surface) {

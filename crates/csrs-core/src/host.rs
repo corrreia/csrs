@@ -574,8 +574,14 @@ unsafe extern "C" fn h_menu_close(slot: i32) {
 
 unsafe extern "C" fn h_call_export(plugin: u32, target: Str, func: Str, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
     let (target, func) = (unsafe { s(target) }, unsafe { s(func) });
+    // csrs's own way into a plugin: it calls those after its permission,
+    // surface and mode checks, which another plugin would skip.
+    if func.starts_with(csrs_abi::HOST_EXPORT_PREFIX) {
+        return CALL_NOT_FOUND;
+    }
     let caller = state::plugin_key(plugin).unwrap_or_default();
-    crate::dispatch::export(target, func, &caller, payload, -1, sink, ud)
+    // Not the console: the callee gets a caller with no permissions.
+    crate::dispatch::export(target, func, &caller, payload, csrs_abi::CALLER_PLUGIN, sink, ud)
 }
 
 unsafe extern "C" fn h_plugin_dir(plugin: u32, sink: Sink, ud: *mut c_void) {
@@ -1123,6 +1129,57 @@ mod tests {
         }
         assert_eq!(super::shim_default(CONVAR_BOOL, "false"), "0");
         assert_eq!(super::shim_default(CONVAR_INT, "20"), "20");
+    }
+
+    /// What an export saw: (function, caller_slot, caller key).
+    static CALLS: std::sync::Mutex<Vec<(&'static str, i32, String)>> = std::sync::Mutex::new(Vec::new());
+
+    unsafe extern "C" fn host_only(call: *mut csrs_abi::RawCall) -> i32 {
+        let call = unsafe { &*call };
+        CALLS.lock().unwrap().push((csrs_abi::actions::RUN_EXPORT, call.caller_slot, unsafe { call.event_name.as_str() }.to_string()));
+        csrs_abi::RESULT_OK
+    }
+
+    unsafe extern "C" fn public(call: *mut csrs_abi::RawCall) -> i32 {
+        let call = unsafe { &*call };
+        CALLS.lock().unwrap().push(("balance", call.caller_slot, unsafe { call.event_name.as_str() }.to_string()));
+        csrs_abi::RESULT_OK
+    }
+
+    unsafe extern "C" fn ignore(_: *mut std::ffi::c_void, _: csrs_abi::Bytes) {}
+
+    /// Another plugin's `call_export` never reaches csrs's own exports
+    /// (`__csrs_run` runs actions as whoever csrs says, after its checks), and
+    /// the exports it reaches see a plugin caller, not the console.
+    #[test]
+    fn plugins_call_exports_as_plugins() {
+        use crate::plugins::{Handler, Plugin};
+        use csrs_abi::{Bytes, CALL_NOT_FOUND, CALL_OK, CALLER_PLUGIN, HandlerKind, Str};
+        let export = |name: &str, func: csrs_abi::HandlerFn| Handler {
+            kind: HandlerKind::Export,
+            name: name.into(),
+            permission: String::new(),
+            usage: String::new(),
+            description: String::new(),
+            func,
+            min_args: 0,
+            who: csrs_abi::WHO_ANY,
+        };
+        let mut core = crate::state::Core::for_tests();
+        core.plugins.loaded.push(Plugin::for_tests(7, "admin", vec![export(csrs_abi::actions::RUN_EXPORT, host_only), export("balance", public)]));
+        core.plugins.loaded.push(Plugin::for_tests(8, "nocaps", Vec::new()));
+        *crate::state::PLUGIN_KEYS.lock().unwrap() = Some([(7, "admin".to_string()), (8, "nocaps".to_string())].into());
+        crate::state::with_test_core(core, || {
+
+            let call = |func: &str| unsafe { super::h_call_export(8, Str::new("admin"), Str::new(func), Bytes::new(&[]), ignore, std::ptr::null_mut()) };
+            assert_eq!(call(csrs_abi::actions::RUN_EXPORT), CALL_NOT_FOUND);
+            assert!(CALLS.lock().unwrap().is_empty(), "the host-only export didn't run");
+            assert_eq!(call("balance"), CALL_OK);
+            assert_eq!(CALLS.lock().unwrap().pop(), Some(("balance", CALLER_PLUGIN, "nocaps".to_string())), "a plugin caller, not the console (-1)");
+            // csrs itself still runs actions through it.
+            assert!(crate::dispatch::call_export("admin", csrs_abi::actions::RUN_EXPORT, &[], -1).is_some());
+            assert_eq!(CALLS.lock().unwrap().pop(), Some((csrs_abi::actions::RUN_EXPORT, -1, crate::state::HOST.to_string())));
+        });
     }
 
     #[test]

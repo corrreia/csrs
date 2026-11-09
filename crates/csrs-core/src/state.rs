@@ -20,7 +20,7 @@ pub use csrs_abi::MAX_PLAYERS;
 
 /// The core's own name where a plugin key goes: its commands, the menu and
 /// pages it draws, its export calls and log lines. No plugin may be called this.
-pub const HOST: &str = "csrs";
+pub const HOST: &str = csrs_abi::HOST_KEY;
 
 pub static CORE: Mutex<Option<Core>> = Mutex::new(None);
 
@@ -196,12 +196,19 @@ pub struct PlayerInfo {
     pub steamid: u64,
     pub bot: bool,
     pub in_game: bool,
+    /// This connection, from 1: whoever takes the slot next has another one
+    /// (bots too, who all have SteamID 0).
+    pub connection: u64,
 }
 
+/// The last [`PlayerInfo::connection`] given out.
+static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl PlayerInfo {
-    /// A player as the engine names them: bots have no SteamID (`xuid` 0).
+    /// A new connection as the engine names it: bots have no SteamID (`xuid` 0).
     pub fn new(name: String, xuid: u64, in_game: bool) -> PlayerInfo {
-        PlayerInfo { name, steamid: xuid, bot: xuid == 0, in_game }
+        let connection = CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        PlayerInfo { name, steamid: xuid, bot: xuid == 0, in_game, connection }
     }
 }
 
@@ -351,6 +358,64 @@ impl Core {
             crate::log::info(&format!("perm check {} ({}) {node} -> {} via {:?}", info.name, info.steamid, d.value, d.source));
         }
         d.value
+    }
+}
+
+/// Runs `f` with `core` as the core state, one test at a time (unit tests).
+#[cfg(test)]
+pub fn with_test_core<R>(core: Core, f: impl FnOnce() -> R) -> R {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    struct Uninstall;
+    impl Drop for Uninstall {
+        fn drop(&mut self) {
+            *CORE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+    }
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    *CORE.lock().unwrap_or_else(|p| p.into_inner()) = Some(core);
+    let _uninstall = Uninstall;
+    f()
+}
+
+#[cfg(test)]
+impl Core {
+    /// An empty core with no players, plugins or commands (no engine needed).
+    pub fn for_tests() -> Core {
+        Core {
+            config: Config::default(),
+            gamedata: GameData::default(),
+            plugin_gamedata: Default::default(),
+            perms: PermissionEngine::default(),
+            perms_file: csrs_util::fs::Watched::new(PathBuf::new()),
+            perms_unreadable: None,
+            players: vec![None; MAX_PLAYERS],
+            plugins: Default::default(),
+            commands: Default::default(),
+            command_alternates: Default::default(),
+            events: Default::default(),
+            listened_events: Default::default(),
+            events_ready: false,
+            timers: Vec::new(),
+            next_timer_id: 0,
+            last_scan: Instant::now(),
+            last_flush: Instant::now(),
+            frame: 0,
+            events_pre: Default::default(),
+            command_listeners: Default::default(),
+            kind_targets: Default::default(),
+            output_targets: Vec::new(),
+            usermessage_targets: Vec::new(),
+            convars: Default::default(),
+            saved_convars: Default::default(),
+            menus: (0..MAX_PLAYERS).map(|_| None).collect(),
+            authorized: vec![false; MAX_PLAYERS],
+            damage_hooked: false,
+            transmit_hooked: false,
+            output_hooked: false,
+            command_overrides: Default::default(),
+            overrides_file: csrs_util::fs::Watched::new(PathBuf::new()),
+            settings: Default::default(),
+        }
     }
 }
 

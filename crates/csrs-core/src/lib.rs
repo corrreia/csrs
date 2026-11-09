@@ -407,7 +407,12 @@ pub extern "C" fn rs_on_client_put_in_server(slot: i32, name: *const c_char, xui
         let name = unsafe { ffi::from_cstr(name) }.into_owned();
         with_core(|c| {
             if let Some(p) = c.players.get_mut(slot as usize) {
-                *p = Some(PlayerInfo::new(name.clone(), xuid, true));
+                let mut info = PlayerInfo::new(name.clone(), xuid, true);
+                // The one who connected, now in the game: the same connection.
+                if let Some(connected) = p.as_ref().filter(|old| old.steamid == xuid) {
+                    info.connection = connected.connection;
+                }
+                *p = Some(info);
             }
         });
         if xuid != 0 {
@@ -428,7 +433,7 @@ pub extern "C" fn rs_on_client_disconnect(slot: i32, _reason: i32) {
             link::event(csrs_ipc::event::kind::PLAYER_DISCONNECTED, &csrs_ipc::event::Player { name: p.name, steamid: p.steamid.to_string(), slot });
         }
         dispatch::broadcast(HandlerKind::PlayerDisconnect, |c| c.player_slot = slot);
-        ui::reset_slot(slot);
+        ui::player_left(slot);
         unsafe { ffi::shim_voice_reset(slot) };
         with_core(|c| {
             if let Some(p) = c.players.get_mut(slot as usize) {

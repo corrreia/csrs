@@ -1,5 +1,6 @@
-//! Enforcement of bans, mutes and gags: banned players are kicked on connect and
-//! again once Steam validated them, mutes are re-applied on connect, gagged players'
+//! Enforcement of bans, mutes and gags: banned players are kicked on connect,
+//! again once Steam validated them and when admin loads with them in the
+//! server, mutes are re-applied then too, gagged players'
 //! chat is blocked (their chat commands still run), and expired records are dropped
 //! every 15 seconds (telling players whose mute/gag ended).
 
@@ -27,6 +28,16 @@ fn check_player(ctx: &Ctx, p: Player) -> Result<()> {
         p.set_voice_muted(true);
     }
     Ok(())
+}
+
+/// Players already in the server when admin (re)loads (it was quarantined,
+/// unloaded or not built yet when they connected): enforced as on connect.
+pub fn check_connected(ctx: &Ctx) {
+    for p in ctx.players() {
+        if let Err(e) = check_player(ctx, p) {
+            warn!("enforcing bans and mutes on load: {}", e.message());
+        }
+    }
 }
 
 #[handler]
@@ -107,4 +118,29 @@ fn admin_say(ctx: &mut Ctx, args: Args) -> HookResult {
 #[command_listener("say_team")]
 fn admin_say_team(ctx: &mut Ctx, args: Args) -> HookResult {
     gag_filter(ctx, &args)
+}
+
+#[cfg(test)]
+mod tests {
+    use csrs::testing::TestServer;
+
+    use crate::store::{self, Kind, Record};
+
+    /// A banned player who joined while admin wasn't loaded (quarantined,
+    /// unloaded, still building) is kicked when it loads.
+    #[test]
+    fn players_already_in_are_checked_on_load() {
+        let t = TestServer::start();
+        let banned = t.player("Banned");
+        let fine = t.player("Fine");
+        t.run(|ctx| store::put(ctx, Kind::Ban, banned.steamid(), Record { name: "Banned".into(), reason: "cheating".into(), admin: "Console".into(), admin_sid: 0, created: 1, expires: None })).unwrap();
+        t.advance(1.0);
+        assert!(t.kicked().is_empty(), "nothing checks them before admin loads");
+
+        t.run(|ctx| crate::loaded(ctx));
+        t.advance(1.0);
+        let kicked: Vec<String> = t.kicked().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(kicked, ["Banned"]);
+        assert!(fine.is_connected());
+    }
 }

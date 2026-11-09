@@ -84,9 +84,25 @@ pub static MANIFESTS: [&'static str];
 #[linkme::distributed_slice]
 pub static CONFIGS: [crate::config::ConfigReg];
 
+/// Refuses a call of csrs's own export `export` (`abi::HOST_EXPORT_PREFIX`)
+/// that didn't come from csrs: csrs calls them after its own checks
+/// (permission, surface, mode), which another plugin's `ctx.call` would skip.
+pub fn host_only(ctx: &Ctx, export: &str) -> Result<(), Error> {
+    if unsafe { ctx.call.event_name.as_str() } == abi::HOST_KEY {
+        Ok(())
+    } else {
+        Err(Error::msg(format!("'{export}' is called by csrs only, not by other plugins")))
+    }
+}
+
 /// The settings that are console variables, for the host (`manifest::SETTINGS_EXPORT`).
 unsafe extern "C" fn settings_export(call: *mut RawCall) -> i32 {
-    unsafe { run_handler(call, |_ctx, raw| export_reply(raw, Ok::<_, Error>(crate::config::all_specs()))) }
+    unsafe {
+        run_handler(call, |ctx, raw| {
+            host_only(ctx, abi::settings::SETTINGS_EXPORT)?;
+            export_reply(raw, Ok::<_, Error>(crate::config::all_specs()))
+        })
+    }
 }
 
 #[linkme::distributed_slice(HANDLERS)]
@@ -132,6 +148,7 @@ pub static ACTIONS: [crate::action::ActionReg];
 unsafe extern "C" fn actions_export(call: *mut RawCall) -> i32 {
     unsafe {
         run_handler(call, |ctx, raw| {
+            host_only(ctx, abi::actions::ACTIONS_EXPORT)?;
             // A bare slot (what hosts sent before `SpecsRequest`, and still send to list) or a request.
             let req = match decode_payload::<i32>(raw) {
                 Ok(slot) => abi::actions::SpecsRequest { slot, action: String::new() },
@@ -148,6 +165,7 @@ unsafe extern "C" fn actions_export(call: *mut RawCall) -> i32 {
 unsafe extern "C" fn run_export(call: *mut RawCall) -> i32 {
     unsafe {
         run_handler(call, |ctx, raw| {
+            host_only(ctx, abi::actions::RUN_EXPORT)?;
             let req: abi::actions::RunRequest = decode_payload(raw)?;
             export_reply(raw, Ok::<_, Error>(crate::action::run(ctx, req)))
         })

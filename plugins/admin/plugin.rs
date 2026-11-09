@@ -63,6 +63,7 @@ permissions! {
 #[on_load]
 fn loaded(ctx: &mut Ctx) {
     enforce::start_timers(ctx);
+    enforce::check_connected(ctx);
     old_settings(ctx);
 }
 

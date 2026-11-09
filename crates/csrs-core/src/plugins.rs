@@ -86,6 +86,31 @@ pub struct Blocked {
 }
 
 impl Plugin {
+    /// A loaded plugin with these handlers and no library (unit tests).
+    #[cfg(test)]
+    pub fn for_tests(id: u32, key: &str, handlers: Vec<Handler>) -> Plugin {
+        unsafe extern "C" fn nothing() {}
+        Plugin {
+            id,
+            key: key.into(),
+            name: key.into(),
+            version: "1.0.0".into(),
+            author: String::new(),
+            description: String::new(),
+            source: PathBuf::new(),
+            binary: false,
+            lib_path: PathBuf::new(),
+            handle: std::ptr::null_mut(),
+            handlers,
+            perms: Vec::new(),
+            shutdown: nothing,
+            reloads: 0,
+            manifest: Manifest::parse(key, "[package]\nversion = \"1.0.0\"\n").expect("a minimal manifest"),
+            origin: PathBuf::new(),
+            _api: None,
+        }
+    }
+
     pub fn targets(&self, kind: HandlerKind) -> Vec<Target> {
         self.handlers
             .iter()

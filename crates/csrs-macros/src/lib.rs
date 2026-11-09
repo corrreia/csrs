@@ -430,6 +430,7 @@ pub fn menu_entries(attr: TokenStream, item: TokenStream) -> TokenStream {
         #func
         #[::csrs::export(name = #export)]
         fn #wrapper(ctx: &mut ::csrs::Ctx, slot: i32) -> ::csrs::Result<::std::vec::Vec<::csrs::__private::MenuEntrySpec>> {
+            ::csrs::__private::host_only(ctx, #export)?;
             Ok(::csrs::ui::__encode_entries(#name(ctx, ::csrs::Player::from_slot(slot))))
         }
     };

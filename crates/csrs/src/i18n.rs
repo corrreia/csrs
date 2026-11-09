@@ -10,24 +10,47 @@
 //! own texts ([`builtin`]: the guns menu, round types, what actions say), then
 //! the key.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 type Table = HashMap<String, String>;
 
-/// Parsed files by `<lang dir>|<name>` (None: no such file). Shared, never copied:
-/// lookups happen for every key of every action each time a menu is drawn.
-static CACHE: Mutex<Option<HashMap<String, Option<Arc<Table>>>>> = Mutex::new(None);
+/// A `lang/` folder: the languages it has files for, and their parsed files
+/// (None: unreadable) once read.
+#[derive(Default)]
+struct Folder {
+    languages: HashSet<String>,
+    tables: HashMap<String, Option<Arc<Table>>>,
+}
 
-pub use csrs_abi::lang::{DEFAULT_LANGUAGE, language_code};
+/// `lang/` folders, each read once. Shared, never copied: lookups happen for
+/// every key of every action each time a menu is drawn. Only the folder's own
+/// files are kept: a language players ask for that has none adds nothing.
+static CACHE: Mutex<Option<HashMap<PathBuf, Folder>>> = Mutex::new(None);
+
+pub use csrs_abi::lang::{DEFAULT_LANGUAGE, is_language_name, language_code};
 
 /// The extensions of translation files; a language with both reads the first.
 pub(crate) const FILE_EXTENSIONS: [&str; 2] = ["toml", "json"];
 
-/// The translation file of language `name` in `dir`, if there is one.
+/// The translation file of language `name` in `dir`, if there is one (only
+/// for a language's name: a player's `cl_language` is no path).
 pub(crate) fn lang_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    if !is_language_name(name) {
+        return None;
+    }
     FILE_EXTENSIONS.iter().map(|ext| dir.join(format!("{name}.{ext}"))).find(|p| p.is_file())
+}
+
+/// The languages `dir` has a translation file for.
+fn languages_in(dir: &Path) -> HashSet<String> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    files
+        .filter(|p| p.extension().and_then(|x| x.to_str()).is_some_and(|x| FILE_EXTENSIONS.contains(&x)))
+        .filter_map(|p| p.file_stem().and_then(|n| n.to_str()).map(str::to_string))
+        .filter(|n| is_language_name(n))
+        .collect()
 }
 
 /// A translation file's texts (TOML, or JSON by its extension).
@@ -49,10 +72,16 @@ fn load(dir: &Path, name: &str) -> Option<Table> {
 }
 
 fn table(lang_dir: &Path, name: &str) -> Option<Arc<Table>> {
-    let key = format!("{}|{name}", lang_dir.display());
+    if !is_language_name(name) {
+        return None;
+    }
     let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    let cache = cache.get_or_insert_with(HashMap::new);
-    cache.entry(key).or_insert_with(|| load(lang_dir, name).map(Arc::new)).clone()
+    let folders = cache.get_or_insert_with(HashMap::new);
+    let folder = folders.entry(lang_dir.to_path_buf()).or_insert_with(|| Folder { languages: languages_in(lang_dir), tables: HashMap::new() });
+    if !folder.languages.contains(name) {
+        return None;
+    }
+    folder.tables.entry(name.to_string()).or_insert_with(|| load(lang_dir, name).map(Arc::new)).clone()
 }
 
 /// The tables to search for a language, most specific first, English last.
@@ -94,10 +123,10 @@ pub fn builtin_keys() -> impl Iterator<Item = &'static str> {
     builtin_tables()[0].1.keys().map(String::as_str)
 }
 
-/// The language `reader` reads (their `cl_language`), English for the console
-/// or when the game hasn't said.
+/// The language `reader` reads (their `cl_language`), English for the console,
+/// when the game hasn't said, or when it isn't a language's name.
 pub(crate) fn language_of(reader: Option<crate::Player>) -> String {
-    reader.map(|p| p.language()).filter(|l| !l.is_empty()).unwrap_or_else(|| DEFAULT_LANGUAGE.into())
+    reader.map(|p| p.language()).filter(|l| is_language_name(l)).unwrap_or_else(|| DEFAULT_LANGUAGE.into())
 }
 
 /// The SDK's own text `key` in a language with `args` filled in (the key
@@ -165,6 +194,43 @@ mod tests {
         assert!(!pt.contains("{what}") && pt != super::builtin_text("english", "args_missing", &[("what", "n")]), "{pt}");
         assert_eq!(super::builtin_text("", "args_missing", &[("what", "n")]), super::builtin_text("english", "args_missing", &[("what", "n")]), "no language: English");
         assert_eq!(super::builtin_text("english", "no_such_text", &[]), "no_such_text");
+    }
+
+    /// A player's `cl_language` names a language, never a file elsewhere, and
+    /// languages the plugin has no file for keep nothing in memory.
+    #[test]
+    fn languages_are_names_not_paths() {
+        let root = std::env::temp_dir().join(format!("csrs-i18n-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lang = root.join("plugin/lang");
+        std::fs::create_dir_all(&lang).unwrap();
+        std::fs::create_dir_all(root.join("plugin/data")).unwrap();
+        std::fs::write(lang.join("en.toml"), "greet = \"EN-TEXT\"\n").unwrap();
+        std::fs::write(lang.join("pt.toml"), "greet = \"PT-TEXT\"\n").unwrap();
+        std::fs::write(root.join("plugin/data/store.json"), r#"{"greet": "6869"}"#).unwrap();
+        std::fs::write(root.join("outside.toml"), "greet = \"OUTSIDE\"\n").unwrap();
+        let greet = |language: &str| super::lookup(&lang, language, "greet");
+
+        assert_eq!(greet("portuguese").as_deref(), Some("PT-TEXT"));
+        assert_eq!(greet("../data/store").as_deref(), Some("EN-TEXT"), "not the plugin's store");
+        let outside = root.join("outside").display().to_string();
+        assert_eq!(greet(&outside).as_deref(), Some("EN-TEXT"), "not a file anywhere");
+
+        let kept = || {
+            let cache = super::CACHE.lock().unwrap();
+            let folder = &cache.as_ref().unwrap()[&lang];
+            (folder.languages.len(), folder.tables.len())
+        };
+        let before = kept();
+        assert_eq!(before, (2, 2), "en and pt, read");
+        for i in 0..64 {
+            greet(&format!("zz{i}"));
+            greet(&format!("../data/{}store", "./".repeat(i)));
+        }
+        assert_eq!(kept(), before, "nothing new kept");
+        assert!(super::is_language_name("pt-br") && super::is_language_name("schinese"));
+        assert!(!super::is_language_name("../x") && !super::is_language_name("/x") && !super::is_language_name("") && !super::is_language_name(&"a".repeat(33)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The SDK's own texts have the same keys and placeholders in every language.

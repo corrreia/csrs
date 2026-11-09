@@ -452,6 +452,12 @@ cr_perms group <name> create | delete | info | set <node> ... | unset <node> | p
 cr_perms groups | tree [prefix] | reload | verbose on|off
 ```
 
+`instances/main/configs/command_overrides.toml` changes the node a command
+needs (`[commands] kick = "admin.kick.senior"`, `""` = everyone). An override
+of a command's name or of one of its aliases applies to all of them and to the
+action behind it wherever it runs or is listed: chat, console, the menu, UI
+forms and `help`.
+
 ## Plugin settings
 
 Plugins keep their settings in `config.toml` in their folder (made with a
@@ -507,6 +513,17 @@ start.
 
 Kept `[logs] keep_days` (14). Under systemd the supervisor's lines are also in
 `journalctl -u csrs-main`.
+
+## Security notes
+
+- Permission checks use the SteamID a player connected with, before Steam has
+  validated it (`PlayerAuthorized`); whether CS2 lets a client act under an ID
+  it doesn't own in that window (or with Steam down, `sv_lan 1`, insecure
+  mode) is unverified, so keep admin servers in secure mode.
+- Every command the engine runs as the server console (slot -1) has csrs's
+  full console authority, including `cr_perms`; whether a map (a
+  `point_servercommand`, a map script) can queue such commands in CS2 is
+  unverified, so only run maps you trust.
 
 ## Notes and limits
 

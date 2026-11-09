@@ -114,6 +114,7 @@ fn pick_side(ctx: &Ctx, switch: bool) -> Outcome {
     }
     let allowed = match who {
         Caller::Console => true,
+        Caller::Plugin => false,
         Caller::Player(p) => match p.side() {
             Some(side) => Some(side) == s.knife_winner_side(),
             None => is_admin(who),

@@ -204,7 +204,9 @@ Handlers return `()`, `Result<()>`, `CmdResult` or (for hooks and listeners)
 or `Stop` (block and skip other plugins). Errors and panics are caught, logged,
 and shown to the command caller. Commands can require a minimum argument
 count (`min_args = 2`) and restrict `who = "player"` or `"console"`; admins can
-remap any command's permission node in `configs/command_overrides.toml`.
+remap any command's permission node in `configs/command_overrides.toml`
+(an override covers the command's aliases and, for an `#[action]`, the menu
+and UI too).
 
 ### State (host-owned)
 
@@ -697,7 +699,9 @@ Players choose with `!1`..`!9` (8/9 page, 0 exits) or the bindable
 in `lang/<player language>.toml|json` (from their `cl_language`), falling back
 to English, then to the SDK's own texts (the guns menu, round types
 `round_pistol` / `round_force` / `round_full`, action refusals; a plugin's
-files override them). Chat text accepts colour tags: `"{green}+100{default} coins"`
+files override them). A language file is named by a language (`a-z`, `0-9`,
+`-`, `_`; `pt.toml`, `pt-br.toml`, `brazilian.toml`); the `lang/` folder is read
+once, and a `cl_language` that isn't such a name reads English. Chat text accepts colour tags: `"{green}+100{default} coins"`
 (see `csrs::colors`), and chat lines get the plugin's `chat_prefix` setting
 (see Settings).
 
@@ -724,6 +728,12 @@ fn balance(ctx: &mut Ctx, steamid: u64) -> Result<i64> { ... }
 // any other plugin
 let coins: i64 = ctx.call("econ", "balance", &player.steamid())?;
 ```
+
+In an export another plugin called, `ctx.caller()` is `Caller::Plugin`: not
+the console, with no permissions (`has_permission` is false, `can_target`
+too). csrs's own exports (`__csrs_*`: actions, settings, menus) can't be called
+by other plugins; to let one run an action, export a function that checks what
+it needs.
 
 Plugin ConVars are removed on unload and keep their value across hot reloads.
 

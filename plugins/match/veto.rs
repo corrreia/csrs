@@ -422,6 +422,7 @@ fn act(ctx: &Ctx, action: Action) -> Outcome {
     let admin = is_admin(who);
     let team = match who {
         Caller::Console => turn_team,
+        Caller::Plugin => return fail(ctx, "veto_not_your_turn", &[("team", team_name(&ser, turn_team))]),
         Caller::Player(p) => {
             let mine = team_of_player(ctx, &ser, p);
             if mine == Some(turn_team) {
