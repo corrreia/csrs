@@ -74,6 +74,12 @@ make deploy-supervisor  # the csrs binary → csrs server reload (the game keeps
 make deploy-all         # both: stops the supervisor, installs both, starts it again
 ```
 
+On the server, root unpacks each upload into a fresh directory only it can
+write (`mktemp -d`), installs `/usr/local/bin/csrs` from there and removes it
+afterwards; the server user only reads the package from it, and the copy of
+the binary in the server user's home is written as that user (`runuser`).
+`tools/test_deploy.py` runs the targets against stubs to check this.
+
 A change to the core or the shim needs `make deploy`; a change to the
 supervisor needs `make deploy-supervisor` (or `deploy-all` when the link
 protocol changed); a plugin is copied into `instances/main/plugins/` and the
