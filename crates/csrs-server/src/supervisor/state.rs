@@ -23,7 +23,7 @@ pub(super) struct Saved {
     /// An admin stopped the server: don't start it with the supervisor.
     pub stopped: bool,
     pub restarts: u64,
-    /// csrs versions that failed (rolled back): never installed from the channel again.
+    /// csrs versions rolled back from (they failed, or an admin rolled back): never installed from the channel again.
     pub failed_versions: Vec<String>,
 }
 

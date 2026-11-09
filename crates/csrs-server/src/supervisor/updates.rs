@@ -269,14 +269,19 @@ impl Sup {
         }
     }
 
-    /// The previous csrs version again. `failed`: the current one failed
-    /// (deleted, and never installed from the channel again).
+    /// The previous csrs version again; the one rolled back from, by hand or
+    /// not, is never installed from the channel again. `failed`: the current
+    /// one failed (also deleted).
     pub(super) fn roll_back(&mut self, why: &str, failed: bool) -> Result<(String, String), String> {
         let (now_v, from) = crate::packages::rollback_csrs(self.home())?;
         if failed {
             crate::packages::discard_failed(self.home(), &from);
-            let s = self.saved.edit();
+        }
+        let s = self.saved.edit();
+        if !s.failed_versions.contains(&from) {
             s.failed_versions.push(from.clone());
+        }
+        if failed {
             s.upgraded_at = None;
         }
         self.event(kind::UPGRADE_ROLLED_BACK, &ev::RolledBack { package: "csrs".into(), from: from.clone(), to: now_v.clone(), why: why.into() });

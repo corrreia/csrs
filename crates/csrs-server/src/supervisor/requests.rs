@@ -306,4 +306,45 @@ mod tests {
         assert!(!matches!(sup.run, Run::Stopped(_)) && !sup.saved.stopped, "started: {}", sup.state_text());
         std::fs::remove_dir_all(&sup.home().root).ok();
     }
+
+    /// An admin's rollback sticks: the release channel doesn't install the version rolled back from again.
+    #[test]
+    fn a_manual_rollback_is_not_undone_by_the_channel() {
+        use csrs_ipc::layout::package;
+        let mut sup = Sup::for_tests("manual-rollback");
+        let src = sup.home().root.join("src");
+        for v in ["0.1.0+a", "0.2.0+b"] {
+            std::fs::create_dir_all(package::library(&src).parent().unwrap()).unwrap();
+            std::fs::create_dir_all(src.join(package::METAMOD_VDF).parent().unwrap()).unwrap();
+            std::fs::write(package::library(&src), v).unwrap();
+            std::fs::write(src.join(package::METAMOD_VDF), "x").unwrap();
+            std::fs::write(src.join(package::VERSION), v).unwrap();
+            crate::packages::install_csrs(sup.home(), &src).unwrap();
+        }
+        let upgraded_at = Some(unix_now());
+        sup.saved.edit().upgraded_at = upgraded_at;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        assert_eq!(sup.on_req(Req::Rollback { by: "admin".into() }, &tx).unwrap().0, 200);
+        assert_eq!(crate::packages::csrs_current(sup.home()).as_deref(), Some("0.1.0+a"));
+        assert_eq!(sup.saved.failed_versions, ["0.2.0+b"]);
+        assert!(sup.home().csrs_packages().join("0.2.0+b").is_dir(), "a manual rollback keeps the package");
+        assert_eq!(sup.saved.upgraded_at, upgraded_at);
+        // The channel still advertises 0.2.0+b: nothing to install.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let manifest = format!("http://{}/latest.json", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let (s, _) = listener.accept().unwrap();
+            let mut r = std::io::BufReader::new(&s);
+            let mut line = String::new();
+            while r.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                line.clear();
+            }
+            let body = r#"{"version": "0.2.0+b", "url": "csrs-0.2.0+b.tar.gz", "sha256": "00"}"#;
+            let _ = write!(&s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
+        let got = crate::packages::from_channel(&manifest, "0.1.0+a", &sup.saved.failed_versions, &sup.home().root.join("dl"));
+        assert_eq!(got, Ok(None));
+        std::fs::remove_dir_all(&sup.home().root).ok();
+    }
 }

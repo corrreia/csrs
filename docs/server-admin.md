@@ -206,8 +206,9 @@ the supervisor checks it every `check_every`. The manifest is
 the manifest; `make release` writes both files into `build/release/`). A new
 version is downloaded, its checksum checked, installed like `upgrade`, and the
 server restarts with it per `policy` (`manual`: only the `upgrade.available`
-event). A version that was rolled back is never installed from the channel
-again.
+event). A version that was rolled back from (after a failure or with
+`csrs server rollback`) is never installed from the channel again;
+`upgrade --from` still installs it on purpose.
 
 ## Several servers from one install
 
