@@ -96,7 +96,7 @@ pub const ROUTES: &[Route] = &[
     r("GET", path::CONSOLE, CONSOLE, "The console, live", "Server-sent events, one `line` event per console line.", api::console)
         .query(&[("since", "integer", "line number to start from (default: new lines only)")])
         .stream(),
-    r("GET", path::LOGS, STATUS, "The console's last lines", "", api::logs).query(&[("n", "integer", "how many (default 200)")]),
+    r("GET", path::LOGS, CONSOLE, "The console's last lines", "", api::logs).query(&[("n", "integer", "how many (default 200)")]),
     r("GET", path::CRASHES, STATUS, "Crash history", "Crashes, quarantined plugins, whether the next start is safe mode or vanilla.", api::crashes),
     r("POST", path::CRASHES_CLEAR, ADMIN, "Forget the crash history", "The next start is a normal one (not safe mode or vanilla).", api::clear_crashes),
     r("POST", path::QUARANTINE_RELEASE, ADMIN, "Release a quarantined plugin", "", api::unquarantine).body(&[("plugin", "string", "the plugin's name")]),

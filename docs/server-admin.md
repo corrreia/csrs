@@ -307,7 +307,8 @@ routes answer in a few milliseconds.
   `peer-update` / `peer-upgraded` (between instances of one install);
   `GET /api/supervisor/crashes`, `extensions`, `plugins`, `logs?n=200`,
   `config`, `console` (server-sent events). `GET /api/openapi.json` describes
-  every route with the scope it needs. A body that isn't JSON, or a value that
+  every route with the scope it needs (`logs` and `console` read the console,
+  so they need the `console` scope, like `exec`). A body that isn't JSON, or a value that
   isn't valid (`"when": "emtpy"`, `"in": "soon"`), is refused (400); a
   `restart` or `update` while CS2 is being updated or the server is starting
   is refused too (409).

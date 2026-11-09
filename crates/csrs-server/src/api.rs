@@ -393,6 +393,20 @@ mod tests {
         std::fs::remove_dir_all(&sh.home.root).ok();
     }
 
+    /// The console's history is the console: a status token reads neither, a console token both.
+    #[test]
+    fn console_history_needs_the_console_scope() {
+        let sh = shared();
+        sh.console.push("> sv_password secret");
+        let status_only = Caller { name: "ext:s".into(), scopes: vec!["status".into(), "events".into()] };
+        let console = Caller { name: "ext:c".into(), scopes: vec!["console".into()] };
+        for path in ["/api/supervisor/logs?n=50", "/api/supervisor/console?since=0"] {
+            assert_eq!(status(route(&sh, request("GET", path, ""), status_only.clone())), 403, "{path}");
+            assert_eq!(status(route(&sh, request("GET", path, ""), console.clone())), 200, "{path}");
+        }
+        std::fs::remove_dir_all(&sh.home.root).ok();
+    }
+
     /// `csrs_ext::Client` (what every extension uses) reads the events this
     /// API serves: where it starts, the types it asks for, its token's scope.
     #[test]
