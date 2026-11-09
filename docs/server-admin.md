@@ -326,7 +326,10 @@ Who may do what:
 
 - without a token (`[api] token` empty): everything, but the API only listens
   on a loopback address and refuses web browsers (requests with an `Origin`)
-  and other host names (DNS rebinding);
+  and other host names (DNS rebinding). Anything on this machine that can
+  connect to `127.0.0.1` is the admin then: every local account and process,
+  not just the server user (it can stop the server, run console lines, install
+  packages). On a machine shared with other accounts, set a token;
 - with an admin token (16+ characters, in a file in `secrets/`): every request
   needs `Authorization: Bearer <token>`; only then may `bind` be a public
   address, and browsers may call it;
