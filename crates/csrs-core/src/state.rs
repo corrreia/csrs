@@ -354,6 +354,48 @@ impl Core {
     }
 }
 
+#[cfg(test)]
+impl Core {
+    /// An empty core with no players, plugins or commands (no engine needed).
+    pub fn for_tests() -> Core {
+        Core {
+            config: Config::default(),
+            gamedata: GameData::default(),
+            plugin_gamedata: Default::default(),
+            perms: PermissionEngine::default(),
+            perms_file: csrs_util::fs::Watched::new(PathBuf::new()),
+            perms_unreadable: None,
+            players: vec![None; MAX_PLAYERS],
+            plugins: Default::default(),
+            commands: Default::default(),
+            command_alternates: Default::default(),
+            events: Default::default(),
+            listened_events: Default::default(),
+            events_ready: false,
+            timers: Vec::new(),
+            next_timer_id: 0,
+            last_scan: Instant::now(),
+            last_flush: Instant::now(),
+            frame: 0,
+            events_pre: Default::default(),
+            command_listeners: Default::default(),
+            kind_targets: Default::default(),
+            output_targets: Vec::new(),
+            usermessage_targets: Vec::new(),
+            convars: Default::default(),
+            saved_convars: Default::default(),
+            menus: (0..MAX_PLAYERS).map(|_| None).collect(),
+            authorized: vec![false; MAX_PLAYERS],
+            damage_hooked: false,
+            transmit_hooked: false,
+            output_hooked: false,
+            command_overrides: Default::default(),
+            overrides_file: csrs_util::fs::Watched::new(PathBuf::new()),
+            settings: Default::default(),
+        }
+    }
+}
+
 /// Host-owned plugin state: memory store (survives reloads), persistent
 /// store (disk), and per-player data. Thread-safe.
 pub static STORES: Mutex<Option<Stores>> = Mutex::new(None);

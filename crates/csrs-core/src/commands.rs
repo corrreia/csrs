@@ -83,6 +83,28 @@ pub fn load_overrides(core: &mut Core) {
     }
 }
 
+/// The node a plugin's command or action `name` requires: the override in
+/// configs/command_overrides.toml of `name`, else of another name of the same
+/// handler (its aliases; the first by name), else `declared`. Every path that
+/// runs or lists a command or an action asks here.
+pub fn effective_permission(c: &Core, plugin_key: &str, name: &str, declared: &str) -> String {
+    if c.command_overrides.is_empty() {
+        return declared.to_string();
+    }
+    let name = name.to_ascii_lowercase();
+    if let Some(node) = c.command_overrides.get(&name) {
+        return node.clone();
+    }
+    let all = || c.commands.iter().chain(c.command_alternates.iter().flat_map(|(n, alts)| alts.iter().map(move |cmd| (n, cmd))));
+    let handler = |cmd: &Command| cmd.func.filter(|_| cmd.plugin_key == plugin_key).map(|f| f as usize);
+    let Some(func) = all().find(|(n, cmd)| **n == name && cmd.plugin_key == plugin_key).and_then(|(_, cmd)| handler(cmd)) else {
+        return declared.to_string();
+    };
+    let mut group: Vec<&String> = all().filter(|(_, cmd)| handler(cmd) == Some(func)).map(|(n, _)| n).collect();
+    group.sort();
+    group.into_iter().find_map(|n| c.command_overrides.get(n)).cloned().unwrap_or_else(|| declared.to_string())
+}
+
 /// Every second: an edited command_overrides.toml applies.
 pub fn watch_overrides(core: &mut Core) {
     if core.config.auto_reload && core.overrides_file.changed() {
@@ -249,9 +271,7 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
     };
     let Some((cmd, allowed)) = with_core(|c| {
         let mut cmd = chosen;
-        if let Some(node) = c.command_overrides.get(name) {
-            cmd.permission = node.clone();
-        }
+        cmd.permission = effective_permission(c, &cmd.plugin_key, name, &cmd.permission);
         let allowed = c.has_permission(slot, &cmd.permission);
         Some((cmd, allowed))
     })
@@ -406,7 +426,7 @@ fn cmd_help(slot: i32) -> String {
     let l = crate::lang::of(slot);
     with_core(|c| {
         let mut names: Vec<(&String, &Command)> =
-            c.commands.iter().filter(|(n, cmd)| !MENU_KEYS.contains(&n.as_str()) && c.has_permission(slot, &cmd.permission)).collect();
+            c.commands.iter().filter(|(n, cmd)| !MENU_KEYS.contains(&n.as_str()) && c.has_permission(slot, &effective_permission(c, &cmd.plugin_key, n, &cmd.permission))).collect();
         names.sort_by_key(|(n, _)| *n);
         let mut out = l.f("help", &[("console", &c.config.console_command("<name>")), ("chat", &c.config.chat_command("<name>"))]);
         for (n, cmd) in names {
@@ -782,5 +802,44 @@ mod tests {
         assert!(parse_chat("", "!", "/").is_none());
         let c = parse_chat("!help", "!", "/").unwrap();
         assert_eq!((c.name.as_str(), c.rest.as_str()), ("help", ""));
+    }
+
+    unsafe extern "C" fn rtv_handler(_: *mut RawCall) -> i32 {
+        0
+    }
+
+    unsafe extern "C" fn other_handler(_: *mut RawCall) -> i32 {
+        0
+    }
+
+    fn plugin_command(plugin: &str, func: csrs_abi::HandlerFn, permission: &str) -> Command {
+        Command { plugin: Some(1), plugin_key: plugin.into(), func: Some(func), permission: permission.into(), ..Command::host("", "", "", std::ptr::null_mut()) }
+    }
+
+    /// An override of a command governs its aliases and the action behind it
+    /// (the menu, UI forms, help): one effective node for every path.
+    #[test]
+    fn an_override_covers_aliases_and_the_action() {
+        let mut c = Core::for_tests();
+        // What `#[action(name = "rtv", aliases = "rockthevote")]` registers: one handler, two names.
+        c.commands.insert("rtv".into(), plugin_command("rtv", rtv_handler, "rtv.use"));
+        c.commands.insert("rockthevote".into(), plugin_command("rtv", rtv_handler, "rtv.use"));
+        c.commands.insert("nominate".into(), plugin_command("rtv", other_handler, "rtv.use"));
+        // Another plugin's `rtv`, sharing the name.
+        c.command_alternates.insert("rtv".into(), vec![plugin_command("other", other_handler, "other.rtv")]);
+        assert_eq!(effective_permission(&c, "rtv", "rockthevote", "rtv.use"), "rtv.use", "no override");
+
+        c.command_overrides.insert("rtv".into(), "vip.rtv".into());
+        assert_eq!(effective_permission(&c, "rtv", "rtv", "rtv.use"), "vip.rtv", "the name typed (and the action of that name)");
+        assert_eq!(effective_permission(&c, "rtv", "rockthevote", "rtv.use"), "vip.rtv", "an alias of the same handler");
+        assert_eq!(effective_permission(&c, "rtv", "RockTheVote", "rtv.use"), "vip.rtv", "any case");
+        assert_eq!(effective_permission(&c, "rtv", "nominate", "rtv.use"), "rtv.use", "another command of the plugin keeps its node");
+
+        // An override of an alias covers the action's own name too.
+        c.command_overrides.clear();
+        c.command_overrides.insert("rockthevote".into(), "vip.rtv".into());
+        assert_eq!(effective_permission(&c, "rtv", "rtv", "rtv.use"), "vip.rtv");
+        assert_eq!(effective_permission(&c, "other", "rtv", "other.rtv"), "other.rtv", "another plugin's handler of that name isn't in the group");
+        assert_eq!(effective_permission(&c, "rtv", "unknown", "x.y"), "x.y");
     }
 }

@@ -434,6 +434,12 @@ cr_perms group <name> create | delete | info | set <node> ... | unset <node> | p
 cr_perms groups | tree [prefix] | reload | verbose on|off
 ```
 
+`instances/main/configs/command_overrides.toml` changes the node a command
+needs (`[commands] kick = "admin.kick.senior"`, `""` = everyone). An override
+of a command's name or of one of its aliases applies to all of them and to the
+action behind it wherever it runs or is listed: chat, console, the menu, UI
+forms and `help`.
+
 ## Plugin settings
 
 Plugins keep their settings in `config.toml` in their folder (made with a

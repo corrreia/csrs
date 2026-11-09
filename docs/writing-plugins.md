@@ -204,7 +204,9 @@ Handlers return `()`, `Result<()>`, `CmdResult` or (for hooks and listeners)
 or `Stop` (block and skip other plugins). Errors and panics are caught, logged,
 and shown to the command caller. Commands can require a minimum argument
 count (`min_args = 2`) and restrict `who = "player"` or `"console"`; admins can
-remap any command's permission node in `configs/command_overrides.toml`.
+remap any command's permission node in `configs/command_overrides.toml`
+(an override covers the command's aliases and, for an `#[action]`, the menu
+and UI too).
 
 ### State (host-owned)
 

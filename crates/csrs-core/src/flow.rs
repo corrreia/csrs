@@ -401,7 +401,7 @@ fn draw_rows(w: &mut Window, l: &Lang, plugin: &str, view: &View, page: usize) {
 /// When it is done the player is back on the page they started it from.
 pub fn start(slot: i32, plugin: &str, action: &str, args: Vec<String>) {
     let Some(spec) = actions::spec(plugin, action, slot) else { return };
-    if !actions::allowed(slot, &spec) || spec.hidden_on(SURFACE_UI) {
+    if !actions::allowed(plugin, slot, &spec) || spec.hidden_on(SURFACE_UI) {
         ui::host_toast(slot, &spec.title, &lang::of(slot).t("no_access"), "bad");
         return;
     }
