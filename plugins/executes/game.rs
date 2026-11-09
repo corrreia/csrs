@@ -25,6 +25,9 @@ const K_FORCE_SITE: &str = "force_site";
 const K_FORCE_NEXT: &str = "force_next";
 const K_BASE_ROUNDTIME: &str = "base_roundtime";
 const K_WARNED: &str = "warned_no_scenarios";
+/// The game was restarted to start the scenarios; cleared when the next
+/// round is prepared.
+const K_RESTART_PENDING: &str = "restart_pending";
 
 /// This round.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -60,7 +63,7 @@ fn keep(ctx: &Ctx, key: &str, value: &impl Serialize) {
 
 /// Forgets the round state.
 fn forget_rounds(ctx: &Ctx) {
-    for k in [K_ROUND, K_LAST, K_FORCE_NEXT, K_WARNED] {
+    for k in [K_ROUND, K_LAST, K_FORCE_NEXT, K_WARNED, K_RESTART_PENDING] {
         ctx.kv().remove(k);
     }
 }
@@ -124,8 +127,12 @@ fn admit(ctx: &Ctx, p: Player, requested: Team) -> (JoinTeam, Option<String>) {
         JoinTeam::Locked => Some(ctx.t(Some(p), "teams_auto", &[])),
         JoinTeam::Queued(pos) => Some(ctx.t(Some(p), "queued", &[("pos", &pos.to_string())])),
         JoinTeam::Seated => {
-            if l.roster.playing.len() >= cfg.min_players.max(1) as usize {
-                // Enough players now: start the scenarios.
+            // Enough players now: start the scenarios, only from a waiting
+            // round (no scenario) and once. A player who sits out and comes
+            // back during a played round doesn't restart the game.
+            let waiting = round(ctx).scenario.is_none() && ctx.kv().get::<bool>(K_RESTART_PENDING) != Some(true);
+            if waiting && l.roster.playing.len() >= cfg.min_players.max(1) as usize {
+                keep(ctx, K_RESTART_PENDING, &true);
                 ctx.announce("starting", &[]);
                 ctx.server_command(format!("mp_restartgame {}", cfg.start_countdown_secs.clamp(3, 30)));
             }
@@ -201,6 +208,7 @@ fn on_round_prestart(ctx: &mut Ctx, _ev: events::EventRoundPrestart) {
 /// scenario and type.
 pub fn prepare_round(ctx: &Ctx) -> Round {
     let cfg = config::get(ctx);
+    ctx.kv().remove(K_RESTART_PENDING);
     let mut l = lineup(ctx);
     let mut rng = Rng::from_time();
     let last = l.last_winner;
@@ -541,6 +549,38 @@ mod tests {
         assert!(!t.printed_to(a).iter().any(|l| l.ends_with(&scrambled)));
         t.event(EventRoundPrestart::NAME, &[]);
         assert!(t.printed_to(a).iter().any(|l| l.ends_with(&scrambled)), "{:?}", t.printed_to(a));
+    }
+
+    fn restarts(t: &TestServer) -> usize {
+        t.server_commands().iter().filter(|c| c.starts_with("mp_restartgame")).count()
+    }
+
+    /// The game restarts once when enough players are seated, not again when
+    /// a seated player sits out and comes back (finding
+    /// plugins/executes/game.rs:admit:jointeam-reseat-mp_restartgame).
+    #[test]
+    fn sitting_out_and_back_does_not_restart_the_game() {
+        let t = TestServer::start();
+        assert!(t.console_action("executes", &[]).ok);
+        let (a, b) = (t.player("A"), t.player("B"));
+        let before = restarts(&t);
+        t.command(a, "jointeam 2");
+        t.command(b, "jointeam 3");
+        assert_eq!(restarts(&t), before + 1, "enough players: one restart");
+        // Before the restart's round: no second restart.
+        t.command(b, "jointeam 1");
+        t.command(b, "jointeam 3");
+        assert_eq!(restarts(&t), before + 1, "a restart is already pending");
+        // A scenario round (de_dust2's bundled scenarios) is being played.
+        t.event(EventRoundPrestart::NAME, &[]);
+        assert!(t.run(|ctx| super::round(ctx).scenario.is_some()));
+        for _ in 0..3 {
+            t.command(b, "jointeam 1");
+            t.command(b, "jointeam 3");
+        }
+        let key = t.run(|_| csrs::teams::stable_key(b));
+        assert!(t.run(|ctx| super::lineup(ctx).roster.is_playing(&key)), "B is seated again");
+        assert_eq!(restarts(&t), before + 1, "no restart during a played round");
     }
 
     /// The players and the queue stay across map changes.
