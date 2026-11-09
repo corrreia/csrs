@@ -763,18 +763,21 @@ pub enum TargetError {
     Immune,
 }
 
-/// Who ran a command.
+/// Who ran a command, an action or an export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Caller {
     Console,
     Player(Player),
+    /// Another plugin, calling an `#[export]` with [`Ctx::call`]: it has no
+    /// permissions and can target nobody (it isn't the console).
+    Plugin,
 }
 
 impl Caller {
     pub fn player(&self) -> Option<Player> {
         match self {
             Caller::Player(p) => Some(*p),
-            Caller::Console => None,
+            Caller::Console | Caller::Plugin => None,
         }
     }
     /// The player who runs a `#[action(player_only)]`: csrs refuses everyone
@@ -789,22 +792,25 @@ impl Caller {
         match self {
             Caller::Console => true,
             Caller::Player(p) => p.has_permission(node),
+            Caller::Plugin => false,
         }
     }
     /// Immunity rule: the console can target anyone; a player can target
-    /// players with immunity <= their own.
+    /// players with immunity <= their own; another plugin nobody.
     pub fn can_target(&self, target: &Player) -> bool {
         match self {
             Caller::Console => true,
             Caller::Player(p) => p == target || p.immunity() >= target.immunity(),
+            Caller::Plugin => false,
         }
     }
     /// The player's name; the console is `Console` in every language, the
-    /// name the game gives it in chat too.
+    /// name the game gives it in chat too; another plugin is `Plugin`.
     pub fn name(&self) -> String {
         match self {
             Caller::Console => "Console".into(),
             Caller::Player(p) => p.name(),
+            Caller::Plugin => "Plugin".into(),
         }
     }
 }
@@ -984,7 +990,11 @@ impl<'a> Ctx<'a> {
 
     // --- caller / replies ---
     pub fn caller(&self) -> Caller {
-        if self.call.caller_slot >= 0 { Caller::Player(Player::from_slot(self.call.caller_slot)) } else { Caller::Console }
+        match self.call.caller_slot {
+            slot if slot >= 0 => Caller::Player(Player::from_slot(slot)),
+            CALLER_PLUGIN => Caller::Plugin,
+            _ => Caller::Console,
+        }
     }
     /// True when this Load/Unload is part of a hot reload.
     pub fn is_reload(&self) -> bool {

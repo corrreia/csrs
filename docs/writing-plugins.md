@@ -727,6 +727,12 @@ fn balance(ctx: &mut Ctx, steamid: u64) -> Result<i64> { ... }
 let coins: i64 = ctx.call("econ", "balance", &player.steamid())?;
 ```
 
+In an export another plugin called, `ctx.caller()` is `Caller::Plugin`: not
+the console, with no permissions (`has_permission` is false, `can_target`
+too). csrs's own exports (`__csrs_*`: actions, settings, menus) can't be called
+by other plugins; to let one run an action, export a function that checks what
+it needs.
+
 Plugin ConVars are removed on unload and keep their value across hot reloads.
 
 ### Game access

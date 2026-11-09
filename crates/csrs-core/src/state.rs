@@ -20,7 +20,7 @@ pub use csrs_abi::MAX_PLAYERS;
 
 /// The core's own name where a plugin key goes: its commands, the menu and
 /// pages it draws, its export calls and log lines. No plugin may be called this.
-pub const HOST: &str = "csrs";
+pub const HOST: &str = csrs_abi::HOST_KEY;
 
 pub static CORE: Mutex<Option<Core>> = Mutex::new(None);
 

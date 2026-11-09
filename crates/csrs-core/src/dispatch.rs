@@ -154,7 +154,8 @@ unsafe extern "C" fn collect_reply(ud: *mut std::ffi::c_void, data: Bytes) {
 }
 
 /// Calls export `name` of plugin `key` for `caller` (a plugin's key, or the
-/// host's) as `caller_slot` (-1 = console); the reply goes to `sink`.
+/// host's) as `caller_slot` (-1 = console, `CALLER_PLUGIN` = another plugin);
+/// the reply goes to `sink`.
 /// Returns a `CALL_*` code.
 pub fn export(key: &str, name: &str, caller: &str, payload: Bytes, caller_slot: i32, sink: Sink, ud: *mut std::ffi::c_void) -> i32 {
     let Some(target) = with_core(|c| c.plugins.handler(key, HandlerKind::Export, name)).flatten() else {

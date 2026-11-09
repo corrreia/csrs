@@ -259,7 +259,8 @@ pub const HOOK_STOP: i32 = 3;
 #[repr(C)]
 pub struct RawCall {
     pub kind: u32,
-    /// Player slot that triggered the call, -1 for the server console.
+    /// Player slot that triggered the call, -1 for the server console,
+    /// [`CALLER_PLUGIN`] for an export another plugin called.
     pub caller_slot: i32,
     /// Command arguments (argv[0] is the command name). Empty for other kinds.
     pub argv: *const Str,
@@ -426,6 +427,18 @@ pub const CONVAR_STRING: u32 = 3;
 pub const CALL_OK: i32 = 0;
 pub const CALL_NOT_FOUND: i32 = 1;
 pub const CALL_FAILED: i32 = 2;
+
+/// `RawCall::caller_slot` of an export another plugin called (`call_export`):
+/// neither a player nor the console, with no permissions. The calling
+/// plugin's key is in `event_name`.
+pub const CALLER_PLUGIN: i32 = -2;
+/// The caller key (`RawCall::event_name` of an export call) of csrs itself;
+/// no plugin is called this.
+pub const HOST_KEY: &str = "csrs";
+/// Exports named so are csrs's way into a plugin (actions, settings, menus):
+/// only csrs calls them, after its own checks; a plugin's `call_export` of
+/// one finds nothing.
+pub const HOST_EXPORT_PREFIX: &str = "__csrs_";
 
 /// Store scopes for `store_*`.
 /// In-memory, survives hot reload, lost on server restart.
