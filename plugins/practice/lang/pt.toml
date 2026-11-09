@@ -29,6 +29,7 @@ kind_decoy = "Decoy"
 kind_none = "Posição"
 
 nade_name_too_long = "Os nomes dos lineups podem ter no máximo {max} caracteres."
+nade_limit = "Este mapa já tem {max} lineups guardados, o máximo permitido. Apaga um primeiro com {green}!delnade <nome>{default}."
 nade_exists = "Já existe um lineup chamado {green}{name}{default} neste mapa. Apaga-o primeiro com {green}!delnade {name}{default}."
 nade_saved = "{lime}{player}{default} guardou o lineup {green}{name}{default} ({kind}). Código: {grey}{code}"
 nades_none = "Ainda não há lineups em {map}. Guarda um com {green}!savenade <nome>{default}."

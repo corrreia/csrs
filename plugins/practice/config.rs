@@ -32,6 +32,9 @@ pub struct Config {
     /// Show a strip at the top of the screen while a toggle (noclip, god mode,
     /// no flash) is on or the stopwatch runs.
     pub ui_status: bool,
+    /// Most lineups saved on one map: !savenade and !importnade are refused
+    /// beyond it (every save rewrites the map's whole list on the game thread).
+    pub max_lineups_per_map: usize,
 }
 
 impl Default for Config {
@@ -50,6 +53,7 @@ impl Default for Config {
             ff_timescale: 10.0,
             ui_enabled: true,
             ui_status: true,
+            max_lineups_per_map: 500,
         }
     }
 }

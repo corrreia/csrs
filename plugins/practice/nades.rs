@@ -54,11 +54,16 @@ fn edit<R>(ctx: &Ctx, map: &str, f: impl FnOnce(&mut Vec<Lineup>) -> Result<R>) 
     Ok(out)
 }
 
-/// Saves a new lineup on a map; an error if one has its name.
+/// Saves a new lineup on a map; an error if one has its name or the map has
+/// `max_lineups_per_map` already.
 fn add(ctx: &Ctx, map: &str, lineup: Lineup) -> Result<()> {
+    let max = util::config(ctx).max_lineups_per_map;
     edit(ctx, map, |all| {
         if all.iter().any(|l| l.name.eq_ignore_ascii_case(&lineup.name)) {
             return Err(ctx.tr("nade_exists", &[("name", &lineup.name)]).into());
+        }
+        if all.len() >= max {
+            return Err(ctx.tr("nade_limit", &[("max", &max.to_string())]).into());
         }
         all.push(lineup);
         Ok(())
@@ -435,6 +440,36 @@ mod tests {
         assert!(!out.ok, "{}", out.message);
         assert!(!t.console_action("delnade", &["window"]).ok);
         assert_eq!(t.run(|ctx| ctx.store().get::<String>(&key)).as_deref(), Some("old lineups"));
+    }
+
+    /// A map holds at most `max_lineups_per_map` lineups; a list saved before
+    /// the limit (longer than it) stays readable and deletable (finding
+    /// plugins/practice/nades.rs:add:unbounded-map-lineups-whole-list-rewrite).
+    #[test]
+    fn lineups_per_map_are_capped() {
+        let t = csrs::testing::TestServer::start();
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "max_lineups_per_map"), "2");
+        t.tick();
+        assert!(t.console_action("prac", &[]).ok);
+        let p = t.player("Alice");
+        let import = |name: &str| t.action(p, "importnade", &[name, "1", "2", "3", "0", "90", "0"]);
+        assert!(import("a").ok);
+        assert!(import("b").ok);
+        let out = import("c");
+        let refused = t.run(|ctx| ctx.t(Some(p), "nade_limit", &[("max", "2")]));
+        assert!(!out.ok && out.message == refused, "{}", out.message);
+        let map = t.run(|ctx| ctx.map_name());
+        assert_eq!(t.run(|ctx| load_all(ctx, &map).len()), 2);
+        // Deleting one makes room.
+        assert!(t.action(p, "delnade", &["a"]).ok);
+        assert!(import("c").ok);
+        // More than the limit already saved: still read, deletable, no adds.
+        let key = store_key(&map);
+        t.run(|ctx| ctx.store().set(&key, &["x", "y", "z", "w"].map(|n| l(n, None, "")).to_vec()).unwrap());
+        assert_eq!(t.run(|ctx| load_all(ctx, &map).len()), 4);
+        assert!(!import("v").ok);
+        assert!(t.console_action("delnade", &["x"]).ok);
+        assert_eq!(t.run(|ctx| load_all(ctx, &map).len()), 3);
     }
 
     #[test]
