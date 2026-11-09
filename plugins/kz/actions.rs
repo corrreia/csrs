@@ -25,7 +25,8 @@ fn not_paused(ctx: &Ctx, p: Player) -> std::result::Result<(), String> {
     if player::run(p).is_paused() { Err(ctx.tr("err_paused", &[])) } else { Ok(()) }
 }
 
-/// Teleports to a checkpoint (or the undo spot) and counts it on the run.
+/// Teleports to a checkpoint (or the undo spot) and counts it on the run (a
+/// pending start is cancelled: see `Run::teleport`).
 fn go_to(p: Player, pawn: csrs::schema::CCSPlayerPawn, to: Spot, remember_undo: bool) {
     if remember_undo {
         let mut c = player::checkpoints(p);
@@ -37,8 +38,10 @@ fn go_to(p: Player, pawn: csrs::schema::CCSPlayerPawn, to: Spot, remember_undo: 
     }
     pawns::teleport_to(pawn, &to, false);
     player::reset_jump(p);
-    if let Some(mut r) = player::running(p) {
-        r.teleport();
+    let mut r = player::run(p);
+    let before = r.clone();
+    r.teleport();
+    if r != before {
         player::set_run(p, &r);
     }
 }

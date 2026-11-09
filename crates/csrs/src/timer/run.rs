@@ -200,9 +200,16 @@ impl Run {
         self.saves = self.saves.saturating_add(1);
     }
 
-    /// The player went back to a checkpoint.
+    /// The player went back to a checkpoint (or teleported some other way
+    /// the mode counts). A running run counts it. Standing in a start zone, it
+    /// cancels the pending start (back to idle): a teleport out of the zone
+    /// must not start the timer where the player lands. Otherwise nothing.
     pub fn teleport(&mut self) {
-        self.teleports = self.teleports.saturating_add(1);
+        match self.phase {
+            Phase::Running => self.teleports = self.teleports.saturating_add(1),
+            Phase::InStart => self.reset(),
+            Phase::Idle | Phase::Finished => {}
+        }
     }
 
     /// Starts the timer on `track` now (a start button, a command), whatever
@@ -381,6 +388,27 @@ mod tests {
         r.reset();
         assert_eq!(r.style, "pro", "the style stays");
         assert_eq!(Run { phase: Phase::Running, start_tick: 50, ..Run::default() }.elapsed_ticks(10), Some(0), "never negative");
+    }
+
+    /// A teleport while standing in a start zone (to a checkpoint in the end
+    /// zone) starts no run: the tracker's Leave(Start) and Enter(End) on the
+    /// next tick do nothing (finding
+    /// plugins/kz/actions.rs:go_to:instart-teleport-uncounted).
+    #[test]
+    fn a_teleport_out_of_the_start_cancels_it() {
+        let mut r = Run::with_style("pro");
+        assert!(matches!(r.handle(Enter(START), 100), Some(Effect::EnteredStart { .. })));
+        r.teleport();
+        assert_eq!((r.phase, r.style.as_str()), (Phase::Idle, "pro"));
+        assert_eq!(r.handle(Leave(START), 101), None);
+        assert_eq!(r.handle(Enter(END), 101), None);
+        // Walking back into the start and out of it starts a run as usual.
+        r.handle(Enter(START), 200);
+        assert_eq!(r.handle(Leave(START), 210), Some(Effect::Started { track: Track::Main, restarted: false }));
+        // Idle or finished: nothing to count.
+        let mut idle = Run::default();
+        idle.teleport();
+        assert_eq!(idle, Run::default());
     }
 
 }
