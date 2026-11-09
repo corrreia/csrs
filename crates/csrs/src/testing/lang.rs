@@ -47,6 +47,7 @@ impl Lang {
             .map(|e| e.path())
             .filter(|p| p.extension().and_then(|x| x.to_str()).is_some_and(|x| crate::i18n::FILE_EXTENSIONS.contains(&x)))
             .map(|p| p.file_stem().unwrap_or_default().to_string_lossy().into_owned())
+            .filter(|name| crate::i18n::is_language_name(name))
             .collect();
         let mut languages = Vec::new();
         for name in names {

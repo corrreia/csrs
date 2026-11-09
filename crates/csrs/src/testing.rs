@@ -1978,6 +1978,23 @@ mod host_tests {
         assert_eq!(t.command(b, "secret x"), ["the secret"]);
     }
 
+    /// A `cl_language` that isn't a language's name reads English (it was a
+    /// path into the plugin's folder: `../data/store` read its store).
+    #[test]
+    fn a_language_is_no_path() {
+        let t = TestServer::start();
+        let plugin = t.temp_dir().join("plugin");
+        t.set_plugin_dir(&plugin);
+        std::fs::create_dir_all(plugin.join("lang")).unwrap();
+        std::fs::create_dir_all(plugin.join("data")).unwrap();
+        std::fs::write(plugin.join("lang/en.toml"), "greet = \"EN-TEXT\"\n").unwrap();
+        std::fs::write(plugin.join("data/store.json"), r#"{"greet": "6869"}"#).unwrap();
+        let p = t.player("Ann");
+        t.set_language(p, "../data/store");
+        assert_eq!(t.run(|ctx| ctx.t(Some(p), "greet", &[])), "EN-TEXT");
+        assert_eq!(crate::i18n::language_of(Some(p)), crate::i18n::DEFAULT_LANGUAGE);
+    }
+
     /// What `Args::req` and `Args::parse` say is in the caller's language.
     #[test]
     fn argument_errors_are_in_the_callers_language() {
