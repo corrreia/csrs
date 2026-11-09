@@ -3,10 +3,15 @@
 //! API and the extensions that listen (the panel, the Prometheus exporter)
 //! read requests and write answers with it.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 
 /// Request bodies larger than this are refused.
 pub const MAX_BODY: usize = 4 << 20;
+/// A request line and headers larger than this together are refused (before
+/// any token check, so a connection holds at most this much of a head).
+pub const MAX_HEAD: usize = 16 << 10;
+/// Requests with more header lines than this are refused.
+pub const MAX_HEADERS: usize = 100;
 
 pub struct Request {
     pub method: String,
@@ -38,22 +43,37 @@ impl Request {
     }
 }
 
-/// Reads one request. `None`: not HTTP, cut off, or a body over `max_body`.
+/// One line of the head, charged to `budget`: `None` past it, or not UTF-8.
+fn head_line<R: BufRead>(r: &mut R, budget: &mut usize) -> Option<String> {
+    let mut buf = Vec::new();
+    let n = r.by_ref().take(*budget as u64 + 1).read_until(b'\n', &mut buf).ok()?;
+    if n > *budget {
+        return None;
+    }
+    *budget -= n;
+    String::from_utf8(buf).ok()
+}
+
+/// Reads one request. `None`: not HTTP, cut off, a head over [`MAX_HEAD`] or
+/// [`MAX_HEADERS`], or a body over `max_body`.
 pub fn read_request<R: BufRead>(r: &mut R, max_body: usize) -> Option<Request> {
-    let mut line = String::new();
-    r.read_line(&mut line).ok()?;
+    let mut budget = MAX_HEAD;
+    let line = head_line(r, &mut budget)?;
     let mut parts = line.split_whitespace();
     let method = parts.next()?.to_ascii_uppercase();
     let target = parts.next()?.to_string();
     let mut headers = Vec::new();
     loop {
-        let mut h = String::new();
-        if r.read_line(&mut h).ok()? == 0 {
+        let h = head_line(r, &mut budget)?;
+        if h.is_empty() {
             break;
         }
         let h = h.trim_end();
         if h.is_empty() {
             break;
+        }
+        if headers.len() == MAX_HEADERS {
+            return None;
         }
         if let Some((k, v)) = h.split_once(':') {
             headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
@@ -142,6 +162,25 @@ mod tests {
         let mut out = Vec::new();
         respond(&mut out, 404, "text/plain", "X-A: b\r\n", b"no").unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nX-A: b\r\nConnection: close\r\n\r\nno");
+    }
+
+    /// The head is refused once it is too big or has too many headers, before more of it is kept.
+    #[test]
+    fn a_head_over_the_limits_is_refused() {
+        let ok = |head: String| read_request(&mut format!("{head}\r\n").as_bytes(), MAX_BODY).is_some();
+        let line = "GET / HTTP/1.1\r\n";
+        let pad = |n: usize| format!("{line}X-Pad: {}\r\n", "a".repeat(n));
+        // Exactly MAX_HEAD with the blank line that ends it.
+        let fits = MAX_HEAD - line.len() - "X-Pad: \r\n".len() - 2;
+        assert!(ok(pad(fits)));
+        assert!(!ok(pad(fits + 1)), "a header over the limit");
+        assert!(!ok(format!("GET /{} HTTP/1.1\r\n", "z".repeat(MAX_HEAD))), "a request line over the limit");
+        // A long line without a newline is cut off at the limit, not read to the end.
+        let mut endless = std::io::BufReader::new(std::io::repeat(b'z'));
+        assert!(read_request(&mut endless, MAX_BODY).is_none());
+        let headers = |n: usize| format!("{line}{}", "X-A: b\r\n".repeat(n));
+        assert!(ok(headers(MAX_HEADERS)));
+        assert!(!ok(headers(MAX_HEADERS + 1)), "too many headers");
     }
 
     #[test]
