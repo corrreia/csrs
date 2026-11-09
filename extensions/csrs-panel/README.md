@@ -11,21 +11,34 @@ update, back up.
 [extensions.panel]
 run = "extensions/csrs-panel"
 allow = ["admin"]                         # what the panel may do (it uses its own token)
-config = { bind = "127.0.0.1:8090" }      # this machine only: open it through an SSH tunnel
+config = { bind = "127.0.0.1:8090", password = "panel" }  # a file in secrets/ holding the password
 ```
 
-To open it from elsewhere, give it a password (any user name works):
+It asks for the password (HTTP Basic auth, any user name works). On
+`127.0.0.1` it is for this machine only: open it through an SSH tunnel. To open
+it from elsewhere, bind another address:
 
 ```toml
-config = { bind = "0.0.0.0:8090", password = "panel" }   # a file in secrets/ holding the password
+config = { bind = "0.0.0.0:8090", password = "panel" }
+```
+
+Without a password it doesn't start, unless it listens on loopback and you
+say so: then **every account and program on this machine can use the panel,
+with all its token's scopes** (with `allow = ["admin"]`: the console, start,
+stop, upgrades, the configuration), even when the API itself needs a token.
+Only for a machine nobody else uses:
+
+```toml
+config = { bind = "127.0.0.1:8090", no_password = true }
 ```
 
 ## Config
 
 | Key | Default | |
 |---|---|---|
-| `bind` | `127.0.0.1:8090` | where it listens; anything but loopback needs `password` |
-| `password` | | name of the secret file with the password (HTTP Basic auth) |
+| `bind` | `127.0.0.1:8090` | where it listens |
+| `password` | | name of the secret file with the password (HTTP Basic auth); needed unless `no_password` |
+| `no_password` | `false` | run without a password; loopback `bind` only, and every local account may then use the panel |
 | `title` | the instance name | the page's title |
 | `hosts` | `[]` | host names it answers to besides `localhost` / `127.0.0.1` / `[::1]` (a reverse proxy's public name); empty: its `bind` address's own, or any with `0.0.0.0` |
 

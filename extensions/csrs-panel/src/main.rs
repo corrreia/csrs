@@ -4,8 +4,8 @@
 //! extension's token, so what the panel may do is what `allow` gives it.
 //!
 //! Who may open it: anyone who knows `password` (a secret; HTTP Basic auth, any
-//! user name). Without a password it only listens on a loopback address (for an
-//! SSH tunnel), like the API itself. It answers only its own page (see
+//! user name). Without one only with `no_password = true` and on a loopback
+//! address: then every account on the machine may use it. It answers only its own page (see
 //! [`refused`]): its host names, its origin, the page's header on API calls.
 
 use std::io::{BufRead, BufReader, Write};
@@ -24,8 +24,11 @@ const PAGE: &str = include_str!("page.html");
 #[serde(default)]
 struct Config {
     bind: String,
-    /// Secret file name holding the password ("" = none: loopback only).
+    /// Secret file name holding the password.
     password: String,
+    /// Run without a password (loopback only): every account on this machine
+    /// gets the panel token's scopes.
+    no_password: bool,
     /// The page's title (default: the instance name).
     title: String,
     /// Host names the panel answers to besides loopback ones (a reverse
@@ -35,7 +38,7 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { bind: "127.0.0.1:8090".into(), password: String::new(), title: String::new(), hosts: Vec::new() }
+        Config { bind: "127.0.0.1:8090".into(), password: String::new(), no_password: false, title: String::new(), hosts: Vec::new() }
     }
 }
 
@@ -272,15 +275,23 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// The password the panel asks for: `password` is required unless
+/// `no_password` is set on a loopback `bind`.
+fn password_rule(password: Option<String>, cfg: &Config) -> Result<Option<String>, Error> {
+    match password {
+        Some(p) => Ok(Some(p)),
+        None if !is_loopback(&cfg.bind) => Err(Error(format!("bind {} is reachable from other machines: set password (a file in secrets/), or bind 127.0.0.1", cfg.bind))),
+        None if !cfg.no_password => Err(Error("set password (a file in secrets/); no_password = true runs it without one on loopback, where every account on this machine may use the panel's token".into())),
+        None => Ok(None),
+    }
+}
+
 fn main() {
     let (client, cfg): (Client, Config) = csrs_ext::start();
-    let password = client
-        .optional_secret("password")
-        .and_then(|p| match p {
-            None if !is_loopback(&cfg.bind) => Err(Error(format!("bind {} is reachable from other machines: set password (a file in secrets/), or bind 127.0.0.1", cfg.bind))),
-            p => Ok(p),
-        })
-        .or_exit();
+    let password = client.optional_secret("password").and_then(|p| password_rule(p, &cfg)).or_exit();
+    if password.is_none() {
+        log("warning: no password (no_password = true): every account on this machine may use the panel, with its token's scopes");
+    }
     let title = if cfg.title.is_empty() { client.instance().to_string() } else { cfg.title.clone() };
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(csrs_ext::CALL_TIMEOUT)).http_status_as_error(false).build().into();
     // A live stream lasts as long as the page is open.
@@ -306,6 +317,19 @@ mod tests {
         assert!(!password_ok(Some("Bearer abc"), "x"));
         assert_eq!(base64_decode("Zm9vYmFy").unwrap(), b"foobar");
         assert_eq!(base64_decode("Zm9vYg==").unwrap(), b"foob");
+    }
+
+    #[test]
+    fn a_password_is_needed_unless_no_password_on_loopback() {
+        let cfg = |bind: &str, no_password: bool| Config { bind: bind.into(), no_password, ..Config::default() };
+        assert!(password_rule(None, &cfg("127.0.0.1:8090", false)).is_err(), "loopback needs a password too");
+        assert!(password_rule(None, &cfg("0.0.0.0:8090", false)).is_err());
+        assert!(password_rule(None, &cfg("0.0.0.0:8090", true)).is_err(), "no_password is for loopback only");
+        assert_eq!(password_rule(None, &cfg("127.0.0.1:8090", true)).unwrap(), None);
+        assert_eq!(password_rule(Some("pw".into()), &cfg("0.0.0.0:8090", false)).unwrap().as_deref(), Some("pw"));
+        // Configs without the new key still load.
+        let old: Config = serde_json::from_str(r#"{"bind":"127.0.0.1:8090","title":"x"}"#).unwrap();
+        assert!(!old.no_password && old.hosts.is_empty());
     }
 
     #[test]

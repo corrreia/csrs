@@ -55,8 +55,11 @@ with its body struct; plugins publish `<plugin>.<kind>` with bodies of their own
 - **Every setting has a default.** Document each one in the extension's
   README with a csrs.toml example. Secrets come from files in `secrets/`.
 - **Safe by default.** Anything that listens (like `csrs-panel`) binds to
-  loopback unless a password is set, and refuses to start on a public address
-  without one. It forwards to the API only with its own scoped token.
+  loopback by default and refuses to start on a public address without a
+  password. One that forwards to the API with its own scoped token (the panel)
+  needs a password even on loopback (other local accounts could use the token
+  otherwise) unless explicitly told not to, and answers only its own page
+  (Host, Origin, a custom header).
 - **At-least-once delivery.** Make handling an event twice harmless, or
   dedupe by `seq`.
 - **Small and std-first.** The bundled extensions use `ureq`, `serde` and std
