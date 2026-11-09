@@ -245,6 +245,9 @@ panels like Pterodactyl (`docker/pterodactyl-egg.json`, which also passes
 `SERVER_PORT`) show and drive it. Neither has been built or tried yet.
 
 A web panel for the server is an extension: [csrs-panel](../extensions/csrs-panel/README.md).
+It answers only its own page: requests for another host name (DNS rebinding;
+`hosts` adds a reverse proxy's name), from another site, or `/api/...` calls
+without the page's `X-Csrs-Panel: 1` header get a 403.
 
 ## Crashes and hangs
 

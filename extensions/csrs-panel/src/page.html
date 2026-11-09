@@ -123,8 +123,11 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const dur = (s) => { s = Math.floor(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h}h ${m}m` : m ? `${m}m ${s % 60}s` : `${s}s`; };
 const when = (unix) => unix ? new Date(unix * 1000).toLocaleString() : "";
 
+// The panel answers /api/... only with this header (other sites can't send it).
+const PAGE_HEADERS = { "X-Csrs-Panel": "1" };
 async function api(method, path, body) {
-  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  const headers = body ? { ...PAGE_HEADERS, "Content-Type": "application/json" } : PAGE_HEADERS;
+  const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
   let v; try { v = await r.json(); } catch { v = { ok: false, message: `HTTP ${r.status}` }; }
   v.__status = r.status;
   return v;
@@ -136,7 +139,7 @@ async function act(path, body) { const v = await api("POST", path, body || {}); 
 async function stream(path, onEvent) {
   for (;;) {
     try {
-      const r = await fetch(path);
+      const r = await fetch(path, { headers: PAGE_HEADERS });
       const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
       for (;;) {
         const { value, done } = await reader.read(); if (done) break;
