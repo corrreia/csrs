@@ -118,7 +118,7 @@ are noted by `csrs server check` and in the log.
 | `[updates.csrs]` | `policy` (`"when_empty"`; `asap`, `when_free`, `manual`) and `max_wait` (`"2h"`): when an upgrade restarts the server (`upgrade --when` overrides it); `channel` (`""`): a release manifest to install new versions from (below); `check_every` (`"5m"`) |
 | `[versions]` | `metamod` (`"2.0.0-git1483"`), `multiaddonmanager` (`"1.7.2"`), `multiaddonmanager_runtime` (`"steamrt3"`): the versions csrs is tested with, pinned in crates/csrs-server/pinned.toml; `keep` (3 csrs versions kept) |
 | `[steamcmd]` | `app` (730; the core looks up gamedata fixes by app 730's build), `beta` (`""`), `i386_debs` (Debian's i386 libc6 and libgcc-s1, for systems without 32-bit libraries), `download` (SteamCMD's tarball) |
-| `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token) |
+| `[api]` | `bind` (`"127.0.0.1:27080"`; `""` = off), `token` (`""`: file in secrets/ with the admin token), `max_connections` (256: connections served at once, open event and console streams included; more are closed right away) |
 | `[plugins]` | `watch` (true: rebuild and reload on change), `build_before_start` (true), `start_with_last_builds` (true: when every plugin has a build from before, start with those and rebuild behind; each hot-reloads when ready), `cargo` (`""`: ~/.cargo/bin/cargo, then PATH), `strip` (false: no debug info, smaller but backtraces lose file:line), `priority` (`"idle"`; `low`, `normal`: how builds compete with the game for the CPU), `timeout` (`"15m"`) |
 | `[gamedata]` | `feed` (`"https://gamedata.cssharp.dev/latest.json"`; `""` = never; a gamedata file's own `feeds` are tried first), `recheck` (`"30m"`: while signatures are broken, look at the feeds again and reload the plugins that got fixes; csrs's own fixes restart the server when it's empty; `"off"`) |
 | `[backups]` | `enabled` (true), `daily` (`"04:30"`), `keep_days` (7) |
@@ -316,6 +316,11 @@ routes answer in a few milliseconds.
   is refused too (409).
 - **Events**: `GET /api/events?since=<seq>&types=server.*,update.*` (server-sent
   events), `/api/events/last`, `/api/events/recent?n=50`.
+
+A request must arrive within 30 seconds, its head (request line and headers)
+within 16 KiB and 100 headers, its body within 4 MiB; anything else is refused
+(400) before the token is looked at. At most `[api] max_connections` (256) are
+served at once; more are closed right away.
 
 Who may do what:
 

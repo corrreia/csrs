@@ -370,11 +370,14 @@ pub struct Api {
     pub bind: String,
     /// File in secrets/ with the admin token ("" = none: loopback only).
     pub token: String,
+    /// Connections served at once (event and console streams stay open);
+    /// more are closed right away.
+    pub max_connections: usize,
 }
 
 impl Default for Api {
     fn default() -> Self {
-        Api { bind: "127.0.0.1:27080".into(), token: String::new() }
+        Api { bind: "127.0.0.1:27080".into(), token: String::new(), max_connections: 256 }
     }
 }
 
@@ -696,6 +699,9 @@ impl Config {
         }
         if !self.api.bind.is_empty() && self.api.bind.parse::<std::net::SocketAddr>().is_err() {
             out.push(format!("api.bind: '{}' is not an address:port", self.api.bind));
+        }
+        if self.api.max_connections == 0 {
+            out.push("api.max_connections: 0 would refuse every connection".into());
         }
         for (name, e) in &self.extensions {
             if e.enabled && e.run.trim().is_empty() {

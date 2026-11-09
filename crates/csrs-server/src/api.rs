@@ -63,13 +63,59 @@ pub fn caller(sh: &Shared, req: &Request) -> Result<Caller, Reply> {
     Ok(Caller::anonymous())
 }
 
-/// Answers the HTTP API on `listener`, a thread per connection.
+/// A client has this long to send its whole request (head and body).
+const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+/// One read of a request waits at most this long.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest wait after failed accepts (the wait doubles while they fail).
+const MAX_ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
+
+/// Answers the HTTP API on `listener`, a thread per connection, at most
+/// `[api] max_connections` at once.
 pub fn serve_tcp(listener: std::net::TcpListener, sh: Arc<Shared>, cors: bool) {
-    for s in listener.incoming().flatten() {
+    let max = sh.home.cfg.api.max_connections;
+    accept_loop(listener, sh, cors, max, REQUEST_DEADLINE);
+}
+
+/// A connection being served; frees its place when dropped.
+struct Open(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn accept_loop(listener: std::net::TcpListener, sh: Arc<Shared>, cors: bool, max_connections: usize, deadline: Duration) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let open = Arc::new(AtomicUsize::new(0));
+    let mut backoff = Duration::ZERO;
+    loop {
+        let s = match listener.accept() {
+            Ok((s, _)) => {
+                backoff = Duration::ZERO;
+                s
+            }
+            Err(e) => {
+                if backoff.is_zero() {
+                    crate::warn!("HTTP API: accepting a connection failed: {e}");
+                }
+                backoff = (backoff * 2).clamp(Duration::from_millis(10), MAX_ACCEPT_BACKOFF);
+                std::thread::sleep(backoff);
+                continue;
+            }
+        };
+        // Full: closed right away, before anything is read.
+        if open.load(Ordering::SeqCst) >= max_connections {
+            continue;
+        }
+        open.fetch_add(1, Ordering::SeqCst);
+        let slot = Open(open.clone());
         let sh = sh.clone();
-        let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-        std::thread::spawn(move || {
-            crate::http::serve(s, cors, |req| match req {
+        let conn = crate::http::Deadline::new(s, deadline, READ_TIMEOUT);
+        let spawned = std::thread::Builder::new().name("api-conn".into()).spawn(move || {
+            let _slot = slot;
+            crate::http::serve(conn, cors, |req| match req {
                 Some(r) => match caller(&sh, &r) {
                     Ok(who) => route(&sh, r, who),
                     Err(reply) => reply,
@@ -77,6 +123,10 @@ pub fn serve_tcp(listener: std::net::TcpListener, sh: Arc<Shared>, cors: bool) {
                 None => err(400, "bad request"),
             })
         });
+        // No thread: the connection (and its place) is dropped, the API goes on.
+        if let Err(e) = spawned {
+            crate::warn!("HTTP API: no thread for a connection: {e}");
+        }
     }
 }
 
@@ -404,6 +454,70 @@ mod tests {
             assert_eq!(status(route(&sh, request("GET", path, ""), status_only.clone())), 403, "{path}");
             assert_eq!(status(route(&sh, request("GET", path, ""), console.clone())), 200, "{path}");
         }
+        std::fs::remove_dir_all(&sh.home.root).ok();
+    }
+
+    /// The API on a port with `max` connections and `deadline` for a request.
+    fn listening(sh: &Arc<Shared>, max: usize, deadline: Duration) -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sh = sh.clone();
+        std::thread::spawn(move || accept_loop(listener, sh, false, max, deadline));
+        addr
+    }
+
+    /// Everything the server sends before closing (or before `wait` passes).
+    fn answer(mut c: &std::net::TcpStream, wait: Duration) -> String {
+        use std::io::Read;
+        c.set_read_timeout(Some(wait)).unwrap();
+        let mut got = Vec::new();
+        let _ = c.read_to_end(&mut got);
+        String::from_utf8_lossy(&got).into_owned()
+    }
+
+    /// A request trickled in a byte at a time is cut off at the deadline, not kept for as long as it trickles.
+    #[test]
+    fn a_slow_request_is_cut_off_at_the_deadline() {
+        use std::io::Write;
+        let sh = shared();
+        let addr = listening(&sh, 8, Duration::from_millis(800));
+        let c = std::net::TcpStream::connect(addr).unwrap();
+        (&c).write_all(b"GET /api/events/last HTTP/1.1\r\nX-Slow: ").unwrap();
+        let w = c.try_clone().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..50 {
+                std::thread::sleep(Duration::from_millis(100));
+                if (&w).write_all(b"a").is_err() {
+                    return;
+                }
+            }
+        });
+        let start = Instant::now();
+        let got = answer(&c, Duration::from_secs(4));
+        assert!(got.starts_with("HTTP/1.1 400"), "{got:?}");
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        std::fs::remove_dir_all(&sh.home.root).ok();
+    }
+
+    /// Connections over `max_connections` are closed right away; a freed place serves again.
+    #[test]
+    fn connections_over_the_limit_are_closed() {
+        use std::io::Write;
+        let sh = shared();
+        let addr = listening(&sh, 2, Duration::from_secs(2));
+        let idle: Vec<_> = (0..2).map(|_| std::net::TcpStream::connect(addr).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(200));
+        let over = std::net::TcpStream::connect(addr).unwrap();
+        let start = Instant::now();
+        assert_eq!(answer(&over, Duration::from_secs(5)), "", "closed without an answer");
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+        drop(idle);
+        // The idle ones end at their deadline; then a request is served again.
+        std::thread::sleep(Duration::from_millis(2500));
+        let c = std::net::TcpStream::connect(addr).unwrap();
+        (&c).write_all(b"GET /api/events/last HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let got = answer(&c, Duration::from_secs(5));
+        assert!(got.starts_with("HTTP/1.1 200"), "{got:?}");
         std::fs::remove_dir_all(&sh.home.root).ok();
     }
 

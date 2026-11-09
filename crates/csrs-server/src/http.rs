@@ -69,6 +69,40 @@ pub fn err(status: u16, msg: impl Into<String>) -> Reply {
     Reply::Json(status, json!({"ok": false, "message": msg.into()}))
 }
 
+/// A connection whose request must arrive by `until`, however slowly it
+/// trickles in: each read waits at most until then (and at most `per_read`).
+pub struct Deadline {
+    stream: std::net::TcpStream,
+    until: std::time::Instant,
+    per_read: std::time::Duration,
+}
+
+impl Deadline {
+    pub fn new(stream: std::net::TcpStream, within: std::time::Duration, per_read: std::time::Duration) -> Deadline {
+        Deadline { stream, until: std::time::Instant::now() + within, per_read }
+    }
+}
+
+impl Read for Deadline {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the request took too long"));
+        }
+        self.stream.set_read_timeout(Some(left.min(self.per_read)))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Deadline {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 /// Serves one connection (one request; `Connection: close`).
 pub fn serve<S: Read + Write>(stream: S, cors: bool, route: impl FnOnce(Option<Request>) -> Reply) {
     let mut reader = BufReader::new(stream);
