@@ -1,4 +1,4 @@
-// C ABI between the C++ shim (Metamod/KHook/hl2sdk glue) and the Rust core.
+// C ABI between the C++ shim (Metamod/KHook/s2sdk glue) and the Rust core.
 // rs_*   : implemented in Rust, called by the shim.
 // shim_* : implemented in the shim, called by Rust.
 #pragma once

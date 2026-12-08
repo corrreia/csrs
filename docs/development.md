@@ -6,7 +6,7 @@ reload works. How the pieces fit together: [architecture](architecture.md).
 ## Layout
 
 ```
-shim/                C++ Metamod plugin object + KHook hooks + hl2sdk glue
+shim/                C++ Metamod plugin object + KHook hooks + s2sdk glue
 crates/csrs-core     the core in the game: plugin manager, commands, events, perms, stores, scheduler, UI kit, link
 crates/csrs-ipc      the link between supervisor and core: messages, framing, the heartbeat page; the
                      files, events, status and API paths both sides know
@@ -38,7 +38,7 @@ are submodules in `third_party/`, pinned to the commits it was tested with:
 
 | Submodule | What for |
 |---|---|
-| `third_party/hl2sdk-cs2` ([alliedmodders/hl2sdk](https://github.com/alliedmodders/hl2sdk), branch `cs2`) | engine headers, protobufs and libraries for the C++ shim |
+| `third_party/s2sdk` ([alliedmodders/s2sdk](https://github.com/alliedmodders/s2sdk), branch `cs2`) | engine headers, protobufs and libraries for the C++ shim |
 | `third_party/metamod-source` ([alliedmodders/metamod-source](https://github.com/alliedmodders/metamod-source), with its own submodules: KHook, amtl, manifests) | the Metamod plugin API and the hooking library |
 
 ```sh

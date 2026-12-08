@@ -30,18 +30,19 @@ In order. Linux only: Windows servers are not a goal.
       configs and permissions in `instances/<name>/backups/<date>/`, 7 days kept.
 
 ### 🟠 High
-- [ ] **CS2 1.41.9.2 (2026-10-22), what needs a person in game**: running on
-      the dev server since 2026-10-23 (shift detected, kicks, round backups,
-      gamedata, self-test and uitest pass on Metamod 1483 + MultiAddonManager
-      1.7; 1.7.2 is the default now, untested there). Left: the auth check on a real client, voice mutes, the UI addon
-      reaching a player, inventory's offsets (log "inventory is off"), clan
-      tags, and classes the core sends early surviving the game's own
-      per-player HUD reset on connect.
-- [ ] **hl2sdk → s2sdk**: hl2sdk's `cs2` branch is unmaintained since
-      2026-10-07; fixes (the 1.41.9.2 vtable) land in `alliedmodders/s2sdk`.
-      Move the submodule and the Metamod submodule (headers 2.0.0.1472; the
-      runtime default is 1483) to it, then drop the shim's runtime shift once
-      the SDK has the new layout.
+- [ ] **CS2 1.42.0.1 (2026-11-23), what needs a person in game**: running on
+      the dev server since 2026-12-08 on s2sdk headers, Metamod 1494 and
+      MultiAddonManager 1.7.5 (self-test 25/25, every plugin loads). Left: the
+      auth check on a real client, voice mutes, the UI addon reaching a
+      player, inventory's offsets (log "inventory is off"), clan tags, and
+      classes the core sends early surviving the game's own per-player HUD
+      reset on connect.
+- [x] **hl2sdk → s2sdk** (2026-12-08): the shim builds against
+      `third_party/s2sdk` and Metamod's current source. CS2 1.41.9.7
+      (2026-11-11) replaced `INetworkMessageInternal` with `NetMessageInfo_t`;
+      the old headers made every user message a crash, and the dev server ran
+      vanilla for four weeks. The 1.41.9.2 runtime vtable shift is gone (the
+      SDK has that layout).
 - [ ] **The other HUD classes**: the game also marks the layout's root with
       `HUD_BUYMENU_VISIBLE`, `HUD_SCOREBOARD_VISIBLE`, `HUD_WINPANEL_VISIBLE`,
       `HUD_TEAMINTRO_VISIBLE`, `HUD_ENDOFMATCH_VISIBLE` (the team menu and chat

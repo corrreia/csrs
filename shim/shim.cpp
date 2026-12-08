@@ -1,22 +1,26 @@
 // csrs C++ shim: the Metamod:Source plugin object, KHook hooks and the small
-// amount of hl2sdk glue that is impractical from Rust. All logic lives in Rust.
+// amount of s2sdk glue that is impractical from Rust. All logic lives in Rust.
 #include <stdio.h>
 #include <string.h>
 #include <dlfcn.h>
 
 #include <ISmmPlugin.h>
-#include <eiface.h>
-#include <iserver.h>
+#include <engine2/isource2server.h>
+#include <engine2/ivengineserver2.h>
+#include <engine2/networkgameserverbase.h>
+#include <engine2/inetworkserverservice.h>
 #include <igameevents.h>
-#include <icvar.h>
-#include <tier1/convar.h>
+#include <tier0/icvar.h>
+#include <tier0/convar.h>
 #include <schemasystem/schemasystem.h>
 #include <entity2/entitysystem.h>
-#include <engine/igameeventsystem.h>
+#include <gameentitysystem.h>
+#include <engine2/igameresourceservice.h>
+#include <interfaces/interfaces.h>
+#include <engine2/igameeventsystem.h>
 #include <networksystem/inetworkmessages.h>
-#include <networksystem/netmessage.h>
 #include <google/protobuf/message_lite.h>
-#include <variant.h>
+#include <entity2/variant.h>
 #include <gametrace.h>
 #include <irecipientfilter.h>
 #include <vscript/ivscript.h>
@@ -35,29 +39,6 @@
 // ---------------------------------------------------------------------------
 static IVEngineServer2 *g_engine = nullptr;
 
-// CS2 1.41.9.2 (2026-10-22) added IVEngineServer2::IsSpawnGroupLoadedForClient after
-// MakeSpawnGroupActive without changing the interface version, so every later virtual moved one
-// slot. The SDK csrs builds with has the old layout: calls and hooks past that point go through
-// EngineSlot, which adds the shift found at load. GetAppID answers 730, and in the new layout it
-// sits in GetClientSteamID's old slot, whose answer (a CSteamID pointer, 8-aligned, or null) can't
-// be 730. The slot below GetAppID is SetTimescale in the new layout, so it is never probed.
-static uint32_t g_engineShift = 0;
-
-static uint32_t FindEngineShift(IVEngineServer2 *engine)
-{
-	int appId = KHook::GetVtableIndex(&IVEngineServer2::GetAppID);
-	if (appId < 0)
-		return 0;
-	void **vtable = *reinterpret_cast<void ***>(engine);
-	auto probe = reinterpret_cast<uint64 (*)(IVEngineServer2 *, CPlayerSlot)>(vtable[appId + 1]);
-	return static_cast<uint32_t>(probe(engine, CPlayerSlot(0))) == 730 ? 1 : 0;
-}
-
-template <typename F> static uint32_t EngineSlot(F method)
-{
-	int i = KHook::GetVtableIndex(method);
-	return static_cast<uint32_t>(i) + (i > KHook::GetVtableIndex(&IVEngineServer2::MakeSpawnGroupActive) ? g_engineShift : 0);
-}
 static ISource2Server *g_server = nullptr;
 static ISource2GameClients *g_gameclients = nullptr;
 static ISource2GameEntities *g_gameEntities = nullptr;
@@ -65,19 +46,10 @@ static ISource2GameEntities *g_gameEntities = nullptr;
 static int g_transmitSlotOffset = -1;
 static IGameEventSystem *g_gameEventSystem = nullptr;
 static INetworkMessages *g_networkMessages = nullptr;
-static void *g_gameResourceService = nullptr;
 static IGameEventManager2 *g_gameEventManager = nullptr;
-static int g_entitySystemOffset = -1;
 // False once Unload ran: csrs.so stays mapped (pinned), so late callbacks
 // from the engine or KHook must become no-ops instead of touching Rust state.
 static bool g_alive = false;
-
-CGameEntitySystem *GameEntitySystem()
-{
-	if (!g_gameResourceService || g_entitySystemOffset < 0)
-		return nullptr;
-	return *reinterpret_cast<CGameEntitySystem **>(reinterpret_cast<uintptr_t>(g_gameResourceService) + g_entitySystemOffset);
-}
 
 class CsrsEventListener : public IGameEventListener2
 {
@@ -192,7 +164,7 @@ public:
 	KHook::Return<void> Hook_ServerHibernationUpdate(ISource2Server *, bool hibernating);
 	KHook::Return<bool> Hook_ClientConnect(ISource2GameClients *, CPlayerSlot slot, const char *pszName, uint64 xuid,
 										   const char *pszNetworkID, bool unk1, CBufferString *pRejectReason);
-	KHook::Return<void> Hook_ClientPutInServer(ISource2GameClients *, CPlayerSlot slot, char const *pszName, int type, uint64 xuid);
+	KHook::Return<void> Hook_ClientPutInServer(ISource2GameClients *, CPlayerSlot slot, char const *pszName, ClientPutInServerType_t type, uint64 xuid);
 	KHook::Return<void> Hook_ClientDisconnect(ISource2GameClients *, CPlayerSlot slot, ENetworkDisconnectionReason reason,
 											  const char *pszName, uint64 xuid, const char *pszNetworkID);
 	KHook::Return<void> Hook_DispatchConCommand(ICvar *, ConCommandRef cmd, const CCommandContext &ctx, const CCommand &args);
@@ -230,14 +202,14 @@ struct CsrsPlugin::Hooks
 		  DispatchConCommand(&ICvar::DispatchConCommand, p, &CsrsPlugin::Hook_DispatchConCommand, nullptr),
 		  LoadEventsFromFile(&IGameEventManager2::LoadEventsFromFile, p, nullptr, &CsrsPlugin::Hook_LoadEventsFromFile),
 		  FireEvent(&IGameEventManager2::FireEvent, p, &CsrsPlugin::Hook_FireEvent, nullptr),
-		  SetClientListening(EngineSlot(&IVEngineServer2::SetClientListening), p, &CsrsPlugin::Hook_SetClientListening, nullptr),
+		  SetClientListening(&IVEngineServer2::SetClientListening, p, &CsrsPlugin::Hook_SetClientListening, nullptr),
 		  ClientSvcUserMessage(&ISource2GameClients::ClientSvcUserMessage, p, &CsrsPlugin::Hook_ClientSvcUserMessage, nullptr)
 	{
 	}
 	KHook::Virtual<ISource2Server, void, bool, bool, bool> GameFrame;
 	KHook::Virtual<ISource2Server, void, bool> ServerHibernationUpdate;
 	KHook::Virtual<ISource2GameClients, bool, CPlayerSlot, const char *, uint64, const char *, bool, CBufferString *> ClientConnect;
-	KHook::Virtual<ISource2GameClients, void, CPlayerSlot, char const *, int, uint64> ClientPutInServer;
+	KHook::Virtual<ISource2GameClients, void, CPlayerSlot, char const *, ClientPutInServerType_t, uint64> ClientPutInServer;
 	KHook::Virtual<ISource2GameClients, void, CPlayerSlot, ENetworkDisconnectionReason, const char *, uint64, const char *> ClientDisconnect;
 	KHook::Virtual<ICvar, void, ConCommandRef, const CCommandContext &, const CCommand &> DispatchConCommand;
 	KHook::Virtual<IGameEventManager2, int, const char *, bool> LoadEventsFromFile;
@@ -269,13 +241,11 @@ bool CsrsPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t maxlen, bo
 	GET_V_IFACE_CURRENT(GetEngineFactory, g_gameEventSystem, IGameEventSystem, GAMEEVENTSYSTEM_INTERFACE_VERSION);
 	GET_V_IFACE_CURRENT(GetEngineFactory, g_networkMessages, INetworkMessages, NETWORKMESSAGES_INTERFACE_VERSION);
 	GET_V_IFACE_CURRENT(GetEngineFactory, g_pNetworkServerService, INetworkServerService, NETWORKSERVERSERVICE_INTERFACE_VERSION);
-	GET_V_IFACE_CURRENT(GetEngineFactory, g_gameResourceService, void, GAMERESOURCESERVICESERVER_INTERFACE_VERSION);
+	// The SDK's GameEntitySystem() reads the entity system out of this one.
+	GET_V_IFACE_CURRENT(GetEngineFactory, g_pGameResourceServiceServer, IGameResourceService, GAMERESOURCESERVICESERVER_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetServerFactory, g_server, ISource2Server, SOURCE2SERVER_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetServerFactory, g_gameclients, ISource2GameClients, SOURCE2GAMECLIENTS_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetServerFactory, g_gameEntities, ISource2GameEntities, SOURCE2GAMEENTITIES_INTERFACE_VERSION);
-	g_engineShift = FindEngineShift(g_engine);
-	if (g_engineShift)
-		META_CONPRINTF("[csrs] IVEngineServer2 has %u more virtual(s) than the SDK (CS2 1.41.9.2+); calls adjusted\n", g_engineShift);
 
 	// Pin csrs.so: it is never unmapped, so anything that still points at
 	// it after Unload (KHook trampolines on the current call stack, engine
@@ -422,7 +392,7 @@ KHook::Return<bool> CsrsPlugin::Hook_ClientConnect(ISource2GameClients *, CPlaye
 	return {KHook::Action::Ignore};
 }
 
-KHook::Return<void> CsrsPlugin::Hook_ClientPutInServer(ISource2GameClients *, CPlayerSlot slot, char const *pszName, int, uint64 xuid)
+KHook::Return<void> CsrsPlugin::Hook_ClientPutInServer(ISource2GameClients *, CPlayerSlot slot, char const *pszName, ClientPutInServerType_t, uint64 xuid)
 {
 	if (!g_alive)
 		return {KHook::Action::Ignore};
@@ -564,7 +534,14 @@ void shim_event_set_string(void *ev, const char *key, const char *value) { EVENT
 
 void shim_set_event_manager_vtable(void **vtable) { g_Plugin.HookEventManager(vtable); }
 
-void shim_set_entity_system_offset(int offset) { g_entitySystemOffset = offset; }
+// The SDK knows where the entity system is (CGameResourceService's layout); gamedata's offset is
+// kept as a second opinion: when the two differ after a game update, one of them is stale.
+void shim_set_entity_system_offset(int offset)
+{
+	int sdk = (int)offsetof(CGameResourceService, m_pEntityResourceManifestHandler);
+	if (offset != sdk)
+		META_CONPRINTF("[csrs] warning: gamedata says the entity system is at +%d of the game resource service, the SDK says +%d (using the SDK's)\n", offset, sdk);
+}
 
 void *shim_entity_by_index(int index)
 {
@@ -622,16 +599,16 @@ static bool FindField(CSchemaClassInfo *info, const char *field, int32_t base, i
 {
 	if (!info || depth > 32)
 		return false;
-	for (int i = 0; i < info->m_nFieldCount; i++)
+	for (int i = 0; i < info->m_nNumFields; i++)
 	{
 		const SchemaClassFieldData_t &f = info->m_pFields[i];
-		if (f.m_pszName && strcmp(f.m_pszName, field) == 0)
+		if (f.m_pName && strcmp(f.m_pName, field) == 0)
 		{
 			*out = base + f.m_nSingleInheritanceOffset;
 			return true;
 		}
 	}
-	for (int i = 0; i < info->m_nBaseClassCount; i++)
+	for (int i = 0; i < info->m_nNumBaseClasses; i++)
 	{
 		const SchemaBaseClassInfoData_t &b = info->m_pBaseClasses[i];
 		if (FindField(b.m_pClass, field, base + (int32_t)b.m_nOffset, out, depth + 1))
@@ -658,7 +635,7 @@ static CSchemaClassInfo *FindClass(const char *class_name)
 int shim_schema_class_size(const char *class_name)
 {
 	CSchemaClassInfo *info = FindClass(class_name);
-	return info ? info->m_nSize : -1;
+	return info ? info->m_nSizeOf : -1;
 }
 
 bool shim_schema_field(const char *class_name, const char *field, int32_t *out_offset)
@@ -704,9 +681,7 @@ void shim_client_command(int slot, const char *cmd) { g_engine->ClientCommand(CP
 
 void shim_kick(int slot, const char *reason)
 {
-	void **vtable = *reinterpret_cast<void ***>(g_engine);
-	auto kick = reinterpret_cast<void (*)(IVEngineServer2 *, CPlayerSlot, const char *, ENetworkDisconnectionReason)>(vtable[EngineSlot(&IVEngineServer2::KickClient)]);
-	kick(g_engine, CPlayerSlot(slot), reason ? reason : "", NETWORK_DISCONNECT_KICKED);
+	g_engine->KickClient(CPlayerSlot(slot), reason ? reason : "", NETWORK_DISCONNECT_KICKED);
 }
 
 const char *shim_client_convar(int slot, const char *name)
@@ -717,9 +692,7 @@ const char *shim_client_convar(int slot, const char *name)
 
 bool shim_client_authenticated(int slot)
 {
-	void **vtable = *reinterpret_cast<void ***>(g_engine);
-	auto authenticated = reinterpret_cast<bool (*)(IVEngineServer2 *, CPlayerSlot)>(vtable[EngineSlot(&IVEngineServer2::IsClientFullyAuthenticated)]);
-	return authenticated(g_engine, CPlayerSlot(slot));
+	return g_engine->IsClientFullyAuthenticated(CPlayerSlot(slot));
 }
 
 void shim_set_legacy_listener_fn(void *fn) { g_getLegacyListener = reinterpret_cast<GetLegacyGameEventListener_t>(fn); }
@@ -1098,7 +1071,7 @@ bool shim_post_usermessage(const char *name, const uint8_t *data, size_t len, ui
 {
 	if (!g_networkMessages || !g_gameEventSystem)
 		return false;
-	INetworkMessageInternal *msg = g_networkMessages->FindNetworkMessagePartial(name);
+	NetMessageInfo_t *msg = g_networkMessages->FindNetworkMessagePartial(name);
 	if (!msg)
 		return false;
 	CNetMessage *netmsg = msg->AllocateMessage();
@@ -1165,10 +1138,10 @@ struct CsHudLayoutInfo
 
 static SchemaCollectionManipulatorFn_t FindCollectionManipulator(CSchemaClassInfo *info, const char *field)
 {
-	for (int i = 0; info && i < info->m_nFieldCount; i++)
+	for (int i = 0; info && i < info->m_nNumFields; i++)
 	{
 		const SchemaClassFieldData_t &f = info->m_pFields[i];
-		if (!f.m_pszName || strcmp(f.m_pszName, field) != 0 || !f.m_pType)
+		if (!f.m_pName || strcmp(f.m_pName, field) != 0 || !f.m_pType)
 			continue;
 		if (f.m_pType->m_eTypeCategory == SCHEMA_TYPE_ATOMIC && f.m_pType->m_eAtomicCategory == SCHEMA_ATOMIC_COLLECTION_OF_T)
 			return static_cast<CSchemaType_Atomic_CollectionOfT *>(f.m_pType)->m_pfnManipulator;

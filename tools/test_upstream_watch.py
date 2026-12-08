@@ -3,7 +3,7 @@ issue the next run reads back, and what counts as a change."""
 import unittest
 import upstream_watch as w
 
-DEFAULTS = {"metamod": "2.0.0-git1483", "multiaddonmanager": "1.7.2"}
+DEFAULTS = {"metamod": "2.0.0-git1494", "multiaddonmanager": "1.7.5"}
 
 
 def src(id, text=None):
@@ -18,18 +18,18 @@ class UpstreamWatch(unittest.TestCase):
         self.assertEqual(w.parse_state(body), state)
 
     def test_changes(self):
-        old = {"cs2": src("1.41.9.2"), "metamod": src("2.0.0-git1483"), "s2sdk": src("a")}
+        old = {"cs2": src("1.41.9.2"), "metamod": src("2.0.0-git1494"), "s2sdk": src("a")}
         new = {
             "cs2": src("1.41.9.3"),       # moved
-            "metamod": src("2.0.0-git1483"),
+            "metamod": src("2.0.0-git1494"),
             "s2sdk": None,                # couldn't check this run: not a change
             "inventory-simulator": src("b"),  # new source: the baseline, not a change
         }
         self.assertEqual(w.changes(old, new), ["cs2"])
 
     def test_behind_our_defaults(self):
-        # Releases are tagged "v1.7.2", our default is "1.7.2".
-        self.assertEqual(w.behind({"metamod": src("2.0.0-git1483"), "multiaddonmanager": src("v1.7.2")}, DEFAULTS), [])
+        # Releases are tagged "v1.7.5", our default is "1.7.5".
+        self.assertEqual(w.behind({"metamod": src("2.0.0-git1494"), "multiaddonmanager": src("v1.7.5")}, DEFAULTS), [])
         late = w.behind({"metamod": src("2.0.0-git1490"), "multiaddonmanager": src("v1.8")}, DEFAULTS)
         self.assertEqual(len(late), 2)
 

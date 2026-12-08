@@ -17,10 +17,10 @@ from, the following. Their licences apply to those parts.
 | Core gamedata (`gamedata/gamedata.json`). Many entries have the same names, byte patterns and offsets as CounterStrikeSharp's `gamedata.json`. Patterns and offsets are facts about the game's binaries; the source is credited here | [roflmuffin/CounterStrikeSharp](https://github.com/roflmuffin/CounterStrikeSharp) | Facts, no code copied. CounterStrikeSharp is GPL-3.0 |
 | Engine struct layouts in `shim/shim.cpp` (`CsStateChange`, `CsSoundParams`, `CsSoundHandle`, `CsSlotFilter`) | community reverse engineering of the engine, as published by Metamod:Source plugin authors | Layouts only, with our own names and code |
 | Schema dump `schema/server.json`: the game's schema (class, field and enum names, offsets), written by Source2SchemaDumper. No Valve file is included | [GAMMACASE/Source2SchemaDumper](https://github.com/GAMMACASE/Source2SchemaDumper) | The dumper is MIT; the dump holds names and offsets read from the game |
-| Protocol Buffers 3.21.8, compiled into csrs.so from the hl2sdk submodule | `third_party/hl2sdk-cs2/thirdparty/protobuf-3.21.8` | BSD-3-Clause, Copyright 2008 Google Inc. Its `LICENSE` is in the package as `licenses/protobuf.txt` |
+| Protocol Buffers 3.21.8, compiled into csrs.so from the s2sdk submodule | `third_party/s2sdk/thirdparty/protobuf-3.21.8` | BSD-3-Clause, Copyright 2008 Google Inc. Its `LICENSE` is in the package as `licenses/protobuf.txt` |
 | Metamod:Source (plugin loader API headers) | `third_party/metamod-source` (submodule) | zlib/libpng, Copyright (C) 2004-2008 Metamod:Source Development Team. `third_party/metamod-source/LICENSE.txt` |
 | KHook (hooking library, headers compiled into csrs.so) | `third_party/metamod-source/third_party/khook` | zlib, Copyright (c) 2025 Benoist "Kenzzer" ANDRÉ. `third_party/metamod-source/third_party/khook/LICENSE` |
-| Source 2 SDK headers and libraries for CS2 | `third_party/hl2sdk-cs2` (submodule of [alliedmodders/hl2sdk](https://github.com/alliedmodders/hl2sdk), not vendored) | No licence file is published. It is compiled into csrs.so, as it is into every Metamod:Source plugin |
+| Source 2 SDK headers and libraries for CS2 | `third_party/s2sdk` (submodule of [alliedmodders/s2sdk](https://github.com/alliedmodders/s2sdk), not vendored) | No licence file is published. It is compiled into csrs.so, as it is into every Metamod:Source plugin |
 | Rust crates | `Cargo.lock` | Each crate's own licence (MIT or Apache-2.0 for nearly all) |
 
 ## Used without including their code or data

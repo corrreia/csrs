@@ -32,7 +32,7 @@ WATCH = [
     ("multiaddonmanager", "release", "Source2ZE/MultiAddonManager", "delivers the UI addon; compared with our default"),
     ("counterstrikesharp", "release", "roflmuffin/CounterStrikeSharp", "its fixes after an update show what moved"),
     ("cssharp-gamedata", "commits", ("roflmuffin/CounterStrikeSharp", "main", "configs/addons/counterstrikesharp/gamedata/gamedata.json"), "the core's gamedata feed"),
-    ("s2sdk", "commits", ("alliedmodders/s2sdk", "cs2", None), "the engine headers (hl2sdk's cs2 branch is dead)"),
+    ("s2sdk", "commits", ("alliedmodders/s2sdk", "cs2", None), "the engine headers the shim is built with (third_party/s2sdk)"),
     ("inventory-simulator", "commits", ("ianlucas/cs2-css-inventory-simulator", "main", None), "plugins/inventory is a port of it: its fixes are ours to copy"),
 ]
 

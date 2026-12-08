@@ -10,7 +10,7 @@
 #   make addon      compile the Panorama UI addon (addon/) into build/csrs_ui/csrs_ui.vpk
 #                   (+ loose files in build/csrs_ui/game), no Workshop Tools needed
 
-SDK    := third_party/hl2sdk-cs2
+SDK    := third_party/s2sdk
 MM     := third_party/metamod-source
 CARGO  ?= $(HOME)/.cargo/bin/cargo
 CXX    ?= g++
@@ -39,29 +39,30 @@ DEFINES := -DMETA_IS_SOURCE2 -DSE_CS2=25 -DSOURCE_ENGINE=25 -DGAME_DLL -DRAD_TEL
 	-D_snprintf=snprintf -D_vsnprintf=vsnprintf -D_alloca=alloca -Dstrcmpi=strcasecmp \
 	-DCSRS_VERSION='"$(CRATE_VERSION)"'
 
-INCLUDES := -Ishim -I$(OUT)/proto -I$(SDK) -I$(SDK)/thirdparty/protobuf-3.21.8/src -I$(SDK)/public -I$(SDK)/public/engine \
-	-I$(SDK)/public/mathlib -I$(SDK)/public/tier0 -I$(SDK)/public/tier1 -I$(SDK)/public/entity2 \
-	-I$(SDK)/public/game/server -I$(SDK)/game/shared -I$(SDK)/game/server -I$(SDK)/common \
+INCLUDES := -Ishim -I$(OUT)/proto -I$(SDK) -I$(SDK)/thirdparty/protobuf-3.21.8/src -I$(SDK)/public -I$(SDK)/public/engine2 \
+	-I$(SDK)/public/mathlib -I$(SDK)/public/tier0 -I$(SDK)/public/entity2 -I$(SDK)/game/shared -I$(SDK)/common \
 	-I$(MM)/core -I$(MM)/core/sourcehook -I$(MM)/third_party/khook/include
 
-CXXFLAGS := -std=c++17 -O2 -g -fPIC -msse -mfpmath=sse -fno-strict-aliasing -fno-exceptions \
+CXXFLAGS := -std=c++20 -O2 -g -fPIC -msse -mcx16 -mfpmath=sse -fno-strict-aliasing -fno-exceptions \
 	-fno-threadsafe-statics -fvisibility=hidden -fvisibility-inlines-hidden -fno-gnu-unique \
 	-fno-omit-frame-pointer -Wno-non-virtual-dtor -Wno-overloaded-virtual -Wno-register \
 	-Wno-invalid-offsetof -Wno-class-memaccess -Wno-unknown-pragmas -Wno-deprecated-declarations
 
 CXX_SRCS := shim/shim.cpp \
 	$(SDK)/public/tier0/memoverride.cpp \
-	$(SDK)/tier1/convar.cpp \
-	$(SDK)/tier1/keyvalues3.cpp \
+	$(SDK)/tier0_perproject/convar.cpp \
+	$(SDK)/tier0_perproject/keyvalues3.cpp \
 	$(SDK)/entity2/entitysystem.cpp \
 	$(SDK)/entity2/entityidentity.cpp \
 	$(SDK)/entity2/entitykeyvalues.cpp
 
 PROTOC := $(SDK)/devtools/bin/linux/protoc
-PROTO_H := $(OUT)/proto/network_connection.pb.h
-PROTO_CC := $(OUT)/proto/network_connection.pb.cc
+# The protobufs the SDK's headers include (and what those import).
+PROTOS := network_connection networkbasetypes netmessages valveextensions source2_steam_stats
+PROTO_H := $(PROTOS:%=$(OUT)/proto/%.pb.h)
+PROTO_CC := $(PROTOS:%=$(OUT)/proto/%.pb.cc)
 
-OBJS := $(patsubst %.cpp,$(OUT)/obj/%.o,$(CXX_SRCS)) $(OUT)/obj/proto/network_connection.pb.o
+OBJS := $(patsubst %.cpp,$(OUT)/obj/%.o,$(CXX_SRCS)) $(PROTOS:%=$(OUT)/obj/proto/%.pb.o)
 RUST_LIB := target/release/libcsrs_core.a
 
 LIBS := $(SDK)/lib/linux64/interfaces.a $(SDK)/lib/linux64/mathlib.a $(SDK)/lib/linux64/release/libprotobuf.a \
@@ -82,12 +83,12 @@ rust:
 
 $(RUST_LIB): rust
 
-$(PROTO_H) $(PROTO_CC): $(SDK)/common/network_connection.proto
+$(OUT)/proto/%.pb.h $(OUT)/proto/%.pb.cc: $(SDK)/common/%.proto
 	@mkdir -p $(OUT)/proto
 	chmod +x $(PROTOC)
 	$(PROTOC) -I$(SDK)/thirdparty/protobuf-3.21.8/src -I$(SDK)/common --cpp_out=$(OUT)/proto $<
 
-$(OUT)/obj/proto/network_connection.pb.o: $(PROTO_CC)
+$(OUT)/obj/proto/%.pb.o: $(OUT)/proto/%.pb.cc $(PROTO_H)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(DEFINES) $(INCLUDES) -c $< -o $@
 

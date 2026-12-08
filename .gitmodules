@@ -1,8 +1,8 @@
-[submodule "third_party/hl2sdk-cs2"]
-	path = third_party/hl2sdk-cs2
-	url = https://github.com/alliedmodders/hl2sdk
-	branch = cs2
-	shallow = true
 [submodule "third_party/metamod-source"]
 	path = third_party/metamod-source
 	url = https://github.com/alliedmodders/metamod-source
+[submodule "third_party/s2sdk"]
+	path = third_party/s2sdk
+	url = https://github.com/alliedmodders/s2sdk
+	branch = cs2
+	shallow = true

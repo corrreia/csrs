@@ -76,7 +76,7 @@ supervisor): one bundle.
 
 ## Build and toolchain
 
-- The shim is plain C++ built by `make` against the `hl2sdk` (cs2 branch) and
+- The shim is plain C++ built by `make` against `s2sdk` (cs2 branch) and
   `metamod-source` (+ KHook) submodules, with
   `-D_GLIBCXX_USE_CXX11_ABI=0 -DMETA_IS_SOURCE2 -DPLATFORM_64BITS`, and linked
   with the core's Rust staticlib into `csrs.so` (only `CreateInterface`
@@ -102,7 +102,7 @@ supervisor): one bundle.
 | State format changes between plugin versions | MessagePack with named fields + `#[serde(default)]`; a failed decode is reported and falls back to the default value |
 | Compile times for `.rs` plugins | Shared target dir (SDK compiled once); builds run in the supervisor at idle priority, before the game starts |
 | Server may not have Rust installed | Prebuilt `.so` works without it; `csrs build` CLI; clear error when `cargo` is missing |
-| Licensing | Don't copy GPL code (CSS, s2binlib, CS2Fixes). hl2sdk / metamod / KHook are fine. MIT since 2026-10-02 |
+| Licensing | Don't copy GPL code (CSS, s2binlib, CS2Fixes). s2sdk / metamod / KHook are fine. MIT since 2026-10-02 |
 
 ## Open questions from back then
 
@@ -117,7 +117,7 @@ supervisor): one bundle.
 - CounterStrikeSharp: https://github.com/roflmuffin/CounterStrikeSharp (KHook migration PR #1418)
 - Metamod:Source `ISmmPlugin.h` / `ISmmAPI.h`: https://github.com/alliedmodders/metamod-source/tree/master/core
 - KHook: https://github.com/Kenzzer/KHook
-- hl2sdk cs2 + manifests: https://github.com/alliedmodders/hl2sdk/tree/cs2, https://github.com/alliedmodders/hl2sdk-manifests
+- s2sdk cs2 (hl2sdk's `cs2` branch until 2026-12-08) + manifests: https://github.com/alliedmodders/s2sdk/tree/cs2, https://github.com/alliedmodders/hl2sdk-manifests
 - SwiftlyS2: https://github.com/swiftly-solution/swiftlys2 · ModSharp: https://github.com/Kxnrl/modsharp-public
 - Rust prior art: https://github.com/Cryotheus/rust_source_sdk_2013, https://github.com/dollannn/counterstrikerust, https://github.com/asherkin/sm-ext-rs
 - Schema dumper: https://github.com/GAMMACASE/Source2SchemaDumper
