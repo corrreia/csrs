@@ -404,8 +404,11 @@ unsafe extern "C" fn h_config_path(plugin: u32, sink: Sink, ud: *mut c_void) {
 unsafe extern "C" fn h_data_dir(plugin: u32, sink: Sink, ud: *mut c_void) {
     let Some(pk) = state::plugin_key(plugin) else { return };
     let p = state::paths().plugin_data(&pk);
-    if let Err(e) = std::fs::create_dir_all(&p) {
-        crate::log::line(crate::log::Level::Warning, &pk, &format!("can't create its data folder {}: {e}", p.display()));
+    // Made once per plugin load: plugins ask on the game thread, often.
+    if state::data_dir_to_make(&pk) {
+        if let Err(e) = std::fs::create_dir_all(&p) {
+            crate::log::line(crate::log::Level::Warning, &pk, &format!("can't create its data folder {}: {e}", p.display()));
+        }
     }
     unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
 }

@@ -104,6 +104,39 @@ pub(crate) fn convars_changed() {
     *CURRENT.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
+/// What `stamp` said about each file in tick `.0`, first asked at `.1`.
+type Looked = (i32, std::time::Instant, HashMap<PathBuf, Option<Stamp>>);
+static LOOKED: Mutex<Option<Looked>> = Mutex::new(None);
+/// A look is trusted this long at most, for when ticks don't advance (hibernation).
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The file's stamp, read from disk once per tick: a menu reads the settings
+/// of every plugin many times in one tick, and each look was a system call
+/// on the game thread. An edit is seen in the next tick.
+fn stamp_in_tick(tick: i32, path: &Path) -> Option<Stamp> {
+    let mut looked = LOOKED.lock().unwrap_or_else(|p| p.into_inner());
+    match looked.as_mut() {
+        Some((t, since, seen)) if *t == tick && since.elapsed() < LOOK_AGAIN => {
+            if let Some(s) = seen.get(path) {
+                return *s;
+            }
+            let s = stamp(path);
+            seen.insert(path.to_path_buf(), s);
+            s
+        }
+        _ => {
+            let s = stamp(path);
+            *looked = Some((tick, std::time::Instant::now(), HashMap::from([(path.to_path_buf(), s)])));
+            s
+        }
+    }
+}
+
+/// This plugin wrote a file: what was seen of the files this tick is out of date.
+fn looked_again() {
+    *LOOKED.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 /// The file's text, and its previous text if it changed since the last read.
 fn read(path: &Path) -> Option<(String, Option<String>)> {
     let now = stamp(path)?;
@@ -121,6 +154,7 @@ fn read(path: &Path) -> Option<(String, Option<String>)> {
 
 fn write(path: &Path, text: &str) -> Result<()> {
     csrs_util::fs::write_atomic(path, text.as_bytes()).map_err(|e| Error(format!("{}: {e}", path.display())))?;
+    looked_again();
     if let Some(now) = stamp(path) {
         FILES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(path.to_path_buf(), Cached { stamp: now, text: text.to_string() });
     }
@@ -133,6 +167,7 @@ pub(crate) fn reset() {
     *FILES.lock().unwrap_or_else(|p| p.into_inner()) = None;
     *PARSED.lock().unwrap_or_else(|p| p.into_inner()) = None;
     convars_changed();
+    looked_again();
 }
 
 /// `# ` comment lines for a doc comment.
@@ -242,7 +277,9 @@ fn specs_of<T: Config>() -> Vec<SettingSpec> {
 pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
     // The file hasn't changed since it was parsed: only the console variables can differ.
     let key = (path.to_path_buf(), std::any::type_name::<T>());
-    if let Some(now) = stamp(path) {
+    // Tests edit the file and read it again without a tick in between.
+    let looked = if cfg!(feature = "testing") { stamp(path) } else { stamp_in_tick(ctx.tick(), path) };
+    if let Some(now) = looked {
         let cached = PARSED.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&key).filter(|(s, _)| *s == now).map(|(_, full)| full.clone()));
         if let Some(full) = cached {
             let tick = ctx.tick();
@@ -372,6 +409,22 @@ pub(crate) fn all_specs() -> Vec<SettingSpec> {
 mod tests {
     use super::*;
     use csrs_abi::{CONVAR_BOOL, CONVAR_FLOAT, CONVAR_STRING};
+
+    #[test]
+    fn a_file_is_looked_at_once_per_tick() {
+        let dir = std::env::temp_dir().join(format!("csrs-looked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "a = 1\n").unwrap();
+        let first = stamp_in_tick(7, &file).unwrap();
+        std::fs::write(&file, "a = 1\nb = 2\n").unwrap();
+        assert_eq!(stamp_in_tick(7, &file), Some(first), "the same tick doesn't go to the disk again");
+        assert_ne!(stamp_in_tick(8, &file), Some(first), "the next tick sees the edit");
+        std::fs::write(&file, "a = 1\nb = 2\nc = 3\n").unwrap();
+        looked_again();
+        assert_eq!(stamp_in_tick(8, &file).map(|s| s.len), Some(18), "the plugin's own write is seen at once");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[derive(Serialize, serde::Deserialize)]
     #[serde(default)]

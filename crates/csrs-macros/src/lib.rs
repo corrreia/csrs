@@ -621,6 +621,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
     }
 
     let spec_fn = format_ident!("__csrs_action_spec_{}", fname);
+    let brief_fn = format_ident!("__csrs_action_brief_{}", fname);
     let run_fn = format_ident!("__csrs_action_run_{}", fname);
     let cmd_fn = format_ident!("__csrs_action_cmd_{}", fname);
     let reg = format_ident!("__CSRS_ACTION_{}", fname.to_string().to_uppercase());
@@ -664,6 +665,14 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
         }))
     });
     let param_specs = param_specs.collect::<syn::Result<Vec<_>>>()?;
+    // The menu's listing only needs to know whether the first parameter is a required player.
+    let takes_player = match param_specs.first() {
+        Some(first) => quote!({
+            let __complete = false;
+            ::csrs::action::ActionSpec { params: ::std::vec![#first], ..::std::default::Default::default() }.takes_player()
+        }),
+        None => quote!(false),
+    };
     let arg_idents: Vec<Ident> = (0..params.len()).map(|i| format_ident!("__a{}", i)).collect();
     let arg_parses = params.iter().enumerate().map(|(i, (_, ty, _))| {
         let id = &arg_idents[i];
@@ -746,6 +755,22 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
             __s
         }
 
+        // What the menu asks for on every draw: only what decides who sees the action.
+        #[doc(hidden)]
+        #[allow(unused_variables)]
+        fn #brief_fn(_ctx: &::csrs::Ctx) -> ::csrs::action::BriefSpec {
+            #[allow(unused_mut)]
+            let mut __s = ::csrs::action::BriefSpec {
+                name: #name.into(),
+                group: #group.into(),
+                permission: #permission.into(),
+                hidden: ::std::vec![#(#hidden.into()),*],
+                takes_player: #takes_player,
+            };
+            #when
+            __s
+        }
+
         #[doc(hidden)]
         #[allow(clippy::needless_borrow)]
         fn #run_fn(ctx: &mut ::csrs::Ctx, args: &[::std::string::String]) -> ::csrs::action::Outcome {
@@ -758,7 +783,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
         #[allow(non_upper_case_globals)]
         #[::csrs::__private::linkme::distributed_slice(::csrs::__private::ACTIONS)]
         #[linkme(crate = ::csrs::__private::linkme)]
-        static #reg: ::csrs::action::ActionReg = ::csrs::action::ActionReg { name: #name, spec: #spec_fn, run: #run_fn };
+        static #reg: ::csrs::action::ActionReg = ::csrs::action::ActionReg { name: #name, spec: #spec_fn, brief: #brief_fn, run: #run_fn };
 
         #command
     })

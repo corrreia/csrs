@@ -665,6 +665,7 @@ fn build_plugin(key: &str, source: &Path, binary: bool, origin: &Path, o: Opened
 
 /// Loads (or hot-reloads) plugin `key` from library `lib`.
 pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
+    crate::state::forget_plugin_folder(key);
     with_core(|core| {
         if matches!(core.plugins.states.get(key), None | Some(Lifecycle::Unloaded)) {
             core.plugins.set(key, Lifecycle::Found);
@@ -928,6 +929,7 @@ pub fn unload(key: &str, reload: bool) -> bool {
 /// plugin across reloads (timers, stores, settings, holds, open windows) stays.
 fn plugin_gone(plugin: &Plugin, reload: bool) {
     let key = plugin.key.as_str();
+    crate::state::forget_plugin_folder(key);
     with_core(|core| {
         drop_commands(core, plugin.id);
         for targets in core.events.values_mut().chain(core.events_pre.values_mut()).chain(core.command_listeners.values_mut()) {

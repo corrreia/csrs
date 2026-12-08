@@ -52,6 +52,28 @@ pub static PLUGIN_KEYS: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
 
 static PATHS: OnceLock<Paths> = OnceLock::new();
 
+/// Whether each plugin is a folder plugin (`Paths::plugin_folder`).
+static PLUGIN_FOLDERS: Mutex<Option<HashMap<String, Option<PathBuf>>>> = Mutex::new(None);
+
+/// Plugins whose data folder was made since they loaded (`data_dir_to_make`).
+static DATA_DIRS_MADE: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// A plugin is being loaded or is gone: look at its folder again next time.
+pub fn forget_plugin_folder(key: &str) {
+    if let Some(known) = PLUGIN_FOLDERS.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        known.remove(key);
+    }
+    if let Some(made) = DATA_DIRS_MADE.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        made.remove(key);
+    }
+}
+
+/// True the first time a plugin asks for its data folder since it loaded:
+/// the caller makes the folder then.
+pub fn data_dir_to_make(key: &str) -> bool {
+    DATA_DIRS_MADE.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashSet::new).insert(key.to_string())
+}
+
 /// Where everything is (set once at startup, readable from any thread).
 pub fn paths() -> &'static Paths {
     PATHS.get().expect("paths are set at startup")
@@ -100,10 +122,18 @@ impl Paths {
         }
     }
 
-    /// `plugins/<key>/` for a folder plugin.
+    /// `plugins/<key>/` for a folder plugin. Looked at on disk once per
+    /// plugin load (`forget_plugin_folder`): plugins ask for their paths on
+    /// the game thread, many times per menu draw.
     pub fn plugin_folder(&self, key: &str) -> Option<PathBuf> {
+        let mut known = PLUGIN_FOLDERS.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(dir) = known.get_or_insert_with(HashMap::new).get(key) {
+            return dir.clone();
+        }
         let dir = self.instance.plugins().join(key);
-        dir.is_dir().then_some(dir)
+        let dir = dir.is_dir().then_some(dir);
+        known.get_or_insert_with(HashMap::new).insert(key.to_string(), dir.clone());
+        dir
     }
     pub fn plugin_config(&self, key: &str) -> PathBuf {
         self.instance.plugin_config(key, self.plugin_folder(key).as_deref())

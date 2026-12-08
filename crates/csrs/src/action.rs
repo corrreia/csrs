@@ -33,7 +33,7 @@
 
 use std::time::Duration;
 
-pub use csrs_abi::actions::{ActionSpec, Choice, ParamSpec, kind};
+pub use csrs_abi::actions::{ActionSpec, BriefSpec, Choice, ParamSpec, kind};
 use csrs_abi::actions::{self as wire, RunRequest};
 
 use crate::{Ctx, Player};
@@ -435,6 +435,8 @@ pub struct ActionReg {
     pub name: &'static str,
     /// The untranslated spec; `true` also computes `choices_from` / `presets_from` lists.
     pub spec: fn(&Ctx, bool) -> ActionSpec,
+    /// The few fields the menu's listing needs, without building the whole spec.
+    pub brief: fn(&Ctx) -> BriefSpec,
     pub run: fn(&mut Ctx, &[String]) -> Outcome,
 }
 
@@ -571,7 +573,14 @@ pub(crate) fn confirm_key(action: &str) -> String {
 
 /// Every action as the menu needs it (`SPECS_BRIEF`): untranslated, a few fields.
 pub(crate) fn briefs(ctx: &Ctx) -> Vec<wire::BriefSpec> {
-    crate::private::ACTIONS.iter().map(|r| (r.spec)(ctx, false).into()).collect()
+    crate::private::ACTIONS
+        .iter()
+        .map(|r| {
+            let brief = (r.brief)(ctx);
+            debug_assert_eq!(brief, wire::BriefSpec::from((r.spec)(ctx, false)), "the listing of '{}' says what its spec says", r.name);
+            brief
+        })
+        .collect()
 }
 
 pub(crate) fn specs(ctx: &Ctx, req: &wire::SpecsRequest) -> Vec<ActionSpec> {
