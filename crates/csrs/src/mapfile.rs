@@ -83,9 +83,11 @@ pub fn save_in_background<T: Serialize + ?Sized>(ctx: &Ctx, folder: &str, map: &
     let files = ctx.files();
     let key = queue_key(&files, &name)?;
     let seq = begin_write(&key);
+    let queued = Queued::new(&key);
     let poster = ctx.poster();
     let report = report.to_string();
     ctx.spawn(move || {
+        let _queued = queued;
         if let Some(Err(e)) = write_if_latest(&key, seq, || files.write(&name, text.as_bytes())) {
             // Posting a String only fails to encode it, which it can't.
             poster.post(&report, &e.message().to_string()).ok();
@@ -111,6 +113,37 @@ static LATEST: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
 /// Held while a save writes, so two never overlap.
 static WRITING: Mutex<()> = Mutex::new(());
 static SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// How many background saves of each file (by full path) haven't finished.
+static QUEUED: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
+
+/// One background save of a file, from its registration until its thread is
+/// done with it (written, skipped for a newer one, or never run).
+struct Queued(String);
+
+impl Queued {
+    fn new(key: &str) -> Queued {
+        *QUEUED.lock().unwrap_or_else(|p| p.into_inner()).entry(key.to_string()).or_insert(0) += 1;
+        Queued(key.to_string())
+    }
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        let mut queued = QUEUED.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(n) = queued.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                queued.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// True while a background save of `key` hasn't finished.
+fn save_queued(key: &str) -> bool {
+    QUEUED.lock().unwrap_or_else(|p| p.into_inner()).contains_key(key)
+}
 
 /// Registers a save of `key` (on the game thread: a short lock, no disk).
 fn begin_write(key: &str) -> u64 {
@@ -216,11 +249,14 @@ impl<'a> MapData<'a> {
     }
 
     /// The current map's data: from the cache while it is for this map and
-    /// its files haven't changed (two file stats), else read now.
+    /// its files haven't changed (two file stats), else read now. While a
+    /// background save of the file is still being written the cache is the
+    /// newest data: the disk may hold an older save that has just landed.
     pub fn get<T: MapFile + Serialize + Clone>(&self, ctx: &Ctx) -> Loaded<T> {
         let map = ctx.map_name();
+        let saving = || queue_key(&ctx.files(), &file_name(self.folder, &map)).is_ok_and(|key| save_queued(&key));
         match ctx.kv().get::<Loaded<T>>(self.cache_key) {
-            Some(l) if l.map == map && l.stamps == self.stamps(ctx, &map) => l,
+            Some(l) if l.map == map && (saving() || l.stamps == self.stamps(ctx, &map)) => l,
             _ => self.reload(ctx),
         }
     }
@@ -394,9 +430,33 @@ mod background {
     use super::*;
     use crate::testing::TestServer;
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize, Default, Clone)]
     struct Count {
         n: u32,
+    }
+
+    impl MapFile for Count {}
+
+    /// An older save landing on disk while a newer one is still queued
+    /// doesn't bring the older data back.
+    #[test]
+    fn the_cache_wins_while_a_save_is_queued() {
+        const COUNTS: MapData = MapData::new("queued", "queued_cache");
+        let t = TestServer::start();
+        let writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+        t.run(|ctx| {
+            COUNTS.save_in_background(ctx, &Count { n: 2 }, "", "save_failed").unwrap();
+            // What an older save's thread would have written just now.
+            ctx.files().write(&file_name("queued", &ctx.map_name()), b"n = 1\n").unwrap();
+            assert_eq!(COUNTS.get::<Count>(ctx).data.n, 2, "the save is still queued");
+        });
+        drop(writing);
+        t.wait_for_jobs();
+        t.run(|ctx| {
+            assert_eq!(COUNTS.get::<Count>(ctx).data.n, 2, "written");
+            ctx.files().write(&file_name("queued", &ctx.map_name()), b"n = 300\n").unwrap();
+            assert_eq!(COUNTS.get::<Count>(ctx).data.n, 300, "an edit by hand is read again");
+        });
     }
 
     fn on_disk(t: &TestServer) -> Option<u32> {
