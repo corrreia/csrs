@@ -895,6 +895,17 @@ impl TestServer {
 impl Drop for TestServer {
     fn drop(&mut self) {
         self.run_kind(HandlerKind::Unload, |_| {});
+        // As the core does at unload: background work still running ends
+        // first, since it calls the server (files, posts) until it is done.
+        loop {
+            let jobs = std::mem::take(&mut *private::THREADS.lock().unwrap_or_else(|p| p.into_inner()));
+            if jobs.is_empty() {
+                break;
+            }
+            for job in jobs {
+                let _ = job.join();
+            }
+        }
         if let Some(s) = STATE.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = std::fs::remove_dir_all(&s.temp);
         }
