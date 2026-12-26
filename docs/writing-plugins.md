@@ -215,7 +215,7 @@ and UI too).
 | `ctx.kv()` | memory; survives hot reloads, cleared on server restart |
 | `ctx.store()` | disk (`store.json` in the plugin's data folder: `plugins/<plugin>/data/`, or `data/<plugin>/` for a single file); survives restarts |
 | `player.data()` | per player; cleared on disconnect |
-| `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below); `ctx.config_or_default::<T>()` gives the defaults when the file is broken (logged once) |
+| `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below); `ctx.config_or_default::<T>()` gives the defaults when the file is broken (logged once); `ctx.config_shared::<T>()` is that as an `Arc`, for code that runs every tick |
 | `ctx.files()` | the plugin's own files in its data folder (see below) |
 | `ctx.schedule_in/every(time, "handler", &payload)` | host timers; survive reloads |
 | `ctx.keep_timer(key, ctx.schedule_every(..))` | a timer kept under `key` in `ctx.kv()`: found again after a reload (`kept_timer`), replaced by the next one, cancelled with `cancel_kept_timer` |
@@ -252,7 +252,8 @@ struct Settings {
     /// Sites in rotation.
     sites: Vec<String>,                       // lists stay in the file
 }
-let s = ctx.config::<Settings>()?;            // the current values; cheap
+let s = ctx.config::<Settings>()?;            // the current values, your own copy
+let s = ctx.config_shared::<Settings>();      // the same, shared (every tick: this one)
 
 #[on_config_change]                           // a setting changed (cfg, console, file edit)
 fn changed(ctx: &mut Ctx, settings: Vec<String>) { /* re-read what you keep */ }
@@ -276,6 +277,11 @@ fn changed(ctx: &mut Ctx, settings: Vec<String>) { /* re-read what you keep */ }
   `config.toml` applies the edited settings within a second.
 - **The plugin hears about every change** through `#[on_config_change]`;
   `ctx.config()` always returns the current values.
+- **Reading them every tick** (`#[on_tick]`, `#[on_check_transmit]`): use
+  `ctx.config_shared()`. It gives an `Arc` of the settings, made again only
+  when one of them changed, and looks for changes from outside the plugin four
+  times a second. `ctx.config()` reads every setting's console variable again
+  in each tick and makes a new copy on every call.
 - **Secrets** (`#[config(secret)]`, and names like `*token*`, `*password*`,
   `*secret*`, `*api_key*`, `*webhook*`) stay in `config.toml` only; they are
   marked there so the core skips them even before the plugin loads.

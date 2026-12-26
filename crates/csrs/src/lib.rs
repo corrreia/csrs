@@ -115,6 +115,7 @@ fn host() -> &'static HostApi {
 // ---------------------------------------------------------------------------
 
 /// Error returned by handlers. Anything `Display` converts into it with `?`.
+#[derive(Clone)]
 pub struct Error(pub(crate) String);
 
 impl Error {
@@ -1122,6 +1123,19 @@ impl<'a> Ctx<'a> {
         self.config::<T>().unwrap_or_else(|e| {
             private::warn_once(&format!("{}: bad settings, using the defaults: {}", self.key(), e.message()));
             T::default()
+        })
+    }
+    /// The settings of [`Ctx::config_or_default`], shared instead of copied: made
+    /// again only when a setting changed, so code that runs every tick
+    /// (`#[on_tick]`, `#[on_check_transmit]`) can ask for them each time. A
+    /// change made outside the plugin (the file, a cfg, the console) shows
+    /// within a quarter of a second; elsewhere use [`Ctx::config`], which sees
+    /// it in the next tick.
+    pub fn config_shared<T: Config + Send + Sync>(&self) -> std::sync::Arc<T> {
+        let path = private::read_string(|sink, ud| unsafe { (host().config_path)(private::plugin_id(), sink, ud) });
+        config::load_shared::<T>(self, std::path::Path::new(&path)).unwrap_or_else(|e| {
+            private::warn_once(&format!("{}: bad settings, using the defaults: {}", self.key(), e.message()));
+            std::sync::Arc::new(T::default())
         })
     }
     /// The plugin's own files, inside its data folder (see `csrs::files`).

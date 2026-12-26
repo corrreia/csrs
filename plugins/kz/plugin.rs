@@ -282,7 +282,7 @@ fn tick(ctx: &mut Ctx) {
     if !modes::is_on(ctx) {
         return;
     }
-    let cfg = config::get(ctx);
+    let cfg = ctx.config_shared::<config::Settings>();
     let now = game::now(ctx);
     for p in ctx.players().filter(|p| !p.is_bot()) {
         match pawns::live_pawn(p) {

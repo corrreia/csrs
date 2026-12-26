@@ -16,7 +16,8 @@
 //! }
 //! impl Default for Settings { ... }
 //!
-//! let s = ctx.config::<Settings>()?;            // current values, cheap
+//! let s = ctx.config::<Settings>()?;            // current values, your own copy
+//! let s = ctx.config_shared::<Settings>();      // the same, shared: for code that runs every tick
 //!
 //! #[on_config_change]                            // a setting changed (file, cfg, console)
 //! fn changed(ctx: &mut Ctx, settings: Vec<String>) { ... }
@@ -39,9 +40,10 @@
 //! - Lists and tables stay in the file only.
 //! - Every plugin also has the SDK's `chat_prefix` setting (see `csrs::colors`).
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use csrs_abi::settings::{SECRET_MARK, SettingSpec, comment_of, console_text, from_console, kind_of, looks_secret, same, setting_convar};
 use csrs_util::fs::{Stamp, stamp};
@@ -88,20 +90,49 @@ struct Cached {
 
 /// Files read, by path: re-read only when their modification time or size changes.
 static FILES: Mutex<Option<HashMap<PathBuf, Cached>>> = Mutex::new(None);
-/// The settings of an unchanged file, parsed (defaults filled in), by (path, type):
-/// plugins read their config often (in menus, per item), and parsing it each
-/// time cost milliseconds on the game thread.
-static PARSED: Mutex<Option<HashMap<(PathBuf, &'static str), (Stamp, toml::Table)>>> = Mutex::new(None);
-/// The same with the console variables applied, for the tick they were read in:
-/// a menu reads the settings of every plugin many times in one tick.
-type Current = HashMap<(PathBuf, &'static str), (Stamp, i32, toml::Table)>;
-static CURRENT: Mutex<Option<Current>> = Mutex::new(None);
+/// A settings type read from a file.
+type Key = (PathBuf, &'static str);
+type Parsed = HashMap<Key, (Stamp, Result<toml::Table>)>;
+/// The settings of an unchanged file, parsed (defaults filled in), or why they
+/// can't be: plugins read their config often (in menus, per item), and parsing
+/// it each time cost milliseconds on the game thread.
+static PARSED: Mutex<Option<Parsed>> = Mutex::new(None);
+/// The same with the console variables applied, made again only when the file
+/// or one of the variables changed.
+static CURRENT: Mutex<Option<HashMap<Key, Current>>> = Mutex::new(None);
+
+/// Shared settings are looked at again after this many ticks (a quarter of a
+/// second), or at once after a change this plugin made or was told about.
+/// Reading every console variable from the game costs far more than the rest.
+const LOOK_EVERY: i32 = 16;
+
+struct Current {
+    /// The file it was made from.
+    stamp: Stamp,
+    /// The tick the file and the console variables were last looked at in (`None`: look again).
+    looked: Option<i32>,
+    vars: Vec<Var>,
+    /// Every setting with its current value.
+    table: Arc<toml::Table>,
+    /// `table` as the settings type (or why it isn't one), once `load_shared` made it.
+    shared: Option<Result<Arc<dyn Any + Send + Sync>>>,
+}
+
+/// A setting's console variable, and its text at the last look.
+struct Var {
+    key: String,
+    convar: String,
+    text: Option<String>,
+}
+
 /// Each settings type's console-variable settings (they never change).
 static SPECS: Mutex<Option<HashMap<&'static str, Vec<SettingSpec>>>> = Mutex::new(None);
 
-/// A console variable was set from this plugin: the next read looks again.
+/// A console variable was set: the next read looks at them again.
 pub(crate) fn convars_changed() {
-    *CURRENT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    for c in CURRENT.lock().unwrap_or_else(|p| p.into_inner()).iter_mut().flat_map(|m| m.values_mut()) {
+        c.looked = None;
+    }
 }
 
 /// What `stamp` said about each file in tick `.0`, first asked at `.1`.
@@ -169,7 +200,7 @@ fn write(path: &Path, text: &str) -> Result<()> {
 pub(crate) fn reset() {
     *FILES.lock().unwrap_or_else(|p| p.into_inner()) = None;
     *PARSED.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    convars_changed();
+    *CURRENT.lock().unwrap_or_else(|p| p.into_inner()) = None;
     looked_again();
 }
 
@@ -277,27 +308,105 @@ fn specs_of<T: Config>() -> Vec<SettingSpec> {
         .collect()
 }
 
+/// The current settings as a `T` of the caller's own.
 pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
-    // The file hasn't changed since it was parsed: only the console variables can differ.
     let key = (path.to_path_buf(), std::any::type_name::<T>());
+    let table = with_current::<T, _>(ctx, &key, |c| c.table.clone())?;
+    parse(path, &table)
+}
+
+/// The current settings, looked at every [`LOOK_EVERY`] ticks and made into a
+/// `T` only when one of them changed.
+pub(crate) fn load_shared<T: Config + Send + Sync>(ctx: &Ctx, path: &Path) -> Result<Arc<T>> {
+    let key = (path.to_path_buf(), std::any::type_name::<T>());
+    let tick = ctx.tick();
+    let recent = CURRENT.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&key)).filter(|c| c.looked.is_some_and(|at| (0..LOOK_EVERY).contains(&(tick - at)))).and_then(|c| c.shared.clone());
+    let shared = match recent {
+        Some(s) => s?,
+        None => with_current::<T, _>(ctx, &key, |c| {
+            let table = &c.table;
+            c.shared.get_or_insert_with(|| parse::<T>(path, table).map(|v| Arc::new(v) as Arc<dyn Any + Send + Sync>)).clone()
+        })??,
+    };
+    shared.downcast().map_err(|_| Error(format!("{}: two settings types are called {}", path.display(), key.1)))
+}
+
+fn parse<T: Config>(path: &Path, table: &toml::Table) -> Result<T> {
+    table.clone().try_into().map_err(|e| Error(format!("{}: {e}", path.display())))
+}
+
+/// Runs `f` on the current settings, brought up to date first: the file and
+/// the console variables are looked at once per tick, and only a change makes
+/// anything again.
+fn with_current<T: Config, R>(ctx: &Ctx, key: &Key, f: impl FnOnce(&mut Current) -> R) -> Result<R> {
+    let path = key.0.as_path();
     // Tests edit the file and read it again without a tick in between.
-    let looked = if cfg!(feature = "testing") { stamp(path) } else { stamp_in_tick(ctx.tick(), path) };
-    if let Some(now) = looked {
-        let cached = PARSED.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&key).filter(|(s, _)| *s == now).map(|(_, full)| full.clone()));
-        if let Some(full) = cached {
-            let tick = ctx.tick();
-            let current = CURRENT.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&key).filter(|(s, t, _)| *s == now && *t == tick).map(|(_, _, c)| c.clone()));
-            let current = match current {
-                Some(c) => c,
-                None => {
-                    let c = with_convars::<T>(ctx, &ctx.key(), full);
-                    CURRENT.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key, (now, tick, c.clone()));
-                    c
-                }
-            };
-            return current.try_into().map_err(|e| Error(format!("{}: {e}", path.display())));
+    let mut stamp_now = if cfg!(feature = "testing") { stamp(path) } else { stamp_in_tick(ctx.tick(), path) };
+    let parsed = stamp_now.and_then(|now| PARSED.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(key)).filter(|(s, _)| *s == now).map(|(_, r)| r.as_ref().map(|_| ()).map_err(Error::clone)));
+    match parsed {
+        Some(r) => r?,
+        None => {
+            let full = read_settings::<T>(ctx, path);
+            // Read again: the file may have been made or completed just now.
+            stamp_now = stamp(path);
+            if let Some(now) = stamp_now {
+                PARSED.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key.clone(), (now, full.clone()));
+            }
+            full?;
         }
     }
+    let Some(now) = stamp_now else { return Err(Error(format!("{}: the file is gone", path.display()))) };
+
+    let tick = ctx.tick();
+    // Taken out while the console variables are read: that calls the core.
+    let kept = CURRENT.lock().unwrap_or_else(|p| p.into_inner()).as_mut().and_then(|m| m.remove(key)).filter(|c| c.stamp == now);
+    let mut current = match kept {
+        Some(mut c) => {
+            if c.looked != Some(tick) {
+                let mut changed = false;
+                for v in &mut c.vars {
+                    let text = ctx.convar(&v.convar);
+                    if text != v.text {
+                        v.text = text;
+                        changed = true;
+                    }
+                }
+                c.looked = Some(tick);
+                if changed {
+                    c.table = Arc::new(with_convars(parsed_table(key), &c.vars));
+                    c.shared = None;
+                }
+            }
+            c
+        }
+        None => {
+            let plugin = ctx.key();
+            let vars: Vec<Var> = specs::<T>()
+                .into_iter()
+                .filter(|s| !s.secret)
+                .map(|s| {
+                    let convar = setting_convar(&plugin, &s.key);
+                    Var { text: ctx.convar(&convar), convar, key: s.key }
+                })
+                .collect();
+            let table = Arc::new(with_convars(parsed_table(key), &vars));
+            Current { stamp: now, looked: Some(tick), vars, table, shared: None }
+        }
+    };
+    let r = f(&mut current);
+    CURRENT.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key.clone(), current);
+    Ok(r)
+}
+
+/// The file's settings, as `with_current` left them in [`PARSED`].
+fn parsed_table(key: &Key) -> toml::Table {
+    PARSED.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(key)).and_then(|(_, r)| r.as_ref().ok().cloned()).unwrap_or_default()
+}
+
+/// Reads the file (making or completing it): every setting with its value from
+/// it, defaults filled in. Settings edited since the last read are applied to
+/// their console variables.
+fn read_settings<T: Config>(ctx: &Ctx, path: &Path) -> Result<toml::Table> {
     let (text, before) = match read(path) {
         Some(t) => t,
         None => {
@@ -361,20 +470,17 @@ pub(crate) fn load<T: Config>(ctx: &Ctx, path: &Path) -> Result<T> {
         }
     }
 
-    if let Some(now) = stamp(path) {
-        PARSED.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key, (now, full.clone()));
-    }
-    with_convars::<T>(ctx, &plugin, full).try_into().map_err(|e| Error(format!("{}: {e}", path.display())))
+    Ok(full)
 }
 
-/// The file's settings with the console variables' current values (set by a cfg, the console...).
-fn with_convars<T: Config>(ctx: &Ctx, plugin: &str, mut full: toml::Table) -> toml::Table {
-    for spec in specs::<T>().into_iter().filter(|s| !s.secret) {
-        let Some(file_value) = full.get(&spec.key).cloned() else { continue };
-        if let Some(current) = ctx.convar(&setting_convar(plugin, &spec.key)).and_then(|t| from_console(&file_value, &t))
-            && !same(&current, &file_value)
+/// The file's settings with the console variables' values (set by a cfg, the console...).
+fn with_convars(mut full: toml::Table, vars: &[Var]) -> toml::Table {
+    for v in vars {
+        let Some(file_value) = full.get(&v.key) else { continue };
+        if let Some(current) = v.text.as_deref().and_then(|t| from_console(file_value, t))
+            && !same(&current, file_value)
         {
-            full.insert(spec.key.clone(), current);
+            full.insert(v.key.clone(), current);
         }
     }
     full

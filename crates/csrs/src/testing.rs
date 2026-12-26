@@ -1876,6 +1876,59 @@ mod tests {
         assert_eq!((s.delay, s.enabled), (120, false), "the console's enabled=0 stays");
     }
 
+    /// Plugins with `#[on_tick]` made their settings again 64 times a second.
+    #[test]
+    fn shared_settings_are_made_again_only_when_one_changed() {
+        let t = TestServer::start();
+        let setting = |name: &str| csrs_abi::settings::setting_convar(&t.key(), name);
+        let get = || t.run(|ctx| ctx.config_shared::<Settings>());
+        let first = get();
+        assert_eq!(first.delay, 5);
+        t.tick();
+        assert!(std::sync::Arc::ptr_eq(&first, &get()), "nothing changed: the same settings in the next tick");
+        t.set_convar("mp_friendlyfire", "1");
+        t.set_convar(&setting("delay"), "5");
+        assert!(std::sync::Arc::ptr_eq(&first, &get()), "no setting changed");
+
+        t.set_convar(&setting("delay"), "30");
+        let console = get();
+        assert_eq!((console.delay, first.delay), (30, 5), "set in the console: seen at once");
+        // Set behind the plugin's back (a cfg file): seen within a quarter of a second.
+        let delay = setting("delay");
+        // (Only the tick moves: `t.tick()` would tell `#[on_config_change]`.)
+        with(|s| {
+            s.convars.insert(delay, "31".into());
+            s.tick += 1;
+        });
+        assert!(std::sync::Arc::ptr_eq(&console, &get()), "the console variables aren't read every tick");
+        assert_eq!(t.run(|ctx| ctx.config::<Settings>().unwrap()).delay, 31, "`config` sees it in the next tick");
+        assert_eq!(get().delay, 31, "and what it saw is shared");
+        let delay = setting("delay");
+        with(|s| {
+            s.convars.insert(delay, "32".into());
+            s.tick += 16;
+        });
+        assert_eq!(get().delay, 32);
+
+        let path = t.config_path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("delay = 5", "delay = 120")).unwrap();
+        t.advance(0.25);
+        let edited = get();
+        assert_eq!(edited.delay, 120, "the file was edited");
+        t.tick();
+        assert!(std::sync::Arc::ptr_eq(&edited, &get()));
+        assert_eq!(t.run(|ctx| ctx.config::<Settings>().unwrap()).delay, 120, "both ways to read them agree");
+
+        std::fs::write(&path, "delay = \"a while\"\n").unwrap();
+        t.advance(0.25);
+        assert_eq!(get().delay, 5, "a broken file: the defaults");
+        std::fs::write(&path, "delay = 9\n").unwrap();
+        t.advance(0.25);
+        assert_eq!(get().delay, 9, "mended: read again");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("owner = "), "and completed");
+    }
+
     #[test]
     fn missing_settings_and_comments_are_added() {
         let t = TestServer::start();

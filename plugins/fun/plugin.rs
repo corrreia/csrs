@@ -460,7 +460,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 
 #[on_tick]
 fn tick(ctx: &mut Ctx) {
-    let s = settings(ctx);
+    let s = ctx.config_shared::<Settings>();
     let heads = (TICKS.fetch_add(1, Ordering::Relaxed) % HEAD_EVERY == 0).then(|| kd_heads(ctx, &s));
     let now = ctx.curtime();
     let mut any_head = false;

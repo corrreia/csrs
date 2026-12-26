@@ -449,7 +449,7 @@ fn fix_spray(ctx: &mut Ctx, handle: u32) {
 /// Spray on use: pressing E while looking at a wall sprays (optional).
 #[on_tick]
 fn tick(ctx: &mut Ctx) -> Result<()> {
-    let c = config(ctx);
+    let c = ctx.config_shared::<Config>();
     if !c.spray_on_use || !c.spray_enabled {
         return Ok(());
     }
