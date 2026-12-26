@@ -24,11 +24,10 @@ pub const HOST: &str = csrs_abi::HOST_KEY;
 
 pub static CORE: Mutex<Option<Core>> = Mutex::new(None);
 
-/// Work for the start of the next frame, from any thread: what a player asked
-/// for (their csrs commands, chat-menu picks, UI clicks), plugins' `post`s
-/// and `run_command`s, console lines logged on other threads. A player's
-/// requests don't run inside the game's processing of their messages: the
-/// game kicks a player whose messages take more than about 240 ms to process
+/// Work for the start of the next frame, from any thread: plugins' `post`s
+/// and `run_command`s, console lines logged on other threads. What players
+/// ask for goes through `requests`, which runs right after this. Neither runs
+/// inside the game's processing of a player's messages: the game kicks a player whose messages take more than about 240 ms to process
 /// (NETWORK_DISCONNECT_OVERFLOW), so a slow plugin or a cold cache must cost a
 /// slow frame at most, never a kick.
 type Later = Box<dyn FnOnce() + Send>;
@@ -177,6 +176,13 @@ pub struct Config {
     pub server_name: String,
     /// Log every permission check.
     pub verbose_permissions: bool,
+    /// Requests (commands, menu picks, UI clicks) each player may make a
+    /// second, and at once; 0 a second: no limit (`crate::requests`).
+    pub player_requests: f64,
+    pub player_burst: u32,
+    /// How much of a frame players' requests may take together, in
+    /// milliseconds; 0: no limit.
+    pub player_frame_ms: f64,
     /// Draw the csrs UI kit (players need the csrs_ui Workshop addon).
     pub ui_enabled: bool,
     /// The kit's layout path inside the addon.
@@ -192,6 +198,9 @@ impl Default for Config {
             auto_reload: true,
             server_name: "main".into(),
             verbose_permissions: false,
+            player_requests: 10.0,
+            player_burst: 20,
+            player_frame_ms: crate::log::SLOW_MS,
             ui_enabled: true,
             ui_layout: "panorama/layout/custom_game/csrs_ui.xml".into(),
         }

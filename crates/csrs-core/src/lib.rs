@@ -27,6 +27,7 @@ mod menus;
 mod modes;
 mod perms;
 mod plugins;
+mod requests;
 mod settings;
 mod state;
 mod tls;
@@ -75,6 +76,12 @@ silent_chat_trigger = "/"     # hidden chat commands: /name
 auto_reload = true            # reload permissions.toml / command_overrides.toml when they change
 server_name = "main"          # value of the `server` permission context
 verbose_permissions = false
+
+# What players ask for (commands, menu picks, UI clicks), so that nobody can
+# slow the server down for everyone.
+player_requests = 10.0        # each player, a second; more are skipped (0 = no limit)
+player_burst = 20             # each player, at once
+player_frame_ms = 8.0         # of a 15.6 ms frame, for everybody's; the rest waits (0 = no limit)
 
 # On-screen UI kit: players need the csrs_ui Workshop addon (see addon/README.md).
 ui_enabled = true
@@ -293,6 +300,7 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
     guard("game frame", (), || {
         link::frame();
         state::run_later();
+        requests::run();
 
         let (do_scan, do_flush) = with_core(|c| {
             c.frame += 1;
@@ -434,6 +442,7 @@ pub extern "C" fn rs_on_client_disconnect(slot: i32, _reason: i32) {
         }
         dispatch::broadcast(HandlerKind::PlayerDisconnect, |c| c.player_slot = slot);
         ui::player_left(slot);
+        requests::forget(slot);
         unsafe { ffi::shim_voice_reset(slot) };
         with_core(|c| {
             if let Some(p) = c.players.get_mut(slot as usize) {
@@ -545,8 +554,8 @@ pub extern "C" fn rs_on_client_usermessage(slot: i32, kind: i32, data: *const c_
             && let Some((layout, button)) = csrs_abi::hud::decode_click(bytes)
             && ui::is_ours(slot, layout)
         {
-            // Handled next frame (see `state::later`): a click opening a big page can't kick.
-            state::later(move || {
+            // Handled next frame (see `requests`): a click opening a big page can't kick.
+            requests::ask(slot, move || {
                 ui::on_click(slot, layout, &button);
             });
             return true;

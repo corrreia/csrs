@@ -43,7 +43,8 @@ lost in a crash, and keeps running while the game is down.
 - **The game thread never waits.** A link message out is queued, a message in
   is handled once per frame. Disk, network and builds belong in the
   supervisor or on a background thread; work for the next frame goes through
-  the one queue, `state::later`. More than about 240 ms spent on one
+  the one queue, `state::later`, and what players ask for through
+  `requests::ask`, which limits it. More than about 240 ms spent on one
   client's messages kicks that client (`NETWORK_DISCONNECT_OVERFLOW`). Watch
   the `slow:` warnings (`log::Timed`).
 - **The ABI is append-only.** Add `HostApi` functions at the end and keep

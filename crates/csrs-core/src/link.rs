@@ -502,7 +502,7 @@ fn human_slots() -> Vec<i32> {
 
 /// A restart notice in chat, after csrs's prefix (the same text shows
 /// without it in the middle of the screen).
-fn chat_notice(slot: i32, text: &str) {
+pub fn chat_notice(slot: i32, text: &str) {
     crate::host::print_to(slot, csrs_abi::DEST_CHAT, &format!("{}[csrs]{} {text}", csrs_abi::colors::GOLD, csrs_abi::colors::DEFAULT));
 }
 

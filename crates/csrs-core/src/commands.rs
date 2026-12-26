@@ -195,7 +195,7 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
     // A form waiting for a typed value takes this chat line (handled next frame).
     if (first == "say" || first == "say_team") && slot >= 0 && crate::flow::is_typing(slot) {
         let text = arg_string.to_string();
-        crate::state::later(move || {
+        crate::requests::ask(slot, move || {
             crate::flow::chat(slot, &text);
         });
         return true;
@@ -209,7 +209,7 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
             && let Ok(n) = chat.name.parse::<u32>()
             && crate::menus::is_open(slot)
         {
-            crate::state::later(move || {
+            crate::requests::ask(slot, move || {
                 crate::menus::select(slot, n);
             });
             return true;
@@ -219,7 +219,7 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
         }
         // Whether the chat line is hidden is decided now; the command runs next frame.
         let silent = chat.silent;
-        crate::state::later(move || run(slot, &chat.name, &chat.argv, &chat.rest, true, chat.silent));
+        crate::requests::ask(slot, move || run(slot, &chat.name, &chat.argv, &chat.rest, true, chat.silent));
         return silent;
     }
 
@@ -231,9 +231,9 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
     let mut tokens = argv.to_vec();
     tokens[0] = name.clone();
     if slot >= 0 {
-        // A player's console command: next frame (see `state::later`).
+        // A player's console command: next frame (see `requests`).
         let rest = arg_string.to_string();
-        crate::state::later(move || run(slot, &name, &tokens, &rest, false, false));
+        crate::requests::ask(slot, move || run(slot, &name, &tokens, &rest, false, false));
     } else {
         run(slot, &name, &tokens, arg_string, false, false);
     }

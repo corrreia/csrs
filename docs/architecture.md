@@ -177,9 +177,11 @@ core's, forwarded over the link.
   down and joined before unload. Results come back with
   `ctx.post("handler", payload)`, queued for the next frame.
 - The core has one queue of work for the start of the next frame
-  (`state::later`): what players ask for (commands, menu picks, UI clicks,
-  so a slow plugin costs a slow frame instead of a kick), plugins' `post`s and
-  `run_command`s, and console lines logged on other threads. Work on the game
+  (`state::later`): plugins' `post`s and `run_command`s, and console lines
+  logged on other threads. What players ask for (commands, menu picks, UI
+  clicks) runs right after it (`requests`), so a slow plugin costs a slow
+  frame instead of a kick; each player's requests are limited, and a frame
+  starts them only until they took their share, one per player in turn. Work on the game
   thread over `log::SLOW_MS` (half a tick) is logged, the host's and plugin
   handlers' alike.
 

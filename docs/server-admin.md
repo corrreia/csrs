@@ -127,7 +127,12 @@ are noted by `csrs server check` and in the log.
 | `[instances.<name>]` | another server from the same install: only what differs, e.g. `[instances.retake.server] port = 27016` (below) |
 
 What happens in game stays in the instance's `configs/core.toml`: command
-prefix and chat triggers, the `server` permission context, the UI kit.
+prefix and chat triggers, the `server` permission context, the UI kit, and
+how much players may ask for. Each player may make `player_requests` (10) a
+second and `player_burst` (20) at once (commands, menu picks, UI clicks); more
+are skipped and they are told. Everybody's together start until they took
+`player_frame_ms` (8) of a frame, the rest wait for the next ones. 0 turns a
+limit off.
 Secrets are always files in `secrets/`, never values in csrs.toml.
 
 ## Restarts, holds and notices
