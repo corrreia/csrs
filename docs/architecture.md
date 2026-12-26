@@ -54,7 +54,9 @@ isn't lost in a game crash and runs while the game is down.
 the supervisor restarts. Each message is a little-endian `u32` length and JSON
 (`FromCore`, `ToCore` in crates/csrs-ipc). The game thread never waits on it:
 messages out are queued (kept while the link is down), messages in are handled
-on the game thread once per frame.
+on the game thread once per frame. A message one side can't read (the
+other is a newer version: an upgraded supervisor runs the old core until the
+game restarts) is skipped with a warning, and the link goes on.
 
 **The heartbeat page**: a 4 KiB file (`$CSRS_BEAT`) both processes map. The
 game thread adds one to a frame counter every frame; the supervisor reads it.

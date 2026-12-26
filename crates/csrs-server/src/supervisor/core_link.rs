@@ -17,13 +17,14 @@ impl Sup {
         }
         self.conn += 1;
         let conn = self.conn;
-        let Ok(mut reader) = stream.try_clone() else { return };
+        let Ok(reader) = stream.try_clone() else { return };
         let tx = self.sh.tx.clone();
         std::thread::Builder::new()
             .name("link".into())
             .spawn(move || {
+                let mut reader = csrs_ipc::FrameReader::new(reader);
                 loop {
-                    match csrs_ipc::read_frame::<_, FromCore>(&mut reader) {
+                    match reader.read::<FromCore>(|w| warn!("{w}")) {
                         Ok(Some(msg)) => {
                             if tx.send(Ev::Link { conn, msg }).is_err() {
                                 break;

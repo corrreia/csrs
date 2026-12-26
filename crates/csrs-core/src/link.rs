@@ -136,7 +136,7 @@ fn connect_loop(path: &std::path::Path) {
 }
 
 fn run_connection(stream: UnixStream) {
-    let Ok(mut reader) = stream.try_clone() else { return };
+    let Ok(reader) = stream.try_clone() else { return };
     let mut writer = stream;
     let hello = HELLO.lock().unwrap().clone();
     if let Some(h) = hello
@@ -163,7 +163,8 @@ fn run_connection(stream: UnixStream) {
     let rt = std::thread::Builder::new()
         .name("csrs-link-read".into())
         .spawn(move || {
-            while let Ok(Some(m)) = csrs_ipc::read_frame::<_, ToCore>(&mut reader) {
+            let mut reader = csrs_ipc::FrameReader::new(reader);
+            while let Ok(Some(m)) = reader.read::<ToCore>(log::warn) {
                 IN.lock().unwrap_or_else(|p| p.into_inner()).push(m);
             }
             alive2.store(false, Ordering::SeqCst);

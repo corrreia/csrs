@@ -3,7 +3,7 @@
 //! - **Messages** ([`FromCore`], [`ToCore`]) over a Unix socket: the supervisor
 //!   listens on the path in `$CSRS_LINK`, the core connects (and reconnects
 //!   when the supervisor restarts). Each frame is a little-endian `u32`
-//!   length followed by that many bytes of JSON ([`write_frame`], [`read_frame`]).
+//!   length followed by that many bytes of JSON ([`write_frame`], [`FrameReader`]).
 //! - **The heartbeat page** ([`Beat`]): 4 KiB in a file (`$CSRS_BEAT`) that
 //!   both map. The game thread bumps a counter every frame; the supervisor
 //!   reads it to tell a running server from a stuck one. It is written by the
@@ -28,12 +28,13 @@ pub mod status;
 pub mod url;
 
 pub use beat::{Beat, BeatPage, Phase};
-pub use frame::{read_frame, write_frame};
+pub use frame::{FrameReader, write_frame};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Bumped on incompatible changes to the messages.
+/// Bumped on incompatible changes to the messages. New message types aren't:
+/// the other side skips what it doesn't know.
 pub const PROTOCOL: u32 = 1;
 
 /// Environment variables the supervisor gives the game (extensions get

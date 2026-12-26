@@ -8,6 +8,7 @@
 //! - `restart <when>`    ask the supervisor for a restart
 //! - `hold <id>` / `release <id>`
 //! - `event <kind>`      publish an event
+//! - `future`            send a message of a type the supervisor doesn't know
 //!
 //! `FAKE_NO_CSRS=1`: behave like a game where csrs didn't load.
 
@@ -56,8 +57,8 @@ fn main() {
         send(FromCore::State { map: map.clone(), humans: 0, bots: 0 });
         let send2 = send.clone();
         std::thread::spawn(move || {
-            let mut r = reader;
-            while let Ok(Some(m)) = csrs_ipc::read_frame::<_, ToCore>(&mut r) {
+            let mut r = csrs_ipc::FrameReader::new(reader);
+            while let Ok(Some(m)) = r.read::<ToCore>(|w| println!("fakegame: {w}")) {
                 match m {
                     ToCore::Welcome { start, quarantined, .. } => {
                         println!("fakegame: welcome, start {:?}, quarantined {:?}", start.reason, quarantined.iter().map(|q| &q.plugin).collect::<Vec<_>>());
@@ -130,6 +131,11 @@ fn main() {
             "hold" => send(FromCore::Hold { id: w.next().unwrap_or("x").into(), plugin: "fake".into(), reason: "testing".into() }),
             "release" => send(FromCore::Release { id: w.next().unwrap_or("x").into(), plugin: "fake".into() }),
             "event" => send(FromCore::Event { kind: format!("fake.{}", w.next().unwrap_or("x")), body: json!({"n": 1}) }),
+            "future" => {
+                if let Some(s) = link.lock().unwrap().as_mut() {
+                    let _ = csrs_ipc::write_frame(s, &json!({"type": "from_the_future", "x": 1}));
+                }
+            }
             "status" => println!("fakegame: status: {} humans", humans.load(Ordering::SeqCst)),
             other => println!("fakegame: unknown command '{other}'"),
         }

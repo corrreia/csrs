@@ -157,9 +157,12 @@ fn lifecycle() {
         });
         got
     });
+    // A message only a newer core sends doesn't cut the link.
+    exec(&sock, "future");
     // The stream starts after `last`, so it gets the event whenever it connects.
     exec(&sock, "event hello");
     assert_eq!(stream.join().unwrap(), vec!["fake.hello"]);
+    assert_eq!(get(&sock, "/api/supervisor")["linked"], true);
 
     // A crash: restarted, with the reason, the plugin named.
     exec(&sock, "crash match");
