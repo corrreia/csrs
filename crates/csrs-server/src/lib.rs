@@ -21,6 +21,7 @@ pub mod home;
 pub mod http;
 pub mod openapi;
 pub mod packages;
+mod peer;
 pub mod pty;
 pub mod routes;
 pub mod steam;

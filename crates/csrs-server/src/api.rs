@@ -12,6 +12,7 @@ use csrs_ipc::event::TypeFilter;
 use serde_json::{Map, Value, json};
 
 use crate::http::{Caller, Reply, Request, err};
+use crate::peer::Peer;
 use crate::supervisor::{Req, Shared};
 
 /// A request to one of the supervisor's routes, after its scope was checked.
@@ -42,23 +43,29 @@ impl Call {
 
 pub type Handler = fn(&Arc<Shared>, &Call) -> Reply;
 
-/// Who is asking (TCP: by token).
-pub fn caller(sh: &Shared, req: &Request) -> Result<Caller, Reply> {
+/// Who is asking (TCP: by token; `peer` finds who sent a request without one).
+fn caller(sh: &Shared, req: &Request, peer: impl FnOnce() -> Peer) -> Result<Caller, Reply> {
+    let extension = |t: &str| sh.tokens.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(tok, _)| csrs_ipc::http::same(tok, t)).map(|(_, c)| c.clone());
     let token_set = !sh.admin_token.is_empty();
     if let Some(t) = req.bearer() {
         if token_set && csrs_ipc::http::same(t, &sh.admin_token) {
             return Ok(Caller::admin("admin"));
         }
-        if let Some((_, c)) = sh.tokens.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(tok, _)| csrs_ipc::http::same(tok, t)) {
-            return Ok(c.clone());
-        }
-        return Err(err(401, "unknown token"));
+        return extension(t).ok_or_else(|| err(401, "unknown token"));
     }
     if token_set {
         return Err(err(401, "send the token: Authorization: Bearer <token>"));
     }
     if let Some(why) = crate::http::browser_guard(req.header("origin"), req.header("host")) {
         return Err(err(403, why));
+    }
+    // An extension stays within its `allow` when it leaves its token out.
+    if !sh.tokens.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+        match peer() {
+            Peer::Extension(t) => return extension(&t).ok_or_else(|| err(401, "an extension's process with an unknown token")),
+            Peer::Gone => return Err(err(403, "the connection was closed before its request was looked at")),
+            Peer::Other => {}
+        }
     }
     Ok(Caller::anonymous())
 }
@@ -112,11 +119,12 @@ fn accept_loop(listener: std::net::TcpListener, sh: Arc<Shared>, cors: bool, max
         open.fetch_add(1, Ordering::SeqCst);
         let slot = Open(open.clone());
         let sh = sh.clone();
+        let ends = s.peer_addr().and_then(|c| Ok((c, s.local_addr()?)));
         let conn = crate::http::Deadline::new(s, deadline, READ_TIMEOUT);
         let spawned = std::thread::Builder::new().name("api-conn".into()).spawn(move || {
             let _slot = slot;
             crate::http::serve(conn, cors, |req| match req {
-                Some(r) => match caller(&sh, &r) {
+                Some(r) => match caller(&sh, &r, || ends.map_or(Peer::Gone, |(client, server)| crate::peer::of(client, server))) {
                     Ok(who) => route(&sh, r, who),
                     Err(reply) => reply,
                 },
@@ -557,7 +565,31 @@ mod tests {
         std::fs::remove_dir_all(&sh.home.root).ok();
     }
 
-    /// A typo in `when` or a broken body is refused, never taken as "restart now".
+    /// Without an admin token everybody on the machine is the admin, except
+    /// an extension that leaves its token out: it gets its own scopes.
+    #[test]
+    fn an_extension_without_its_token_keeps_its_scopes() {
+        let sh = shared();
+        sh.tokens.lock().unwrap().push(("ext-token".into(), Caller { name: "ext:t".into(), scopes: vec!["events".into()] }));
+        let addr = listening(&sh, 8, Duration::from_secs(5));
+        let ask = |token: Option<&str>, path: &str| {
+            let mut c = std::process::Command::new("bash");
+            c.env_remove(csrs_ipc::event::env::TOKEN);
+            if let Some(t) = token {
+                c.env(csrs_ipc::event::env::TOKEN, t);
+            }
+            let script = format!("exec 3<>/dev/tcp/127.0.0.1/{}; printf 'GET {path} HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n' >&3; head -n 1 <&3", addr.port());
+            let out = c.arg("-c").arg(script).output().expect("bash runs");
+            String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1).unwrap_or("nothing").to_string()
+        };
+        let (events, config) = (csrs_ipc::api::EVENTS_LAST, csrs_ipc::api::CONFIG);
+        assert_eq!(ask(None, config), "200", "not an extension: the admin");
+        assert_eq!(ask(Some("ext-token"), events), "200", "in its `allow`");
+        assert_eq!(ask(Some("ext-token"), config), "403", "for the admin only");
+        assert_eq!(ask(Some("an-older-one"), events), "401");
+        std::fs::remove_dir_all(&sh.home.root).ok();
+    }
+
     #[test]
     fn building_an_unknown_plugin_is_refused() {
         let sh = shared();
@@ -570,6 +602,7 @@ mod tests {
         std::fs::remove_dir_all(&sh.home.root).ok();
     }
 
+    /// A typo in `when` or a broken body is refused, never taken as "restart now".
     #[test]
     fn bad_requests_are_refused_not_guessed() {
         let sh = shared();

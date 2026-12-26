@@ -151,6 +151,11 @@ impl Home {
     pub fn ext_state(&self, name: &str) -> PathBuf {
         self.instance.join("extensions").join(name)
     }
+    /// Links to the secrets each extension's `config` names, one folder per
+    /// extension, made before it starts.
+    pub fn ext_secrets(&self) -> PathBuf {
+        self.run.join(format!("{}.secrets", self.name()))
+    }
     /// Supervisor state that survives restarts (crash history, pending things).
     pub fn state_file(&self) -> PathBuf {
         self.instance.join("supervisor-state.json")

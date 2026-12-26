@@ -340,7 +340,9 @@ Who may do what:
   and other host names (DNS rebinding). Anything on this machine that can
   connect to `127.0.0.1` is the admin then: every local account and process,
   not just the server user (it can stop the server, run console lines, install
-  packages). On a machine shared with other accounts, set a token;
+  packages). On a machine shared with other accounts, set a token. The
+  extensions the supervisor runs are the exception: one that leaves its token
+  out still gets only its scopes;
 - with an admin token (16+ characters, in a file in `secrets/`): every request
   needs `Authorization: Bearer <token>`; only then may `bind` be a public
   address, and browsers may call it;
@@ -359,6 +361,11 @@ Everything that happens goes into the event log
 from the game `player.connected`, `player.disconnected`, `map.started`,
 `plugin.loaded`, `plugin.failed`, and what plugins publish as `<plugin>.<kind>`
 (`match.ended`). `csrs server events -f` follows it.
+
+An extension finds in its secrets folder only the files its `config` names
+(those there when it starts). Scopes and secrets keep an honest extension to
+what it needs; they are **not a sandbox**: it runs as the server's user, so
+only run extensions you trust.
 
 **Extensions** are separate programs that react to events and call the API:
 notifications, alerting, metrics. A broken one can't take the supervisor down.

@@ -125,7 +125,7 @@ pub mod env {
     pub const STATE: &str = "CSRS_EXT_STATE";
     /// Set when a first run should start from the oldest event kept (`from_start`).
     pub const FROM_START: &str = "CSRS_EXT_FROM_START";
-    /// The secrets folder.
+    /// A folder with the secrets its `config` names.
     pub const SECRETS: &str = "CSRS_SECRETS";
     pub const INSTANCE: &str = crate::ENV_INSTANCE;
     /// Keys an extension's `config` table once had that `[extensions.<name>]`

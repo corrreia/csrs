@@ -21,8 +21,8 @@
 //! in csrs.toml), which sets the environment [`Client::from_env`] reads
 //! ([`csrs_ipc::event::env`]): the API's address, the extension's token, its
 //! name, its `config` table (as JSON), its `events`, a state folder of its
-//! own, the secrets folder and the instance. **External** ones set
-//! `CSRS_API` and `CSRS_TOKEN` themselves.
+//! own, a folder with the secrets its config names and the instance.
+//! **External** ones set `CSRS_API` and `CSRS_TOKEN` themselves.
 //!
 //! Delivery is at least once: [`Client::run`] stores the last handled event's
 //! number in the state folder and continues from there after any disconnect
@@ -316,7 +316,7 @@ impl Client {
         }
         let dir = self.secrets.as_ref().ok_or("no secrets folder (CSRS_SECRETS is not set)")?;
         let path = dir.join(name);
-        let text = std::fs::read_to_string(&path).map_err(|e| Error(format!("secret {}: {e}", path.display())))?;
+        let text = std::fs::read_to_string(&path).map_err(|e| Error(format!("secret {}: {e} (a file in secrets/ of the server home that the extension's `config` names)", path.display())))?;
         let text = text.trim().to_string();
         if text.is_empty() {
             return Err(Error(format!("secret {} is empty", path.display())));

@@ -6,7 +6,9 @@
 //! The environment each gets is `csrs_ipc::event::env`. Its output (stdout
 //! and stderr) goes to the supervisor's log under its name.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -16,6 +18,7 @@ use csrs_ipc::status::{self, Extensions};
 use serde_json::json;
 
 use crate::config::Extension;
+use crate::home::Home;
 use crate::http::Caller;
 use crate::supervisor::Shared;
 use crate::util::log;
@@ -46,6 +49,50 @@ fn api_url(bind: &str) -> String {
         Ok(a) => format!("http://{a}"),
         Err(_) => String::new(),
     }
+}
+
+impl Ext {
+    /// It couldn't be started: tried again after the backoff.
+    fn failed(&mut self, error: String) {
+        log("error", &format!("extension '{}': {error}", self.name));
+        self.error = error;
+        self.failures += 1;
+        self.next_start = Some(Instant::now() + Duration::from_secs(BACKOFF[self.failures.min(BACKOFF.len()) - 1]));
+    }
+}
+
+/// The folder extension `name` finds its secrets in: links to the files in
+/// secrets/ its `config` names, and to no other.
+fn link_secrets(home: &Home, name: &str, config: &toml::Table) -> std::io::Result<PathBuf> {
+    fn names<'a>(v: &'a toml::Value, out: &mut BTreeSet<&'a str>) {
+        match v {
+            toml::Value::String(s) => {
+                out.insert(s);
+            }
+            toml::Value::Array(a) => a.iter().for_each(|v| names(v, out)),
+            toml::Value::Table(t) => t.values().for_each(|v| names(v, out)),
+            _ => {}
+        }
+    }
+    // The folder is deleted and made again: it must be one of ours.
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return Err(std::io::Error::other(format!("'{name}' can't be a folder's name: rename the extension")));
+    }
+    let dir = home.ext_secrets().join(name);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    let mut named = BTreeSet::new();
+    config.values().for_each(|v| names(v, &mut named));
+    // As `Client::secret_file` takes them: a file name, not a path.
+    for n in named.into_iter().filter(|n| !n.is_empty() && !n.contains(['/', '\0']) && !n.starts_with('.')) {
+        let file = std::path::absolute(home.secrets.join(n))?;
+        if file.is_file() {
+            std::os::unix::fs::symlink(file, dir.join(n))?;
+        }
+    }
+    Ok(dir)
 }
 
 impl Manager {
@@ -100,6 +147,14 @@ impl Manager {
         let prog = crate::config::resolve(&sh.home.root, prog);
         let state = sh.home.ext_state(&e.name);
         let _ = std::fs::create_dir_all(&state);
+        // Made again at every start: a secret added since is there then.
+        let secrets = match link_secrets(&sh.home, &e.name, &e.cfg.config) {
+            Ok(d) => d,
+            Err(err) => {
+                e.failed(format!("its secrets folder: {err}"));
+                return;
+            }
+        };
         let config = serde_json::to_value(&e.cfg.config).unwrap_or(json!({}));
         let mut cmd = Command::new(&prog);
         cmd.args(words)
@@ -110,7 +165,7 @@ impl Manager {
             .env(env::CONFIG, config.to_string())
             .env(env::EVENTS, TypeFilter::new(&e.cfg.events).to_list())
             .env(env::STATE, &state)
-            .env(env::SECRETS, &sh.home.secrets)
+            .env(env::SECRETS, &secrets)
             .env(env::INSTANCE, sh.home.name())
             .envs(&e.cfg.env)
             .stdin(Stdio::null())
@@ -135,10 +190,7 @@ impl Manager {
                 e.error.clear();
             }
             Err(err) => {
-                e.error = format!("can't start {}: {err}", prog.display());
-                log("error", &format!("extension '{}': {}", e.name, e.error));
-                e.failures += 1;
-                e.next_start = Some(Instant::now() + Duration::from_secs(BACKOFF[e.failures.min(BACKOFF.len()) - 1]));
+                e.failed(format!("can't start {}: {err}", prog.display()));
             }
         }
     }
@@ -211,6 +263,38 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_extension_gets_only_the_secrets_it_names() {
+        let h = crate::home::temp_home("ext-secrets");
+        std::fs::create_dir_all(&h.secrets).unwrap();
+        for f in ["admin", "gslt", "hook", "nested", ".hidden"] {
+            std::fs::write(h.secrets.join(f), f).unwrap();
+        }
+        std::fs::write(h.root.join("outside"), "x").unwrap();
+        let cfg: toml::Table = toml::from_str("webhook = 'hook'\ntitle = 'My server'\nlater = 'later'\nn = 3\nup = '../outside'\ndot = '.hidden'\nmore = [{ token = 'nested' }]").unwrap();
+        let listed = |d: &PathBuf| {
+            let mut v: Vec<_> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        };
+        let dir = link_secrets(&h, "x", &cfg).unwrap();
+        assert_eq!(listed(&dir), ["hook", "nested"]);
+        // As the extension reads it.
+        let client = csrs_ext::Client::new("http://x", "").with_secrets_dir(&dir).with_config(serde_json::to_value(&cfg).unwrap());
+        assert_eq!(client.secret("webhook").unwrap(), "hook");
+        assert!(client.secret_file("admin").is_err());
+        // The next start: a file made since is there, one no longer named isn't. The secrets stay.
+        std::fs::write(h.secrets.join("later"), "l").unwrap();
+        let mut cfg = cfg;
+        cfg.remove("webhook");
+        assert_eq!(listed(&link_secrets(&h, "x", &cfg).unwrap()), ["later", "nested"]);
+        for bad in ["..", ".", "", "../../secrets", "/tmp"] {
+            assert!(link_secrets(&h, bad, &cfg).is_err(), "{bad:?}");
+        }
+        assert_eq!(std::fs::read_to_string(h.secrets.join("hook")).unwrap(), "hook");
+        std::fs::remove_dir_all(&h.root).ok();
+    }
 
     #[test]
     fn urls() {
