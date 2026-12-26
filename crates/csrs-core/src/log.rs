@@ -115,7 +115,7 @@ impl Drop for Timed {
     fn drop(&mut self) {
         let ms = self.started.elapsed().as_secs_f64() * 1000.0;
         if ms >= SLOW_MS {
-            warn(&format!("slow: {} took {ms:.1} ms", self.what));
+            warn(&format!("slow: {} took {ms:.1} ms{}", self.what, crate::stolen::note(ms)));
         }
     }
 }

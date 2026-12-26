@@ -627,7 +627,7 @@ fn collect_entries(slot: i32, warn: bool) -> Vec<Entry> {
     }
     let ms = ms_since(started);
     if warn && ms >= crate::log::SLOW_MS {
-        crate::log::warn(&format!("slow: hub: collecting entries took {ms:.1} ms (slowest, tiles+actions ms: {})", slowest(&costs)));
+        crate::log::warn(&format!("slow: hub: collecting entries took {ms:.1} ms (slowest, tiles+actions ms: {}){}", slowest(&costs), crate::stolen::note(ms)));
     }
     out
 }

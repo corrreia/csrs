@@ -52,7 +52,7 @@ pub fn try_invoke(target: &Target, call: &mut RawCall, name: Option<&str>) -> Re
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let slow_is_fine = HandlerKind::from_u32(call.kind).is_some_and(HandlerKind::may_be_slow);
     if ms >= log::SLOW_MS && !slow_is_fine {
-        log::line(log::Level::Warning, &target.plugin_key, &format!("slow handler: {} took {ms:.1} ms", label(call.kind, name)));
+        log::line(log::Level::Warning, &target.plugin_key, &format!("slow handler: {} took {ms:.1} ms{}", label(call.kind, name), crate::stolen::note(ms)));
     }
     if rc == RESULT_OK {
         return Ok(());

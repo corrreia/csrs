@@ -30,6 +30,7 @@ mod plugins;
 mod requests;
 mod settings;
 mod state;
+mod stolen;
 mod tls;
 mod ui;
 

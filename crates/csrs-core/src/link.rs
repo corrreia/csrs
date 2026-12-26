@@ -175,6 +175,7 @@ fn run_connection(stream: UnixStream) {
         })
         .ok();
     while alive.load(Ordering::SeqCst) {
+        crate::stolen::watch();
         let msg = {
             let mut q = OUT.lock().unwrap_or_else(|p| p.into_inner());
             if q.is_empty() {

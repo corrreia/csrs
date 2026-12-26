@@ -185,7 +185,8 @@ core's, forwarded over the link.
   frame instead of a kick; each player's requests are limited, and a frame
   starts them only until they took their share, one per player in turn. Work on the game
   thread over `log::SLOW_MS` (half a tick) is logged, the host's and plugin
-  handlers' alike.
+  handlers' alike. On a virtual machine the warning also says when the host
+  held the CPU back for at least half of that time (`stolen`).
 
 ### Load, hot reload, unload
 
