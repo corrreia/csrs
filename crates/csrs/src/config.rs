@@ -114,7 +114,10 @@ const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
 /// of every plugin many times in one tick, and each look was a system call
 /// on the game thread. An edit is seen in the next tick.
 fn stamp_in_tick(tick: i32, path: &Path) -> Option<Stamp> {
-    let mut looked = LOOKED.lock().unwrap_or_else(|p| p.into_inner());
+    look(&mut LOOKED.lock().unwrap_or_else(|p| p.into_inner()), tick, path)
+}
+
+fn look(looked: &mut Option<Looked>, tick: i32, path: &Path) -> Option<Stamp> {
     match looked.as_mut() {
         Some((t, since, seen)) if *t == tick && since.elapsed() < LOOK_AGAIN => {
             if let Some(s) = seen.get(path) {
@@ -410,19 +413,22 @@ mod tests {
     use super::*;
     use csrs_abi::{CONVAR_BOOL, CONVAR_FLOAT, CONVAR_STRING};
 
+    /// With its own memory of the looks: the fake server's tests, running at the
+    /// same time, clear the shared one.
     #[test]
     fn a_file_is_looked_at_once_per_tick() {
         let dir = std::env::temp_dir().join(format!("csrs-looked-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("config.toml");
         std::fs::write(&file, "a = 1\n").unwrap();
-        let first = stamp_in_tick(7, &file).unwrap();
+        let mut looked = None;
+        let first = look(&mut looked, 7, &file).unwrap();
         std::fs::write(&file, "a = 1\nb = 2\n").unwrap();
-        assert_eq!(stamp_in_tick(7, &file), Some(first), "the same tick doesn't go to the disk again");
-        assert_ne!(stamp_in_tick(8, &file), Some(first), "the next tick sees the edit");
+        assert_eq!(look(&mut looked, 7, &file), Some(first), "the same tick doesn't go to the disk again");
+        assert_ne!(look(&mut looked, 8, &file), Some(first), "the next tick sees the edit");
         std::fs::write(&file, "a = 1\nb = 2\nc = 3\n").unwrap();
-        looked_again();
-        assert_eq!(stamp_in_tick(8, &file).map(|s| s.len), Some(18), "the plugin's own write is seen at once");
+        looked = None;
+        assert_eq!(look(&mut looked, 8, &file).map(|s| s.len), Some(18), "forgotten (as after the plugin's own write): seen at once");
         std::fs::remove_dir_all(&dir).ok();
     }
 
