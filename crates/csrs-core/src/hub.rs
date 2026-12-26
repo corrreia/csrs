@@ -398,6 +398,16 @@ fn read_config(path: &std::path::Path) -> MenuConfig {
     }
 }
 
+/// A plugin just loaded: does what the menu does with it for the first time
+/// (reads the menu's settings and texts, lists the plugin's actions) now, a
+/// plugin a frame. Left to the first player who opens the menu, all of them
+/// together were one long frame for everyone.
+pub fn prepare(plugin: &str) {
+    config();
+    crate::lang::of(-1);
+    actions::specs(plugin, -1);
+}
+
 /// The owner's menu settings (menu.toml, written on first use).
 pub fn config() -> MenuConfig {
     let mut g = CONFIG.lock().unwrap_or_else(|p| p.into_inner());

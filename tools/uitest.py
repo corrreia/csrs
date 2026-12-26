@@ -84,6 +84,23 @@ def ssh(command: str, timeout: int = 60) -> str:
     return out.stdout
 
 
+def log_lengths() -> dict[str, int]:
+    """How many lines each of the csrs logs has (one file per day)."""
+    out = ssh("cd %s && for f in csrs-*.log; do [ -f $f ] && echo $f $(wc -l < $f); done; true" % CSRS_LOG_DIR)
+    return {name: int(n) for name, n in (line.split() for line in out.splitlines())}
+
+
+def logged_since(before: dict[str, int]) -> list[str]:
+    """What the csrs logs gained since `before`: also in a file that is new,
+    as the day's first line can come during (or because of) the run."""
+    lines = []
+    for name, n in sorted(log_lengths().items()):
+        start = before.get(name, 0)
+        if n > start:
+            lines += ssh("tail -n +%d %s/%s" % (start + 1, CSRS_LOG_DIR, name)).splitlines()
+    return lines
+
+
 def api_address() -> str:
     """`[api] bind` of the instance, from `csrs server config`."""
     section = None
@@ -960,8 +977,7 @@ def main() -> int:
         print("slot %d is taken" % slot)
         return 2
     print("server: map %s, %d human(s), %d bot(s); testing on empty slot %d" % (server.get("map"), len(humans), len(players) - len(humans), slot))
-    log_file = ssh("ls -t %s/csrs-*.log | head -1" % CSRS_LOG_DIR).strip()
-    log_start = int(ssh("wc -l < %s" % log_file).strip() or 0)
+    log_before = log_lengths()
 
     s = Server(slot, a.verbose)
     passed = failed = skipped = 0
@@ -989,7 +1005,7 @@ def main() -> int:
             print("  FAIL  %s\n        %s: %s" % (name, type(e).__name__, e))
 
     # What the server itself complained about while this ran.
-    new = ssh("tail -n +%d %s" % (log_start + 1, log_file)).splitlines()
+    new = logged_since(log_before)
     # (The dependency checks' throwaway plugins are refused on purpose.)
     errors = [l for l in new if re.search(r"\berror\b|panick", l, re.I) and "'uitest_" not in l]
     slow = [l for l in new if "slow" in l]

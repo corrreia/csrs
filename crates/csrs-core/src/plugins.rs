@@ -784,6 +784,8 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
     let version = with_core(|c| c.plugins.get(key).map(|p| p.version.clone())).flatten().unwrap_or_default();
     crate::link::event(csrs_ipc::event::kind::PLUGIN_LOADED, &csrs_ipc::event::PluginLoaded { plugin: key.to_string(), version, reload: is_reload });
     crate::hub::forget_shown();
+    let warm = key.to_string();
+    state::later(move || crate::hub::prepare(&warm));
     remember_for_crashes();
     retry_blocked();
     Ok(())

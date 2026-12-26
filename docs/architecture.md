@@ -198,6 +198,9 @@ the supervisor sends load { key, lib, source }
        timers find their handlers again by name
     4. new: Load handlers (with `is_reload()`)
     5. dlclose the old copy; /proc/self/maps tells if it stayed mapped
+  [the frame after]
+    6. host: list its actions once (`hub::prepare`), so the first player to
+       open the menu doesn't pay every plugin's first use in one frame
 ```
 
 - Every build is loaded under a unique file name, so the new code always

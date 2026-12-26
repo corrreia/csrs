@@ -84,6 +84,15 @@ fn table(lang_dir: &Path, name: &str) -> Option<Arc<Table>> {
     folder.tables.entry(name.to_string()).or_insert_with(|| load(lang_dir, name).map(Arc::new)).clone()
 }
 
+/// Reads every language of a `lang/` folder, when the plugin loads: the first
+/// player to need one doesn't wait for the disk on the game thread.
+pub(crate) fn preload(lang_dir: &Path) {
+    for name in languages_in(lang_dir) {
+        table(lang_dir, &name);
+    }
+    builtin_tables();
+}
+
 /// The tables to search for a language, most specific first, English last.
 fn tables(lang_dir: &Path, language: &str) -> Vec<Arc<Table>> {
     csrs_abi::lang::fallbacks(language).into_iter().filter_map(|n| table(lang_dir, n)).collect()
@@ -231,6 +240,19 @@ mod tests {
         assert!(super::is_language_name("pt-br") && super::is_language_name("schinese"));
         assert!(!super::is_language_name("../x") && !super::is_language_name("/x") && !super::is_language_name("") && !super::is_language_name(&"a".repeat(33)));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every language is read when the plugin loads, not when a player first needs it.
+    #[test]
+    fn languages_are_read_ahead() {
+        let lang = std::env::temp_dir().join(format!("csrs-i18n-ahead-{}", std::process::id())).join("lang");
+        std::fs::create_dir_all(&lang).unwrap();
+        std::fs::write(lang.join("en.toml"), "greet = \"EN-TEXT\"\n").unwrap();
+        std::fs::write(lang.join("pt.toml"), "greet = \"PT-TEXT\"\n").unwrap();
+        super::preload(&lang);
+        std::fs::remove_dir_all(lang.parent().unwrap()).unwrap();
+        assert_eq!(super::lookup(&lang, "portuguese", "greet").as_deref(), Some("PT-TEXT"));
+        assert_eq!(super::lookup(&lang, "english", "greet").as_deref(), Some("EN-TEXT"));
     }
 
     /// The SDK's own texts have the same keys and placeholders in every language.

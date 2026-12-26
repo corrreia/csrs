@@ -121,6 +121,7 @@ unsafe extern "C" fn config_init(call: *mut RawCall) -> i32 {
     unsafe {
         run_handler(call, |ctx, _| {
             crate::config::load_all(ctx);
+            crate::i18n::preload(&crate::i18n::lang_dir(&ctx.plugin_dir()));
             Ok(HOOK_CONTINUE)
         })
     }
