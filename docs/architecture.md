@@ -281,7 +281,9 @@ downloads them from SteamTracking/GameTracking-CS2 at a pinned commit into
 `schema/gameevents/` (ignored by git) and checks each file's hash. Only event
 names, key names and key types go into the generated code. Offsets are never baked in: each field is looked
 up by name through the host at first use and cached; setters on networked
-fields notify the engine.
+fields notify the engine. The dump's own offsets are only written to
+`crates/csrs/src/testing/layout.txt`, for the entities of the fake server
+plugins are tested with.
 
 ## Crash handling
 

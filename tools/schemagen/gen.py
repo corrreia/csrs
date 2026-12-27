@@ -58,6 +58,7 @@ GAMEEVENTS_BLOBS = {
 }
 OUT_SCHEMA = os.path.join(ROOT, "crates", "csrs", "src", "schema")
 OUT_EVENTS = os.path.join(ROOT, "crates", "csrs", "src", "events.rs")
+OUT_LAYOUT = os.path.join(ROOT, "crates", "csrs", "src", "testing", "layout.txt")
 
 RUST_KEYWORDS = {
     "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in",
@@ -953,6 +954,22 @@ def write(path, text):
         f.write(text)
 
 
+def emit_layout(s: Schema, selected):
+    """Where every field is, for the fake entities of `csrs::testing`: a line
+    `<class> <size> [<first base>]`, then `\\t<field> <offset>` for each of its own."""
+    # The bases too: a field is looked up through them, whether they have wrappers or not.
+    names = set()
+    for name in selected:
+        while name and name not in names:
+            names.add(name)
+            name = s.base(name)
+    out = []
+    for name in sorted(names):
+        out.append(f"{name} {s.classes[name]['size']} {s.base(name) or ''}".rstrip() + "\n")
+        out += [f"\t{m['name']} {m['offset']}\n" for m in s.members(name)]
+    return "".join(out)
+
+
 def main():
     s = Schema(SCHEMA_JSON)
     selected, used_enums = select_classes(s)
@@ -961,6 +978,7 @@ def main():
     write(os.path.join(OUT_SCHEMA, "enums.rs"), enums_rs)
     write(os.path.join(OUT_SCHEMA, "classes.rs"), classes_rs)
     write(os.path.join(OUT_SCHEMA, "mod.rs"), emit_mod(s, stats, n_enums))
+    write(OUT_LAYOUT, emit_layout(s, selected))
     fetch_gameevents()
     events_rs, n_events, n_keys, ev_skipped = emit_events()
     write(OUT_EVENTS, events_rs)

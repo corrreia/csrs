@@ -26,6 +26,7 @@
 pub mod board;
 pub mod bomb;
 pub mod bombmode;
+pub mod buttons;
 pub mod cfgfile;
 #[cfg(feature = "sqlite")]
 pub mod db;
@@ -68,6 +69,7 @@ extern crate self as csrs;
 pub mod private;
 pub mod config;
 pub mod files;
+pub mod fx;
 #[doc(hidden)]
 pub use private as __private;
 
@@ -80,7 +82,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use csrs_macros::{
-    action, command, command_listener, entity_output, event, event_pre, export, handler, menu_entries, view, on_entity_created, on_entity_deleted, on_entity_spawned,
+    action, command, command_listener, entity_output, event, event_pre, export, handler, menu_entries, view, on_button, on_entity_created, on_entity_deleted, on_entity_spawned,
     on_check_transmit, on_client_usermessage, on_hud_click, on_load, on_map_end, on_map_start, on_player_authorized, on_player_connect, on_player_disconnect, on_signal, on_take_damage,
     on_tick, on_unload, screen, Config, on_config_change, on_notice_cancelled, on_restart_notice, on_server_stopping,
 };
@@ -98,11 +100,13 @@ pub mod prelude {
     pub use crate::{
         Args, Caller, ClientMessage, Config, Files, on_config_change, on_hud_click, CmdResult, ConVarKind, Listen, Transmit, Visibility, on_check_transmit, on_client_usermessage, trace, Ctx, Damage, Error, Event, GameEvent, HookResult, Kv, Menu, MenuStyle, Output, Player,
         PlayerData, Result, TimerId, action, colors, command, command_listener, entity_output, event, event_pre, events, export, handler, menu_entries, view,
-        on_entity_created, on_entity_deleted, on_entity_spawned, on_load, on_map_end, on_map_start, on_player_authorized,
+        on_button, on_entity_created, on_entity_deleted, on_entity_spawned, on_load, on_map_end, on_map_start, on_player_authorized,
         on_player_connect, on_player_disconnect, on_signal, on_take_damage, on_tick, on_unload, permissions, plugin, schema, screen,
         on_notice_cancelled, on_restart_notice, on_server_stopping,
     };
     pub use crate::board::Board;
+    pub use crate::buttons::Button;
+    pub use crate::fx;
     #[cfg(feature = "sqlite")]
     pub use crate::{db::Answer, params};
     pub use crate::screen::{Next, Screen};
