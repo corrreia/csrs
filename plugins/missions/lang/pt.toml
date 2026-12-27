@@ -1,0 +1,23 @@
+# Textos em português (Portugal) do plugin missions. Etiquetas de cor: {green} {red} {gold} {default} ...;
+# os outros {marcadores} são preenchidos pelo plugin. Os ui_* aparecem no ecrã (sem cores).
+goal_kill = "Abates: {count}"
+goal_kill_with = "Abates com {weapon}: {count}"
+goal_headshot = "Abates com tiro na cabeça: {count}"
+goal_assist = "Assistências: {count}"
+goal_round_win = "Rondas ganhas: {count}"
+goal_mvp = "Rondas como MVP: {count}"
+goal_bomb_plant = "Bombas plantadas: {count}"
+goal_bomb_defuse = "Bombas desativadas: {count}"
+done = "Missão cumprida: {green}{mission}{default} ({gold}+{reward}{default} créditos)"
+done_unpaid = "Missão cumprida: {green}{mission}{default}. Recebes {gold}{reward}{default} créditos quando a loja abrir."
+all_done = "{green}{name}{default} cumpriu todas as missões do dia!"
+line = "{mission}: {green}{n}/{count}{default} ({reward} créditos)"
+ui_title = "Missões"
+ui_subtitle = "Novas todos os dias às {hour}:00"
+ui_hub = "Os objetivos de hoje"
+ui_reward = "{reward} créditos"
+ui_paid = "Cumprida · {reward} créditos"
+ui_done = "Missão cumprida"
+
+"action.missions" = "Missões"
+"action.missions.summary" = "As missões de hoje e o que te falta"

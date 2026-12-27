@@ -83,6 +83,9 @@ fn hello(ctx: &mut Ctx, name: Option<String>) -> Outcome {
 | `surf` | Surf: surf physics, a run timer with stages and bonuses, personal bests, map and stage records, a speedometer | `!surf` `!exitsurf` `!r` `!pb` `!top` |
 | `bhop` | Bunny hop mode (no landing speed loss, high air acceleration, optional auto hop) and a speedometer with take-off speed and hop streak | `!bhop` `!exitbhop` `!speed` |
 | `fun` | Big heads (your own, someone else's, or everyone's by KD; the game's Big Head mutator), third person, and admin fun commands after SourceMod's funcommands: beacon, slap, freeze, speed, gravity, noclip, god | `!bighead [players] [size]` `!bigheadkd` `!3p` `!beacon` `!slap` `!freeze` `!speed` `!gravity` `!noclip` `!god` |
+| `shop` | Credits for kills, rounds and time played, and a shop to spend them in: weapons for this life, kill effects and chat tags; other plugins can pay and charge | `!shop` `!buy <item>` `!credits` `!topcredits` `!givecredits` |
+| `missions` | A few goals a day, the same for everyone (kills, headshots, rounds, bombs...), with a window that follows the progress; paid in the shop's credits | `!missions` |
+| `tags` | Chat tags and colours: by permission, by rank, or bought in the shop | `!tag` |
 
 `match` and `practice` cooperate through exports: `match` exposes `state` /
 `is_live`, `practice` exposes `is_active` / `stop`. Practice can't start during a

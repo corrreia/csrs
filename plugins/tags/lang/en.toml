@@ -1,0 +1,8 @@
+# Texts of the tags plugin.
+dead = "*DEAD*"
+team = "(TEAM)"
+shown = "Your chat tag shows again."
+hidden = "Your chat tag is hidden."
+
+"action.tag" = "Chat tag"
+"action.tag.summary" = "Show or hide your chat tag"

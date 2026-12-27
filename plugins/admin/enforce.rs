@@ -110,6 +110,13 @@ fn gag_filter(ctx: &Ctx, args: &Args) -> HookResult {
     HookResult::Handled
 }
 
+/// Is this player (SteamID64) gagged? For plugins that send chat lines
+/// themselves (tags): blocking `say` here doesn't stop them.
+#[export]
+fn gagged(ctx: &mut Ctx, steamid: u64) -> Result<bool> {
+    Ok(store::get(ctx, Kind::Gag, steamid).is_some())
+}
+
 #[command_listener("say")]
 fn admin_say(ctx: &mut Ctx, args: Args) -> HookResult {
     gag_filter(ctx, &args)

@@ -25,8 +25,8 @@ crates/csrs-util     helpers every crate shares: atomic files, set-aside loading
 extensions/          csrs-webhook, csrs-discord, csrs-ntfy, csrs-alertmanager, csrs-prometheus, csrs-panel
 gamedata/            the core's vtable offsets / signatures that change with CS2 updates
 addon/               the csrs_ui Panorama addon (client side of the UI kit)
-plugins/             match, practice, admin, inventory, ranks, rtv, fun and the game modes (retakes,
-                     executes, deathmatch, arena, gungame, kz, surf, bhop)
+plugins/             match, practice, admin, inventory, ranks, rtv, fun, shop, missions, tags and the
+                     game modes (retakes, executes, deathmatch, arena, gungame, kz, surf, bhop)
 examples/plugins/    demo (cargo project), stress (reload test), econ, showcase, uitest, hello.rs, chaos.rs
 tools/               ci.sh, uitest.py, the Panorama compiler, schemagen, the upstream watch, the public check
 ```

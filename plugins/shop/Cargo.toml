@@ -1,0 +1,12 @@
+# Only [package] (including [package.metadata.csrs]) and [dependencies] are used; csrs and serde are provided.
+[package]
+authors = ["csrs"]
+version = "1.0.0"
+description = "Credits for playing, and a shop to spend them in: weapons for this life, kill effects and chat tags to keep; other plugins pay and charge credits through its exports"
+license = "MIT"
+
+# What the plugin may do and which plugins it works with (see csrs_abi::manifest).
+[package.metadata.csrs]
+capabilities = ["entities", "usermessages"]
+
+[dependencies]

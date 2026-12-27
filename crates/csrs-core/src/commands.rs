@@ -285,11 +285,9 @@ fn run_listeners(slot: i32, first: &str, argv: &[String], arg_string: &str) -> b
 pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
     let Some(first) = argv.first() else { return false };
     let first = first.to_ascii_lowercase();
-    if run_listeners(slot, &first, argv, arg_string) {
-        return true;
-    }
-
-    // A form waiting for a typed value takes this chat line (handled next frame).
+    // A form waiting for a typed value takes this chat line (handled next
+    // frame). Before the plugins' listeners: it is an answer, not chat, and one
+    // that shows chat its own way (tags) would print it and keep it from the form.
     if (first == "say" || first == "say_team") && slot >= 0 && crate::flow::is_typing(slot) {
         let text = arg_string.to_string();
         crate::requests::ask(slot, move || {
@@ -297,6 +295,11 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
         });
         return true;
     }
+
+    if run_listeners(slot, &first, argv, arg_string) {
+        return true;
+    }
+
     if (first == "say" || first == "say_team") && slot >= 0 {
         let Some((public, silent)) = with_core(|c| (c.config.chat_trigger.clone(), c.config.silent_chat_trigger.clone())) else {
             return false;

@@ -1,0 +1,23 @@
+# Texts of the missions plugin. Colour tags: {green} {red} {gold} {default} ...;
+# the other {markers} are filled in by the plugin. ui_* show on screen (no colours).
+goal_kill = "Kills: {count}"
+goal_kill_with = "Kills with {weapon}: {count}"
+goal_headshot = "Headshot kills: {count}"
+goal_assist = "Assists: {count}"
+goal_round_win = "Rounds won: {count}"
+goal_mvp = "Rounds as MVP: {count}"
+goal_bomb_plant = "Bombs planted: {count}"
+goal_bomb_defuse = "Bombs defused: {count}"
+done = "Mission complete: {green}{mission}{default} ({gold}+{reward}{default} credits)"
+done_unpaid = "Mission complete: {green}{mission}{default}. You'll get {gold}{reward}{default} credits when the shop opens."
+all_done = "{green}{name}{default} finished every mission of the day!"
+line = "{mission}: {green}{n}/{count}{default} ({reward} credits)"
+ui_title = "Missions"
+ui_subtitle = "New ones every day at {hour}:00"
+ui_hub = "Today's goals"
+ui_reward = "{reward} credits"
+ui_paid = "Done · {reward} credits"
+ui_done = "Mission complete"
+
+"action.missions" = "Missions"
+"action.missions.summary" = "Today's missions and how far you are"
