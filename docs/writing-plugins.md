@@ -128,9 +128,34 @@ reads every bundled file as the plugin does, by map, and fails when one
 doesn't read, an expected map has none, or a map isn't credited in the
 folder's `SOURCES.md`; `bundled::on_map(v)` is a coordinate inside the world.
 
-Entities, pawns, teams and anything read from game memory are not simulated
-(they come back empty), nor the plugin's own HUD layouts, sounds or voice: keep that code thin and
-test the logic around it. `examples/plugins/econ` and the template have tests.
+Players have no body or team until the test gives them one. From then on the
+plugin reads and changes them, and any other entity, with the functions it uses
+in the game:
+
+```rust
+let (ana, bob, rui) = (t.player("Ana"), t.player("Bob"), t.player("Rui"));
+t.spawn(ana, Side::Ct).at(0.0, 0.0, 64.0).health(80); // also looking, armor, on_ground
+t.spawn(rui, Side::Ct);
+t.spawn(bob, Side::T);
+t.press(ana, Button::Jump);                       // held until t.release
+assert_eq!(t.damage(bob, ana, 40.0).dealt, 20.0); // after #[on_take_damage]
+assert!(!t.sees(ana, rui));                       // after #[on_check_transmit]
+assert_eq!(ana.health(), 60);
+```
+
+`t.damage` also fires `player_hurt` and, when it kills, `player_death`; `None`
+as the attacker is the world. `t.join(p, team)` changes teams without spawning,
+`t.entity("func_button")` puts an entity in the map, `t.output(e, "OnPressed", ana)`
+fires one of its outputs, `t.entities(class)` lists what is there (what the
+plugin made too), `t.inputs(e)` and `t.keyvalues(e)` are what it sent them, and
+`t.usermessages(p)` what it sent a player. Weapons are given, held, dropped and
+removed. The fields are at the game's own offsets.
+
+That checks the plugin's logic, not CS2's: nobody moves, falls or shoots by
+themselves, there is no armour or friendly fire, and rounds start and end when
+the test fires their events. Traces, signatures the plugin looks for, its own
+HUD layouts, sounds and voice are not simulated: keep that code thin and test
+the logic around it. `examples/plugins/econ` and the template have tests.
 
 ## Writing a plugin
 
@@ -218,6 +243,7 @@ automatically.
 | `#[on_load]` / `#[on_unload]` | plugin (re)loads / unloads (`ctx.is_reload()`; an error from `on_load` unloads the plugin and reports it failed, so return one when the plugin can't work, e.g. a signature not found; `ctx.is_shutdown()` when the server is shutting down: save your own state, but the game world may be gone, so don't restore game settings or touch entities) | |
 | `#[on_player_connect]` / `#[on_player_disconnect]` / `#[on_player_authorized]` | player joins / leaves / Steam-validated | `Player` |
 | `#[on_map_start]` / `#[on_map_end]` / `#[on_tick]` | map change / every frame | |
+| `#[on_button(Jump)]` / `#[on_button(Use, released)]` | a living player pressed / let go of a button (`csrs::buttons::Button`), once per press; `p.holds(Button::Walk)` asks at any moment | `Player` |
 
 Handlers return `()`, `Result<()>`, `CmdResult` or (for hooks and listeners)
 `HookResult` / `Result<HookResult>`: `Continue`, `Changed`, `Handled` (block)
@@ -929,7 +955,8 @@ set_listen/set_voice_muted, play_sound, has_permission, immunity), `Pawn`
 (health, armor, kill, teleport, active_weapon), `Controller` (team,
 change_team, switch_team, respawn), entities (`ctx.create_entity`,
 `spawn`, `remove`, `accept_input`, `ctx.entities_by_class`), raw usermessages
-(`ctx.send_usermessage(name, protobuf_bytes)`), and schema access on any
+(`ctx.send_usermessage(name, protobuf_bytes)`; `csrs::fx` has the common
+effects), and schema access on any
 `Entity`: `ent.get::<i32>("CBaseEntity", "m_iHealth")` / `ent.set(...)`
 (networked fields are marked changed automatically), or typed with
 `ent.base()` (`schema::CBaseEntity`) and the other generated classes.
@@ -965,6 +992,7 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 | `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active` / `active_title`; the lifecycle every mode follows: the `active` flag (`is_on`, `set_on`; `turn_on` / `turn_off` in its enter and leave, logging a flag that can't be kept; `require_on` and `player` for its commands), rotating chat tips (`Hints`), `map_started` (a running mode applies its settings again `REAPPLY_DELAY` after the map's own configs, or leaves), for a mode that starts on its maps `map_ready(ctx, delay_secs, "handler")` (the setting's seconds, kept within 0..60) then `on_map(..)` in that handler (start, re-apply, leave or nothing; a new map replaces the pending decision, and a mode someone turned on meanwhile is left as it is), and `unloading_while_on` |
 | `csrs::gamerules` | the running map's game rules (`game_rules`: warmup, freeze time, phases, rounds played, the planted bomb), `in_warmup`, `round_end` reasons and `phase` numbers |
 | `csrs::pawns` | a player's body: the player behind a trigger's activator, a live pawn's position, angles and velocity (`Spot`), teleports, ground / noclip / move types, the player a spectator watches |
+| `csrs::fx` | small effects: `fade` (a colour over a player's screen that clears), `shake`, and `text_at`, a text floating in the map that removes itself |
 | `csrs::mapfile` | per-map files admins make in game (`<folder>/<map>.toml`): one writer (the newest save wins, a value that can't be written never replaces the file), and `MapData`: the admins' file over the one the plugin ships, cached and read again when either changes, `reset` back to the shipped one, `bundled_maps` (the maps it ships files for) |
 | `csrs::cfgfile` | a mode's enter / exit `.cfg` files, run through the console (`exec(ctx, "cfg/x.cfg", include_str!(..))`), then the admins' `cfg/x_override.cfg` if there is one (their changes survive plugin updates); `not_restored` for a test that the exit file sets back everything the enter files change |
 | `csrs::respawn` | modes that bring players back: `respawn` (a dead player on T or CT who has had a pawn), spawn protection by game time (`protect`, `protected`, `unprotect`), `SETTLE`: how long after a spawn event to move and equip the player |

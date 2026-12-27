@@ -279,6 +279,36 @@ pub fn on_tick(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(attr, item, "Tick", &[], ParamMode::FromCall, false)
 }
 
+/// `#[on_button(Jump)] fn jumped(ctx: &mut Ctx, p: Player)`: a living player
+/// pressed a button (a `csrs::buttons::Button`); `#[on_button(Use, released)]`,
+/// let go of it. It runs once per press, not while it is held.
+#[proc_macro_attribute]
+pub fn on_button(attr: TokenStream, item: TokenStream) -> TokenStream {
+    output((|| {
+        let words: Vec<Ident> = Punctuated::<Ident, Token![,]>::parse_terminated.parse(attr)?.into_iter().collect();
+        let (button, released) = match words.as_slice() {
+            [button] => (button, false),
+            [button, when] if when == "released" => (button, true),
+            _ => return Err(syn::Error::new(Span::call_site(), "expected a button, and `released` for when it goes up: #[on_button(Jump)]")),
+        };
+        let func: ItemFn = syn::parse(item)?;
+        let name = &func.sig.ident;
+        let wrapper = format_ident!("__csrs_button_{}", name);
+        Ok(quote! {
+            #func
+            #[::csrs::on_tick]
+            #[doc(hidden)]
+            fn #wrapper(ctx: &mut ::csrs::Ctx) {
+                for p in ::csrs::buttons::__changed(ctx, ::csrs::buttons::Button::#button, #released) {
+                    if let Err(e) = ::csrs::__private::IntoHandlerResult::into_result(#name(ctx, p)) {
+                        ::csrs::error!("{}: {e:?}", stringify!(#name));
+                    }
+                }
+            }
+        })
+    })())
+}
+
 /// Runs when a player (or bot) is put in the server: `fn(ctx: &mut Ctx, player: Player)`.
 #[proc_macro_attribute]
 pub fn on_player_connect(attr: TokenStream, item: TokenStream) -> TokenStream {

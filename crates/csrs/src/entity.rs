@@ -315,7 +315,7 @@ impl Entity {
 }
 
 /// `CCSPlayerController`: the persistent per-slot player entity.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Controller(pub Entity);
 
 impl std::ops::Deref for Controller {
@@ -367,7 +367,7 @@ impl Controller {
 }
 
 /// `CCSPlayerPawn`: the body a player controls while alive.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pawn(pub Entity);
 
 impl std::ops::Deref for Pawn {

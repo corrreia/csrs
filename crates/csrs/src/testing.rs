@@ -20,10 +20,22 @@
 //! }
 //! ```
 //!
-//! Not simulated (these return nothing / false): entities, pawns, teams and
-//! anything read from game memory (schema fields, traces, gamedata), the
-//! plugin's own HUD layouts, sounds, voice and usermessages. Keep that logic
-//! thin and test the rest.
+//! Players have no body or team until the test gives them one. From then on
+//! the plugin reads and changes them, and any other entity, as in the game:
+//!
+//! ```ignore
+//! let (ana, bob) = (t.player("Ana"), t.player("Bob"));
+//! t.spawn(ana, Side::Ct).at(0.0, 0.0, 64.0);
+//! t.spawn(bob, Side::T);
+//! t.press(ana, Button::Jump);
+//! assert_eq!(t.damage(bob, ana, 40.0).dealt, 20.0); // the plugin halves it
+//! assert!(!t.sees(ana, bob));                       // the plugin hides him
+//! ```
+//!
+//! That checks the plugin's logic, not CS2's: nobody moves, falls or shoots by
+//! themselves, there is no armour, and a round never starts or ends unless the
+//! test fires the event. Not simulated (these return nothing / false): traces,
+//! signatures the plugin looks for, its own HUD layouts, sounds and voice.
 //!
 //! The UI kit is off for `player`, so plugins take their chat fallback;
 //! `player_with_ui` connects someone whose windows the test can click:
@@ -62,7 +74,9 @@ pub use csrs_abi::actions::Outcome;
 pub mod bundled;
 pub mod lang;
 mod ui;
+mod world;
 pub use ui::ShownWindow;
+pub use world::{Blow, Body};
 
 use crate::Player;
 use crate::private::{self, HANDLERS, HandlerReg};
@@ -77,6 +91,8 @@ pub enum Value {
     Str(String),
     /// A player field (`userid`, `attacker`...).
     Player(Player),
+    /// An entity field, as its handle.
+    Entity(u32),
 }
 
 impl From<i32> for Value {
@@ -102,6 +118,11 @@ impl From<bool> for Value {
 impl From<&str> for Value {
     fn from(v: &str) -> Self {
         Value::Str(v.into())
+    }
+}
+impl From<crate::Entity> for Value {
+    fn from(v: crate::Entity) -> Self {
+        Value::Entity(v.handle())
     }
 }
 impl From<Player> for Value {
@@ -153,6 +174,9 @@ struct State {
     kicked: Vec<(String, String)>,
     /// Kicked during a handler: disconnected when it is over (the engine does it later too).
     kicks: Vec<i32>,
+    /// Sent with `send_usermessage`: name, body, recipients (a bit per slot).
+    usermessages: Vec<(String, Vec<u8>, u64)>,
+    world: world::World,
     convars: HashMap<String, String>,
     /// Convars the plugin created (`convar_create`).
     own_convars: HashSet<String>,
@@ -257,6 +281,8 @@ impl TestServer {
             ran: Vec::new(),
             kicked: Vec::new(),
             kicks: Vec::new(),
+            usermessages: Vec::new(),
+            world: world::World::default(),
             convars: HashMap::new(),
             own_convars: HashSet::new(),
             stores: HashMap::new(),
@@ -285,6 +311,7 @@ impl TestServer {
         crate::config::reset();
         crate::colors::reset();
         crate::board::reset();
+        crate::buttons::reset();
         static INFO: private::PluginInfo = private::PluginInfo { name: "test", version: "0.0.0", author: "", description: "", chat_prefix: "" };
         let desc = unsafe { private::entry(api, 1, &INFO) };
         assert!(!desc.is_null(), "csrs::testing: the SDK refused the test host");
@@ -340,6 +367,7 @@ impl TestServer {
     /// Disconnects a player (runs `#[on_player_disconnect]`; their `PlayerData` is gone).
     pub fn disconnect(&self, p: Player) {
         self.run_kind(HandlerKind::PlayerDisconnect, |c| c.player_slot = p.slot);
+        world::leave(p);
         with(|s| {
             s.players[p.slot as usize] = None;
             s.player_data.retain(|(slot, _), _| *slot != p.slot);
@@ -552,27 +580,8 @@ impl TestServer {
     /// Fires a game event: `t.event("player_death", &[("userid", victim.into()), ("headshot", true.into())])`.
     /// Runs `#[event_pre]` handlers first; returns the highest hook result they gave.
     pub fn event(&self, name: &str, fields: &[(&str, Value)]) -> i32 {
-        let mut ev = Box::new(FakeEvent { name: name.into(), fields: fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() });
-        let ptr = &mut *ev as *mut FakeEvent as *mut c_void;
-        let ev_name = ev.name.clone();
-        let mut hook = HOOK_CONTINUE;
-        for kind in [HandlerKind::EventPre, HandlerKind::Event] {
-            for h in handlers_for(kind, name) {
-                let mut call = RawCall::new(kind);
-                call.event = ptr;
-                call.event_name = Str::new(&ev_name);
-                match invoke(h.func, &mut call) {
-                    Ok(code) if kind == HandlerKind::EventPre => hook = hook.max(code),
-                    Ok(_) => {}
-                    Err(e) => log_line(&format!("error: event '{name}': {e}")),
-                }
-            }
-            if hook >= HOOK_HANDLED {
-                break;
-            }
-        }
+        let hook = fire_event(name, fields);
         self.drain_posts();
-        drop(ev);
         hook
     }
 
@@ -617,6 +626,7 @@ impl TestServer {
     /// Changes the map: `#[on_map_end]`, timers that stop on map change, `#[on_map_start]`.
     pub fn change_map(&self, map: &str) {
         self.run_kind(HandlerKind::MapEnd, |_| {});
+        world::clear();
         with(|s| {
             s.map = map.into();
             s.timers.retain(|t| t.flags & TIMER_STOP_ON_MAP_CHANGE == 0);
@@ -892,13 +902,7 @@ impl TestServer {
     }
 
     fn run_kind(&self, kind: HandlerKind, setup: impl Fn(&mut RawCall)) {
-        for h in handlers().filter(|h| h.kind == kind) {
-            let mut call = RawCall::new(kind);
-            setup(&mut call);
-            if let Err(e) = invoke(h.func, &mut call) {
-                log_line(&format!("error: {} handler: {e}", h.name));
-            }
-        }
+        run_handlers(kind, setup);
         if kind != HandlerKind::Unload {
             self.drain_posts();
         }
@@ -926,16 +930,16 @@ impl TestServer {
         self.drain_posts();
     }
 
-    /// Runs what handlers left for later: posted handlers, then the
-    /// disconnects of players they kicked.
+    /// Runs what handlers left for later: posted handlers, then the entities
+    /// they removed and the disconnects of players they kicked.
     fn drain_posts(&self) {
         for _ in 0..100 {
-            let (posts, kicks, signals, key) = with(|s| {
+            let (posts, kicks, signals, key, removed) = with(|s| {
                 let signals = s.signals[s.signals_delivered..].to_vec();
                 s.signals_delivered = s.signals.len();
-                (std::mem::take(&mut s.posts), std::mem::take(&mut s.kicks), signals, s.key.clone())
+                (std::mem::take(&mut s.posts), std::mem::take(&mut s.kicks), signals, s.key.clone(), std::mem::take(&mut s.world.removing))
             });
-            if posts.is_empty() && kicks.is_empty() && signals.is_empty() {
+            if removed.is_empty() && posts.is_empty() && kicks.is_empty() && signals.is_empty() {
                 return;
             }
             for (name, payload) in signals {
@@ -944,6 +948,7 @@ impl TestServer {
             for (handler, payload) in posts {
                 run_named(&handler, &payload);
             }
+            removed.into_iter().for_each(world::delete);
             for slot in kicks {
                 self.disconnect(Player::from_slot(slot));
             }
@@ -1037,6 +1042,42 @@ fn run_named_as(handler: &str, payload: &[u8], slot: i32) {
             }
         }
         None => log_line(&format!("warning: no handler named '{handler}'")),
+    }
+}
+
+/// Fires a game event: its pre-hooks, then its handlers. The highest hook result.
+fn fire_event(name: &str, fields: &[(&str, Value)]) -> i32 {
+    let mut ev = Box::new(FakeEvent { name: name.into(), fields: fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() });
+    let ptr = &mut *ev as *mut FakeEvent as *mut c_void;
+    let ev_name = ev.name.clone();
+    let mut hook = HOOK_CONTINUE;
+    for kind in [HandlerKind::EventPre, HandlerKind::Event] {
+        for h in handlers_for(kind, name) {
+            let mut call = RawCall::new(kind);
+            call.event = ptr;
+            call.event_name = Str::new(&ev_name);
+            match invoke(h.func, &mut call) {
+                Ok(code) if kind == HandlerKind::EventPre => hook = hook.max(code),
+                Ok(_) => {}
+                Err(e) => log_line(&format!("error: event '{name}': {e}")),
+            }
+        }
+        if hook >= HOOK_HANDLED {
+            break;
+        }
+    }
+    drop(ev);
+    hook
+}
+
+/// Runs every handler of a kind.
+fn run_handlers(kind: HandlerKind, setup: impl Fn(&mut RawCall)) {
+    for h in handlers().filter(|h| h.kind == kind) {
+        let mut call = RawCall::new(kind);
+        setup(&mut call);
+        if let Err(e) = invoke(h.func, &mut call) {
+            log_line(&format!("error: {} handler: {e}", h.name));
+        }
     }
 }
 
@@ -1249,39 +1290,12 @@ unsafe extern "C" fn t_player_name(slot: i32, sink: Sink, ud: *mut c_void) {
 unsafe extern "C" fn t_player_is_bot(slot: i32) -> bool {
     player(slot, |p| p.bot).unwrap_or(false)
 }
-unsafe extern "C" fn t_null_slot(_: i32) -> *mut c_void {
-    std::ptr::null_mut()
-}
-unsafe extern "C" fn t_null_handle(_: u32) -> *mut c_void {
-    std::ptr::null_mut()
-}
-unsafe extern "C" fn t_entity_handle(_: *mut c_void) -> u32 {
-    INVALID_ENTITY_HANDLE
-}
-unsafe extern "C" fn t_entity_index(_: *mut c_void) -> i32 {
-    -1
-}
-unsafe extern "C" fn t_entity_text(_: *mut c_void, _: Sink, _: *mut c_void) {}
-unsafe extern "C" fn t_entity_iter(_: *mut c_void, out: *mut *mut c_void) -> *mut c_void {
-    if !out.is_null() {
-        unsafe { *out = std::ptr::null_mut() };
-    }
-    std::ptr::null_mut()
-}
-unsafe extern "C" fn t_minus_one_2(_: Str, _: Str) -> i32 {
-    -1
-}
 unsafe extern "C" fn t_state_changed(_: *mut c_void, _: i32) {}
-unsafe extern "C" fn t_minus_one_1(_: Str) -> i32 {
-    -1
-}
-unsafe extern "C" fn t_null_str(_: Str) -> *mut c_void {
-    std::ptr::null_mut()
-}
 unsafe extern "C" fn t_event_get_int(ev: *mut c_void, key: Str) -> i32 {
     match ev_get(ev, key) {
         Some(Value::Int(v)) => v,
         Some(Value::Player(p)) => p.slot,
+        Some(Value::Entity(handle)) => handle as i32,
         Some(Value::U64(v)) => v as i32,
         Some(Value::Bool(b)) => b as i32,
         Some(Value::Float(f)) => f as i32,
@@ -1319,9 +1333,35 @@ unsafe extern "C" fn t_event_get_string(ev: *mut c_void, key: Str, sink: Sink, u
         Some(Value::Float(v)) => v.to_string(),
         Some(Value::Bool(v)) => (v as i32).to_string(),
         Some(Value::Player(p)) => p.slot.to_string(),
+        Some(Value::Entity(handle)) => handle.to_string(),
         None => String::new(),
     };
     unsafe { give(sink, ud, text.as_bytes()) }
+}
+unsafe extern "C" fn t_event_get_player_pawn(ev: *mut c_void, key: Str) -> *mut c_void {
+    match ev_get(ev, key) {
+        Some(Value::Player(p)) => p.pawn().map_or(std::ptr::null_mut(), |pawn| pawn.as_ptr()),
+        _ => std::ptr::null_mut(),
+    }
+}
+unsafe extern "C" fn t_event_get_entity(ev: *mut c_void, key: Str) -> *mut c_void {
+    match ev_get(ev, key) {
+        Some(Value::Entity(handle)) => crate::Entity::from_handle(handle).map_or(std::ptr::null_mut(), |e| e.as_ptr()),
+        _ => std::ptr::null_mut(),
+    }
+}
+unsafe extern "C" fn t_event_set_entity(ev: *mut c_void, key: Str, entity: *mut c_void) {
+    let handle = if entity.is_null() { INVALID_ENTITY_HANDLE } else { crate::Entity::from_ptr(entity).handle() };
+    ev_set(ev, key, Value::Entity(handle))
+}
+unsafe extern "C" fn t_send_usermessage(name: Str, data: Bytes, recipients: u64) -> bool {
+    let (name, data) = (unsafe { s(name) }.to_string(), unsafe { data.as_slice() }.to_vec());
+    with(|st| {
+        // As the server: only to the people in it.
+        let humans = st.players.iter().zip(0..).filter(|(p, _)| p.as_ref().is_some_and(|p| !p.bot)).fold(0u64, |all, (_, slot)| all | 1 << slot);
+        st.usermessages.push((name, data, recipients & humans));
+    });
+    true
 }
 unsafe extern "C" fn t_event_get_player_slot(ev: *mut c_void, key: Str) -> i32 {
     match ev_get(ev, key) {
@@ -1430,9 +1470,6 @@ unsafe extern "C" fn t_event_set_bool(ev: *mut c_void, key: Str, v: bool) {
 unsafe extern "C" fn t_event_set_string(ev: *mut c_void, key: Str, v: Str) {
     ev_set(ev, key, Value::Str(unsafe { s(v) }.to_string()))
 }
-unsafe extern "C" fn t_event_null(_: *mut c_void, _: Str) -> *mut c_void {
-    std::ptr::null_mut()
-}
 unsafe extern "C" fn t_client_command(slot: i32, cmd: Str) {
     let c = unsafe { s(cmd) }.to_string();
     with(|st| st.client_commands.push((slot, c)));
@@ -1503,15 +1540,6 @@ unsafe extern "C" fn t_convar_create(_: u32, name: Str, _: Str, default: Str, _:
 unsafe extern "C" fn t_convar_replicate(_: i32, _: Str, _: Str) -> bool {
     true
 }
-unsafe extern "C" fn t_entity_spawn(_: *mut c_void) -> bool {
-    false
-}
-unsafe extern "C" fn t_entity_remove(_: *mut c_void) -> bool {
-    false
-}
-unsafe extern "C" fn t_entity_accept_input(_: *mut c_void, _: Str, _: *mut c_void, _: *mut c_void, _: Str) -> bool {
-    false
-}
 unsafe extern "C" fn t_menu_open(_: u32, _: i32, _: Bytes) -> bool {
     true
 }
@@ -1557,9 +1585,6 @@ unsafe extern "C" fn t_plugin_dir(_: u32, sink: Sink, ud: *mut c_void) {
     let p = with(|st| st.plugin_dir.clone());
     unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
 }
-unsafe extern "C" fn t_send_usermessage(_: Str, _: Bytes, _: u64) -> bool {
-    false
-}
 unsafe extern "C" fn t_voice_set_listen(_: i32, _: i32, _: u32) {}
 unsafe extern "C" fn t_voice_set_muted(_: i32, _: bool) {}
 unsafe extern "C" fn t_find_signature(_: Str, _: Str) -> *mut c_void {
@@ -1568,8 +1593,6 @@ unsafe extern "C" fn t_find_signature(_: Str, _: Str) -> *mut c_void {
 unsafe extern "C" fn t_event_set_player(ev: *mut c_void, key: Str, slot: i32) {
     ev_set(ev, key, Value::Player(Player::from_slot(slot)))
 }
-unsafe extern "C" fn t_event_set_entity(_: *mut c_void, _: Str, _: *mut c_void) {}
-unsafe extern "C" fn t_entity_set_name(_: *mut c_void, _: Str) {}
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn t_trace(_: *const f32, _: *const f32, _: *const f32, _: *const f32, _: *mut c_void, _: u64, _: u64, _: u64, _: *mut TraceResult) -> bool {
     false
@@ -1586,9 +1609,6 @@ unsafe extern "C" fn t_emit_sound(_: i32, _: Str, _: f32, _: f32, _: u64) -> u32
 unsafe extern "C" fn t_game_dir(_: Sink, _: *mut c_void) {}
 unsafe extern "C" fn t_vscript_function(_: *mut c_void, _: Str) -> *mut c_void {
     std::ptr::null_mut()
-}
-unsafe extern "C" fn t_entity_spawn_kv(_: *mut c_void, _: Bytes) -> bool {
-    false
 }
 unsafe extern "C" fn t_hud_set_class(_: *mut c_void, _: i32, _: Str, _: Str, _: i32) -> bool {
     false
@@ -1644,17 +1664,17 @@ static TEST_API: HostApi = HostApi {
     player_steamid: t_player_steamid,
     player_name: t_player_name,
     player_is_bot: t_player_is_bot,
-    player_controller: t_null_slot,
-    entity_by_index: t_null_slot,
-    entity_by_handle: t_null_handle,
-    entity_handle: t_entity_handle,
-    entity_index: t_entity_index,
-    entity_classname: t_entity_text,
-    entity_iter: t_entity_iter,
-    schema_offset: t_minus_one_2,
+    player_controller: world::t_player_controller,
+    entity_by_index: world::t_entity_by_index,
+    entity_by_handle: world::t_entity_by_handle,
+    entity_handle: world::t_entity_handle,
+    entity_index: world::t_entity_index,
+    entity_classname: world::t_entity_classname,
+    entity_iter: world::t_entity_iter,
+    schema_offset: world::t_schema_offset,
     state_changed: t_state_changed,
-    gamedata_offset: t_minus_one_1,
-    gamedata_address: t_null_str,
+    gamedata_offset: world::t_gamedata_offset,
+    gamedata_address: world::t_gamedata_address,
     event_get_int: t_event_get_int,
     event_get_uint64: t_event_get_uint64,
     event_get_float: t_event_get_float,
@@ -1678,7 +1698,7 @@ static TEST_API: HostApi = HostApi {
     event_set_float: t_event_set_float,
     event_set_bool: t_event_set_bool,
     event_set_string: t_event_set_string,
-    event_get_player_pawn: t_event_null,
+    event_get_player_pawn: t_event_get_player_pawn,
     client_command: t_client_command,
     kick: t_kick,
     client_convar: t_client_convar,
@@ -1688,10 +1708,10 @@ static TEST_API: HostApi = HostApi {
     convar_set: t_convar_set,
     convar_create: t_convar_create,
     convar_replicate: t_convar_replicate,
-    entity_create: t_null_str,
-    entity_spawn: t_entity_spawn,
-    entity_remove: t_entity_remove,
-    entity_accept_input: t_entity_accept_input,
+    entity_create: world::t_entity_create,
+    entity_spawn: world::t_entity_spawn,
+    entity_remove: world::t_entity_remove,
+    entity_accept_input: world::t_entity_accept_input,
     menu_open: t_menu_open,
     menu_close: t_menu_close,
     call_export: t_call_export,
@@ -1699,20 +1719,20 @@ static TEST_API: HostApi = HostApi {
     send_usermessage: t_send_usermessage,
     voice_set_listen: t_voice_set_listen,
     voice_set_muted: t_voice_set_muted,
-    schema_class_size: t_minus_one_1,
+    schema_class_size: world::t_schema_class_size,
     find_signature: t_find_signature,
     event_set_player: t_event_set_player,
-    event_get_entity: t_event_null,
+    event_get_entity: t_event_get_entity,
     event_set_entity: t_event_set_entity,
-    entity_name: t_entity_text,
-    entity_set_name: t_entity_set_name,
+    entity_name: world::t_entity_name,
+    entity_set_name: world::t_entity_set_name,
     trace: t_trace,
     point_contents: t_point_contents,
     entity_aabb: t_entity_aabb,
     emit_sound: t_emit_sound,
     game_dir: t_game_dir,
     vscript_function: t_vscript_function,
-    entity_spawn_kv: t_entity_spawn_kv,
+    entity_spawn_kv: world::t_entity_spawn_kv,
     hud_set_class: t_hud_set_class,
     hud_set_text: t_hud_set_text,
     hud_capture: t_hud_capture,
