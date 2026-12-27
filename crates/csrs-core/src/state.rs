@@ -324,7 +324,8 @@ pub struct Core {
     pub plugins: Plugins,
     pub commands: HashMap<String, Command>,
     /// Other plugins' commands of the same name: the one whose game mode is
-    /// running gets it (`modes`), otherwise the one in `commands`.
+    /// running gets it (`modes`), then its owner (`command_owners`), otherwise
+    /// the one in `commands`. Full names (`shop.top`) reach each of them.
     pub command_alternates: HashMap<String, Vec<Command>>,
     pub events: HashMap<String, Vec<Target>>,
     pub listened_events: HashSet<String>,
@@ -354,6 +355,9 @@ pub struct Core {
     /// command name → permission node overriding the plugin's (configs/command_overrides.toml).
     pub command_overrides: HashMap<String, String>,
     pub overrides_file: csrs_util::fs::Watched,
+    /// command name → plugin that gets it when several have it (configs/commands.toml).
+    pub command_owners: HashMap<String, String>,
+    pub owners_file: csrs_util::fs::Watched,
     /// Plugin settings that are console variables (crate::settings), by plugin.
     pub settings: HashMap<String, crate::settings::PluginSettings>,
 }
@@ -452,6 +456,8 @@ impl Core {
             transmit_hooked: false,
             output_hooked: false,
             command_overrides: Default::default(),
+            command_owners: Default::default(),
+            owners_file: csrs_util::fs::Watched::new(PathBuf::new()),
             overrides_file: csrs_util::fs::Watched::new(PathBuf::new()),
             settings: Default::default(),
         }

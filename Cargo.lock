@@ -105,6 +105,7 @@ dependencies = [
  "csrs-build",
  "csrs-server",
  "libc",
+ "syn 2.0.119",
  "toml",
 ]
 

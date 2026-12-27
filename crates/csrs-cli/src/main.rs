@@ -25,7 +25,9 @@ const USAGE: &str = "csrs: build and test csrs plugins
 
 usage:
   csrs new <name> [--file]                      create a plugin (a folder; --file: one .rs file)
-  csrs check [path]                             check the manifest and the code
+  csrs check [path]                             check the manifest and the code; a folder of
+                                                plugins: each of them, and the command names
+                                                they share
   csrs test [path] [-- <cargo test args>]       run the plugin's tests against a fake server
   csrs build [path] [--strip] [--out <dir>] [--update]
                                                 build a compiled plugin to share (and write
@@ -203,7 +205,48 @@ fn new_in(base: &Path, args: &[String]) -> Result<(), String> {
 
 fn check(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args, &["sdk"]);
-    let p = plugin_at(a.positional.first())?;
+    let path = PathBuf::from(a.positional.first().map(String::as_str).unwrap_or("."));
+    let is_plugin = plugin::plugin_key(&path.canonicalize().unwrap_or(path.clone())).is_some_and(|k| plugin::source_kind(&path, &k).is_some());
+    if path.is_dir() && !is_plugin {
+        return check_folder(&path, &a);
+    }
+    check_plugin(plugin_at(a.positional.first())?, &a)
+}
+
+/// `csrs check plugins/`: every plugin in it, then the command names several have.
+fn check_folder(dir: &Path, a: &Args) -> Result<(), String> {
+    let mut found: Vec<_> = plugin::discover(dir).map_err(|e| format!("{}: {e}", dir.display()))?.into_iter().collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let (sources, prebuilt): (Vec<_>, Vec<_>) = found.into_iter().partition(|(_, (_, kind))| matches!(kind, SourceKind::Folder | SourceKind::SingleFile));
+    if sources.is_empty() {
+        return Err(format!("no plugin sources in {}", dir.display()));
+    }
+    let mut failed = Vec::new();
+    let mut commands = Vec::new();
+    for (key, (path, kind)) in sources {
+        commands.push((key.clone(), scan::commands(&path, kind)));
+        // The full path: it names the plugin's build folder, as `csrs check <plugin>` does.
+        let path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Err(e) = check_plugin(Plugin { key: key.clone(), path, kind }, a) {
+            println!("  error: {e}");
+            failed.push(key);
+        }
+    }
+    for (key, _) in &prebuilt {
+        println!("{key}: compiled, not checked");
+    }
+    let shared = scan::shared_commands(&commands);
+    for (name, keys) in &shared {
+        let full: Vec<String> = keys.iter().map(|k| format!("!{k}.{name}")).collect();
+        println!("shared command: !{name} is in {}; choose which gets it in configs/commands.toml ([owner] {name} = \"{}\"). Always reachable: {}", keys.join(", "), keys[0], full.join(", "));
+    }
+    if shared.is_empty() {
+        println!("no command names to settle");
+    }
+    if failed.is_empty() { Ok(()) } else { Err(format!("failed: {}", failed.join(", "))) }
+}
+
+fn check_plugin(p: Plugin, a: &Args) -> Result<(), String> {
     let text = plugin::plugin_manifest_text(&p.path, p.kind)?;
     let m = Manifest::parse(&p.key, &text).map_err(|e| format!("manifest: {e}"))?;
     println!("{} {}", p.key, if m.version.is_empty() { "(no version)" } else { &m.version });
@@ -235,7 +278,7 @@ fn check(args: &[String]) -> Result<(), String> {
     if m.declared {
         println!("  capabilities: {}", if m.capabilities.is_empty() { "none".into() } else { m.capabilities.join(", ") });
     }
-    let (manifest, _) = prepare(&p, &a, &Options { testing: true, ..Options::default() })?;
+    let (manifest, _) = prepare(&p, a, &Options { testing: true, ..Options::default() })?;
     let mut check = cargo("check", &manifest);
     check.args(["--all-targets", "--message-format=short"]);
     run_cargo(check, &[], &[])?;

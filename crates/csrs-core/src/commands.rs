@@ -18,6 +18,7 @@ use crate::state::{Command, Config, Core, paths, with_core};
 pub const BUILTINS: &[(&str, &str, &str, &str)] = &[
     ("plugins", "csrs.plugins", "list | info <name> | load <name> | unload <name> | reload [name] | errors [name] | release <name>", ""),
     ("perms", "csrs.perms", "user <target> info|check|set|unset|parent ... | group <name> ... | groups | tree [prefix] | reload | verbose on|off", ""),
+    ("run", "", "<plugin>.<command> [arguments]", "run a plugin's command by its full name (chat: !<plugin>.<command>)"),
     ("help", "", "", "list the commands you can use"),
     ("selftest", "csrs.selftest", "", "check gamedata, schema and engine access (run after CS2 updates)"),
     ("hud", "", "", "turn the on-screen UI (windows, status, toasts) off or on for you"),
@@ -83,8 +84,99 @@ pub fn load_overrides(core: &mut Core) {
     }
 }
 
+/// Loads `configs/commands.toml`: `[owner] top = "ranks"` says which plugin
+/// answers a command name that several have, while no game mode that has it runs.
+pub fn load_owners(core: &mut Core) {
+    let path = core.owners_file.path().to_path_buf();
+    crate::write_default(
+        &path,
+        "# Which plugin gets a command name several plugins have (a running game mode's\n# own command goes first). The others keep their full name: !<plugin>.<command>.\n# `cr_plugins list` shows the names that need a choice.\n[owner]\n# top = \"ranks\"\n",
+    );
+    core.owners_file.seen();
+    #[derive(serde::Deserialize, Default)]
+    struct File {
+        #[serde(default)]
+        owner: std::collections::HashMap<String, String>,
+    }
+    match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| toml::from_str::<File>(&t).map_err(|e| e.to_string())) {
+        Ok(f) => core.command_owners = f.owner.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect(),
+        Err(e) => crate::log::error(&format!("commands.toml: {e}")),
+    }
+}
+
+/// Every plugin's command called `name`: the one in `commands`, then the others.
+fn claimants<'a>(c: &'a Core, name: &str) -> impl Iterator<Item = &'a Command> + use<'a> {
+    c.commands.get(name).into_iter().chain(c.command_alternates.get(name).into_iter().flatten())
+}
+
+/// A typed command name: `top`, or with its plugin, `shop.top`. Returns the
+/// command's own name and the plugin asked for; `None` if there is no such command.
+fn find(c: &Core, typed: &str) -> Option<(String, Option<String>)> {
+    if c.commands.contains_key(typed) {
+        return Some((typed.to_string(), None));
+    }
+    let (plugin, name) = typed.split_once('.')?;
+    let cmd = claimants(c, name).find(|cmd| cmd.plugin.is_some() && cmd.plugin_key.eq_ignore_ascii_case(plugin))?;
+    Some((name.to_string(), Some(cmd.plugin_key.clone())))
+}
+
+/// Which of the plugins with one command name gets it: the one whose game mode
+/// is running, else the owner commands.toml names, else the first that isn't a
+/// game mode (ranks' `!top` before an idle mode's "GunGame is off"), else the first.
+fn choose<'a>(all: &'a [Command], owner: Option<&str>, active: impl Fn(&str) -> bool, mode: impl Fn(&str) -> bool) -> Option<&'a Command> {
+    all.iter()
+        .find(|c| active(&c.plugin_key))
+        .or_else(|| all.iter().find(|c| owner == Some(c.plugin_key.as_str())))
+        .or_else(|| all.iter().find(|c| !mode(&c.plugin_key)))
+        .or(all.first())
+}
+
+/// A command name that more than one plugin without a game mode has.
+#[derive(Debug, PartialEq)]
+pub struct Shared {
+    pub name: String,
+    /// Who gets the plain name.
+    pub winner: String,
+    /// The owner is set in commands.toml.
+    pub decided: bool,
+    /// Who is reached by full name only.
+    pub others: Vec<String>,
+}
+
+/// The names only the server's owner can settle, sorted. A name game modes
+/// share isn't one: the running mode gets it.
+pub fn shared_names(c: &Core) -> Vec<Shared> {
+    let mut out: Vec<Shared> = c
+        .command_alternates
+        .keys()
+        .filter_map(|name| {
+            let all: Vec<Command> = claimants(c, name).filter(|cmd| !crate::modes::is_mode(c, &cmd.plugin_key)).cloned().collect();
+            if all.len() < 2 {
+                return None;
+            }
+            let owner = c.command_owners.get(name).map(String::as_str);
+            let winner = choose(&all, owner, |_| false, |_| false)?.plugin_key.clone();
+            let others = all.iter().map(|cmd| cmd.plugin_key.clone()).filter(|k| *k != winner).collect();
+            Some(Shared { name: name.clone(), decided: owner == Some(winner.as_str()), winner, others })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// `shared_names` as the end of `cr_plugins list`.
+fn shared_report(c: &Core) -> String {
+    let mut out = String::new();
+    for s in shared_names(c) {
+        let full: Vec<String> = s.others.iter().map(|o| c.config.chat_command(&format!("{o}.{}", s.name))).collect();
+        let how = if s.decided { "" } else { "; choose in configs/commands.toml" };
+        out.push_str(&format!("\n  {} goes to {} (also: {}{how})", c.config.chat_command(&s.name), s.winner, full.join(", ")));
+    }
+    out
+}
+
 /// The node a plugin's command or action `name` requires: the override in
-/// configs/command_overrides.toml of `name`, else of another name of the same
+/// configs/command_overrides.toml of `<plugin>.<name>` or `name`, else of another name of the same
 /// handler (its aliases; the first by name), else `declared`. Every path that
 /// runs or lists a command or an action asks here.
 pub fn effective_permission(c: &Core, plugin_key: &str, name: &str, declared: &str) -> String {
@@ -92,7 +184,8 @@ pub fn effective_permission(c: &Core, plugin_key: &str, name: &str, declared: &s
         return declared.to_string();
     }
     let name = name.to_ascii_lowercase();
-    if let Some(node) = c.command_overrides.get(&name) {
+    let node_of = |n: &str| c.command_overrides.get(&format!("{}.{n}", plugin_key.to_ascii_lowercase())).or_else(|| c.command_overrides.get(n));
+    if let Some(node) = node_of(&name) {
         return node.clone();
     }
     let all = || c.commands.iter().chain(c.command_alternates.iter().flat_map(|(n, alts)| alts.iter().map(move |cmd| (n, cmd))));
@@ -102,14 +195,18 @@ pub fn effective_permission(c: &Core, plugin_key: &str, name: &str, declared: &s
     };
     let mut group: Vec<&String> = all().filter(|(_, cmd)| handler(cmd) == Some(func)).map(|(n, _)| n).collect();
     group.sort();
-    group.into_iter().find_map(|n| c.command_overrides.get(n)).cloned().unwrap_or_else(|| declared.to_string())
+    group.into_iter().find_map(|n| node_of(n)).cloned().unwrap_or_else(|| declared.to_string())
 }
 
-/// Every second: an edited command_overrides.toml applies.
+/// Every second: an edited command_overrides.toml or commands.toml applies.
 pub fn watch_overrides(core: &mut Core) {
     if core.config.auto_reload && core.overrides_file.changed() {
         load_overrides(core);
         crate::log::info("command_overrides.toml changed, reloaded");
+    }
+    if core.config.auto_reload && core.owners_file.changed() {
+        load_owners(core);
+        crate::log::info("commands.toml changed, reloaded");
     }
 }
 
@@ -214,7 +311,7 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
             });
             return true;
         }
-        if !with_core(|c| c.commands.contains_key(&chat.name)).unwrap_or(false) {
+        if !with_core(|c| find(c, &chat.name).is_some()).unwrap_or(false) {
             return false;
         }
         // Whether the chat line is hidden is decided now; the command runs next frame.
@@ -225,7 +322,7 @@ pub fn on_dispatch(slot: i32, argv: &[String], arg_string: &str) -> bool {
 
     let name = with_core(|c| first.strip_prefix(&c.config.command_prefix).map(str::to_string)).flatten();
     let Some(name) = name else { return false };
-    if !with_core(|c| c.commands.contains_key(&name)).unwrap_or(false) {
+    if !with_core(|c| find(c, &name).is_some()).unwrap_or(false) {
         return false;
     }
     let mut tokens = argv.to_vec();
@@ -246,7 +343,7 @@ pub fn run_line(slot: i32, line: &str) {
     let argv = tokenize(line);
     let Some(first) = argv.first() else { return };
     let name = first.to_ascii_lowercase();
-    if !with_core(|c| c.commands.contains_key(&name)).unwrap_or(false) {
+    if !with_core(|c| find(c, &name).is_some()).unwrap_or(false) {
         return;
     }
     let rest = line.trim_start().get(first.len()..).unwrap_or("").trim_start().to_string();
@@ -256,19 +353,27 @@ pub fn run_line(slot: i32, line: &str) {
 }
 
 fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool, silent: bool) {
-    // A name several plugins have: the one whose game mode is running.
-    let Some((primary, alternates)) = with_core(|c| c.commands.get(name).map(|p| (p.clone(), c.command_alternates.get(name).cloned().unwrap_or_default()))).flatten() else {
-        return;
-    };
-    // Without a running mode, a plugin that isn't a mode (ranks' `!top`) goes
-    // before an idle mode's ("GunGame is off").
-    let chosen = if alternates.is_empty() {
-        primary
+    // The plugins that have it: all of them, or the one a full name asks for.
+    let found = with_core(|c| {
+        let (bare, plugin) = find(c, name)?;
+        let all: Vec<Command> = claimants(c, &bare).filter(|cmd| plugin.as_ref().is_none_or(|p| *p == cmd.plugin_key)).cloned().collect();
+        let owner = c.command_owners.get(&bare).cloned();
+        Some((bare, all, owner))
+    });
+    let Some((bare, all, owner)) = found.flatten() else { return };
+    let chosen = if let [only] = all.as_slice() {
+        only.clone()
     } else {
-        let all: Vec<Command> = std::iter::once(primary.clone()).chain(alternates).collect();
-        let is_mode = |c: &Command| with_core(|core| crate::modes::is_mode(core, &c.plugin_key)).unwrap_or(false);
-        all.iter().find(|c| crate::modes::is_active(&c.plugin_key)).or_else(|| all.iter().find(|c| !is_mode(c))).cloned().unwrap_or(primary)
+        let is_mode = |key: &str| with_core(|core| crate::modes::is_mode(core, key)).unwrap_or(false);
+        let Some(cmd) = choose(&all, owner.as_deref(), crate::modes::is_active, is_mode) else { return };
+        cmd.clone()
     };
+    // The plugin sees its command's own name, however it was typed.
+    let mut own_argv = argv.to_vec();
+    if let Some(first) = own_argv.first_mut() {
+        first.clone_from(&bare);
+    }
+    let (name, argv) = (bare.as_str(), own_argv.as_slice());
     let Some((cmd, allowed)) = with_core(|c| {
         let mut cmd = chosen;
         cmd.permission = effective_permission(c, &cmd.plugin_key, name, &cmd.permission);
@@ -286,6 +391,17 @@ fn run(slot: i32, name: &str, argv: &[String], arg_string: &str, from_chat: bool
         None if MENU_KEYS.contains(&name) => {
             if let Ok(n) = name.parse::<u32>() {
                 crate::menus::select(slot, n);
+            }
+        }
+        // `cr_run shop.top 5`: the console's way to a full name.
+        None if name == "run" => {
+            let typed = argv.get(1).map(|a| a.to_ascii_lowercase()).filter(|a| a.contains('.') && with_core(|c| find(c, a).is_some()).unwrap_or(false));
+            match typed {
+                Some(full) => {
+                    let rest = arg_string.trim_start().split_once(char::is_whitespace).map_or("", |(_, r)| r.trim_start());
+                    run(slot, &full, &argv[1..], rest, from_chat, silent);
+                }
+                None => reply(slot, from_chat, &format!("[csrs] usage: run {}", usage_of("run"))),
             }
         }
         None => builtin(slot, name, &argv[1..], from_chat),
@@ -433,6 +549,15 @@ fn cmd_help(slot: i32) -> String {
             let desc = if cmd.description.is_empty() { &cmd.usage } else { &cmd.description };
             out.push_str(&format!("\n  {n} [{}] {desc}", cmd.plugin_key));
         }
+        // Commands behind another plugin's of the same name: by their full name.
+        for s in shared_names(c) {
+            for cmd in claimants(c, &s.name).filter(|cmd| s.others.contains(&cmd.plugin_key)) {
+                if c.has_permission(slot, &effective_permission(c, &cmd.plugin_key, &s.name, &cmd.permission)) {
+                    let desc = if cmd.description.is_empty() { &cmd.usage } else { &cmd.description };
+                    out.push_str(&format!("\n  {}.{} [{}] {desc}", cmd.plugin_key, s.name, cmd.plugin_key));
+                }
+            }
+        }
         out
     })
     .unwrap_or_default()
@@ -456,6 +581,7 @@ fn cmd_plugins(args: &[String]) -> String {
                     out.push_str(&format!("\n  {:<16} ({})", "", p.reason));
                 }
             }
+            out.push_str(&shared_report(c));
             let mapped = plugins::mapped_plugin_libraries(&paths().loaded());
             out.push_str(&format!("\n  plugin libraries mapped in memory: {mapped}"));
             out
@@ -841,5 +967,43 @@ mod tests {
         assert_eq!(effective_permission(&c, "rtv", "rtv", "rtv.use"), "vip.rtv");
         assert_eq!(effective_permission(&c, "other", "rtv", "other.rtv"), "other.rtv", "another plugin's handler of that name isn't in the group");
         assert_eq!(effective_permission(&c, "rtv", "unknown", "x.y"), "x.y");
+
+        // A full name overrides that plugin's command only.
+        c.command_overrides.clear();
+        c.command_overrides.insert("other.rtv".into(), "vip.other".into());
+        assert_eq!(effective_permission(&c, "other", "rtv", "other.rtv"), "vip.other");
+        assert_eq!(effective_permission(&c, "rtv", "rtv", "rtv.use"), "rtv.use");
+    }
+
+    /// Two plugins with `top`: each is reached by its full name, and the
+    /// owner in commands.toml gets the plain one unless a mode is running.
+    #[test]
+    fn a_shared_name_has_an_owner_and_full_names() {
+        let mut c = Core::for_tests();
+        c.commands.insert("top".into(), plugin_command("ranks", rtv_handler, ""));
+        c.command_alternates.insert("top".into(), vec![plugin_command("shop", other_handler, ""), plugin_command("gungame", other_handler, "")]);
+        c.commands.insert("help".into(), Command::host("", "", "", std::ptr::null_mut()));
+        let (ranks, shop) = (Some("ranks".to_string()), Some("shop".to_string()));
+        assert_eq!(find(&c, "top"), Some(("top".into(), None)));
+        assert_eq!(find(&c, "ranks.top"), Some(("top".into(), ranks)));
+        assert_eq!(find(&c, "shop.top"), Some(("top".into(), shop)));
+        for unknown in ["shop.buy", "nobody.top", "csrs.help", "shop.", ".top", "stop"] {
+            assert_eq!(find(&c, unknown), None, "{unknown}");
+        }
+
+        let all: Vec<Command> = claimants(&c, "top").cloned().collect();
+        let who = |owner: Option<&str>, active: &str, mode: &str| choose(&all, owner, |k| k == active, |k| k == mode).unwrap().plugin_key.clone();
+        assert_eq!(who(None, "", "gungame"), "ranks", "the first loaded, as before");
+        assert_eq!(who(None, "", "ranks"), "shop", "an idle mode goes last");
+        assert_eq!(who(Some("shop"), "", "gungame"), "shop");
+        assert_eq!(who(Some("shop"), "gungame", "gungame"), "gungame", "the running mode first");
+        assert_eq!(who(Some("gone"), "", "gungame"), "ranks", "an owner that isn't loaded changes nothing");
+
+        let shared = shared_names(&c);
+        assert_eq!((shared[0].winner.as_str(), shared[0].decided), ("ranks", false));
+        c.command_owners.insert("top".into(), "shop".into());
+        let shared = shared_names(&c);
+        assert_eq!((shared[0].winner.as_str(), shared[0].decided), ("shop", true));
+        assert_eq!(shared[0].others, ["ranks", "gungame"]);
     }
 }

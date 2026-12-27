@@ -74,7 +74,7 @@ quarantined plugins).
   packages/metamod/, packages/multiaddonmanager/
   instances/main/               everything that is yours (back this up)
     plugins/                    the plugins (folders, .rs files, .so files)
-    configs/                    core.toml, permissions.toml, menu.toml, command_overrides.toml, lang/
+    configs/                    core.toml, permissions.toml, menu.toml, command_overrides.toml, commands.toml, lang/
     data/                       stores of single-file plugins
     cfg/                        server.cfg (runs at every map start), map cfgs
     cache/                      plugin builds, prepared gamedata
@@ -468,7 +468,26 @@ cr_perms groups | tree [prefix] | reload | verbose on|off
 needs (`[commands] kick = "admin.kick.senior"`, `""` = everyone). An override
 of a command's name or of one of its aliases applies to all of them and to the
 action behind it wherever it runs or is listed: chat, console, the menu, UI
-forms and `help`.
+forms and `help`. `"shop.top" = "vip.top"` changes one plugin's command of
+that name only.
+
+### Commands several plugins have
+
+Every plugin command also has a full name that always reaches it:
+`!shop.top` in chat, `cr_run shop.top` in the console. The plain name (`!top`)
+goes to the plugin whose game mode is running, then to the one
+`instances/main/configs/commands.toml` names, otherwise to the first one
+loaded that isn't a game mode:
+
+```toml
+[owner]
+top = "ranks"        # !top is ranks'; the shop's stays at !shop.top
+```
+
+An edit applies within a second. `cr_plugins list` shows the names more than
+one plugin has and who gets them, the log warns when such a plugin loads with
+no choice made, and `csrs check <plugins folder>` finds them before you
+install anything.
 
 ## Plugin settings
 

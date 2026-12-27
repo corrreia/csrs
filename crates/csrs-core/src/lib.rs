@@ -74,7 +74,7 @@ const DEFAULT_CORE: &str = r#"# csrs core settings (in game). The server itself 
 command_prefix = "cr_"        # console commands: cr_<name>
 chat_trigger = "!"            # public chat commands: !name
 silent_chat_trigger = "/"     # hidden chat commands: /name
-auto_reload = true            # reload permissions.toml / command_overrides.toml when they change
+auto_reload = true            # reload permissions.toml / command_overrides.toml / commands.toml when they change
 server_name = "main"          # value of the `server` permission context
 verbose_permissions = false
 
@@ -205,11 +205,14 @@ fn init(late: bool) {
         transmit_hooked: false,
         output_hooked: false,
         command_overrides: Default::default(),
+        command_owners: Default::default(),
+        owners_file: csrs_util::fs::Watched::new(paths.core_config(csrs_ipc::layout::COMMANDS)),
         overrides_file: csrs_util::fs::Watched::new(paths.core_config(csrs_ipc::layout::COMMAND_OVERRIDES)),
         settings: Default::default(),
     };
     commands::register_builtins(&mut core);
     commands::load_overrides(&mut core);
+    commands::load_owners(&mut core);
     // Before autoexec.cfg / server.cfg run: they may set plugin settings.
     settings::preload(&mut core);
     if late {
@@ -323,7 +326,7 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
         }
         if do_scan {
             poll_authorized();
-            // Edited files: permissions.toml, command_overrides.toml, menu.toml.
+            // Edited files: permissions.toml, command_overrides.toml, commands.toml, menu.toml.
             with_core(|c| {
                 perms::watch(c);
                 commands::watch_overrides(c);

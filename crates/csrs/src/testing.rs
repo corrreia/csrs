@@ -427,6 +427,9 @@ impl TestServer {
                 Err(e) => log_line(&format!("error: command listener '{name}': {e}")),
             }
         }
+        // Its full name (`!shop.top`) reaches it too.
+        let key = self.key().to_ascii_lowercase();
+        let name = name.strip_prefix(&key).and_then(|n| n.strip_prefix('.')).map_or(name.clone(), str::to_string);
         let Some(h) = handlers().find(|h| h.kind == HandlerKind::Command && h.name.eq_ignore_ascii_case(&name)) else {
             self.drain_posts();
             if listened {
@@ -2041,6 +2044,16 @@ mod host_tests {
     }
 
     /// As in the core: pre-hooks of the event's name, then the wildcard ones.
+    #[test]
+    fn a_full_name_reaches_the_command() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        t.op(p);
+        let full = format!("!{}.secret now", t.key());
+        assert_eq!(t.chat(p, &full), ["the secret"]);
+        assert_eq!(t.chat(p, "!nobody.secret now"), ["unknown command 'nobody.secret'"]);
+    }
+
     #[test]
     fn named_pre_hooks_run_before_wildcard_ones() {
         let t = TestServer::start();
