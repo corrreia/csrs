@@ -10,6 +10,7 @@ name = "csrs"
 path = "src/main.rs"
 
 [dependencies]
+syn = { version = "2", features = ["full"] }
 # scan.rs: the capability names of the SDK's gated calls.
 csrs-abi = { path = "../csrs-abi" }
 csrs-build = { path = "../csrs-build" }

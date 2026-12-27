@@ -15,6 +15,7 @@ csrs new retakes            # a plugin folder from the template (Cargo.toml + ma
                             # plugin.rs with two actions and tests, lang/en.toml, lang/pt.toml)
 csrs new retakes --file     # the same as one retakes.rs
 csrs check retakes          # manifest, capabilities the code seems to need, compiles
+csrs check plugins          # every plugin in a folder, and the command names they share
 csrs test retakes           # the plugin's tests against a fake server
 csrs build retakes --strip  # dist/retakes/ (retakes.so + lang/...), ready for plugins/
 ```
@@ -685,7 +686,10 @@ tile there. That keeps it small however many plugins are loaded.
   (starting would be refused).
 - **Commands a mode shares with others.** Several plugins may have the same
   command name (`!r` in kz and surf, `!guns` in deathmatch and retakes): it
-  goes to the plugin whose mode is running, otherwise to the first one loaded.
+  goes to the plugin whose mode is running, otherwise to the
+  plugin the server's owner chose in `configs/commands.toml`, otherwise to the
+  first one loaded. Each also answers to its full name (`!surf.r`,
+  `cr_run surf.r`), so a name another plugin has is never lost.
   So mode plugins use the short names players know.
 
 ```rust

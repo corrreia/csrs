@@ -830,9 +830,16 @@ fn register(core: &mut Core, plugin: &Plugin) -> Vec<String> {
                         warnings.push(format!("plugin '{}' command '{name}' is a csrs command; skipped", plugin.key));
                         continue;
                     }
-                    // Shared names (`!r` in kz and surf): the plugin whose game mode is running gets it.
-                    let note = format!("plugin '{}' shares the command '{name}' with plugin '{}': the one whose game mode is running gets it", plugin.key, existing.plugin_key);
-                    crate::log::info(&note);
+                    // Shared names: the plugin whose game mode is running gets it (`!r` in kz and
+                    // surf), then the owner in commands.toml.
+                    let other = existing.plugin_key.clone();
+                    let mode = plugin.handlers.iter().any(|h| h.kind == HandlerKind::Export && h.name == csrs_abi::MODE_ACTIVE_EXPORT);
+                    let shared = format!("plugin '{}' shares the command '{name}' with plugin '{other}'", plugin.key);
+                    if mode || crate::modes::is_mode(core, &other) {
+                        crate::log::info(&format!("{shared}: the one whose game mode is running gets it"));
+                    } else if !core.command_owners.contains_key(&name) {
+                        crate::log::warn(&format!("{shared}: choose which gets it in configs/commands.toml ([owner] {name} = \"...\"); both answer to their full names ({}.{name}, {other}.{name})", plugin.key));
+                    }
                     core.command_alternates.entry(name).or_default().push(h.command(plugin, std::ptr::null_mut()));
                     continue;
                 }
