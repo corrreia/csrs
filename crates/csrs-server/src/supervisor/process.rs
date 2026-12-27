@@ -55,6 +55,9 @@ pub(super) struct GameInfo {
     pub started_unix: u64,
     pub start: StartInfo,
     pub map: String,
+    /// Unix time the map started (0: not known, a supervisor before this one didn't say).
+    #[serde(default)]
+    pub map_since: u64,
     pub vanilla: bool,
     pub safe_mode: bool,
     /// What the core said when it linked.
@@ -81,6 +84,8 @@ pub(super) struct Proc {
     pub phase: Phase,
     pub humans: u32,
     pub bots: u32,
+    /// No human on since then.
+    pub empty_since: Option<Instant>,
     pub not_loaded: bool,
     pub hung: Option<Instant>,
     pub stopping: Option<Stopping>,
@@ -91,7 +96,7 @@ pub(super) struct Proc {
 impl Proc {
     pub fn new(game: GameInfo, input: File, started: Instant, beat: Option<BeatPage>, phase: Phase) -> Proc {
         let frame = beat.as_ref().map(|b| b.beat().snapshot().frame).unwrap_or(0);
-        Proc { game, input, started, beat, last_frame: frame, last_change: Instant::now(), phase, humans: 0, bots: 0, not_loaded: false, hung: None, stopping: None, frame_ms: None, frames_window: (frame, Instant::now()) }
+        Proc { game, input, started, beat, last_frame: frame, last_change: Instant::now(), phase, humans: 0, bots: 0, empty_since: None, not_loaded: false, hung: None, stopping: None, frame_ms: None, frames_window: (frame, Instant::now()) }
     }
 }
 
@@ -238,7 +243,7 @@ impl Sup {
         if vanilla {
             self.event(kind::SERVER_STARTED, &ev::ServerStarted { map: map.clone(), reason: reason.name().into(), vanilla: true, start: None });
         }
-        let game = GameInfo { pid, started_unix: unix_now(), start, map, vanilla, safe_mode, hello: None, ready: false, plugins: Vec::new() };
+        let game = GameInfo { pid, started_unix: unix_now(), start, map, map_since: unix_now(), vanilla, safe_mode, hello: None, ready: false, plugins: Vec::new() };
         self.run = Run::Running(Box::new(Proc::new(game, spawned.input, Instant::now(), beat, Phase::Loading)));
     }
 

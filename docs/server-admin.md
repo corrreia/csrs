@@ -109,7 +109,7 @@ are noted by `csrs server check` and in the log.
 | Section | Keys (default) |
 |---|---|
 | `[paths]` | `game` (`"cs2"`), `packages`, `instances`, `steamcmd`, `secrets`, `run`: relative to the home, or absolute (`game` can point at an existing install) |
-| `[server]` | `name` (`"main"`: the instance, and the `server` permission context), `ip` (`"0.0.0.0"`), `port` (27015), `maxplayers` (16), `map` (`"de_dust2"`: the first start), `restore_map` (true: after a restart, the map that was running), `args` (`[]`: anything else for the command line), `gslt` (`"gslt"`: file in secrets/ with the Game Server Login Token), `web_api_key` (`"webapi"`: file in secrets/, `-authkey` for workshop maps), `env` (`{}`), `no_hibernation` (true: `sv_hibernate_when_empty 0`), `round_backups` (true: `-allow_round_backup_files`, which CS2 needs since 2026-10-14 to write the round backups match's `!restore` uses) |
+| `[server]` | `name` (`"main"`: the instance, and the `server` permission context), `ip` (`"0.0.0.0"`), `port` (27015), `maxplayers` (16), `map` (`"de_dust2"`: the first start), `restore_map` (true: after a restart, the map that was running), `args` (`[]`: anything else for the command line), `gslt` (`"gslt"`: file in secrets/ with the Game Server Login Token), `web_api_key` (`"webapi"`: file in secrets/, `-authkey` for workshop maps), `env` (`{}`), `no_hibernation` (true: `sv_hibernate_when_empty 0`), `reload_empty_map` (`"2h"`: while empty, load the map again once it has run this long, below), `round_backups` (true: `-allow_round_backup_files`, which CS2 needs since 2026-10-14 to write the round backups match's `!restore` uses) |
 | `[addons]` | `client` (`["3810441827"]`, the csrs UI addon: workshop items every player downloads), `server` (`[]`: items the server mounts), `extra` (more lines for MultiAddonManager's cfg) |
 | `[watchdog]` | `startup` (`"3m"`: csrs must connect within this), `hang` (`"15s"`: no frame for this long = hung), `map_change` (`"5m"`: the limit while a map loads), `stop_grace` (`"30s"`: after `quit`, before SIGTERM), `backoff` (`["5s", "15s", "1m", "5m"]`: waits between restarts after crashes), `hang_dump` (`"auto"`: gdb if installed, then the crash handler; `"gdb"`, `"signal"`, `"off"`) |
 | `[crashes]` | `quarantine` (`{ enabled = true, crashes = 2, of_last = 3, within = "1h", new_for = "1d" }`), `rollback_after_upgrade` (`"1h"`), `safe_mode` (`{ enabled = true, crashes = 3, within = "10m" }`), `vanilla_fallback` (true), `reset_after` (`"1h"`), `keep_reports` (50: crash reports and hang dumps kept, and crashes in the history) |
@@ -158,6 +158,14 @@ the shell. A hold older than `max_hold` expires.
 Before stopping, the game gets a last word: plugins run `#[on_server_stopping]`,
 stores are flushed, then `quit`; after `stop_grace` SIGTERM, 10 s later
 SIGKILL. The server comes back on the map that was running (`restore_map`).
+
+**Old maps**: the game's clock starts at 0 with the map and gets coarser the
+longer it runs; on a map that had been running for 12 hours, animations looked
+slow until it was loaded again. So when nobody has been on for 5 minutes, nothing
+holds restarts and the map has run for `[server] reload_empty_map` (2 h), the
+supervisor loads it again (`changelevel`, the server doesn't restart). It
+doesn't happen on Workshop maps, which can't be loaded by name, or while the
+server hibernates.
 
 ## CS2 updates
 
