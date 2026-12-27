@@ -263,7 +263,8 @@ pub struct Pager {
 }
 
 /// A column of the window's board: a heading, up to [`COLUMN_ITEMS`] picture
-/// buttons and a line at the bottom (a loadout per round type, say).
+/// buttons and a line at the bottom. Drawn for plugins built when the SDK had
+/// it; now a board is rows of [`Block`]s (as the guns menu's loadout).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Column {

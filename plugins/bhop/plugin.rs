@@ -96,7 +96,7 @@ fn set_session(ctx: &Ctx, s: &Session) {
     for c in s.commands() {
         ctx.server_command(c);
     }
-    ui::redraw_all(ctx);
+    ui::BhopScreen::redraw_all(ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -141,7 +141,7 @@ fn leave(ctx: &Ctx) -> bool {
     ctx.kv().remove(K_SESSION);
     let cfg = config::get(ctx);
     csrs::cfgfile::exec(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
-    ui::close_all(ctx);
+    ui::BhopScreen::close_all(ctx);
     if !cfg.speedometer_outside_mode {
         for p in ctx.players().filter(|p| !p.is_bot()) {
             speedo::forget(p);
@@ -333,7 +333,7 @@ fn bhopmenu(ctx: &mut Ctx) -> Result<String> {
     if !ui::has_kit(ctx, p) {
         return Ok(ctx.tr("msg_help", &[]));
     }
-    ui::open(ctx, p);
+    ui::BhopScreen::toggle(ctx, p);
     Ok(String::new())
 }
 

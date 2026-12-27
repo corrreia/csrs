@@ -44,6 +44,7 @@ pub mod respawn;
 pub mod modes;
 pub mod pawns;
 pub mod schema;
+pub mod screen;
 pub mod server;
 pub mod side;
 pub mod spawns;
@@ -78,11 +79,12 @@ use serde::de::DeserializeOwned;
 pub use csrs_macros::{
     action, command, command_listener, entity_output, event, event_pre, export, handler, menu_entries, view, on_entity_created, on_entity_deleted, on_entity_spawned,
     on_check_transmit, on_client_usermessage, on_hud_click, on_load, on_map_end, on_map_start, on_player_authorized, on_player_connect, on_player_disconnect, on_take_damage,
-    on_tick, on_unload, Config, on_config_change, on_notice_cancelled, on_restart_notice, on_server_stopping,
+    on_tick, on_unload, screen, Config, on_config_change, on_notice_cancelled, on_restart_notice, on_server_stopping,
 };
 pub use config::Config;
 pub use files::Files;
 pub use menu::{Menu, MenuStyle};
+pub use screen::Screen;
 /// Plugin manifests: capabilities, dependencies, `PluginStatus` (see `Ctx::plugins`).
 pub use csrs_abi::manifest;
 pub use entity::{Controller, Entity, Pawn, Vector};
@@ -94,9 +96,10 @@ pub mod prelude {
         Args, Caller, ClientMessage, Config, Files, on_config_change, on_hud_click, CmdResult, ConVarKind, Listen, Transmit, Visibility, on_check_transmit, on_client_usermessage, trace, Ctx, Damage, Error, Event, GameEvent, HookResult, Kv, Menu, MenuStyle, Output, Player,
         PlayerData, Result, TimerId, action, colors, command, command_listener, entity_output, event, event_pre, events, export, handler, menu_entries, view,
         on_entity_created, on_entity_deleted, on_entity_spawned, on_load, on_map_end, on_map_start, on_player_authorized,
-        on_player_connect, on_player_disconnect, on_take_damage, on_tick, on_unload, permissions, plugin, schema,
+        on_player_connect, on_player_disconnect, on_take_damage, on_tick, on_unload, permissions, plugin, schema, screen,
         on_notice_cancelled, on_restart_notice, on_server_stopping,
     };
+    pub use crate::screen::{Next, Screen};
     pub use crate::server::{NoticeCancelled, RestartNotice, StartInfo, StartReason, When};
     pub use crate::entity::{Controller, Entity, Pawn, Team, Vector};
     pub use crate::hud::{Hud, HudClick};

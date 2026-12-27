@@ -9,7 +9,7 @@
 //! the two that need input or a confirmation (save / delete a lineup) start the
 //! generated flow with `ui::run_action`.
 //!
-//! Stateless: each player's view (tab, page, filter) lives in their player data;
+//! Stateless: each player's view (tab, page, filter) is in their [`PracticeScreen`];
 //! the HUD is redrawn from the game state on every click and once a second.
 
 use csrs::action::Outcome;
@@ -24,7 +24,6 @@ use crate::{extras, history, nades, tools, util};
 
 /// Lineups/throws per page (the kit shows up to 10 rows).
 pub const ROWS: usize = 10;
-const K_VIEW: &str = "window_view";
 const K_TICK: &str = "redraw_timer";
 
 const FILTERS: [(&str, Option<GrenadeKind>); 6] = [
@@ -62,44 +61,63 @@ impl Tab {
             Tab::Bots => "ui_tab_bots",
         }
     }
-
-    fn parse(s: &str) -> Option<Tab> {
-        Some(match s {
-            "nades" => Tab::Nades,
-            "throws" => Tab::Throws,
-            "tools" => Tab::Tools,
-            "bots" => Tab::Bots,
-            _ => return None,
-        })
-    }
 }
 
-/// One player's window state.
+/// The practice window. A dry run is played without it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct View {
-    pub open: bool,
+pub struct PracticeScreen {
     pub tab: Tab,
     pub page: usize,
     pub filter: Option<GrenadeKind>,
 }
 
-fn view(p: Player) -> View {
-    p.data().get(K_VIEW).unwrap_or_default()
-}
-
-fn save_view(p: Player, v: &View) {
-    let _ = p.data().set(K_VIEW, v);
-}
-
-/// What a click does (the payload of `practice_ui`).
+/// What a click in the window does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum UiAct {
+pub enum Click {
     Tab(Tab),
     Filter(Option<GrenadeKind>),
     Page(usize),
     /// Run one of the plugin's actions with these arguments ([`run_here`]).
     Run(String, Vec<String>),
-    Closed,
+}
+
+#[screen(permission = "practice.use", when = "shown")]
+impl Screen for PracticeScreen {
+    type Click = Click;
+
+    fn draw(&mut self, ctx: &Ctx, p: Player) -> Window {
+        window(ctx, p, self, &history::history(ctx, p))
+    }
+
+    fn click(&mut self, ctx: &mut Ctx, p: Player, a: Click) -> Next {
+        match a {
+            Click::Tab(tab) => {
+                self.tab = tab;
+                self.page = 0;
+            }
+            Click::Filter(f) => {
+                self.filter = f;
+                self.page = 0;
+            }
+            Click::Page(n) => self.page = n,
+            Click::Run(name, args) => {
+                let out = run_here(ctx, &name, &args);
+                if !out.message().is_empty() {
+                    let tone = if out.is_ok() { Tone::Good } else { Tone::Bad };
+                    Toast::new(csrs::action::title(ctx, p, &name)).text(colors::strip(out.message())).tone(tone).show(p);
+                }
+                render(ctx, p);
+                // Some effects show up a frame later (team changes, entities): redraw again then.
+                if let Err(e) = ctx.schedule_in(Duration::from_millis(200), "redraw_player", &p.slot) {
+                    warn!("practice: redrawing the window: {}", e.message());
+                }
+                if out.is_ok() && CLOSING.contains(&name.as_str()) {
+                    return Next::Close;
+                }
+            }
+        }
+        Next::Redraw
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -139,13 +157,9 @@ pub fn toggle_action(key: &str, on: bool) -> String {
 // Drawing
 // ---------------------------------------------------------------------------
 
-fn click(a: UiAct) -> ui::Action {
-    act("window_click", &a)
-}
-
 /// A click that runs action `name` in place.
 fn run(name: &str, args: &[&str]) -> ui::Action {
-    click(UiAct::Run(name.to_string(), args.iter().map(|a| a.to_string()).collect()))
+    PracticeScreen::act(Click::Run(name.to_string(), args.iter().map(|a| a.to_string()).collect()))
 }
 
 fn shown(ctx: &Ctx) -> bool {
@@ -157,56 +171,18 @@ pub fn render(ctx: &Ctx, p: Player) {
     if !ui::enabled(p) {
         return;
     }
-    draw(ctx, p, false);
+    match status(ctx, p).filter(|_| shown(ctx) && util::config(ctx).ui_status) {
+        Some(s) => s.show(p),
+        None => ui::clear_status(p),
+    };
+    PracticeScreen::redraw(ctx, p);
 }
 
-/// Draws the HUD; `opening` shows the window even if it isn't on screen yet.
-fn draw(ctx: &Ctx, p: Player, opening: bool) {
-    let mut v = view(p);
-    if !shown(ctx) {
-        ui::clear_status(p);
-        if v.open {
-            v.open = false;
-            save_view(p, &v);
-            ui::close(p);
-        }
-        return;
-    }
-    let h = history::history(ctx, p);
-    match status(ctx, p).filter(|_| util::config(ctx).ui_status) {
-        Some(s) => {
-            s.show(p);
-        }
-        None => {
-            ui::clear_status(p);
-        }
-    }
-    if !v.open {
-        return;
-    }
-    if !opening && !ui::is_open(p) {
-        // Another window (the hub, a generated form) took its place: don't draw over it.
-        v.open = false;
-        save_view(p, &v);
-        return;
-    }
-    let w = window(ctx, p, &mut v, &h);
-    save_view(p, &v);
-    w.show(p);
-}
-
-/// Opens the window on `tab` (or the last one).
-fn open(ctx: &Ctx, p: Player, tab: Option<Tab>) {
-    // First: starting the redraw timer redraws everyone (which drops windows not on screen).
+/// Opens the window where the player left it.
+fn open(ctx: &Ctx, p: Player) {
+    // The redraw timer isn't running if the window was switched on in the settings after the mode started.
     start(ctx);
-    let mut v = view(p);
-    v.open = true;
-    if let Some(tab) = tab {
-        v.tab = tab;
-        v.page = 0;
-    }
-    save_view(p, &v);
-    draw(ctx, p, true);
+    PracticeScreen::open(ctx, p);
 }
 
 /// The strip at the top of the screen. It only exists while it has something
@@ -221,16 +197,15 @@ fn status(ctx: &Ctx, p: Player) -> Option<Status> {
     Some(Status::new().accent(Accent::Teal).segment(flags.join(" · "), Some(Tone::Warn)).segment(watch, Some(Tone::Info)))
 }
 
-fn window(ctx: &Ctx, p: Player, v: &mut View, h: &history::History) -> Window {
+fn window(ctx: &Ctx, p: Player, v: &mut PracticeScreen, h: &history::History) -> Window {
     let map = ctx.map_name();
     let lineups = nades::load_all(ctx, &map);
     let mut w = Window::new(ctx.t(Some(p), "ui_title", &[]))
         .subtitle(ctx.t(Some(p), "ui_subtitle", &[("map", &map), ("lineups", &lineups.len().to_string()), ("throws", &h.throws.len().to_string())]))
         .accent(Accent::Teal)
-        .position(Position::Right)
-        .on_close(click(UiAct::Closed));
+        .position(Position::Right);
     for tab in Tab::ALL {
-        w = w.tab(ctx.t(Some(p), tab.key(), &[]), tab == v.tab, click(UiAct::Tab(tab)));
+        w = w.tab(ctx.t(Some(p), tab.key(), &[]), tab == v.tab, PracticeScreen::act(Click::Tab(tab)));
     }
     match v.tab {
         Tab::Nades => nades_page(ctx, p, w, v, &lineups),
@@ -268,9 +243,9 @@ fn cells(ctx: &Ctx, p: Player, keys: &[&str]) -> Vec<Cell> {
         .collect()
 }
 
-fn nades_page(ctx: &Ctx, p: Player, mut w: Window, v: &mut View, all: &[Lineup]) -> Window {
+fn nades_page(ctx: &Ctx, p: Player, mut w: Window, v: &mut PracticeScreen, all: &[Lineup]) -> Window {
     for (key, kind) in FILTERS {
-        w = w.chip(ctx.t(Some(p), key, &[]), kind == v.filter, click(UiAct::Filter(kind)));
+        w = w.chip(ctx.t(Some(p), key, &[]), kind == v.filter, PracticeScreen::act(Click::Filter(kind)));
     }
     let list = filtered(all, v.filter);
     let (rows, page, pages) = ui::page(&list, v.page, ROWS);
@@ -300,9 +275,8 @@ fn nades_page(ctx: &Ctx, p: Player, mut w: Window, v: &mut View, all: &[Lineup])
     }
     // Asks for the name (and notes) on the generated page.
     w = w.grid("", [Cell::new(csrs::action::title(ctx, p, "savenade")).on_click(ui::run_action("savenade", &[]))]);
-    let prev = (page > 0).then(|| click(UiAct::Page(page - 1)));
-    let next = (page + 1 < pages).then(|| click(UiAct::Page(page + 1)));
-    w.pager(format!("{} / {pages}", page + 1), prev, next).footer(ctx.t(Some(p), "ui_nades_hint", &[]))
+    let to = |n: usize| PracticeScreen::act(Click::Page(n));
+    w.pager(format!("{} / {pages}", page + 1), (page > 0).then(|| to(page - 1)), (page + 1 < pages).then(|| to(page + 1))).footer(ctx.t(Some(p), "ui_nades_hint", &[]))
 }
 
 fn throws_page(ctx: &Ctx, p: Player, mut w: Window, h: &history::History) -> Window {
@@ -383,11 +357,8 @@ pub fn stop(ctx: &Ctx) {
     ctx.cancel_kept_timer(K_TICK);
     for p in ctx.players().filter(|p| !p.is_bot()) {
         ui::clear_status(p);
-        ui::close(p);
-        let mut v = view(p);
-        v.open = false;
-        save_view(p, &v);
     }
+    PracticeScreen::close_all(ctx);
 }
 
 #[handler]
@@ -406,7 +377,6 @@ fn redraw_player(ctx: &mut Ctx, slot: i32) {
 
 #[on_player_connect]
 fn ui_player_connect(ctx: &mut Ctx, p: Player) -> Result<()> {
-    p.data().set(K_VIEW, &View::default())?;
     // The client may apply the layout after its first state arrives: draw again shortly.
     ctx.schedule_in(Duration::from_secs(2), "redraw_player", &p.slot)?;
     Ok(())
@@ -435,12 +405,10 @@ fn pracmenu(ctx: &mut Ctx) -> Result<String> {
         nades::open_menu(ctx, p)?;
         return Ok(String::new());
     }
-    let v = view(p);
-    if v.open && ui::is_open(p) {
-        save_view(p, &View { open: false, ..v });
-        ui::close(p);
+    if PracticeScreen::is_open(p) {
+        PracticeScreen::close(p);
     } else {
-        open(ctx, p, None);
+        open(ctx, p);
     }
     Ok(String::new())
 }
@@ -480,74 +448,9 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 #[handler]
 fn open_window(ctx: &mut Ctx) {
     let Some(p) = ctx.caller().player() else { return };
-    if modes::is_on(ctx) && p.has_permission("practice.use") {
-        open(ctx, p, None);
+    if modes::is_on(ctx) {
+        open(ctx, p);
     }
-}
-
-/// Console-only test hook: draws the HUD for any slot (bots and empty slots included),
-/// so the drawing code can be exercised without a client: `cr_pracui_debug 3 tools`.
-/// (A plain command: actions can't be console-only yet.)
-#[command("pracui_debug", permission = "practice.toggle", who = "console", usage = "<slot> [nades|throws|tools|bots] [closed]", min_args = 1)]
-fn cmd_ui_debug(ctx: &mut Ctx, args: Args) -> CmdResult {
-    let slot: i32 = args.parse(0, "slot")?;
-    let p = Player::from_slot(slot);
-    let mut v = view(p);
-    if let Some(t) = args.get(1).and_then(Tab::parse) {
-        v.tab = t;
-    }
-    v.open = args.get(2) != Some("closed");
-    save_view(p, &v);
-    if !v.open {
-        ui::close(p);
-    }
-    draw(ctx, p, true);
-    ctx.reply(format!("drew slot {slot}: {v:?}"));
-    Ok(())
-}
-
-#[handler]
-fn window_click(ctx: &mut Ctx, a: UiAct) -> Result<()> {
-    let Some(p) = ctx.caller().player() else { return Ok(()) };
-    let mut v = view(p);
-    if !modes::is_on(ctx) {
-        v.open = false;
-        save_view(p, &v);
-        ui::close(p);
-        return Ok(());
-    }
-    match a {
-        UiAct::Closed => v.open = false,
-        UiAct::Tab(tab) => {
-            v.tab = tab;
-            v.page = 0;
-        }
-        UiAct::Filter(f) => {
-            v.filter = f;
-            v.page = 0;
-        }
-        UiAct::Page(n) => v.page = n,
-        UiAct::Run(name, args) => {
-            let out = run_here(ctx, &name, &args);
-            if !out.message().is_empty() {
-                let tone = if out.is_ok() { Tone::Good } else { Tone::Bad };
-                Toast::new(csrs::action::title(ctx, p, &name)).text(colors::strip(out.message())).tone(tone).show(p);
-            }
-            if out.is_ok() && CLOSING.contains(&name.as_str()) {
-                v.open = false;
-            }
-            // The action may have changed the view (e.g. !exitprac closed it).
-            v = View { open: v.open && view(p).open, ..v };
-        }
-    }
-    save_view(p, &v);
-    if !v.open {
-        ui::close(p);
-    }
-    render(ctx, p);
-    // Some effects show up a frame later (team changes, entities): redraw again then.
-    ctx.schedule_in(Duration::from_millis(200), "redraw_player", &p.slot)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -582,5 +485,48 @@ mod tests {
         for a in CLOSING {
             assert!(exists(a), "no action {a}");
         }
+    }
+
+    #[test]
+    fn the_window_works() {
+        let t = csrs::testing::TestServer::start();
+        let ana = t.player_with_ui("Ana");
+        t.op(ana);
+        assert!(t.action(ana, "prac", &[]).ok);
+        t.chat(ana, "!pracmenu");
+        for (tab, shows) in [("Throws", "Last"), ("Tools", "Spawns"), ("Bots / Mode", "Boost"), ("Lineups", "All")] {
+            t.window(ana).click(tab);
+            assert!(t.window(ana).active(tab) && t.window(ana).has(shows), "{tab}: {:?}", t.window(ana).labels());
+        }
+        t.window(ana).click("Smoke");
+        assert!(t.window(ana).active("Smoke") && !t.window(ana).active("All"));
+        t.chat(ana, "!pracmenu");
+        assert!(!t.window_open(ana), "the command closes it");
+        t.chat(ana, "!pracmenu");
+        assert!(t.window(ana).active("Smoke"), "it opens where they left it");
+        t.window(ana).click("Save lineup");
+        assert_eq!(t.opened_form(ana).map(|f| f.0).as_deref(), Some("savenade"));
+        assert!(!t.window_open(ana), "the form took its place");
+        t.advance(1.5);
+        assert!(!t.window_open(ana), "the redraw timer doesn't draw over it");
+    }
+
+    #[test]
+    fn a_toggle_draws_once_and_shows_in_the_strip() {
+        let t = csrs::testing::TestServer::start();
+        let ana = t.player_with_ui("Ana");
+        t.op(ana);
+        assert!(t.action(ana, "prac", &[]).ok);
+        t.chat(ana, "!pracmenu");
+        t.window(ana).click("Tools");
+        assert!(t.status(ana).is_none());
+        let title = t.run(|ctx| csrs::action::title(ctx, ana, "noflash"));
+        let drawn = t.windows_drawn(ana);
+        t.window(ana).click(&title);
+        assert_eq!(t.windows_drawn(ana), drawn + 1);
+        assert!(t.window(ana).active(&title));
+        assert!(t.status(ana).is_some_and(|s| s.segments[0].text.contains(&title)));
+        assert!(t.action(ana, "exitprac", &[]).ok);
+        assert!(!t.window_open(ana) && t.status(ana).is_none());
     }
 }

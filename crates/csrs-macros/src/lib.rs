@@ -945,3 +945,68 @@ pub fn on_config_change(attr: TokenStream, item: TokenStream) -> TokenStream {
     let opts = Opts { name: Some(format!("{}_{}", csrs_abi::settings::CONFIG_CHANGE_PREFIX, func.sig.ident)), ..Default::default() };
     output(expand_fn(&func, &opts, "Named", ParamMode::Payload, true))
 }
+
+/// Registers a `csrs::screen::Screen`: a window the SDK keeps open, redraws and
+/// closes. Goes on the `impl Screen for X` block. Options: `permission = "node"`
+/// (who may open and use it) and `when = "path::to::fn"` (a `fn(&Ctx) -> bool`:
+/// the screen exists only while it is true). Without a `type Click`, it is `()`.
+#[proc_macro_attribute]
+pub fn screen(attr: TokenStream, item: TokenStream) -> TokenStream {
+    output(expand_screen(attr, item))
+}
+
+fn expand_screen(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream2> {
+    let mut permission = String::new();
+    let mut when = None;
+    let options = syn::meta::parser(|m| {
+        if m.path.is_ident("permission") {
+            permission = m.value()?.parse::<LitStr>()?.value();
+        } else if m.path.is_ident("when") {
+            when = Some(m.value()?.parse::<LitStr>()?.parse::<syn::Path>()?);
+        } else {
+            return Err(m.error("unknown option; expected permission or when"));
+        }
+        Ok(())
+    });
+    options.parse(attr)?;
+    let mut block: syn::ItemImpl = syn::parse(item)?;
+    if !block.trait_.as_ref().is_some_and(|(_, path, _)| path.segments.last().is_some_and(|s| s.ident == "Screen")) {
+        return Err(syn::Error::new_spanned(&block.self_ty, "#[screen] goes on an `impl Screen for ...` block"));
+    }
+    let ty = block.self_ty.clone();
+    let name = match &*ty {
+        Type::Path(p) if block.generics.params.is_empty() => p.path.segments.last().map(|s| s.ident.to_string()),
+        _ => None,
+    };
+    let Some(name) = name else {
+        return Err(syn::Error::new_spanned(&ty, "#[screen] needs a plain struct"));
+    };
+    let click_type = block.items.iter().find(|i| matches!(i, syn::ImplItem::Type(t) if t.ident == "Click")).cloned();
+    let handles_clicks = block.items.iter().any(|i| matches!(i, syn::ImplItem::Fn(f) if f.sig.ident == "click"));
+    match &click_type {
+        None => block.items.insert(0, syn::parse_quote!(type Click = ();)),
+        Some(t) if !handles_clicks => return Err(syn::Error::new_spanned(t, "a screen with a Click type needs `fn click`")),
+        Some(_) => {}
+    }
+    let handler_name = format!("__screen_{name}");
+    let when = when.map_or_else(|| quote!(None), |f| quote!(Some(|ctx: &::csrs::Ctx| #f(ctx))));
+    let func = format_ident!("__csrs_screen_{}", name);
+    let handler: ItemFn = syn::parse_quote! {
+        #[doc(hidden)]
+        #[allow(non_snake_case)]
+        fn #func(ctx: &mut ::csrs::Ctx, msg: ::csrs::screen::Msg) -> ::csrs::Result<()> {
+            ::csrs::screen::dispatch::<#ty>(ctx, msg)
+        }
+    };
+    let handler = expand_fn(&handler, &Opts { name: Some(handler_name.clone()), ..Default::default() }, "Named", ParamMode::Payload, true)?;
+    Ok(quote! {
+        #block
+        impl ::csrs::screen::ScreenInfo for #ty {
+            const NAME: &'static str = #name;
+            const HANDLER: &'static str = #handler_name;
+            const PERMISSION: &'static str = #permission;
+            const WHEN: Option<fn(&::csrs::Ctx) -> bool> = #when;
+        }
+        #handler
+    })
+}

@@ -244,17 +244,21 @@ pub fn set_launched(slot: i32, plugin: Option<String>) {
     nav(slot, |n| n.launched = plugin);
 }
 
-/// A window `plugin` shows: one opened from the menu takes the menu's frame
-/// (unless it floats) and a back arrow to the menu.
+/// A window `plugin` shows: one opened from the menu gets a back arrow to it
+/// and the menu's frame, unless it floats or has a side of its own (the player
+/// finds it in the same place however they opened it).
 pub fn frame_launched(slot: i32, plugin: &str, w: &mut Window) {
     if !nav(slot, |n| n.launched.as_deref() == Some(plugin)) {
         return;
     }
+    frame_as_page(w);
+}
+
+fn frame_as_page(w: &mut Window) {
     if w.back.is_none() {
         w.back = Some(HostAction::Hub.action());
     }
-    if !w.floating {
-        w.position = POSITION_DEFAULT.into();
+    if !w.floating && w.position == POSITION_DEFAULT {
         w.width = MENU_WIDTH.into();
     }
 }
@@ -924,6 +928,19 @@ mod tests {
         // Plugins don't get tabs of their own: unknown sections land in the first one.
         assert_eq!(cfg.section_of("zzz"), "play");
         assert_eq!(cfg.section_of(" Admin "), "admin");
+    }
+
+    #[test]
+    fn windows_from_the_menu_keep_their_side() {
+        let framed = |mut w: Window| {
+            frame_as_page(&mut w);
+            assert_eq!(w.back, Some(HostAction::Hub.action()));
+            (w.position, w.width)
+        };
+        let s = String::from;
+        assert_eq!(framed(Window { width: s("s"), ..Default::default() }), (s(POSITION_DEFAULT), s(MENU_WIDTH)));
+        assert_eq!(framed(Window { position: s("right"), width: s("s"), ..Default::default() }), (s("right"), s("s")));
+        assert_eq!(framed(Window { floating: true, width: s("s"), ..Default::default() }), (s(POSITION_DEFAULT), s("s")));
     }
 
     #[test]

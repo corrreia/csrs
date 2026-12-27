@@ -1,0 +1,220 @@
+//! The fake on-screen UI: what players with the kit see and click
+//! (`TestServer::player_with_ui`).
+
+use csrs_abi::ui::*;
+use serde::de::DeserializeOwned;
+
+use super::{FakePlayer, Player, TestServer, run_named_as, with};
+
+/// One player's screen.
+#[derive(Default)]
+pub(super) struct Screen {
+    window: Option<Window>,
+    /// Windows drawn for them so far.
+    drawn: usize,
+    toasts: Vec<Toast>,
+    status: Option<Status>,
+    info: Option<Info>,
+    form: Option<(String, Vec<String>)>,
+}
+
+impl Screen {
+    /// `HostApi::ui` as the core answers it.
+    pub(super) fn call(&mut self, op: u32, spec: &[u8]) -> i32 {
+        fn read<T: DeserializeOwned>(spec: &[u8]) -> T {
+            rmp_serde::from_slice(spec).unwrap_or_else(|e| panic!("csrs::testing: a UI spec doesn't decode: {e}"))
+        }
+        match op {
+            UI_ENABLED => {}
+            UI_WINDOW => {
+                self.window = Some(read(spec));
+                self.drawn += 1;
+            }
+            UI_WINDOW_OPEN => return self.window.is_some() as i32,
+            UI_CLOSE_WINDOW => return self.window.take().is_some() as i32,
+            UI_TOAST => self.toasts.push(read(spec)),
+            UI_STATUS => self.status = Some(read(spec)),
+            UI_CLEAR_STATUS => self.status = None,
+            UI_INFO => self.info = Some(read(spec)),
+            UI_CLEAR_INFO => self.info = None,
+            UI_OPEN_HUB => self.window = None,
+            UI_START_ACTION => {
+                self.window = None;
+                self.form = Some(read(spec));
+            }
+            // Banners, prompts and overlays are drawn, but tests can't look at them yet.
+            _ => {}
+        }
+        1
+    }
+
+    /// A new map: the core drops windows without telling the plugin; the strip and the panel stay.
+    pub(super) fn map_changed(&mut self) {
+        self.window = None;
+    }
+}
+
+fn screen<R>(p: Player, f: impl FnOnce(&mut Screen) -> R) -> R {
+    with(|s| {
+        let shown = s.players.get_mut(p.slot as usize).and_then(|x| x.as_mut()).and_then(|x: &mut FakePlayer| x.ui.as_mut());
+        f(shown.expect("csrs::testing: this player has no UI kit (connect them with player_with_ui)"))
+    })
+}
+
+impl TestServer {
+    /// True if the plugin's window is on `p`'s screen.
+    pub fn window_open(&self, p: Player) -> bool {
+        screen(p, |s| s.window.is_some())
+    }
+
+    /// The plugin's window on `p`'s screen, to look at and click. Fails the
+    /// test if there is none (`window_open`).
+    pub fn window(&self, p: Player) -> ShownWindow<'_> {
+        assert!(self.window_open(p), "csrs::testing: no window is open for this player");
+        ShownWindow { t: self, p }
+    }
+
+    /// How many times a window was drawn for `p` since they connected.
+    pub fn windows_drawn(&self, p: Player) -> usize {
+        screen(p, |s| s.drawn)
+    }
+
+    /// The menu or another plugin's window takes the place of `p`'s (the
+    /// plugin isn't told, as on a server).
+    pub fn cover_window(&self, p: Player) {
+        screen(p, |s| s.window = None);
+    }
+
+    /// Toasts `p` got, as "title: text".
+    pub fn toasts(&self, p: Player) -> Vec<String> {
+        screen(p, |s| s.toasts.iter().map(|t| format!("{}: {}", t.title, t.text)).collect())
+    }
+
+    /// The plugin's status strip on `p`'s screen.
+    pub fn status(&self, p: Player) -> Option<Status> {
+        screen(p, |s| s.status.clone())
+    }
+
+    /// The plugin's info panel on `p`'s screen.
+    pub fn info(&self, p: Player) -> Option<Info> {
+        screen(p, |s| s.info.clone())
+    }
+
+    /// The last action form csrs opened for `p` (`ui::run_action`,
+    /// `ui::start_action`): the action and the arguments filled in. The form
+    /// isn't simulated: run the action with `action`.
+    pub fn opened_form(&self, p: Player) -> Option<(String, Vec<String>)> {
+        screen(p, |s| s.form.clone())
+    }
+}
+
+/// Something with a label in a window.
+struct Part {
+    label: String,
+    active: bool,
+    action: Option<Action>,
+}
+
+/// A window on a player's screen ([`TestServer::window`]). Labels are the
+/// texts the player reads: tabs, chips, tiles, rows and their buttons, grid
+/// buttons and blocks. It always looks at the window as it is now.
+pub struct ShownWindow<'a> {
+    t: &'a TestServer,
+    p: Player,
+}
+
+impl ShownWindow<'_> {
+    /// Everything about it, as sent to csrs.
+    pub fn spec(&self) -> Window {
+        screen(self.p, |s| s.window.clone()).expect("csrs::testing: the window is closed")
+    }
+
+    pub fn title(&self) -> String {
+        self.spec().title
+    }
+
+    pub fn subtitle(&self) -> String {
+        self.spec().subtitle
+    }
+
+    fn parts(&self) -> Vec<Part> {
+        let w = self.spec();
+        let part = |label: String, active: bool, action: Option<Action>| Part { label, active, action };
+        let mut all: Vec<Part> = [w.switch, w.tabs, w.chips].into_iter().flatten().map(|t| part(t.label, t.active, t.action)).collect();
+        all.extend(w.blocks.into_iter().flat_map(|r| r.blocks).map(|b| part(b.title, b.active, b.action.filter(|_| !b.disabled))));
+        all.extend(w.tiles.into_iter().map(|t| part(t.title, t.active, t.action.filter(|_| !t.disabled))));
+        all.extend(w.rows.into_iter().map(|r| part(r.title, r.active, r.action.filter(|_| !r.disabled))));
+        all.extend(w.grid.into_iter().flat_map(|g| g.cells).map(|c| part(c.label, c.active, c.action.filter(|_| !c.disabled))));
+        all
+    }
+
+    /// The labels, from top to bottom (rows without their buttons).
+    pub fn labels(&self) -> Vec<String> {
+        self.parts().into_iter().map(|p| p.label).filter(|l| !l.is_empty()).collect()
+    }
+
+    pub fn has(&self, label: &str) -> bool {
+        self.parts().iter().any(|p| p.label == label)
+    }
+
+    fn find(&self, label: &str) -> Part {
+        let mut found: Vec<Part> = self.parts().into_iter().filter(|p| p.label == label).collect();
+        match found.len() {
+            1 => found.remove(0),
+            0 => panic!("csrs::testing: the window has no '{label}', only {:?}", self.labels()),
+            n => panic!("csrs::testing: the window has {n} parts named '{label}'"),
+        }
+    }
+
+    /// Is it lit (a chosen tab, a switch that is on)?
+    pub fn active(&self, label: &str) -> bool {
+        self.find(label).active
+    }
+
+    /// Clicks what has this label. Fails the test if it does nothing.
+    pub fn click(&self, label: &str) {
+        let action = self.find(label).action;
+        self.run(action, label);
+    }
+
+    /// Clicks the button `button` of the row `row`.
+    pub fn click_in_row(&self, row: &str, button: &str) {
+        let action = self.spec().rows.into_iter().find(|r| r.title == row).and_then(|r| r.actions.into_iter().find(|a| a.label == button)).and_then(|a| a.action);
+        self.run(action, &format!("{row} / {button}"));
+    }
+
+    /// The pager's right arrow.
+    pub fn next_page(&self) {
+        self.run(self.spec().pager.and_then(|p| p.next), "next page");
+    }
+
+    /// The pager's left arrow.
+    pub fn previous_page(&self) {
+        self.run(self.spec().pager.and_then(|p| p.prev), "previous page");
+    }
+
+    /// The window's close button.
+    pub fn close(&self) {
+        let w = self.spec();
+        assert!(w.closable, "csrs::testing: the window has no close button");
+        screen(self.p, |s| s.window = None);
+        if let Some(a) = w.on_close {
+            self.run(Some(a), "close");
+        }
+    }
+
+    fn run(&self, action: Option<Action>, what: &str) {
+        let a = action.unwrap_or_else(|| panic!("csrs::testing: '{what}' can't be clicked"));
+        match a.host_name() {
+            None => run_named_as(&a.handler, &a.payload, self.p.slot),
+            // csrs's own pages take the window's place.
+            Some(name) => screen(self.p, |s| {
+                s.window = None;
+                if name == HOST_ACT_SELF {
+                    s.form = rmp_serde::from_slice(&a.payload).ok();
+                }
+            }),
+        }
+        self.t.drain_posts();
+    }
+}

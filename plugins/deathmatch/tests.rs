@@ -328,3 +328,28 @@ fn spawn_files_changed_on_disk_are_read_again() {
     t.run(|ctx| ctx.files().remove(&name).unwrap());
     assert!(t.run(|ctx| crate::editor::custom(ctx)).is_empty());
 }
+
+#[test]
+fn the_weapon_window_works() {
+    let t = TestServer::start();
+    let ana = t.player_with_ui("Ana");
+    t.op(ana);
+    assert!(t.action(ana, "dm", &[]).ok);
+    t.chat(ana, "!guns");
+    assert!(t.window(ana).active("Primary"));
+    t.window(ana).click("SMGs");
+    let drawn = t.windows_drawn(ana);
+    t.window(ana).click("MP9");
+    assert_eq!(t.windows_drawn(ana), drawn + 1);
+    assert!(t.window(ana).active("Pistol"), "a primary chosen: on to the pistol");
+    assert!(t.window(ana).subtitle().contains("MP9"));
+    t.window(ana).click("Options");
+    let auto = t.window(ana).active("Same every spawn");
+    t.window(ana).click("Same every spawn");
+    assert_eq!(t.window(ana).active("Same every spawn"), !auto);
+    assert!(t.info(ana).is_some());
+    t.deny(ana, "deathmatch.use");
+    t.window(ana).click("Primary");
+    assert!(!t.window_open(ana), "not for whoever may no longer use it");
+    t.op(ana);
+}

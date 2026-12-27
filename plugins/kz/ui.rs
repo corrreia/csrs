@@ -7,7 +7,7 @@
 
 use csrs::prelude::*;
 use csrs::schema::CCSPlayerPawn;
-use csrs::ui::{self, Accent, Cell, MenuEntry, Position, Row, Status, Tone, Window, act};
+use csrs::ui::{self, Accent, Cell, MenuEntry, Position, Row, Status, Tone, Window};
 
 use csrs::pawns;
 use csrs::timer::{Run, course, speed};
@@ -101,11 +101,8 @@ pub fn draw_hud(ctx: &Ctx, viewer: Player, subject: Player, pawn: Option<CCSPlay
 pub fn clear_all(ctx: &Ctx) {
     for p in ctx.players().filter(|p| !p.is_bot()) {
         ui::clear_status(p);
-        if player::window_open(p) {
-            player::set_window_open(p, false);
-            ui::close(p);
-        }
     }
+    KzScreen::close_all(ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -116,19 +113,19 @@ const CHECKPOINTS: [&str; 5] = ["cp", "tp", "prev", "next", "undo"];
 const TIMER: [&str; 4] = ["pause", "r", "stop", "nc"];
 const MINE: [&str; 2] = ["kzhud", "ljstats"];
 
-/// What a click does (the payload of `kz_ui`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum UiAct {
-    Run(String),
-    Closed,
-}
+/// The KZ window: checkpoints, timer, personal bests and records.
+#[derive(Default, Serialize, Deserialize)]
+pub struct KzScreen;
 
-fn click(a: UiAct) -> ui::Action {
-    act("kz_ui", &a)
+#[screen(permission = "kz.use", when = "csrs::modes::is_on")]
+impl Screen for KzScreen {
+    fn draw(&mut self, ctx: &Ctx, p: Player) -> Window {
+        window(ctx, p)
+    }
 }
 
 fn cells(ctx: &Ctx, p: Player, keys: &[&str], active: impl Fn(&str) -> bool) -> Vec<Cell> {
-    keys.iter().map(|k| Cell::new(csrs::action::title(ctx, p, k)).active(active(k)).on_click(click(UiAct::Run(k.to_string())))).collect()
+    keys.iter().map(|k| Cell::new(csrs::action::title(ctx, p, k)).active(active(k)).on_click(KzScreen::run(k, &[]))).collect()
 }
 
 fn window(ctx: &Ctx, p: Player) -> Window {
@@ -148,7 +145,6 @@ fn window(ctx: &Ctx, p: Player) -> Window {
         .subtitle(format!("{map} · {course_s} · {status}"))
         .accent(Accent::Green)
         .position(Position::Right)
-        .on_close(click(UiAct::Closed))
         .grid(ctx.t(Some(p), "ui_checkpoints", &[("n", &n.to_string()), ("total", &total.to_string())]), cells(ctx, p, &CHECKPOINTS, |_| false))
         .grid(ctx.t(Some(p), "ui_timer", &[]), cells(ctx, p, &TIMER, |k| (k == "pause" && paused) || (k == "nc" && noclip)))
         .grid(ctx.t(Some(p), "ui_mine", &[]), cells(ctx, p, &MINE, |k| if k == "kzhud" { course::hud_on(p) } else { prefs.jumpstats }));
@@ -177,61 +173,14 @@ fn window(ctx: &Ctx, p: Player) -> Window {
     w.grid("", [Cell::new(csrs::action::title(ctx, p, "pb")).on_click(ui::run_action("pb", &[]))]).footer(ctx.t(Some(p), "ui_footer", &[]))
 }
 
-/// Opens (or redraws) the KZ window.
-pub fn open(ctx: &Ctx, p: Player) {
-    player::set_window_open(p, true);
-    window(ctx, p).show(p);
-}
-
 /// Open or close the KZ window: checkpoints, timer, personal bests and records.
 #[action(group = "mode", permission = "kz.use", image = "i-menu", order = 3, player_only, aliases = "kzm", hidden = "ui,api")]
 fn kzmenu(ctx: &mut Ctx) -> Result<String> {
     let p = util::kz_player(ctx)?;
-    if !config::get(ctx).ui_enabled || !ui::enabled(p) {
+    if !config::get(ctx).ui_enabled || !KzScreen::toggle(ctx, p) {
         return Err(ctx.tr("err_no_ui", &[]).into());
     }
-    if player::window_open(p) && ui::is_open(p) {
-        player::set_window_open(p, false);
-        ui::close(p);
-    } else {
-        open(ctx, p);
-    }
     Ok(String::new())
-}
-
-/// The hub tile while KZ mode is on.
-#[handler]
-fn kz_window(ctx: &mut Ctx) {
-    let Some(p) = ctx.caller().player() else { return };
-    if csrs::modes::is_on(ctx) {
-        open(ctx, p);
-    }
-}
-
-#[handler]
-fn kz_ui(ctx: &mut Ctx, a: UiAct) -> Result<()> {
-    let Some(p) = ctx.caller().player() else { return Ok(()) };
-    if !csrs::modes::is_on(ctx) {
-        player::set_window_open(p, false);
-        ui::close(p);
-        return Ok(());
-    }
-    match a {
-        UiAct::Closed => {
-            player::set_window_open(p, false);
-        }
-        UiAct::Run(name) => {
-            // Same parsing, permission node and function as every other surface;
-            // the actions that move the player (`close`) close the window.
-            if csrs::action::run_in_window(ctx, p, &name, &[]) {
-                player::set_window_open(p, false);
-                ui::close(p);
-            } else if csrs::modes::is_on(ctx) {
-                open(ctx, p);
-            }
-        }
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -247,7 +196,7 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
     }
     let mut v = Vec::new();
     if config::get(ctx).ui_enabled {
-        v.push(MenuEntry::new(name, act("kz_window", &())).id("kz").subtitle(ctx.t(Some(p), "hub_kz_on", &[])).icon("exojump").permission("kz.use").highlight(true).order(20));
+        v.push(MenuEntry::new(name, KzScreen::opener()).id("kz").subtitle(ctx.t(Some(p), "hub_kz_on", &[])).icon("exojump").permission("kz.use").highlight(true).order(20));
     }
     v.push(MenuEntry::group(ctx.t(Some(p), "hub_kz_admin", &[]), "admin").id("kz_admin").section("admin").icon("map_hostage_zone"));
     v
@@ -281,5 +230,29 @@ mod tests {
         for a in CHECKPOINTS.iter().chain(&TIMER).chain(&MINE).chain(&["pb", "top", "kz", "kzoff"]) {
             assert!(t.run(|ctx| csrs::action::spec(ctx, a).is_some()), "no action {a}");
         }
+    }
+
+    #[test]
+    fn the_window_works() {
+        let t = csrs::testing::TestServer::start();
+        let ana = t.player_with_ui("Ana");
+        t.op(ana);
+        assert!(t.action(ana, "kz", &[]).ok);
+        t.chat(ana, "!kzmenu");
+        let title = t.run(|ctx| csrs::action::title(ctx, ana, "ljstats"));
+        let (on, drawn) = (t.window(ana).active(&title), t.windows_drawn(ana));
+        t.window(ana).click(&title);
+        assert_eq!((t.window(ana).active(&title), t.windows_drawn(ana)), (!on, drawn + 1));
+        t.window(ana).click_in_row("PRO", "Top");
+        assert_eq!(t.opened_form(ana), Some(("top".into(), vec!["pro".into(), "0".into()])));
+        t.chat(ana, "!kzmenu");
+        t.chat(ana, "!kzmenu");
+        assert!(!t.window_open(ana), "the command closes it");
+        t.chat(ana, "!kzmenu");
+        assert!(t.action(ana, "kzoff", &[]).ok);
+        assert!(!t.window_open(ana), "it goes with the mode");
+        let bob = t.player("Bob");
+        assert!(t.action(ana, "kz", &[]).ok);
+        assert!(!t.chat(bob, "!kzmenu").is_empty(), "without the kit: says so");
     }
 }
