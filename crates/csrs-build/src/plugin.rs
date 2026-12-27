@@ -101,6 +101,11 @@ pub fn plugin_key(path: &Path) -> Option<String> {
     path.file_name().and_then(|s| s.to_str()).map(|n| csrs_abi::manifest::plugin_key_of(n).to_string())
 }
 
+/// The types a plugin shares with others (exports' requests and replies,
+/// signals' payloads), at the top of its folder: plugins that depend on it get
+/// them as the crate `<id>_api` (`crate::package`). A compiled plugin ships it too.
+pub const API_FILE: &str = "api.rs";
+
 /// Does a change to this file (named `name`, `top`: at the top of the
 /// plugin's folder) mean the plugin must be built again?
 pub fn is_build_input(name: &str, top: bool) -> bool {

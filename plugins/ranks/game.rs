@@ -13,6 +13,7 @@ use csrs::gamerules;
 use csrs::prelude::*;
 use csrs::ui::{Toast, Tone};
 
+use crate::api::{RANK_CHANGED, RankChanged, Stats};
 use crate::config::{RankDef, cfg};
 use crate::stats::{self, Change};
 use crate::text;
@@ -124,7 +125,7 @@ impl Why {
 }
 
 /// Changes `p`'s stats in the current scope and tells them what it did.
-fn apply(ctx: &Ctx, p: Player, why: Why, f: impl FnOnce(&mut stats::Stats)) -> Option<Change> {
+fn apply(ctx: &Ctx, p: Player, why: Why, f: impl FnOnce(&mut Stats)) -> Option<Change> {
     if p.is_bot() {
         return None;
     }
@@ -173,6 +174,18 @@ fn rank_changed(ctx: &Ctx, p: Option<Player>, ch: Change, before: Option<usize>,
     let kind = if up { "rank_up" } else { "rank_down" };
     if let Err(e) = ctx.events().publish(kind, &body) {
         warn!("ranks: {kind} event: {}", e.message());
+    }
+    let changed = RankChanged {
+        steamid: ch.steamid,
+        scope: stats::current_scope(ctx),
+        up,
+        rank_id: rank.map(|r| r.id.clone()).unwrap_or_default(),
+        level: after.map(|i| i as i64).unwrap_or(-1),
+        previous_rank_id: before.map(|i| c.ranks[i].id.clone()).unwrap_or_default(),
+        points: ch.after,
+    };
+    if let Err(e) = ctx.emit(RANK_CHANGED, &changed) {
+        warn!("ranks: {RANK_CHANGED} signal: {}", e.message());
     }
     let Some(p) = p else { return };
     if up {
@@ -255,7 +268,7 @@ fn ranks_on_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
 }
 
 /// An objective: one player, one counter, fixed points.
-fn objective(ctx: &Ctx, p: Option<Player>, why: Why, points: i64, count: fn(&mut stats::Stats)) {
+fn objective(ctx: &Ctx, p: Option<Player>, why: Why, points: i64, count: fn(&mut Stats)) {
     let Some(p) = p else { return };
     if !counting(ctx) {
         return;

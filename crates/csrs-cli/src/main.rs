@@ -373,7 +373,13 @@ fn build(args: &[String]) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(dir.join(format!("{}.so", p.key)), &bytes).map_err(|e| e.to_string())?;
-        let assets = copy_assets(&p.path, &dir)?;
+        let mut assets = copy_assets(&p.path, &dir)?;
+        // The types it shares: plugins that depend on it build with them.
+        let api = p.path.join(plugin::API_FILE);
+        if api.is_file() {
+            std::fs::copy(&api, dir.join(plugin::API_FILE)).map_err(|e| e.to_string())?;
+            assets += 1;
+        }
         println!("built {}/ ({} KB library, {assets} other file(s): lang/, data files)", dir.display(), bytes.len() / 1024);
         dir
     } else {

@@ -24,35 +24,11 @@ use std::sync::Mutex;
 use csrs::prelude::*;
 use csrs::time::unix_now;
 
+use crate::api::Stats;
 use crate::config::{self, RankDef};
 
 /// The scope used when the settings don't name another.
 pub const GLOBAL: &str = "global";
-
-/// One player's stats in one scope.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Stats {
-    /// The name last seen.
-    pub name: String,
-    /// Points (fixed mode) or rating (elo mode).
-    pub points: i64,
-    pub kills: u32,
-    pub deaths: u32,
-    pub headshots: u32,
-    pub assists: u32,
-    pub mvps: u32,
-    pub bomb_plants: u32,
-    pub bomb_defuses: u32,
-    pub hostages_rescued: u32,
-    pub rounds_won: u32,
-    pub rounds_lost: u32,
-    pub teamkills: u32,
-    pub suicides: u32,
-    /// Unix time of the first and the last change.
-    pub first_seen: u64,
-    pub last_seen: u64,
-}
 
 impl Stats {
     pub fn new(points: i64, name: &str) -> Stats {

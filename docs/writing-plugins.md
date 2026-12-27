@@ -59,6 +59,7 @@ mod tests {
         t.event("player_death", &[("userid", bob.into())]);
         t.advance(5.0);                              // ticks and timers
         t.mock_export("ranks", "points", |steamid: u64| 1200u32); // another plugin
+        t.signal("ranks", "rank_changed", &RankChanged::default()); // its signal
     }
 }
 ```
@@ -210,6 +211,7 @@ automatically.
 | `#[event_pre(...)]` | before a game event fires; can modify or block | `Event` / typed event |
 | `#[handler]` | a timer, `post` or menu choice targets it by name | payload (any serde type) |
 | `#[export]` | another plugin calls `ctx.call("<plugin>", "<name>", &req)` | request (serde) → `Result<Reply>` |
+| `#[on_signal("ranks", "rank_changed")]` | that plugin called `ctx.emit("rank_changed", &payload)`, one frame later | payload (any serde type), or none |
 | `#[on_take_damage]` | before damage is applied; can change or block it | `Damage` |
 | `#[entity_output("func_button", "OnPressed")]` (either may be `"*"`) | before an entity output fires; can block | `Output` |
 | `#[on_entity_created]` / `#[on_entity_spawned]` / `#[on_entity_deleted]` | entity lifecycle | `Entity` |
@@ -818,6 +820,41 @@ too). csrs's own exports (`__csrs_*`: actions, settings, menus) can't be called
 by other plugins; to let one run an action, export a function that checks what
 it needs.
 
+**Signals.** To tell others that something happened, without knowing who
+listens, emit a signal:
+
+```rust
+// plugins/econ/plugin.rs
+ctx.emit("paid", &Paid { steamid, coins: 50 })?;     // nobody listening is fine
+// any other plugin
+#[on_signal("econ", "paid")]
+fn on_paid(ctx: &mut Ctx, ev: Paid) { ... }          // ctx.caller() is Caller::Plugin
+```
+
+The listeners run at the start of the next frame, in load order, never inside
+the handler that emitted: they can call the plugin back, and an error in one
+doesn't reach the others. A signal carries no answer (use `ctx.call`) and isn't
+kept for plugins that load later. In tests, `t.emitted::<Paid>("paid")` is what
+the plugin emitted and `t.signal("econ", "paid", &Paid { .. })` is another
+plugin's signal.
+
+**Shared types.** Put the types other plugins need (requests, replies,
+signals) in `api.rs` at the top of your plugin's folder, and `mod api;` in your
+plugin. A plugin that lists yours under `[package.metadata.csrs.dependencies]`
+(optional or not) has them as the crate `<id>_api`:
+
+```rust
+use econ_api::Paid;                                  // plugins/econ/api.rs
+```
+
+`api.rs` is compiled on its own, with only `csrs` and `serde`: no `crate::`
+paths and no handlers in it. Give every type `#[serde(default)]` and only ever
+add fields, so plugins built with an older copy keep working. It is read from
+the plugin in the same `plugins/` folder (`csrs build` ships it next to the
+`.so`), and changing it builds the plugins that use it again. A plugin that
+must also compile where the other isn't installed (an optional dependency)
+carries a copy in its own folder, `api/<id>.rs`, which is used first.
+
 Plugin ConVars are removed on unload and keep their value across hot reloads.
 
 ### Game access
@@ -983,6 +1020,8 @@ and loads right after. Optional dependencies only decide the order (two plugins
 may optionally use each other). A plugin that other
 loaded plugins require can't be unloaded (`cr_plugins unload` says who needs
 it); deleting its files unloads them first, and they come back when it does.
+Dependencies also bring the other plugin's shared types (`api.rs`, see "ConVars
+and plugin-to-plugin calls").
 Calls between plugins still go through `ctx.call`, which fails quietly when the
 other plugin isn't there.
 

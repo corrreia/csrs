@@ -95,8 +95,8 @@ frame. Until a record is removed it reads as missing. All of it is in
 ## For other plugins
 
 Modes keep their ratings and scores here instead of in their own stores:
-`ctx.call("ranks", "<export>", &req)`. Requests are MessagePack with named
-fields (declare the same structs; missing fields default). A `scope` left out
+`ctx.call("ranks", "<export>", &req)`. The request and reply types are in
+`api.rs`: with ranks in your dependencies, `use ranks_api::Duel;`. A `scope` left out
 is the plugin's current scope; a mode with its own table names one.
 
 | Export | Request | Reply |
@@ -111,6 +111,9 @@ is the plugin's current scope; a mode with its own table names one.
 | `top` | `{ scope?, offset, count }` | `[{ position, steamid, name, points, kills, deaths }]` |
 | `count` | `{ scope? }` | `usize`: the players on the scope's top list (with `min_kills`, like `top`). A `top` request works too |
 | `reset_scope` | `scope: String` | `usize`: deletes every player's stats in that scope (it must be named), after writing a backup export to `data/exports/<scope>-backup-<time>.json`; returns how many players it had |
+
+The signal `rank_changed` (`#[on_signal("ranks", "rank_changed")]`, payload
+`ranks_api::RankChanged`) says that a player's rank went up or down.
 
 Changes in the current scope count like game events (round summary, rank ups,
 clan tag). A player with no record in a scope has its start points

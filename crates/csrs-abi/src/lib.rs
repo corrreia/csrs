@@ -179,6 +179,10 @@ handler_kinds! {
     NoticeCancelled = 23, "notice_cancelled";
     /// The server is about to stop (graceful stop by the supervisor): last chance to save.
     ServerStopping = 24, "server_stopping";
+    /// Another plugin (or this one) said that something happened
+    /// (`HostApi::emit_signal`). `name` = [`signal_name`]; `payload` =
+    /// MessagePack; the emitter's key is in `event_name`.
+    Signal = 25, "signal";
 }
 
 impl HandlerKind {
@@ -701,6 +705,17 @@ pub struct HostApi {
     /// chat): what starts a chat command, `!` and `/` by default (core.toml
     /// `chat_trigger`, `silent_chat_trigger`).
     pub chat_trigger: unsafe extern "C" fn(silent: bool, sink: Sink, ud: *mut c_void),
+
+    // --- signals ---
+    /// Says that something happened in this plugin: at the start of the next
+    /// frame every `Signal` handler for [`signal_name`]`(<this plugin>, name)`
+    /// runs with `payload` (MessagePack). Nobody listening is fine.
+    pub emit_signal: unsafe extern "C" fn(plugin: u32, name: Str, payload: Bytes),
+}
+
+/// How a `Signal` handler names what it listens to: `<plugin>:<signal>`.
+pub fn signal_name(plugin: &str, signal: &str) -> String {
+    format!("{plugin}:{signal}")
 }
 
 /// `HostApi::modes` queries.

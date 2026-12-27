@@ -395,6 +395,16 @@ unsafe extern "C" fn h_post(plugin: u32, handler: Str, payload: Bytes) {
     state::later(move || crate::dispatch::run_named(&pk, &handler, &payload));
 }
 
+unsafe extern "C" fn h_emit_signal(plugin: u32, name: Str, payload: Bytes) {
+    let Some(pk) = state::plugin_key(plugin) else { return };
+    let name = csrs_abi::signal_name(&pk, unsafe { s(name) });
+    let payload = unsafe { payload.as_slice() }.to_vec();
+    // Next frame, not now: the listeners run outside the emitter's handler,
+    // so they can call it back, and two plugins answering each other's
+    // signals take turns by the frame instead of recursing.
+    state::later(move || crate::dispatch::signal(&pk, &name, &payload));
+}
+
 unsafe extern "C" fn h_config_path(plugin: u32, sink: Sink, ud: *mut c_void) {
     let Some(pk) = state::plugin_key(plugin) else { return };
     let p = state::paths().plugin_config(&pk);
@@ -1102,6 +1112,7 @@ pub static HOST_API: HostApi = HostApi {
     modes: h_modes,
     plugin_key: h_plugin_key,
     chat_trigger: h_chat_trigger,
+    emit_signal: h_emit_signal,
 };
 
 #[cfg(test)]
@@ -1151,6 +1162,48 @@ mod tests {
 
     unsafe extern "C" fn ignore(_: *mut std::ffi::c_void, _: csrs_abi::Bytes) {}
 
+    /// What the signal handlers got: (payload, emitter).
+    static HEARD: std::sync::Mutex<Vec<(Vec<u8>, String)>> = std::sync::Mutex::new(Vec::new());
+
+    unsafe extern "C" fn on_signal(call: *mut csrs_abi::RawCall) -> i32 {
+        let call = unsafe { &*call };
+        HEARD.lock().unwrap().push((unsafe { call.payload.as_slice() }.to_vec(), unsafe { call.event_name.as_str() }.to_string()));
+        csrs_abi::RESULT_OK
+    }
+
+    /// A signal runs in the next frame, for the plugins that listen to that
+    /// plugin's signal of that name.
+    #[test]
+    fn signals_run_next_frame_for_their_listeners() {
+        use crate::plugins::{Handler, Plugin};
+        use csrs_abi::{Bytes, HandlerKind, Str};
+        let listens = |name: &str| Handler {
+            kind: HandlerKind::Signal,
+            name: name.into(),
+            permission: String::new(),
+            usage: String::new(),
+            description: String::new(),
+            func: on_signal,
+            min_args: 0,
+            who: csrs_abi::WHO_ANY,
+        };
+        let mut core = crate::state::Core::for_tests();
+        core.plugins.loaded.push(Plugin::for_tests(7, "ranks", Vec::new()));
+        core.plugins.loaded.push(Plugin::for_tests(8, "shop", vec![listens("ranks:up"), listens("ranks:down"), listens("other:up")]));
+        core.plugins.loaded.push(Plugin::for_tests(9, "quests", vec![listens("ranks:up")]));
+        crate::plugins::rebuild_caches(&mut core);
+        crate::state::with_test_core(core, || {
+            *crate::state::PLUGIN_KEYS.lock().unwrap() = Some([(7, "ranks".to_string())].into());
+            unsafe { super::h_emit_signal(7, Str::new("up"), Bytes::new(b"x")) };
+            assert!(HEARD.lock().unwrap().is_empty(), "not inside the emitter's handler");
+            crate::state::run_later();
+            assert_eq!(*HEARD.lock().unwrap(), vec![(b"x".to_vec(), "ranks".to_string()); 2], "shop and quests, once each");
+            unsafe { super::h_emit_signal(7, Str::new("nobody"), Bytes::new(b"y")) };
+            crate::state::run_later();
+            assert_eq!(HEARD.lock().unwrap().len(), 2);
+        });
+    }
+
     /// Another plugin's `call_export` never reaches csrs's own exports
     /// (`__csrs_run` runs actions as whoever csrs says, after its checks), and
     /// the exports it reaches see a plugin caller, not the console.
@@ -1171,8 +1224,8 @@ mod tests {
         let mut core = crate::state::Core::for_tests();
         core.plugins.loaded.push(Plugin::for_tests(7, "admin", vec![export(csrs_abi::actions::RUN_EXPORT, host_only), export("balance", public)]));
         core.plugins.loaded.push(Plugin::for_tests(8, "nocaps", Vec::new()));
-        *crate::state::PLUGIN_KEYS.lock().unwrap() = Some([(7, "admin".to_string()), (8, "nocaps".to_string())].into());
         crate::state::with_test_core(core, || {
+            *crate::state::PLUGIN_KEYS.lock().unwrap() = Some([(7, "admin".to_string()), (8, "nocaps".to_string())].into());
 
             let call = |func: &str| unsafe { super::h_call_export(8, Str::new("admin"), Str::new(func), Bytes::new(&[]), ignore, std::ptr::null_mut()) };
             assert_eq!(call(csrs_abi::actions::RUN_EXPORT), CALL_NOT_FOUND);

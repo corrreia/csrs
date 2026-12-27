@@ -197,6 +197,7 @@ fn init(late: bool) {
         kind_targets: Default::default(),
         output_targets: Vec::new(),
         usermessage_targets: Vec::new(),
+        signal_targets: Default::default(),
         convars: Default::default(),
         saved_convars: Default::default(),
         menus: (0..MAX_PLAYERS).map(|_| None).collect(),

@@ -78,7 +78,7 @@ use serde::de::DeserializeOwned;
 
 pub use csrs_macros::{
     action, command, command_listener, entity_output, event, event_pre, export, handler, menu_entries, view, on_entity_created, on_entity_deleted, on_entity_spawned,
-    on_check_transmit, on_client_usermessage, on_hud_click, on_load, on_map_end, on_map_start, on_player_authorized, on_player_connect, on_player_disconnect, on_take_damage,
+    on_check_transmit, on_client_usermessage, on_hud_click, on_load, on_map_end, on_map_start, on_player_authorized, on_player_connect, on_player_disconnect, on_signal, on_take_damage,
     on_tick, on_unload, screen, Config, on_config_change, on_notice_cancelled, on_restart_notice, on_server_stopping,
 };
 pub use config::Config;
@@ -96,7 +96,7 @@ pub mod prelude {
         Args, Caller, ClientMessage, Config, Files, on_config_change, on_hud_click, CmdResult, ConVarKind, Listen, Transmit, Visibility, on_check_transmit, on_client_usermessage, trace, Ctx, Damage, Error, Event, GameEvent, HookResult, Kv, Menu, MenuStyle, Output, Player,
         PlayerData, Result, TimerId, action, colors, command, command_listener, entity_output, event, event_pre, events, export, handler, menu_entries, view,
         on_entity_created, on_entity_deleted, on_entity_spawned, on_load, on_map_end, on_map_start, on_player_authorized,
-        on_player_connect, on_player_disconnect, on_take_damage, on_tick, on_unload, permissions, plugin, schema, screen,
+        on_player_connect, on_player_disconnect, on_signal, on_take_damage, on_tick, on_unload, permissions, plugin, schema, screen,
         on_notice_cancelled, on_restart_notice, on_server_stopping,
     };
     pub use crate::screen::{Next, Screen};
@@ -1339,6 +1339,15 @@ impl<'a> Ctx<'a> {
             CALL_NOT_FOUND => Err(Error(format!("{plugin}::{func} not found (plugin not loaded?)"))),
             _ => Err(Error(format!("{plugin}::{func} failed"))),
         }
+    }
+
+    /// Tells other plugins that something happened here: at the start of the
+    /// next frame, every `#[on_signal("<this plugin>", "<signal>")]` runs with
+    /// `payload`. Nobody listening is fine; for an answer use [`Ctx::call`].
+    pub fn emit<T: Serialize>(&self, signal: &str, payload: &T) -> Result<()> {
+        let bytes = rmp_serde::to_vec_named(payload)?;
+        unsafe { (host().emit_signal)(private::plugin_id(), Str::new(signal), Bytes::new(&bytes)) };
+        Ok(())
     }
 
     /// The server's chat command triggers: (public, silent), `("!", "/")` by

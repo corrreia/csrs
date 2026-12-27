@@ -161,6 +161,9 @@ struct State {
     player_data: HashMap<(i32, String), Vec<u8>>,
     timers: Vec<Timer>,
     posts: Vec<(String, Vec<u8>)>,
+    /// Signals the plugin emitted (name, payload), and how many of them its own handlers got.
+    signals: Vec<(String, Vec<u8>)>,
+    signals_delivered: usize,
     next_timer: u64,
     now: f64,
     tick: i32,
@@ -267,6 +270,8 @@ impl TestServer {
             plugin_dir,
             key,
             temp,
+            signals: Vec::new(),
+            signals_delivered: 0,
             exports: HashMap::new(),
             settings: HashMap::new(),
             kinds: HashMap::new(),
@@ -637,6 +642,15 @@ impl TestServer {
         with(|s| s.exports.insert((plugin.into(), func.into()), export));
     }
 
+    /// Another plugin's signal: runs this plugin's `#[on_signal(plugin, signal)]`
+    /// handlers. Returns false if it has none for it.
+    pub fn signal<T: Serialize>(&self, plugin: &str, signal: &str, payload: &T) -> bool {
+        let payload = rmp_serde::to_vec_named(payload).unwrap_or_else(|e| panic!("csrs::testing: signal {plugin}:{signal}: {e}"));
+        let heard = run_signal(plugin, signal, &payload);
+        self.drain_posts();
+        heard
+    }
+
     // --- looking at what happened -------------------------------------------
 
     /// Everything printed since the start (or the last `take_printed`).
@@ -657,6 +671,12 @@ impl TestServer {
     /// The plugin's log lines (`info!`, `warn!`, errors), as "level: text".
     pub fn logs(&self) -> Vec<String> {
         with(|s| s.logs.clone())
+    }
+
+    /// The payloads of every `signal` the plugin emitted (`ctx.emit`), oldest first.
+    pub fn emitted<T: DeserializeOwned>(&self, signal: &str) -> Vec<T> {
+        let payloads: Vec<Vec<u8>> = with(|s| s.signals.iter().filter(|(n, _)| n == signal).map(|(_, p)| p.clone()).collect());
+        payloads.iter().map(|p| rmp_serde::from_slice(p).unwrap_or_else(|e| panic!("csrs::testing: signal {signal}: {e}"))).collect()
     }
 
     /// Server console commands the plugin ran (`ctx.server_command`).
@@ -906,9 +926,16 @@ impl TestServer {
     /// disconnects of players they kicked.
     fn drain_posts(&self) {
         for _ in 0..100 {
-            let (posts, kicks) = with(|s| (std::mem::take(&mut s.posts), std::mem::take(&mut s.kicks)));
-            if posts.is_empty() && kicks.is_empty() {
+            let (posts, kicks, signals, key) = with(|s| {
+                let signals = s.signals[s.signals_delivered..].to_vec();
+                s.signals_delivered = s.signals.len();
+                (std::mem::take(&mut s.posts), std::mem::take(&mut s.kicks), signals, s.key.clone())
+            });
+            if posts.is_empty() && kicks.is_empty() && signals.is_empty() {
                 return;
+            }
+            for (name, payload) in signals {
+                run_signal(&key, &name, &payload);
             }
             for (handler, payload) in posts {
                 run_named(&handler, &payload);
@@ -917,7 +944,7 @@ impl TestServer {
                 self.disconnect(Player::from_slot(slot));
             }
         }
-        log_line("warning: posted handlers keep posting more; stopped after 100 rounds");
+        log_line("warning: posts and signals keep making more; stopped after 100 rounds");
     }
 }
 
@@ -1007,6 +1034,23 @@ fn run_named_as(handler: &str, payload: &[u8], slot: i32) {
         }
         None => log_line(&format!("warning: no handler named '{handler}'")),
     }
+}
+
+/// Runs the plugin's handlers of `from`'s signal `name`; false if it has none.
+fn run_signal(from: &str, name: &str, payload: &[u8]) -> bool {
+    let full = csrs_abi::signal_name(from, name);
+    let mut heard = false;
+    for h in handlers().filter(|h| h.kind == HandlerKind::Signal && h.name == full) {
+        heard = true;
+        let mut call = RawCall::new(HandlerKind::Signal);
+        call.payload = Bytes::new(payload);
+        call.caller_slot = csrs_abi::CALLER_PLUGIN;
+        call.event_name = Str::new(from);
+        if let Err(e) = invoke(h.func, &mut call) {
+            log_line(&format!("error: signal '{full}': {e}"));
+        }
+    }
+    heard
 }
 
 fn log_line(line: &str) {
@@ -1339,6 +1383,10 @@ unsafe extern "C" fn t_post(_: u32, handler: Str, payload: Bytes) {
     let (handler, payload) = (unsafe { s(handler) }.to_string(), unsafe { payload.as_slice() }.to_vec());
     with(|st| st.posts.push((handler, payload)));
 }
+unsafe extern "C" fn t_emit_signal(_: u32, name: Str, payload: Bytes) {
+    let (name, payload) = (unsafe { s(name) }.to_string(), unsafe { payload.as_slice() }.to_vec());
+    with(|st| st.signals.push((name, payload)));
+}
 unsafe extern "C" fn t_config_path(_: u32, sink: Sink, ud: *mut c_void) {
     let p = with(|st| config_file(st));
     unsafe { give(sink, ud, p.to_string_lossy().as_bytes()) }
@@ -1667,6 +1715,7 @@ static TEST_API: HostApi = HostApi {
     modes: t_modes,
     plugin_key: t_plugin_key,
     chat_trigger: t_chat_trigger,
+    emit_signal: t_emit_signal,
 };
 
 // --- capabilities -------------------------------------------------------------
@@ -2043,7 +2092,6 @@ mod host_tests {
         crate::HookResult::Continue
     }
 
-    /// As in the core: pre-hooks of the event's name, then the wildcard ones.
     #[test]
     fn a_full_name_reaches_the_command() {
         let t = TestServer::start();
@@ -2054,6 +2102,31 @@ mod host_tests {
         assert_eq!(t.chat(p, "!nobody.secret now"), ["unknown command 'nobody.secret'"]);
     }
 
+    static SIGNALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    #[crate::on_signal("ranks", "rank_changed")]
+    fn heard_rank(ctx: &mut Ctx, points: i64) {
+        assert!(matches!(ctx.caller(), crate::Caller::Plugin), "a plugin, not the console");
+        SIGNALS.lock().unwrap().push(format!("ranks {points}"));
+        // Answered in the next frame, not inside this handler.
+        ctx.emit("answered", &points).unwrap();
+        SIGNALS.lock().unwrap().push("done".into());
+    }
+
+    #[test]
+    fn signals_reach_their_handlers() {
+        let t = TestServer::start();
+        SIGNALS.lock().unwrap().clear();
+        assert!(t.signal("ranks", "rank_changed", &5i64));
+        assert!(!t.signal("other", "rank_changed", &5i64), "another plugin's signal of the same name");
+        assert_eq!(*SIGNALS.lock().unwrap(), ["ranks 5", "done"]);
+        assert_eq!(t.emitted::<i64>("answered"), [5]);
+        // A payload the handler can't read is an error in its log, nothing else.
+        assert!(t.signal("ranks", "rank_changed", &"text"));
+        assert!(t.logs().iter().any(|l| l.contains("signal 'ranks:rank_changed'")), "{:?}", t.logs());
+    }
+
+    /// As in the core: pre-hooks of the event's name, then the wildcard ones.
     #[test]
     fn named_pre_hooks_run_before_wildcard_ones() {
         let t = TestServer::start();

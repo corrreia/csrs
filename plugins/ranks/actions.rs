@@ -12,7 +12,8 @@ use csrs::ui::{MenuEntry, Tone};
 use crate::config::cfg;
 use crate::game;
 use crate::stats::{self, Export, Placed};
-use crate::text::{self, RankInfo};
+use crate::api::{RankInfo, Stats};
+use crate::text;
 
 /// "#3 of 40" or "unranked".
 fn place(ctx: &Ctx, info: &RankInfo) -> String {
@@ -441,7 +442,7 @@ fn ranks_import(
 }
 
 #[handler]
-fn ranks_import_batch(ctx: &mut Ctx, batch: (String, Vec<(u64, stats::Stats)>)) {
+fn ranks_import_batch(ctx: &mut Ctx, batch: (String, Vec<(u64, Stats)>)) {
     let (scope, records) = batch;
     stats::put_records(ctx, &scope, records);
 }

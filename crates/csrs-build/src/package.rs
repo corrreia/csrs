@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::plugin::{SourceKind, folder_entry, plugin_manifest_text};
+use crate::plugin::{API_FILE, SourceKind, folder_entry, plugin_manifest_text};
 
 /// Options of the generated package.
 #[derive(Debug, Clone, Default)]
@@ -29,10 +29,87 @@ pub fn crate_name(key: &str) -> String {
     s
 }
 
+/// The types another plugin shares ([`crate::plugin::API_FILE`]), as a crate
+/// `<id>_api` this plugin can use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Api {
+    /// The plugin whose types they are.
+    pub id: String,
+    pub file: PathBuf,
+}
+
+impl Api {
+    /// The name plugins use it by (`ranks_api`).
+    pub fn krate(&self) -> String {
+        format!("{}_api", crate_name(&self.id))
+    }
+
+    /// Its package's name. Every plugin gets a package of its own: the builds
+    /// workspace can't hold two of one name, and plugins may bring their own copy.
+    fn package(&self, key: &str) -> String {
+        format!("{}__{}", crate_name(key), self.krate())
+    }
+}
+
+/// Where the shared types of `path`'s dependencies may be, in the order they
+/// are looked for: the plugin's own copy (`api/<id>.rs`), then the plugin
+/// itself, next to this one in `plugins/`.
+pub fn api_candidates(path: &Path, kind: SourceKind) -> Vec<Api> {
+    let Ok(text) = plugin_manifest_text(path, kind) else { return Vec::new() };
+    let Ok(doc) = toml::from_str::<toml::Table>(&text) else { return Vec::new() };
+    let Ok(Some(meta)) = csrs_abi::manifest::Metadata::of(&doc) else { return Vec::new() };
+    let mut out = Vec::new();
+    // An id is a file name in plugins/, never a path out of it.
+    for id in meta.dependencies.into_iter().map(|d| d.id).filter(|id| !id.contains(['/', '\\']) && !id.starts_with('.')) {
+        if kind == SourceKind::Folder {
+            out.push(Api { file: path.join("api").join(format!("{id}.rs")), id: id.clone() });
+        }
+        if let Some(plugins) = path.parent() {
+            out.push(Api { file: plugins.join(&id).join(API_FILE), id });
+        }
+    }
+    out
+}
+
+/// The shared types there are, one per dependency that has them.
+fn apis(path: &Path, kind: SourceKind) -> Vec<Api> {
+    let mut out: Vec<Api> = Vec::new();
+    for api in api_candidates(path, kind) {
+        if api.file.is_file() && !out.iter().any(|a| a.id == api.id) {
+            out.push(api);
+        }
+    }
+    out
+}
+
+/// The Cargo.toml of a shared-types crate: the other plugin's file, with csrs and serde.
+fn api_manifest(key: &str, api: &Api, sdk: &Path) -> String {
+    let text = |s: &str| toml::Value::String(s.into());
+    let package = toml::Table::from_iter([("name".into(), text(&api.package(key))), ("version".into(), text("0.0.0")), ("edition".into(), text("2024"))]);
+    let lib = toml::Table::from_iter([("path".into(), text(&api.file.to_string_lossy()))]);
+    let deps = toml::Table::from_iter([("csrs".to_string(), toml::Value::Table(sdk_dependency(sdk))), ("serde".into(), toml::Value::Table(serde_dependency()))]);
+    // Its name (`arena__ranks_api`) isn't one rustc likes.
+    let lints = toml::Table::from_iter([("rust".into(), toml::Value::Table(toml::Table::from_iter([("non_snake_case".into(), text("allow"))])))]);
+    let doc = toml::Table::from_iter([("package".to_string(), package), ("lib".into(), lib), ("dependencies".into(), deps), ("lints".into(), lints)].map(|(k, t)| (k, toml::Value::Table(t))));
+    toml::to_string(&doc).unwrap_or_default()
+}
+
+fn sdk_dependency(sdk: &Path) -> toml::Table {
+    toml::Table::from_iter([("path".into(), toml::Value::String(sdk.join("csrs").to_string_lossy().into_owned()))])
+}
+
+fn serde_dependency() -> toml::Table {
+    toml::Table::from_iter([
+        ("version".into(), toml::Value::String("1".into())),
+        ("features".into(), toml::Value::Array(vec![toml::Value::String("derive".into())])),
+    ])
+}
+
 /// The generated package's Cargo.toml for plugin `key` whose code starts at
 /// `entry`; `manifest` is the plugin's own Cargo.toml text (may be empty), and
-/// `sdk` the directory holding the `csrs` crate.
-pub fn package_manifest(key: &str, entry: &Path, manifest: &str, sdk: &Path, opts: &Options) -> Result<String, String> {
+/// `sdk` the directory holding the `csrs` crate. `apis`: the shared types of
+/// its dependencies, whose packages are in `api/<id>/` next to it.
+pub fn package_manifest(key: &str, entry: &Path, manifest: &str, sdk: &Path, apis: &[Api], opts: &Options) -> Result<String, String> {
     let mut doc: toml::Table = toml::from_str(manifest).map_err(|e| format!("invalid cargo manifest: {e}"))?;
     // Only [package] metadata (including the csrs manifest) and dependencies
     // are taken from the plugin's manifest.
@@ -53,8 +130,7 @@ pub fn package_manifest(key: &str, entry: &Path, manifest: &str, sdk: &Path, opt
 
     let deps = doc.entry("dependencies").or_insert_with(|| toml::Value::Table(toml::Table::new()));
     let deps = deps.as_table_mut().ok_or("[dependencies] must be a table")?;
-    let mut sdk_dep = toml::Table::new();
-    sdk_dep.insert("path".into(), toml::Value::String(sdk.join("csrs").to_string_lossy().into_owned()));
+    let mut sdk_dep = sdk_dependency(sdk);
     if opts.testing {
         sdk_dep.insert("features".into(), toml::Value::Array(vec![toml::Value::String("testing".into())]));
     }
@@ -62,10 +138,11 @@ pub fn package_manifest(key: &str, entry: &Path, manifest: &str, sdk: &Path, opt
     // `#[derive(Serialize, Deserialize)]` (re-exported in the prelude) expands
     // to paths in the `serde` crate, so plugins get it by default.
     if !deps.contains_key("serde") {
-        let mut serde = toml::Table::new();
-        serde.insert("version".into(), toml::Value::String("1".into()));
-        serde.insert("features".into(), toml::Value::Array(vec![toml::Value::String("derive".into())]));
-        deps.insert("serde".into(), toml::Value::Table(serde));
+        deps.insert("serde".into(), toml::Value::Table(serde_dependency()));
+    }
+    for api in apis {
+        let dep = [("package", api.package(key)), ("path", format!("api/{}", api.id))];
+        deps.insert(api.krate(), toml::Value::Table(dep.into_iter().map(|(k, v)| (k.to_string(), toml::Value::String(v))).collect()));
     }
 
     if !opts.workspace {
@@ -116,13 +193,23 @@ pub fn write_package(key: &str, path: &Path, kind: SourceKind, sdk: &Path, dir: 
         SourceKind::Folder => folder_entry(path).ok_or("folder has no plugin.rs, lib.rs or src/lib.rs")?,
         SourceKind::So | SourceKind::FolderSo => return Err("a prebuilt library is not built".into()),
     };
-    let text = package_manifest(key, &entry, &plugin_manifest_text(path, kind)?, sdk, opts)?;
+    let apis = apis(path, kind);
+    let text = package_manifest(key, &entry, &plugin_manifest_text(path, kind)?, sdk, &apis, opts)?;
+    for api in &apis {
+        write_manifest(&dir.join("api").join(&api.id), &api_manifest(key, api, sdk))?;
+    }
+    let manifest = write_manifest(dir, &text)?;
+    Ok((manifest, format!("lib{}.so", crate_name(key))))
+}
+
+/// Writes `dir`'s Cargo.toml unless it already says `text`; returns its path.
+fn write_manifest(dir: &Path, text: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let manifest = dir.join("Cargo.toml");
-    if std::fs::read_to_string(&manifest).ok().as_deref() != Some(text.as_str()) {
-        std::fs::write(&manifest, text).map_err(|e| e.to_string())?;
+    if std::fs::read_to_string(&manifest).ok().as_deref() != Some(text) {
+        std::fs::write(&manifest, text).map_err(|e| format!("{}: {e}", manifest.display()))?;
     }
-    Ok((manifest, format!("lib{}.so", crate_name(key))))
+    Ok(manifest)
 }
 
 /// The plugin's own `Cargo.lock` (folder plugins ship it next to Cargo.toml):
@@ -249,7 +336,7 @@ mod tests {
     #[test]
     fn generated_manifest() {
         let block = "[dependencies]\nrand = \"0.8\"\n";
-        let m = package_manifest("my-plugin", Path::new("/p/my-plugin.rs"), block, Path::new("/sdk"), &Options::default()).unwrap();
+        let m = package_manifest("my-plugin", Path::new("/p/my-plugin.rs"), block, Path::new("/sdk"), &[], &Options::default()).unwrap();
         let t: toml::Table = toml::from_str(&m).unwrap();
         assert_eq!(t["package"]["name"].as_str(), Some("my_plugin"));
         assert_eq!(t["dependencies"]["csrs"]["path"].as_str(), Some("/sdk/csrs"));
@@ -263,7 +350,7 @@ mod tests {
     #[test]
     fn keeps_the_csrs_manifest() {
         let manifest = "[package]\nname = \"ignored\"\nlicense = \"MIT\"\n[package.metadata.csrs]\ncapabilities = [\"kick\"]\n[lib]\nname = \"gone\"\n";
-        let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), manifest, Path::new("/sdk"), &Options::default()).unwrap()).unwrap();
+        let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), manifest, Path::new("/sdk"), &[], &Options::default()).unwrap()).unwrap();
         assert_eq!(t["package"]["name"].as_str(), Some("k"));
         assert_eq!(t["package"]["license"].as_str(), Some("MIT"));
         assert_eq!(t["package"]["metadata"]["csrs"]["capabilities"][0].as_str(), Some("kick"));
@@ -273,9 +360,42 @@ mod tests {
     #[test]
     fn options() {
         let opts = Options { strip: true, testing: true, workspace: false };
-        let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &opts).unwrap()).unwrap();
+        let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &[], &opts).unwrap()).unwrap();
         assert_eq!(t["profile"]["release"]["strip"].as_str(), Some("debuginfo"));
         assert_eq!(t["dependencies"]["csrs"]["features"][0].as_str(), Some("testing"));
+    }
+
+    /// A dependency's `api.rs` becomes a crate `<id>_api`: from the plugin
+    /// next to this one, or this one's own copy, which wins.
+    #[test]
+    fn shared_types() {
+        let dir = std::env::temp_dir().join(format!("csrs-api-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (plugins, pkg) = (dir.join("plugins"), dir.join("pkg"));
+        let (shop, ranks) = (plugins.join("my-shop"), plugins.join("ranks"));
+        std::fs::create_dir_all(&shop).unwrap();
+        std::fs::create_dir_all(&ranks).unwrap();
+        std::fs::write(shop.join("plugin.rs"), "").unwrap();
+        std::fs::write(shop.join("Cargo.toml"), "[package.metadata.csrs.dependencies]\nranks = \"1\"\nmatch = { optional = true }\n\"../up\" = \"1\"\n").unwrap();
+        let write = || {
+            write_package("my-shop", &shop, SourceKind::Folder, Path::new("/sdk"), &pkg, &Options::default()).unwrap();
+            toml::from_str::<toml::Table>(&std::fs::read_to_string(pkg.join("Cargo.toml")).unwrap()).unwrap()
+        };
+        assert!(write()["dependencies"].get("ranks_api").is_none(), "ranks shares nothing");
+        std::fs::write(ranks.join(API_FILE), "").unwrap();
+        let t = write();
+        assert_eq!(t["dependencies"]["ranks_api"]["package"].as_str(), Some("my_shop__ranks_api"));
+        assert_eq!(t["dependencies"]["ranks_api"]["path"].as_str(), Some("api/ranks"));
+        assert!(t["dependencies"].get("match_api").is_none());
+        let api = || toml::from_str::<toml::Table>(&std::fs::read_to_string(pkg.join("api/ranks/Cargo.toml")).unwrap()).unwrap();
+        assert_eq!(api()["package"]["name"].as_str(), Some("my_shop__ranks_api"));
+        assert_eq!(api()["lib"]["path"].as_str(), ranks.join(API_FILE).to_str());
+        std::fs::create_dir_all(shop.join("api")).unwrap();
+        std::fs::write(shop.join("api/ranks.rs"), "").unwrap();
+        write();
+        assert_eq!(api()["lib"]["path"].as_str(), shop.join("api/ranks.rs").to_str());
+        assert!(api_candidates(&shop, SourceKind::Folder).iter().all(|a| !a.id.contains("up")), "never outside plugins/");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -291,9 +411,9 @@ mod tests {
     #[test]
     fn workspace_members_leave_workspace_and_profile_to_the_root() {
         let member = Options { workspace: true, ..Options::default() };
-        let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &member).unwrap()).unwrap();
+        let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &[], &member).unwrap()).unwrap();
         assert!(t.get("workspace").is_none() && t.get("profile").is_none(), "{t:?}");
-        let alone: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &Options::default()).unwrap()).unwrap();
+        let alone: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &[], &Options::default()).unwrap()).unwrap();
         assert!(alone["workspace"].is_table() && alone["profile"]["release"]["incremental"].as_bool() == Some(true));
         let root: toml::Table = toml::from_str(&workspace_manifest(&["a".into(), "b".into()], false)).unwrap();
         assert_eq!(root["workspace"]["members"].as_array().unwrap().len(), 2);

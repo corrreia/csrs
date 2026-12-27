@@ -4,7 +4,7 @@
 use csrs::prelude::*;
 use csrs::testing::TestServer;
 
-use crate::stats::Stats;
+use crate::api::Stats;
 
 /// What a cfg file or the console does to a setting.
 fn set(t: &TestServer, name: &str, value: &str) {
@@ -167,6 +167,8 @@ fn ranks_and_rank_ups() {
     assert!(t.printed_to(b).iter().any(|l| l.contains("Alice is now Silver II")), "{:?}", t.printed_to(b));
     let ev = t.published();
     let up = ev.iter().find(|(k, _)| k.ends_with("rank_up")).expect("rank_up published");
+    let signals = t.emitted::<crate::api::RankChanged>(crate::api::RANK_CHANGED);
+    assert!(signals.iter().any(|s| s.up && s.steamid == a.steamid()), "other plugins hear it too: {signals:?}");
     assert_eq!(up.1["rank"], "s2");
     assert_eq!(up.1["steamid"], a.steamid().to_string());
     let out = t.action(a, "rank", &[]);
@@ -215,7 +217,7 @@ fn top_list() {
     let page3 = t.console("top 3").join("\n");
     assert!(page3.contains("#5 P0"), "{page3}");
     // The export other plugins use agrees.
-    let top = t.run(|ctx| crate::exports::top(ctx, crate::exports::TopReq::default())).unwrap();
+    let top = t.run(|ctx| crate::exports::top(ctx, crate::api::TopReq::default())).unwrap();
     assert_eq!(top.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["P4", "P3", "P2", "P1", "P0"]);
     assert_eq!((top[0].position, top[0].points), (1, 1020));
 }
@@ -237,7 +239,8 @@ fn stats_view_and_menu() {
 
 #[test]
 fn exports_for_other_plugins() {
-    use crate::exports::{self, AddPoints, Duel, SetRating, StatsReq};
+    use crate::api::{AddPoints, Duel, SetRating, StatsReq};
+    use crate::exports;
     let t = TestServer::start();
     let (a, b) = (t.player("Alice"), t.player("Bob"));
     // What another plugin's ctx.call("ranks", ...) runs.
@@ -321,7 +324,8 @@ fn admin_reset_export_import() {
 
 #[test]
 fn scope_start_points() {
-    use crate::exports::{self, Duel, StatsReq};
+    use crate::api::{Duel, StatsReq};
+    use crate::exports;
     let t = TestServer::start();
     let (a, b) = (t.player("Alice"), t.player("Bob"));
     // config.toml: [scope_start_points] Arena = 1500 (names match like scopes).
@@ -344,7 +348,8 @@ fn scope_start_points() {
 
 #[test]
 fn count_and_reset_scope() {
-    use crate::exports::{self, CountReq, Duel, TopReq};
+    use crate::api::{CountReq, Duel, TopReq};
+    use crate::exports;
     let t = TestServer::start();
     let ps: Vec<Player> = ["P0", "P1", "P2"].iter().map(|n| t.player(n)).collect();
     let duel = |w: Player, l: Player| {

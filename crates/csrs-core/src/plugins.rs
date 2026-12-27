@@ -1012,7 +1012,7 @@ fn remember_for_crashes() {
 }
 
 /// Rebuilds per-kind handler lists used on hot paths.
-fn rebuild_caches(core: &mut Core) {
+pub(crate) fn rebuild_caches(core: &mut Core) {
     core.kind_targets.clear();
     for &kind in HandlerKind::ALL {
         let targets = core.plugins.all_targets(kind);
@@ -1022,6 +1022,7 @@ fn rebuild_caches(core: &mut Core) {
     }
     core.output_targets.clear();
     core.usermessage_targets.clear();
+    core.signal_targets.clear();
     for p in &core.plugins.loaded {
         for h in &p.handlers {
             match h.kind {
@@ -1030,6 +1031,7 @@ fn rebuild_caches(core: &mut Core) {
                     core.output_targets.push((class.to_ascii_lowercase(), output.to_ascii_lowercase(), Target::of(p, h.func)));
                 }
                 HandlerKind::ClientUserMessage => core.usermessage_targets.push((h.name.clone(), Target::of(p, h.func))),
+                HandlerKind::Signal => core.signal_targets.entry(h.name.clone()).or_default().push(Target::of(p, h.func)),
                 _ => {}
             }
         }

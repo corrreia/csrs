@@ -364,6 +364,21 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(attr, item, "Export", &["name"], ParamMode::Export, true)
 }
 
+/// `#[on_signal("ranks", "rank_changed")] fn f(ctx: &mut Ctx, ev: RankChanged)`:
+/// plugin `ranks` emitted that signal (`ctx.emit("rank_changed", &..)`) in the
+/// last frame. The parameter is the payload (any serde type); leave it out
+/// when it doesn't matter. Never runs if that plugin isn't installed.
+#[proc_macro_attribute]
+pub fn on_signal(attr: TokenStream, item: TokenStream) -> TokenStream {
+    output(parse_opts(attr, &[], 2).and_then(|mut opts| {
+        let (Some(plugin), [signal]) = (opts.name.take(), opts.extra.as_slice()) else {
+            return Err(syn::Error::new(Span::call_site(), "expected the plugin and its signal: #[on_signal(\"ranks\", \"rank_changed\")]"));
+        };
+        opts.name = Some(csrs_abi::signal_name(&plugin, signal));
+        expand_item(item, &opts, "Signal", ParamMode::Payload, false)
+    }))
+}
+
 /// `fn(ctx: &mut Ctx, dmg: Damage) -> HookResult` before damage is applied;
 /// `Handled` blocks it, `dmg.set_damage(..)` changes it.
 #[proc_macro_attribute]

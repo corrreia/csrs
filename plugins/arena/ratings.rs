@@ -4,10 +4,9 @@
 //! `rating` to read, `top` for the leaderboard. Bots are steamid 0 to ranks:
 //! they have no record and play at ranks' start rating.
 //!
-//! The request and reply types copy the ones `plugins/ranks/exports.rs`
-//! documents (MessagePack with named fields; only the fields arena uses):
-//! plugins share types by copy, and `mock_ranks` (the tests' stand-in for
-//! ranks) answers with them.
+//! The request and reply types are ranks' own (`plugins/ranks/api.rs`, here
+//! the crate `ranks_api`); `mock_ranks` (the tests' stand-in for ranks)
+//! answers with them.
 //! The best arena a player reached is arena's own (ranks has no field for
 //! it): `best.<steamid>` in the plugin store, with the list of who has one
 //! (`best_ids`) so a reset can find them. `!arenareset` resets both: ranks'
@@ -19,6 +18,7 @@
 use csrs::prelude::*;
 
 use csrs::teams::{is_slot_key, stable_key};
+use ranks_api::{CountReq, Duel, DuelResult, RankInfo, StatsReq, TopEntry, TopReq};
 
 use crate::ladder::Pid;
 
@@ -29,73 +29,6 @@ pub const SCOPE: &str = "arena";
 const FALLBACK: i64 = 1000;
 /// Best-arena records removed per frame by a reset.
 const BATCH: usize = 500;
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct StatsReq {
-    pub steamid: u64,
-    pub scope: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Stats {
-    pub name: String,
-    pub points: i64,
-    pub kills: u32,
-    pub deaths: u32,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RankInfo {
-    /// Place among ranked players (0 = not ranked).
-    pub position: u32,
-    pub stats: Stats,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Duel {
-    pub winner: u64,
-    pub loser: u64,
-    pub scope: Option<String>,
-    pub k: Option<f64>,
-    pub count_kill: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DuelResult {
-    pub winner_rating: i64,
-    pub loser_rating: i64,
-    pub delta: i64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TopReq {
-    pub scope: Option<String>,
-    pub offset: u32,
-    pub count: u32,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CountReq {
-    pub scope: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TopEntry {
-    pub position: u32,
-    pub steamid: u64,
-    pub name: String,
-    pub points: i64,
-    pub kills: u32,
-    pub deaths: u32,
-}
 
 /// The steamid ranks knows a ladder id by (0 for bots).
 fn sid(id: Pid) -> u64 {
@@ -219,6 +152,7 @@ fn clear_best_batch(ctx: &mut Ctx, mut ids: Vec<Pid>) {
 /// `count`, and `reset_scope` (which empties it), too.
 #[cfg(test)]
 pub fn mock_ranks(t: &csrs::testing::TestServer) -> std::sync::Arc<std::sync::Mutex<Vec<Duel>>> {
+    use ranks_api::Stats;
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
     let duels: Arc<Mutex<Vec<Duel>>> = Arc::default();
@@ -238,7 +172,7 @@ pub fn mock_ranks(t: &csrs::testing::TestServer) -> std::sync::Arc<std::sync::Mu
     let tb = table.clone();
     t.mock_export(RANKS, "rating", move |req: StatsReq| get(&tb, req.steamid).map(|s| s.points).unwrap_or(FALLBACK));
     let tb = table.clone();
-    t.mock_export(RANKS, "stats", move |req: StatsReq| get(&tb, req.steamid).map(|stats| RankInfo { position: 1, stats }));
+    t.mock_export(RANKS, "stats", move |req: StatsReq| get(&tb, req.steamid).map(|stats| RankInfo { position: 1, stats, ..Default::default() }));
     let tb = table.clone();
     t.mock_export(RANKS, "count", move |_: CountReq| tb.lock().unwrap().len());
     let tb = table.clone();
