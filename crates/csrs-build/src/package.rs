@@ -1,6 +1,6 @@
 //! Turning a plugin's sources ([`crate::plugin`]) into a cargo package: only
 //! `[package]` (including `[package.metadata.csrs]`) and `[dependencies]`
-//! come from the plugin, `csrs` is forced to the SDK, and the library is a
+//! come from the plugin, `csrs` is forced to the SDK (with the features the plugin asks for), and the library is a
 //! `cdylib` built with unwinding panics.
 
 use std::path::{Path, PathBuf};
@@ -131,8 +131,13 @@ pub fn package_manifest(key: &str, entry: &Path, manifest: &str, sdk: &Path, api
     let deps = doc.entry("dependencies").or_insert_with(|| toml::Value::Table(toml::Table::new()));
     let deps = deps.as_table_mut().ok_or("[dependencies] must be a table")?;
     let mut sdk_dep = sdk_dependency(sdk);
+    // The plugin's own `csrs` entry only says which optional parts of the SDK it wants (`sqlite`).
+    let mut features: Vec<toml::Value> = deps.get("csrs").and_then(|c| c.get("features")).and_then(|f| f.as_array()).cloned().unwrap_or_default();
     if opts.testing {
-        sdk_dep.insert("features".into(), toml::Value::Array(vec![toml::Value::String("testing".into())]));
+        features.push(toml::Value::String("testing".into()));
+    }
+    if !features.is_empty() {
+        sdk_dep.insert("features".into(), toml::Value::Array(features));
     }
     deps.insert("csrs".into(), toml::Value::Table(sdk_dep));
     // `#[derive(Serialize, Deserialize)]` (re-exported in the prelude) expands
@@ -363,6 +368,11 @@ mod tests {
         let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), "", Path::new("/sdk"), &[], &opts).unwrap()).unwrap();
         assert_eq!(t["profile"]["release"]["strip"].as_str(), Some("debuginfo"));
         assert_eq!(t["dependencies"]["csrs"]["features"][0].as_str(), Some("testing"));
+        // What the plugin says about csrs: only its features count.
+        let own = "[dependencies]\ncsrs = { path = \"/mine\", features = [\"sqlite\"] }\n";
+        let t: toml::Table = toml::from_str(&package_manifest("k", Path::new("/p/k.rs"), own, Path::new("/sdk"), &[], &opts).unwrap()).unwrap();
+        assert_eq!(t["dependencies"]["csrs"]["path"].as_str(), Some("/sdk/csrs"));
+        assert_eq!(t["dependencies"]["csrs"]["features"].as_array().unwrap().len(), 2);
     }
 
     /// A dependency's `api.rs` becomes a crate `<id>_api`: from the plugin

@@ -623,6 +623,11 @@ impl Stores {
         self.persistent(key).values.get(k).cloned()
     }
 
+    /// Every persistent value of a plugin.
+    pub fn persistent_values(&mut self, key: &str) -> &HashMap<String, Vec<u8>> {
+        &self.persistent(key).values
+    }
+
     /// Sets (`Some`) or removes (`None`) a persistent value. Returns whether
     /// the value changed. A change is appended to the journal at once (a
     /// failure is logged) and written to store.json by the next `flush`.

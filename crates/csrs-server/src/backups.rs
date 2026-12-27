@@ -2,11 +2,14 @@
 //! every plugin's `store.json` (bans, lineups, match history...) and
 //! `config.toml`, `permissions.toml`, the instance's cfg files and csrs.toml.
 //! A copy of a store taken while the game runs is consistent: the core writes
-//! each one atomically (and journals every change in between). The core uses
+//! each one atomically (and journals every change in between). A plugin's
+//! SQLite database is taken from the copy the plugin makes once a day
+//! (`csrs::db`), never from the files in use. The core uses
 //! the newest backup when a store can't be read.
 
 use std::path::PathBuf;
 
+use csrs_abi::manifest::folder;
 use csrs_ipc::layout::{self, backup};
 
 use crate::home::Home;
@@ -23,14 +26,18 @@ pub fn sources(home: &Home) -> Vec<(String, PathBuf)> {
     if let Ok(rd) = std::fs::read_dir(inst.plugins()) {
         for e in rd.flatten().filter(|e| e.path().is_dir()) {
             let key = e.file_name().to_string_lossy().into_owned();
-            out.push((backup::store(&key), inst.plugin_store(&key, Some(&e.path()))));
+            let store = inst.plugin_store(&key, Some(&e.path()));
+            out.push((backup::db(&key), store.with_file_name(folder::DB_COPY)));
+            out.push((backup::store(&key), store));
             out.push((backup::config(&key), inst.plugin_config(&key, Some(&e.path()))));
         }
     }
     if let Ok(rd) = std::fs::read_dir(inst.data()) {
         for e in rd.flatten().filter(|e| e.path().is_dir()) {
             let key = e.file_name().to_string_lossy().into_owned();
-            out.push((backup::store(&key), inst.plugin_store(&key, None)));
+            let store = inst.plugin_store(&key, None);
+            out.push((backup::db(&key), store.with_file_name(folder::DB_COPY)));
+            out.push((backup::store(&key), store));
         }
     }
     if let Ok(rd) = std::fs::read_dir(inst.plugin_configs()) {
@@ -86,13 +93,17 @@ mod tests {
         let h = crate::home::temp_home("backup");
         std::fs::create_dir_all(h.plugins().join("match/data")).unwrap();
         std::fs::write(h.plugins().join("match/data/store.json"), "{}").unwrap();
+        std::fs::write(h.plugins().join("match/data/data.db"), "in use").unwrap();
+        std::fs::write(h.plugins().join("match/data/data.db.copy"), "whole").unwrap();
         std::fs::write(h.plugins().join("match/config.toml"), "").unwrap();
         std::fs::write(h.configs().join("permissions.toml"), "").unwrap();
         let mut names: Vec<String> = sources(&h).into_iter().map(|(n, _)| n).collect();
         names.sort();
-        assert_eq!(names, ["cfg.server.cfg", "csrs.toml", "match.config.toml", "match.store.json", "permissions.toml"]);
+        assert_eq!(names, ["cfg.server.cfg", "csrs.toml", "match.config.toml", "match.data.db", "match.store.json", "permissions.toml"]);
         let r = daily(&h).unwrap();
-        assert!(r.contains("5 files"), "{r}");
+        assert!(r.contains("6 files"), "{r}");
+        let day = std::fs::read_dir(h.backups()).unwrap().flatten().next().unwrap().path();
+        assert_eq!(std::fs::read_to_string(day.join("match.data.db")).unwrap(), "whole");
         std::fs::remove_dir_all(&h.root).ok();
     }
 }

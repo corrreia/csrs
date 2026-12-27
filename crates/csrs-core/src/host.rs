@@ -335,6 +335,23 @@ unsafe extern "C" fn h_store_remove(plugin: u32, scope: u32, key: Str) -> bool {
     .unwrap_or(false)
 }
 
+unsafe extern "C" fn h_store_scan(plugin: u32, scope: u32, prefix: Str, each: csrs_abi::StoreEach, ud: *mut c_void) {
+    let Some(pk) = state::plugin_key(plugin) else { return };
+    let prefix = unsafe { s(prefix) };
+    with_stores(|st| {
+        let values = match scope {
+            SCOPE_PERSISTENT => Some(st.persistent_values(&pk)),
+            SCOPE_MEMORY => st.memory.get(&pk),
+            _ => None,
+        };
+        let mut found: Vec<(&String, &Vec<u8>)> = values.into_iter().flatten().filter(|(k, _)| k.starts_with(prefix)).collect();
+        found.sort_unstable();
+        for (k, v) in found {
+            unsafe { each(ud, Str::new(k), Bytes::new(v)) };
+        }
+    });
+}
+
 unsafe extern "C" fn h_player_data_get(plugin: u32, slot: i32, key: Str, sink: Sink, ud: *mut c_void) -> bool {
     let Some(pk) = state::plugin_key(plugin) else { return false };
     let key = unsafe { s(key) };
@@ -1113,6 +1130,7 @@ pub static HOST_API: HostApi = HostApi {
     plugin_key: h_plugin_key,
     chat_trigger: h_chat_trigger,
     emit_signal: h_emit_signal,
+    store_scan: h_store_scan,
 };
 
 #[cfg(test)]
@@ -1161,6 +1179,39 @@ mod tests {
     }
 
     unsafe extern "C" fn ignore(_: *mut std::ffi::c_void, _: csrs_abi::Bytes) {}
+
+    /// A scan gives the plugin's own keys of that scope and prefix, sorted.
+    #[test]
+    fn store_scans() {
+        use csrs_abi::{Bytes, SCOPE_MEMORY, SCOPE_PERSISTENT, Str};
+        unsafe extern "C" fn each(ud: *mut std::ffi::c_void, k: Str, v: Bytes) {
+            let out = unsafe { &mut *(ud as *mut Vec<(String, Vec<u8>)>) };
+            out.push(unsafe { (k.as_str().to_string(), v.as_slice().to_vec()) });
+        }
+        let dir = std::env::temp_dir().join(format!("csrs-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::state::with_test_core(crate::state::Core::for_tests(), || {
+            *crate::state::PLUGIN_KEYS.lock().unwrap() = Some([(7, "a".to_string()), (8, "b".to_string())].into());
+            *crate::state::STORES.lock().unwrap() = Some(crate::state::Stores::new(crate::state::Paths::new(dir.clone(), dir.clone())));
+            let set = |plugin, scope, k: &str, v: &[u8]| unsafe { super::h_store_set(plugin, scope, Str::new(k), Bytes::new(v)) };
+            set(7, SCOPE_PERSISTENT, "day:2", b"y");
+            set(7, SCOPE_PERSISTENT, "day:1", b"x");
+            set(7, SCOPE_PERSISTENT, "other", b"z");
+            set(7, SCOPE_MEMORY, "day:3", b"m");
+            set(8, SCOPE_PERSISTENT, "day:9", b"b");
+            let scan = |plugin, scope, prefix: &str| {
+                let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+                unsafe { super::h_store_scan(plugin, scope, Str::new(prefix), each, &mut out as *mut _ as *mut std::ffi::c_void) };
+                out
+            };
+            assert_eq!(scan(7, SCOPE_PERSISTENT, "day:"), [("day:1".to_string(), b"x".to_vec()), ("day:2".into(), b"y".to_vec())]);
+            assert_eq!(scan(7, SCOPE_PERSISTENT, "").len(), 3);
+            assert_eq!(scan(7, SCOPE_MEMORY, "day:"), [("day:3".to_string(), b"m".to_vec())]);
+            assert!(scan(8, SCOPE_MEMORY, "").is_empty());
+            *crate::state::STORES.lock().unwrap() = None;
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// What the signal handlers got: (payload, emitter).
     static HEARD: std::sync::Mutex<Vec<(Vec<u8>, String)>> = std::sync::Mutex::new(Vec::new());

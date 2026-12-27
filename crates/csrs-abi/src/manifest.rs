@@ -44,6 +44,10 @@ pub mod folder {
     pub const GAMEDATA: &str = "gamedata.json";
     /// What it keeps at runtime (its store, files it writes).
     pub const DATA: &str = "data";
+    /// In [`DATA`]: the plugin's SQLite database (`csrs::db`), and the whole
+    /// copy of it that backups take.
+    pub const DB: &str = "data.db";
+    pub const DB_COPY: &str = "data.db.copy";
     /// Its translations (`en.toml`, `pt.toml`, ...).
     pub const LANG: &str = "lang";
 }

@@ -234,6 +234,8 @@ and UI too).
 |---|---|
 | `ctx.kv()` | memory; survives hot reloads, cleared on server restart |
 | `ctx.store()` | disk (`store.json` in the plugin's data folder: `plugins/<plugin>/data/`, or `data/<plugin>/` for a single file); survives restarts |
+| `Board::new("credits")` | a leaderboard in `ctx.store()` (see below) |
+| `ctx.db()` | SQLite, for history and searches (optional, see below) |
 | `player.data()` | per player; cleared on disconnect |
 | `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below); `ctx.config_or_default::<T>()` gives the defaults when the file is broken (logged once); `ctx.config_shared::<T>()` is that as an `Arc`, for code that runs every tick |
 | `ctx.files()` | the plugin's own files in its data folder (see below) |
@@ -251,6 +253,64 @@ there. Use `update(key, |v| ..)` (refuses a value it can't read and leaves it
 as it is); a value loaded now and saved later (a cache) is read with
 `try_get`, which returns `Err` for such a value, and is not saved after an
 `Err`. Globals/statics are wiped on every reload, as with Workers.
+
+`keys("day:")` lists the stored keys with that prefix, and
+`entries::<Day>("day:")` gives them with their values, both sorted by key. They
+look at every key the plugin has, so use them in commands and windows, not
+every tick.
+
+**Leaderboards.** A `Board` keeps a score per player and their order:
+
+```rust
+static CREDITS: Board = Board::new("credits");        // the highest is the best
+static TIMES: Board = Board::lowest("times");         // the lowest is
+
+CREDITS.add(ctx, p.steamid(), 50)?;                   // or set; the new score
+TIMES.improve(ctx, p.steamid(), ticks)?;              // only if it is better
+for r in CREDITS.page(ctx, 0, 10) { /* r.place, r.name, r.score, r.steamid */ }
+CREDITS.place(ctx, p.steamid());                      // Option<u32>
+```
+
+Names are the ones players had when their score last changed. A plugin that
+keeps its own records can use the order alone, `csrs::board::Ranking` (ranks does).
+
+**SQLite.** For what a key and a value don't fit (every kill with its time,
+searches), turn on the SDK's `sqlite` feature in the plugin's Cargo.toml. It
+adds about 2 MB to the plugin and a longer first build:
+
+```toml
+[dependencies]
+csrs = { features = ["sqlite"] }
+```
+
+```rust
+#[on_load]
+fn load(ctx: &mut Ctx) -> Result<()> {
+    // Each step runs once ever, in order. To change a table, add a step.
+    ctx.db().setup(&["create table kills (steamid integer, weapon text, at integer)"])
+}
+
+ctx.db().execute("insert into kills values (?, ?, ?)", params![p.steamid(), weapon, unix_now()])?;
+ctx.db().query("select weapon, count(*) as n from kills where steamid = ? group by weapon",
+    params![p.steamid()], "favourites", &p.slot())?;
+
+#[derive(Deserialize)]
+struct Row { weapon: String, n: i64 }                 // the columns' names
+
+#[handler]
+fn favourites(ctx: &mut Ctx, answer: Answer<Row, i32>) -> Result<()> {
+    let slot = answer.about;                          // what the query was given
+    for row in answer.rows()? { ... }                 // Err: why it failed
+    Ok(())
+}
+```
+
+Everything runs on one background thread of the plugin, in order, so the game
+never waits for the disk; the answer comes to the `#[handler]` in a later
+frame (the player may have left). What was asked for before an unload is still
+done. Failed statements are logged. The file is `data.db` in the data folder,
+and the daily backup has a copy of it. In tests, `t.wait_for_jobs()` waits for
+the database and runs the answers.
 
 ### Settings: `config.toml`, and `crs_<plugin>_<setting>` for server.cfg
 
