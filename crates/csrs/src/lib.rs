@@ -23,9 +23,12 @@
 //! }
 //! ```
 
+pub mod board;
 pub mod bomb;
 pub mod bombmode;
 pub mod cfgfile;
+#[cfg(feature = "sqlite")]
+pub mod db;
 pub mod colors;
 pub mod action;
 pub mod entity;
@@ -99,6 +102,9 @@ pub mod prelude {
         on_player_connect, on_player_disconnect, on_signal, on_take_damage, on_tick, on_unload, permissions, plugin, schema, screen,
         on_notice_cancelled, on_restart_notice, on_server_stopping,
     };
+    pub use crate::board::Board;
+    #[cfg(feature = "sqlite")]
+    pub use crate::{db::Answer, params};
     pub use crate::screen::{Next, Screen};
     pub use crate::server::{NoticeCancelled, RestartNotice, StartInfo, StartReason, When};
     pub use crate::entity::{Controller, Entity, Pawn, Team, Vector};
@@ -865,6 +871,28 @@ impl Kv {
     pub fn remove(&self, key: &str) -> bool {
         unsafe { (host().store_remove)(private::plugin_id(), self.scope, Str::new(key)) }
     }
+    /// Every key that starts with `prefix` ("" = all), sorted.
+    pub fn keys(&self, prefix: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        self.scan(prefix, |k, _| out.push(k.to_string()));
+        out
+    }
+    /// Every value whose key starts with `prefix`, with its whole key, sorted
+    /// by key: `for (key, day) in ctx.store().entries::<Day>("day:")`. Ones
+    /// that aren't a `T` are left out (logged). It looks at every key the
+    /// plugin has: for commands and windows, not for every tick.
+    pub fn entries<T: DeserializeOwned>(&self, prefix: &str) -> Vec<(String, T)> {
+        let mut raw = Vec::new();
+        self.scan(prefix, |k, v| raw.push((k.to_string(), v.to_vec())));
+        raw.into_iter().filter_map(|(k, v)| logged(decode_stored(&k, Some(v))).map(|v| (k, v))).collect()
+    }
+    /// The stores are locked while it runs: `f` only copies.
+    fn scan<F: FnMut(&str, &[u8])>(&self, prefix: &str, mut f: F) {
+        unsafe extern "C" fn each<F: FnMut(&str, &[u8])>(ud: *mut c_void, key: Str, value: Bytes) {
+            unsafe { (*(ud as *mut F))(key.as_str(), value.as_slice()) }
+        }
+        unsafe { (host().store_scan)(private::plugin_id(), self.scope, Str::new(prefix), each::<F>, &mut f as *mut F as *mut c_void) };
+    }
     /// Reads, modifies and writes back a value (default if missing). A stored
     /// value that isn't a `T` is an error and stays as it is.
     pub fn update<T: Serialize + DeserializeOwned + Default>(&self, key: &str, f: impl FnOnce(&mut T)) -> Result<T> {
@@ -1149,6 +1177,12 @@ impl<'a> Ctx<'a> {
     /// `data/<plugin>/` for a single-file plugin).
     pub fn data_dir(&self) -> std::path::PathBuf {
         private::read_string(|sink, ud| unsafe { (host().data_dir)(private::plugin_id(), sink, ud) }).into()
+    }
+
+    /// The plugin's SQLite database ([`db`]; needs the SDK's `sqlite` feature).
+    #[cfg(feature = "sqlite")]
+    pub fn db(&self) -> db::Db {
+        db::Db { path: self.data_dir().join(manifest::folder::DB) }
     }
 
     // --- scheduling ---

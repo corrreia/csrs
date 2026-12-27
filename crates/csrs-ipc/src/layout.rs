@@ -103,6 +103,10 @@ pub mod backup {
     pub fn store(key: &str) -> String {
         format!("{key}.store.json")
     }
+    /// A plugin's SQLite database (the whole copy the plugin makes of it).
+    pub fn db(key: &str) -> String {
+        format!("{key}.data.db")
+    }
     /// A plugin's settings.
     pub fn config(key: &str) -> String {
         format!("{key}.config.toml")

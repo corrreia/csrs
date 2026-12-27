@@ -284,6 +284,7 @@ impl TestServer {
         // A real load starts with fresh plugin memory; so does each test server.
         crate::config::reset();
         crate::colors::reset();
+        crate::board::reset();
         static INFO: private::PluginInfo = private::PluginInfo { name: "test", version: "0.0.0", author: "", description: "", chat_prefix: "" };
         let desc = unsafe { private::entry(api, 1, &INFO) };
         assert!(!desc.is_null(), "csrs::testing: the SDK refused the test host");
@@ -903,11 +904,14 @@ impl TestServer {
         }
     }
 
-    /// Waits for the plugin's background work (`ctx.spawn`) to finish, then
+    /// Waits for the plugin's background work (`ctx.spawn`, `ctx.db()`) to finish, then
     /// runs what it posted back (`ctx.poster().post`): instead of polling for
     /// its results. A job that panicked fails the test.
     pub fn wait_for_jobs(&self) {
         loop {
+            // The database's thread ends once it did what it was asked (it starts again when needed).
+            #[cfg(feature = "sqlite")]
+            crate::db::close();
             let jobs = std::mem::take(&mut *private::THREADS.lock().unwrap_or_else(|p| p.into_inner()));
             if jobs.is_empty() {
                 break;
@@ -1349,6 +1353,14 @@ unsafe extern "C" fn t_store_remove(_: u32, scope: u32, key: Str) -> bool {
     let k = unsafe { s(key) }.to_string();
     with(|st| st.stores.remove(&(scope, k)).is_some())
 }
+unsafe extern "C" fn t_store_scan(_: u32, scope: u32, prefix: Str, each: csrs_abi::StoreEach, ud: *mut c_void) {
+    let prefix = unsafe { s(prefix) };
+    let mut found: Vec<(String, Vec<u8>)> = with(|st| st.stores.iter().filter(|((sc, k), _)| *sc == scope && k.starts_with(prefix)).map(|((_, k), v)| (k.clone(), v.clone())).collect());
+    found.sort_unstable();
+    for (k, v) in &found {
+        unsafe { each(ud, Str::new(k), Bytes::new(v)) };
+    }
+}
 unsafe extern "C" fn t_player_data_get(_: u32, slot: i32, key: Str, sink: Sink, ud: *mut c_void) -> bool {
     match with(|st| st.player_data.get(&(slot, unsafe { s(key) }.to_string())).cloned()) {
         Some(v) => {
@@ -1716,6 +1728,7 @@ static TEST_API: HostApi = HostApi {
     plugin_key: t_plugin_key,
     chat_trigger: t_chat_trigger,
     emit_signal: t_emit_signal,
+    store_scan: t_store_scan,
 };
 
 // --- capabilities -------------------------------------------------------------
@@ -2264,6 +2277,21 @@ mod host_tests {
 
     /// A stored value of another type was read as missing, and `update`
     /// wrote the default over it.
+    #[test]
+    fn stored_values_by_prefix() {
+        let t = TestServer::start();
+        t.run(|ctx| {
+            ctx.store().set("day:2", &20).unwrap();
+            ctx.store().set("day:1", &10).unwrap();
+            ctx.store().set("day:x", "text").unwrap();
+            ctx.store().set("other", &1).unwrap();
+            ctx.kv().set("day:9", &90).unwrap();
+            assert_eq!(ctx.store().keys("day:"), ["day:1", "day:2", "day:x"]);
+            assert_eq!(ctx.store().entries::<i64>("day:"), [("day:1".to_string(), 10), ("day:2".to_string(), 20)], "one of another type is left out");
+            assert_eq!(ctx.kv().keys(""), ["day:9"]);
+        });
+    }
+
     #[test]
     fn a_store_value_of_another_type_is_not_overwritten() {
         let t = TestServer::start();

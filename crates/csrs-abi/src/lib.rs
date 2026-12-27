@@ -711,7 +711,15 @@ pub struct HostApi {
     /// frame every `Signal` handler for [`signal_name`]`(<this plugin>, name)`
     /// runs with `payload` (MessagePack). Nobody listening is fine.
     pub emit_signal: unsafe extern "C" fn(plugin: u32, name: Str, payload: Bytes),
+
+    // --- stores ---
+    /// Gives `each` every key of the store that starts with `prefix`, sorted,
+    /// with its value. The stores are locked meanwhile: `each` must not call the host.
+    pub store_scan: unsafe extern "C" fn(plugin: u32, scope: u32, prefix: Str, each: StoreEach, ud: *mut c_void),
 }
+
+/// Gets one stored value (`HostApi::store_scan`); both are valid during the call only.
+pub type StoreEach = unsafe extern "C" fn(ud: *mut c_void, key: Str, value: Bytes);
 
 /// How a `Signal` handler names what it listens to: `<plugin>:<signal>`.
 pub fn signal_name(plugin: &str, signal: &str) -> String {

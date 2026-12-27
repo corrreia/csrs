@@ -8,8 +8,7 @@
 //! the crate `ranks_api`); `mock_ranks` (the tests' stand-in for ranks)
 //! answers with them.
 //! The best arena a player reached is arena's own (ranks has no field for
-//! it): `best.<steamid>` in the plugin store, with the list of who has one
-//! (`best_ids`) so a reset can find them. `!arenareset` resets both: ranks'
+//! it): `best.<steamid>` in the plugin store. `!arenareset` resets both: ranks'
 //! `reset_scope("arena")` and the best arenas.
 //!
 //! Where a new player starts is ranks' setting: `scope_start_points.arena`,
@@ -78,12 +77,11 @@ pub fn count(ctx: &Ctx) -> Option<usize> {
     ctx.call(RANKS, "count", &CountReq { scope: Some(SCOPE.into()) }).ok()
 }
 
-fn best_key(id: Pid) -> String {
-    format!("best.{id}")
-}
+const BEST: &str = "best.";
 
-/// Plugin store: every player with a `best.<id>` record.
-const K_BEST_IDS: &str = "best_ids";
+fn best_key(id: Pid) -> String {
+    format!("{BEST}{id}")
+}
 
 /// The best (lowest) arena a player won or lost a rated fight in (0 = none yet).
 pub fn best(ctx: &Ctx, id: Pid) -> u32 {
@@ -93,14 +91,12 @@ pub fn best(ctx: &Ctx, id: Pid) -> u32 {
 /// Notes a rated fight in `arena` (1 = the top).
 pub fn reached(ctx: &Ctx, id: Pid, arena: u32) {
     let was = best(ctx, id);
-    if arena > 0 && (was == 0 || arena < was) && !is_slot_key(id) {
-        if let Err(e) = ctx.store().set(&best_key(id), &arena) {
-            warn!("arena: {id}'s best arena isn't kept: {}", e.message());
-        } else if was == 0
-            && let Err(e) = ctx.store().update(K_BEST_IDS, |ids: &mut Vec<Pid>| ids.push(id))
-        {
-            warn!("arena: a reset won't clear {id}'s best arena: {}", e.message());
-        }
+    if arena > 0
+        && (was == 0 || arena < was)
+        && !is_slot_key(id)
+        && let Err(e) = ctx.store().set(&best_key(id), &arena)
+    {
+        warn!("arena: {id}'s best arena isn't kept: {}", e.message());
     }
 }
 
@@ -108,8 +104,9 @@ pub fn reached(ctx: &Ctx, id: Pid, arena: u32) {
 /// backup of it) and the best arenas. Returns how many players had a rating.
 pub fn reset(ctx: &Ctx) -> Result<usize> {
     let n: usize = ctx.call(RANKS, "reset_scope", &SCOPE.to_string())?;
-    let mut ids: Vec<Pid> = ctx.store().get(K_BEST_IDS).unwrap_or_default();
-    ctx.store().remove(K_BEST_IDS);
+    let mut ids: Vec<Pid> = ctx.store().keys(BEST).iter().filter_map(|k| k[BEST.len()..].parse().ok()).collect();
+    // The list of them that versions before `keys` kept.
+    ctx.store().remove("best_ids");
     // Who is here may fight before a batch reaches them: theirs go now.
     let online: Vec<Pid> = ctx.players().map(stable_key).collect();
     ids.retain(|id| {
@@ -126,13 +123,10 @@ pub fn reset(ctx: &Ctx) -> Result<usize> {
     Ok(n)
 }
 
-/// Queues the removal of these best-arena records; if that fails they are
-/// listed again, so the next reset clears them.
+/// Queues the removal of these best-arena records.
 fn clear_best_later(ctx: &Ctx, ids: Vec<Pid>) {
-    let Err(e) = ctx.post("clear_best_batch", &ids) else { return };
-    warn!("arena: {} best arenas are left for the next reset: {}", ids.len(), e.message());
-    if let Err(e) = ctx.store().update(K_BEST_IDS, |listed: &mut Vec<Pid>| listed.extend(&ids)) {
-        warn!("arena: {} best arenas won't be cleared by a reset: {}", ids.len(), e.message());
+    if let Err(e) = ctx.post("clear_best_batch", &ids) {
+        warn!("arena: {} best arenas are left for the next reset: {}", ids.len(), e.message());
     }
 }
 

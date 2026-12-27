@@ -21,6 +21,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use csrs::board::Ranking;
 use csrs::prelude::*;
 use csrs::time::unix_now;
 
@@ -97,8 +98,11 @@ pub fn level(ranks: &[RankDef], points: i64, kills: u32, min_kills: u32) -> Opti
 // Memory
 // ---------------------------------------------------------------------------
 
-/// (steamid, points, kills): one leaderboard line.
+/// (steamid, points, kills): one leaderboard line, as stored.
 type Entry = (u64, i64, u32);
+
+/// A leaderboard's order: points, then kills.
+type Order = Ranking<(i64, u32)>;
 
 #[derive(Default)]
 struct Scope {
@@ -107,7 +111,7 @@ struct Scope {
     /// Changed since the last flush.
     dirty: HashSet<u64>,
     /// The leaderboard, loaded on first use.
-    index: Option<Vec<Entry>>,
+    index: Option<Order>,
     /// Records changed since the index was last brought up to date.
     stale: HashSet<u64>,
     /// Records of a reset still in the store, waiting for [`remove_records`]:
@@ -156,10 +160,6 @@ fn index_key(scope: &str) -> String {
 
 const K_SCOPES: &str = "scopes";
 
-fn sort(index: &mut [Entry]) {
-    index.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
-}
-
 impl Scope {
     fn load<'a>(&'a mut self, ctx: &Ctx, scope: &str, sid: u64) -> Option<&'a mut Stats> {
         if !self.stats.contains_key(&sid) {
@@ -183,41 +183,34 @@ impl Scope {
         self.stats.get_mut(&sid)
     }
 
-    fn index<'a>(&'a mut self, ctx: &Ctx, scope: &str) -> &'a mut Vec<Entry> {
-        if self.index.is_none() {
-            let stored = ctx.store().try_get(&index_key(scope)).unwrap_or_else(|e| {
+    /// The leaderboard, with the changed records in it.
+    fn index<'a>(&'a mut self, ctx: &Ctx, scope: &str) -> &'a mut Order {
+        let index = self.index.get_or_insert_with(|| {
+            let stored: Option<Vec<Entry>> = ctx.store().try_get(&index_key(scope)).unwrap_or_else(|e| {
                 error!("ranks: {}: the {scope} leaderboard isn't saved", e.message());
                 self.index_unreadable = true;
                 None
             });
-            let mut v: Vec<Entry> = stored.unwrap_or_default();
-            sort(&mut v);
-            self.index = Some(v);
-        }
-        // Bring the changed records in (one pass, then one sort).
-        if !self.stale.is_empty() {
-            let changed: HashMap<u64, (i64, u32)> = self.stale.drain().filter_map(|sid| self.stats.get(&sid).map(|s| (sid, (s.points, s.kills)))).collect();
-            let index = self.index.as_mut().unwrap();
-            let mut seen = HashSet::new();
-            for e in index.iter_mut() {
-                if let Some((p, k)) = changed.get(&e.0) {
-                    (e.1, e.2) = (*p, *k);
-                    seen.insert(e.0);
-                }
+            Ranking::new(stored.unwrap_or_default().into_iter().map(|(sid, points, kills)| (sid, (points, kills))))
+        });
+        for sid in self.stale.drain() {
+            if let Some(s) = self.stats.get(&sid) {
+                index.set(sid, (s.points, s.kills));
             }
-            index.extend(changed.iter().filter(|(sid, _)| !seen.contains(*sid)).map(|(sid, (p, k))| (*sid, *p, *k)));
-            sort(index);
         }
-        self.index.as_mut().unwrap()
+        index
+    }
+
+    /// The players with at least `min_kills`, best first.
+    fn ranked<'a>(&'a mut self, ctx: &Ctx, scope: &str, min_kills: u32) -> impl Iterator<Item = u64> + 'a {
+        self.index(ctx, scope).list().iter().filter(move |(_, (_, kills))| *kills >= min_kills).map(|e| e.0)
     }
 
     /// Writes the leaderboard (brought up to date), unless the stored one isn't readable.
     fn save_index(&mut self, ctx: &Ctx, scope: &str) {
-        self.index(ctx, scope);
-        if !self.index_unreadable
-            && let Some(index) = &self.index
-        {
-            store_set(ctx, &index_key(scope), index);
+        let lines: Vec<Entry> = self.index(ctx, scope).list().iter().map(|(sid, (points, kills))| (*sid, *points, *kills)).collect();
+        if !self.index_unreadable {
+            store_set(ctx, &index_key(scope), &lines);
         }
     }
 }
@@ -436,7 +429,7 @@ pub fn scopes(ctx: &Ctx) -> Vec<String> {
 pub fn top(ctx: &Ctx, scope: &str, offset: usize, count: usize, min_kills: u32) -> (Vec<Placed>, u32) {
     with(|cache| {
         let sc = cache.scopes.entry(scope.into()).or_default();
-        let ranked: Vec<u64> = sc.index(ctx, scope).iter().filter(|e| e.2 >= min_kills).map(|e| e.0).collect();
+        let ranked: Vec<u64> = sc.ranked(ctx, scope, min_kills).collect();
         let total = ranked.len() as u32;
         let page = ranked
             .iter()
@@ -460,9 +453,9 @@ pub fn position(ctx: &Ctx, scope: &str, sid: u64, min_kills: u32) -> (Option<u32
         let sc = cache.scopes.entry(scope.into()).or_default();
         let mut place = None;
         let mut total = 0;
-        for e in sc.index(ctx, scope).iter().filter(|e| e.2 >= min_kills) {
+        for id in sc.ranked(ctx, scope, min_kills) {
             total += 1;
-            if e.0 == sid {
+            if id == sid {
                 place = Some(total);
             }
         }
@@ -472,7 +465,7 @@ pub fn position(ctx: &Ctx, scope: &str, sid: u64, min_kills: u32) -> (Option<u32
 
 /// How many players of a scope have at least `min_kills` (the size of its top list).
 pub fn ranked(ctx: &Ctx, scope: &str, min_kills: u32) -> u32 {
-    with(|cache| cache.scopes.entry(scope.into()).or_default().index(ctx, scope).iter().filter(|e| e.2 >= min_kills).count() as u32)
+    with(|cache| cache.scopes.entry(scope.into()).or_default().ranked(ctx, scope, min_kills).count() as u32)
 }
 
 /// Deletes a player's stats in every scope. True if there were any.
@@ -487,9 +480,7 @@ pub fn remove_player(ctx: &Ctx, sid: u64) -> bool {
             sc.stale.remove(&sid);
             sc.unreadable.remove(&sid);
             found |= ctx.store().remove(&key(scope, sid));
-            let index = sc.index(ctx, scope);
-            if let Some(i) = index.iter().position(|e| e.0 == sid) {
-                index.remove(i);
+            if sc.index(ctx, scope).remove(sid) {
                 found = true;
                 sc.save_index(ctx, scope);
             }
@@ -528,7 +519,7 @@ pub fn wipe_scope(ctx: &Ctx, scope: &str, online: &HashSet<u64>) -> (usize, Vec<
     with(|cache| {
         let mut sc = cache.scopes.remove(scope).unwrap_or_default();
         // The leaderboard has every saved record (brought up to date with the unsaved ones).
-        let mut sids: Vec<u64> = sc.index(ctx, scope).iter().map(|e| e.0).collect();
+        let mut sids: Vec<u64> = sc.index(ctx, scope).list().iter().map(|e| e.0).collect();
         let had = sids.len();
         sids.retain(|sid| {
             if online.contains(sid) {
@@ -541,7 +532,7 @@ pub fn wipe_scope(ctx: &Ctx, scope: &str, online: &HashSet<u64>) -> (usize, Vec<
         ctx.store().remove(&index_key(scope));
         // An empty leaderboard, so nothing reads the old one; the old records
         // read as missing (with those of a reset still being removed).
-        let mut fresh = Scope { index: Some(Vec::new()), doomed: std::mem::take(&mut sc.doomed), resets: sc.resets, ..Default::default() };
+        let mut fresh = Scope { index: Some(Order::default()), doomed: std::mem::take(&mut sc.doomed), resets: sc.resets, ..Default::default() };
         if !sids.is_empty() {
             fresh.doomed.extend(sids.iter().copied());
             fresh.resets += 1;
@@ -579,7 +570,7 @@ pub fn remove_records(ctx: &Ctx, scope: &str, sids: &[u64], last: bool) {
 pub fn all(ctx: &Ctx, scope: &str) -> Vec<(u64, Stats)> {
     with(|cache| {
         let sc = cache.scopes.entry(scope.into()).or_default();
-        let sids: Vec<u64> = sc.index(ctx, scope).iter().map(|e| e.0).collect();
+        let sids: Vec<u64> = sc.index(ctx, scope).list().iter().map(|e| e.0).collect();
         sids.into_iter().filter_map(|sid| sc.stats.get(&sid).cloned().or_else(|| ctx.store().get(&key(scope, sid))).map(|s| (sid, s))).collect()
     })
 }
@@ -691,13 +682,6 @@ mod tests {
         let s = Stats { kills: 10, deaths: 4, headshots: 3, ..Default::default() };
         assert_eq!(s.hs_percent(), 30);
         assert_eq!(Stats::default().hs_percent(), 0);
-    }
-
-    #[test]
-    fn leaderboard_order() {
-        let mut v = vec![(3, 100, 1), (1, 200, 0), (2, 100, 5), (4, 100, 5)];
-        sort(&mut v);
-        assert_eq!(v.iter().map(|e| e.0).collect::<Vec<_>>(), [1, 2, 4, 3], "points, then kills, then steamid");
     }
 
     #[test]

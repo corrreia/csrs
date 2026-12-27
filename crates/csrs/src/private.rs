@@ -512,6 +512,8 @@ static GAME_THREAD_DTORS: Mutex<Vec<TlsDtor>> = Mutex::new(Vec::new());
 
 unsafe extern "C" fn plugin_shutdown() {
     SHUTTING_DOWN.store(true, Ordering::Relaxed);
+    #[cfg(feature = "sqlite")]
+    crate::db::close();
     let threads: Vec<_> = std::mem::take(&mut *THREADS.lock().unwrap_or_else(|p| p.into_inner()));
     for t in threads {
         let _ = t.join();

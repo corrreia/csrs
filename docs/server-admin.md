@@ -525,7 +525,10 @@ never written over: `cr_perms` changes aren't saved until it reads again
 
 With `[backups] enabled` (the default) the supervisor backs up every day at
 `[backups] daily` (and on `csrs server backup`): `instances/main/backups/<YYYYMMDD>/` gets every
-plugin's `store.json` and `config.toml`, `permissions.toml` and the other
+plugin's `store.json` and `config.toml`, the daily copy of its SQLite database
+if it has one (`<plugin>.data.db`; to go back to it, stop the server, delete
+`data.db`, `data.db-wal` and `data.db-shm` in the plugin's data folder and put
+it there as `data.db`), `permissions.toml` and the other
 configs, the instance's cfg files and csrs.toml; `keep_days` (7) are kept.
 
 ## Logs
