@@ -150,6 +150,13 @@ pub fn package_manifest(key: &str, entry: &Path, manifest: &str, sdk: &Path, api
         deps.insert(api.krate(), toml::Value::Table(dep.into_iter().map(|(k, v)| (k.to_string(), toml::Value::String(v))).collect()));
     }
 
+    if !apis.is_empty() {
+        // The API crates come from the plugin's dependencies, needed or not:
+        // calling an export that takes a plain value uses none of its types.
+        let lints = [("cargo", toml::Table::from_iter([("unused_dependencies".to_string(), toml::Value::String("allow".into()))]))];
+        doc.insert("lints".into(), toml::Value::Table(lints.into_iter().map(|(k, v)| (k.to_string(), toml::Value::Table(v))).collect()));
+    }
+
     if !opts.workspace {
         // Standalone package (not part of any parent workspace).
         doc.insert("workspace".into(), toml::Value::Table(toml::Table::new()));

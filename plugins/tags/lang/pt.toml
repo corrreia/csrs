@@ -1,0 +1,8 @@
+# Textos em português (Portugal) do plugin tags.
+dead = "*MORTO*"
+team = "(EQUIPA)"
+shown = "A tua tag voltou a aparecer no chat."
+hidden = "A tua tag ficou escondida."
+
+"action.tag" = "Tag no chat"
+"action.tag.summary" = "Mostrar ou esconder a tua tag no chat"
