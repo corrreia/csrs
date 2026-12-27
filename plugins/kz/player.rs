@@ -15,7 +15,6 @@ const K_TRACK: &str = "kz_track";
 const K_PAUSE: &str = "kz_pause";
 const K_PREFS: &str = "kz_prefs";
 const K_NOBLOCK: &str = "kz_noblock";
-const K_WINDOW: &str = "kz_window";
 
 /// Saved checkpoints and the one `!tp` goes to.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -169,15 +168,6 @@ pub fn noblock_saved(p: Player) -> Option<(u8, u8)> {
 
 pub fn set_noblock_saved(p: Player, v: Option<(u8, u8)>) {
     save(p, K_NOBLOCK, &v);
-}
-
-/// Whether the player has the KZ window open (as far as this plugin knows).
-pub fn window_open(p: Player) -> bool {
-    p.data().get::<bool>(K_WINDOW).unwrap_or(false)
-}
-
-pub fn set_window_open(p: Player, open: bool) {
-    save(p, K_WINDOW, &open);
 }
 
 /// Everything about the player's runs (map change, KZ mode ending). Preferences stay.

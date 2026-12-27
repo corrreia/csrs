@@ -31,6 +31,63 @@ struct Owned<T> {
     spec: T,
 }
 
+/// What plugins show in a place that holds one at a time (the status strip,
+/// the info panel), oldest first: the last one is on screen, and when it goes
+/// the one before it comes back. A plugin that draws again keeps its place, so
+/// two that refresh every second don't take turns.
+struct Layers<T>(Vec<Owned<T>>);
+
+impl<T> Default for Layers<T> {
+    fn default() -> Self {
+        Layers(Vec::new())
+    }
+}
+
+impl<T> Layers<T> {
+    fn put(&mut self, plugin: &str, spec: T) {
+        match self.0.iter_mut().find(|x| x.plugin == plugin) {
+            Some(mine) => mine.spec = spec,
+            None => self.0.push(own(plugin, spec)),
+        }
+    }
+    /// Takes `plugin`'s away. True if it had one.
+    fn clear(&mut self, plugin: &str) -> bool {
+        let before = self.0.len();
+        self.0.retain(|x| x.plugin != plugin);
+        self.0.len() != before
+    }
+    fn top(&self) -> Option<&Owned<T>> {
+        self.0.last()
+    }
+}
+
+/// How long a window is open without a click before the player is told what to
+/// do if they can't see it (`unseen_windows`).
+const HINT_AFTER: Duration = Duration::from_secs(8);
+
+/// Whether a player seems to see windows: without the addon they get a cursor
+/// and nothing else, and the server can't tell. Someone who clicks sees them.
+#[derive(Default)]
+struct Sight {
+    /// They clicked the kit, or were told already: nothing more to say while connected.
+    settled: bool,
+    /// Since when a window is open.
+    since: Option<Instant>,
+}
+
+impl Sight {
+    /// `open`: a window is open now. True once, when it has been for `HINT_AFTER` without a click.
+    fn unseen(&mut self, open: bool, now: Instant) -> bool {
+        if self.settled || !open {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        self.settled = now.duration_since(since) >= HINT_AFTER;
+        self.settled
+    }
+}
+
 #[derive(Default)]
 struct Slot {
     window: Option<Owned<Window>>,
@@ -40,8 +97,9 @@ struct Slot {
     /// The overlays by slot: (spec, hides at, shown at).
     overlays: [Option<(Owned<Overlay>, Option<Instant>, Instant)>; OVERLAY_SLOTS],
     overlay_clicks: HashMap<String, (String, Action)>,
-    status: Option<Owned<Status>>,
-    info: Option<Owned<Info>>,
+    status: Layers<Status>,
+    info: Layers<Info>,
+    sight: Sight,
     toasts: VecDeque<(Toast, Instant)>,
     banner: Option<(Banner, Instant)>,
     /// Later banners wait their turn instead of erasing news before it can be read.
@@ -856,8 +914,8 @@ fn paint(pen: &Pen, slot: i32, parts: Parts) {
         }
         Some((
             parts.window.then(|| s.window.clone()),
-            parts.status.then(|| s.status.clone()),
-            parts.info.then(|| s.info.clone()),
+            parts.status.then(|| s.status.top().cloned()),
+            parts.info.then(|| s.info.top().cloned()),
             parts.toasts.then(|| s.toasts.clone()),
             parts.banner.then(|| s.banner.as_ref().map(|(b, _)| b.clone())),
             parts.prompt.then(|| s.prompt.as_ref().map(|(p, _)| p.clone())),
@@ -946,30 +1004,20 @@ pub fn call(plugin: &str, slot: i32, op: u32, spec: &[u8]) -> i32 {
     let parts = match op {
         UI_STATUS => {
             let Some(s) = decode::<Status>(spec) else { return 0 };
-            with(|u| u.slots[slot as usize].status = Some(own(plugin, s)));
+            with(|u| u.slots[slot as usize].status.put(plugin, s));
             Parts { status: true, ..NONE }
         }
         UI_CLEAR_STATUS => {
-            with(|u| {
-                let s = &mut u.slots[slot as usize];
-                if s.status.as_ref().is_some_and(|x| x.plugin == plugin) {
-                    s.status = None;
-                }
-            });
+            with(|u| u.slots[slot as usize].status.clear(plugin));
             Parts { status: true, ..NONE }
         }
         UI_INFO => {
             let Some(i) = decode::<Info>(spec) else { return 0 };
-            with(|u| u.slots[slot as usize].info = Some(own(plugin, i)));
+            with(|u| u.slots[slot as usize].info.put(plugin, i));
             Parts { info: true, ..NONE }
         }
         UI_CLEAR_INFO => {
-            with(|u| {
-                let s = &mut u.slots[slot as usize];
-                if s.info.as_ref().is_some_and(|x| x.plugin == plugin) {
-                    s.info = None;
-                }
-            });
+            with(|u| u.slots[slot as usize].info.clear(plugin));
             Parts { info: true, ..NONE }
         }
         UI_TOAST => {
@@ -1157,6 +1205,7 @@ pub fn click(slot: i32, layout_handle: Option<u32>, button: &str) -> Option<Clic
     if !is_ours(slot, layout_handle) {
         return None;
     }
+    with(|u| u.slots[slot as usize].sight.settled = true);
     if button == "win_close" {
         let w = with(|u| {
             let s = &mut u.slots[slot as usize];
@@ -1206,6 +1255,13 @@ fn expire(s: &mut Slot, now: Instant) -> Parts {
         }
     }
     p
+}
+
+/// Players who may not see the window they have open: nobody clicked it for a
+/// while, nor anything of the kit before. Each is listed once per connection.
+pub fn unseen_windows() -> Vec<i32> {
+    let now = Instant::now();
+    with(|u| u.slots.iter_mut().enumerate().filter_map(|(i, s)| s.sight.unseen(s.window.is_some() && !s.off, now).then_some(i as i32)).collect())
 }
 
 /// Every frame: expire toasts, banners and prompts; redraw after a map change.
@@ -1307,7 +1363,7 @@ pub fn on_map_start() {
             s.banner = None;
             s.banners.clear();
             s.applied.clear();
-            s.redraw = s.status.is_some() || s.info.is_some();
+            s.redraw = s.status.top().is_some() || s.info.top().is_some();
         }
     });
 }
@@ -1375,14 +1431,8 @@ pub fn forget_plugin(plugin: &str) {
                     t = true;
                 }
             }
-            if s.status.as_ref().is_some_and(|x| x.plugin == plugin) {
-                s.status = None;
-                t = true;
-            }
-            if s.info.as_ref().is_some_and(|x| x.plugin == plugin) {
-                s.info = None;
-                t = true;
-            }
+            t |= s.status.clear(plugin);
+            t |= s.info.clear(plugin);
             if t {
                 touched.push(i as i32);
             }
@@ -1456,6 +1506,39 @@ mod tests {
         // Unknown names set no class (the stylesheet test checks the known ones have a rule).
         assert!(theme("ct").is_some() && theme("teal").is_none());
         assert!(option_tone("t").is_some() && option_tone("good").is_some() && option_tone("pink").is_none());
+    }
+
+    #[test]
+    fn the_strip_before_comes_back() {
+        let top = |l: &Layers<&'static str>| l.top().map(|x| (x.plugin.clone(), x.spec));
+        let s = |plugin: &str, text: &'static str| Some((plugin.to_string(), text));
+        let mut l = Layers::default();
+        l.put("speedo", "300 u/s");
+        l.put("practice", "god mode");
+        assert_eq!(top(&l), s("practice", "god mode"), "the newest");
+        l.put("speedo", "310 u/s");
+        assert_eq!(top(&l), s("practice", "god mode"), "an update keeps its place");
+        assert!(l.clear("practice") && !l.clear("practice"));
+        assert_eq!(top(&l), s("speedo", "310 u/s"), "the one before, as it is now");
+        l.put("practice", "noclip");
+        assert!(l.clear("speedo"));
+        assert_eq!(top(&l), s("practice", "noclip"), "one under it goes: nothing changes");
+        assert!(l.clear("practice") && l.top().is_none());
+    }
+
+    #[test]
+    fn who_never_clicks_is_told_once() {
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let wait = HINT_AFTER.as_secs();
+        let mut s = Sight::default();
+        assert!(!s.unseen(true, at(0)) && !s.unseen(true, at(wait - 1)));
+        assert!(!s.unseen(false, at(wait)), "closed in time");
+        assert!(!s.unseen(true, at(wait + 1)), "another window: counted from its start");
+        assert!(s.unseen(true, at(2 * wait + 1)));
+        assert!(!s.unseen(true, at(9 * wait)), "once");
+        let mut clicked = Sight { settled: true, ..Default::default() };
+        assert!(!clicked.unseen(true, at(0)) && !clicked.unseen(true, at(9 * wait)), "a click: they see it");
     }
 
     #[test]

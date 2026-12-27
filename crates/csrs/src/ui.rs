@@ -31,8 +31,7 @@
 //! Each pool of the published layout has a fixed size, a const in
 //! [`csrs_abi::ui`] (extra items are dropped): tabs [`TABS`], chips [`CHIPS`],
 //! tiles [`TILES`], rows [`ROWS`] with [`ROW_ACTIONS`] buttons each, grid rows
-//! [`GRID_ROWS`] of [`GRID_COLS`] cells, columns [`COLUMNS`] of
-//! [`COLUMN_ITEMS`] pictures, header switch segments [`SWITCHES`], status
+//! [`GRID_ROWS`] of [`GRID_COLS`] cells, header switch segments [`SWITCHES`], status
 //! segments [`STATUS_SEGS`], info lines [`INFO_LINES`], toasts [`TOASTS`],
 //! prompt options [`PROMPT_OPTIONS`]; blocks: [`BLOCK_ROWS`] rows of
 //! [`BLOCK_COLS`] in the window, and [`OVERLAY_SLOTS`] overlays of
@@ -43,8 +42,10 @@
 //! read best as cards (`Window::cards`), and a prompt with two options shows
 //! them as two big tiles (`Prompt::yes` / `no` / `side_option` colour them).
 //! Players whose copy of the addon predates these see the plain look: the
-//! theme falls back to the accent, cards to tiles, the header switch to tabs
-//! and columns to list rows (drawn for them when the window has no rows).
+//! theme falls back to the accent, cards to tiles and the header switch to tabs.
+//!
+//! A window that stays open and follows the plugin's state is a
+//! [`Screen`](crate::Screen): the SDK redraws and closes it.
 
 use csrs_abi::Bytes;
 pub use csrs_abi::ui::Action;
@@ -445,39 +446,6 @@ impl Cell {
     }
 }
 
-/// A column of the window's board: a heading, up to [`COLUMN_ITEMS`] picture
-/// buttons ([`Tile`]s, shown whole with their caption) and a line at the
-/// bottom. Up to [`COLUMNS`] side by side: a loadout per round type, a team per column.
-#[derive(Debug, Clone, Default)]
-pub struct Column(spec::Column);
-
-impl Column {
-    pub fn new(title: impl Into<String>) -> Column {
-        Column(spec::Column { title: title.into(), ..Default::default() })
-    }
-    /// A line at the bottom of the column.
-    pub fn subtitle(mut self, s: impl Into<String>) -> Column {
-        self.0.sub = s.into();
-        self
-    }
-    /// A small tag beside the heading ("This round").
-    pub fn badge(mut self, s: impl Into<String>) -> Column {
-        self.0.badge = s.into();
-        self
-    }
-    /// Lit: the one that matters now.
-    pub fn active(mut self, on: bool) -> Column {
-        self.0.active = on;
-        self
-    }
-    /// A picture button (its title and subtitle are the caption; without a
-    /// click it is a plain picture).
-    pub fn item(mut self, t: Tile) -> Column {
-        self.0.items.push(t.0);
-        self
-    }
-}
-
 /// A cell of the window's blocks ([`Window::blocks`]): screens laid out by the
 /// plugin itself. Its kind decides its parts and their places; utility
 /// classes in Tailwind's spelling restyle it:
@@ -637,7 +605,7 @@ impl Block {
 }
 
 /// The window. Sections appear only when used, in this order: tabs, chips, text,
-/// blocks, tiles, columns, list rows, grid, pager, footer. One window per player at a time.
+/// blocks, tiles, list rows, grid, pager, footer. One window per player at a time.
 #[derive(Debug, Clone, Default)]
 pub struct Window(pub(crate) spec::Window);
 
@@ -680,11 +648,6 @@ impl Window {
         self.0.switch.push(spec::Tab { label: label.into(), active, action: Some(a) });
         self
     }
-    /// A column of the board (up to [`COLUMNS`], side by side, after the tiles).
-    pub fn column(mut self, c: Column) -> Window {
-        self.0.columns.push(c.0);
-        self
-    }
     /// A row of blocks (up to [`BLOCK_COLS`]; up to [`BLOCK_ROWS`] rows), with the row's own utility
     /// classes ("" = none): `gap-4`, `mt-6`, `justify-center`. See [`Block`].
     pub fn blocks(mut self, class: &str, blocks: impl IntoIterator<Item = Block>) -> Window {
@@ -696,8 +659,9 @@ impl Window {
         self.0.grid.push(GridRow { title: String::new(), cells: vec![first.0, second.0], style: GRID_DUO.into() });
         self
     }
-    /// Keep this window's own position and width when it is opened from the hub
-    /// (by default hub-launched windows take the hub's frame, for consistency).
+    /// Keep this window's own width when it is opened from the hub (by default
+    /// a window in the centre takes the hub's frame, for consistency; one with
+    /// a side of its own keeps both).
     pub fn floating(mut self) -> Window {
         self.0.floating = true;
         self
@@ -768,6 +732,10 @@ impl Window {
     }
     /// Opens (or replaces) the player's window and gives them a cursor.
     pub fn show(&self, p: Player) -> bool {
+        crate::screen::replaced(p);
+        self.send(p)
+    }
+    pub(crate) fn send(&self, p: Player) -> bool {
         send(p, UI_WINDOW, &self.0)
     }
 }
@@ -1215,7 +1183,7 @@ mod tests {
         assert_eq!(s.rows[0].actions[0].action.as_ref().unwrap().payload, rmp_serde::to_vec(&7u32).unwrap());
         assert!(s.tabs[0].active && s.grid[0].cells[0].active);
         assert!(s.pager.as_ref().unwrap().prev.is_none());
-        assert!(s.theme.is_empty() && s.tile_style.is_empty() && s.columns.is_empty(), "plain unless asked");
+        assert!(s.theme.is_empty() && s.tile_style.is_empty(), "plain unless asked");
     }
 
     #[test]
@@ -1305,19 +1273,16 @@ mod tests {
     }
 
     #[test]
-    fn themes_cards_columns_and_two_option_prompts() {
+    fn themes_cards_and_two_option_prompts() {
         let w = Window::new("Guns")
             .team(Side::Ct)
             .cards()
             .switch("T", false, act0("t"))
             .switch("CT", true, act0("ct"))
-            .column(Column::new("Full buy").badge("This round").active(true).item(Tile::new("M4A4").weapon("m4a1").on_click(act0("pick"))))
             .duo(Cell::new("Do it").primary(), Cell::new("Cancel"));
         let s = &w.0;
         assert_eq!((s.theme.as_str(), s.tile_style.as_str()), (THEME_CT, TILE_CARDS));
         assert_eq!(s.switch.iter().map(|t| (t.label.as_str(), t.active)).collect::<Vec<_>>(), vec![("T", false), ("CT", true)]);
-        assert_eq!(s.columns[0].items[0].image, Image::weapon("m4a1"));
-        assert!(s.columns[0].active && s.columns[0].badge == "This round");
         assert_eq!((s.grid[0].style.as_str(), s.grid[0].cells[0].style.as_str()), (GRID_DUO, STYLE_PRIMARY));
         let pr = Prompt::new("Stay or switch?").team(Side::T).yes("Stay", act0("stay")).side_option(Side::Ct, "Switch", act0("switch"));
         assert_eq!(pr.0.theme, THEME_T);
@@ -1344,7 +1309,7 @@ mod tests {
             accent: &'static str,
         }
         let w: spec::Window = rmp_serde::from_slice(&rmp_serde::to_vec_named(&Old { title: "x", accent: "blue" }).unwrap()).unwrap();
-        assert!(w.theme.is_empty() && w.switch.is_empty() && w.columns.is_empty());
+        assert!(w.theme.is_empty() && w.switch.is_empty());
     }
 
     #[test]

@@ -81,6 +81,23 @@ folder's name, which `csrs test` passes in `CSRS_PLUGIN_KEY`);
 `t.set_plugin_dir(dir)` points the plugin's own folder (lang/, bundled files)
 at test files.
 
+`t.player` has the on-screen UI off, so the plugin takes its chat fallback.
+`t.player_with_ui` connects someone who sees windows, and the test clicks them
+by their labels:
+
+```rust
+let ana = t.player_with_ui("Ana");
+t.chat(ana, "!settings");
+t.window(ana).click("Low gravity");                 // the handler runs as Ana's
+assert!(t.window(ana).active("Low gravity"));
+t.window(ana).click_in_row("AK-47", "Buy");         // also next_page, close, labels, has, spec
+assert!(!t.window_open(ana));
+```
+
+`t.toasts(p)`, `t.status(p)` and `t.info(p)` are the rest of their screen,
+`t.windows_drawn(p)` counts draws, `t.cover_window(p)` puts another plugin's
+window over yours, and `t.opened_form(p)` is the action form a click opened.
+
 Every plugin checks its translations the same way, with one call:
 
 ```rust
@@ -110,7 +127,7 @@ doesn't read, an expected map has none, or a map isn't credited in the
 folder's `SOURCES.md`; `bundled::on_map(v)` is a coordinate inside the world.
 
 Entities, pawns, teams and anything read from game memory are not simulated
-(they come back empty), nor the HUD, sounds or voice: keep that code thin and
+(they come back empty), nor the plugin's own HUD layouts, sounds or voice: keep that code thin and
 test the logic around it. `examples/plugins/econ` and the template have tests.
 
 ## Writing a plugin
@@ -370,7 +387,6 @@ look, so nothing breaks before it is republished):
 |---|---|
 | `.team(Side::T)` on `Window`, `Banner`, `Prompt` | the side's look: T warm sand, heavy type, a dashed rule; CT steel blue, light wide type; the side's emblem beside the title. Set the matching accent too (orange / blue): older addons show that |
 | `Window::cards()` | the tiles as picture cards (weapons): the gun fills the card, lifts and swings forward on hover, the colour rises from the bottom, the tile's subtitle slides in (price and type: `guns::weapon_line`), the active one gets a check |
-| `Window::column(Column::new(..).item(Tile)..)` | a board of up to 4 columns of up to 3 picture buttons, with a badge and a line at the bottom (the guns loadout). Older addons get it as list rows when the window has none |
 | `Window::switch(label, active, action)` | a small segmented switch in the header (T / CT). Older addons get it as tabs when the window has none |
 | `Window::duo(a, b)` | two big buttons side by side (do it / cancel); the core's confirmations use it |
 | `Prompt::yes` / `no` / `side_option`, `.styled(image, tone)` | a prompt with two options shows them as two big tiles: these colour them by meaning (green check, red cross, the sides' emblems). Votes keep their counts and bars |
@@ -427,7 +443,8 @@ row (a spacer takes the rest). The window's theme and accent colour the
 kinds, and classes always win over them.
 
 Budget: the game keeps at most 1024 class names per HUD entity and drops
-the rest silently. csrs stops sending new ones at 1000 (with a warning), so
+the rest silently. csrs stops sending blocks' new ones at 800 (with a
+warning; the rest is room for the kit's own), so
 use a few colours and spacings consistently, not a new one per block.
 Players with an older copy of the addon see the blocks as list rows.
 
@@ -468,7 +485,7 @@ use csrs::ui::{self, act, Accent, Row, Tile, Toast, Window};
 #[command("maps")]
 fn maps(ctx: &mut Ctx, p: Player) -> CmdResult {
     if !ui::enabled(p) {
-        return Ok(chat_menu(ctx, p)?);                     // no addon, or the player typed !hud
+        return Ok(chat_menu(ctx, p)?);                     // the player typed !hud, or the kit is off
     }
     Window::new("Vote a map")
         .accent(Accent::Gold)
@@ -484,8 +501,62 @@ fn maps(ctx: &mut Ctx, p: Player) -> CmdResult {
 fn vote_map(ctx: &mut Ctx, map: String) -> Result<()> { ... }   // ctx.caller() = who clicked
 ```
 
+#### Screens: windows that stay open
+
+A window that shows the plugin's state (switches, lists) has to be drawn again
+when that changes, closed when the mode ends, and left alone once another
+window took its place. `csrs::screen` does all that: declare the window as a
+`Screen` and say how it looks.
+
+```rust
+use csrs::ui::{Cell, Window};
+
+#[derive(Default, Serialize, Deserialize)]
+struct Settings;
+
+#[screen(permission = "fun.use", when = "modes::is_on")]   // both optional
+impl Screen for Settings {
+    fn draw(&mut self, ctx: &Ctx, p: Player) -> Window {
+        Window::new("Settings").grid("", [
+            Cell::new("Low gravity").active(low_gravity(ctx)).on_click(Self::run("gravity", &[])),
+        ])
+    }
+}
+
+#[action(permission = "fun.use", player_only)]
+fn settings(ctx: &mut Ctx) -> Result<String> {
+    let p = ctx.caller().player_only();
+    if !Settings::toggle(ctx, p) {                         // open, or close if it is open
+        return Ok("Type !gravity to change it".into());    // the kit is off for them
+    }
+    Ok(String::new())
+}
+```
+
+| | |
+|---|---|
+| `X::open` / `toggle` / `close(p)` / `is_open(p)` | one player's window; `open` and `toggle` are false when it isn't shown (the kit is off for them, `when`, `permission`) |
+| `X::redraw(ctx, p)` / `redraw_all(ctx)` / `close_all(ctx)` | for whoever has it open: something it shows changed, the mode ended |
+| `X::run("action", &args)` | a click that runs an `#[action]` in place (`action::run_in_window`), then draws the window again, once, or closes it if the action is `close` |
+| `X::opener()` | a click that opens it: `MenuEntry::new(name, X::opener())` |
+
+What only the window needs (tab, page, filter) goes in the struct's fields:
+each player has their own while connected, over hot reloads too, and the
+window opens again where they left it. Clicks that change them are a type of
+your own: `type Click = Click;`, `X::act(Click::Page(2))` on the button and
+`fn click(&mut self, ctx, p, click) -> Next` (`Next::Redraw` or `Next::Close`).
+The deathmatch and practice windows do this; bhop and kz only run actions.
+
 `!hud` (built in) turns the kit off for a player; `ui::enabled(p)` then returns
-false so plugins can use chat menus. The practice plugin (window, status strip,
+false so plugins can use chat menus. The server can't tell whether a player has
+the addon, so someone who leaves a window open for a few seconds without ever
+clicking gets one chat line about `!hud`.
+
+One status strip and one info panel are on screen at a time: the plugin that
+showed its own last. Clear yours when you are done (`ui::clear_status`,
+`ui::clear_info`) and the one before comes back.
+
+ The practice plugin (window, status strip,
 pop-time toasts), the match plugin (veto board with map tiles, side prompt,
 knife/live banners, an info panel with phase, ready counts, score and series)
 and the inventory plugin ("loadout updated" toasts) use it. Settings: `ui_enabled` / `ui_layout` in `core.toml`.
@@ -556,8 +627,10 @@ Translations: `action.<name>`, `action.<name>.summary`, `action.<name>.confirm`,
 `action.<name>.<param>` in the plugin's lang files.
 
 Custom screens stay possible (`csrs::ui` windows), and windows opened from the
-hub take the hub's frame (size and position) unless they call `.floating()`,
-so everything looks like one app. The HTTP API runs calls as the server
+hub take the hub's frame, so everything looks like one app. One with a
+position of its own (`.position(Position::Right)`) keeps it and its width, so
+it is in the same place however it was opened; `.floating()` keeps the width
+of one in the centre. The HTTP API runs calls as the server
 console. The supervisor serves it (`[api] bind` in csrs.toml,
 `127.0.0.1:27080` by default) and forwards the plugin routes to the game. Out
 of the box it has **no authentication**, so it protects itself: it only

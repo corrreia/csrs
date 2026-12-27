@@ -15,7 +15,6 @@ use crate::{K_STATS, NS, preset, preset_name, settings};
 
 /// Picture tiles per page (the kit shows 8).
 const TILES: usize = 8;
-const K_VIEW: &str = "dm.window";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WTab {
@@ -25,38 +24,24 @@ pub enum WTab {
     Options,
 }
 
-/// One player's window state.
+/// The weapon window: the primary and secondary lists, and the options.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct WView {
-    pub open: bool,
+pub struct WeaponsScreen {
     pub tab: WTab,
     pub cat: Option<Category>,
     pub page: usize,
 }
 
-/// What a click does (payload of `weapons_click`).
+/// What a click in the weapon window does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum UiAct {
+pub enum Click {
     Tab(WTab),
     Cat(Category),
     Page(usize),
     /// (primary?, weapon or "random")
     Pick(bool, String),
     Auto,
-    Closed,
-}
-
-fn view(p: Player) -> WView {
-    p.data().get(K_VIEW).unwrap_or_default()
-}
-
-fn save_view(p: Player, v: &WView) {
-    let _ = p.data().set(K_VIEW, v);
-}
-
-fn click(a: UiAct) -> ui::Action {
-    act("weapons_click", &a)
 }
 
 fn kit(ctx: &Ctx, p: Player) -> bool {
@@ -95,23 +80,49 @@ pub fn open_weapons(ctx: &Ctx, p: Player) {
         chat_menu(ctx, p, true);
         return;
     }
-    let mut v = view(p);
-    v.open = true;
-    save_view(p, &v);
-    draw_window(ctx, p, true);
+    WeaponsScreen::open(ctx, p);
 }
 
-fn draw_window(ctx: &Ctx, p: Player, opening: bool) {
-    let mut v = view(p);
-    if !v.open || !modes::is_on(ctx) {
-        return;
+#[screen(permission = "deathmatch.use", when = "modes::is_on")]
+impl Screen for WeaponsScreen {
+    type Click = Click;
+
+    fn draw(&mut self, ctx: &Ctx, p: Player) -> Window {
+        window(ctx, p, self)
     }
-    if !opening && !ui::is_open(p) {
-        // Something else took the screen: don't draw over it.
-        v.open = false;
-        save_view(p, &v);
-        return;
+
+    fn click(&mut self, ctx: &mut Ctx, p: Player, click: Click) -> Next {
+        match click {
+            Click::Tab(tab) => {
+                self.tab = tab;
+                self.page = 0;
+            }
+            Click::Cat(c) => {
+                self.cat = Some(c);
+                self.page = 0;
+            }
+            Click::Page(n) => self.page = n,
+            Click::Auto => {
+                let mut prefs = Prefs::load(ctx, NS, p);
+                prefs.auto = !prefs.auto;
+                prefs.save(ctx, NS, p);
+            }
+            Click::Pick(primary, name) => {
+                choose(ctx, p, primary, &name);
+                let when = ctx.t(Some(p), if respawn::protected(ctx, p) { "weapon_now" } else { "weapon_next" }, &[]);
+                Toast::new(weapon_title(ctx, p, &name)).text(when).tone(Tone::Good).show(p);
+                // Primary chosen: on to the pistol.
+                if primary && self.tab == WTab::Primary {
+                    self.tab = WTab::Secondary;
+                    self.page = 0;
+                }
+            }
+        }
+        Next::Redraw
     }
+}
+
+fn window(ctx: &Ctx, p: Player, v: &mut WeaponsScreen) -> Window {
     let s = settings(ctx);
     let pr = preset(ctx);
     let prefs = Prefs::load(ctx, NS, p);
@@ -124,15 +135,14 @@ fn draw_window(ctx: &Ctx, p: Player, opening: bool) {
             "ui_subtitle",
             &[("preset", &preset_name(ctx, Some(p), pr)), ("primary", &weapon_title(ctx, p, &prefs.primary)), ("secondary", &weapon_title(ctx, p, &prefs.secondary))],
         ))
-        .accent(Accent::Red)
-        .on_close(click(UiAct::Closed));
+        .accent(Accent::Red);
     if pr.choice() {
         if !prim.is_empty() {
-            w = w.tab(ctx.t(Some(p), "ui_tab_primary", &[]), v.tab == WTab::Primary, click(UiAct::Tab(WTab::Primary)));
+            w = w.tab(ctx.t(Some(p), "ui_tab_primary", &[]), v.tab == WTab::Primary, WeaponsScreen::act(Click::Tab(WTab::Primary)));
         }
-        w = w.tab(ctx.t(Some(p), "ui_tab_secondary", &[]), v.tab == WTab::Secondary, click(UiAct::Tab(WTab::Secondary)));
+        w = w.tab(ctx.t(Some(p), "ui_tab_secondary", &[]), v.tab == WTab::Secondary, WeaponsScreen::act(Click::Tab(WTab::Secondary)));
     }
-    w = w.tab(ctx.t(Some(p), "ui_tab_options", &[]), v.tab == WTab::Options, click(UiAct::Tab(WTab::Options)));
+    w = w.tab(ctx.t(Some(p), "ui_tab_options", &[]), v.tab == WTab::Options, WeaponsScreen::act(Click::Tab(WTab::Options)));
     w = match v.tab {
         WTab::Primary => {
             let cats = categories(&prim);
@@ -142,41 +152,35 @@ fn draw_window(ctx: &Ctx, p: Player, opening: bool) {
                 v.page = 0;
             }
             for c in &cats {
-                w = w.chip(ctx.t(Some(p), &format!("cat_{}", c.key()), &[]), Some(*c) == cat, click(UiAct::Cat(*c)));
+                w = w.chip(ctx.t(Some(p), &format!("cat_{}", c.key()), &[]), Some(*c) == cat, WeaponsScreen::act(Click::Cat(*c)));
             }
             let list = cat.map(|c| weapons::in_category(&prim, c)).unwrap_or_default();
-            weapon_tiles(ctx, p, w, &mut v, &list, &prefs.primary, true)
+            weapon_tiles(ctx, p, w, v, &list, &prefs.primary, true)
         }
-        WTab::Secondary => weapon_tiles(ctx, p, w, &mut v, &sec, &prefs.secondary, false),
+        WTab::Secondary => weapon_tiles(ctx, p, w, v, &sec, &prefs.secondary, false),
         WTab::Options => {
             let mut w = w;
             if !pr.choice() {
                 w = w.text(ctx.t(Some(p), "ui_random_preset", &[]));
             }
-            w.grid(ctx.t(Some(p), "ui_options", &[]), [Cell::new(ctx.t(Some(p), "ui_auto", &[])).active(prefs.auto).on_click(click(UiAct::Auto))]).text(ctx.t(Some(p), "ui_auto_help", &[]))
+            w.grid(ctx.t(Some(p), "ui_options", &[]), [Cell::new(ctx.t(Some(p), "ui_auto", &[])).active(prefs.auto).on_click(WeaponsScreen::act(Click::Auto))]).text(ctx.t(Some(p), "ui_auto_help", &[]))
         }
     };
-    save_view(p, &v);
-    w.footer(ctx.t(Some(p), "ui_footer", &[])).show(p);
+    w.footer(ctx.t(Some(p), "ui_footer", &[]))
 }
 
-fn weapon_tiles(ctx: &Ctx, p: Player, mut w: Window, v: &mut WView, list: &[String], chosen: &str, primary: bool) -> Window {
+fn weapon_tiles(ctx: &Ctx, p: Player, mut w: Window, v: &mut WeaponsScreen, list: &[String], chosen: &str, primary: bool) -> Window {
     let (rows, page, pages) = ui::page(list, v.page, TILES);
     v.page = page;
     for name in rows {
         let title = weapon_title(ctx, p, name);
         let card = Tile::new(title).subtitle(csrs::guns::weapon_line(ctx, p, name)).weapon(&weapons::image(name)).active(weapons::same(chosen, name));
-        w = w.tile(card.on_click(click(UiAct::Pick(primary, name.clone()))));
+        w = w.tile(card.on_click(WeaponsScreen::act(Click::Pick(primary, name.clone()))));
     }
     // Weapon pictures as cards: the price and type show on hover.
     w = w.cards();
-    w = w.grid("", [Cell::new(ctx.t(Some(p), "ui_random", &[])).active(chosen == RANDOM).on_click(click(UiAct::Pick(primary, RANDOM.to_string())))]);
-    if pages > 1 {
-        let prev = (page > 0).then(|| click(UiAct::Page(page - 1)));
-        let next = (page + 1 < pages).then(|| click(UiAct::Page(page + 1)));
-        w = w.pager(format!("{} / {pages}", page + 1), prev, next);
-    }
-    w
+    w = w.grid("", [Cell::new(ctx.t(Some(p), "ui_random", &[])).active(chosen == RANDOM).on_click(WeaponsScreen::act(Click::Pick(primary, RANDOM.to_string())))]);
+    w.paged(page, pages, |n| WeaponsScreen::act(Click::Page(n)))
 }
 
 /// Saves a choice; applies it now while the player is still spawn-protected.
@@ -188,52 +192,6 @@ pub(crate) fn choose(ctx: &Ctx, p: Player, primary: bool, name: &str) -> Prefs {
         crate::equip(ctx, p, &settings(ctx));
     }
     prefs
-}
-
-#[handler]
-fn weapons_click(ctx: &mut Ctx, a: UiAct) -> Result<()> {
-    let Some(p) = ctx.caller().player() else { return Ok(()) };
-    let mut v = view(p);
-    if !modes::is_on(ctx) || !p.has_permission("deathmatch.use") {
-        v.open = false;
-        save_view(p, &v);
-        ui::close(p);
-        return Ok(());
-    }
-    match a {
-        UiAct::Closed => v.open = false,
-        UiAct::Tab(tab) => {
-            v.tab = tab;
-            v.page = 0;
-        }
-        UiAct::Cat(c) => {
-            v.cat = Some(c);
-            v.page = 0;
-        }
-        UiAct::Page(n) => v.page = n,
-        UiAct::Auto => {
-            let mut prefs = Prefs::load(ctx, NS, p);
-            prefs.auto = !prefs.auto;
-            prefs.save(ctx, NS, p);
-        }
-        UiAct::Pick(primary, name) => {
-            choose(ctx, p, primary, &name);
-            let when = ctx.t(Some(p), if respawn::protected(ctx, p) { "weapon_now" } else { "weapon_next" }, &[]);
-            Toast::new(weapon_title(ctx, p, &name)).text(when).tone(Tone::Good).show(p);
-            // Primary chosen: on to the pistol.
-            if primary && v.tab == WTab::Primary {
-                v.tab = WTab::Secondary;
-                v.page = 0;
-            }
-        }
-    }
-    save_view(p, &v);
-    if v.open {
-        draw_window(ctx, p, false);
-    } else {
-        ui::close(p);
-    }
-    Ok(())
 }
 
 /// The hub's Weapons tile.
@@ -332,7 +290,7 @@ pub fn render(ctx: &Ctx, p: Player) {
         return;
     }
     info(ctx, p);
-    draw_window(ctx, p, false);
+    WeaponsScreen::redraw(ctx, p);
 }
 
 pub fn render_all(ctx: &Ctx) {
@@ -345,13 +303,8 @@ pub fn render_all(ctx: &Ctx) {
 pub fn stop(ctx: &Ctx) {
     for p in ctx.players().filter(|p| !p.is_bot()) {
         ui::clear_info(p);
-        let mut v = view(p);
-        if v.open {
-            v.open = false;
-            save_view(p, &v);
-            ui::close(p);
-        }
     }
+    WeaponsScreen::close_all(ctx);
 }
 
 // ---------------------------------------------------------------------------

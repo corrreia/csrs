@@ -21,8 +21,19 @@
 //! ```
 //!
 //! Not simulated (these return nothing / false): entities, pawns, teams and
-//! anything read from game memory (schema fields, traces, gamedata), the HUD,
-//! sounds, voice and usermessages. Keep that logic thin and test the rest.
+//! anything read from game memory (schema fields, traces, gamedata), the
+//! plugin's own HUD layouts, sounds, voice and usermessages. Keep that logic
+//! thin and test the rest.
+//!
+//! The UI kit is off for `player`, so plugins take their chat fallback;
+//! `player_with_ui` connects someone whose windows the test can click:
+//!
+//! ```ignore
+//! let ana = t.player_with_ui("Ana");
+//! t.chat(ana, "!settings");
+//! t.window(ana).click("Low gravity");
+//! assert!(t.window(ana).active("Low gravity"));
+//! ```
 //!
 //! It follows the server's rules: permissions are checked by the server's
 //! permission engine, commands are refused with the server's words, the
@@ -50,6 +61,8 @@ pub use csrs_abi::actions::Outcome;
 
 pub mod bundled;
 pub mod lang;
+mod ui;
+pub use ui::ShownWindow;
 
 use crate::Player;
 use crate::private::{self, HANDLERS, HandlerReg};
@@ -115,6 +128,8 @@ struct FakePlayer {
     /// Their entry in permissions.toml (`op` is every node, `grant`/`deny` one).
     permissions: csrs_perms::Holder,
     language: String,
+    /// Their screen; `None`: without the UI kit.
+    ui: Option<ui::Screen>,
 }
 
 struct Timer {
@@ -278,15 +293,24 @@ impl TestServer {
     // --- players ---------------------------------------------------------
 
     /// Connects a player (no special permissions; see `op` and `grant`).
+    ///
+    /// They are without the on-screen UI, as after `!hud`: the plugin falls
+    /// back to chat. See `player_with_ui`.
     pub fn player(&self, name: &str) -> Player {
-        self.connect(name, false)
+        self.connect(name, false, false)
+    }
+
+    /// Like `player`, with the UI kit: windows open for them, to look at and
+    /// click with `window`.
+    pub fn player_with_ui(&self, name: &str) -> Player {
+        self.connect(name, false, true)
     }
 
     pub fn bot(&self, name: &str) -> Player {
-        self.connect(name, true)
+        self.connect(name, true, false)
     }
 
-    fn connect(&self, name: &str, bot: bool) -> Player {
+    fn connect(&self, name: &str, bot: bool, ui: bool) -> Player {
         let slot = with(|s| {
             let slot = s.players.iter().position(|p| p.is_none()).expect("csrs::testing: server full");
             s.players[slot] = Some(FakePlayer {
@@ -295,6 +319,7 @@ impl TestServer {
                 bot,
                 permissions: csrs_perms::Holder::default(),
                 language: crate::i18n::DEFAULT_LANGUAGE.into(),
+                ui: ui.then(ui::Screen::default),
             });
             slot as i32
         });
@@ -586,6 +611,7 @@ impl TestServer {
         with(|s| {
             s.map = map.into();
             s.timers.retain(|t| t.flags & TIMER_STOP_ON_MAP_CHANGE == 0);
+            s.players.iter_mut().flatten().filter_map(|p| p.ui.as_mut()).for_each(ui::Screen::map_changed);
         });
         self.run_kind(HandlerKind::MapStart, |_| {});
     }
@@ -960,11 +986,18 @@ fn invoke(func: HandlerFn, call: &mut RawCall) -> Result<i32, String> {
 }
 
 fn run_named(handler: &str, payload: &[u8]) {
+    run_named_as(handler, payload, -1);
+}
+
+/// As a click runs it: `slot` is the caller (-1: nobody, a timer).
+fn run_named_as(handler: &str, payload: &[u8], slot: i32) {
     match handlers().find(|h| h.kind == HandlerKind::Named && h.name == handler) {
         Some(h) => {
             let mut call = RawCall::new(HandlerKind::Named);
             call.payload = Bytes::new(payload);
             call.event_name = Str::new(handler);
+            call.caller_slot = slot;
+            call.player_slot = slot;
             if let Err(e) = invoke(h.func, &mut call) {
                 log_line(&format!("error: handler '{handler}': {e}"));
             }
@@ -1511,8 +1544,9 @@ unsafe extern "C" fn t_run_command(slot: i32, line: Str) {
     with(|st| st.ran.push((slot, l)));
 }
 /// The UI kit is off for everyone, so plugins take their chat fallbacks.
-unsafe extern "C" fn t_ui(_: u32, _: i32, _: u32, _: Bytes) -> i32 {
-    0
+unsafe extern "C" fn t_ui(_: u32, slot: i32, op: u32, spec: Bytes) -> i32 {
+    let spec = unsafe { spec.as_slice() };
+    with(|s| s.players.get_mut(slot as usize).and_then(|p| p.as_mut()).and_then(|p| p.ui.as_mut()).map_or(0, |ui| ui.call(op, spec)))
 }
 unsafe extern "C" fn t_no_data(_: u64, _: Sink, _: *mut c_void) {}
 unsafe extern "C" fn t_perms_set_group(_: u64, _: Str, _: bool) -> bool {

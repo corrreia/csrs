@@ -11,7 +11,7 @@ use csrs_abi::ui::{Action, Window, UI_CLOSE_WINDOW, UI_OPEN_HUB, UI_START_ACTION
 
 pub use render::{
     ADDON_BUILD, BUILD_SECS, HOST, close_host_window, enabled, entity_packed, host_toast, host_window_open, is_hud_layout, is_ours, mark_changed, on_player_active,
-    plugin_window_open, show_build, show_host_window, tick, toggle,
+    plugin_window_open, show_build, show_host_window, toggle,
 };
 use render::Click;
 
@@ -51,6 +51,16 @@ pub fn call(plugin: &str, slot: i32, op: u32, spec: &[u8]) -> i32 {
             1
         }
         _ => render::call(plugin, slot, op, spec),
+    }
+}
+
+/// Every frame.
+pub fn tick() {
+    render::tick();
+    for slot in render::unseen_windows() {
+        if enabled(slot) {
+            crate::host::print_to(slot, csrs_abi::DEST_CHAT, &crate::lang::of(slot).f("ui_unseen", &[("command", &crate::state::chat_command("hud"))]));
+        }
     }
 }
 
@@ -124,7 +134,7 @@ mod tests {
     fn lang_keys_exist() {
         let mut en: std::collections::HashMap<String, String> = toml::from_str(csrs_abi::lang::SHARED[0].1).unwrap();
         en.extend(toml::from_str::<std::collections::HashMap<String, String>>(include_str!("../lang/en.toml")).unwrap());
-        let sources = [include_str!("hub.rs"), include_str!("flow.rs"), include_str!("menus.rs"), include_str!("actions.rs"), include_str!("actions/gate.rs"), include_str!("commands.rs"), include_str!("link.rs")];
+        let sources = [include_str!("hub.rs"), include_str!("flow.rs"), include_str!("menus.rs"), include_str!("actions.rs"), include_str!("actions/gate.rs"), include_str!("commands.rs"), include_str!("link.rs"), include_str!("ui.rs")];
         let mut checked = 0;
         for src in sources {
             for marker in [".t(\"", ".f(\"", "refuse(\""] {
