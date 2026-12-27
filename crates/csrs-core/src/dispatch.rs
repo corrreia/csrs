@@ -84,6 +84,23 @@ pub fn broadcast(kind: HandlerKind, mut prepare: impl FnMut(&mut RawCall)) {
     }
 }
 
+/// Runs every loaded plugin's handlers of signal `name` (`<plugin>:<signal>`),
+/// in load order. `from`: the plugin that emitted it.
+pub fn signal(from: &str, name: &str, payload: &[u8]) {
+    let targets = with_core(|c| c.signal_targets.get(name).cloned()).flatten().unwrap_or_default();
+    for t in targets {
+        // An earlier listener may have unloaded this one.
+        if !with_core(|c| c.plugins.loaded.iter().any(|p| p.id == t.plugin)).unwrap_or(false) {
+            continue;
+        }
+        let mut call = RawCall::new(HandlerKind::Signal);
+        call.payload = Bytes::new(payload);
+        call.caller_slot = csrs_abi::CALLER_PLUGIN;
+        call.event_name = Str::new(from);
+        invoke(&t, &mut call, Some(name));
+    }
+}
+
 /// Runs a named handler (`#[handler]`) of plugin `key` with a payload.
 pub fn run_named(key: &str, handler: &str, payload: &[u8]) {
     run_named_for(key, handler, payload, -1);

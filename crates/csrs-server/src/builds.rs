@@ -154,6 +154,26 @@ fn fingerprint(path: &Path, kind: SourceKind) -> u128 {
     }
 }
 
+/// [`fingerprint`] with the shared types of the plugins it depends on
+/// (`api.rs`): a change there builds this one again. `apis` keeps where to
+/// look for each plugin, read from its manifest only when the plugin changed.
+fn full_fingerprint(key: &str, path: &Path, kind: SourceKind, apis: &mut HashMap<String, (u128, Vec<PathBuf>)>) -> u128 {
+    let own = fingerprint(path, kind);
+    if !matches!(kind, SourceKind::Folder | SourceKind::SingleFile) {
+        return own;
+    }
+    if apis.get(key).is_none_or(|(at, _)| *at != own) {
+        let files = package::api_candidates(path, kind).into_iter().map(|a| a.file).collect();
+        apis.insert(key.to_string(), (own, files));
+    }
+    let mut acc = own;
+    for f in &apis[key].1 {
+        let stamp = csrs_util::fs::stamp(f).map(|s| s.modified_ns ^ (s.len as u128) << 64).unwrap_or(0);
+        acc = acc.wrapping_mul(31).wrapping_add(stamp);
+    }
+    acc
+}
+
 /// The SDK plugins are built against, as a copy named by a hash of its
 /// contents (`cache/sdk/<hash>/`). A new csrs package whose SDK didn't change
 /// keeps the same path, so cargo reuses everything it compiled before;
@@ -425,6 +445,7 @@ fn worker(home: Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender
     let watch = home.cfg.plugins.watch;
     let mut seen: HashMap<String, (PathBuf, SourceKind, u128)> = HashMap::new();
     let mut settling: HashMap<String, u128> = HashMap::new();
+    let mut apis: HashMap<String, (u128, Vec<PathBuf>)> = HashMap::new();
     let mut forced: HashSet<String> = HashSet::new();
     let mut first = true;
     let mut waiters: Vec<AllBuilt> = Vec::new();
@@ -457,7 +478,7 @@ fn worker(home: Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender
         };
         let mut todo = Vec::new();
         for (key, (path, kind)) in &found {
-            let fp = fingerprint(path, *kind);
+            let fp = full_fingerprint(key, path, *kind, &mut apis);
             let unchanged = seen.get(key).is_some_and(|(p, k, f)| p == path && k == kind && *f == fp);
             if unchanged && !forced.contains(key) {
                 continue;
@@ -545,6 +566,30 @@ fn worker(home: Home, state: Arc<Mutex<State>>, cmds: Receiver<Cmd>, out: Sender
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change to the types a dependency shares builds the plugins that use them.
+    #[test]
+    fn shared_types_trigger_rebuilds() {
+        let dir = crate::home::temp_dir("builds-api");
+        for p in ["shop", "ranks"] {
+            std::fs::create_dir_all(dir.join(p)).unwrap();
+            std::fs::write(dir.join(p).join("plugin.rs"), "").unwrap();
+        }
+        let shop = dir.join("shop");
+        let mut apis = HashMap::new();
+        let mut fp = || full_fingerprint("shop", &shop, SourceKind::Folder, &mut apis);
+        let alone = fp();
+        std::fs::write(dir.join("ranks/api.rs"), "").unwrap();
+        assert_eq!(fp(), alone, "not a dependency");
+        std::fs::write(shop.join("Cargo.toml"), "[package.metadata.csrs.dependencies]\nranks = \"*\"\n").unwrap();
+        let depends = fp();
+        assert_eq!(fp(), depends);
+        std::fs::write(dir.join("ranks/plugin.rs"), "fn x() {}").unwrap();
+        assert_eq!(fp(), depends, "ranks' own code");
+        std::fs::write(dir.join("ranks/api.rs"), "pub struct A;").unwrap();
+        assert_ne!(fp(), depends);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn runtime_folders_dont_trigger_rebuilds() {

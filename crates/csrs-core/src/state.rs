@@ -344,6 +344,8 @@ pub struct Core {
     pub output_targets: Vec<(String, String, Target)>,
     /// Client-usermessage handlers with their message type ([`csrs_abi::ANY_NAME`] = all).
     pub usermessage_targets: Vec<(String, Target)>,
+    /// Signal handlers by `<plugin>:<signal>`.
+    pub signal_targets: HashMap<String, Vec<Target>>,
     pub convars: HashMap<String, PluginConVar>,
     /// Values of plugin convars across hot reloads.
     pub saved_convars: HashMap<String, String>,
@@ -448,6 +450,7 @@ impl Core {
             kind_targets: Default::default(),
             output_targets: Vec::new(),
             usermessage_targets: Vec::new(),
+            signal_targets: Default::default(),
             convars: Default::default(),
             saved_convars: Default::default(),
             menus: (0..MAX_PLAYERS).map(|_| None).collect(),

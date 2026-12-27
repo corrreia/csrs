@@ -4,8 +4,9 @@
 
 use csrs::prelude::*;
 
+use crate::api::{RankInfo, Stats};
 use crate::config::{RankDef, cfg};
-use crate::stats::{self, Stats};
+use crate::stats;
 
 /// A rank's name for `viewer`: its configured name, else the `rank_<id>`
 /// translation, else its id. `None` = unranked.
@@ -41,25 +42,6 @@ pub fn points_line(ctx: &Ctx, p: Player, delta: i64, reason: &str, total: i64) -
 
 pub fn kd(s: &Stats) -> String {
     csrs::stats::kd_text(s.kills, s.deaths)
-}
-
-/// A player's standing in a scope: what !rank says and the exports return.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RankInfo {
-    pub steamid: u64,
-    pub scope: String,
-    /// The rank's id ("" = unranked) and its index, lowest first (-1 = unranked).
-    pub rank_id: String,
-    pub level: i64,
-    /// The rank's name in the server's language.
-    pub rank: String,
-    /// Place among ranked players (0 = not ranked) and how many are ranked.
-    pub position: u32,
-    pub ranked: u32,
-    /// The next rank's id and the points it needs ("" / 0 at the top).
-    pub next_rank_id: String,
-    pub next_points: i64,
-    pub stats: Stats,
 }
 
 /// A player's standing (`None`: no stats in this scope).

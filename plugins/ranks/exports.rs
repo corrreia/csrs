@@ -10,15 +10,16 @@
 //! let points: i64 = ctx.call("ranks", "add_points", &AddPoints { steamid, points: 3, reason: "streak".into(), ..Default::default() })?;
 //! ```
 //!
-//! Requests are MessagePack with named fields: another plugin declares the
-//! same structs (only the fields it uses; the rest default).
+//! The types are in `api.rs`: a plugin that depends on ranks has them as the
+//! crate `ranks_api`.
 
 use csrs::prelude::*;
 
+use crate::api::*;
 use crate::config::cfg;
 use crate::game;
 use crate::stats::{self, Change};
-use crate::text::{self, RankInfo};
+use crate::text;
 
 fn scope_or_current(ctx: &Ctx, scope: &Option<String>) -> String {
     match scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -39,13 +40,6 @@ fn name_of(ctx: &Ctx, sid: u64) -> String {
     ctx.player_by_steamid(sid).map(|p| p.name()).unwrap_or_default()
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct StatsReq {
-    pub steamid: u64,
-    pub scope: Option<String>,
-}
-
 /// The scope the plugin counts in now ("global", the map, or `scope_name`).
 #[export]
 pub fn current_scope(ctx: &mut Ctx, _req: ()) -> Result<String> {
@@ -63,17 +57,6 @@ pub fn points(ctx: &mut Ctx, steamid: u64) -> Result<i64> {
 pub fn stats(ctx: &mut Ctx, req: StatsReq) -> Result<Option<RankInfo>> {
     let scope = scope_or_current(ctx, &req.scope);
     Ok(text::info(ctx, &scope, req.steamid))
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AddPoints {
-    pub steamid: u64,
-    /// Negative takes points away (never below `min_points`).
-    pub points: i64,
-    /// Shown to the player in chat when not empty ("+3 (streak)"); "" = silent.
-    pub reason: String,
-    pub scope: Option<String>,
 }
 
 /// Adds points; returns the player's new points.
@@ -97,14 +80,6 @@ pub fn rating(ctx: &mut Ctx, req: StatsReq) -> Result<i64> {
     Ok(stats::points(ctx, &scope, req.steamid))
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SetRating {
-    pub steamid: u64,
-    pub rating: i64,
-    pub scope: Option<String>,
-}
-
 /// Sets a player's rating (points) in a scope; returns it (after `min_points`).
 #[export]
 pub fn set_rating(ctx: &mut Ctx, req: SetRating) -> Result<i64> {
@@ -112,26 +87,6 @@ pub fn set_rating(ctx: &mut Ctx, req: SetRating) -> Result<i64> {
     let ch = stats::set_points(ctx, &scope, req.steamid, &name_of(ctx, req.steamid), req.rating);
     after(ctx, &scope, ch);
     Ok(ch.after)
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Duel {
-    pub winner: u64,
-    pub loser: u64,
-    pub scope: Option<String>,
-    /// ELO K-factor (default: the `elo_k` setting).
-    pub k: Option<f64>,
-    /// Also count a kill for the winner and a death for the loser.
-    pub count_kill: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DuelResult {
-    pub winner_rating: i64,
-    pub loser_rating: i64,
-    /// What the winner took from the loser.
-    pub delta: i64,
 }
 
 /// One player beat another: an ELO exchange of their ratings in a scope.
@@ -157,26 +112,6 @@ pub fn duel(ctx: &mut Ctx, req: Duel) -> Result<DuelResult> {
     Ok(DuelResult { winner_rating: w.after, loser_rating: l.after, delta: d })
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TopReq {
-    pub scope: Option<String>,
-    /// From this place (0 = the best).
-    pub offset: u32,
-    /// How many (default 10, at most 100).
-    pub count: u32,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct TopEntry {
-    pub position: u32,
-    pub steamid: u64,
-    pub name: String,
-    pub points: i64,
-    pub kills: u32,
-    pub deaths: u32,
-}
-
 /// The best players of a scope (players with fewer than `min_kills` left out).
 #[export]
 pub fn top(ctx: &mut Ctx, req: TopReq) -> Result<Vec<TopEntry>> {
@@ -187,12 +122,6 @@ pub fn top(ctx: &mut Ctx, req: TopReq) -> Result<Vec<TopEntry>> {
         .into_iter()
         .map(|p| TopEntry { position: p.position, steamid: p.steamid, name: p.stats.name, points: p.stats.points, kills: p.stats.kills, deaths: p.stats.deaths })
         .collect())
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CountReq {
-    pub scope: Option<String>,
 }
 
 /// How many players a scope's top list has (those with `min_kills`, like
