@@ -85,9 +85,9 @@ impl TestServer {
         screen(p, |s| s.window = None);
     }
 
-    /// Toasts `p` got, as "title: text".
-    pub fn toasts(&self, p: Player) -> Vec<String> {
-        screen(p, |s| s.toasts.iter().map(|t| format!("{}: {}", t.title, t.text)).collect())
+    /// Toasts `p` got, oldest first.
+    pub fn toasts(&self, p: Player) -> Vec<Toast> {
+        screen(p, |s| s.toasts.clone())
     }
 
     /// The plugin's status strip on `p`'s screen.
@@ -137,8 +137,18 @@ impl ShownWindow<'_> {
         self.spec().subtitle
     }
 
+    /// Only what fits in the kit: csrs leaves out the rest, so players can't click it.
     fn parts(&self) -> Vec<Part> {
-        let w = self.spec();
+        let mut w = self.spec();
+        w.switch.truncate(SWITCHES);
+        w.tabs.truncate(TABS);
+        w.chips.truncate(CHIPS);
+        w.tiles.truncate(TILES);
+        w.rows.truncate(ROWS);
+        w.grid.truncate(GRID_ROWS);
+        w.grid.iter_mut().for_each(|g| g.cells.truncate(GRID_COLS));
+        w.blocks.truncate(BLOCK_ROWS);
+        w.blocks.iter_mut().for_each(|r| r.blocks.truncate(BLOCK_COLS));
         let part = |label: String, active: bool, action: Option<Action>| Part { label, active, action };
         let mut all: Vec<Part> = [w.switch, w.tabs, w.chips].into_iter().flatten().map(|t| part(t.label, t.active, t.action)).collect();
         all.extend(w.blocks.into_iter().flat_map(|r| r.blocks).map(|b| part(b.title, b.active, b.action.filter(|_| !b.disabled))));
@@ -179,7 +189,7 @@ impl ShownWindow<'_> {
 
     /// Clicks the button `button` of the row `row`.
     pub fn click_in_row(&self, row: &str, button: &str) {
-        let action = self.spec().rows.into_iter().find(|r| r.title == row).and_then(|r| r.actions.into_iter().find(|a| a.label == button)).and_then(|a| a.action);
+        let action = self.spec().rows.into_iter().take(ROWS).find(|r| r.title == row && !r.disabled).and_then(|r| r.actions.into_iter().take(ROW_ACTIONS).find(|a| a.label == button)).and_then(|a| a.action);
         self.run(action, &format!("{row} / {button}"));
     }
 

@@ -2,8 +2,9 @@
 //!
 //! A [`Window`] shows once; a [`Screen`] is a window the SDK looks after. It
 //! remembers who has it open (over a hot reload too), redraws it once after
-//! every click, closes it when its `when` or `permission` no longer holds, and
-//! forgets it when another window took its place. The plugin says how it looks:
+//! every click, closes it when its `when` or `permission` no longer holds (seen
+//! at the next draw or click: call `close_all` when a mode ends), and forgets it
+//! when another window took its place. The plugin says how it looks:
 //!
 //! ```ignore
 //! #[derive(Default, Serialize, Deserialize)]
@@ -393,6 +394,42 @@ mod tests {
         t.run(|ctx| Other::redraw_all(ctx));
         assert!(!t.window_open(p), "without the permission it closes");
         assert!(!t.run(|ctx| Other::open(ctx, p)));
+    }
+
+    mod elsewhere {
+        use super::*;
+
+        #[derive(Default, Serialize, Deserialize)]
+        pub struct Other;
+
+        #[crate::screen]
+        impl Screen for Other {
+            fn draw(&mut self, _ctx: &Ctx, _p: Player) -> Window {
+                let cell = |n: usize| Cell::new(format!("cell {n}")).on_click(Self::run("none", &[]));
+                Window::new("Elsewhere").grid("", (0..5).map(cell)).row(ui::Row::new("Bomb").disabled(true).button("Buy", Self::run("none", &[])))
+            }
+        }
+    }
+
+    #[test]
+    fn screens_of_the_same_name_are_apart() {
+        let t = TestServer::start();
+        let p = t.player_with_ui("Ana");
+        t.run(|ctx| elsewhere::Other::open(ctx, p));
+        assert!(t.run(|_| elsewhere::Other::is_open(p) && !Other::is_open(p)));
+        assert_ne!(Other::opener().handler, elsewhere::Other::opener().handler);
+        assert!(t.window(p).has("cell 3") && !t.window(p).has("cell 4"), "the kit draws four");
+        t.window(p).click("cell 0");
+        assert_eq!(t.window(p).title(), "Elsewhere");
+    }
+
+    #[test]
+    #[should_panic(expected = "can't be clicked")]
+    fn a_disabled_rows_buttons_cant_be_clicked() {
+        let t = TestServer::start();
+        let p = t.player_with_ui("Ana");
+        t.run(|ctx| elsewhere::Other::open(ctx, p));
+        t.window(p).click_in_row("Bomb", "Buy");
     }
 
     #[test]

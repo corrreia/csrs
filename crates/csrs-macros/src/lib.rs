@@ -34,6 +34,8 @@ impl Parse for Arg {
 #[derive(Default)]
 struct Opts {
     name: Option<String>,
+    /// The name as an expression, instead of `name`.
+    name_expr: Option<TokenStream2>,
     /// Extra positional string literals (entity_output uses two).
     extra: Vec<String>,
     permission: String,
@@ -144,6 +146,7 @@ fn expand_fn(func: &ItemFn, opts: &Opts, kind: &str, mode: ParamMode, default_na
         _ => None,
     });
     let name_expr = match (&opts.name, &typed) {
+        _ if opts.name_expr.is_some() => quote!(),
         (Some(n), _) => quote!(#n),
         (None, Some(ty)) if kind == "Event" || kind == "EventPre" => quote!(<#ty as ::csrs::GameEvent>::NAME),
         (None, _) => {
@@ -151,6 +154,7 @@ fn expand_fn(func: &ItemFn, opts: &Opts, kind: &str, mode: ParamMode, default_na
             quote!(#n)
         }
     };
+    let name_expr = opts.name_expr.clone().unwrap_or(name_expr);
     let wrapper = format_ident!("__csrs_handler_{}", fname);
     let reg = format_ident!("__CSRS_HANDLER_{}", fname.to_string().to_uppercase());
     let kind_ident = Ident::new(kind, Span::call_site());
@@ -988,7 +992,9 @@ fn expand_screen(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStrea
         Some(t) if !handles_clicks => return Err(syn::Error::new_spanned(t, "a screen with a Click type needs `fn click`")),
         Some(_) => {}
     }
-    let handler_name = format!("__screen_{name}");
+    // With its module: two modules of a plugin may each have a `Settings` screen.
+    let full_name = quote!(concat!(module_path!(), "::", #name));
+    let handler_name = quote!(concat!("__screen_", module_path!(), "::", #name));
     let when = when.map_or_else(|| quote!(None), |f| quote!(Some(|ctx: &::csrs::Ctx| #f(ctx))));
     let func = format_ident!("__csrs_screen_{}", name);
     let handler: ItemFn = syn::parse_quote! {
@@ -998,11 +1004,11 @@ fn expand_screen(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStrea
             ::csrs::screen::dispatch::<#ty>(ctx, msg)
         }
     };
-    let handler = expand_fn(&handler, &Opts { name: Some(handler_name.clone()), ..Default::default() }, "Named", ParamMode::Payload, true)?;
+    let handler = expand_fn(&handler, &Opts { name_expr: Some(handler_name.clone()), ..Default::default() }, "Named", ParamMode::Payload, true)?;
     Ok(quote! {
         #block
         impl ::csrs::screen::ScreenInfo for #ty {
-            const NAME: &'static str = #name;
+            const NAME: &'static str = #full_name;
             const HANDLER: &'static str = #handler_name;
             const PERMISSION: &'static str = #permission;
             const WHEN: Option<fn(&::csrs::Ctx) -> bool> = #when;

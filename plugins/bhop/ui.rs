@@ -163,7 +163,8 @@ mod tests {
             }
             let toasts = t.toasts(ana).len();
             t.window(ana).click(label);
-            assert!(t.toasts(ana).len() > toasts, "{label} said nothing");
+            let said = &t.toasts(ana)[toasts..];
+            assert!(said.len() == 1 && said[0].tone == "good", "{label}: {said:?}");
         }
     }
 }
