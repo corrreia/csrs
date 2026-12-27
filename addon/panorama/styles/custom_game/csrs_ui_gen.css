@@ -4121,7 +4121,7 @@
 .bkr .bk.rounded-xl { border-radius: 12px; }
 .bkr .bk.rounded-2xl { border-radius: 16px; }
 .bkr .bk.rounded-3xl { border-radius: 24px; }
-.bkr .bk.rounded-full { border-radius: 50%; }
+.bkr .bk.rounded-full { border-radius: 100px; }
 .bkr .bk.rounded-t-none { border-top-left-radius: 0px; border-top-right-radius: 0px; }
 .bkr .bk.rounded-t-sm { border-top-left-radius: 2px; border-top-right-radius: 2px; }
 .bkr .bk.rounded-t { border-top-left-radius: 4px; border-top-right-radius: 4px; }

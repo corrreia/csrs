@@ -348,6 +348,9 @@ pub struct Window {
     pub columns: Vec<Column>,
     /// Rows of blocks laid out by the plugin, drawn after the paragraph (up to [`BLOCK_ROWS`]).
     pub blocks: Vec<BlockRow>,
+    /// Runs when csrs took the window away because the player doesn't seem to
+    /// see it (never clicked one): the kit is off for them by then.
+    pub on_unseen: Option<Action>,
 }
 
 impl Default for Window {
@@ -375,6 +378,7 @@ impl Default for Window {
             switch: Vec::new(),
             columns: Vec::new(),
             blocks: Vec::new(),
+            on_unseen: None,
         }
     }
 }

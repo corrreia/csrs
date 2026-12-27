@@ -681,6 +681,13 @@ impl Window {
         self.0.on_close = Some(a);
         self
     }
+    /// Runs when csrs closed the window because the player doesn't seem to have
+    /// the addon (they never clicked one). The kit is off for them by then:
+    /// show the same in chat. A [`Screen`](crate::screen::Screen) has `in_chat` for it.
+    pub fn on_unseen(mut self, a: Action) -> Window {
+        self.0.on_unseen = Some(a);
+        self
+    }
     pub fn tab(mut self, label: impl Into<String>, active: bool, a: Action) -> Window {
         self.0.tabs.push(spec::Tab { label: label.into(), active, action: Some(a) });
         self

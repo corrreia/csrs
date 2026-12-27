@@ -27,7 +27,7 @@ gamedata/            the core's vtable offsets / signatures that change with CS2
 addon/               the csrs_ui Panorama addon (client side of the UI kit)
 plugins/             match, practice, admin, inventory, ranks, rtv, fun, shop, missions, tags and the
                      game modes (retakes, executes, deathmatch, arena, gungame, kz, surf, bhop)
-examples/plugins/    demo (cargo project), stress (reload test), econ, showcase, uitest, hello.rs, chaos.rs
+examples/plugins/    demo (cargo project), stress (reload test), econ, showcase, uitest, uitour, hello.rs, chaos.rs
 tools/               ci.sh, uitest.py, the Panorama compiler, schemagen, the upstream watch, the public check
 ```
 
@@ -114,6 +114,11 @@ for an empty player slot, presses buttons with `cr_uiclick`, reads back what
 the HUD entity holds for that slot and checks what each action was called
 with. It also checks the csrs log for errors during the run, and ends with the
 list of things only a person in game can check.
+
+**`!uitour`** (the `uitour` plugin, `examples/plugins/uitour`) is for that
+person: it shows each part of the kit, says what should be there, takes "good"
+or "bad" and what is wrong in chat, and ends with a report (also in the log and
+in `cr_uitour_report`). Run it once per shape of screen: `!uitour 5:4 stretched`.
 
 **`examples/plugins/chaos.rs`** breaks the server on purpose (only on a test
 server): copy it into `instances/main/plugins/`, then from the console

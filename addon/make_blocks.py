@@ -313,7 +313,8 @@ def utilities(themes):
     radii = {"none": 0, "sm": 2, "": 4, "md": 6, "lg": 8, "xl": 12, "2xl": 16, "3xl": 24}
     for k, px in radii.items():
         u(f"rounded-{k}" if k else "rounded", f"border-radius: {px}px;")
-    u("rounded-full", "border-radius: 50%;")
+    # Pixels, not 50%: a percentage follows each side, which makes a wide button an oval.
+    u("rounded-full", "border-radius: 100px;")
     for s, corners in (("t", ("top-left", "top-right")), ("b", ("bottom-left", "bottom-right")),
                        ("l", ("top-left", "bottom-left")), ("r", ("top-right", "bottom-right"))):
         for k, px in radii.items():

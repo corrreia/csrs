@@ -85,6 +85,19 @@ fn bots_and_team_mates_do_not_count() {
 }
 
 #[test]
+fn who_does_not_see_the_window_gets_the_list() {
+    let t = start(vec![mission("one", Goal::Kill, "", 5)]);
+    let ana = t.player_with_ui("Ana");
+    t.chat(ana, "!missions");
+    t.take_printed();
+    t.window(ana).unseen();
+    assert!(!t.window_open(ana));
+    assert!(t.printed_to(ana).iter().any(|l| l.contains("0/5")), "{:?}", t.printed_to(ana));
+    t.chat(ana, "!missions");
+    assert!(!t.window_open(ana), "chat from now on");
+}
+
+#[test]
 fn every_day_has_its_missions() {
     let s = Settings::default();
     let days: Vec<Vec<String>> = (1..=28).map(|d| missions_of(&s, &format!("2027-02-{d:02}")).into_iter().map(|m| m.id).collect()).collect();

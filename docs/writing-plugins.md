@@ -638,8 +638,13 @@ The deathmatch and practice windows do this; bhop and kz only run actions.
 
 `!hud` (built in) turns the kit off for a player; `ui::enabled(p)` then returns
 false so plugins can use chat menus. The server can't tell whether a player has
-the addon, so someone who leaves a window open for a few seconds without ever
-clicking gets one chat line about `!hud`.
+the addon, so it goes by clicks. Someone who never clicked a window and leaves
+one open gets a chat line about it after 8 seconds; after 30 the window closes,
+the cursor is free again and the kit is off for them (`!hud` turns it back on).
+Then your window can say the same in chat: `fn in_chat(&mut self, ctx, p)` of a
+`Screen` (call it from your command too, when `toggle` is false), or
+`Window::on_unseen(action)`. Who clicked once is remembered
+(`data/ui_seen.txt`) and left alone. In tests: `t.window(p).unseen()`.
 
 One status strip and one info panel are on screen at a time: the plugin that
 showed its own last. Clear yours when you are done (`ui::clear_status`,

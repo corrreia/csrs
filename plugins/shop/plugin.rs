@@ -154,6 +154,14 @@ impl Screen for Shop {
         }
         Next::Redraw
     }
+
+    fn in_chat(&mut self, ctx: &Ctx, p: Player) {
+        ctx.tell(p, "list_head", &[("credits", &balance_of(ctx, p.steamid()).to_string())]);
+        for item in &ctx.config_or_default::<Settings>().items {
+            ctx.tell(p, "list_item", &[("item", &item.id), ("title", &item.title), ("price", &item.price.to_string())]);
+        }
+        ctx.tell(p, "list_buy", &[]);
+    }
 }
 
 #[menu_entries]
@@ -168,15 +176,10 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 #[action(permission = "shop.use", image = "i-coin_stack", player_only)]
 fn shop(ctx: &mut Ctx) -> Outcome {
     let p = ctx.caller().player_only();
-    if Shop::toggle(ctx, p) {
-        return Outcome::ok("");
+    if !Shop::toggle(ctx, p) {
+        Shop::default().in_chat(ctx, p);
     }
-    // Without the kit: what there is, in chat.
-    ctx.tell(p, "list_head", &[("credits", &balance_of(ctx, p.steamid()).to_string())]);
-    for item in &ctx.config_or_default::<Settings>().items {
-        ctx.tell(p, "list_item", &[("item", &item.id), ("title", &item.title), ("price", &item.price.to_string())]);
-    }
-    Outcome::ok(ctx.tr("list_buy", &[]))
+    Outcome::ok("")
 }
 
 fn item_choices(ctx: &Ctx) -> Vec<Choice> {

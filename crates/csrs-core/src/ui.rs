@@ -6,14 +6,15 @@
 //! behind in the kit, the menu, its pages and chat menus.
 
 mod render;
+mod seen;
 
 use csrs_abi::ui::{Action, Window, UI_CLOSE_WINDOW, UI_OPEN_HUB, UI_START_ACTION, UI_WINDOW};
 
 pub use render::{
     ADDON_BUILD, BUILD_SECS, HOST, close_host_window, enabled, entity_packed, host_toast, host_window_open, is_hud_layout, is_ours, mark_changed, on_player_active,
-    plugin_window_open, show_build, show_host_window, toggle,
+    plugin_window_open, show_build, show_host_window,
 };
-use render::Click;
+use render::{Click, Unseen};
 
 use crate::{dispatch, flow, hub, menus};
 
@@ -57,18 +58,60 @@ pub fn call(plugin: &str, slot: i32, op: u32, spec: &[u8]) -> i32 {
 /// Every frame.
 pub fn tick() {
     render::tick();
-    for slot in render::unseen_windows() {
-        if enabled(slot) {
-            crate::host::print_to(slot, csrs_abi::DEST_CHAT, &crate::lang::of(slot).f("ui_unseen", &[("command", &crate::state::chat_command("hud"))]));
+    for (slot, unseen) in render::unseen_windows() {
+        if !enabled(slot) {
+            continue;
+        }
+        if seen::knows(slot) {
+            render::sees_windows(slot);
+            continue;
+        }
+        let hud = crate::state::chat_command("hud");
+        let l = crate::lang::of(slot);
+        match unseen {
+            Unseen::Hint => crate::host::print_to(slot, csrs_abi::DEST_CHAT, &l.f("ui_unseen", &[("command", &hud), ("seconds", &render::hint_leaves().to_string())])),
+            Unseen::GiveUp => {
+                crate::host::print_to(slot, csrs_abi::DEST_CHAT, &l.f("ui_given_up", &[("command", &hud)]));
+                give_up(slot);
+            }
         }
     }
 }
 
+/// Takes a window nobody seems to see off `slot`'s screen, with the cursor it
+/// holds, and turns the kit off for them; then the same in chat, if there is one.
+fn give_up(slot: i32) {
+    let Some((plugin, on_unseen)) = render::give_up(slot) else { return };
+    hub::set_launched(slot, None);
+    if plugin == HOST {
+        flow::forget_slot(slot);
+        hub::open(slot, None, Some(0));
+    } else if let Some(a) = on_unseen {
+        run(slot, &plugin, &a);
+    }
+}
+
+/// `!hud`: turns the kit on or off for a player. Returns the new state (true =
+/// on). Who turns it back on says they see it: left alone while connected.
+pub fn toggle(slot: i32) -> bool {
+    let on = render::toggle(slot);
+    if on {
+        render::sees_windows(slot);
+    }
+    on
+}
+
 /// A `CustomHudClicked` from `slot`. Returns true if it was for the kit's layout.
 pub fn on_click(slot: i32, layout_handle: Option<u32>, button: &str) -> bool {
-    match render::click(slot, layout_handle, button) {
+    let clicked = match render::click(slot, layout_handle, button) {
         None => return false,
-        Some(Click::Nothing) => {}
+        clicked => {
+            seen::remember(slot);
+            clicked
+        }
+    };
+    match clicked {
+        None | Some(Click::Nothing) => {}
         Some(Click::Closed { plugin, on_close }) => {
             hub::set_launched(slot, None);
             if plugin.as_deref() == Some(HOST) {

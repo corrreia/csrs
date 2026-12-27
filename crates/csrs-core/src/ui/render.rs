@@ -64,27 +64,48 @@ impl<T> Layers<T> {
 /// How long a window is open without a click before the player is told what to
 /// do if they can't see it (`unseen_windows`).
 const HINT_AFTER: Duration = Duration::from_secs(8);
+/// How long until it is taken away: it holds their cursor.
+const GIVE_UP_AFTER: Duration = Duration::from_secs(30);
+
+/// What to do about a window its player doesn't seem to see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unseen {
+    Hint,
+    GiveUp,
+}
+
+/// Seconds between the hint and taking the window away.
+pub fn hint_leaves() -> u64 {
+    (GIVE_UP_AFTER - HINT_AFTER).as_secs()
+}
 
 /// Whether a player seems to see windows: without the addon they get a cursor
 /// and nothing else, and the server can't tell. Someone who clicks sees them.
 #[derive(Default)]
 struct Sight {
-    /// They clicked the kit, or were told already: nothing more to say while connected.
+    /// They clicked the kit, or lost it: nothing more to do while connected.
     settled: bool,
+    /// Told what to do about the window that is open.
+    hinted: bool,
     /// Since when a window is open.
     since: Option<Instant>,
 }
 
 impl Sight {
-    /// `open`: a window is open now. True once, when it has been for `HINT_AFTER` without a click.
-    fn unseen(&mut self, open: bool, now: Instant) -> bool {
+    /// `open`: a window is open now. Each step once per window, when it has
+    /// been open that long without a click.
+    fn unseen(&mut self, open: bool, now: Instant) -> Option<Unseen> {
         if self.settled || !open {
             self.since = None;
-            return false;
+            self.hinted = false;
+            return None;
         }
-        let since = *self.since.get_or_insert(now);
-        self.settled = now.duration_since(since) >= HINT_AFTER;
-        self.settled
+        let waited = now.duration_since(*self.since.get_or_insert(now));
+        if waited >= GIVE_UP_AFTER {
+            self.settled = true;
+            return Some(Unseen::GiveUp);
+        }
+        (waited >= HINT_AFTER && !std::mem::replace(&mut self.hinted, true)).then_some(Unseen::Hint)
     }
 }
 
@@ -1205,7 +1226,7 @@ pub fn click(slot: i32, layout_handle: Option<u32>, button: &str) -> Option<Clic
     if !is_ours(slot, layout_handle) {
         return None;
     }
-    with(|u| u.slots[slot as usize].sight.settled = true);
+    sees_windows(slot);
     if button == "win_close" {
         let w = with(|u| {
             let s = &mut u.slots[slot as usize];
@@ -1257,11 +1278,31 @@ fn expire(s: &mut Slot, now: Instant) -> Parts {
     p
 }
 
-/// Players who may not see the window they have open: nobody clicked it for a
-/// while, nor anything of the kit before. Each is listed once per connection.
-pub fn unseen_windows() -> Vec<i32> {
+/// Players who may not see the window they have open: they didn't click it for
+/// a while, nor anything of the kit since they connected.
+pub fn unseen_windows() -> Vec<(i32, Unseen)> {
     let now = Instant::now();
-    with(|u| u.slots.iter_mut().enumerate().filter_map(|(i, s)| s.sight.unseen(s.window.is_some() && !s.off, now).then_some(i as i32)).collect())
+    with(|u| u.slots.iter_mut().enumerate().filter_map(|(i, s)| Some((i as i32, s.sight.unseen(s.window.is_some() && !s.off, now)?))).collect())
+}
+
+/// This player sees windows: `unseen_windows` leaves them alone.
+pub fn sees_windows(slot: i32) {
+    if valid(slot) {
+        with(|u| u.slots[slot as usize].sight.settled = true);
+    }
+}
+
+/// Closes the window of a player who doesn't see it and turns the kit off for
+/// them (as `!hud`): whose window it was, and what it asked to run.
+pub fn give_up(slot: i32) -> Option<(String, Option<Action>)> {
+    let w = with(|u| {
+        let s = &mut u.slots[slot as usize];
+        s.off = true;
+        s.window_clicks.clear();
+        s.window.take()
+    });
+    draw(slot, ALL);
+    w.map(|w| (w.plugin, w.spec.on_unseen))
 }
 
 /// Every frame: expire toasts, banners and prompts; redraw after a map change.
@@ -1527,18 +1568,21 @@ mod tests {
     }
 
     #[test]
-    fn who_never_clicks_is_told_once() {
+    fn who_never_clicks_is_told_then_freed() {
         let t0 = Instant::now();
         let at = |secs: u64| t0 + Duration::from_secs(secs);
-        let wait = HINT_AFTER.as_secs();
+        let (hint, end) = (HINT_AFTER.as_secs(), GIVE_UP_AFTER.as_secs());
         let mut s = Sight::default();
-        assert!(!s.unseen(true, at(0)) && !s.unseen(true, at(wait - 1)));
-        assert!(!s.unseen(false, at(wait)), "closed in time");
-        assert!(!s.unseen(true, at(wait + 1)), "another window: counted from its start");
-        assert!(s.unseen(true, at(2 * wait + 1)));
-        assert!(!s.unseen(true, at(9 * wait)), "once");
+        assert_eq!((s.unseen(true, at(0)), s.unseen(true, at(hint - 1))), (None, None));
+        assert_eq!(s.unseen(false, at(hint)), None, "closed in time");
+        // Another window: counted from its start.
+        assert_eq!(s.unseen(true, at(100)), None);
+        assert_eq!(s.unseen(true, at(100 + hint)), Some(Unseen::Hint));
+        assert_eq!(s.unseen(true, at(100 + end - 1)), None, "told once");
+        assert_eq!(s.unseen(true, at(100 + end)), Some(Unseen::GiveUp));
+        assert_eq!(s.unseen(true, at(100 + 9 * end)), None);
         let mut clicked = Sight { settled: true, ..Default::default() };
-        assert!(!clicked.unseen(true, at(0)) && !clicked.unseen(true, at(9 * wait)), "a click: they see it");
+        assert_eq!((clicked.unseen(true, at(0)), clicked.unseen(true, at(9 * end))), (None, None), "a click: they see it");
     }
 
     #[test]
