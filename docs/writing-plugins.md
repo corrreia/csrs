@@ -292,7 +292,7 @@ fn load(ctx: &mut Ctx) -> Result<()> {
 
 ctx.db().execute("insert into kills values (?, ?, ?)", params![p.steamid(), weapon, unix_now()])?;
 ctx.db().query("select weapon, count(*) as n from kills where steamid = ? group by weapon",
-    params![p.steamid()], "favourites", &p.slot())?;
+    params![p.steamid()], "favourites", &p.slot)?;
 
 #[derive(Deserialize)]
 struct Row { weapon: String, n: i64 }                 // the columns' names

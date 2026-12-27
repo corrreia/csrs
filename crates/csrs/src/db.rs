@@ -15,7 +15,7 @@
 //!
 //! ctx.db().execute("insert into kills values (?, ?, ?)", params![p.steamid(), "ak47", unix_now()])?;
 //! ctx.db().query("select weapon, count(*) as n from kills where steamid = ? group by weapon order by n desc",
-//!     params![p.steamid()], "favourites", &p.slot())?;
+//!     params![p.steamid()], "favourites", &p.slot)?;
 //!
 //! #[derive(Deserialize)]
 //! struct Row { weapon: String, n: i64 }
