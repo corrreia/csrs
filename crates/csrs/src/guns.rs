@@ -577,6 +577,7 @@ fn frame(g: &Guns, side: Side, title: String) -> Window {
         .accent(if side == Side::T { Accent::Orange } else { Accent::Blue })
         .width(Width::Large)
         .on_close(act(g, Click::Closed))
+        .on_unseen(act(g, Click::Page(0)))
 }
 
 /// The cards' size: small pictures, so the whole screen fits in the middle

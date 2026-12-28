@@ -308,6 +308,16 @@ impl Screen for Missions {
         }
         window
     }
+
+    fn in_chat(&mut self, ctx: &Ctx, p: Player) {
+        let settings = ctx.config_or_default::<Settings>();
+        let today = day(&settings, 0);
+        let progress: Progress = ctx.store().get(&progress_key(&today, p.steamid())).unwrap_or_default();
+        for m in missions_of(&settings, &today) {
+            let (n, count, reward) = (progress.of(&m).to_string(), m.count.to_string(), m.reward.to_string());
+            ctx.tell(p, "line", &[("mission", &title(ctx, p, &m)), ("n", &n), ("count", &count), ("reward", &reward)]);
+        }
+    }
 }
 
 /// Today's missions and how far you are.
@@ -315,16 +325,8 @@ impl Screen for Missions {
 fn missions(ctx: &mut Ctx) -> Outcome {
     let p = ctx.caller().player_only();
     pay(ctx, p);
-    if Missions::toggle(ctx, p) {
-        return Outcome::ok("");
-    }
-    // Without the kit: the same, in chat.
-    let settings = ctx.config_or_default::<Settings>();
-    let today = day(&settings, 0);
-    let progress: Progress = ctx.store().get(&progress_key(&today, p.steamid())).unwrap_or_default();
-    for m in missions_of(&settings, &today) {
-        let (n, count, reward) = (progress.of(&m).to_string(), m.count.to_string(), m.reward.to_string());
-        ctx.tell(p, "line", &[("mission", &title(ctx, p, &m)), ("n", &n), ("count", &count), ("reward", &reward)]);
+    if !Missions::toggle(ctx, p) {
+        Missions.in_chat(ctx, p);
     }
     Outcome::ok("")
 }

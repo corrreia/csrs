@@ -16,6 +16,8 @@ pub(super) struct Screen {
     status: Option<Status>,
     info: Option<Info>,
     form: Option<(String, Vec<String>)>,
+    /// The kit is off for them ([`ShownWindow::unseen`]).
+    off: bool,
 }
 
 impl Screen {
@@ -25,7 +27,7 @@ impl Screen {
             rmp_serde::from_slice(spec).unwrap_or_else(|e| panic!("csrs::testing: a UI spec doesn't decode: {e}"))
         }
         match op {
-            UI_ENABLED => {}
+            UI_ENABLED => return !self.off as i32,
             UI_WINDOW => {
                 self.window = Some(read(spec));
                 self.drawn += 1;
@@ -210,6 +212,19 @@ impl ShownWindow<'_> {
         screen(self.p, |s| s.window = None);
         if let Some(a) = w.on_close {
             self.run(Some(a), "close");
+        }
+    }
+
+    /// csrs takes the window away and turns the kit off, as for someone who
+    /// never clicked one (they don't have the addon).
+    pub fn unseen(self) {
+        let w = self.spec();
+        screen(self.p, |s| {
+            s.window = None;
+            s.off = true;
+        });
+        if let Some(a) = w.on_unseen {
+            self.run(Some(a), "unseen");
         }
     }
 

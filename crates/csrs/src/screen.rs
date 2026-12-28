@@ -90,6 +90,7 @@ pub trait ScreenInfo {
 pub enum Msg {
     Open,
     Closed,
+    Unseen,
     Run(String, Vec<String>),
     /// The screen's own click type, encoded.
     Click(Vec<u8>),
@@ -111,6 +112,11 @@ pub trait Screen: ScreenInfo + Default + Serialize + DeserializeOwned {
     fn click(&mut self, _ctx: &mut Ctx, _p: Player, _click: Self::Click) -> Next {
         Next::Redraw
     }
+
+    /// The same in chat, for players without the UI kit. csrs calls it when it
+    /// closed the window of someone who doesn't seem to see windows; call it
+    /// from your command when [`Screen::open`] or [`Screen::toggle`] is false.
+    fn in_chat(&mut self, _ctx: &Ctx, _p: Player) {}
 
     /// Opens the window for `p` (or draws it again). False when it isn't
     /// shown: the UI kit is off for them (fall back to chat), or the screen's
@@ -223,7 +229,7 @@ fn allowed<S: Screen>(ctx: &Ctx, p: Player) -> bool {
 }
 
 fn paint<S: Screen>(ctx: &Ctx, p: Player, mut state: S) -> bool {
-    let w = state.draw(ctx, p).on_close(act(S::HANDLER, &Msg::Closed));
+    let w = state.draw(ctx, p).on_close(act(S::HANDLER, &Msg::Closed)).on_unseen(act(S::HANDLER, &Msg::Unseen));
     save(p, &state);
     w.send(p)
 }
@@ -256,6 +262,15 @@ pub fn dispatch<S: Screen>(ctx: &mut Ctx, msg: Msg) -> crate::Result<()> {
         set_open(p, "");
         return Ok(());
     }
+    if matches!(msg, Msg::Unseen) {
+        set_open(p, "");
+        if allowed::<S>(ctx, p) {
+            let mut state = load::<S>(p);
+            state.in_chat(ctx, p);
+            save(p, &state);
+        }
+        return Ok(());
+    }
     if !allowed::<S>(ctx, p) {
         S::close(p);
         return Ok(());
@@ -282,7 +297,7 @@ pub fn dispatch<S: Screen>(ctx: &mut Ctx, msg: Msg) -> crate::Result<()> {
                 let next = state.click(ctx, p, click);
                 (state, next)
             }
-            Msg::Open | Msg::Closed => unreachable!("handled above"),
+            Msg::Open | Msg::Closed | Msg::Unseen => unreachable!("handled above"),
         }
     };
     save(p, &state);
