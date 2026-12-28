@@ -160,7 +160,7 @@ fn pause(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Back to the start (where you last started), timer off until you start again.
-#[action(group = "run", permission = "kz.use", image = "i-voterestartmatch", order = 7, player_only, aliases = "restart,start", close, when = "csrs::modes::is_on")]
+#[action(group = "run", permission = "kz.use", image = "i-voterestartmatch", order = 7, player_only, aliases = "start", close, when = "csrs::modes::is_on")]
 fn r(ctx: &mut Ctx) -> Result<String> {
     let p = kz_player(ctx)?;
     game::stop_timer(ctx, p, None);

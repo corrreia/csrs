@@ -21,7 +21,7 @@ pub const BUILTINS: &[(&str, &str, &str, &str)] = &[
     ("run", "", "<plugin>.<command> [arguments]", "run a plugin's command by its full name (chat: !<plugin>.<command>)"),
     ("help", "", "", "list the commands you can use"),
     ("selftest", "csrs.selftest", "", "check gamedata, schema and engine access (run after CS2 updates)"),
-    ("hud", "", "", "turn the on-screen UI (windows, status, toasts) off or on for you"),
+    ("hud", "", "", "get windows back on screen when menus come in chat; if they are on and you don't see them, menus come in chat"),
     ("menu", "", "", "open or close the menu (bind a key to it); console: <slot> lists its tiles, <slot> time [runs] times collecting them"),
     ("uiversion", "", "", "show which copy of the UI addon your game has, and which one the server expects"),
     ("uiclick", "csrs.debug", "<slot> <button id>", "simulate a UI kit click (testing)"),
@@ -494,8 +494,8 @@ fn builtin(slot: i32, name: &str, args: &[String], from_chat: bool) {
         }
         "uiversion" => format!("[csrs] The server expects UI addon {}.", crate::ui::ADDON_BUILD),
         "hud" if slot >= 0 => {
-            let key = if crate::ui::toggle(slot) { "hud_on" } else { "hud_off" };
-            crate::lang::of(slot).f(key, &[("command", &crate::state::chat_command("hud"))])
+            let key = if crate::ui::turn_on(slot) { "hud_on" } else { "hud_check" };
+            crate::lang::of(slot).f(key, &[("command", &crate::state::chat_command("hud")), ("menu", &crate::state::chat_command("menu")), ("seconds", &crate::ui::GIVE_UP_SECS.to_string())])
         }
         _ => String::new(),
     };
@@ -919,6 +919,13 @@ fn cmd_perms(args: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names plugins' tests refuse are the ones registered here.
+    #[test]
+    fn the_abi_lists_our_commands() {
+        let ours: Vec<&str> = BUILTINS.iter().map(|(n, ..)| *n).collect();
+        assert_eq!(ours, csrs_abi::HOST_COMMANDS);
+    }
 
     #[test]
     fn temporary_nodes_take_durations() {

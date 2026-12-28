@@ -58,7 +58,7 @@ and `POST /api/kz/<name>` (views: `GET`).
 | `!prev` / `!next` | `!prevcp` / `!nextcp` | `kz.use` | Step through checkpoints |
 | `!undo` | `!undotp` | `kz.use` | Back to where you were before the last teleport |
 | `!pause` | `!resume` | `kz.use` | Pause (frozen in place) or resume the timer |
-| `!r` | `!restart`, `!start` | `kz.use` | Back to where you last started |
+| `!r` | `!start` | `kz.use` | Back to where you last started |
 | `!stop` | `!stoptimer` | `kz.use` | Stop the timer |
 | `!nc` | `!noclip` | `kz.use` | Noclip (stops the timer) |
 | `!kzhud` | | `kz.use` | Timer display on/off |

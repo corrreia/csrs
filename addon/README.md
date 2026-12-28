@@ -117,7 +117,7 @@ something, know what it does there:
 | **Video memory** | A picture is kept uncompressed on the graphics card: width x height x 4 bytes. 256x256 is 0.25 MB, 1024x1024 is 4 MB, 2048x2048 is 16 MB, for as long as the HUD has it loaded. Use the size it is shown at, not the size it was drawn at. |
 | **Frame rate** | Pictures cost nothing once loaded. A video (only the game's own can be used) is decoded on the CPU for as long as it is on screen, every frame, on every client that sees it: keep it off screen during rounds. |
 | **Classes** | Each picture is one class, and one HUD entity can only ever name 1024 different classes. The kit already defines about 620 (the game's icons, weapons and maps); only the ones actually used count, but a few hundred custom pictures in use would hit the limit, silently. |
-| **Content** | Players cannot turn single pictures off (only the whole UI, with `!hud`). What you upload is also subject to the Steam Workshop rules and to copyright: only ship pictures you may distribute. |
+| **Content** | Players cannot turn single pictures off (nor the whole UI: menus only come in chat for who doesn't see windows). What you upload is also subject to the Steam Workshop rules and to copyright: only ship pictures you may distribute. |
 
 ## Looking at it without the game
 
@@ -190,7 +190,8 @@ mm_client_extra_addons "<workshop id>"
 
 Players download it automatically when they connect (it is a client addon; the server
 doesn't need it). The server log line `S2C_CONNECTION ... [addons:'...']` lists it.
-Players who don't see the UI type `!hud` and plugins fall back to chat menus.
+Players who don't see the UI get menus in chat by themselves, after leaving a window
+unclicked for 30 seconds; `!hud` brings windows back.
 
 ## Changing it
 

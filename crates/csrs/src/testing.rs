@@ -271,6 +271,8 @@ impl TestServer {
         let key = std::env::var(csrs_abi::manifest::ENV_PLUGIN_KEY).unwrap_or_else(|_| {
             plugin_dir.file_name().and_then(|n| n.to_str()).map_or("plugin", csrs_abi::manifest::plugin_key_of).to_string()
         });
+        let taken: Vec<String> = HANDLERS.iter().filter(|h| h.kind == HandlerKind::Command && csrs_abi::HOST_COMMANDS.contains(&h.name.to_ascii_lowercase().as_str())).map(|h| h.name.to_string()).collect();
+        assert!(taken.is_empty(), "csrs has its own commands called {taken:?}: a server skips the plugin's, choose other names");
         let api = host_api(capabilities.as_deref());
         *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State {
             players: (0..MAX_PLAYERS).map(|_| None).collect(),
@@ -327,7 +329,7 @@ impl TestServer {
 
     /// Connects a player (no special permissions; see `op` and `grant`).
     ///
-    /// They are without the on-screen UI, as after `!hud`: the plugin falls
+    /// They are without the on-screen UI, as who lacks the addon: the plugin falls
     /// back to chat. See `player_with_ui`.
     pub fn player(&self, name: &str) -> Player {
         self.connect(name, false, false)

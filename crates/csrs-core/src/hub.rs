@@ -50,7 +50,6 @@ pub enum HostAction {
     Page(usize),
     Folder(String),
     Launch { plugin: String, handler: String, payload: Vec<u8> },
-    Hud,
     /// The generated pages (`flow.rs`).
     Commands,
     Players,
@@ -91,7 +90,6 @@ impl HostAction {
             Page(page) => ("page", encode(page)),
             Folder(name) => ("folder", encode(name)),
             Launch { plugin, handler, payload } => ("launch", encode(&(plugin, handler, payload))),
-            Hud => ("hud", encode(&())),
             Commands => ("commands", encode(&())),
             Players => ("players", encode(&())),
             Plugin(key) => ("plugin", encode(key)),
@@ -130,7 +128,6 @@ impl HostAction {
                 let (plugin, handler, payload) = decode(b)?;
                 Launch { plugin, handler, payload }
             }
-            "hud" => Hud,
             "commands" => Commands,
             "players" => Players,
             "plugin" => Plugin(decode(b)?),
@@ -172,7 +169,7 @@ impl HostAction {
     fn may_be_drawn_by(&self, plugin: &str) -> bool {
         use HostAction::*;
         match self {
-            Hub | Tab(_) | Page(_) | Folder(_) | Hud | Commands | Players => true,
+            Hub | Tab(_) | Page(_) | Folder(_) | Commands | Players => true,
             Launch { plugin: p, .. } | Plugin(p) | Group { plugin: p, .. } | Act { plugin: p, .. } => p == plugin,
             ActSelf { .. } | GroupSelf(_) => true,
             Player(_) | Pick { .. } | Skip | FormPick { .. } | FormType(_) | Type | Confirm | Replace | Cancel | FormPage(_) | Back => false,
@@ -599,18 +596,6 @@ fn collect_entries(slot: i32, warn: bool) -> Vec<Entry> {
             },
         ));
     }
-    out.push(host(
-        "hud",
-        MenuEntry {
-            title: l.t("hud"),
-            subtitle: l.t("hud_sub"),
-            image: "i-settings".into(),
-            category: "me".into(),
-            order: 1000,
-            action: Some(HostAction::Hud.action()),
-            ..Default::default()
-        },
-    ));
 
     out.retain(|e| !cfg.hidden(&e.id) && with_core(|c| c.has_permission(slot, &e.entry.permission)).unwrap_or(false));
     for e in &mut out {
@@ -897,9 +882,6 @@ pub fn host_click(slot: i32, plugin: &str, a: &Action) {
         HostAction::Folder(name) => draw_folder(slot, &name),
         HostAction::Tab(tab) => turn(slot, Some(tab), Some(0)),
         HostAction::Page(page) => turn(slot, None, Some(page)),
-        HostAction::Hud => {
-            ui::toggle(slot);
-        }
         HostAction::Launch { plugin, handler, payload } => {
             set_launched(slot, Some(plugin.clone()));
             dispatch::run_named_for(&plugin, &handler, &payload, slot);
@@ -1033,7 +1015,6 @@ hidden = true
             Page(2),
             Folder(s("modes")),
             Launch { plugin: s("shop"), handler: s("open"), payload: vec![1, 2] },
-            Hud,
             Commands,
             Players,
             Plugin(s("admin")),
