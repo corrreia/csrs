@@ -47,6 +47,15 @@ renders (512 x 384 bitmaps) at full size, cropped by the box.
 Pictures are the game's own renders: every weapon, knife, grenade and glove
 (`ic-w-<name>`) and the official maps' screenshots (`ic-m-<map>`).
 
+Finishes on weapons (`Image::skin("ak47", 282, 0.2)`) are the game's own
+pictures too, so they add only rules to the stylesheet. Which ones is
+`skin_pictures.txt` (the AK-47's for now): `python3 tools/skin_pictures.py
+<weapon>...` writes it, then run `make_layout.py`. Each is three classes
+together with the weapon's (`ic-w-ak47 sk-a2 sk-b82 sk-m`: the paint kit's
+number in two halves and the wear), so thousands of them need about 200 of
+the 1024 class names an entity can have. A finish that isn't in the player's
+copy of the addon shows as the plain weapon.
+
 ## Files
 
 | | |
@@ -57,6 +66,7 @@ Pictures are the game's own renders: every weapon, knife, grenade and glove
 | `make_blocks.py` | the blocks' and the overlay's pools, the kinds' colours per accent and side, and the utility classes (used by `make_layout.py`, which also writes `ui_classes.txt`) |
 | `make_layout.py` | generates `panorama/layout/custom_game/csrs_ui.xml` and `csrs_ui_gen.css` (icons, accents, bar steps). Edit this, not the generated files |
 | `panorama/styles/custom_game/csrs_ui.css` | the look |
+| `skin_pictures.txt` | the finishes with a picture, written by `tools/skin_pictures.py` |
 | `build.ps1` | builds the addon on Windows with the Workshop Tools (Linux: `make addon`) |
 | `panorama/images/custom_game/*.png` | your own pictures (see below); `csrs_sample.png` is the sample |
 | `build_id.txt` | the build code of the generated files; the layout carries it, and `!uiversion` shows it on screen next to the code the server expects, to tell which copy of the addon a player's game has |

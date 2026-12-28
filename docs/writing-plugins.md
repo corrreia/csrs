@@ -842,7 +842,7 @@ reuses the tiles just collected. `cr_menu <slot> time` measures the whole
 collection; a slow one is logged as `slow: hub: collecting entries` with the
 plugins that took longest.
 
-Pictures: `.weapon(..)`, `.map(..)`, `.icon(..)` (the game's ~500 UI icons,
+Pictures: `.weapon(..)`, `Image::skin(weapon, paint, wear)` (a finish on it), `.map(..)`, `.icon(..)` (the game's ~500 UI icons,
 listed in `addon/ui_icons.txt`), `.glyph("5v5")`, or your own:
 `Image::custom("logo")` for a PNG the addon ships (`addon/README.md` has how,
 the limits, what the game does and doesn't show, and what it costs on every
