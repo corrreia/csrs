@@ -106,9 +106,10 @@ pub struct VoteResult {
     pub counts: Vec<(String, usize)>,
 }
 
+/// What a closed ballot still waits for: its runoff, or its result being acted on.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct PendingRunoff {
+struct Waiting {
     timer: u64,
     tag: String,
     notify: Notify,
@@ -158,7 +159,7 @@ pub fn active(ctx: &Ctx) -> Option<Vote> {
 }
 
 fn transitioning(ctx: &Ctx) -> bool {
-    ctx.kv().get::<PendingRunoff>(K_RUNOFF).is_some() || ctx.kv().get::<bool>(K_RESULT) == Some(true)
+    ctx.kv().get::<Waiting>(K_RUNOFF).is_some() || ctx.kv().get::<Waiting>(K_RESULT).is_some()
 }
 
 pub fn running(ctx: &Ctx) -> bool {
@@ -312,7 +313,7 @@ fn finish(ctx: &Ctx, v: Vote) {
             });
             match ctx.schedule_in_map(Duration::from_secs(u64::from(pause)), "begin_vote_runoff", &req) {
                 Ok(timer) => {
-                    let pending = PendingRunoff { timer: timer.0, tag: req.tag.clone(), notify: req.notify.clone() };
+                    let pending = Waiting { timer: timer.0, tag: req.tag.clone(), notify: req.notify.clone() };
                     if let Err(e) = ctx.kv().set(K_RUNOFF, &pending) {
                         warn!("saving the runoff: {}", e.message());
                     }
@@ -350,8 +351,9 @@ fn finish(ctx: &Ctx, v: Vote) {
     };
     let job = Delivery { notify: v.req.notify.clone(), result };
     match ctx.schedule_in_map(Duration::from_secs(u64::from(hold)), "deliver_vote_result", &job) {
-        Ok(_) => {
-            if let Err(e) = ctx.kv().set(K_RESULT, &true) {
+        Ok(timer) => {
+            let waiting = Waiting { timer: timer.0, tag: job.result.tag.clone(), notify: job.notify.clone() };
+            if let Err(e) = ctx.kv().set(K_RESULT, &waiting) {
                 warn!("saving the vote result: {}", e.message());
             }
         }
@@ -385,7 +387,8 @@ fn deliver(ctx: &Ctx, n: &Notify, result: &VoteResult) {
     }
 }
 
-/// Stops the running vote (with `tag`, only a vote with that tag). The caller
+/// Stops the running vote (with `tag`, only a vote with that tag), also while its
+/// result is on screen and nothing was done with it yet. The caller
 /// is told with outcome "cancelled". Returns whether a vote was stopped.
 pub fn cancel(ctx: &Ctx, tag: Option<&str>) -> bool {
     if let Some(v) = active(ctx) {
@@ -397,12 +400,12 @@ pub fn cancel(ctx: &Ctx, tag: Option<&str>) -> bool {
         deliver(ctx, &v.req.notify, &result);
         return true;
     }
-    let Some(pending) = ctx.kv().get::<PendingRunoff>(K_RUNOFF) else { return false };
+    let Some((key, pending)) = [K_RUNOFF, K_RESULT].into_iter().find_map(|k| Some((k, ctx.kv().get::<Waiting>(k)?))) else { return false };
     if tag.is_some_and(|t| !t.is_empty() && t != pending.tag) {
         return false;
     }
     ctx.cancel(TimerId(pending.timer));
-    ctx.kv().remove(K_RUNOFF);
+    ctx.kv().remove(key);
     let result = VoteResult { tag: pending.tag, outcome: "cancelled".into(), ..Default::default() };
     deliver(ctx, &pending.notify, &result);
     true

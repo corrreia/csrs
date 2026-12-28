@@ -452,9 +452,25 @@ fn other_plugins_start_map_votes() {
     assert_eq!(t.server_commands(), ["changelevel de_inferno"]);
 }
 
+/// A vote asked for during a match: the caller decides, also after the round.
+#[test]
+fn a_match_leaves_other_plugins_votes_alone() {
+    let (t, p) = server(1);
+    t.mock_export("match", "state", |_: ()| "live".to_string());
+    let req = flow::MapVoteRequest { maps: vec!["de_nuke".into(), "de_inferno".into()], then: "round_end".into(), ..Default::default() };
+    t.run(|ctx| flow::start_map_vote(ctx, req)).unwrap();
+    t.chat(p[0], "!votemap 2");
+    t.advance(6.5);
+    assert!(t.server_commands().is_empty());
+    t.event("round_end", &[]);
+    t.advance(6.0);
+    assert_eq!(t.server_commands(), ["changelevel de_inferno"]);
+}
+
 #[test]
 fn a_plugin_cancels_only_its_own_map_vote() {
-    let (t, _p) = server(1);
+    let (t, p) = server(1);
+    let p = p[0];
     let req = |tag: &str| flow::MapVoteRequest { maps: vec!["de_nuke".into(), "de_inferno".into()], tag: tag.into(), ..Default::default() };
     t.run(|ctx| flow::start_map_vote(ctx, req(""))).unwrap();
     assert_eq!(t.run(|ctx| vote::state(ctx, None)).unwrap().tag, flow::TAG_EXT);
@@ -464,6 +480,17 @@ fn a_plugin_cancels_only_its_own_map_vote() {
     assert_eq!(t.run(|ctx| vote::state(ctx, None)).unwrap().tag, "admin");
     assert!(!t.run(|ctx| vote::cancel(ctx, Some(flow::TAG_EXT))));
     assert!(t.run(|ctx| vote::cancel(ctx, Some("admin"))));
+    // Decided, its result still on screen.
+    let mut now = req("admin");
+    now.then = "now".into();
+    t.run(|ctx| flow::start_map_vote(ctx, now)).unwrap();
+    t.chat(p, "!votemap 1");
+    t.advance(3.5);
+    assert!(t.run(|ctx| vote::state(ctx, None)).is_none(), "the ballot is closed");
+    assert!(!t.run(|ctx| vote::cancel(ctx, Some(flow::TAG_EXT))));
+    assert!(t.run(|ctx| vote::cancel(ctx, Some("admin"))));
+    t.advance(20.0);
+    assert!(t.server_commands().is_empty(), "{:?}", t.server_commands());
     // rtv's own tags stay rtv's.
     assert_eq!(flow::ext_tag("rtv"), flow::TAG_EXT);
     assert_eq!(flow::ext_tag(" end "), flow::TAG_EXT);

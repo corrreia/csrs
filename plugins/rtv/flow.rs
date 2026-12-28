@@ -62,6 +62,8 @@ pub struct MapState {
     pub rtv_done: bool,
     /// Load this map when the round ends.
     pub pending: Option<String>,
+    /// `pending` comes from another plugin's or an admin's vote: a match doesn't drop it.
+    pub pending_ext: bool,
     /// A map change is on its way.
     pub changing: bool,
     pub clock: Option<TimerId>,
@@ -397,7 +399,10 @@ pub fn apply_change(ctx: &Ctx, cfg: &Settings, id: &str, mode: &str) {
         change_now(ctx, cfg, id);
         return;
     }
-    edit(ctx, |st| st.pending = Some(id.to_string()));
+    edit(ctx, |st| {
+        st.pending = Some(id.to_string());
+        st.pending_ext = false;
+    });
     let title = next_title(ctx, cfg, id);
     ctx.announce("change_after_round", &[("map", &title)]);
 }
@@ -500,6 +505,7 @@ fn handle_vote_result(ctx: &mut Ctx, r: VoteResult) {
                 "round_end" => {
                     edit(ctx, |st| st.next = Some(Next { id: id.clone(), title: r.label.clone() }));
                     apply_change(ctx, &cfg, &id, "round_end");
+                    edit(ctx, |st| st.pending_ext = st.pending.is_some());
                 }
                 "map_end" => set_next(ctx, &id, &r.label),
                 _ => {}
@@ -658,10 +664,10 @@ pub fn round_ended(ctx: &Ctx) {
     let cfg = cfg(ctx);
     let pending = edit(ctx, |st| {
         st.rounds += 1;
-        st.pending.clone()
+        st.pending.clone().map(|id| (id, st.pending_ext))
     });
-    let Some(id) = pending else { return };
-    if match_keeps_map(ctx, &cfg) {
+    let Some((id, theirs)) = pending else { return };
+    if !theirs && match_keeps_map(ctx, &cfg) {
         drop_change(ctx);
     } else {
         change_now(ctx, &cfg, &id);

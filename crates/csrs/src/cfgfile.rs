@@ -133,6 +133,11 @@ pub fn leave(ctx: &Ctx, exit_path: &str, exit_builtin: &str) -> usize {
     for (name, value) in &before {
         ctx.set_convar(name, value);
     }
+    for (name, value) in own.iter().filter_map(|l| Some((variable(l)?, l.split_once(char::is_whitespace)?.1))) {
+        if ctx.convar(&name).is_some() {
+            ctx.set_convar(&name, value.trim().trim_matches('"'));
+        }
+    }
     let mut out = restore(&lines, &before);
     out.extend(own);
     send(ctx, exit_path, &out)
@@ -226,6 +231,17 @@ mod before_tests {
         });
         let want = ["bot_quota \"2\"", "bot_kick", "bot_quota_mode \"fill\"", "mp_roundtime \"3\"", "mp_unknown 3", "mp_restartgame 5"];
         assert_eq!(t.server_commands()[sent..], want);
+        // An admin's override counts for the next mode too.
+        let dir = std::env::temp_dir().join(format!("csrs-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("exit_override.cfg"), "mp_roundtime \"7\"\n").unwrap();
+        let exit = dir.join("exit.cfg").display().to_string();
+        t.run(|ctx| {
+            remember(ctx, &exit, EXIT);
+            leave(ctx, &exit, EXIT);
+            assert_eq!(ctx.convar("mp_roundtime").as_deref(), Some("7"));
+        });
+        std::fs::remove_dir_all(dir).unwrap();
         // Nothing remembered: the file as it is.
         let sent = t.server_commands().len();
         t.run(|ctx| leave(ctx, "cfg/exit.cfg", EXIT));

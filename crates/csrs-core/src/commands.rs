@@ -135,6 +135,13 @@ fn choose<'a>(all: &'a [Command], owner: Option<&str>, active: impl Fn(&str) -> 
         .or(all.first())
 }
 
+/// Who gets `name` while no game mode runs.
+fn first_claimant<'a>(c: &'a Core, name: &str) -> Option<&'a Command> {
+    let all: Vec<&Command> = claimants(c, name).collect();
+    let owner = c.command_owners.get(name);
+    all.iter().find(|cmd| owner == Some(&cmd.plugin_key)).or_else(|| all.iter().find(|cmd| !crate::modes::is_mode(c, &cmd.plugin_key))).or(all.first()).copied()
+}
+
 /// A command name that more than one plugin without a game mode has.
 #[derive(Debug, PartialEq)]
 pub struct Shared {
@@ -549,7 +556,7 @@ fn cmd_help(slot: i32) -> String {
     let l = crate::lang::of(slot);
     with_core(|c| {
         let mut names: Vec<(&String, &Command)> =
-            c.commands.iter().filter(|(n, cmd)| !MENU_KEYS.contains(&n.as_str()) && c.has_permission(slot, &effective_permission(c, &cmd.plugin_key, n, &cmd.permission))).collect();
+            c.commands.keys().filter_map(|n| Some((n, first_claimant(c, n)?))).filter(|(n, cmd)| !MENU_KEYS.contains(&n.as_str()) && c.has_permission(slot, &effective_permission(c, &cmd.plugin_key, n, &cmd.permission))).collect();
         names.sort_by_key(|(n, _)| *n);
         let mut out = l.f("help", &[("console", &c.config.console_command("<name>")), ("chat", &c.config.chat_command("<name>"))]);
         for (n, cmd) in names {
