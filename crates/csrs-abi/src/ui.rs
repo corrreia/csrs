@@ -183,7 +183,7 @@ pub fn skin_mark(paint: u32, wear: f32) -> String {
 }
 
 /// The classes of a [`skin_mark`] (without the `+`). A finish is its number in
-/// two halves, so all of them take about 200 class names and not one each: a
+/// two halves, so all of them take about 120 class names and not one each: a
 /// HUD entity can only name 1024.
 pub fn skin_classes(mark: &str) -> Option<[String; 3]> {
     let look = mark.chars().last().filter(|c| matches!(c, 'l' | 'm' | 'h'))?;
