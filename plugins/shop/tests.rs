@@ -100,6 +100,20 @@ fn a_tag_is_kept_and_put_away() {
 }
 
 #[test]
+fn every_item_is_on_some_page() {
+    let t = TestServer::start();
+    let (ana, _) = duel(&t);
+    let more: String = (0..41).map(|i| format!("\n[[items]]\nid = \"tag{i}\"\ntitle = \"Tag {i}\"\nkind = \"tag\"\nvalue = \"[T{i}]\"\nprice = 10\n")).collect();
+    std::fs::write(t.config_path(), more).unwrap();
+    t.tick();
+    t.chat(ana, "!shop");
+    t.window(ana).click("Chat tags");
+    t.window(ana).next_page();
+    t.window(ana).next_page();
+    assert!(t.window(ana).has("[T40]"), "{:?}", t.window(ana).labels());
+}
+
+#[test]
 fn a_kill_effect_flashes_and_leaves_a_text() {
     let t = TestServer::start();
     let (ana, bob) = duel(&t);

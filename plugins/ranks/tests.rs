@@ -558,7 +558,7 @@ fn windows() {
     assert_eq!((cards.len(), cards.iter().position(|b| b.active)), (18, Some(6)));
 }
 
-/// Kills, not points, are what an unranked player is missing; at the top nothing is.
+/// An unranked player is missing kills first, then points; at the top nothing is missing.
 #[test]
 fn windows_at_both_ends_of_the_ladder() {
     let t = TestServer::start();
@@ -568,6 +568,9 @@ fn windows_at_both_ends_of_the_ladder() {
     put(1000, 4);
     let w = t.view_window("ranks-5-unranked", &t.action(a, "stats", &[]));
     assert_eq!((w.blocks[1].blocks[0].badge.as_str(), w.blocks[1].blocks[0].percent), ("6 kills to go", 40.0));
+    put(-25, 50);
+    let w = t.view_window("ranks-5-below-the-lowest", &t.action(a, "stats", &[]));
+    assert_eq!((w.blocks[1].blocks[0].badge.as_str(), w.blocks[1].blocks[0].percent), ("25 points to go", 0.0));
     put(9000, 50);
     let w = t.view_window("ranks-6-highest", &t.action(a, "stats", &[]));
     assert_eq!((w.blocks[0].blocks[0].image.as_str(), w.blocks[1].blocks[0].percent), ("r-18", 100.0));

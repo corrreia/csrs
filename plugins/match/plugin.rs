@@ -1546,6 +1546,7 @@ mod tests {
         let w = t.view_window("match-4-veto", &t.action(a, "seriesstatus", &[]));
         let tiles = w.blocks.iter().flat_map(|r| &r.blocks).filter(|b| b.kind == "tile" && b.action.is_some()).count();
         assert_eq!(tiles, t.run(|ctx| veto::load(ctx).remaining.len()), "every map left is a click away");
+        assert!(w.blocks.iter().flat_map(|r| &r.blocks).filter(|b| b.kind == "tile").all(|b| b.action.as_ref().unwrap().handler == "veto_menu"), "a click is for the turn it shows");
         t.run(|ctx| {
             let map = |m: &str, start_ct, score| series::SeriesMap { map: m.into(), start_ct, score, ..Default::default() };
             let maps = vec![map("de_mirage", Some(0), Some([13, 9])), map("de_inferno", Some(1), None), map("de_nuke", None, None)];

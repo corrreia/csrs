@@ -346,13 +346,13 @@ fn dmstats(ctx: &mut Ctx) -> View {
     let table = Table::new([
         Column::place(),
         Column::text(col("stats_player")),
-        Column::number(col("stats_kills")),
-        Column::number(col("stats_deaths")),
+        Column::number(format!("{} / {}", col("stats_kills"), col("stats_deaths"))).width("w-1/5"),
         Column::number("K/D"),
+        Column::number("HS"),
         Column::number(col("stats_best")).width("w-1/6"),
     ])
     .lines(session.top(usize::MAX).into_iter().enumerate().map(|(i, (key, s))| {
-        Line::new([s.name.clone(), s.kills.to_string(), s.deaths.to_string(), s.kd(), s.best_streak.to_string()]).place(i + 1).me(who.is_some_and(|p| stable_key(p) == key))
+        Line::new([s.name.clone(), format!("{} / {}", s.kills, s.deaths), s.kd(), format!("{}%", s.hs_percent()), s.best_streak.to_string()]).place(i + 1).me(who.is_some_and(|p| stable_key(p) == key))
     }));
     let rows = session.top(usize::MAX).into_iter().enumerate().map(|(i, (_, s))| {
         ViewRow::new(format!("{}. {}", i + 1, s.name)).subtitle(ctx.t(

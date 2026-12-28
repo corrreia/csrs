@@ -389,7 +389,12 @@ fn draw_blocks(w: &mut Window, plugin: &str, view: &View, page: usize) {
         b.action = b.action.take().and_then(|a| hub::on_page(plugin, a));
     }
     let link = |l: &csrs_abi::actions::RowLink| HostAction::Act { plugin: plugin.into(), action: l.action.clone(), args: l.args.clone() }.action();
-    w.pager = pager(page, pages).or_else(|| view.pager.as_ref().map(|p| Pager { label: p.label.clone(), prev: p.prev.as_ref().map(link), next: p.next.as_ref().map(link) }));
+    let own = view.pager.as_ref().map(|p| Pager { label: p.label.clone(), prev: p.prev.as_ref().map(link), next: p.next.as_ref().map(link) });
+    w.pager = match (pager(page, pages), own) {
+        // A page of the view's own list that takes several here: past its first and last, the list goes on.
+        (Some(here), Some(own)) => Some(Pager { label: format!("{} ({})", own.label, here.label), prev: here.prev.or(own.prev), next: here.next.or(own.next) }),
+        (here, own) => here.or(own),
+    };
 }
 
 fn draw_rows(w: &mut Window, l: &Lang, plugin: &str, view: &View, page: usize) {
@@ -1081,6 +1086,13 @@ mod tests {
         let w = draw(&View { blocks: vec![row("x", None)], pager: Some(own), ..Default::default() }, 0).pager.unwrap();
         assert_eq!((w.label.as_str(), w.prev), ("1 / 3", None));
         assert_eq!(w.next, Some(HostAction::Act { plugin: "ranks".into(), action: "top".into(), args: vec!["2".into()] }.action()));
+        // A page of its own list that takes two windows: the arrows go through both, then on.
+        let to = |n: &str| Some(csrs_abi::actions::RowLink { action: "top".into(), args: vec![n.into()], ..Default::default() });
+        let both = View { pager: Some(ViewPager { label: "2 / 3".into(), prev: to("1"), next: to("3") }), ..view.clone() };
+        let (first, last) = (draw(&both, 0).pager.unwrap(), draw(&both, 1).pager.unwrap());
+        let list = |n: &str| Some(HostAction::Act { plugin: "ranks".into(), action: "top".into(), args: vec![n.into()] }.action());
+        assert_eq!((first.label.as_str(), first.prev, first.next), ("2 / 3 (1 / 2)", list("1"), Some(HostAction::FormPage(1).action())));
+        assert_eq!((last.label.as_str(), last.prev, last.next), ("2 / 3 (2 / 2)", Some(HostAction::FormPage(0).action()), list("3")));
         // Pinning everything still leaves room to page.
         assert_eq!(draw(&View { pinned: 99, ..view }, 0).blocks.len(), BLOCK_ROWS);
     }

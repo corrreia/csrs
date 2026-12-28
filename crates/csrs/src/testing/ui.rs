@@ -15,7 +15,8 @@ pub(super) struct Screen {
     toasts: Vec<Toast>,
     status: Option<Status>,
     info: Option<Info>,
-    overlays: Vec<Overlay>,
+    /// In the order they were shown, with the time each hides itself.
+    overlays: Vec<(Overlay, Option<f64>)>,
     form: Option<(String, Vec<String>)>,
     /// The kit is off for them ([`ShownWindow::unseen`]).
     off: bool,
@@ -23,7 +24,7 @@ pub(super) struct Screen {
 
 impl Screen {
     /// `HostApi::ui` as the core answers it.
-    pub(super) fn call(&mut self, op: u32, spec: &[u8]) -> i32 {
+    pub(super) fn call(&mut self, op: u32, spec: &[u8], now: f64) -> i32 {
         fn read<T: DeserializeOwned>(spec: &[u8]) -> T {
             rmp_serde::from_slice(spec).unwrap_or_else(|e| panic!("csrs::testing: a UI spec doesn't decode: {e}"))
         }
@@ -47,13 +48,17 @@ impl Screen {
             }
             UI_OVERLAY => {
                 let o: Overlay = read(spec);
-                self.overlays.retain(|x| x.name != o.name);
-                self.overlays.push(o);
+                self.overlays.retain(|(x, _)| x.name != o.name);
+                if self.overlays.len() == OVERLAY_SLOTS {
+                    self.overlays.remove(0); // the one shown the longest makes room
+                }
+                let until = (o.secs > 0.0).then(|| now + f64::from(o.secs.min(3600.0)));
+                self.overlays.push((o, until));
             }
             UI_CLOSE_OVERLAY => {
                 let name: String = if spec.is_empty() { String::new() } else { read(spec) };
                 let before = self.overlays.len();
-                self.overlays.retain(|x| !name.is_empty() && x.name != name);
+                self.overlays.retain(|(x, _)| !name.is_empty() && x.name != name);
                 return (self.overlays.len() < before) as i32;
             }
             // Banners and prompts are drawn, but tests can't look at them yet.
@@ -62,9 +67,15 @@ impl Screen {
         1
     }
 
-    /// A new map: the core drops windows without telling the plugin; the strip and the panel stay.
+    /// A new map: the core drops windows and overlays without telling the plugin; the strip and the panel stay.
     pub(super) fn map_changed(&mut self) {
         self.window = None;
+        self.overlays.clear();
+    }
+
+    /// Overlays shown for a while hide themselves.
+    pub(super) fn tick(&mut self, now: f64) {
+        self.overlays.retain(|(_, until)| until.is_none_or(|t| now < t));
     }
 }
 
@@ -116,7 +127,18 @@ impl TestServer {
         let view = out.view.as_ref().unwrap_or_else(|| panic!("csrs::testing: {name} isn't a view: {out:?}"));
         assert!(!view.blocks.is_empty(), "csrs::testing: {name} has no blocks: csrs shows its rows");
         assert!(view.blocks.iter().all(|r| r.blocks.len() <= BLOCK_COLS), "csrs::testing: {name} has a row of more than {BLOCK_COLS} blocks");
-        let pager = view.pager.as_ref().map(|p| Pager { label: p.label.clone(), ..Default::default() });
+        // The arrows csrs draws: through the view's own list, and through blocks that don't fit.
+        let arrow = |on: bool| on.then(|| Action { handler: "page".into(), payload: Vec::new() });
+        let own = view.pager.as_ref().map(|p| Pager { label: p.label.clone(), prev: arrow(p.prev.is_some()), next: arrow(p.next.is_some()) });
+        let pinned = view.pinned.min(BLOCK_ROWS - 1);
+        let pages = view.blocks.len().saturating_sub(pinned).div_ceil(BLOCK_ROWS - pinned);
+        let pager = if pages > 1 {
+            let here = format!("1 / {pages}");
+            let (label, prev) = own.map_or((here.clone(), None), |p| (format!("{} ({here})", p.label), p.prev));
+            Some(Pager { label, prev, next: arrow(true) })
+        } else {
+            own
+        };
         let w = Window { title: view.title.clone(), text: view.text.clone(), width: "l".into(), blocks: view.blocks.iter().take(BLOCK_ROWS).cloned().collect(), pager, ..Default::default() };
         keep_preview(name, "window", &w);
         w
@@ -140,7 +162,7 @@ impl TestServer {
     /// The plugin's overlay called `name` ("" for one without a name) on `p`'s
     /// screen. Written as a preview too, like [`TestServer::view_window`]'s.
     pub fn overlay(&self, p: Player, name: &str) -> Option<Overlay> {
-        let o = screen(p, |s| s.overlays.iter().find(|o| o.name == name).cloned())?;
+        let o = screen(p, |s| s.overlays.iter().find(|(o, _)| o.name == name).map(|(o, _)| o.clone()))?;
         keep_preview(&format!("overlay-{name}"), "overlay", &o);
         Some(o)
     }

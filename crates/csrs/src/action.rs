@@ -184,11 +184,11 @@ impl Row {
 
 /// A list returned by a `#[view]`.
 #[derive(Debug, Clone, Default)]
-pub struct View(wire::View);
+pub struct View(wire::View, /* it has a table with lines */ bool);
 
 impl View {
     pub fn new(title: impl Into<String>) -> View {
-        View(wire::View { title: title.into(), ..Default::default() })
+        View(wire::View { title: title.into(), ..Default::default() }, false)
     }
     pub fn row(mut self, row: Row) -> View {
         self.0.rows.push(row.0);
@@ -236,20 +236,24 @@ impl View {
     /// A [`Table`](crate::ui::Table) in the window, instead of the rows: its
     /// header (and the blocks before it) stay on every page; a second table's
     /// scrolls with its lines. One without lines adds nothing but the text of
-    /// [`View::empty`] (give that first) under the blocks before it.
+    /// [`View::empty`] (give that first) under the blocks before it, unless a
+    /// table before it has lines.
     pub fn table(mut self, t: crate::ui::Table) -> View {
         let mut rows = t.into_rows().into_iter();
         let Some(header) = rows.next() else {
-            if self.0.blocks.is_empty() || self.0.empty.is_empty() {
+            if self.1 || self.0.blocks.is_empty() || self.0.empty.is_empty() {
                 return self;
             }
             let empty = crate::ui::Block::text(self.0.empty.clone());
             return self.blocks("mt-2", [empty]);
         };
+        // Right after what `pin` keeps, the heading stays with it.
+        let stays = !self.1 && [0, self.0.blocks.len()].contains(&self.0.pinned);
         self.0.blocks.push(header);
-        if self.0.pinned == 0 {
+        if stays {
             self = self.pin();
         }
+        self.1 = true;
         self.0.blocks.extend(rows);
         self
     }

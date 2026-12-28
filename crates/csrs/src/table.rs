@@ -169,5 +169,12 @@ mod tests {
         assert_eq!(v.blocks.last().unwrap().blocks[0].title, "No times");
         let v = sent(View::new("Top").chips([chip(true), chip(false)]).table(table().line(Line::new(["Ana"]))).table(table().line(Line::new(["Bob"]))));
         assert_eq!((v.blocks.len(), v.pinned), (5, 2), "the first table's heading stays");
+        let line = || table().line(Line::new(["Ana"]));
+        let v = sent(View::new("Top").empty("No times").table(line()).table(table()));
+        assert_eq!(v.blocks.len(), 2, "there are times: the empty table says nothing");
+        let v = sent(View::new("Top").blocks("", [Block::heading("Today")]).pin().table(line()).table(line()));
+        assert_eq!(v.pinned, 2, "a pinned heading keeps the table's with it");
+        let v = sent(View::new("Top").blocks("", [Block::heading("Today")]).pin().blocks("", [Block::text("x")]).table(line()));
+        assert_eq!(v.pinned, 1, "what follows a pin scrolls");
     }
 }

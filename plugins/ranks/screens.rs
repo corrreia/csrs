@@ -30,8 +30,10 @@ fn progress(info: &RankInfo) -> f32 {
     let c = cfg();
     let share = |have: i64, of: i64| if of <= 0 { 100.0 } else { (have as f32 * 100.0 / of as f32).clamp(0.0, 100.0) };
     match (text::rank_of(info), text::next_of(info)) {
-        // Unranked: kills count, not points.
-        (None, _) => share(info.stats.kills.into(), c.min_kills.into()),
+        // Unranked: too few kills, or fewer points than the lowest rank needs.
+        (None, _) if info.stats.kills < c.min_kills => share(info.stats.kills.into(), c.min_kills.into()),
+        (None, Some(lowest)) if lowest.points > 0 => share(info.stats.points, lowest.points),
+        (None, _) => 0.0,
         (Some(now), Some(next)) => share(info.stats.points - now.points, next.points - now.points),
         (Some(_), None) => 100.0,
     }
@@ -66,7 +68,7 @@ pub fn profile(ctx: &Ctx, view: View, info: &RankInfo, more: Option<(&str, Strin
     ];
     let (label, value) = match text::next_of(info) {
         Some(next) => {
-            let left = if rank.is_none() { ctx.tr("ui_kills_left", &[("kills", &c.min_kills.saturating_sub(s.kills).to_string())]) } else { ctx.tr("ui_points_left", &[("points", &(next.points - s.points).max(0).to_string())]) };
+            let left = if s.kills < c.min_kills { ctx.tr("ui_kills_left", &[("kills", &c.min_kills.saturating_sub(s.kills).to_string())]) } else { ctx.tr("ui_points_left", &[("points", &(next.points - s.points).max(0).to_string())]) };
             (ctx.tr("ui_next_is", &[("rank", &text::rank_name(ctx, reader, Some(&next)))]), left)
         }
         None => (ctx.tr("ui_top_rank", &[]), String::new()),

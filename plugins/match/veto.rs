@@ -401,6 +401,11 @@ fn veto_menu(ctx: &mut Ctx, choice: VetoChoice) {
     }
 }
 
+/// A choice clicked on the series page, for the turn it shows: nothing once the veto has moved on.
+pub fn on_turn(ser: &Series, action: &str, map: &str) -> csrs::ui::Action {
+    csrs::ui::act("veto_menu", &VetoChoice { step: ser.step, side_pending: ser.side_pending, action: action.into(), map: map.into() })
+}
+
 enum Action {
     Ban(String),
     Pick(String),

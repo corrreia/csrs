@@ -110,15 +110,19 @@ fn tag(ctx: &mut Ctx, steamid: u64) -> Result<String> {
 
 /// Items in a row.
 const PER_ROW: usize = 4;
+/// Items on a page.
+const PER_PAGE: usize = PER_ROW * 5;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Shop {
     tab: Kind,
+    page: usize,
 }
 
 #[derive(Serialize, Deserialize)]
 enum Click {
     Tab(Kind),
+    Page(usize),
 }
 
 #[screen(permission = "shop.use")]
@@ -130,7 +134,9 @@ impl Screen for Shop {
         let settings = ctx.config_or_default::<Settings>();
         let (mut mine, has) = (owned(ctx, p.steamid()), balance_of(ctx, p.steamid()));
         let worn = mine.worn(self.tab).cloned().unwrap_or_default();
-        let cards = settings.items.iter().filter(|i| i.kind == self.tab).map(|item| {
+        let items: Vec<&Item> = settings.items.iter().filter(|i| i.kind == self.tab).collect();
+        let (shown, page, pages) = csrs::ui::page(&items, self.page, PER_PAGE);
+        let cards = shown.iter().map(|item| {
             let owns = mine.items.contains(&item.id);
             let line = match owns {
                 true if worn == item.id => t("ui_worn"),
@@ -148,12 +154,13 @@ impl Screen for Shop {
         for kind in Kind::ALL.into_iter().filter(|k| settings.items.iter().any(|i| i.kind == *k)) {
             window = window.tab(t(kind.key()), self.tab == kind, Self::act(Click::Tab(kind)));
         }
-        window.block_cards("gap-3 mt-2", PER_ROW, cards).footer(t(if self.tab == Kind::Weapon { "ui_weapons_hint" } else { "ui_keep_hint" }))
+        window.block_cards("gap-3 mt-2", PER_ROW, cards).paged(page, pages, |n| Self::act(Click::Page(n))).footer(t(if self.tab == Kind::Weapon { "ui_weapons_hint" } else { "ui_keep_hint" }))
     }
 
     fn click(&mut self, _ctx: &mut Ctx, _p: Player, click: Click) -> Next {
         match click {
-            Click::Tab(kind) => self.tab = kind,
+            Click::Tab(kind) => *self = Shop { tab: kind, page: 0 },
+            Click::Page(page) => self.page = page,
         }
         Next::Redraw
     }

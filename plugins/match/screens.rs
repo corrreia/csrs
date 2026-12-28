@@ -117,16 +117,16 @@ pub fn series(ctx: &Ctx, mut v: View, ser: &Series) -> View {
     let turn = ser.turn();
     let Some(team) = turn.team() else { return v };
     let (what, action) = match turn {
-        Turn::Ban(_) => ("veto_what_ban", "vban"),
-        Turn::Pick(_) => ("veto_what_pick", "vpick"),
-        _ => ("veto_what_side", "vpick"),
+        Turn::Ban(_) => ("veto_what_ban", "ban"),
+        Turn::Pick(_) => ("veto_what_pick", "pick"),
+        _ => ("veto_what_side", ""),
     };
     v = v.blocks("mt-2", [Block::heading(t("view_series_turn", &[("team", &names[team.min(1)]), ("what", &t(what, &[]))]))]);
     if let Turn::Side { .. } = turn {
-        let side = |s: Side| Block::button(s.short().to_uppercase()).picture(Image::team(s)).side(s).class("h-16 text-xl").on_click(run_action("vpick", &[s.short()]));
+        let side = |s: Side| Block::button(s.short().to_uppercase()).picture(Image::team(s)).side(s).class("h-16 text-xl").on_click(veto::on_turn(ser, s.short(), ""));
         return v.blocks("gap-3", [side(Side::Ct), side(Side::T)]);
     }
-    v.cards("gap-2 mt-1", 4, ser.remaining.iter().map(|m| Block::tile(maps::title(m)).map(m).class("h-24").on_click(run_action(action, &[m]))))
+    v.cards("gap-2 mt-1", 4, ser.remaining.iter().map(|m| Block::tile(maps::title(m)).map(m).class("h-24").on_click(veto::on_turn(ser, action, m))))
 }
 
 /// `!lastmatch`: past matches, the last one first.
