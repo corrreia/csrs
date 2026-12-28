@@ -2,11 +2,14 @@
 //! inventory.cstrike.app. A csrs port of Ian Lucas's Inventory Simulator (MIT).
 //!
 //! Players pick their loadout on the website; the plugin fetches it when they
-//! join (`!ws` refreshes) and makes the game hand out those items.
+//! join (`!ws` refreshes) and makes the game hand out those items. `!skins`
+//! picks skins in game, on top of the website's (`picks.rs`).
 
 mod model;
 mod names;
 mod natives;
+mod picks;
+mod skins;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,12 +21,14 @@ use csrs::time::unix_now;
 use csrs::weapons;
 
 use model::{Equipped, TEAM_CT, TEAM_T};
+use picks::{Place, WEBSITE};
 use natives::{FALLBACK_TEAM, FIRST_ITEM_ID, INVENTORIES};
 
 plugin! { name: "Inventory", author: "csrs (port of Inventory Simulator by Ian Lucas)", description: "Skins from inventory.cstrike.app", chat_prefix: "{lime}[Inventory]{default}" }
 
 permissions! {
     "inventory.ws" => { default: true, description: "Refresh your inventory with !ws" },
+    "inventory.skins" => { default: true, description: "Pick skins in game with !skins" },
     "inventory.admin" => { default: op, description: "Inventory diagnostics" },
 }
 
@@ -36,6 +41,8 @@ struct Config {
     ws_enabled: bool,
     /// Seconds between !ws uses per player.
     ws_cooldown: u64,
+    /// Let players pick skins in game with !skins (off: what they picked stays).
+    skins_enabled: bool,
     /// Use the other team's item when the player has none for their team.
     fallback_team: bool,
     /// Don't count bot kills on StatTrak.
@@ -62,6 +69,7 @@ impl Default for Config {
             url: "https://inventory.cstrike.app".into(),
             ws_enabled: true,
             ws_cooldown: 30,
+            skins_enabled: true,
             fallback_team: false,
             stattrak_ignore_bots: true,
             refresh_interval: 20,
@@ -76,6 +84,7 @@ impl Default for Config {
 }
 
 const KV_INVENTORIES: &str = "inventories";
+const KV_WEBSITE: &str = "website";
 const KV_POLL_TIMER: &str = "poll_timer";
 /// How long one request to the website may take.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -95,7 +104,9 @@ fn body_hash(body: &str) -> u64 {
 
 fn save_inventories(ctx: &Ctx) -> Result<()> {
     let snapshot: HashMap<u64, Equipped> = INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_default();
-    ctx.kv().set(KV_INVENTORIES, &snapshot)
+    ctx.kv().set(KV_INVENTORIES, &snapshot)?;
+    let website: HashMap<u64, Equipped> = WEBSITE.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_default();
+    ctx.kv().set(KV_WEBSITE, &website)
 }
 
 /// Where the service has a player's equipped items.
@@ -144,6 +155,9 @@ fn load(ctx: &mut Ctx) -> Result<()> {
     FALLBACK_TEAM.store(cfg.fallback_team, Ordering::Relaxed);
     schedule_polling(ctx, &cfg)?;
     let saved: HashMap<u64, Equipped> = ctx.kv().get(KV_INVENTORIES).unwrap_or_default();
+    // Without it (saved by a version without picks), what they had is the website's.
+    let website: HashMap<u64, Equipped> = ctx.kv().get(KV_WEBSITE).unwrap_or_else(|| saved.clone());
+    *WEBSITE.lock().unwrap_or_else(|p| p.into_inner()) = Some(website);
     *INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()) = Some(saved);
     natives::init(ctx)?;
     // Players already on the server (plugin loaded or reloaded mid-game).
@@ -175,6 +189,7 @@ fn unload(ctx: &mut Ctx) -> Result<()> {
 #[on_player_connect]
 fn connected(ctx: &mut Ctx, player: Player) -> Result<()> {
     if !player.is_bot() {
+        picks::joined(ctx, player.steamid());
         fetch(ctx, player, false);
     }
     Ok(())
@@ -184,7 +199,9 @@ fn connected(ctx: &mut Ctx, player: Player) -> Result<()> {
 fn disconnected(ctx: &mut Ctx, player: Player) -> Result<()> {
     let steamid = player.steamid();
     if steamid != 0 {
-        INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).remove(&steamid);
+        for map in [&INVENTORIES, &WEBSITE] {
+            map.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).remove(&steamid);
+        }
         save_inventories(ctx)?;
     }
     Ok(())
@@ -200,16 +217,13 @@ fn inventory_fetched(ctx: &mut Ctx, data: (i32, u64, String, bool)) -> Result<()
             return Ok(());
         }
     };
-    let old = INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(steamid, equipped.clone());
+    let (equipped, old) = picks::website_says(ctx, steamid, equipped)?;
     save_inventories(ctx)?;
     let player = Player::from_slot(slot);
     if player.is_connected() && player.steamid() == steamid {
         player.data().set("inv_hash", &body_hash(&body))?;
-        natives::send_inventory_update(player);
+        changed(ctx, player, &equipped, old.as_ref(), manual)?;
         let cfg = config(ctx);
-        if manual && cfg.apply_immediately {
-            regive(ctx, player, &equipped, old.as_ref())?;
-        }
         let key = match (manual, cfg.apply_immediately) {
             (true, true) => "ws_done",
             (true, false) => "ws_done_spawn",
@@ -266,19 +280,26 @@ fn inventory_polled(ctx: &mut Ctx, data: (i32, u64, String)) -> Result<()> {
         return Ok(());
     }
     let equipped: Equipped = serde_json::from_str(&body)?;
-    let old = INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(steamid, equipped.clone());
+    let (equipped, old) = picks::website_says(ctx, steamid, equipped)?;
     player.data().set("inv_hash", &hash)?;
     save_inventories(ctx)?;
-    natives::send_inventory_update(player);
+    changed(ctx, player, &equipped, old.as_ref(), old.is_some())?;
     if old.is_some() {
-        if config(ctx).apply_immediately {
-            regive(ctx, player, &equipped, old.as_ref())?;
-        }
         if csrs::ui::enabled(player) {
             skins_toast(ctx, player);
         } else {
             ctx.tell(player, if config(ctx).apply_immediately { "auto_updated" } else { "auto_updated_spawn" }, &[]);
         }
+    }
+    Ok(())
+}
+
+/// Tells the game about a player's new loadout, and swaps what they hold and
+/// wear if asked to (`now`) and the settings say so.
+fn changed(ctx: &Ctx, player: Player, new: &Equipped, old: Option<&Equipped>, now: bool) -> Result<()> {
+    natives::send_inventory_update(player);
+    if now && config(ctx).apply_immediately {
+        regive(ctx, player, new, old)?;
     }
     Ok(())
 }
@@ -657,10 +678,11 @@ fn player_death(ctx: &mut Ctx, ev: events::EventPlayerDeath) -> Result<HookResul
     if let Some(list) = view.networked_dynamic_attributes() {
         natives::set_attribute(list.as_ptr(), "kill eater", f32::from_bits(new_count as u32));
     }
+    let place = if is_knife { Place::Knife } else { Place::Gun(view.item_definition_index()) };
+    picks::count_kill(ctx, attacker.steamid(), team, place, new_count)?;
     save_inventories(ctx)?;
     Ok(HookResult::Continue)
 }
-
 
 // ---------------------------------------------------------------------------
 // Loadout view and admin check (console, chat, !menu and HTTP API)
@@ -723,11 +745,16 @@ fn loadout_lines(ctx: &Ctx, player: Option<Player>, e: &Equipped) -> Vec<String>
 fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<csrs::ui::MenuEntry> {
     use csrs::ui::MenuEntry;
     let t = |k: &str| ctx.t(Some(p), k, &[]);
-    vec![
+    // Picking skins has no chat menu: without the windows there is no tile.
+    let skins = (skins_enabled(ctx) && csrs::ui::enabled(p))
+        .then(|| MenuEntry::new(t("skins_title"), skins::SkinsScreen::opener()).id("skins").subtitle(t("skins_tile")).permission("inventory.skins").section("me").weapon("awp").order(-1));
+    let mut tiles = vec![
         MenuEntry::action(t("action.loadout"), "loadout").subtitle(t("action.loadout.summary")).section("me").weapon("ak47").order(0),
         MenuEntry::action(t("action.ws"), "ws").subtitle(t("action.ws.summary")).section("me").icon("refresh").order(1),
         MenuEntry::action(t("action.spray"), "spray").subtitle(t("action.spray.summary")).section("me").icon("sticker").order(2),
-    ]
+    ];
+    tiles.extend(skins);
+    tiles
 }
 
 /// The rows of a loadout: knives, gloves and agents, then the guns, then what
@@ -874,6 +901,10 @@ fn check_answered(ctx: &mut Ctx, data: (Option<(i32, u64)>, u64, std::result::Re
     }
 }
 
+fn skins_enabled(ctx: &Ctx) -> bool {
+    config(ctx).skins_enabled
+}
+
 /// Refresh/Spray only appear in the menu and API when switched on in config.
 fn refresh_enabled(ctx: &Ctx) -> bool {
     config(ctx).ws_enabled
@@ -894,7 +925,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wear_", "wscheck_"]);
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wear_", "skins_", "wscheck_"]);
     }
 
     /// Settings changed while running apply at once: the refresh timer follows `refresh_interval`.

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Writes plugins/inventory/item_names.txt: the English names of skins, agents,
-music kits, pins and coins, for the player's own loadout page.
+music kits, pins and coins, for the loadout page and the `!skins` menu.
 
 The names come from ByMykel/CSGO-API (MIT), which reads them from the game's
 files. Run it after a CS2 update that adds items:
 
     python3 tools/item_names.py
 
-An item the file doesn't have yet shows as its weapon's name.
+An item the file doesn't have yet shows as its weapon's name, and isn't in `!skins`.
 """
 import json
 import pathlib
@@ -23,7 +23,8 @@ def download(kind):
 
 
 def lines(skins, agents, collectibles, music_kits):
-    """`<def> <paint>`, `<def>` or `music <id>`, a tab, the name; sorted."""
+    """`<def> <paint>`, `<def>` or `music <id>`, a tab, the name; sorted.
+    A skin has a third column: its lowest and highest wear, and `s` if it comes in StatTrak."""
     names = {}
     for s in skins:
         name = s["name"].removeprefix("★ ")
@@ -31,14 +32,18 @@ def lines(skins, agents, collectibles, music_kits):
             name += f" ({s['phase']})"
         paint = s.get("paint_index")
         weapon = int(s["weapon"]["weapon_id"])
-        names[(weapon, int(paint) if paint else 0)] = (f"{weapon} {paint}" if paint else f"{weapon}", name)
+        if paint:
+            wear = f"{s.get('min_float') or 0:g} {1 if s.get('max_float') is None else s['max_float']:g}"
+            names[(weapon, int(paint))] = (f"{weapon} {paint}", name, wear + (" s" if s.get("stattrak") else ""))
+        else:
+            names[(weapon, 0)] = (f"{weapon}", name)
     for i in agents + collectibles:
         names[(int(i["def_index"]), 0)] = (i["def_index"], i["name"])
     for m in music_kits:
         # The StatTrak version has the same id.
         if not m["name"].startswith("StatTrak"):
             names[(1 << 32, int(m["def_index"]))] = (f"music {m['def_index']}", m["name"].removeprefix("Music Kit | "))
-    return [f"{key}\t{' '.join(name.split())}" for _, (key, name) in sorted(names.items())]
+    return ["\t".join(" ".join(column.split()) for column in row) for _, row in sorted(names.items())]
 
 
 if __name__ == "__main__":

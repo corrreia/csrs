@@ -9,8 +9,60 @@ use csrs::weapons;
 
 use crate::model::Item;
 
+const LIST: &str = include_str!("item_names.txt");
+
 /// `<def> <paint>`, `<def>` or `music <id>` -> the English name.
-static NAMES: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| include_str!("item_names.txt").lines().filter_map(|l| l.split_once('\t')).collect());
+static NAMES: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
+    LIST.lines()
+        .filter_map(|l| {
+            let mut columns = l.split('\t');
+            Some((columns.next()?, columns.next()?))
+        })
+        .collect()
+});
+
+/// A finish a weapon, knife or pair of gloves can have.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Skin {
+    pub def: u16,
+    pub paint: i32,
+    /// "AK-47 | Redline".
+    pub name: &'static str,
+    /// The lowest and highest wear it comes in.
+    pub wear: (f32, f32),
+    pub stattrak: bool,
+}
+
+impl Skin {
+    /// "AK-47".
+    pub fn weapon(&self) -> &'static str {
+        self.name.split_once(" | ").map_or(self.name, |(weapon, _)| weapon)
+    }
+
+    /// "Redline".
+    pub fn finish(&self) -> &'static str {
+        self.name.split_once(" | ").map_or(self.name, |(_, finish)| finish)
+    }
+}
+
+/// Every skin of the list, by weapon.
+pub static SKINS: LazyLock<Vec<Skin>> = LazyLock::new(|| {
+    LIST.lines()
+        .filter_map(|l| {
+            let mut columns = l.split('\t');
+            let (def, paint) = columns.next()?.split_once(' ')?;
+            let name = columns.next()?;
+            let mut wear = columns.next()?.split(' ');
+            Some(Skin {
+                def: def.parse().ok()?,
+                paint: paint.parse().ok()?,
+                name,
+                wear: (wear.next()?.parse().ok()?, wear.next()?.parse().ok()?),
+                stattrak: wear.next() == Some("s"),
+            })
+        })
+        .collect()
+});
 
 /// "AK-47 | Redline"; a skin newer than the list as its weapon ("AK-47").
 /// `None` for an item nothing is known about.
@@ -26,6 +78,15 @@ pub fn of(item: &Item) -> Option<String> {
 pub fn music_kit(id: i32) -> Option<String> {
     NAMES.get(format!("music {id}").as_str()).map(|n| n.to_string())
 }
+
+/// The five wears, as the key of their translation and a value in the middle.
+pub const WEARS: [(&str, f32); 5] = [
+    ("wear_factory_new", 0.01),
+    ("wear_minimal", 0.1),
+    ("wear_field_tested", 0.25),
+    ("wear_well_worn", 0.41),
+    ("wear_battle_scarred", 0.6),
+];
 
 /// The game's name for a wear value, as the key of its translation.
 pub fn wear_key(wear: f32) -> &'static str {
@@ -59,5 +120,18 @@ mod tests {
         assert_eq!(of(&item(65_000, Some(1))), None);
         assert_eq!(music_kit(3).as_deref(), NAMES.get("music 3").copied());
         assert!(music_kit(3).is_some());
+    }
+
+    #[test]
+    fn the_list_is_whole() {
+        assert!(SKINS.len() > 2000, "{}", SKINS.len());
+        for s in SKINS.iter() {
+            assert!(s.wear.0 < s.wear.1 && s.name.contains(" | "), "{s:?}");
+        }
+        let redline = SKINS.iter().find(|s| (s.def, s.paint) == (7, 282)).unwrap();
+        assert_eq!((redline.weapon(), redline.finish(), redline.wear, redline.stattrak), ("AK-47", "Redline", (0.1, 0.7), true));
+        for (key, wear) in WEARS {
+            assert_eq!(wear_key(wear), key);
+        }
     }
 }

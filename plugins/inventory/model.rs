@@ -232,6 +232,10 @@ impl Equipped {
         if team == TEAM_T { &self.t_weapons } else { &self.ct_weapons }
     }
 
+    pub fn weapons_mut(&mut self, team: u8) -> &mut HashMap<u16, Item> {
+        if team == TEAM_T { &mut self.t_weapons } else { &mut self.ct_weapons }
+    }
+
     pub fn weapon(&self, team: u8, def: u16, fallback: bool) -> Option<&Item> {
         self.weapons(team).get(&def).or_else(|| if fallback { self.weapons(other(team)).get(&def) } else { None })
     }
