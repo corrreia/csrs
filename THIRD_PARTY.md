@@ -8,6 +8,7 @@ from, the following. Their licences apply to those parts.
 | What | Where | Licence |
 |---|---|---|
 | Inventory Simulator (CounterStrikeSharp plugin) by Ian Lucas. `plugins/inventory` is a port of it | [ianlucas/cs2-css-inventory-simulator](https://github.com/ianlucas/cs2-css-inventory-simulator) | MIT, Copyright (c) 2024 - present Ian Lucas. `plugins/inventory/LICENSE-inventory-simulator.txt` |
+| Item names (`plugins/inventory/item_names.txt`), taken by `tools/item_names.py` from CSGO-API by ByMykel | [ByMykel/CSGO-API](https://github.com/ByMykel/CSGO-API) | MIT, Copyright (c) 2023 ByMykel. The names themselves are Valve's |
 | MatchZy by Shobhit Pathak. The match plugin's `cfg/knife.cfg`, `cfg/live.cfg`, `cfg/live_wingman.cfg`, `cfg/warmup.cfg` and `spawns/coach/*`, and the practice plugin's `cfg/prac.cfg` and `cfg/dryrun.cfg`, are adapted from it | [shobhit-pathak/MatchZy](https://github.com/shobhit-pathak/MatchZy) | MIT, Copyright (c) 2023 Shobhit Pathak. `plugins/match/LICENSE-MatchZy.txt`, `plugins/practice/LICENSE-MatchZy.txt` |
 | Retake spawns (`plugins/retakes/spawns/*.toml`), converted from cs2-retakes by B3none | [B3none/cs2-retakes](https://github.com/B3none/cs2-retakes) | **GPL-3.0, not MIT.** `plugins/retakes/spawns/LICENSE`, credit in `plugins/retakes/spawns/SOURCES.md` |
 | Deathmatch spawn points (`plugins/deathmatch/spawns/*`), converted from CS2-Deathmatch by NockyCZ | [NockyCZ/CS2-Deathmatch](https://github.com/NockyCZ/CS2-Deathmatch) | MIT, quoted in `plugins/deathmatch/spawns/SOURCES.md` |

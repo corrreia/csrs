@@ -5,6 +5,7 @@
 //! join (`!ws` refreshes) and makes the game hand out those items.
 
 mod model;
+mod names;
 mod natives;
 
 use std::collections::HashMap;
@@ -209,7 +210,11 @@ fn inventory_fetched(ctx: &mut Ctx, data: (i32, u64, String, bool)) -> Result<()
         if manual && cfg.apply_immediately {
             regive(ctx, player, &equipped, old.as_ref())?;
         }
-        let key = if manual { "ws_done" } else { "loaded" };
+        let key = match (manual, cfg.apply_immediately) {
+            (true, true) => "ws_done",
+            (true, false) => "ws_done_spawn",
+            (false, _) => "loaded",
+        };
         if manual && csrs::ui::enabled(player) {
             skins_toast(ctx, player);
         } else {
@@ -272,7 +277,7 @@ fn inventory_polled(ctx: &mut Ctx, data: (i32, u64, String)) -> Result<()> {
         if csrs::ui::enabled(player) {
             skins_toast(ctx, player);
         } else {
-            ctx.tell(player, "auto_updated", &[]);
+            ctx.tell(player, if config(ctx).apply_immediately { "auto_updated" } else { "auto_updated_spawn" }, &[]);
         }
     }
     Ok(())
@@ -725,27 +730,98 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<csrs::ui::MenuEntry> {
     ]
 }
 
+/// The rows of a loadout: knives, gloves and agents, then the guns, then what
+/// has no side. The same item on both sides is one row.
+fn item_rows(ctx: &Ctx, player: Option<Player>, e: &Equipped) -> Vec<ViewRow> {
+    let t = |key: &str| ctx.t(player, key, &[]);
+    let row = |item: &model::Item, title: String, side: &str, image: String| {
+        let mut row = ViewRow::new(title).subtitle(item_details(ctx, player, item)).meta(side).image(image);
+        for (key, value) in [("def", item.def.map(i32::from)), ("paint", item.paint)] {
+            if let Some(v) = value {
+                row = row.field(key, v);
+            }
+        }
+        row
+    };
+    // The item of each side for one place in the loadout, as one row or two.
+    let sided = |t_item: Option<&model::Item>, ct_item: Option<&model::Item>, image: &dyn Fn(&model::Item, u8) -> String| -> Vec<ViewRow> {
+        let one = |item: &model::Item, side: &str, team: u8| row(item, names::of(item).unwrap_or_else(|| def_name(item.def)), side, image(item, team));
+        if let (Some(a), Some(b)) = (t_item, ct_item)
+            && a.same_look(b)
+        {
+            return vec![one(a, "T · CT", TEAM_T)];
+        }
+        t_item.map(|i| one(i, "T", TEAM_T)).into_iter().chain(ct_item.map(|i| one(i, "CT", TEAM_CT))).collect()
+    };
+    let weapon = |i: &model::Item, _: u8| i.def.and_then(names::picture).unwrap_or_else(|| "i-info".into());
+    let glove = |_: &model::Item, team: u8| if team == TEAM_CT { "w-ct_gloves" } else { "w-t_gloves" }.to_string();
+    let agent = |_: &model::Item, _: u8| "i-player".to_string();
+
+    let mut rows = sided(e.knives.get(&TEAM_T), e.knives.get(&TEAM_CT), &weapon);
+    rows.extend(sided(e.gloves.get(&TEAM_T), e.gloves.get(&TEAM_CT), &glove));
+    rows.extend(sided(e.agents.get(&TEAM_T), e.agents.get(&TEAM_CT), &agent));
+    let mut guns: Vec<u16> = e.t_weapons.keys().chain(e.ct_weapons.keys()).copied().collect();
+    guns.sort_unstable();
+    guns.dedup();
+    for def in guns {
+        rows.extend(sided(e.t_weapons.get(&def), e.ct_weapons.get(&def), &weapon));
+    }
+    if let Some(i) = &e.music_kit {
+        rows.push(row(i, i.music_id.and_then(names::music_kit).unwrap_or_else(|| t("loadout_music_kit")), "", "i-music_kit".into()));
+    }
+    if let Some(i) = &e.collectible {
+        rows.push(row(i, names::of(i).unwrap_or_else(|| t("loadout_pin_item")), "", "i-pin".into()));
+    }
+    if let Some(i) = &e.graffiti {
+        rows.push(row(i, t("action.spray"), "", "i-sticker".into()));
+    }
+    if let Some(i) = &e.pet {
+        rows.push(row(i, i.nametag.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| t("loadout_pet_item")), "", "i-pet_hen".into()));
+    }
+    rows
+}
+
+/// "Field-Tested · StatTrak™ · 4 stickers · 1 charm".
+fn item_details(ctx: &Ctx, player: Option<Player>, item: &model::Item) -> String {
+    let t = |key: &str, args: &[(&str, &str)]| ctx.t(player, key, args);
+    let count = |n: usize, one: &str, many: &str| match n {
+        0 => None,
+        1 => Some(t(one, &[])),
+        n => Some(t(many, &[("n", &n.to_string())])),
+    };
+    // Agents and pins have no finish, so no wear either.
+    let wear = item.paint.filter(|p| *p > 0).and(item.wear).map(|w| t(names::wear_key(w), &[]));
+    let stattrak = item.stattrak.filter(|n| *n > -1).map(|_| "StatTrak™".to_string());
+    let souvenir = item.souvenir.unwrap_or(false).then(|| "Souvenir".to_string());
+    let stickers = count(item.stickers.as_ref().map_or(0, Vec::len), "loadout_sticker", "loadout_stickers");
+    let charms = count(item.keychains.as_ref().map_or(0, Vec::len), "loadout_charm", "loadout_charms");
+    [wear, stattrak, souvenir, stickers, charms].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// What the player has equipped on the website, with a refresh.
 #[view(image = "w-ak47", order = 0)]
 fn loadout(ctx: &mut Ctx) -> View {
     let c = config(ctx);
     let player = ctx.caller().player();
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(player, key, args);
     let when = if c.refresh_interval > 0 { t("loadout_when_auto", &[("secs", &c.refresh_interval.to_string())]) } else { t("loadout_when_join", &[]) };
-    let mut refresh = ViewRow::new(t("loadout_when", &[])).subtitle(when).image("i-timer").field("refresh_interval", c.refresh_interval);
-    if c.ws_enabled && player.is_some() {
-        refresh = refresh.link(Link::new(t("loadout_refresh", &[]), "ws", &[]).primary());
+    let mine: Option<Equipped> = player.and_then(|p| INVENTORIES.lock().unwrap_or_else(|x| x.into_inner()).as_ref().and_then(|m| m.get(&p.steamid()).cloned()));
+    let rows = mine.as_ref().map(|e| item_rows(ctx, player, e)).unwrap_or_default();
+    // The first row says how things stand; the skins follow.
+    let title = match (player, &mine) {
+        (None, _) => t("loadout_when", &[]),
+        (_, None) => t("loadout_not_loaded", &[]),
+        (_, Some(_)) if rows.is_empty() => t("loadout_empty", &[]),
+        _ => t("loadout_yours", &[]),
+    };
+    let mut status = ViewRow::new(title).subtitle(when).image("i-refresh").field("url", &c.url).field("refresh_interval", c.refresh_interval);
+    if player.is_some() {
+        status = status.field("loaded", mine.is_some());
+        if c.ws_enabled {
+            status = status.link(Link::new(t("loadout_refresh", &[]), "ws", &[]).primary());
+        }
     }
-    let mut view = View::new(t("action.loadout", &[])).row(ViewRow::new(t("loadout_site", &[])).subtitle(c.url.clone()).image("i-globe").field("url", &c.url)).row(
-        ViewRow::new(t("loadout_how", &[])).subtitle(t("loadout_how_sub", &[])).image("i-steam_logo_white"),
-    );
-    view = view.row(refresh);
-    // Only whether they arrived: what is equipped is the website's to show.
-    if let Some(p) = player {
-        let loaded = INVENTORIES.lock().unwrap_or_else(|x| x.into_inner()).as_ref().is_some_and(|m| m.contains_key(&p.steamid()));
-        let status = t(if loaded { "loadout_loaded" } else { "loadout_not_loaded" }, &[]);
-        view = view.row(ViewRow::new(t("loadout_yours", &[])).subtitle(status).image("i-info").field("loaded", loaded));
-    }
-    view
+    View::new(t("action.loadout", &[])).text(t("loadout_how", &[("url", &c.url)])).row(status).rows(rows)
 }
 
 /// Fetch any SteamID's loadout from the website (admin diagnostic). The
@@ -818,7 +894,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wscheck_"]);
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wear_", "wscheck_"]);
     }
 
     /// Settings changed while running apply at once: the refresh timer follows `refresh_interval`.
@@ -831,25 +907,58 @@ mod tests {
         assert!(timer(&t).is_none(), "{:?}", timer(&t));
     }
 
+    fn equip(p: csrs::Player, e: Equipped) {
+        INVENTORIES.lock().unwrap().get_or_insert_with(HashMap::new).insert(p.steamid(), e);
+    }
+
     #[test]
-    fn own_loadout_says_whether_skins_arrived_not_what_they_are() {
+    fn own_loadout_lists_what_is_equipped() {
         let t = TestServer::start();
         let p = t.player("Player");
-        // (titles, the status line)
-        let shown = |t: &TestServer| {
-            let v = t.action(p, "loadout", &[]).view.expect("a view");
-            assert!(v.rows.iter().any(|r| r.sub.contains("!ws")), "how to refresh stays: {:?}", v.rows);
-            let status: Vec<String> = v.rows.iter().filter(|r| r.title == "Your skins").map(|r| r.sub.clone()).collect();
-            (v.rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>(), status)
-        };
-        assert_eq!(shown(&t).1, ["Not loaded yet"]);
+        let view = || t.action(p, "loadout", &[]).view.expect("a view");
+        let v = view();
+        assert!(v.text.contains("inventory.cstrike.app"), "{}", v.text);
+        assert_eq!((v.rows.len(), v.rows[0].title.as_str()), (1, "Not loaded yet"));
+        assert!(v.rows[0].sub.contains("!ws") && v.rows[0].links[0].action == "ws");
 
+        equip(p, Equipped::default());
+        assert_eq!(view().rows[0].title, "Nothing equipped yet");
+
+        let item = |def: u16, paint: i32| model::Item { def: Some(def), paint: Some(paint), wear: Some(0.2), ..Default::default() };
+        let redline = model::Item { stattrak: Some(5), uid: Some(1), stickers: Some(vec![model::Sticker::default(); 4]), ..item(7, 282) };
         let mut e = Equipped::default();
-        e.ct_weapons.insert(7, model::Item { def: Some(7), ..Default::default() });
+        e.t_weapons.insert(7, redline.clone());
+        // The website numbers the items; the same look is still one row.
+        e.ct_weapons.insert(7, model::Item { uid: Some(2), ..redline });
+        e.t_weapons.insert(1, item(1, 37));
+        e.ct_weapons.insert(1, item(1, 17));
         e.knives.insert(3, model::Item { def: Some(507), ..Default::default() });
-        INVENTORIES.lock().unwrap().get_or_insert_with(HashMap::new).insert(p.steamid(), e);
-        let (titles, status) = shown(&t);
-        assert_eq!(status, ["Loaded"]);
-        assert!(!titles.iter().any(|t| ["CT weapons", "Knives", "Gloves"].contains(&t.as_str())), "no item list: {titles:?}");
+        equip(p, e);
+        let rows: Vec<_> = view().rows.iter().skip(1).map(|r| (r.title.clone(), r.sub.clone(), r.meta.clone(), r.image.clone())).collect();
+        let row = |a: &str, b: &str, c: &str, d: &str| (a.to_string(), b.to_string(), c.to_string(), d.to_string());
+        assert_eq!(
+            rows,
+            [
+                row("Karambit", "", "CT", "w-knife_karambit"),
+                row("Desert Eagle | Blaze", "Field-Tested", "T", "w-deagle"),
+                row("Desert Eagle | Urban DDPAT", "Field-Tested", "CT", "w-deagle"),
+                row("AK-47 | Redline", "Field-Tested · StatTrak™ · 4 stickers", "T · CT", "w-ak47"),
+            ]
+        );
+    }
+
+    /// `!ws` without the UI kit says when the skins show, as the server is set.
+    #[test]
+    fn refresh_says_when_the_skins_show() {
+        let t = TestServer::start();
+        let p = t.player("Player");
+        let refreshed = |t: &TestServer| {
+            t.take_printed();
+            t.run(|ctx| super::inventory_fetched(ctx, (p.slot, p.steamid(), "{}".to_string(), true))).unwrap();
+            t.printed_to(p).join("\n")
+        };
+        assert!(refreshed(&t).contains("were applied"), "{}", refreshed(&t));
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "apply_immediately"), "false");
+        assert!(refreshed(&t).contains("next spawn"), "{}", refreshed(&t));
     }
 }

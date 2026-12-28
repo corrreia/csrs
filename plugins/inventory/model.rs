@@ -112,6 +112,15 @@ fn string_token(name: &str) -> u32 {
 }
 
 impl Item {
+    /// The same item to look at: the website's id and the kill count don't matter.
+    pub fn same_look(&self, other: &Item) -> bool {
+        let look = |i: &Item| {
+            let i = Item { uid: None, hash: None, stattrak: i.stattrak.map(|_| 0), ..i.clone() };
+            serde_json::to_value(i).ok()
+        };
+        look(self) == look(other)
+    }
+
     /// A pet's colour as the model's material group (0 = the model's default).
     pub fn material_group(&self) -> u32 {
         self.style.filter(|&s| s > 0).map_or(0, |s| string_token(&s.to_string()))
