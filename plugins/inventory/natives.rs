@@ -1,6 +1,6 @@
 //! Game functions and the two detours that make the game use our items:
 //! - `CCSPlayerInventory::GetItemInLoadout` (post): the game asks which item a
-//!   player has in a loadout slot (weapons, knife, gloves, agent, music kit, pin)
+//!   player has in a loadout slot (weapons, knife, gloves, agent, music kit, pin, pet)
 //!   and we return our own `CEconItemView`.
 //! - `GiveNamedItem` (pre): items given by name get our item view as script item.
 

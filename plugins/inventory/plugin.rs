@@ -1,4 +1,4 @@
-//! inventory — skins, knives, gloves, agents, music kits, pins and StatTrak from
+//! inventory — skins, knives, gloves, agents, music kits, pins, pets and StatTrak from
 //! inventory.cstrike.app. A csrs port of Ian Lucas's Inventory Simulator (MIT).
 //!
 //! Players pick their loadout on the website; the plugin fetches it when they
@@ -51,6 +51,8 @@ struct Config {
     spray_changer: bool,
     /// Spray by pressing the use key (E) while looking at a wall.
     spray_on_use: bool,
+    /// Let players' pet chickens on the server (a changed pet shows from the next round).
+    pets: bool,
 }
 
 impl Default for Config {
@@ -67,6 +69,7 @@ impl Default for Config {
             spray_cooldown: 30,
             spray_changer: true,
             spray_on_use: false,
+            pets: true,
         }
     }
 }
@@ -446,6 +449,54 @@ fn fix_spray(ctx: &mut Ctx, handle: u32) {
     }
 }
 
+// --- pets -----------------------------------------------------------------
+
+/// The game makes each player's pet at the start of the round, from the item
+/// `GetItemInLoadout` gives it. Its colour is on the model, so it is set here:
+/// right away, because players only read it when the pet first reaches them.
+#[on_entity_spawned]
+fn entity_spawned(ctx: &mut Ctx, e: Entity) -> Result<()> {
+    if e.classname() == "chicken" {
+        paint_pet(e);
+        ctx.post("pet_spawned", &e.handle())?;
+    }
+    Ok(())
+}
+
+/// Once the game is done making the pet: the colour again, in case the game
+/// only said whose pet it is by now, or away with it when pets are off.
+#[handler]
+fn pet_spawned(ctx: &mut Ctx, handle: u32) {
+    let Some(e) = Entity::from_handle(handle) else { return };
+    if config(ctx).pets {
+        paint_pet(e);
+    } else if pet_owner(e).is_some() {
+        e.remove();
+    }
+}
+
+/// Whose pet a chicken is (the map's own chickens are nobody's).
+fn pet_owner(chicken: Entity) -> Option<Player> {
+    csrs::entity::Controller::from(unsafe { CChicken::from_entity(chicken) }.owner()?).player()
+}
+
+/// Gives a player's pet the colour they picked on the website.
+fn paint_pet(chicken: Entity) {
+    let Some(owner) = pet_owner(chicken) else { return };
+    let group = {
+        let guard = INVENTORIES.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(pet) = guard.as_ref().and_then(|m| m.get(&owner.steamid())).and_then(|e| e.pet.as_ref()) else { return };
+        pet.material_group()
+    };
+    // A chicken is a model, and a model's scene node is always a CSkeletonInstance.
+    if let Some(node) = chicken.base().body_component().and_then(|b| b.scene_node()) {
+        let skeleton = unsafe { node.cast::<CSkeletonInstance>() };
+        if skeleton.material_group() != group {
+            skeleton.set_material_group(group);
+        }
+    }
+}
+
 /// Spray on use: pressing E while looking at a wall sprays (optional).
 #[on_tick]
 fn tick(ctx: &mut Ctx) -> Result<()> {
@@ -643,7 +694,7 @@ fn loadout_lines(ctx: &Ctx, player: Option<Player>, e: &Equipped) -> Vec<String>
     };
     let single = |i: &Option<model::Item>| i.as_ref().map(|i| def_name(i.def)).unwrap_or_default();
     // Music kits and graffiti are told apart by other fields than `def`: just say they're there.
-    let extras = [(e.music_kit.is_some(), t("loadout_music")), (e.collectible.is_some(), format!("{} {}", t("loadout_pin"), single(&e.collectible))), (e.graffiti.is_some(), t("loadout_graffiti"))]
+    let extras = [(e.music_kit.is_some(), t("loadout_music")), (e.collectible.is_some(), format!("{} {}", t("loadout_pin"), single(&e.collectible))), (e.graffiti.is_some(), t("loadout_graffiti")), (e.pet.is_some(), t("loadout_pet"))]
         .into_iter()
         .filter_map(|(on, label)| on.then_some(label))
         .collect::<Vec<_>>()
@@ -721,14 +772,15 @@ fn check_answered(ctx: &mut Ctx, data: (Option<(i32, u64)>, u64, std::result::Re
     let lines = match body.and_then(|b| serde_json::from_str::<Equipped>(&b).map_err(|e| e.to_string())) {
         Ok(e) => {
             info!(
-                "wscheck {steamid}: {} CT weapons, {} T weapons, {} knives, {} gloves, {} agents, music kit={}, pin={}",
+                "wscheck {steamid}: {} CT weapons, {} T weapons, {} knives, {} gloves, {} agents, music kit={}, pin={}, pet={}",
                 e.ct_weapons.len(),
                 e.t_weapons.len(),
                 e.knives.len(),
                 e.gloves.len(),
                 e.agents.len(),
                 e.music_kit.is_some(),
-                e.collectible.is_some()
+                e.collectible.is_some(),
+                e.pet.is_some()
             );
             let mut lines = vec![ctx.t(asker, "wscheck_title", &[("steamid", &id)])];
             lines.extend(loadout_lines(ctx, asker, &e));
