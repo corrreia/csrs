@@ -521,9 +521,9 @@ fn draw_blocks(pen: &Pen, plugin: &str, rows: &[BlockRow], pool: &BlockPool, cli
 }
 
 /// True if a tile picture is shown whole above the caption instead of filling
-/// the tile: weapon renders, icons, and anything asked for with [`PICTURE_FIT`].
+/// the tile: weapon renders, icons, rank emblems, and anything asked for with [`PICTURE_FIT`].
 fn fitted(image: &str) -> bool {
-    image.starts_with(PICTURE_WEAPON) || image.starts_with(PICTURE_ICON) || image.ends_with(PICTURE_FIT)
+    image.starts_with(PICTURE_WEAPON) || image.starts_with(PICTURE_ICON) || image.starts_with(PICTURE_RANK) || image.ends_with(PICTURE_FIT)
 }
 
 /// The game's icons stay icon-sized where weapon renders fill a card.

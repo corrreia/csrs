@@ -102,6 +102,9 @@ view_nextmap = "Próximo mapa"
 view_nextmap_text = "Próximo mapa: {map}"
 view_nominated_by = "nomeado por {name}"
 view_timeleft = "Tempo restante"
+view_nominated = "Nomeados para a próxima votação"
+view_dial_time = "Tempo restante"
+view_dial_rounds = "Rondas restantes"
 
 # Menu e janelas
 hub_tile = "Votar num mapa"

@@ -53,6 +53,9 @@ fn a_weapon_is_handed_over_and_paid_once() {
     let (ana, _) = duel(&t);
     pay(&t, ana, 200).unwrap();
     t.chat(ana, "!shop");
+    t.window(ana).preview("shop-1-weapons");
+    assert!(t.window(ana).has("Medi-Shot"), "every item has its place");
+    t.view_window("shop-2-top", &t.action(ana, "topcredits", &[]));
     t.window(ana).click("AK-47");
     assert_eq!(balance(&t, ana), 50);
     assert_eq!(csrs::weapons::active(ana).unwrap().class, "weapon_ak47");

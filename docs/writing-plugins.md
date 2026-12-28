@@ -566,9 +566,10 @@ To look at a screen without the game, add it to `preview_states` in
 `crates/csrs-core/src/ui/render/preview.rs` (the core's renderer draws it) and run
 `CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs-core preview_states`,
 then `python3 tools/panorama/preview.py addon --state build/preview/blocks/*.json --assets build/preview/assets -o build/preview/blocks.html`.
-Any window a test builds can join them: write its spec as
-`<name>.window.json` into the same folder before `preview_states` runs (the
-guns menu's `preview_windows` test does:
+Any window or overlay a test sees can join them (`view_window`, `preview` and
+`overlay` of `csrs::testing` write `<name>.window.json` and
+`<name>.overlay.json` into the same folder; run them before `preview_states`:
+`CSRS_PREVIEW_DIR=$PWD/build/preview/blocks csrs test plugins/ranks`; the guns menu's `preview_windows` test does:
 `CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs --features testing preview_windows`).
 
 ```rust
@@ -707,6 +708,39 @@ feature switched off in config). `min`/`max` are enforced on every surface.
 A command or alias can't have the name of one of csrs's own commands
 (`restart`, `help`, `menu`...): a server skips it, and a test that
 starts a `TestServer` fails.
+**How a view looks in a window.** The rows are a plain list: fine for a few
+entries with buttons, wrong for numbers people compare or anything with a
+picture. A view can carry its own layout for the window and keep its rows for
+the console, chat and the API:
+
+```rust
+use csrs::ui::{run_action, Block, Column, Line, Table};
+
+View::new("Top players").empty("Nobody has played yet.")
+    .rows(top.iter().map(as_row))                              // console, chat, API
+    .chips(tracks.iter().map(|t| (t.name(), *t == track, run_action("top", &[t.key()]))))
+    .table(Table::new([Column::place(), Column::text("Player"), Column::number("K/D")])
+        .lines(top.iter().map(|s| Line::new([s.name.clone(), s.kd()]).place(s.place).me(s.id == me))))
+    .paged(page, pages, |n| Link::new("", "top", &[&n.to_string()]))
+```
+
+| | |
+|---|---|
+| `Table` (`View::table`, `Window::table`) | columns under a heading: `Column::place()`, `text`, `number` (right-aligned), `.width("w-1/5")`; lines with `.place(n)` (gold, silver, bronze), `.me(true)` (lit) and `.on_click(..)`. Up to 6 columns; every leaderboard and list of times uses it |
+| `View::blocks(class, [Block..])` | a row of [blocks](#blocks-screens-you-lay-out-yourself): a player's page, a scoreboard |
+| `View::cards(class, per_row, cards)`, `Window::block_cards` | cards at one size over as many rows as they take |
+| `View::chips([(label, chosen, action)])` | small toggles for what the view shows (track, board) |
+| `Image::rank(1..=18)` | the game's competitive rank emblems |
+
+Blocks that don't fit are paged by csrs; a table's heading (and the blocks
+before it) stay on every page, `View::pin()` keeps others. With a list the
+plugin pages itself (`.paged`), give the window at most `Table::LINES` lines
+(`action::surface() == "ui"`), less a row for each one above the table.
+`TestServer::view_window("name", &t.action(p, "top", &[]))` gives a test the
+window csrs draws, and writes it for the preview when `CSRS_PREVIEW_DIR` is
+set; `t.window(p).preview("name")` and `t.overlay(p, "name")` do it for
+windows and overlays.
+
 `csrs::action::surface()` tells an action where it was run from (`console`,
 `chat`, `ui`, `api`); views can have an intro paragraph (`View::text`).
 `csrs::action::run_action(ctx, "name", &args)` runs one of the plugin's

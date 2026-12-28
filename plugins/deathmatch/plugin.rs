@@ -30,6 +30,7 @@ use csrs::schema::{CBaseModelEntity, Color};
 use csrs::spawns::{self, PickRule, Spot};
 use csrs::stats::{self, Session};
 use csrs::teams::stable_key;
+use csrs::ui::{Column, Line, Table};
 use csrs::weapons::{self, Prefs, Refill};
 
 mod config;
@@ -341,6 +342,18 @@ fn guns(ctx: &mut Ctx) -> Result<String> {
 fn dmstats(ctx: &mut Ctx) -> View {
     let who = ctx.caller().player();
     let session = Session::load(ctx, K_STATS);
+    let col = |key: &str| ctx.t(who, key, &[]);
+    let table = Table::new([
+        Column::place(),
+        Column::text(col("stats_player")),
+        Column::number(col("stats_kills")),
+        Column::number(col("stats_deaths")),
+        Column::number("K/D"),
+        Column::number(col("stats_best")).width("w-1/6"),
+    ])
+    .lines(session.top(usize::MAX).into_iter().enumerate().map(|(i, (key, s))| {
+        Line::new([s.name.clone(), s.kills.to_string(), s.deaths.to_string(), s.kd(), s.best_streak.to_string()]).place(i + 1).me(who.is_some_and(|p| stable_key(p) == key))
+    }));
     let rows = session.top(usize::MAX).into_iter().enumerate().map(|(i, (_, s))| {
         ViewRow::new(format!("{}. {}", i + 1, s.name)).subtitle(ctx.t(
             who,
@@ -348,7 +361,7 @@ fn dmstats(ctx: &mut Ctx) -> View {
             &[("kills", &s.kills.to_string()), ("deaths", &s.deaths.to_string()), ("kd", &s.kd()), ("hs", &s.hs_percent().to_string()), ("best", &s.best_streak.to_string())],
         ))
     });
-    View::new(ctx.t(who, "stats_title", &[])).rows(rows).empty(ctx.t(who, "stats_empty", &[]))
+    View::new(ctx.t(who, "stats_title", &[])).rows(rows).empty(ctx.t(who, "stats_empty", &[])).table(table)
 }
 
 // ---------------------------------------------------------------------------

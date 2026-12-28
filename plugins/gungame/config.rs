@@ -67,7 +67,7 @@ pub struct Settings {
     pub map_vote_wait_secs: f32,
     /// Keep GunGame on across map changes (re-applies the enter cfg).
     pub keep_on_map_change: bool,
-    /// Use the csrs UI kit (info panel, banners) for players who have it.
+    /// Use the csrs UI kit (the level panel, banners) for players who have it.
     pub ui_enabled: bool,
     /// Seconds milestone and winner banners stay visible.
     pub banner_secs: f32,

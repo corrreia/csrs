@@ -70,6 +70,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use csrs_abi::actions::Outcome;
+/// What a window is made of, as sent to csrs ([`ShownWindow::spec`], [`TestServer::view_window`]).
+pub use csrs_abi::ui::Window as WindowSpec;
 
 pub mod bundled;
 pub mod lang;

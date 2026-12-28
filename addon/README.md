@@ -44,6 +44,9 @@ Pictures are sized by explicit sizes (`auto 100%`: the height of their box,
 centred), never `contains`: in this HUD `contains` leaves the game's weapon
 renders (512 x 384 bitmaps) at full size, cropped by the box.
 
+The competitive rank emblems (`ic-r-1` .. `ic-r-18`) are the game's
+`status_icons/skillgroup1` .. `skillgroup18`, about 2.6 times as wide as high.
+
 Pictures are the game's own renders: every weapon, knife, grenade and glove
 (`ic-w-<name>`) and the official maps' screenshots (`ic-m-<map>`).
 

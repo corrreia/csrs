@@ -558,6 +558,33 @@ mod tests {
         assert!(board("tp").pb(bob.steamid()).is_none());
     }
 
+    /// The times as a table, with switches for the board, a page at a time.
+    #[test]
+    fn times_as_tables() {
+        use csrs::timer::Track;
+        use csrs::timer::records::Time;
+        let t = TestServer::start();
+        let bob = t.player("Bob");
+        t.change_map("kz_test");
+        t.advance(4.0);
+        t.run(|ctx| {
+            let store = ctx.store();
+            super::game::course(ctx, |w| {
+                for i in 0..12u64 {
+                    let steamid = if i == 4 { bob.steamid() } else { 100 + i };
+                    let time = Time { steamid, name: format!("Climber {i}"), ms: 83_450 + 2_310 * i, teleports: i as u32, ..Default::default() };
+                    w.records.submit(&store, Track::Main, "tp", time, 0).unwrap();
+                }
+            })
+        });
+        let top = t.view_window("kz-1-top", &t.action(bob, "top", &["tp"]));
+        assert_eq!(top.blocks[0].blocks.iter().map(|b| (b.title.as_str(), b.active)).collect::<Vec<_>>(), [("PRO", false), ("TP", true)]);
+        assert_eq!(top.blocks[6].blocks.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["5", "Climber 4", "1:32.69", "+9.24", "4"]);
+        let none = t.view_window("kz-2-top-none", &t.action(bob, "top", &["pro"]));
+        assert_eq!(none.blocks.len(), 2, "the switches, and that there are no times");
+        t.view_window("kz-3-pb", &t.action(bob, "pb", &[]));
+    }
+
     #[test]
     fn actions_need_kz_mode() {
         let t = TestServer::start();

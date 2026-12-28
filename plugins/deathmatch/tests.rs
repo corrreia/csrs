@@ -103,6 +103,8 @@ fn deaths_count_and_streaks_are_announced() {
     assert!(said(&t, v, "Alice is on a 3 kill streak"));
     let alice = scoreboard_row(&t, admin, "Alice");
     assert!(["3 kills", "0 deaths", "33% HS", "best streak 3"].iter().all(|w| alice.contains(w)), "{alice}");
+    let table = t.view_window("deathmatch-1-stats", &t.action(a, "dmstats", &[]));
+    assert_eq!(table.blocks[1].blocks.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["1", "Alice", "3", "0", "3.00", "3"]);
     let victor = scoreboard_row(&t, admin, "Victor");
     assert!(victor.contains("0 kills") && victor.contains("3 deaths"), "{victor}");
     // Suicide: a death, no kill; a 5+ streak ending is announced.

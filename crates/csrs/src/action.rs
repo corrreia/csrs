@@ -203,6 +203,66 @@ impl View {
         self.0.text = text.into();
         self
     }
+    /// A row of blocks: how the window shows the view, instead of its rows
+    /// (the console, chat and the API still get those). Laid out as
+    /// [`Window::blocks`](crate::ui::Window::blocks), a page at a time when they
+    /// don't fit; a click runs an action ([`run_action`](crate::ui::run_action)) or a `#[handler]`.
+    /// ```ignore
+    /// View::new("My rank").rows(rows).blocks("gap-3", [Block::stat("1.32", "K/D"), Block::bar("Gold Nova II", "68 to go", 40.0)])
+    /// ```
+    pub fn blocks(mut self, class: &str, blocks: impl IntoIterator<Item = crate::ui::Block>) -> View {
+        self.0.blocks.push(csrs_abi::ui::BlockRow { class: class.trim().into(), blocks: blocks.into_iter().map(|b| b.0).collect() });
+        self
+    }
+    /// The blocks given so far stay on every page.
+    pub fn pin(mut self) -> View {
+        self.0.pinned = self.0.blocks.len();
+        self
+    }
+    /// A row of blocks that keep their size: cards, `per` of them in a row, as
+    /// many rows as they take.
+    pub fn cards(self, class: &str, per: usize, cards: impl IntoIterator<Item = crate::ui::Block>) -> View {
+        crate::table::card_rows(per, cards).into_iter().fold(self, |v, row| v.blocks(class, row))
+    }
+    /// Small toggles above the rest (label, chosen, what it does): which map,
+    /// track or board the view shows. Fewer than two add nothing.
+    pub fn chips(self, chips: impl IntoIterator<Item = (String, bool, crate::ui::Action)>) -> View {
+        let chips: Vec<_> = chips.into_iter().map(|(label, on, a)| crate::ui::Block::chip(label).class("w-auto").active(on).on_click(a)).collect();
+        if chips.len() < 2 {
+            return self;
+        }
+        chips.chunks(csrs_abi::ui::BLOCK_COLS).fold(self, |v, row| v.blocks("gap-2 mb-1", row.iter().cloned()))
+    }
+    /// A [`Table`](crate::ui::Table) in the window, instead of the rows: its
+    /// header (and the blocks before it) stay on every page; a second table's
+    /// scrolls with its lines. One without lines adds nothing but the text of
+    /// [`View::empty`] (give that first) under the blocks before it.
+    pub fn table(mut self, t: crate::ui::Table) -> View {
+        let mut rows = t.into_rows().into_iter();
+        let Some(header) = rows.next() else {
+            if self.0.blocks.is_empty() || self.0.empty.is_empty() {
+                return self;
+            }
+            let empty = crate::ui::Block::text(self.0.empty.clone());
+            return self.blocks("mt-2", [empty]);
+        };
+        self.0.blocks.push(header);
+        if self.0.pinned == 0 {
+            self = self.pin();
+        }
+        self.0.blocks.extend(rows);
+        self
+    }
+    /// With blocks or a table: the window's pager, when the view shows page
+    /// `page` of `pages` (from 1) of its own list. `to(n)` opens page `n`.
+    pub fn paged(mut self, page: usize, pages: usize, to: impl Fn(usize) -> Link) -> View {
+        self.0.pager = (pages > 1).then(|| wire::ViewPager {
+            label: format!("{page} / {pages}"),
+            prev: (page > 1).then(|| to(page - 1).0),
+            next: (page < pages).then(|| to(page + 1).0),
+        });
+        self
+    }
     /// Text shown when there are no rows.
     pub fn empty(mut self, text: impl Into<String>) -> View {
         self.0.empty = text.into();

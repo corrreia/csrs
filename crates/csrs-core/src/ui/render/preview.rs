@@ -2,8 +2,8 @@
 //! only classes the addon has; they are written as preview states
 //! (tools/panorama/preview.py) only when asked:
 //! `CSRS_PREVIEW_DIR=build/preview/blocks cargo test -p csrs-core preview_states`.
-//! Windows other tests wrote there as specs (`<name>.window.json`, e.g. the
-//! SDK's guns menu) are drawn too, so run those first.
+//! Windows and overlays other tests wrote there as specs (`<name>.window.json`,
+//! `<name>.overlay.json`; e.g. the SDK's guns menu) are drawn too, so run those first.
 
 use std::collections::BTreeMap;
 
@@ -166,9 +166,13 @@ fn preview_states() {
     std::fs::create_dir_all(&dir).unwrap();
     for e in std::fs::read_dir(&dir).unwrap().flatten() {
         let path = e.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".window.json")) else { continue };
-        let w: Window = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        states.push((name.into(), window_state(w)));
+        let Some(file) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let read = || std::fs::read_to_string(&path).unwrap();
+        if let Some(name) = file.strip_suffix(".window.json") {
+            states.push((name.into(), window_state(serde_json::from_str(&read()).unwrap())));
+        } else if let Some(name) = file.strip_suffix(".overlay.json") {
+            states.push((name.into(), overlay_state(serde_json::from_str(&read()).unwrap())));
+        }
     }
     for (name, state) in states {
         std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&state).unwrap()).unwrap();

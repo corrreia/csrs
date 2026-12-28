@@ -459,6 +459,33 @@ mod tests {
         assert_eq!(t.published().len(), 2);
     }
 
+    /// Times read as a table, with the tracks to switch between.
+    #[test]
+    fn times_as_tables() {
+        let t = TestServer::start();
+        let ann = t.player("Ann");
+        t.console_action("surf", &[]);
+        let time = |i: u64, steamid: u64, ms: u64| Time { steamid, name: format!("Surfer {i}"), ms, stages: vec![ms / 3, ms / 2, ms / 6], ..Default::default() };
+        t.run(|ctx| {
+            let store = ctx.store();
+            world::with(ctx, |w| {
+                let mut put = |track, time| w.records.submit(&store, track, world::STYLE, time, 0).unwrap();
+                for i in 0..12u64 {
+                    put(Track::Main, time(i, 100 + i, 61_234 + 1_700 * i));
+                }
+                put(Track::Main, Time { name: "Ann".into(), ..time(0, ann.steamid(), 95_000) });
+                put(Track::Bonus(1), Time { name: "Ann".into(), ..time(0, ann.steamid(), 21_000) });
+                w.records.submit_stage(&store, Track::Main, world::STYLE, 1, records::StageBest { steamid: 100, name: "Surfer 0".into(), ms: 20_411 }).unwrap();
+            })
+        });
+        let w = t.view_window("surf-1-top", &t.action(ann, "top", &[]));
+        assert_eq!(w.blocks[0].blocks.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["Main", "Bonus 1"]);
+        assert_eq!(w.blocks[3].blocks.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["2", "Surfer 1", "1:02.934", "+1.700"]);
+        let pb = t.view_window("surf-2-pb", &t.action(ann, "pb", &[]));
+        assert_eq!(pb.blocks[1].blocks[2].title, "#13/13");
+        assert_eq!(pb.blocks.len(), 2 + 1 + 1 + 3, "two tracks, then the stages");
+    }
+
     #[test]
     fn deleting_times() {
         let t = TestServer::start();

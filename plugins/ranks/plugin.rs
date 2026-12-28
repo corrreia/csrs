@@ -21,6 +21,7 @@ mod api;
 mod config;
 mod exports;
 mod game;
+mod screens;
 mod stats;
 mod text;
 

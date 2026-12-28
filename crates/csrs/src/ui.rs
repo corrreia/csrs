@@ -48,7 +48,12 @@
 //! [`Screen`](crate::Screen): the SDK redraws and closes it.
 
 use csrs_abi::Bytes;
+pub use crate::table::{Column, Line, Table};
 pub use csrs_abi::ui::Action;
+/// Most blocks in a row, and rows of them in a window.
+pub use csrs_abi::ui::{BLOCK_COLS, BLOCK_ROWS};
+/// How many emblems [`Image::rank`] has.
+pub use csrs_abi::ui::RANK_PICTURES;
 /// Most tiles a window shows (more are left out: page them).
 pub use csrs_abi::ui::TILES;
 /// The menu folder for tiles that start a game mode (`MenuEntry::mode`).
@@ -295,6 +300,11 @@ impl Image {
     pub fn team(side: Side) -> String {
         format!("{PICTURE_TEAM}{}", theme(side))
     }
+    /// One of the game's competitive rank emblems, 1 (Silver I) to
+    /// [`RANK_PICTURES`] (Global Elite). About two and a half times as wide as high.
+    pub fn rank(n: usize) -> String {
+        format!("{PICTURE_RANK}{}", n.clamp(1, RANK_PICTURES))
+    }
     /// One of the game's own looping videos as a moving picture: `"linemap"`,
     /// `"speed_lines"`, `"blue"`, `"red"`, `"purple"`, `"pink_ct"`, `"pink_t"`,
     /// `"digital_glitch"`, `"bonus"`, `"premier_loop"` ([`GAME_VIDEOS`]). Only the game's files can be played, not your own.
@@ -485,7 +495,7 @@ impl Cell {
 /// rows of [`BLOCK_COLS`].
 /// Players with an older copy of the addon see the blocks as list rows.
 #[derive(Debug, Clone, Default)]
-pub struct Block(spec::Block);
+pub struct Block(pub(crate) spec::Block);
 
 impl Block {
     fn of(kind: &str, title: impl Into<String>) -> Block {
@@ -658,6 +668,17 @@ impl Window {
     /// classes ("" = none): `gap-4`, `mt-6`, `justify-center`. See [`Block`].
     pub fn blocks(mut self, class: &str, blocks: impl IntoIterator<Item = Block>) -> Window {
         self.0.blocks.push(BlockRow { class: class.trim().into(), blocks: blocks.into_iter().map(|b| b.0).collect() });
+        self
+    }
+    /// Cards, `per` in a row and as many rows as they take; a short last row
+    /// keeps the cards' size.
+    pub fn block_cards(self, class: &str, per: usize, cards: impl IntoIterator<Item = Block>) -> Window {
+        crate::table::card_rows(per, cards).into_iter().fold(self, |w, row| w.blocks(class, row))
+    }
+    /// A [`Table`], after the blocks given before. It isn't paged: give it the
+    /// lines that fit (a `#[view]` pages its own, see [`View::table`](crate::action::View::table)).
+    pub fn table(mut self, t: Table) -> Window {
+        self.0.blocks.extend(t.into_rows());
         self
     }
     /// Two big buttons side by side (do it / cancel), after the grid's other rows.

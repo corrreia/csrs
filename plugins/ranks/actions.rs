@@ -7,10 +7,11 @@ use std::collections::HashSet;
 
 use csrs::action::{Choice, Link, Outcome, Row, SteamId, View};
 use csrs::prelude::*;
-use csrs::ui::{MenuEntry, Tone};
+use csrs::ui::{Image, MenuEntry, Table, Tone};
 
 use crate::config::cfg;
 use crate::game;
+use crate::screens;
 use crate::stats::{self, Export, Placed};
 use crate::api::{RankInfo, Stats};
 use crate::text;
@@ -166,12 +167,12 @@ fn ranks(ctx: &mut Ctx) -> View {
     if let Some(p) = ctx.caller().player() {
         stats::touch(ctx, &scope, p.steamid(), &p.name());
         if let Some(info) = text::info(ctx, &scope, p.steamid()) {
-            view = view.rows(stat_rows(ctx, &info));
+            view = screens::profile(ctx, view.rows(stat_rows(ctx, &info)), &info, Some(("top", ctx.tr("ui_full_top", &[]))));
         }
     }
     let (best, total) = stats::top(ctx, &scope, 0, c.top_on_page.max(1) as usize, c.min_kills);
     view = view.row(Row::new(ctx.tr("ui_top_heading", &[("total", &total.to_string())])).image("i-leader").link(Link::new(ctx.tr("ui_full_top", &[]), "top", &["1"]).primary()));
-    view.rows(best.iter().map(|b| top_row(ctx, b)))
+    view.rows(best.iter().map(|b| top_row(ctx, b))).table(screens::board(ctx, &best))
 }
 
 /// The leaderboard, a page at a time.
@@ -179,7 +180,10 @@ fn ranks(ctx: &mut Ctx) -> View {
 fn top(ctx: &mut Ctx, #[param(title = "Page", default = "1", min = 1)] page: u32) -> View {
     let ctx: &Ctx = ctx;
     let c = cfg();
-    let per = c.top_per_page.clamp(1, 50) as usize;
+    let mut per = c.top_per_page.clamp(1, 50) as usize;
+    if csrs::action::surface() == "ui" {
+        per = per.min(Table::LINES);
+    }
     let scope = stats::current_scope(ctx);
     let page = page.max(1) as usize;
     let (rows, total) = stats::top(ctx, &scope, (page - 1) * per, per, c.min_kills);
@@ -188,7 +192,7 @@ fn top(ctx: &mut Ctx, #[param(title = "Page", default = "1", min = 1)] page: u32
     if rows.is_empty() && page > 1 {
         return view;
     }
-    view = view.rows(rows.iter().map(|r| top_row(ctx, r)));
+    view = view.rows(rows.iter().map(|r| top_row(ctx, r))).table(screens::board(ctx, &rows)).paged(page, pages, |n| Link::new("", "top", &[&n.to_string()]));
     if pages > 1 {
         let mut nav = Row::new(ctx.tr("ui_page", &[("page", &page.to_string()), ("pages", &pages.to_string())])).image("i-stats_row").field("page", page).field("pages", pages).field("total", total);
         if page > 1 {
@@ -213,9 +217,26 @@ fn stats(ctx: &mut Ctx, #[param(title = "Player")] player: Option<SteamId>) -> V
         (None, None) => return View::new(ctx.tr("view_stats_nobody", &[])).empty(ctx.tr("ui_name_player", &[])),
     };
     match text::info(ctx, &scope, sid) {
-        Some(info) => View::new(ctx.tr("view_stats", &[("name", &info.stats.name)])).rows(stat_rows(ctx, &info)),
+        Some(info) => {
+            let view = View::new(ctx.tr("view_stats", &[("name", &info.stats.name)])).rows(stat_rows(ctx, &info));
+            screens::career(ctx, screens::profile(ctx, view, &info, None), &info.stats)
+        }
         None => View::new(ctx.tr("view_stats_nobody", &[])).empty(ctx.tr("ui_no_stats", &[("id", &sid.to_string())])),
     }
+}
+
+/// Every rank, the points it needs and which one is yours.
+#[view(title = "All ranks", image = "i-xp_rank", permission = "ranks.use", order = 4, aliases = "levels")]
+fn ranklist(ctx: &mut Ctx) -> View {
+    let ctx: &Ctx = ctx;
+    let c = cfg();
+    let reader = ctx.caller().player();
+    let mine = reader.and_then(|p| stats::get(ctx, &stats::current_scope(ctx), p.steamid())).and_then(|s| stats::level(&c.ranks, s.points, s.kills, c.min_kills));
+    let rows = c.ranks.iter().enumerate().map(|(i, r)| {
+        let row = Row::new(text::rank_name(ctx, reader, Some(r))).subtitle(ctx.tr("ui_points", &[("points", &r.points.to_string())])).image(screens::emblem(r)).field("rank", &r.id).field("points", r.points);
+        if mine == Some(i) { row.tone(Tone::Good) } else { row }
+    });
+    screens::ladder(ctx, View::new(ctx.tr("view_ranklist", &[])).rows(rows), mine)
 }
 
 /// The plugin's tile in the Me section of `!menu`: your rank and points, opening the Ranks page.
@@ -235,7 +256,7 @@ fn ranks_menu(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
         MenuEntry::action(ctx.t(Some(p), "hub_ranks", &[]), "ranks")
             .subtitle(ctx.t(Some(p), "hub_ranks_sub", &[("rank", &rank), ("points", &points.to_string())]))
             .section("me")
-            .icon("xp_rank")
+            .image(level.map_or_else(|| Image::icon("xp_rank"), |i| screens::emblem(&c.ranks[i])))
             .permission("ranks.use")
             .order(20),
     ]

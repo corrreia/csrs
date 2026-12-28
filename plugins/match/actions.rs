@@ -21,7 +21,7 @@ use csrs::{Side, modes};
 use crate::logic::{self, MatchRecord, MatchState, Pause, PauseKind, Phase};
 use crate::{
     HISTORY_KEY, OVERRIDES_KEY, Overrides, Quiet, TEAM_NAME_MAX, announce, announced, apply_warmup_names, check_start, choose_side, coach, config, done, echo,
-    end_match_mode, fail, game, is_admin, load_state, match_scores, pause_kind_name, roster, save_state, series, set_match_open, show_info, start_match,
+    end_match_mode, fail, game, is_admin, load_state, match_scores, pause_kind_name, roster, save_state, screens, series, set_match_open, show_info, start_match,
     stop_running_match, team_index_of, veto,
 };
 
@@ -622,6 +622,7 @@ fn matchstatus(ctx: &mut Ctx) -> View {
     if let Some(line) = veto::status_line(ctx, p) {
         v = v.row(Row::new(t("ui_info_series", &[])).subtitle(strip(&line)).image(Image::icon("trophy")).open(Link::new("", "seriesstatus", &[])));
     }
+    v = screens::status(ctx, v, &s, &c, admin);
     match s.phase {
         Phase::Warmup => {
             let r = roster(ctx, &s);
@@ -706,6 +707,7 @@ fn lastmatch(ctx: &mut Ctx, #[param(title = "How many", default = "5", min = 1, 
         }
         row
     }))
+    .table(screens::history(ctx, history.iter().take(count.clamp(1, 20) as usize)))
 }
 
 /// The match settings (admins change them with `!matchset`).

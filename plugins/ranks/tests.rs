@@ -519,3 +519,57 @@ fn unreadable_records_are_never_saved_over() {
     assert_eq!(old("i:global".into()).as_deref(), Some("old leaderboard"));
     assert_eq!(saved(&t, b).map(|s| (s.kills, s.deaths)), Some((1, 1)));
 }
+
+/// The pages as windows show them: the rank and the way to the next one, the
+/// ladder, and the top list as a table.
+#[test]
+fn windows() {
+    let t = TestServer::start();
+    let a = t.player("Alice");
+    let players: Vec<Player> = (0..12).map(|i| t.player(&format!("Player {i}"))).collect();
+    let put = |p: Player, name: &str, points: i64, kills: u32| {
+        let s = Stats { name: name.into(), points, kills, deaths: 90, headshots: kills * 2 / 5, assists: 31, mvps: 12, rounds_won: 64, rounds_lost: 51, bomb_plants: 9, bomb_defuses: 4, ..Default::default() };
+        t.run(|ctx| crate::stats::put_records(ctx, "global", vec![(p.steamid(), s.clone())]));
+    };
+    put(a, "Alice", 1440, 143);
+    for (p, i) in players.iter().zip(0i64..) {
+        put(*p, &format!("Player {i}"), 2300 - 90 * i, 200 - 7 * i as u32);
+    }
+    let page = t.view_window("ranks-1-mine", &t.action(a, "ranks", &[]));
+    let texts = |w: &csrs::testing::WindowSpec| w.blocks.iter().flat_map(|r| &r.blocks).map(|b| b.title.clone()).collect::<Vec<_>>();
+    assert_eq!(page.blocks[0].blocks[0].image, "r-7", "Gold Nova I's emblem");
+    let bar = &page.blocks[1].blocks[0];
+    assert_eq!((bar.title.as_str(), bar.badge.as_str(), bar.percent), ("Next: Gold Nova II", "60 points to go", 40.0));
+    let ladder = &page.blocks[2].blocks;
+    assert_eq!(ladder.iter().map(|b| b.active).collect::<Vec<_>>(), [false, false, true, false, false, false]);
+    assert_eq!(page.blocks.len(), 10, "the page and the five best fit in one window");
+
+    let top = t.view_window("ranks-2-top", &t.action(a, "top", &[]));
+    assert_eq!((texts(&top)[6].as_str(), texts(&top)[7].as_str()), ("1", "Player 0"));
+    assert_eq!(top.pager.as_ref().map(|p| p.label.as_str()), Some("1 / 2"));
+    let last = t.action(a, "top", &["2"]).view.unwrap();
+    assert!(last.blocks.iter().flat_map(|r| &r.blocks).any(|b| b.title == "13"), "nobody falls between two pages");
+
+    let stats = t.view_window("ranks-3-player", &t.action(a, "stats", &[&players[0].steamid().to_string()]));
+    assert!(texts(&stats).contains(&"Headshot kills".to_string()));
+
+    let all = t.view_window("ranks-4-all", &t.action(a, "ranklist", &[]));
+    let cards: Vec<_> = all.blocks.iter().flat_map(|r| &r.blocks).collect();
+    assert_eq!((cards.len(), cards.iter().position(|b| b.active)), (18, Some(6)));
+}
+
+/// Kills, not points, are what an unranked player is missing; at the top nothing is.
+#[test]
+fn windows_at_both_ends_of_the_ladder() {
+    let t = TestServer::start();
+    let a = t.player("Alice");
+    set(&t, "min_kills", "10");
+    let put = |points: i64, kills: u32| t.run(|ctx| crate::stats::put_records(ctx, "global", vec![(a.steamid(), Stats { name: "Alice".into(), points, kills, ..Default::default() })]));
+    put(1000, 4);
+    let w = t.view_window("ranks-5-unranked", &t.action(a, "stats", &[]));
+    assert_eq!((w.blocks[1].blocks[0].badge.as_str(), w.blocks[1].blocks[0].percent), ("6 kills to go", 40.0));
+    put(9000, 50);
+    let w = t.view_window("ranks-6-highest", &t.action(a, "stats", &[]));
+    assert_eq!((w.blocks[0].blocks[0].image.as_str(), w.blocks[1].blocks[0].percent), ("r-18", 100.0));
+    assert!(w.blocks[2].blocks[5].active);
+}

@@ -29,7 +29,8 @@ Players choose the next map.
   arena): while one runs, the random maps of a vote are that mode's (the
   pool's first, then others on the server) and the nominate grid shows them
   first. Any map can still be nominated.
-- **Views**: `!nextmap` (the next map and the nominations) and `!timeleft`.
+- **Views**: `!nextmap` (the next map and the nominations, as pictures) and
+  `!timeleft` (gauges of the time and rounds left).
 - **Menu**: one "Vote for a map" tile in Play. It is lit while a vote waits
   for your vote, or when only `tile_lit_missing` more `!rtv` are needed and
   you haven't. It opens a window with rock the vote (with the count), your

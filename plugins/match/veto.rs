@@ -11,7 +11,7 @@ use csrs::Side;
 
 use crate::logic::{self, Phase};
 use crate::series::{self, Format, Progress, Series, SideMode, Stage, Turn, VetoError, VetoKind};
-use crate::{Config, Quiet, announce, announced, coach, config, echo_text, fail, game, is_admin, load_state, numbered_team, other_mode_blocks, pick_team_name, set_match_open};
+use crate::{Config, Quiet, announce, announced, coach, config, echo_text, fail, game, is_admin, load_state, numbered_team, other_mode_blocks, pick_team_name, screens, set_match_open};
 
 const SERIES_KEY: &str = "series";
 
@@ -837,6 +837,12 @@ pub fn captain_teams(ctx: &Ctx) -> Vec<Choice> {
         .collect()
 }
 
+/// "Captains: team 1 Ana, team 2 Bob" ("-" where there is none).
+pub fn captains_text(ctx: &Ctx, ser: &Series) -> String {
+    let name = |c: usize| ser.captains[c].and_then(|k| player_by_key(ctx, k).map(|x| x.name())).unwrap_or_else(|| "-".into());
+    csrs::colors::strip(&ctx.tr("series_captains", &[("c1", &name(0)), ("c2", &name(1))]))
+}
+
 /// `seriesstatus`: format, teams, maps (with pictures), captains, veto log and turn.
 pub fn status_view(ctx: &Ctx) -> View {
     let p = ctx.caller().player();
@@ -847,6 +853,7 @@ pub fn status_view(ctx: &Ctx) -> View {
         return v;
     }
     let w = ser.wins();
+    v = screens::series(ctx, v, &ser);
     v = v.row(
         Row::new(format!("{} {} - {} {}", ser.teams[0], w[0], w[1], ser.teams[1]))
             .subtitle(t("view_series_sub", &[("format", ser.format.name()), ("stage", &t(&format!("series_stage_{}", ser.stage.name()), &[]))]))
@@ -872,10 +879,7 @@ pub fn status_view(ctx: &Ctx) -> View {
         v = v.row(row);
     }
     if ser.stage == Stage::Veto || ser.stage == Stage::Setup {
-        let captains: Vec<String> = (0..2)
-            .map(|c| ser.captains[c].and_then(|k| player_by_key(ctx, k).map(|x| x.name())).unwrap_or_else(|| "-".into()))
-            .collect();
-        let mut row = Row::new(t("series_captains", &[("c1", &captains[0]), ("c2", &captains[1])])).image(csrs::ui::Image::icon("pro_player"));
+        let mut row = Row::new(captains_text(ctx, &ser)).image(csrs::ui::Image::icon("pro_player"));
         if is_admin(ctx.caller()) {
             row = row.link(Link::new(t("view_set_captain", &[]), "seriescaptain", &[]));
         }

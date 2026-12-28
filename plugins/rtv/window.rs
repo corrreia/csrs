@@ -6,8 +6,9 @@
 //! (`ui::run_action` in the kit, `action::run_action` from chat menus), so the
 //! actions' own permission checks apply.
 
+use csrs::action::View;
 use csrs::prelude::*;
-use csrs::ui::{self, Accent, Row, Tile, Width, Window, act};
+use csrs::ui::{self, Accent, Block, Row, Tile, Width, Window, act};
 
 use csrs::maps::Map;
 
@@ -109,6 +110,35 @@ pub fn clock_text(ctx: &Ctx, reader: Option<Player>) -> String {
         return ctx.t(reader, "time_no_limit", &[]);
     }
     parts.join(" · ")
+}
+
+/// The next map as a big picture when it is known, and the nominated ones under it.
+pub fn next_page(ctx: &Ctx, mut v: View, reader: Option<Player>, st: &flow::MapState) -> View {
+    if let Some(id) = st.next.as_ref().map(|n| &n.id).or(st.pending.as_ref()) {
+        v = v.blocks("", [Block::spacer(), Block::tile(next_text(ctx, reader)).picture(Map::new(id).image()).class("w-1/2 h-52 text-2xl"), Block::spacer()]);
+    }
+    if st.noms.is_empty() {
+        return v;
+    }
+    let noms = st.noms.iter().map(|n| Block::tile(n.title.clone()).picture(Map::new(&n.id).image()).subtitle(ctx.t(reader, "view_nominated_by", &[("name", &n.name)])));
+    v.blocks("mt-3", [Block::heading(ctx.t(reader, "view_nominated", &[]))]).cards("gap-3 mt-1", 3, noms)
+}
+
+/// Gauges of what is left of the map: time, rounds, or both.
+pub fn clock_page(ctx: &Ctx, v: View, reader: Option<Player>) -> View {
+    let c = flow::clock(ctx, &flow::state(ctx));
+    if c.warmup {
+        return v;
+    }
+    let share = |left: f32, limit: &str, unit: f32| (left * 100.0 / (ctx.convar_as::<f32>(limit).unwrap_or(0.0) * unit).max(1.0)).clamp(0.0, 100.0);
+    let mut dials = Vec::new();
+    if let Some(t) = c.time_left {
+        dials.push(Block::dial(logic::fmt_clock(t), ctx.t(reader, "view_dial_time", &[]), share(t, "mp_timelimit", 60.0)));
+    }
+    if let Some(r) = c.rounds_left {
+        dials.push(Block::dial(r.to_string(), ctx.t(reader, "view_dial_rounds", &[]), share(r as f32, "mp_maxrounds", 1.0)));
+    }
+    if dials.is_empty() { v } else { v.blocks("gap-4 mt-3", dials) }
 }
 
 /// A chat menu choice: runs the action as the player.

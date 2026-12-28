@@ -118,6 +118,7 @@
     "custom": "c-",
     "team": "f-",
     "video": "v-",
+    "rank": "r-",
     "fit": "@fit"
   },
   "weapon_pictures": [
@@ -229,5 +230,6 @@
     "digital_glitch",
     "bonus",
     "premier_loop"
-  ]
+  ],
+  "rank_pictures": 18
 }

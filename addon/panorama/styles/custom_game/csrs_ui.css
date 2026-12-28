@@ -55,10 +55,11 @@
 	visibility: collapse;
 }
 
-/* The open chat's history grows up the left edge into the side panel and the
-   vote card: they fade while the player types. The window stays: a form can be
+/* The open chat's history grows up the left edge into the side panel, the vote
+   card and an overlay in the middle of that edge: they fade while the player types. The window stays: a form can be
    waiting for a value typed in chat. */
 .HUD_CHAT_VISIBLE .ui-info.on,
+.HUD_CHAT_VISIBLE .ui-ov.ov-l.on,
 .HUD_CHAT_VISIBLE .ui-vote.on
 {
 	opacity: 0.3;
@@ -790,6 +791,7 @@
 {
 	visibility: collapse;
 }
+.ui-root.winopen .ui-ov.ov-l.on { opacity: 0; }
 .ui-info.pos-right { horizontal-align: right; margin-right: 20px; }
 
 .ui-info-title

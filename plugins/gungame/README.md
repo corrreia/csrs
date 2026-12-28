@@ -36,8 +36,12 @@ or the golden knife in the Arms Race ladder) wins.
   "don't change" wins or nobody votes, a new game starts on this map right
   away (or after `map_vote_wait_secs` if rtv never answers). Without rtv (or
   with `end_action = "restart"`), a new game starts after `end_delay_secs`.
-- **Info panel** (UI kit): your level, your weapon, how many kills you need
-  for the next level, and the current leader.
+- **Level panel** (UI kit), at the left edge while you play: your weapon and
+  the next one as pictures, how far up the ladder you are, the kills to go
+  and the current leader.
+- **Standings** (`!top`): your weapon, the ones around it on the ladder, and
+  everyone's level in a table. **All the weapons** (`!ggweapons`): the whole
+  ladder as pictures, with who is on each weapon.
 
 ## Game mode
 
@@ -72,9 +76,10 @@ GunGame follows the csrs game-mode convention (`csrs::modes`):
 | `!level` (`!gglevel`) | `gungame.use` (everyone) | your level, weapon and kills to go |
 | `!leader` (`!ggleader`) | `gungame.use` | who leads, on which level and weapon |
 | `!top` (`!ggtop`, view) | `gungame.use` | the standings |
+| `!ggweapons` (view) | `gungame.use` | every weapon of the ladder and who is on it |
 
 Every action is also available as `cr_<name>` in the console, as a form in the
-UI and as `POST /api/gungame/<name>` (`GET` for the view). `!level`,
+UI and as `POST /api/gungame/<name>` (`GET` for the views). `!level`,
 `!leader` and `!top` are names other plugins may have too: while GunGame
 runs, they are GunGame's; the `gg` names always are.
 
@@ -121,7 +126,7 @@ variable `crs_gungame_<name>`, so you can set it in `server.cfg`.
 | `end_delay_secs` | 8 | seconds from the win to the vote or restart |
 | `map_vote_wait_secs` | 40 | longest wait for the vote; if the map didn't change by then, a new game starts |
 | `keep_on_map_change` | true | GunGame stays on after a map change |
-| `ui_enabled` | true | info panel and banners |
+| `ui_enabled` | true | level panel and banners |
 
 ## Files
 

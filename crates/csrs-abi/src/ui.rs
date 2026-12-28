@@ -143,6 +143,8 @@ pub const PICTURE_CUSTOM: &str = "c-";
 /// A side's emblem (`f-t`, `f-ct`).
 pub const PICTURE_TEAM: &str = "f-";
 pub const PICTURE_VIDEO: &str = "v-";
+/// One of the game's competitive rank emblems (`r-1`..`r-18`, [`RANK_PICTURES`]).
+pub const PICTURE_RANK: &str = "r-";
 /// After a weapon's picture: a finish on it (`w-ak47+282m`, see [`skin_mark`]).
 pub const PICTURE_SKIN: char = '+';
 /// After a picture's name: shown whole above a tile's caption instead of filling the tile.
@@ -167,6 +169,8 @@ pub const MAP_PICTURES: [&str; 23] = [
 ];
 /// The map picture for a map without one.
 pub const MAP_PICTURE_PLACEHOLDER: &str = "random";
+/// The rank emblems the game has, lowest first: 1 is Silver I, 18 Global Elite.
+pub const RANK_PICTURES: usize = 18;
 /// The game's own looping videos (`v-<name>`, `panorama/videos/<name>.webm`):
 /// the only videos the HUD can play.
 pub const GAME_VIDEOS: [&str; 10] = ["linemap", "speed_lines", "blue", "red", "purple", "pink_ct", "pink_t", "digital_glitch", "bonus", "premier_loop"];
@@ -640,6 +644,7 @@ mod vocab_file {
         custom: &'static str,
         team: &'static str,
         video: &'static str,
+        rank: &'static str,
         fit: &'static str,
     }
 
@@ -668,6 +673,7 @@ mod vocab_file {
         map_pictures: &'static [&'static str],
         map_picture_placeholder: &'static str,
         game_videos: &'static [&'static str],
+        rank_pictures: usize,
     }
 
     const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../addon/vocab.json");
@@ -713,12 +719,13 @@ mod vocab_file {
             bar_steps: BAR_STEPS,
             tile_cards: TILE_CARDS,
             grid_duo: GRID_DUO,
-            pictures: Pictures { weapon: PICTURE_WEAPON, map: PICTURE_MAP, icon: PICTURE_ICON, custom: PICTURE_CUSTOM, team: PICTURE_TEAM, video: PICTURE_VIDEO, fit: PICTURE_FIT },
+            pictures: Pictures { weapon: PICTURE_WEAPON, map: PICTURE_MAP, icon: PICTURE_ICON, custom: PICTURE_CUSTOM, team: PICTURE_TEAM, video: PICTURE_VIDEO, rank: PICTURE_RANK, fit: PICTURE_FIT },
             weapon_pictures: &WEAPON_PICTURES,
             glove_pictures: &GLOVE_PICTURES,
             map_pictures: &MAP_PICTURES,
             map_picture_placeholder: MAP_PICTURE_PLACEHOLDER,
             game_videos: &GAME_VIDEOS,
+            rank_pictures: RANK_PICTURES,
         }
     }
 

@@ -9,8 +9,8 @@ use csrs::prelude::*;
 use csrs::schema::MoveType_t;
 use csrs::pawns::{self, Spot};
 use csrs::timer::records::{self, Time};
-use csrs::timer::{Aabb, Track, ZoneKind, course};
-use csrs::ui::Tone;
+use csrs::timer::{Aabb, Track, ZoneKind, course, format};
+use csrs::ui::{Column, Line, Table, Tone, run_action};
 
 use crate::config;
 use crate::game::{self, RunKind, time};
@@ -253,6 +253,11 @@ fn record_line(ctx: &Ctx, r: &Time) -> String {
     format!("{} · {tps}", time(r.ms))
 }
 
+/// How far a time is behind the record ("" for the record itself).
+fn gap(ms: u64, record: u64) -> String {
+    if ms > record { format::diff(ms, record, 2) } else { String::new() }
+}
+
 /// Your personal bests on this map.
 #[view(group = "records", permission = "kz.use", image = "i-xp_rank", order = 10, aliases = "kzpb")]
 fn pb(ctx: &mut Ctx, #[param(title = "Player", desc = "SteamID or online player (default: you)")] player: Option<SteamId>) -> View {
@@ -260,16 +265,21 @@ fn pb(ctx: &mut Ctx, #[param(title = "Player", desc = "SteamID or online player 
     let store = ctx.store();
     let steamid = player.map(|s| s.0).or_else(|| ctx.caller().player().map(|p| p.steamid())).unwrap_or(0);
     let mut v = View::new(ctx.tr("view_pb_title", &[("map", &map)]));
+    let mut lines = Vec::new();
     for id in records::boards(&store, &map) {
         let Some(kind) = RunKind::parse(&id.style) else { continue };
-        let (rank, total, r) = match game::course(ctx, |w| {
+        let (rank, total, best, r) = match game::course(ctx, |w| {
             let b = w.records.board(&store, id.track, &id.style);
-            b.pb(steamid).map(|(rank, r)| (rank, b.times.len(), r.clone()))
+            b.pb(steamid).map(|(rank, r)| (rank, b.times.len(), b.times[0].ms, r.clone()))
         }) {
             Some(x) => x,
             None => continue,
         };
         let title = format!("{} · {}", course_name(ctx, ctx.caller().player(), id.track), kind.label());
+        lines.push(
+            Line::new([title.clone(), time(r.ms), r.teleports.to_string(), format!("#{rank}/{total}"), gap(r.ms, best)])
+                .on_click(run_action("top", &[kind.key(), &id.track.course().to_string()])),
+        );
         let rank_s = ctx.tr("ui_rank", &[("rank", &rank.to_string()), ("total", &total.to_string())]);
         v = v.row(
             Row::new(title)
@@ -283,7 +293,9 @@ fn pb(ctx: &mut Ctx, #[param(title = "Player", desc = "SteamID or online player 
                 .link(Link::new(ctx.tr("ui_l_top", &[]), "top", &[kind.key(), &id.track.course().to_string()])),
         );
     }
-    v.empty(ctx.tr("view_pb_none", &[]))
+    let wide = |key: &str| Column::number(ctx.tr(key, &[])).width("w-1/6");
+    let columns = [Column::text(ctx.tr("view_col_course", &[])), wide("view_col_time"), Column::number(ctx.tr("view_col_tps", &[])), Column::number(ctx.tr("view_col_place", &[])), wide("view_col_gap")];
+    v.empty(ctx.tr("view_pb_none", &[])).table(Table::new(columns).lines(lines))
 }
 
 /// The fastest times on this map.
@@ -298,14 +310,30 @@ fn top(
     let track = Track::from_course(course);
     let map = ctx.map_name();
     let store = ctx.store();
-    let per = config::get(ctx).top_rows.clamp(1, 50) as usize;
+    // What the switches choose from: the courses with times (and this one), PRO and TP.
+    let mut courses: Vec<Track> = records::boards(&store, &map).into_iter().map(|b| b.track).chain([track]).collect();
+    courses.sort();
+    courses.dedup();
+    let mut per = config::get(ctx).top_rows.clamp(1, 50) as usize;
+    if csrs::action::surface() == "ui" {
+        // A page of the list is a page of the window: room for the switches.
+        let switches = 1 + if courses.len() > 1 { courses.len().div_ceil(csrs::ui::BLOCK_COLS) } else { 0 };
+        per = per.min(Table::LINES.saturating_sub(switches).max(1));
+    }
     let course_s = course_name(ctx, ctx.caller().player(), track);
     let mut v = View::new(ctx.tr("view_top_title", &[("map", &map), ("course", &course_s), ("kind", kind.label())]));
     let times = game::course(ctx, |w| w.records.board(&store, track, kind.key()).times.clone());
     let (rows, page_i, pages) = csrs::ui::page(&times, page.saturating_sub(1) as usize, per);
     let me = ctx.caller().player().map(|p| p.steamid());
+    let best = times.first().map_or(0, |r| r.ms);
+    let mut lines = Vec::new();
     for (i, r) in rows.iter().enumerate() {
         let rank = page_i * per + i + 1;
+        let mut cells = vec![r.name.clone(), time(r.ms), gap(r.ms, best)];
+        if kind == RunKind::Tp {
+            cells.push(r.teleports.to_string());
+        }
+        lines.push(Line::new(cells).place(rank).me(Some(r.steamid) == me));
         let row = Row::new(format!("#{rank} {}", r.name))
             .subtitle(record_line(ctx, r))
             .tone(if Some(r.steamid) == me { Tone::Good } else if rank == 1 { Tone::Info } else { Tone::Muted })
@@ -316,9 +344,22 @@ fn top(
         v = v.row(row);
     }
     if pages > 1 {
-        v = v.text(ctx.tr("view_page", &[("page", &(page_i + 1).to_string()), ("pages", &pages.to_string())]));
+        // The window has arrows instead.
+        if csrs::action::surface() != "ui" {
+            v = v.text(ctx.tr("view_page", &[("page", &(page_i + 1).to_string()), ("pages", &pages.to_string())]));
+        }
     }
+    let wide = |key: &str| Column::number(ctx.tr(key, &[])).width("w-1/5");
+    let mut columns = vec![Column::place(), Column::text(ctx.tr("view_col_player", &[])), wide("view_col_time"), wide("view_col_gap")];
+    if kind == RunKind::Tp {
+        columns.push(Column::number(ctx.tr("view_col_tps", &[])));
+    }
+    let course = track.course().to_string();
     v.empty(ctx.tr("view_top_none", &[]))
+        .chips(courses.iter().map(|c| (course_name(ctx, ctx.caller().player(), *c), *c == track, run_action("top", &[kind.key(), &c.course().to_string()]))))
+        .chips(RunKind::ALL.into_iter().map(|k| (k.label().to_string(), k == kind, run_action("top", &[k.key(), &course]))))
+        .table(Table::new(columns).lines(lines))
+        .paged(page_i + 1, pages, |n| Link::new("", "top", &[kind.key(), &course, &n.to_string()]))
 }
 
 /// Remove a player's times on this map (all courses and boards).
