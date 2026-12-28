@@ -32,7 +32,10 @@ makes a new one.
 `bombmode::equip`) and warns about undeclared ones; the list is the SDK's own
 (`crates/csrs/src/gated.rs`, next to the functions it names; every function
 the server refuses has a row). Test code (`#[cfg(test)]`) isn't read. It reads
-text, so a line can opt out with a `// csrs-check: ignore` comment. `csrs build` says which
+text, so a line can opt out with a `// csrs-check: ignore` comment. It also
+points at every line with `unsafe`: a mistake there can take the server down,
+and most plugins need none (`entity.cast::<CBeam>()` checks the class for you).
+`csrs build` says which
 glibc the library needs (a server with an older one can't load it).
 
 ### Unit tests against a fake server (`csrs::testing`)

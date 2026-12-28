@@ -116,7 +116,8 @@ fn recent(history: &[Crash], now: u64, within: Duration) -> impl Iterator<Item =
 }
 
 /// Applies the rules to the history (the newest crash is last).
-pub fn decide(rules: &Rules, history: &[Crash], now: u64, upgraded_at: Option<u64>) -> Decision {
+/// `plugin_changed`: when the code of the plugin it names last changed.
+pub fn decide(rules: &Rules, history: &[Crash], now: u64, upgraded_at: Option<u64>, plugin_changed: Option<u64>) -> Decision {
     let mut d = Decision::default();
     let Some(last) = history.last() else { return d };
     let q = &rules.quarantine;
@@ -124,8 +125,9 @@ pub fn decide(rules: &Rules, history: &[Crash], now: u64, upgraded_at: Option<u6
         let within = duration(&q.within).unwrap_or(Duration::MAX);
         let window: Vec<&Crash> = recent(history, now, within).collect();
         let last_n = &window[window.len().saturating_sub(q.of_last.max(1) as usize)..];
+        let new = duration(&q.new_for).zip(plugin_changed).is_some_and(|(new_for, at)| at.saturating_add(new_for.as_secs()) >= last.time);
         let same = last_n.iter().filter(|c| c.plugin == last.plugin).count() as u32;
-        if same >= q.crashes.max(1) {
+        if new || same >= q.crashes.max(1) {
             d.quarantine = Some(last.plugin.clone());
             return d;
         }
@@ -217,32 +219,48 @@ mod tests {
     fn quarantine_after_two_of_three() {
         let r = Rules::default();
         let now = 10_000;
-        assert_eq!(decide(&r, &[c(now - 60, "match")], now, None), Decision::default());
-        let d = decide(&r, &[c(now - 600, "match"), c(now - 60, "match")], now, None);
+        assert_eq!(decide(&r, &[c(now - 60, "match")], now, None, None), Decision::default());
+        let d = decide(&r, &[c(now - 600, "match"), c(now - 60, "match")], now, None, None);
         assert_eq!(d.quarantine.as_deref(), Some("match"));
         // An hour apart: not the same incident.
-        assert_eq!(decide(&r, &[c(now - 7200, "match"), c(now - 60, "match")], now, None).quarantine, None);
+        assert_eq!(decide(&r, &[c(now - 7200, "match"), c(now - 60, "match")], now, None, None).quarantine, None);
         // Disabled.
         let mut off = Rules::default();
         off.quarantine.enabled = false;
-        assert_eq!(decide(&off, &[c(now - 600, "match"), c(now - 60, "match")], now, None).quarantine, None);
+        assert_eq!(decide(&off, &[c(now - 600, "match"), c(now - 60, "match")], now, None, None).quarantine, None);
+    }
+
+    #[test]
+    fn a_new_plugin_goes_at_its_first_crash() {
+        let r = Rules::default();
+        let now = 1_000_000;
+        let one = [c(now - 60, "shop")];
+        assert_eq!(decide(&r, &one, now, None, Some(now - 3600)).quarantine.as_deref(), Some("shop"));
+        assert_eq!(decide(&r, &one, now, None, Some(now - 3 * 86_400)), Decision::default(), "it ran for days: a second chance");
+        assert_eq!(decide(&r, &[c(now - 60, "")], now, None, None), Decision::default());
+        let mut same = Rules::default();
+        same.quarantine.new_for = String::new();
+        assert_eq!(decide(&same, &one, now, None, Some(now - 3600)), Decision::default());
+        // A csrs.toml from before the setting has it too.
+        let old: crate::config::QuarantineRule = toml::from_str("enabled = true\ncrashes = 2\nof_last = 3\nwithin = \"1h\"").unwrap();
+        assert_eq!(old.new_for, "1d");
     }
 
     #[test]
     fn rollback_then_safe_mode_then_vanilla() {
         let r = Rules::default();
         let now = 10_000;
-        assert!(decide(&r, &[c(now - 10, "")], now, Some(now - 300)).rollback);
-        assert!(!decide(&r, &[c(now - 10, "")], now, Some(now - 7200)).rollback, "the upgrade was long ago");
+        assert!(decide(&r, &[c(now - 10, "")], now, Some(now - 300), None).rollback);
+        assert!(!decide(&r, &[c(now - 10, "")], now, Some(now - 7200), None).rollback, "the upgrade was long ago");
         let three = [c(now - 300, ""), c(now - 200, ""), c(now - 100, "")];
-        assert!(decide(&r, &three, now, None).safe_mode);
+        assert!(decide(&r, &three, now, None, None).safe_mode);
         let mut safe = three.to_vec();
         safe.push(Crash { safe_mode: true, ..c(now - 50, "") });
         safe.push(Crash { safe_mode: true, ..c(now - 10, "") });
-        let d = decide(&r, &safe, now, None);
+        let d = decide(&r, &safe, now, None, None);
         assert!(d.vanilla && !d.safe_mode, "{d:?}");
         let no_vanilla = Rules { vanilla_fallback: false, ..Rules::default() };
-        assert!(decide(&no_vanilla, &safe, now, None).safe_mode);
+        assert!(decide(&no_vanilla, &safe, now, None, None).safe_mode);
     }
 
     /// The process that was running when csrs was installed still runs the old
@@ -252,11 +270,11 @@ mod tests {
         let r = Rules::default();
         let now = 10_000;
         let started_before = Crash { uptime: 7200, ..c(now - 10, "") };
-        assert_eq!(decide(&r, &[started_before], now, Some(now - 300)), Decision::default());
+        assert_eq!(decide(&r, &[started_before], now, Some(now - 300), None), Decision::default());
         let started_after = Crash { uptime: 200, ..c(now - 10, "") };
-        assert!(decide(&r, &[started_after], now, Some(now - 300)).rollback);
+        assert!(decide(&r, &[started_after], now, Some(now - 300), None).rollback);
         let started_at_the_install = Crash { uptime: 290, ..c(now - 10, "") };
-        assert!(decide(&r, &[started_at_the_install], now, Some(now - 300)).rollback);
+        assert!(decide(&r, &[started_at_the_install], now, Some(now - 300), None).rollback);
     }
 
     #[test]

@@ -192,3 +192,15 @@ fn entities_live_until_the_frame_or_the_map_ends() {
     t.spawn(ana, Side::Ct);
     assert!(ana.is_alive());
 }
+
+#[test]
+fn a_cast_asks_what_the_entity_is() {
+    use crate::schema::{CBaseEntity, CBeam, CCSPlayerController, CCSPlayerPawn};
+    let t = TestServer::start();
+    let ana = t.player("Ana");
+    t.spawn(ana, Side::Ct);
+    let body: Entity = *ana.pawn().unwrap();
+    assert!(body.cast::<CCSPlayerPawn>().is_some() && body.cast::<CBaseEntity>().is_some());
+    assert!(body.cast::<CBeam>().is_none() && body.cast::<CCSPlayerController>().is_none());
+    assert!(t.entity("env_beam").cast::<CBeam>().is_some());
+}

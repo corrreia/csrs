@@ -2,7 +2,13 @@
 //!
 //! Entity values wrap engine pointers and are only valid during the current
 //! handler call. To remember an entity across calls, store its `handle()` or
-//! a [`crate::Player`] (slot) instead.
+//! a [`crate::Player`] (slot) instead. The compiler refuses to keep one in a
+//! static or to save it, so a removed entity can't come back to bite later (the
+//! game deletes them between frames, not during a handler):
+//!
+//! ```compile_fail,E0277
+//! static LAST: std::sync::Mutex<Option<csrs::Entity>> = std::sync::Mutex::new(None);
+//! ```
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -193,6 +199,15 @@ impl Entity {
     }
     pub fn classname(&self) -> String {
         private::read_string(|sink, ud| unsafe { (host().entity_classname)(self.as_ptr(), sink, ud) })
+    }
+
+    /// This entity as one of the game's classes (`csrs::schema`), or `None` if it is
+    /// another kind: `e.cast::<CBeam>()`. The game is asked, so there is nothing to
+    /// promise with `unsafe`; to go over the same entities every tick, keep the
+    /// result while the handler runs instead of asking again.
+    pub fn cast<T: crate::schema::EntityClass>(&self) -> Option<T> {
+        // SAFETY: just checked to be a `T` or derived from it.
+        unsafe { (host().entity_is)(self.as_ptr(), Str::new(T::CLASS_NAME)).then(|| T::from_entity(*self)) }
     }
 
     /// Reads a schema field. `T` must match the field's layout.

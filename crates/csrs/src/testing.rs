@@ -1749,6 +1749,7 @@ static TEST_API: HostApi = HostApi {
     chat_trigger: t_chat_trigger,
     emit_signal: t_emit_signal,
     store_scan: t_store_scan,
+    entity_is: world::t_entity_is,
 };
 
 // --- capabilities -------------------------------------------------------------

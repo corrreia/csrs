@@ -80,6 +80,24 @@ pub(super) unsafe extern "C" fn t_schema_class_size(class: Str) -> i32 {
     layout().get(unsafe { class.as_str() }).map_or(-1, |c| c.size as i32)
 }
 
+/// What a fake entity is by its name. `None`: the layout doesn't say.
+fn class_named(classname: &str) -> Option<&'static str> {
+    match classname {
+        PLAYER => Some("CCSPlayerPawn"),
+        CONTROLLER => Some("CCSPlayerController"),
+        _ if classname.starts_with("weapon_") => Some("CCSWeaponBase"),
+        _ => None,
+    }
+}
+
+/// An entity whose class the layout doesn't tell is whatever the plugin asks for.
+pub(super) unsafe extern "C" fn t_entity_is(e: *mut c_void, class: Str) -> bool {
+    let class = unsafe { class.as_str() };
+    let Some(name) = with(|s| s.world.thing(e).map(|t| t.classname.clone())) else { return false };
+    let is = |a: &str, b: &str| layout().get(b).is_some_and(|b| lineage(a).any(|c| std::ptr::eq(c, b)));
+    class_named(&name).is_none_or(|known| is(known, class) || (name.starts_with("weapon_") && is(class, known)))
+}
+
 // --- memory -----------------------------------------------------------------
 
 /// Zeroed memory that stays where it is, starting with the fake vtable.
@@ -166,11 +184,7 @@ impl World {
         thing.block.point(offset("CBaseEntity", "m_CBodyComponent"), &body);
         thing.parts.extend([body, node]);
         // The components players have: their money, weapons, movement...
-        let class = match classname {
-            PLAYER => "CCSPlayerPawn",
-            CONTROLLER => "CCSPlayerController",
-            _ => "",
-        };
+        let class = class_named(classname).unwrap_or_default();
         for (_, at) in lineage(class).flat_map(|c| &c.fields).filter(|(name, _)| name.starts_with("m_p") && name.ends_with("Services")) {
             let part = Block::new(0);
             thing.block.point(*at, &part);

@@ -84,6 +84,8 @@ const char *shim_entity_classname(void *entity);
 void *shim_entity_iter(void *cursor, void **out_entity);
 bool shim_schema_field(const char *class_name, const char *field, int32_t *out_offset);
 // Size in bytes of a schema class, -1 if unknown.
+// Is this entity's C++ class `class_name`, or derived from it?
+bool shim_entity_is(void *entity, const char *class_name);
 int shim_schema_class_size(const char *class_name);
 void shim_state_changed(void *entity, int32_t field_offset, int vfunc_index);
 

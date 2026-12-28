@@ -43,6 +43,7 @@ unsafe extern "C" {
     pub fn shim_entity_classname(entity: *mut c_void) -> *const c_char;
     pub fn shim_entity_iter(cursor: *mut c_void, out_entity: *mut *mut c_void) -> *mut c_void;
     pub fn shim_schema_field(class_name: *const c_char, field: *const c_char, out_offset: *mut i32) -> bool;
+    pub fn shim_entity_is(entity: *mut c_void, class_name: *const c_char) -> bool;
     pub fn shim_schema_class_size(class_name: *const c_char) -> i32;
     pub fn shim_state_changed(entity: *mut c_void, field_offset: i32, vfunc_index: i32);
 

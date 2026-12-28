@@ -160,6 +160,14 @@ pub struct QuarantineRule {
     /// Look at this many of the last crashes.
     pub of_last: u32,
     pub within: String,
+    /// A plugin installed or changed this recently is quarantined at its first
+    /// crash ("" = like the others).
+    #[serde(default = "a_day")]
+    pub new_for: String,
+}
+
+fn a_day() -> String {
+    "1d".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -193,7 +201,7 @@ pub struct Crashes {
 impl Default for Crashes {
     fn default() -> Self {
         Crashes {
-            quarantine: QuarantineRule { enabled: true, crashes: 2, of_last: 3, within: "1h".into() },
+            quarantine: QuarantineRule { enabled: true, crashes: 2, of_last: 3, within: "1h".into(), new_for: a_day() },
             rollback_after_upgrade: "1h".into(),
             safe_mode: SafeModeRule { enabled: true, crashes: 3, within: "10m".into(), of_last: None },
             vanilla_fallback: true,
@@ -648,6 +656,7 @@ impl Config {
             d("watchdog.backoff", b);
         }
         d("crashes.quarantine.within", &self.crashes.quarantine.within);
+        d("crashes.quarantine.new_for", &self.crashes.quarantine.new_for);
         d("crashes.safe_mode.within", &self.crashes.safe_mode.within);
         d("crashes.rollback_after_upgrade", &self.crashes.rollback_after_upgrade);
         d("crashes.reset_after", &self.crashes.reset_after);

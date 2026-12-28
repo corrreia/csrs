@@ -278,6 +278,14 @@ fn check_plugin(p: Plugin, a: &Args) -> Result<(), String> {
     if m.declared {
         println!("  capabilities: {}", if m.capabilities.is_empty() { "none".into() } else { m.capabilities.join(", ") });
     }
+    // A mistake in these can take the whole server down; the compiler has no say.
+    let raw = scan::unsafe_code(&p.path, p.kind);
+    for (file, line, code) in &raw {
+        println!("  unsafe: {}:{line}: {code}", file.strip_prefix(&p.path).ok().filter(|f| !f.as_os_str().is_empty()).unwrap_or(file).display());
+    }
+    if raw.iter().any(|(_, _, code)| code.contains("::from_entity(")) {
+        println!("  note: `entity.cast::<CBeam>()` checks the class and needs no unsafe");
+    }
     let (manifest, _) = prepare(&p, a, &Options { testing: true, ..Options::default() })?;
     let mut check = cargo("check", &manifest);
     check.args(["--all-targets", "--message-format=short"]);

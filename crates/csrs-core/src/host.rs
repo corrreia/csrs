@@ -648,6 +648,11 @@ unsafe extern "C" fn h_voice_set_muted(slot: i32, muted: bool) {
     unsafe { ffi::shim_voice_set_muted(slot, muted) }
 }
 
+unsafe extern "C" fn h_entity_is(entity: *mut c_void, class: Str) -> bool {
+    let c = ffi::cstring(unsafe { s(class) });
+    unsafe { ffi::shim_entity_is(entity, c.as_ptr()) }
+}
+
 unsafe extern "C" fn h_schema_class_size(class: Str) -> i32 {
     let c = ffi::cstring(unsafe { s(class) });
     unsafe { ffi::shim_schema_class_size(c.as_ptr()) }
@@ -1131,6 +1136,7 @@ pub static HOST_API: HostApi = HostApi {
     chat_trigger: h_chat_trigger,
     emit_signal: h_emit_signal,
     store_scan: h_store_scan,
+    entity_is: h_entity_is,
 };
 
 #[cfg(test)]

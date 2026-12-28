@@ -145,6 +145,33 @@ pub fn rust_files(path: &Path, kind: SourceKind) -> Vec<PathBuf> {
     }
 }
 
+/// When the plugin's code last changed here (unix time): the newest of its
+/// build inputs, by inode change time, since a copy often keeps the date the
+/// file had where it came from.
+pub fn changed_at(path: &Path, kind: SourceKind) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    fn newest(dir: &Path, top: bool) -> Option<i64> {
+        let entries = std::fs::read_dir(dir).ok()?.flatten();
+        entries
+            .filter_map(|e| {
+                let name = e.file_name();
+                let name = name.to_str()?;
+                let meta = e.path().metadata().ok()?;
+                match meta.is_dir() {
+                    true if is_source_dir(name, top) => newest(&e.path(), false),
+                    false if is_build_input(name, top) => Some(meta.ctime()),
+                    _ => None,
+                }
+            })
+            .max()
+    }
+    let at = match kind {
+        SourceKind::Folder | SourceKind::FolderSo => newest(path, true),
+        SourceKind::SingleFile | SourceKind::So => path.metadata().ok().map(|m| m.ctime()),
+    };
+    at.and_then(|t| u64::try_from(t).ok())
+}
+
 /// Does a built folder plugin carry this file or folder of its sources
 /// (`lang/`, `cfg/`, `gamedata.json`, data files its code reads), next to its
 /// library? Not code, not build files, not what the server writes at runtime.
