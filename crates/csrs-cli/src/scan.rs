@@ -213,14 +213,21 @@ pub fn capabilities(path: &Path, kind: SourceKind) -> Vec<(String, String)> {
 }
 
 /// `fade(` in a file with `use csrs::fx::{fade, shake};`, for the pattern `fx::fade(`.
+/// Text too: a `fade` of the plugin's own in the same file, or in a string, counts.
 fn calls_imported(code: &str, pattern: &str) -> bool {
     let Some((module, name)) = pattern.strip_suffix('(').and_then(|p| p.split_once("::")) else { return false };
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let imported = code.split(';').filter_map(|s| s.rsplit_once("use ").map(|(_, u)| u)).any(|u| {
-        u.split_once(&format!("{module}::")).is_some_and(|(_, names)| names.split(|c| !is_word(c)).any(|n| n == name))
-    });
-    let call = format!("{name}(");
-    imported && code.match_indices(&call).any(|(i, _)| !code[..i].ends_with(|c| is_word(c) || c == '.' || c == ':') && !code[..i].ends_with("fn "))
+    let called = |f: &str| {
+        code.match_indices(&format!("{f}(")).any(|(i, _)| !code[..i].ends_with(|c| is_word(c) || c == '.' || c == ':') && !code[..i].ends_with("fn "))
+    };
+    let imports = code.split(';').filter_map(|s| s.rsplit_once("use ").map(|(_, u)| u.trim_start_matches("::"))).filter(|u| u.starts_with("csrs::"));
+    imports.filter_map(|u| u.split_once(&format!("::{module}::"))).any(|(_, names)| {
+        // "fade", or "fade as dim": what it is called here is the last word.
+        names.split(['{', '}', ',']).any(|n| {
+            let words: Vec<&str> = n.split_whitespace().collect();
+            words.first() == Some(&name) && words.last().is_some_and(|here| called(here))
+        })
+    })
 }
 
 #[cfg(test)]
@@ -234,6 +241,9 @@ mod tests {
         assert!(!calls_imported("use csrs::fx::{fade, shake};\nfn a(p: Player) { fade(p, c, 1.0); }", "fx::shake("), "imported, not called");
         assert!(!calls_imported("fn fade(p: Player) {}\nfn a(p: Player) { fade(p); }", "fx::fade("), "their own");
         assert!(!calls_imported("use csrs::fx::fade;\nfn a(s: S) { s.fade(1); }", "fx::fade("));
+        assert!(!calls_imported("mod fx { pub fn fade() {} }\nuse fx::fade;\nfn a() { fade(); }", "fx::fade("), "their own module");
+        let renamed = "use csrs::fx::{text_at as fade};\nfn a() { fade(ctx, pos, \"x\", 1.0); }";
+        assert!(!calls_imported(renamed, "fx::fade(") && calls_imported(renamed, "fx::text_at("));
     }
 
     #[test]

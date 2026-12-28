@@ -181,6 +181,7 @@ fn lifecycle() {
     let ev = get(&sock, "/api/events/recent?n=50&types=plugin.quarantined");
     assert_eq!(ev["events"].as_array().unwrap().len(), 1);
     assert_eq!(get(&sock, "/api/supervisor/crashes")["crashes"].as_array().unwrap().len(), 2, "still in the history");
+    assert_eq!(v["last_crash"]["settled"], true, "{v}");
     let (s, _) = post(&sock, "/api/supervisor/quarantine/release", json!({"plugin": "match"}));
     assert_eq!(s, 200);
 

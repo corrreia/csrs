@@ -484,7 +484,7 @@ impl Sup {
             self.saved.edit().quarantined.push(Quarantine { plugin: q.clone(), reason, report: report_name.clone(), since: unix_now() });
             self.event(kind::PLUGIN_QUARANTINED, &ev::PluginQuarantined { plugin: q.clone(), report: report_name.clone() });
             // The crashes it caused don't count towards safe mode any more.
-            self.saved.edit().crashes.iter_mut().filter(|c| &c.plugin == q).for_each(|c| c.settled = true);
+            self.saved.edit().crashes.iter_mut().chain(&mut self.last_crash).filter(|c| &c.plugin == q).for_each(|c| c.settled = true);
         }
         if d.rollback {
             match self.roll_back("crashes after the upgrade", true) {
