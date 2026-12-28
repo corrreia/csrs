@@ -38,7 +38,7 @@ The names are the ones players know. kz and bhop have some of them too
 | Command | Who | What |
 |---|---|---|
 | `!surf` / `!exitsurf` | `surf.toggle` (op) | start / end surf mode |
-| `!restart` (`!r`) | `surf.use` | back to the start, timer reset |
+| `!r` (`!start`) | `surf.use` | back to the start, timer reset |
 | `!bonus [n]` (`!b`) | `surf.use` | to the start of bonus n |
 | `!stage <n>` (`!s`) | `surf.use` | to a stage to practise it (timer stops) |
 | `!top [track]` (`!maptop`) | `surf.use` | the map's fastest times |

@@ -920,6 +920,13 @@ fn cmd_perms(args: &[String]) -> String {
 mod tests {
     use super::*;
 
+    /// The names plugins' tests refuse are the ones registered here.
+    #[test]
+    fn the_abi_lists_our_commands() {
+        let ours: Vec<&str> = BUILTINS.iter().map(|(n, ..)| *n).collect();
+        assert_eq!(ours, csrs_abi::HOST_COMMANDS);
+    }
+
     #[test]
     fn temporary_nodes_take_durations() {
         let (_, expires) = parse_node_options(&["--temp".into(), "2h".into()]).unwrap();

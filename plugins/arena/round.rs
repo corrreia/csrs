@@ -285,6 +285,11 @@ fn check_end(ctx: &Ctx, st: &mut State, cfg: &Settings) {
     end_round_in(ctx, cfg.round_end_delay_secs, st.round);
 }
 
+/// Seconds until the round goes live: the game's round clock starts after the freeze time.
+fn freeze_left(round_start: f32, now: f32) -> Option<f32> {
+    Some(round_start - now).filter(|s| *s > 0.0)
+}
+
 /// Ends the round now: win conditions back on and the round clock run out, so
 /// the game ends it (a draw or a win by time) on its next think.
 fn force_end(ctx: &Ctx) -> bool {
@@ -303,6 +308,11 @@ fn end_round(ctx: &mut Ctx, round: u32) {
         return;
     }
     let cfg = config::get(ctx);
+    // Decided at the round's start (a walkover): the game doesn't end a round in its freeze time.
+    if let Some(wait) = game_rules(ctx).and_then(|r| freeze_left(r.round_start_time(), ctx.curtime())) {
+        end_round_in(ctx, wait + 0.2, round);
+        return;
+    }
     force_end(ctx);
     if let Err(e) = ctx.schedule_in_map(csrs::time::delay(cfg.force_end_fallback_secs, 0.5), "force_end_check", &round) {
         error!("arena: nothing will end the round if the clock doesn't: {}", e.message());
@@ -699,6 +709,14 @@ mod tests {
         let bad = Prefs { rifle: Some("banana".into()), pistol: Some("knife".into()), ..Prefs::default() };
         assert_eq!(guns(&loadout_for(&cfg, &bad, RoundType::Rifle)), (some("weapon_famas"), some("weapon_p250")));
         assert_eq!(types_of(&cfg, &bad), cfg.default_types());
+    }
+
+    /// Seen on a server: with 3 s of freeze time, a walkover ended the round 1.4 s before it began.
+    #[test]
+    fn a_round_isnt_ended_in_its_freeze_time() {
+        assert!(freeze_left(101.4, 100.0).is_some_and(|s| (s - 1.4).abs() < 0.01));
+        assert_eq!(freeze_left(100.0, 100.0), None);
+        assert_eq!(freeze_left(60.0, 100.0), None);
     }
 
     /// Results go into ratings and the ladder; walkovers don't count for ratings.

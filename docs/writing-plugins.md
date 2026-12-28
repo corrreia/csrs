@@ -704,6 +704,8 @@ minutes), `Option<T>` (optional). `#[param(...)]`: `title`, `desc`,
 player with `ctx.caller().player_only()`), `title`, `summary` (default: the doc comment),
 `when = "fn"` (`fn(&Ctx) -> bool`: shown in the UI/API only while true, e.g. a
 feature switched off in config). `min`/`max` are enforced on every surface.
+A command or alias can't have the name of one of csrs's own commands
+(`restart`, `help`, `menu`...): a server skips it, and the plugin's tests fail.
 `csrs::action::surface()` tells an action where it was run from (`console`,
 `chat`, `ui`, `api`); views can have an intro paragraph (`View::text`).
 `csrs::action::run_action(ctx, "name", &args)` runs one of the plugin's
