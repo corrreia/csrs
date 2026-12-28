@@ -110,9 +110,9 @@ pub struct Decision {
     pub vanilla: bool,
 }
 
-/// Crashes counted for the rules: those of the last `within`.
+/// Crashes counted for the rules: those of the last `within` that no quarantine settled.
 fn recent(history: &[Crash], now: u64, within: Duration) -> impl Iterator<Item = &Crash> {
-    history.iter().filter(move |c| c.time.saturating_add(within.as_secs()) >= now)
+    history.iter().filter(move |c| !c.settled && c.time.saturating_add(within.as_secs()) >= now)
 }
 
 /// Applies the rules to the history (the newest crash is last).
@@ -228,6 +228,16 @@ mod tests {
         let mut off = Rules::default();
         off.quarantine.enabled = false;
         assert_eq!(decide(&off, &[c(now - 600, "match"), c(now - 60, "match")], now, None, None).quarantine, None);
+    }
+
+    /// They stay in the list `csrs server crashes` shows.
+    #[test]
+    fn crashes_a_quarantine_settled_no_longer_count() {
+        let r = Rules::default();
+        let now = 10_000;
+        let settled = |t| Crash { settled: true, ..c(t, "shop") };
+        assert_eq!(decide(&r, &[settled(now - 90), settled(now - 60), c(now - 10, "")], now, None, None), Decision::default(), "not towards safe mode");
+        assert_eq!(decide(&r, &[settled(now - 60), c(now - 10, "shop")], now, None, None), Decision::default(), "released: it starts afresh");
     }
 
     #[test]

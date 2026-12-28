@@ -562,8 +562,7 @@ fn set_up_spawned(ctx: &mut Ctx, data: (i32, u32)) -> Result<()> {
 
 fn tint(p: Player, rgb: Option<(u8, u8, u8)>) {
     let Some((r, g, b)) = rgb else { return };
-    if let Some(pawn) = p.pawn().filter(|pw| pw.is_alive()) {
-        let m = unsafe { CBaseModelEntity::from_entity(pawn.0) };
+    if let Some(m) = p.pawn().filter(|pw| pw.is_alive()).and_then(|pw| pw.0.cast::<CBaseModelEntity>()) {
         m.set_render(Color::rgba(r, g, b, 255));
     }
 }

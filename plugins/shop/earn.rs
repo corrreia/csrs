@@ -47,9 +47,9 @@ fn died(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
     fx::fade(killer, color.alpha(FLASH_ALPHA), FLASH_SECS);
     if let Some(at) = victim.pawn().and_then(|p| p.origin()) {
         let text = if amount > 0 { format!("+{amount}") } else { "X".into() };
-        if let Some(e) = fx::text_at(ctx, at + Vector::new(0.0, 0.0, TEXT_HEIGHT), &text, TEXT_SECS) {
-            // SAFETY: `text_at` makes a point_worldtext.
-            unsafe { schema::CPointWorldText::from_entity(e) }.set_color(color);
+        let text = fx::text_at(ctx, at + Vector::new(0.0, 0.0, TEXT_HEIGHT), &text, TEXT_SECS);
+        if let Some(text) = text.and_then(|e| e.cast::<schema::CPointWorldText>()) {
+            text.set_color(color);
         }
     }
 }

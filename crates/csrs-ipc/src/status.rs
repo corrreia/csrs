@@ -139,6 +139,9 @@ pub struct Crash {
     /// The process ran in safe mode / vanilla.
     pub safe_mode: bool,
     pub vanilla: bool,
+    /// Its plugin was quarantined for it: it stays in the list, but no longer
+    /// counts towards another quarantine or safe mode.
+    pub settled: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

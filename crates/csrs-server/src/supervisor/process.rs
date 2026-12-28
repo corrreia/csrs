@@ -461,7 +461,7 @@ impl Sup {
             let path = r.path.clone();
             std::thread::spawn(move || crashes::symbolize(&path));
         }
-        let crash = Crash { time: unix_now(), kind: if hung { CrashKind::Hang } else { CrashKind::Crash }, signal: signal.clone(), plugin: plugin.clone(), report: report_name.clone(), uptime, safe_mode: p.game.safe_mode, vanilla: p.game.vanilla };
+        let crash = Crash { time: unix_now(), kind: if hung { CrashKind::Hang } else { CrashKind::Crash }, signal: signal.clone(), plugin: plugin.clone(), report: report_name.clone(), uptime, safe_mode: p.game.safe_mode, vanilla: p.game.vanilla, settled: false };
         error!("the server {} ({signal}{}) after {}{}", if hung { "hung" } else { "crashed" }, if plugin.is_empty() { String::new() } else { format!(", plugin '{plugin}' was running") }, format_duration(Duration::from_secs(uptime)), if report_name.is_empty() { String::new() } else { format!("; report {report_name}") });
         let rules = self.home().cfg.crashes.clone();
         crashes::prune(&mut self.saved.edit().crashes, &rules, unix_now());
@@ -478,13 +478,13 @@ impl Sup {
         if let Some(q) = &d.quarantine
             && !self.saved.quarantined.iter().any(|x| &x.plugin == q)
         {
-            let times = self.saved.crashes.iter().filter(|c| &c.plugin == q).count();
+            let times = self.saved.crashes.iter().filter(|c| &c.plugin == q && !c.settled).count();
             let reason = if times > 1 { format!("named in {times} crashes") } else { "crashed the server soon after it was installed or changed".into() };
             warn!("plugin '{q}' {reason}: quarantined (it won't load until released: csrs server quarantine release {q})");
             self.saved.edit().quarantined.push(Quarantine { plugin: q.clone(), reason, report: report_name.clone(), since: unix_now() });
             self.event(kind::PLUGIN_QUARANTINED, &ev::PluginQuarantined { plugin: q.clone(), report: report_name.clone() });
             // The crashes it caused don't count towards safe mode any more.
-            self.saved.edit().crashes.retain(|c| &c.plugin != q);
+            self.saved.edit().crashes.iter_mut().filter(|c| &c.plugin == q).for_each(|c| c.settled = true);
         }
         if d.rollback {
             match self.roll_back("crashes after the upgrade", true) {

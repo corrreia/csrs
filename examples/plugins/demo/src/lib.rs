@@ -190,7 +190,7 @@ fn hudtest(ctx: &mut Ctx, _args: Args) -> CmdResult {
         hud.capture(&p, false);
     }
     // Read back through the generated schema classes.
-    let e = unsafe { CCSCustomHudLayout::from_entity(hud.entity()) };
+    let e = hud.entity().cast::<CCSCustomHudLayout>().ok_or("the layout is another kind of entity")?;
     let names = |v: csrs::schema::UtlVector<csrs::schema::CStr>| v.iter().collect::<Vec<String>>();
     ctx.reply(format!("panels={:?} classes={:?} vars={:?}", names(e.panel_ids()), names(e.class_names()), names(e.dialog_variable_names())));
     if let Some(g) = e.global_layout_state() {

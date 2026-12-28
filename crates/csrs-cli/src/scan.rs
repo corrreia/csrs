@@ -205,16 +205,36 @@ pub fn capabilities(path: &Path, kind: SourceKind) -> Vec<(String, String)> {
     let code = plugin_code(path, kind);
     let mut out: Vec<(String, String)> = Vec::new();
     for (pattern, cap, what) in PATTERNS {
-        if code.iter().any(|(_, c)| c.contains(pattern)) && !out.iter().any(|(c, _)| c == cap) {
+        if code.iter().any(|(_, c)| c.contains(pattern) || calls_imported(c, pattern)) && !out.iter().any(|(c, _)| c == cap) {
             out.push((cap.to_string(), what.to_string()));
         }
     }
     out
 }
 
+/// `fade(` in a file with `use csrs::fx::{fade, shake};`, for the pattern `fx::fade(`.
+fn calls_imported(code: &str, pattern: &str) -> bool {
+    let Some((module, name)) = pattern.strip_suffix('(').and_then(|p| p.split_once("::")) else { return false };
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let imported = code.split(';').filter_map(|s| s.rsplit_once("use ").map(|(_, u)| u)).any(|u| {
+        u.split_once(&format!("{module}::")).is_some_and(|(_, names)| names.split(|c| !is_word(c)).any(|n| n == name))
+    });
+    let call = format!("{name}(");
+    imported && code.match_indices(&call).any(|(i, _)| !code[..i].ends_with(|c| is_word(c) || c == '.' || c == ':') && !code[..i].ends_with("fn "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_calls_of_imported_functions() {
+        assert!(calls_imported("use csrs::fx::{fade, shake};\nfn a(p: Player) { fade(p, c, 1.0); }", "fx::fade("));
+        assert!(calls_imported("use csrs::fx::fade;\nfn a(p: Player) { fade(p, c, 1.0); }", "fx::fade("));
+        assert!(!calls_imported("use csrs::fx::{fade, shake};\nfn a(p: Player) { fade(p, c, 1.0); }", "fx::shake("), "imported, not called");
+        assert!(!calls_imported("fn fade(p: Player) {}\nfn a(p: Player) { fade(p); }", "fx::fade("), "their own");
+        assert!(!calls_imported("use csrs::fx::fade;\nfn a(s: S) { s.fade(1); }", "fx::fade("));
+    }
 
     #[test]
     fn points_at_unsafe() {

@@ -383,8 +383,8 @@ fn setup_round(ctx: &mut Ctx, id: u64) {
 /// Turns every bomb site on, or only `keep`.
 pub fn set_sites(ctx: &Ctx, keep: Option<Site>) {
     for e in ctx.entities_by_class("func_bomb_target") {
-        // SAFETY: "func_bomb_target" entities are CBombTarget.
-        let site = Site::of_target(unsafe { CBombTarget::from_entity(e) });
+        let Some(target) = e.cast::<CBombTarget>() else { continue };
+        let site = Site::of_target(target);
         let on = keep.is_none_or(|k| k == site);
         e.accept_input(if on { "Enable" } else { "Disable" }, "", None, None);
     }

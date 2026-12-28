@@ -563,8 +563,10 @@ fn beacon_ring(ctx: &Ctx, pawn: &Pawn, applied: &mut Applied, s: &Settings, now:
         };
         for _ in 0..segments {
             let Some(e) = ctx.create_entity("beam") else { break };
-            // SAFETY: "beam" entities are CBeam.
-            let beam = unsafe { CBeam::from_entity(e) };
+            let Some(beam) = e.cast::<CBeam>() else {
+                e.remove();
+                break;
+            };
             beam.set_life_state(1);
             beam.set_width(s.beacon_width);
             beam.set_render(color);
@@ -590,8 +592,9 @@ fn beacon_ring(ctx: &Ctx, pawn: &Pawn, applied: &mut Applied, s: &Settings, now:
     for (i, h) in applied.beams.iter().enumerate() {
         let Some(e) = Entity::from_handle(*h) else { continue };
         e.teleport(Some(at(i)), None, None);
-        // SAFETY: we made these as "beam" entities.
-        unsafe { CBeam::from_entity(e) }.set_end_pos(at(i + 1));
+        if let Some(beam) = e.cast::<CBeam>() {
+            beam.set_end_pos(at(i + 1));
+        }
     }
 }
 
