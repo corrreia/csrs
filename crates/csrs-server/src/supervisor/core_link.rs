@@ -101,8 +101,11 @@ impl Sup {
                     self.saved.edit().last_map = map;
                 }
             }
-            FromCore::Event { kind, body } => {
-                self.sh.events.publish(&kind, body);
+            FromCore::Event { kind: name, body } => {
+                if name == kind::MAP_STARTED {
+                    self.map_started();
+                }
+                self.sh.events.publish(&name, body);
             }
             FromCore::Hold { id, plugin, reason } => self.hold(&id, &plugin, &reason, true),
             FromCore::Release { id, plugin } => self.release(&id, &plugin),

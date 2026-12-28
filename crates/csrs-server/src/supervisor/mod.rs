@@ -14,6 +14,7 @@
 
 mod core_link;
 mod handoff;
+mod map_age;
 mod planner;
 mod process;
 mod requests;
@@ -419,6 +420,7 @@ impl Sup {
         self.watch_process();
         self.planned_tick();
         self.schedule_tick();
+        self.map_tick();
         self.update_tick();
         self.channel_tick();
         self.gamedata_tick();
