@@ -923,7 +923,7 @@ mod tests {
     /// The names plugins' tests refuse are the ones registered here.
     #[test]
     fn the_abi_lists_our_commands() {
-        let ours: Vec<&str> = BUILTINS.iter().map(|(n, ..)| *n).collect();
+        let ours: Vec<&str> = BUILTINS.iter().map(|(n, ..)| *n).chain(MENU_KEYS.iter().copied()).collect();
         assert_eq!(ours, csrs_abi::HOST_COMMANDS);
     }
 
