@@ -262,6 +262,12 @@ impl Image {
     pub fn weapon(name: &str) -> String {
         format!("{PICTURE_WEAPON}{}", name.strip_prefix("weapon_").unwrap_or(name))
     }
+    /// A weapon with a finish on it: the game's own picture of the paint kit
+    /// `paint`, at the nearest of its three wears. Shows the plain weapon for a
+    /// finish the player's copy of the addon doesn't have (`addon/skin_pictures.txt`).
+    pub fn skin(weapon: &str, paint: u32, wear: f32) -> String {
+        format!("{}{}", Image::weapon(weapon), spec::skin_mark(paint, wear))
+    }
     /// A map screenshot: `"de_mirage"`, ... (official maps; `"random"` for a placeholder).
     pub fn map(name: &str) -> String {
         format!("{PICTURE_MAP}{name}")

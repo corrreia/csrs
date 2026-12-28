@@ -1,11 +1,11 @@
 //! `!skins`: pick skins for guns, knives and gloves in game. Tabs of weapons,
 //! then the finishes of one, with the wear and StatTrak as chips and the side
-//! in the header. A pick is on the weapon in hand at once: that is the
-//! preview (the UI kit can't show pictures of finishes). `!skins <name>`
-//! searches. Agents, stickers and charms stay on the website.
+//! in the header. The pictures are the game's own, for the weapons in
+//! `addon/skin_pictures.txt` (the others show plain). A pick is on the weapon
+//! in hand at once. `!skins <name>` searches. Agents, stickers and charms stay on the website.
 
 use csrs::prelude::*;
-use csrs::ui::{self, Accent, Cell, Row, Tile, Width, Window};
+use csrs::ui::{self, Accent, Cell, Image, Tile, Width, Window};
 use csrs::weapons::{self, Category, Side};
 
 use crate::model::{Equipped, Item, TEAM_CT, TEAM_T};
@@ -13,9 +13,8 @@ use crate::names::{self, SKINS, Skin, WEARS};
 use crate::natives::INVENTORIES;
 use crate::picks::{self, Place};
 
-/// Tiles and rows on one page.
+/// Tiles on one page.
 const TILES: usize = 8;
-const ROWS: usize = 10;
 /// The player's data: what `!skins <name>` asked for, until the window takes it.
 const SEARCH: &str = "search_skins";
 
@@ -78,6 +77,14 @@ fn finds(skin: &Skin, words: &[String]) -> bool {
     let short = weapons::by_def(skin.def).map_or("", |w| w.short());
     let name = skin.name.to_lowercase();
     words.iter().all(|w| name.contains(w) || short.contains(w.as_str()))
+}
+
+/// The weapon with the finish on it (gloves have no picture of their own).
+fn skin_picture(skin: &Skin, wear: f32) -> String {
+    match weapons::by_def(skin.def) {
+        Some(w) => Image::skin(w.short(), skin.paint as u32, wear),
+        None => picture(skin.def),
+    }
 }
 
 /// The window. The fields are where the player left it.
@@ -183,7 +190,7 @@ impl SkinsScreen {
     }
 
     fn skins_page(&mut self, mut w: Window, t: &dyn Fn(&str) -> String, mine: &Equipped, picked: bool) -> Window {
-        w = w.back(Self::act(Click::Back));
+        w = w.back(Self::act(Click::Back)).cards();
         if self.weapon.is_none_or(|def| sides_of(def).len() > 1) {
             for (label, team) in [(t("skins_both"), None), ("T".to_string(), Some(TEAM_T)), ("CT".to_string(), Some(TEAM_CT))] {
                 w = w.switch(label, self.team == team, Self::act(Click::Team(team)));
@@ -194,17 +201,18 @@ impl SkinsScreen {
         }
         w = w.chip("StatTrak™", self.stattrak, Self::act(Click::StatTrak));
         let found = self.listed();
-        let (shown, page, pages) = ui::page(&found, self.page, ROWS);
+        let (shown, page, pages) = ui::page(&found, self.page, TILES);
         self.page = page;
         for skin in shown {
             let item = self.item(skin);
-            let mut details = t(names::wear_key(item.wear.unwrap_or_default()));
+            let wear = item.wear.unwrap_or_default();
+            let mut details = t(names::wear_key(wear));
             if item.stattrak.is_some() {
                 details += " · StatTrak™";
             }
             let on = self.teams(skin.def).iter().all(|team| mine.at(*team, place_of(skin.def)).is_some_and(|i| (i.def, i.paint) == (item.def, item.paint)));
             let title = if self.weapon.is_some() { skin.finish() } else { skin.name };
-            w = w.row(Row::new(title).subtitle(details).image(picture(skin.def)).active(on).on_click(Self::act(Click::Pick(skin.def, skin.paint))));
+            w = w.tile(Tile::new(title).subtitle(details).image(skin_picture(skin, wear)).active(on).on_click(Self::act(Click::Pick(skin.def, skin.paint))));
         }
         if found.is_empty() {
             w = w.text(t("skins_none"));
@@ -337,6 +345,10 @@ mod tests {
         t.chat(p, "!skins");
         t.window(p).click("AK-47");
         assert!(!t.window(p).has("CT"), "the AK is a T weapon");
+        if let Ok(dir) = std::env::var("CSRS_PREVIEW_DIR") {
+            let spec = serde_json::to_string(&t.window(p).spec()).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join("skins.window.json"), spec).unwrap();
+        }
         while !t.window(p).has("Redline") {
             t.window(p).next_page();
         }

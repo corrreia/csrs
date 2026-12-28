@@ -327,10 +327,13 @@ impl Pen<'_> {
         if old == class {
             return;
         }
-        if let Some(o) = &old {
+        // A picture of a weapon's finish is several classes: only the difference is sent.
+        let names = |c: &Option<String>| -> Vec<String> { c.iter().flat_map(|c| c.split(' ')).map(str::to_string).collect() };
+        let (before, now) = (names(&old), names(&class));
+        for o in before.iter().filter(|o| !now.contains(o)) {
             self.class(panel, o, false);
         }
-        if let Some(c) = &class {
+        for c in now.iter().filter(|c| !before.contains(c)) {
             self.class(panel, c, true);
         }
         let mut applied = self.applied.borrow_mut();
@@ -530,7 +533,10 @@ fn is_icon(image: &str) -> bool {
 
 fn icon(s: &str) -> Option<String> {
     let s = s.strip_suffix(PICTURE_FIT).unwrap_or(s);
-    clean(s).map(|c| format!("ic-{c}"))
+    let Some((weapon, mark)) = s.split_once(PICTURE_SKIN) else { return clean(s).map(|c| format!("ic-{c}")) };
+    // The plain weapon's class too: what shows when the addon lacks the finish.
+    let weapon = clean(weapon).map(|c| format!("ic-{c}"))?;
+    Some(skin_classes(mark).map_or(weapon.clone(), |c| format!("{weapon} {}", c.join(" "))))
 }
 
 /// Bar fill class (`p0`..`p<BAR_STEPS>`).
@@ -1679,6 +1685,8 @@ mod tests {
         assert!(tone("warn").is_some() && tone("").is_none());
         assert_eq!(icon(&format!("m-de_mirage{PICTURE_FIT}")), icon("m-de_mirage"), "fitted or not, the same picture");
         assert!(icon("x y").is_none() && icon("").is_none());
+        assert_eq!(icon(&format!("w-ak47{}", skin_mark(282, 0.2))).as_deref(), Some("ic-w-ak47 sk-a2 sk-b82 sk-m"));
+        assert_eq!(icon("w-ak47+what").as_deref(), Some("ic-w-ak47"), "a mark nobody knows: the plain weapon");
     }
 
     /// What a draw leaves on a player's screen, and every panel and variable it touched.
@@ -1805,8 +1813,8 @@ mod tests {
         for s in 0..=BAR_STEPS {
             assert!(css.contains(&format!(".p{s} ")), "no bar step {s}");
         }
-        for picture in ["w-ak47", "w-smokegrenade", "w-incgrenade", "m-de_mirage", "m-de_dust2", "f-t", "f-ct", "i-check", "i-cancel"] {
-            let c = icon(picture).unwrap();
+        for picture in ["w-ak47", "w-smokegrenade", "w-incgrenade", "w-ak47+282m", "m-de_mirage", "m-de_dust2", "f-t", "f-ct", "i-check", "i-cancel"] {
+            let c = icon(picture).unwrap().replace(' ', ".");
             assert!(css.contains(&format!(".{c} ")), "stylesheet lacks .{c}");
         }
         for t in THEMES {

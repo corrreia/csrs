@@ -143,6 +143,8 @@ pub const PICTURE_CUSTOM: &str = "c-";
 /// A side's emblem (`f-t`, `f-ct`).
 pub const PICTURE_TEAM: &str = "f-";
 pub const PICTURE_VIDEO: &str = "v-";
+/// After a weapon's picture: a finish on it (`w-ak47+282m`, see [`skin_mark`]).
+pub const PICTURE_SKIN: char = '+';
 /// After a picture's name: shown whole above a tile's caption instead of filling the tile.
 pub const PICTURE_FIT: &str = "@fit";
 
@@ -168,6 +170,26 @@ pub const MAP_PICTURE_PLACEHOLDER: &str = "random";
 /// The game's own looping videos (`v-<name>`, `panorama/videos/<name>.webm`):
 /// the only videos the HUD can play.
 pub const GAME_VIDEOS: [&str; 10] = ["linemap", "speed_lines", "blue", "red", "purple", "pink_ct", "pink_t", "digital_glitch", "bonus", "premier_loop"];
+
+/// What follows a weapon's picture for one of its finishes: the paint kit's
+/// number and how worn the game's picture of it is (light, medium or heavy).
+pub fn skin_mark(paint: u32, wear: f32) -> String {
+    let look = match wear {
+        w if w < 0.15 => 'l',
+        w if w < 0.45 => 'm',
+        _ => 'h',
+    };
+    format!("{PICTURE_SKIN}{paint}{look}")
+}
+
+/// The classes of a [`skin_mark`] (without the `+`). A finish is its number in
+/// two halves, so all of them take about 200 class names and not one each: a
+/// HUD entity can only name 1024.
+pub fn skin_classes(mark: &str) -> Option<[String; 3]> {
+    let look = mark.chars().last().filter(|c| matches!(c, 'l' | 'm' | 'h'))?;
+    let paint: u32 = mark[..mark.len() - 1].parse().ok()?;
+    Some([format!("sk-a{}", paint / 100), format!("sk-b{}", paint % 100), format!("sk-{look}")])
+}
 
 /// `Window::tile_style` for picture cards (weapons): bigger pictures, a hover
 /// line (the tile's `sub`), a check on the chosen one.
