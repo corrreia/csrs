@@ -261,11 +261,11 @@ and UI too).
 
 | API | Lifetime |
 |---|---|
-| `ctx.kv()` | memory; survives hot reloads, cleared on server restart |
+| `ctx.kv()` | memory; survives hot reloads, cleared when the plugin is unloaded and on server restart |
 | `ctx.store()` | disk (`store.json` in the plugin's data folder: `plugins/<plugin>/data/`, or `data/<plugin>/` for a single file); survives restarts |
 | `Board::new("credits")` | a leaderboard in `ctx.store()` (see below) |
 | `ctx.db()` | SQLite, for history and searches (optional, see below) |
-| `player.data()` | per player; cleared on disconnect |
+| `player.data()` | per player; survives hot reloads, cleared on disconnect and when the plugin is unloaded |
 | `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below); `ctx.config_or_default::<T>()` gives the defaults when the file is broken (logged once); `ctx.config_shared::<T>()` is that as an `Arc`, for code that runs every tick |
 | `ctx.files()` | the plugin's own files in its data folder (see below) |
 | `ctx.schedule_in/every(time, "handler", &payload)` | host timers; survive reloads |

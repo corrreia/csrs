@@ -104,9 +104,13 @@ pub fn load_owners(core: &mut Core) {
     }
 }
 
-/// Every plugin's command called `name`: the one in `commands`, then the others.
+/// Every plugin's command called `name`, in load order (a hot reload keeps it).
 fn claimants<'a>(c: &'a Core, name: &str) -> impl Iterator<Item = &'a Command> + use<'a> {
-    c.commands.get(name).into_iter().chain(c.command_alternates.get(name).into_iter().flatten())
+    let mut all: Vec<&Command> = c.commands.get(name).into_iter().chain(c.command_alternates.get(name).into_iter().flatten()).collect();
+    if all.len() > 1 {
+        all.sort_by_key(|cmd| c.plugins.order(cmd.plugin));
+    }
+    all.into_iter()
 }
 
 /// A typed command name: `top`, or with its plugin, `shop.top`. Returns the

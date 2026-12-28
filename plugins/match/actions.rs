@@ -21,7 +21,7 @@ use csrs::{Side, modes};
 use crate::logic::{self, MatchRecord, MatchState, Pause, PauseKind, Phase};
 use crate::{
     HISTORY_KEY, OVERRIDES_KEY, Overrides, Quiet, TEAM_NAME_MAX, announce, announced, apply_warmup_names, check_start, choose_side, coach, config, done, echo,
-    fail, game, is_admin, load_state, match_scores, pause_kind_name, reset_to_warmup, roster, save_state, series, set_match_open, show_info, start_match,
+    end_match_mode, fail, game, is_admin, load_state, match_scores, pause_kind_name, roster, save_state, series, set_match_open, show_info, start_match,
     stop_running_match, team_index_of, veto,
 };
 
@@ -391,19 +391,13 @@ fn endmatch(ctx: &mut Ctx) -> Outcome {
         if !s.open {
             return fail(ctx, "end_no_match", &[]);
         }
-        // Still readying up: match mode off, and a series that hasn't started with it.
-        if matches!(veto::load(ctx).stage, series::Stage::Setup | series::Stage::Veto) {
-            veto::cancel(ctx);
-        }
-        set_match_open(ctx, false);
+        end_match_mode(ctx);
         let out = announced(ctx, "match_closed", &[]);
         show_info(ctx);
         return out;
     }
     let out = announced(ctx, "end_admin", &[]);
-    reset_to_warmup(ctx, false);
-    // An admin ended it: match mode is over even in the middle of a series.
-    set_match_open(ctx, false);
+    end_match_mode(ctx);
     out
 }
 

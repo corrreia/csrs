@@ -374,6 +374,55 @@ fn idle_during_a_match() {
     assert!(active(&t).is_some());
 }
 
+/// Players rocked the vote, then a match started before the map changed: the
+/// match keeps its map, whether the vote was still open or already decided.
+#[test]
+fn a_match_that_starts_keeps_its_map() {
+    let (t, p) = server(1);
+    let phase = Arc::new(Mutex::new("idle".to_string()));
+    let ph = phase.clone();
+    t.mock_export("match", "state", move |_: ()| ph.lock().unwrap().clone());
+    // Decided: it would load after the round.
+    t.chat(p[0], "!rtv");
+    t.chat(p[0], "!votemap 1");
+    t.advance(6.5);
+    assert!(st(&t).pending.is_some());
+    *phase.lock().unwrap() = "live".into();
+    t.event("round_end", &[]);
+    t.advance(10.0);
+    assert!(t.server_commands().is_empty(), "{:?}", t.server_commands());
+    let s = st(&t);
+    assert!(s.pending.is_none() && s.next.is_none() && !s.rtv_done, "{s:?}");
+    assert!(said(&t.printed_to(p[0]), "stays"));
+
+    // Still open.
+    *phase.lock().unwrap() = "idle".into();
+    t.set_convar("crs_rtv_change_on", "now");
+    t.chat(p[0], "!rtv");
+    t.chat(p[0], "!votemap 1");
+    *phase.lock().unwrap() = "warmup".into();
+    t.advance(20.0);
+    assert!(t.server_commands().is_empty(), "{:?}", t.server_commands());
+    assert!(st(&t).next.is_none());
+}
+
+/// The map after a match is match's choice (a series), also when it hears of
+/// the end before rtv does.
+#[test]
+fn a_series_goes_to_its_own_next_map() {
+    let (t, p) = server(1);
+    t.set_convar("mp_maxrounds", "2");
+    t.event("round_start", &[]);
+    assert!(active(&t).is_some());
+    t.chat(p[0], "!votemap 1");
+    t.advance(6.5);
+    assert!(st(&t).next.is_some());
+    t.mock_export("match", "state", |_: ()| "ended".to_string());
+    t.event("cs_win_panel_match", &[]);
+    t.advance(40.0);
+    assert!(t.server_commands().is_empty(), "{:?}", t.server_commands());
+}
+
 #[test]
 fn other_plugins_start_map_votes() {
     let (t, p) = server(2);

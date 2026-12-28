@@ -445,3 +445,17 @@ pub fn apply_tag(ctx: &Ctx, p: Player) {
         p.set_clan_tag(tag);
     }
 }
+
+/// The plugin goes away: its rank tags too (another plugin's tag stays).
+pub fn remove_tags(ctx: &Ctx) {
+    let c = cfg();
+    if !c.clan_tag {
+        return;
+    }
+    for p in ctx.players().filter(|p| !p.is_bot()) {
+        let tag = p.clan_tag();
+        if !tag.is_empty() && c.ranks.iter().any(|r| r.tag == tag) {
+            p.set_clan_tag("");
+        }
+    }
+}

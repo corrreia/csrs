@@ -35,6 +35,23 @@ fn stored_index(t: &TestServer, scope: &str) -> Option<Vec<(u64, i64, u32)>> {
     t.run(|ctx| ctx.store().get(&format!("i:{scope}")))
 }
 
+/// Unloaded, its tags leave the scoreboard; another plugin's stays.
+#[test]
+fn unloading_takes_the_rank_tags_along() {
+    let t = TestServer::start();
+    let (a, b) = (t.player("Alice"), t.player("Bob"));
+    for p in [a, b] {
+        t.spawn(p, csrs::Side::Ct);
+    }
+    set(&t, "min_kills", "0");
+    set(&t, "clan_tag", "1");
+    t.tick();
+    assert!(!a.clan_tag().is_empty());
+    b.set_clan_tag("[X]");
+    t.run(|ctx| crate::unload(ctx));
+    assert_eq!((a.clan_tag().as_str(), b.clan_tag().as_str()), ("", "[X]"));
+}
+
 #[test]
 fn fixed_points() {
     let t = TestServer::start();

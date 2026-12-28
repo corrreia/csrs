@@ -173,6 +173,19 @@ impl Plugins {
     pub fn all_targets(&self, kind: HandlerKind) -> Vec<Target> {
         self.loaded.iter().flat_map(|p| p.targets(kind)).collect()
     }
+    /// Adds a loaded plugin. A new version takes the place its old one had
+    /// (`before`), so a hot reload doesn't change who comes first (a shared
+    /// command, a hook, the order of unloading), but never one before a
+    /// plugin it uses.
+    fn insert(&mut self, plugin: Plugin, before: Option<usize>) {
+        let after_deps = self.loaded.iter().rposition(|p| plugin.manifest.dependencies.iter().any(|d| d.id == p.key)).map_or(0, |i| i + 1);
+        let at = before.map_or(self.loaded.len(), |i| i.max(after_deps).min(self.loaded.len()));
+        self.loaded.insert(at, plugin);
+    }
+    /// The place of plugin `id` in load order (csrs itself first).
+    pub fn order(&self, id: Option<u32>) -> usize {
+        id.map_or(0, |id| self.loaded.iter().position(|p| p.id == id).map_or(usize::MAX, |i| i + 1))
+    }
     /// Loaded plugins that require `key` (directly).
     pub fn dependents(&self, key: &str) -> Vec<String> {
         self.loaded.iter().filter(|p| p.manifest.requires(key)).map(|p| p.key.clone()).collect()
@@ -708,8 +721,8 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
         });
     }
 
-    let reload = with_core(|core| core.plugins.get(key).map(|p| p.reloads)).flatten();
-    if let Some(prev) = reload {
+    let reload = with_core(|core| core.plugins.loaded.iter().position(|p| p.key == key).map(|i| (core.plugins.loaded[i].reloads, i))).flatten();
+    if let Some((prev, _)) = reload {
         plugin.reloads = prev + 1;
         unload(key, true);
     }
@@ -729,7 +742,7 @@ pub fn load(key: &str, lib: &Path, source: &Path) -> Result<(), String> {
             plugin.handlers.len(),
             if is_reload { format!(", reload #{}", plugin.reloads) } else { String::new() }
         ));
-        core.plugins.loaded.push(plugin);
+        core.plugins.insert(plugin, reload.map(|(_, at)| at));
         rebuild_caches(core);
         (conflicts, targets)
     })
@@ -1011,8 +1024,13 @@ fn remember_for_crashes() {
     crate::crash::set_plugins(text);
 }
 
-/// Rebuilds per-kind handler lists used on hot paths.
+/// Rebuilds per-kind handler lists used on hot paths, and puts the ones kept
+/// by name in load order.
 pub(crate) fn rebuild_caches(core: &mut Core) {
+    let plugins = &core.plugins;
+    for targets in core.events.values_mut().chain(core.events_pre.values_mut()).chain(core.command_listeners.values_mut()) {
+        targets.sort_by_key(|t| plugins.order(Some(t.plugin)));
+    }
     core.kind_targets.clear();
     for &kind in HandlerKind::ALL {
         let targets = core.plugins.all_targets(kind);
@@ -1236,6 +1254,25 @@ mod tests {
         let econ = st.iter().find(|s| s.key == "econ").unwrap();
         assert_eq!(econ.required_by, vec!["shop", "vip"]);
         assert_eq!(econ.capabilities, Some(vec![]));
+    }
+
+    /// A hot-reloaded plugin keeps its place, after the plugins it uses.
+    #[test]
+    fn a_reload_keeps_the_load_order() {
+        let mut p = Plugins::default();
+        for key in ["ranks", "arena", "shop"] {
+            loaded(&mut p, key, "1.0.0", "");
+        }
+        let mut reload = |key: &str, deps: &str| {
+            let at = p.loaded.iter().position(|x| x.key == key).unwrap();
+            let mut plugin = p.loaded.remove(at);
+            plugin.manifest = manifest(deps);
+            p.insert(plugin, Some(at));
+            p.loaded.iter().map(|x| x.key.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(reload("ranks", ""), ["ranks", "arena", "shop"]);
+        assert_eq!(reload("arena", "shop = \"1\""), ["ranks", "shop", "arena"], "its new version uses shop");
+        assert_eq!((p.order(None), p.order(Some(1)), p.order(Some(99))), (0, 1, usize::MAX));
     }
 
     /// One state per plugin: what `statuses` shows follows from it, with no precedence between lists.

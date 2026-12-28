@@ -687,13 +687,17 @@ impl Stores {
         }
     }
 
-    /// Writes a plugin's store now and forgets it (the plugin is gone).
+    /// Writes a plugin's store now and forgets it with the plugin's memory and
+    /// its players' data (the plugin is gone, and its timers with it: a timer
+    /// kept in memory would never run again).
     pub fn forget(&mut self, key: &str) {
         self.finish_writing(true);
         for s in self.snapshots(Some(key)) {
             self.written(&s.key, s.write());
         }
         self.persistent.remove(key);
+        self.memory.remove(key);
+        self.players.retain(|(k, _), _| k != key);
     }
 
     /// Takes the results of the `csrs-store` thread once it is done (waits
@@ -904,6 +908,22 @@ mod store_tests {
         let kept = aside(&dir.join("data/p"), "store.json.corrupt-").expect("set aside");
         assert_eq!(std::fs::read(kept).unwrap(), b"{\"a\":\"01\xff\"}");
         assert_eq!(stores(&dir).persistent_get("p", "b"), Some(vec![2]), "the new store works");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unloaded_plugin_starts_afresh() {
+        let dir = dir("forget");
+        let mut s = stores(&dir);
+        for key in ["p", "q"] {
+            s.persistent_put(key, "k", Some(vec![1]));
+            s.memory.entry(key.into()).or_default().insert("tick".into(), vec![7]);
+            s.players.entry((key.into(), 3)).or_default().insert("god".into(), vec![1]);
+        }
+        s.forget("p");
+        assert!(!s.memory.contains_key("p") && !s.players.contains_key(&("p".to_string(), 3)));
+        assert_eq!(s.persistent_get("p", "k"), Some(vec![1]), "what is on disk stays");
+        assert!(s.memory.contains_key("q") && s.players.contains_key(&("q".to_string(), 3)), "only that plugin");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
