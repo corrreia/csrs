@@ -384,7 +384,7 @@ fn restartmatch(ctx: &mut Ctx) -> Outcome {
 }
 
 /// End the current match and go back to warmup.
-#[action(group = "admin", title = "End match", image = "i-cancel", permission = "match.admin", confirm = "End the match and go back to warmup?", danger, order = 305)]
+#[action(group = "admin", title = "End match", image = "i-cancel", permission = "match.admin", confirm = "End the match and go back to warmup?", danger, mode_stop, order = 305)]
 fn endmatch(ctx: &mut Ctx) -> Outcome {
     let s = load_state(ctx);
     if s.phase == Phase::Warmup {

@@ -14,6 +14,9 @@ use crate::state::{chat_command, console_command};
 /// The key of an outcome's data naming the mode in the way (the API answers 409).
 pub const CONFLICT: &str = "conflict";
 
+/// Maps named when a mode can't start on this one.
+const HINT_MAPS: usize = 8;
+
 pub enum Gate {
     /// Nothing in the way (or it was stopped with the person's agreement).
     Go,
@@ -22,16 +25,33 @@ pub enum Gate {
     Refuse(Outcome),
 }
 
-/// What happens if `slot` starts `spec` now.
+/// What happens if `slot` starts `spec` now, on this map.
 pub fn gate(plugin: &str, spec: &ActionSpec, slot: i32) -> Gate {
+    gate_on(plugin, spec, slot, false)
+}
+
+/// [`gate`]; `elsewhere`: the mode starts on another map, so whether this one
+/// suits it doesn't matter.
+pub fn gate_on(plugin: &str, spec: &ActionSpec, slot: i32, elsewhere: bool) -> Gate {
     if !spec.mode {
         return Gate::Go;
     }
     let l = crate::lang::of(slot);
     let refuse = |message: String| Gate::Refuse(Outcome { ok: false, message, ..Default::default() });
-    match modes::conflict(plugin) {
+    let conflict = modes::conflict(plugin);
+    if let Some(modes::Conflict::Busy(other)) = &conflict {
+        return refuse(l.f("mode_busy", &[("mode", &modes::title(other))]));
+    }
+    // Before the running mode is stopped: or it would end for one that can't start.
+    let why = if elsewhere { String::new() } else { modes::check(plugin, slot) };
+    if !why.is_empty() {
+        let maps: Vec<String> = modes::maps(plugin).into_iter().take(HINT_MAPS).map(|m| m.title).collect();
+        let hint = if maps.is_empty() { String::new() } else { format!(" {}", l.f("mode_maps_hint", &[("maps", &maps.join(", "))])) };
+        return refuse(format!("{why}{hint}"));
+    }
+    match conflict {
         None => Gate::Go,
-        Some(modes::Conflict::Busy(other)) => refuse(l.f("mode_busy", &[("mode", &modes::title(&other))])),
+        Some(modes::Conflict::Busy(_)) => unreachable!("refused above"),
         Some(modes::Conflict::Running(other)) if modes::take_approval(slot, plugin, &spec.name) => {
             let reason = l.f("mode_replaced_by", &[("this", &modes::title(plugin))]);
             if modes::stop(&other, &reason) { Gate::Go } else { refuse(l.f("mode_stop_failed", &[("mode", &modes::title(&other))])) }

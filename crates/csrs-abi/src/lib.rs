@@ -770,6 +770,12 @@ pub const MODE_ACTIVE_EXPORT: &str = "mode_active";
 pub const MODE_BUSY_EXPORT: &str = "mode_busy";
 /// Payload: the reason (`String`); reply: whether the mode is off afterwards.
 pub const MODE_STOP_EXPORT: &str = "mode_stop";
+/// Optional. Payload `()`, reply `String`: why the mode can't start on this map
+/// ("" = it can). Asked before another mode is stopped for it.
+pub const MODE_CHECK_EXPORT: &str = "mode_check";
+/// Optional. Payload `()`, reply `Vec<actions::ModeMap>`: the maps on the
+/// server the mode is for (none = any map).
+pub const MODE_MAPS_EXPORT: &str = "mode_maps";
 /// How long the same mode-starting command again stops the running mode
 /// (the first try only asks).
 pub const MODE_APPROVAL_SECS: u64 = 15;

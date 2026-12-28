@@ -30,27 +30,35 @@ const NEAR: f32 = 128.0;
 // Starting and stopping
 // ---------------------------------------------------------------------------
 
+/// Why retakes can't start on this map: a broken spawn file, or no site to play.
+pub fn start_refusal(ctx: &Ctx) -> Option<String> {
+    let map = ctx.map_name();
+    let spawns = state::spawns(ctx);
+    if let Some(e) = &spawns.error {
+        return Some(ctx.tr("spawn_file_error", &[("map", &map), ("error", e)]));
+    }
+    if !state::playable_sites(&spawns.data).is_empty() {
+        return None;
+    }
+    let mut msg = ctx.tr("no_spawns", &[("map", &map), ("count", &spawns.data.len().to_string())]);
+    if spawns.source == Source::Edited && spawns.has_bundled {
+        msg = format!("{msg} {}", ctx.tr("no_spawns_reset_hint", &[]));
+    }
+    Some(msg)
+}
+
 /// Starts retakes: checks the spawns, runs the enter cfg. Another running
 /// mode was already stopped (or refused) by the core: `start` is a mode action.
 pub fn start(ctx: &Ctx) -> Result<String, String> {
     if modes::is_on(ctx) {
         return Err(ctx.tr("already_on", &[]));
     }
-    let map = ctx.map_name();
-    let spawns = state::spawns(ctx);
-    if let Some(e) = &spawns.error {
-        return Err(ctx.tr("spawn_file_error", &[("map", &map), ("error", e)]));
-    }
-    if state::playable_sites(&spawns.data).is_empty() {
-        let mut msg = ctx.tr("no_spawns", &[("map", &map), ("count", &spawns.data.len().to_string())]);
-        if spawns.source == Source::Edited && spawns.has_bundled {
-            msg = format!("{msg} {}", ctx.tr("no_spawns_reset_hint", &[]));
-        }
-        return Err(msg);
+    if let Some(why) = start_refusal(ctx) {
+        return Err(why);
     }
     enter(ctx);
     let by = ctx.caller().name();
-    let sites = state::site_list(&state::playable_sites(&spawns.data), ", ");
+    let sites = state::site_list(&state::playable_sites(&state::spawn_set(ctx)), ", ");
     ctx.announce_except(ctx.caller().player(), "retakes_on", &[("name", &by), ("sites", &sites)]);
     Ok(ctx.tr("retakes_on", &[("name", &by), ("sites", &sites)]))
 }
@@ -93,7 +101,7 @@ fn retakes(ctx: &mut Ctx) -> Result<String, String> {
 }
 
 /// End retakes and restore the normal server settings.
-#[action(group = "mode", permission = "retakes.admin", image = "i-cancel", order = 2, danger, title = "Stop retakes", confirm = "End retakes for everyone?")]
+#[action(group = "mode", permission = "retakes.admin", image = "i-cancel", order = 2, mode_stop, danger, title = "Stop retakes", confirm = "End retakes for everyone?")]
 fn retakesoff(ctx: &mut Ctx) -> Result<String, String> {
     if !stop(ctx) {
         return Err(ctx.tr("not_on", &[]));

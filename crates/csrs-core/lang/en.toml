@@ -58,6 +58,11 @@ seconds = "{n} s"
 mode_replace_title = "Stop {mode}?"
 mode_replace_button = "Stop {mode} and switch"
 mode_again_api = "Send \"replace\": true to do it."
+mode_map_change = "[csrs] {mode} starts on {map}: changing map in {seconds} seconds."
+mode_going = "{mode} starts on {map}."
+mode_pick_map = "Which map? {mode} is made for these."
+mode_here = "This map"
+mode_running = "Running now: {mode}"
 
 # Chat menus (the keys are the numbers).
 menu_back = "Back"

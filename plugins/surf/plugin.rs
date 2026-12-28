@@ -194,7 +194,7 @@ fn surf(ctx: &mut Ctx) -> std::result::Result<String, String> {
 }
 
 /// End surf mode and put the normal server settings back.
-#[action(image = "i-exit", group = "zones", permission = "surf.toggle", order = 20, danger, confirm = "Turn surf mode off for everyone?", title = "Exit surf")]
+#[action(image = "i-exit", group = "zones", permission = "surf.toggle", order = 20, mode_stop, danger, confirm = "Turn surf mode off for everyone?", title = "Exit surf")]
 fn exitsurf(ctx: &mut Ctx) -> std::result::Result<String, String> {
     if !leave(ctx) {
         return Err(ctx.tr("err_not_active", &[]));
@@ -207,6 +207,13 @@ fn exitsurf(ctx: &mut Ctx) -> std::result::Result<String, String> {
 // ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
+
+/// `surf::mode_maps(()) -> Vec<ModeMap>`: the surf maps on the server.
+#[export]
+fn mode_maps(ctx: &mut Ctx, _req: ()) -> Result<Vec<modes::ModeMap>> {
+    let cfg = config::get(ctx);
+    Ok(modes::maps(ctx, |map| cfg.is_surf_map(map)))
+}
 
 /// `surf::mode_active(()) -> bool`: surf mode is on.
 #[export]

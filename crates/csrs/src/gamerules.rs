@@ -27,6 +27,14 @@ pub fn game_rules(ctx: &Ctx) -> Option<CCSGameRules> {
     unsafe { CCSGameRulesProxy::from_entity(proxy) }.game_rules()
 }
 
+/// Whether the round never ends by itself: a mode with respawns turned the win
+/// conditions off and gave it the longest round time (60 minutes). What waits
+/// for the end of the round would wait forever.
+pub fn endless_round(ctx: &Ctx) -> bool {
+    let value = |name: &str| ctx.convar_as::<f32>(name).unwrap_or(0.0);
+    value("mp_ignore_round_win_conditions") != 0.0 && value("mp_roundtime") >= 60.0
+}
+
 /// The warmup is running.
 pub fn in_warmup(ctx: &Ctx) -> bool {
     game_rules(ctx).is_some_and(|r| r.warmup_period())

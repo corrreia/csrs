@@ -263,7 +263,7 @@ fn dm(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// End deathmatch and restore the normal server settings.
-#[action(group = "dm", permission = "deathmatch.toggle", image = "i-exit", order = 2, danger, title = "Stop deathmatch", confirm = "Turn deathmatch off for everyone?", when = "csrs::modes::is_on")]
+#[action(group = "dm", permission = "deathmatch.toggle", image = "i-exit", order = 2, mode_stop, danger, title = "Stop deathmatch", confirm = "Turn deathmatch off for everyone?", when = "csrs::modes::is_on")]
 fn dmstop(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {
         return Err(ctx.tr("not_active", &[]).into());

@@ -52,8 +52,9 @@ mode** folder of `!menu`. It exports `mode_active`, `mode_busy` and
 `mode_stop`, and `!arena` is a mode action: when another mode is running, the
 core asks before stopping it, and refuses while that mode is busy (a match
 being played). It starts by itself on maps whose name starts with `am_`
-(`autostart`, `autostart_prefixes`; Workshop maps by their file name), ending idle modes, never a busy one. On a
-map without arenas, it turns itself off.
+(`autostart`, `autostart_prefixes`; Workshop maps by their file name), ending idle modes, never a busy one, and
+only when the map's arenas are found. On a map without arenas, it turns itself
+off.
 
 Entering runs `cfg/arena.cfg`. Leaving gives the server back the values it had
 before, for everything `cfg/arena_exit.cfg` names, and runs that file's other

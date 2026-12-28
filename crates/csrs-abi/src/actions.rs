@@ -232,6 +232,32 @@ pub struct ActionSpec {
     /// Starts a game mode: when another mode is running, csrs asks before it
     /// stops that one (or refuses while it is busy). See `csrs::modes`.
     pub mode: bool,
+    /// Ends the plugin's game mode: a tile in the menu's "Game mode" folder
+    /// while that mode is running.
+    pub mode_stop: bool,
+}
+
+/// A map on the server that a game mode is for (the `mode_maps` export).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModeMap {
+    /// What loads it: a map name or a Workshop id.
+    pub id: String,
+    /// What the game calls it while it runs.
+    pub name: String,
+    pub title: String,
+    /// Picture class without `ic-`.
+    pub image: String,
+    /// The console command that changes to it.
+    pub command: String,
+}
+
+impl ModeMap {
+    /// Whether `map` (a name, an id, or a Workshop path: its last part) is this map.
+    pub fn is(&self, map: &str) -> bool {
+        let base = map.rsplit(['/', '\\']).next().unwrap_or(map);
+        !base.is_empty() && (self.id.eq_ignore_ascii_case(base) || self.name.eq_ignore_ascii_case(base))
+    }
 }
 
 impl Default for ActionSpec {
@@ -254,6 +280,7 @@ impl Default for ActionSpec {
             player_only: false,
             close: false,
             mode: false,
+            mode_stop: false,
         }
     }
 }

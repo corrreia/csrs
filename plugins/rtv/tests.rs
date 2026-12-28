@@ -553,3 +553,67 @@ fn translations() {
     let prefixes = ["err_", "ok_", "rtv_", "vote_", "ui_", "hub_", "next_", "time_", "chat_", "change_", "extended_", "nominated", "nomination_", "view_"];
     csrs::testing::lang::check(&t, &sources, &prefixes);
 }
+
+/// A mode whose round never ends (deathmatch, surf): no round end comes, so the winner loads at once.
+fn endless(t: &TestServer) {
+    t.set_convar("mp_ignore_round_win_conditions", "1");
+    t.set_convar("mp_roundtime", "60");
+}
+
+#[test]
+fn an_endless_round_does_not_hold_the_winner() {
+    let (t, p) = server(1);
+    endless(&t);
+    t.chat(p[0], "!rtv");
+    let first = option_ids(&active(&t).unwrap())[0].clone();
+    t.chat(p[0], "!votemap 1");
+    t.advance(12.0);
+    assert_eq!(t.server_commands(), [format!("changelevel {first}")]);
+}
+
+/// Chosen in a normal round, then deathmatch starts: it doesn't wait for a round end that won't come.
+#[test]
+fn a_mode_with_endless_rounds_releases_a_waiting_change() {
+    let (t, p) = server(1);
+    t.chat(p[0], "!rtv");
+    let first = option_ids(&active(&t).unwrap())[0].clone();
+    t.chat(p[0], "!votemap 1");
+    t.advance(6.5);
+    assert_eq!(st(&t).pending.as_deref(), Some(first.as_str()));
+    endless(&t);
+    t.advance(11.0);
+    assert_eq!(t.server_commands(), [format!("changelevel {first}")]);
+}
+
+#[test]
+fn an_endless_round_ends_with_the_time_limit() {
+    let (t, _) = server(1);
+    endless(&t);
+    t.set_convar("mp_timelimit", "1");
+    t.run(|ctx| {
+        let mut s = flow::state(ctx);
+        s.next = Some(flow::Next { id: "de_nuke".into(), title: "Nuke".into() });
+        flow::save(ctx, &s);
+    });
+    t.advance(40.0);
+    assert!(t.server_commands().is_empty(), "time left");
+    t.advance(35.0);
+    assert_eq!(t.server_commands(), ["changelevel de_nuke"]);
+}
+
+/// While a mode with maps of its own runs, the random options are its maps.
+#[test]
+fn votes_offer_the_running_modes_maps() {
+    use csrs::modes::ModeMap;
+    let (t, p) = server(1);
+    t.mock_export("surf", "mode_active", |_: ()| true);
+    t.mock_export("surf", "mode_busy", |_: ()| false);
+    t.mock_export("surf", "mode_maps", |_: ()| {
+        let map = |id: &str, name: &str| ModeMap { id: id.into(), name: name.into(), title: name.into(), command: String::new(), image: String::new() };
+        vec![map("111", "surf_a"), map("222", "surf_b"), map("de_nuke", "de_nuke")]
+    });
+    t.chat(p[0], "!rtv");
+    let ids: std::collections::BTreeSet<String> = option_ids(&active(&t).unwrap()).into_iter().collect();
+    let want = ["111", "222", "de_nuke", vote::KEEP].map(String::from).into();
+    assert_eq!(ids, want);
+}

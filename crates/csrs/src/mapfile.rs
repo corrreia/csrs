@@ -324,6 +324,11 @@ impl<'a> MapData<'a> {
         ctx.files().exists(&file_name(self.folder, map))
     }
 
+    /// Whether there is data for `map`: an admin's file or a bundled one.
+    pub fn has(&self, ctx: &Ctx, map: &str) -> bool {
+        self.edited(ctx, map) || ctx.plugin_dir().join(file_name(self.bundled, map)).is_file()
+    }
+
     /// The header of the admins' file: `header`, and the bundled note when it replaces one.
     fn header(&self, has_bundled: bool, header: &str) -> String {
         match (has_bundled && !self.bundled_note.is_empty(), header.is_empty()) {
