@@ -196,6 +196,17 @@ fn resolve_self(plugin: &str, a: HostAction) -> HostAction {
     }
 }
 
+/// A click a plugin put on something the host draws (a view's blocks), as the
+/// host's own: its actions and groups by the plugin's name, its handlers as a
+/// tile's. `None` for what a plugin's button may not do.
+pub fn on_page(plugin: &str, a: Action) -> Option<Action> {
+    if a.host_name().is_none() {
+        return Some(HostAction::Launch { plugin: plugin.into(), handler: a.handler, payload: a.payload }.action());
+    }
+    let to = HostAction::decode(&a).ok().filter(|h| h.may_be_drawn_by(plugin))?;
+    Some(resolve_self(plugin, to).action())
+}
+
 // ---------------------------------------------------------------------------
 // Where each player is in the menu
 // ---------------------------------------------------------------------------

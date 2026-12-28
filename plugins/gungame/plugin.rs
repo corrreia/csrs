@@ -29,6 +29,7 @@ use csrs::prelude::*;
 mod config;
 mod game;
 mod ladder;
+mod screens;
 mod ui;
 
 plugin! {
@@ -226,9 +227,23 @@ fn top(ctx: &mut Ctx) -> View {
         v = v.row(row);
     }
     if list.is_empty() {
-        v = v.empty(ctx.t(who, "view_top_empty", &[]));
+        return v.empty(ctx.t(who, "view_top_empty", &[]));
     }
-    v
+    screens::standings(ctx, v, who, &g, &lad, &list)
+}
+
+/// Every weapon of the ladder: the kills it takes, who is on it and which one is yours.
+#[view(permission = "gungame.use", image = "i-gungameprogressive", order = 9, title = "All the weapons", when = "csrs::modes::is_on")]
+fn ggweapons(ctx: &mut Ctx) -> View {
+    let who = ctx.caller().player();
+    let (g, lad) = (game::load(ctx), config::get(ctx).ladder());
+    let mut v = View::new(ctx.t(who, "view_weapons_title", &[("total", &lad.len().to_string())]));
+    for (i, l) in lad.iter().enumerate() {
+        let on = screens::names_on(&g, i);
+        let row = ViewRow::new(format!("{}. {}", i + 1, game::weapon_title(ctx, who, &l.weapon))).subtitle(on.join(", ")).meta(screens::kills(ctx, who, l.kills));
+        v = v.row(if who.and_then(|p| g.players.get(&p.slot)).is_some_and(|pr| pr.level == i) { row.tone(csrs::ui::Tone::Good) } else { row });
+    }
+    screens::weapons(ctx, v, who, &g, &lad)
 }
 
 // ---------------------------------------------------------------------------
@@ -386,6 +401,37 @@ mod tests {
         let g = t.run(|ctx| game::load(ctx));
         assert!(!g.ended && g.players.is_empty(), "{g:?}");
         assert_eq!(t.server_commands().iter().filter(|c| *c == "mp_restartgame 5").count(), restarts + 1);
+    }
+
+    /// The panel, the standings and the ladder show the weapons themselves.
+    #[test]
+    fn screens() {
+        let t = TestServer::start();
+        let a = t.player_with_ui("Alice");
+        let bobs: Vec<csrs::Player> = (0..7).map(|i| t.player(&format!("Bob {i}"))).collect();
+        t.op(a);
+        assert!(t.action(a, "gungame", &[]).ok);
+        assert_eq!(t.overlay(a, "gungame").unwrap().rows.len(), 1, "waiting for the first weapon");
+        spawn(&t, a);
+        for (i, b) in bobs.iter().enumerate() {
+            spawn(&t, *b);
+            assert!(t.action(a, "ggsetlevel", &[&b.name(), &(3 * i + 1).to_string()]).ok);
+        }
+        assert!(t.action(a, "ggsetlevel", &["Alice", "5"]).ok);
+        let panel = t.overlay(a, "gungame").unwrap();
+        let cards = &panel.rows[0].blocks;
+        assert_eq!((cards[0].image.as_str(), cards[1].image.as_str()), ("w-fiveseven", "w-elite"));
+        assert_eq!(panel.rows[1].blocks[0].title, "Level 5 of 23");
+
+        let top = t.view_window("gungame-1-top", &t.action(a, "top", &[]));
+        assert_eq!(top.blocks[1].blocks.iter().position(|b| b.active), Some(2), "two levels behind, three ahead");
+        assert_eq!(top.blocks[3].blocks[1].title, "Bob 6");
+        let all = t.view_window("gungame-2-weapons", &t.action(a, "ggweapons", &[]));
+        let cards: Vec<_> = all.blocks.iter().flat_map(|r| &r.blocks).filter(|b| b.kind == "card").collect();
+        assert_eq!((cards.len(), cards[3].badge.as_str(), cards[4].badge.as_str()), (23, "Bob 1", "Alice"));
+
+        assert!(t.action(a, "ggstop", &[]).ok);
+        assert!(t.overlay(a, "gungame").is_none(), "gone with the mode");
     }
 
     /// After a win, rtv runs the map vote; when the map stays, a new game starts at once.

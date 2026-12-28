@@ -21,7 +21,7 @@ use csrs::{Side, modes};
 use crate::logic::{self, MatchRecord, MatchState, Pause, PauseKind, Phase};
 use crate::{
     HISTORY_KEY, OVERRIDES_KEY, Overrides, Quiet, TEAM_NAME_MAX, announce, announced, apply_warmup_names, check_start, choose_side, coach, config, done, echo,
-    end_match_mode, fail, game, is_admin, load_state, match_scores, pause_kind_name, roster, save_state, series, set_match_open, show_info, start_match,
+    end_match_mode, fail, game, is_admin, load_state, match_scores, pause_kind_name, roster, save_state, screens, series, set_match_open, show_info, start_match,
     stop_running_match, team_index_of, veto,
 };
 
@@ -622,6 +622,7 @@ fn matchstatus(ctx: &mut Ctx) -> View {
     if let Some(line) = veto::status_line(ctx, p) {
         v = v.row(Row::new(t("ui_info_series", &[])).subtitle(strip(&line)).image(Image::icon("trophy")).open(Link::new("", "seriesstatus", &[])));
     }
+    v = screens::status(ctx, v, &s, &c, admin);
     match s.phase {
         Phase::Warmup => {
             let r = roster(ctx, &s);
@@ -686,7 +687,8 @@ fn seriesstatus(ctx: &mut Ctx) -> View {
 #[view(group = "info", title = "Last matches", image = "i-stats", order = 402)]
 fn lastmatch(ctx: &mut Ctx, #[param(title = "How many", default = "5", min = 1, max = 20)] count: u32) -> View {
     let history: Vec<MatchRecord> = ctx.store().get(HISTORY_KEY).unwrap_or_default();
-    View::new(strip(&ctx.tr("view_lastmatch", &[]))).empty(strip(&ctx.tr("last_none", &[]))).rows(history.iter().take(count.clamp(1, 20) as usize).map(|r| {
+    let shown = &history[..history.len().min(count.clamp(1, 20) as usize)];
+    let v = View::new(strip(&ctx.tr("view_lastmatch", &[]))).empty(strip(&ctx.tr("last_none", &[]))).rows(shown.iter().map(|r| {
         let mut sub = format!("{} · {}", r.date, r.map);
         if !r.label.is_empty() {
             sub += &format!(" · {}", r.label);
@@ -705,7 +707,8 @@ fn lastmatch(ctx: &mut Ctx, #[param(title = "How many", default = "5", min = 1, 
             row = row.meta(d.clone()).field("demo", d);
         }
         row
-    }))
+    }));
+    screens::history(ctx, v, shown)
 }
 
 /// The match settings (admins change them with `!matchset`).

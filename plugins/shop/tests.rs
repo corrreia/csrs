@@ -53,6 +53,9 @@ fn a_weapon_is_handed_over_and_paid_once() {
     let (ana, _) = duel(&t);
     pay(&t, ana, 200).unwrap();
     t.chat(ana, "!shop");
+    t.window(ana).preview("shop-1-weapons");
+    assert!(t.window(ana).has("Medi-Shot"), "every item has its place");
+    t.view_window("shop-2-top", &t.action(ana, "topcredits", &[]));
     t.window(ana).click("AK-47");
     assert_eq!(balance(&t, ana), 50);
     assert_eq!(csrs::weapons::active(ana).unwrap().class, "weapon_ak47");
@@ -94,6 +97,20 @@ fn a_tag_is_kept_and_put_away() {
     let tags: Vec<String> = t.emitted::<TagChanged>("tag_changed").into_iter().map(|c| c.tag).collect();
     assert_eq!(tags, ["{blue}[PRO]", ""]);
     assert_eq!(t.run(|ctx| ctx.call::<_, String>(&ctx.key(), "tag", &ana.steamid())).unwrap(), "");
+}
+
+#[test]
+fn every_item_is_on_some_page() {
+    let t = TestServer::start();
+    let (ana, _) = duel(&t);
+    let more: String = (0..41).map(|i| format!("\n[[items]]\nid = \"tag{i}\"\ntitle = \"Tag {i}\"\nkind = \"tag\"\nvalue = \"[T{i}]\"\nprice = 10\n")).collect();
+    std::fs::write(t.config_path(), more).unwrap();
+    t.tick();
+    t.chat(ana, "!shop");
+    t.window(ana).click("Chat tags");
+    t.window(ana).next_page();
+    t.window(ana).next_page();
+    assert!(t.window(ana).has("[T40]"), "{:?}", t.window(ana).labels());
 }
 
 #[test]

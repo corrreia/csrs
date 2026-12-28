@@ -537,6 +537,17 @@ fn views() {
     assert!(said(&t.chat(p[0], "!nextmap"), "chosen by a vote"));
     t.chat(p[0], "!nominate mirage");
     assert!(said(&t.chat(p[0], "!nextmap"), "Mirage — nominated by P0"));
+    let w = t.view_window("rtv-1-next", &t.action(p[0], "nextmap", &[]));
+    assert_eq!(w.blocks[1].blocks[0].image, "m-de_mirage");
+    t.run(|ctx| {
+        let mut st = flow::state(ctx);
+        st.next = Some(flow::Next { id: "de_nuke".into(), title: "Nuke".into() });
+        flow::save(ctx, &st);
+    });
+    let w = t.view_window("rtv-3-chosen", &t.action(p[0], "nextmap", &[]));
+    assert_eq!((w.blocks[0].blocks[1].title.as_str(), w.blocks[0].blocks[1].image.as_str()), ("Nuke", "m-de_nuke"));
+    let w = t.view_window("rtv-2-left", &t.action(p[0], "timeleft", &[]));
+    assert_eq!(w.blocks[0].blocks.iter().map(|b| (b.title.as_str(), b.percent)).collect::<Vec<_>>(), [("20:00", 100.0), ("24", 100.0)]);
 }
 
 #[test]

@@ -5,6 +5,7 @@ use csrs::prelude::*;
 use csrs::Side;
 use csrs::spawns::{self, Spot};
 use csrs::teams::stable_key;
+use csrs::ui::{Block, Column, Image, Line, Table, run_action};
 use csrs::weapons::{self, Category};
 
 use crate::arenas::{self, Source};
@@ -91,7 +92,8 @@ fn arenapistol(ctx: &mut Ctx, #[param(choices_from = "pistol_choices")] weapon: 
 /// Your arena, rating, round types and weapons.
 #[view(group = "prefs", permission = "arena.use", image = "i-settings_sliders", order = 0, title = "Arena preferences", aliases = "arenaprefs,prefs")]
 fn guns(ctx: &mut Ctx) -> View {
-    let mut v = View::new(ctx.tr("view_prefs_title", &[]));
+    let t = |key: &str| ctx.tr(key, &[]);
+    let mut v = View::new(t("view_prefs_title"));
     let Some(p) = ctx.caller().player() else { return v.text(ctx.tr("only_players", &[])) };
     let cfg = config::get(ctx);
     let id = stable_key(p);
@@ -107,6 +109,17 @@ fn guns(ctx: &mut Ctx) -> View {
             .image("i-trophy")
             .link(Link::new(ctx.tr("view_top", &[]), "top", &[])),
     );
+    let stat = |value: String, key: &str| Block::stat(value, t(key)).class("text-2xl p-2");
+    v = v.blocks(
+        "gap-2",
+        [
+            stat(rec.rating.to_string(), "view_col_rating"),
+            stat(place.clone(), "view_col_place"),
+            stat(format!("{}-{}", rec.wins, rec.losses), "view_col_record"),
+            stat(best.clone(), "view_col_best"),
+            Block::button(t("view_top")).class("w-1/4 h-20").on_click(run_action("top", &[])),
+        ],
+    );
     let st = round::load(ctx);
     if csrs::modes::is_on(ctx) {
         let row = match st.fights.iter().position(|f| f.a == id || f.b == id) {
@@ -118,10 +131,41 @@ fn guns(ctx: &mut Ctx) -> View {
             }
             None => Row::new(ctx.tr("view_waiting", &[])),
         };
-        v = v.row(row.image("i-competitive_teams"));
+        let now = match st.fights.iter().position(|f| f.a == id || f.b == id) {
+            Some(i) => {
+                let f = &st.fights[i];
+                let other = round::name_of(ctx, if f.a == id { f.b } else { f.a });
+                Block::text(ctx.tr("view_arena", &[("arena", &(i + 1).to_string()), ("total", &st.fights.len().to_string())]))
+                    .subtitle(ctx.tr("view_arena_sub", &[("name", &other), ("type", &type_label(ctx, f.kind))]))
+            }
+            None => Block::text(t("view_waiting")),
+        };
+        v = v.row(row.image("i-competitive_teams")).blocks("mt-3", [now.class("text-xl font-bold text-white")]);
     }
     let mine = round::prefs(ctx, id);
     let types = round::types_of(&cfg, &mine);
+    let (rifle, pistol) = (round::rifle_of(&cfg, &mine), round::pistol_of(&cfg, &mine));
+    // Each kind of round is its weapon: lit when on, a click turns it on or off.
+    let kinds = cfg.allowed_types().into_iter().map(|kind| {
+        let on = types.contains(&kind);
+        let picture = match kind {
+            RoundType::Rifle => weapons::picture(rifle),
+            RoundType::Pistol => weapons::picture(pistol),
+            RoundType::Awp => Image::weapon("awp"),
+            RoundType::Knife => Image::weapon("knife"),
+        };
+        Block::card(type_label(ctx, kind))
+            .picture(picture)
+            .subtitle(t(if on { "view_on" } else { "view_off" }))
+            .active(on)
+            .class(if on { "h-32 img-h-12 text-white" } else { "h-32 img-h-12 text-slate-400 img-opacity-50" })
+            .on_click(run_action("arenatype", &[kind.as_str(), if on { "off" } else { "on" }]))
+    });
+    v = v.blocks("mt-3", [Block::heading(t("view_types"))]).blocks("gap-3", kinds);
+    let weapon = |key: &str, class: &str, action: &str| {
+        Block::card(weapons::title(class)).weapon(&weapons::image(class)).subtitle(t(key)).badge(t("view_change")).class("h-32 img-h-12 text-white").on_click(run_action(action, &[]))
+    };
+    v = v.blocks("mt-3", [Block::heading(t("view_weapons"))]).blocks("gap-3", [weapon("view_rifle", rifle, "arenarifle"), weapon("view_pistol", pistol, "arenapistol")]);
     for kind in cfg.allowed_types() {
         let on = types.contains(&kind);
         let (state, label, arg) = if on { ("view_on", "view_turn_off", "off") } else { ("view_off", "view_turn_on", "on") };
@@ -131,8 +175,6 @@ fn guns(ctx: &mut Ctx) -> View {
                 .link(Link::new(ctx.tr(label, &[]), "arenatype", &[kind.as_str(), arg])),
         );
     }
-    let rifle = round::rifle_of(&cfg, &mine);
-    let pistol = round::pistol_of(&cfg, &mine);
     v.row(
         Row::new(ctx.tr("view_rifle", &[]))
             .subtitle(weapons::title(rifle))
@@ -150,16 +192,20 @@ fn guns(ctx: &mut Ctx) -> View {
 /// The best rated players.
 #[view(group = "prefs", permission = "arena.use", image = "i-trophy", order = 4, title = "Top players", aliases = "arenatop")]
 fn top(ctx: &mut Ctx, #[param(default = "1", min = 1)] page: u32) -> View {
-    let per = config::get(ctx).top_page_size.clamp(1, 50);
+    let mut per = config::get(ctx).top_page_size.clamp(1, 50);
+    if csrs::action::surface() == "ui" {
+        per = per.min(Table::LINES as u32);
+    }
     let page = page.max(1);
     // One more than a page, to know whether there is a next one (also when ranks can't count).
     let mut board = ratings::top(ctx, (page - 1) * per, per + 1);
     let more = board.len() > per as usize;
     board.truncate(per as usize);
     let me = ctx.caller().player().map(stable_key);
+    let mut pages = page as usize + usize::from(more);
     let title = match ratings::count(ctx) {
         Some(total) => {
-            let pages = total.div_ceil(per as usize).max(1);
+            pages = total.div_ceil(per as usize).max(1);
             ctx.tr("view_top_title_total", &[("page", &page.to_string()), ("pages", &pages.to_string()), ("total", &total.to_string())])
         }
         None => ctx.tr("view_top_title", &[("page", &page.to_string())]),
@@ -173,6 +219,10 @@ fn top(ctx: &mut Ctx, #[param(default = "1", min = 1)] page: u32) -> View {
         }
         v = v.row(row);
     }
+    let number = |key: &str| Column::number(ctx.tr(key, &[]));
+    let table = Table::new([Column::place(), Column::text(ctx.tr("view_col_player", &[])), number("view_col_rating"), number("view_col_wins"), number("view_col_losses")]);
+    let line = |r: &ranks_api::TopEntry| Line::new([r.name.clone(), r.points.to_string(), r.kills.to_string(), r.deaths.to_string()]).place(r.position as usize).me(Some(r.steamid) == me);
+    v = v.table(table.lines(board.iter().map(line))).paged(page as usize, pages, |n| Link::new("", "top", &[&n.to_string()]));
     if more || page > 1 {
         let mut nav = Row::new(ctx.tr(if more { "view_more" } else { "view_last" }, &[]));
         if page > 1 {

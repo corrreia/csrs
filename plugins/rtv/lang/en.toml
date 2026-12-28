@@ -102,6 +102,9 @@ view_nextmap = "Next map"
 view_nextmap_text = "Next map: {map}"
 view_nominated_by = "nominated by {name}"
 view_timeleft = "Time left"
+view_nominated = "Nominated for the next vote"
+view_dial_time = "Time left"
+view_dial_rounds = "Rounds left"
 
 # Menu and windows
 hub_tile = "Vote for a map"

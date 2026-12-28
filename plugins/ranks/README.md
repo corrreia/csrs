@@ -31,7 +31,8 @@ plugins use.
 | Action | Who | What |
 |---|---|---|
 | `!rank` | everyone (`ranks.use`) | your rank, place, points, K/D and headshot %, and what the next rank needs, in one line |
-| `!ranks` | everyone | the Ranks page: your stats and the top players (the menu tile opens it) |
+| `!ranks` | everyone | the Ranks page: your rank's emblem, the way to the next one, the ranks around it and your numbers (the menu tile opens it) |
+| `!ranklist` (`!levels`) | everyone | every rank with its emblem and the points it needs, yours lit |
 | `!top [page]` | everyone | the leaderboard, `top_per_page` players a page |
 | `!stats [player]` | everyone | a player's stats: online players by name, anyone by SteamID; yours without a name |
 | `!ranks_reset <player>` | `ranks.admin` | delete one player's stats in every scope (confirms) |
@@ -67,12 +68,12 @@ section, with your rank and points; it opens the Ranks page.
 | `min_players` | 2 | humans needed before anything counts |
 | `pause_while` | ["practice.is_active"] | `<plugin>.<export>` answering true/false |
 | `min_kills` | 0 | kills before a player is ranked |
-| `top_per_page` / `top_on_page` | 10 / 5 | `!top` page size, top rows on the Ranks page |
+| `top_per_page` / `top_on_page` | 10 / 5 | `!top` page size (a window shows at most 9), top rows on the Ranks page |
 | `announce_rank_up` / `announce_rank_down` | true / true | |
 | `round_summary` / `point_messages` | true / false | |
 | `clan_tag` | false | rank tag on the scoreboard |
 | `save_every_secs` | 60 | saves between round ends (modes without rounds) |
-| `ranks` | 18 ranks | `{ id, points, name, tag, color }`; `name = ""` uses the `rank_<id>` translation |
+| `ranks` | 18 ranks | `{ id, points, name, tag, color, image }`; `name = ""` uses the `rank_<id>` translation, `image = ""` the game's emblem for the ranks csrs comes with (else a picture's name: `i-trophy`, `r-12`) |
 
 `scope_start_points`, `pause_while` and `ranks` are lists and tables, so they
 are only in `config.toml` (no `crs_ranks_` variable). They are read when the

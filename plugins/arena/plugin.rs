@@ -442,6 +442,23 @@ mod tests {
     }
 
     #[test]
+    fn windows() {
+        let t = TestServer::start();
+        crate::ratings::mock_ranks(&t);
+        let p = t.player("Alice");
+        t.run(|ctx| {
+            for i in 1..=12u64 {
+                crate::ratings::duel(ctx, stable_key(p), 76561198000000000 + i, 24.0);
+            }
+        });
+        let w = t.view_window("arena-1-prefs", &t.action(p, "guns", &[]));
+        let rifle = w.blocks.iter().flat_map(|r| &r.blocks).find(|b| b.kind == "card").unwrap();
+        assert!(rifle.active && rifle.image.starts_with("w-") && rifle.action.is_some(), "{rifle:?}");
+        let w = t.view_window("arena-2-top", &t.action(p, "top", &[]));
+        assert!(w.pager.is_some());
+    }
+
+    #[test]
     fn top_and_reset() {
         let t = TestServer::start();
         crate::ratings::mock_ranks(&t);

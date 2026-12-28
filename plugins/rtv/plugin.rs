@@ -260,14 +260,14 @@ fn nextmap(ctx: &mut Ctx) -> View {
     for n in &st.noms {
         v = v.row(csrs::action::Row::new(n.title.clone()).subtitle(ctx.t(reader, "view_nominated_by", &[("name", &n.name)])).image(Map::new(&n.id).image()));
     }
-    v
+    window::next_page(ctx, v, reader, &st)
 }
 
 /// Time or rounds left on this map.
 #[view(permission = "rtv.use", title = "Time left", image = "i-clock")]
 fn timeleft(ctx: &mut Ctx) -> View {
     let reader = ctx.caller().player();
-    View::new(ctx.t(reader, "view_timeleft", &[])).text(window::clock_text(ctx, reader))
+    window::clock_page(ctx, View::new(ctx.t(reader, "view_timeleft", &[])).text(window::clock_text(ctx, reader)), reader)
 }
 
 /// The `votemap` action is offered while a vote runs.

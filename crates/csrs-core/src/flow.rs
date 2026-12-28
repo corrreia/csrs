@@ -366,13 +366,35 @@ fn draw_view(slot: i32, plugin: &str, action: &str, args: Vec<String>, page: usi
     let name = plugin_name(plugin);
     let group = title_of(&spec);
     let mut w = frame(&title, crumb(&l, &[&name, &group, &spec.title]));
-    draw_rows(&mut w, &l, plugin, &view, page);
+    draw_body(&mut w, &l, plugin, &view, page);
     if !out.message.is_empty() {
         let msg = csrs_abi::colors::strip(&out.message);
         w.text = if w.text.is_empty() { msg } else { format!("{msg}\n\n{}", w.text) };
     }
     w.footer = chat_usage(&spec);
     show_page(slot, w);
+}
+
+fn draw_body(w: &mut Window, l: &Lang, plugin: &str, view: &View, page: usize) {
+    if view.blocks.is_empty() { draw_rows(w, l, plugin, view, page) } else { draw_blocks(w, plugin, view, page) }
+}
+
+/// A view with a layout of its own: its pinned rows on every page, then a page of the rest.
+fn draw_blocks(w: &mut Window, plugin: &str, view: &View, page: usize) {
+    w.text = view.text.clone();
+    let (pinned, rest) = view.blocks.split_at(view.pinned.min(view.blocks.len()).min(BLOCK_ROWS - 1));
+    let (rows, page, pages) = paged(rest, page, BLOCK_ROWS - pinned.len());
+    w.blocks = pinned.iter().chain(rows).cloned().collect();
+    for b in w.blocks.iter_mut().flat_map(|r| &mut r.blocks) {
+        b.action = b.action.take().and_then(|a| hub::on_page(plugin, a));
+    }
+    let link = |l: &csrs_abi::actions::RowLink| HostAction::Act { plugin: plugin.into(), action: l.action.clone(), args: l.args.clone() }.action();
+    let own = view.pager.as_ref().map(|p| Pager { label: p.label.clone(), prev: p.prev.as_ref().map(link), next: p.next.as_ref().map(link) });
+    w.pager = match (pager(page, pages), own) {
+        // A page of the view's own list that takes several here: past its first and last, the list goes on.
+        (Some(here), Some(own)) => Some(Pager { label: format!("{} ({})", own.label, here.label), prev: here.prev.or(own.prev), next: here.next.or(own.next) }),
+        (here, own) => here.or(own),
+    };
 }
 
 fn draw_rows(w: &mut Window, l: &Lang, plugin: &str, view: &View, page: usize) {
@@ -814,7 +836,7 @@ fn show_outcome(slot: i32, plugin: &str, spec: &ActionSpec, out: &Outcome) {
     let l = lang::of(slot);
     if let Some(view) = &out.view {
         let mut w = frame(&spec.title, crumb(&l, &[&plugin_name(plugin), &title_of(spec), &spec.title]));
-        draw_rows(&mut w, &l, plugin, view, 0);
+        draw_body(&mut w, &l, plugin, view, 0);
         show_page(slot, w);
         return;
     }
@@ -1029,6 +1051,50 @@ mod tests {
         let l = lang::english();
         assert_eq!(crumb(&l, &["Admin", "", "Kick"]), "Menu › Admin › Kick");
         assert_eq!((l.count(1), l.count(3)), ("1 command".to_string(), "3 commands".to_string()));
+    }
+
+    /// A view's own layout takes the place of its rows: what is pinned stays
+    /// on every page, and its clicks run the plugin's own actions and handlers.
+    #[test]
+    fn a_view_with_blocks() {
+        use csrs_abi::actions::ViewPager;
+        let act = |name: &str| Action::host(HOST_ACT_SELF, rmp_serde::to_vec(&(name, vec!["7"])).unwrap());
+        let row = |title: &str, action: Option<Action>| BlockRow { blocks: vec![Block { title: title.into(), action, ..Default::default() }], ..Default::default() };
+        let mut blocks = vec![row("head", None)];
+        blocks.extend((1..=12).map(|i| row(&i.to_string(), Some(act("stats")))));
+        let view = View { blocks, pinned: 1, rows: vec![Default::default()], ..Default::default() };
+        let draw = |view: &View, page: usize| {
+            let mut w = Window::default();
+            draw_body(&mut w, &lang::english(), "ranks", view, page);
+            w
+        };
+        let titles = |w: &Window| w.blocks.iter().map(|r| r.blocks[0].title.clone()).collect::<Vec<_>>();
+        let w = draw(&view, 0);
+        assert!(w.rows.is_empty(), "the rows are for the console and the API");
+        assert_eq!(w.pager.as_ref().unwrap().label, "1 / 2");
+        assert_eq!(titles(&w), ["head", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+        assert_eq!(titles(&draw(&view, 1)), ["head", "10", "11", "12"]);
+        assert_eq!(w.blocks[1].blocks[0].action, Some(HostAction::Act { plugin: "ranks".into(), action: "stats".into(), args: vec!["7".into()] }.action()));
+        // A handler of the plugin's runs as a tile's does; the host's own forms stay the host's.
+        let own = Action { handler: "open".into(), payload: vec![1] };
+        let w = draw(&View { blocks: vec![row("own", Some(own)), row("no", Some(HostAction::Confirm.action()))], ..Default::default() }, 0);
+        assert_eq!(w.blocks[0].blocks[0].action, Some(HostAction::Launch { plugin: "ranks".into(), handler: "open".into(), payload: vec![1] }.action()));
+        assert_eq!(w.blocks[1].blocks[0].action, None);
+        // A page of the plugin's own list has the plugin's pager.
+        let link = csrs_abi::actions::RowLink { action: "top".into(), args: vec!["2".into()], ..Default::default() };
+        let own = ViewPager { label: "1 / 3".into(), prev: None, next: Some(link) };
+        let w = draw(&View { blocks: vec![row("x", None)], pager: Some(own), ..Default::default() }, 0).pager.unwrap();
+        assert_eq!((w.label.as_str(), w.prev), ("1 / 3", None));
+        assert_eq!(w.next, Some(HostAction::Act { plugin: "ranks".into(), action: "top".into(), args: vec!["2".into()] }.action()));
+        // A page of its own list that takes two windows: the arrows go through both, then on.
+        let to = |n: &str| Some(csrs_abi::actions::RowLink { action: "top".into(), args: vec![n.into()], ..Default::default() });
+        let both = View { pager: Some(ViewPager { label: "2 / 3".into(), prev: to("1"), next: to("3") }), ..view.clone() };
+        let (first, last) = (draw(&both, 0).pager.unwrap(), draw(&both, 1).pager.unwrap());
+        let list = |n: &str| Some(HostAction::Act { plugin: "ranks".into(), action: "top".into(), args: vec![n.into()] }.action());
+        assert_eq!((first.label.as_str(), first.prev, first.next), ("2 / 3 (1 / 2)", list("1"), Some(HostAction::FormPage(1).action())));
+        assert_eq!((last.label.as_str(), last.prev, last.next), ("2 / 3 (2 / 2)", Some(HostAction::FormPage(0).action()), list("3")));
+        // Pinning everything still leaves room to page.
+        assert_eq!(draw(&View { pinned: 99, ..view }, 0).blocks.len(), BLOCK_ROWS);
     }
 
     #[test]

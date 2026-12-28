@@ -22,11 +22,15 @@ pub struct RankDef {
     /// Chat colour tag the rank's name is shown in (`{gold}`, `{lime}`...; "" = none).
     #[serde(default)]
     pub color: String,
+    /// Its picture in windows: "" = the game's own emblem for the ranks csrs
+    /// comes with; else a picture name (`r-1` .. `r-18`, `i-trophy`, `c-<your own>`).
+    #[serde(default)]
+    pub image: String,
 }
 
 impl RankDef {
     fn new(id: &str, points: i64, tag: &str, color: &str) -> RankDef {
-        RankDef { id: id.into(), points, name: String::new(), tag: tag.into(), color: color.into() }
+        RankDef { id: id.into(), points, name: String::new(), tag: tag.into(), color: color.into(), image: String::new() }
     }
 }
 

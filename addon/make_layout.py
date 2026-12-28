@@ -213,6 +213,9 @@ for n in UI_ICONS:
     css.append(f'.ic-{PICTURE["icon"]}{n} {{ background-image: url("s2r://panorama/images/icons/ui/{n}.vsvg"); }}')
 for side, url in FACTIONS.items():
     css.append(f'.ic-{PICTURE["team"]}{side} {{ background-image: url("{url}"); }}')
+# The game's competitive rank emblems, lowest first (`Image::rank`).
+for n in range(1, VOCAB["rank_pictures"] + 1):
+    css.append(f'.ic-{PICTURE["rank"]}{n} {{ background-image: url("s2r://panorama/images/econ/status_icons/skillgroup{n}_png.vtex"); }}')
 for v in GAME_VIDEOS:
     css.append(f'.ic-{PICTURE["video"]}{v} {{ background-image: url("file://{{resources}}/videos/{v}.webm"); }}')
 # The addon's own pictures: panorama/images/custom_game/<name>.png -> class ic-c-<name>

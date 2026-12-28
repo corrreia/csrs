@@ -113,14 +113,15 @@ def colours(themes):
 
 
 def pool(p, rows, cols):
-    """Rows `<p>r<r>` of cells `<p><r>_<c>`, texts `<p>t / <p>s / <p>b<r>_<c>`."""
+    """Rows `<p>r<r>` of cells `<p><r>_<c>`, texts `<p>t / <p>s / <p>b<r>_<c>`.
+    Later parts draw over earlier ones: the dial comes before the body, whose title is its value."""
     o = []
     for r in range(rows):
         cells = "".join(
             f'<Button id="{p}{r}_{c}" class="bk"><Panel id="{p}{r}_{c}_img" class="bk-img" /><Panel class="bk-shade" />'
-            f'<Panel class="bk-glow" /><Panel class="bk-body">{lbl(f"{p}t{r}_{c}", "bk-title")}{lbl(f"{p}s{r}_{c}", "bk-sub")}</Panel>'
+            f'<Panel class="bk-glow" /><Panel class="bk-dial"><Panel class="bk-dial-fill" /></Panel><Panel class="bk-body">{lbl(f"{p}t{r}_{c}", "bk-title")}{lbl(f"{p}s{r}_{c}", "bk-sub")}</Panel>'
             f'{lbl(f"{p}b{r}_{c}", "bk-badge")}<Panel class="bk-track"><Panel class="bk-fill" /></Panel>'
-            f'<Panel class="bk-dial"><Panel class="bk-dial-fill" /></Panel><Panel class="bk-check" /></Button>'
+            f'<Panel class="bk-check" /></Button>'
             for c in range(cols))
         o.append(f'\t<Panel id="{p}r{r}" class="bkr">{cells}</Panel>')
     return o

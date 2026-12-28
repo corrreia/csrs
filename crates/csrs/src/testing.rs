@@ -70,6 +70,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use csrs_abi::actions::Outcome;
+/// What a window is made of, as sent to csrs ([`ShownWindow::spec`], [`TestServer::view_window`]).
+pub use csrs_abi::ui::Window as WindowSpec;
 
 pub mod bundled;
 pub mod lang;
@@ -611,6 +613,7 @@ impl TestServer {
             s.tick += 1;
             s.now += TICK;
             let now = s.now;
+            s.players.iter_mut().flatten().filter_map(|p| p.ui.as_mut()).for_each(|u| u.tick(now));
             let mut due = Vec::new();
             s.timers.retain_mut(|t| {
                 if t.due > now {
@@ -1640,7 +1643,10 @@ unsafe extern "C" fn t_run_command(slot: i32, line: Str) {
 /// The UI kit is off for everyone, so plugins take their chat fallbacks.
 unsafe extern "C" fn t_ui(_: u32, slot: i32, op: u32, spec: Bytes) -> i32 {
     let spec = unsafe { spec.as_slice() };
-    with(|s| s.players.get_mut(slot as usize).and_then(|p| p.as_mut()).and_then(|p| p.ui.as_mut()).map_or(0, |ui| ui.call(op, spec)))
+    with(|s| {
+        let now = s.now;
+        s.players.get_mut(slot as usize).and_then(|p| p.as_mut()).and_then(|p| p.ui.as_mut()).map_or(0, |ui| ui.call(op, spec, now))
+    })
 }
 unsafe extern "C" fn t_no_data(_: u64, _: Sink, _: *mut c_void) {}
 unsafe extern "C" fn t_perms_set_group(_: u64, _: Str, _: bool) -> bool {
@@ -2258,6 +2264,24 @@ mod host_tests {
     }
 
     /// A refusal is in the caller's language, and in chat when typed in chat.
+    /// Overlays come and go as on a server: three at most, for their time, until the map ends.
+    #[test]
+    fn overlays_leave_the_screen() {
+        let t = TestServer::start();
+        let ana = t.player_with_ui("Ana");
+        let show = |name: &str, secs: f32| t.run(|_| crate::ui::Overlay::named(name).secs(secs).show(ana));
+        let shown = || ["a", "b", "c", "d"].into_iter().filter(|n| t.overlay(ana, n).is_some()).collect::<String>();
+        for name in ["a", "b", "c"] {
+            show(name, 0.0);
+        }
+        show("d", 1.0);
+        assert_eq!(shown(), "bcd", "the one shown the longest makes room");
+        t.advance(1.5);
+        assert_eq!(shown(), "bc");
+        t.change_map("de_nuke");
+        assert_eq!(shown(), "");
+    }
+
     #[test]
     fn command_refusals_reply_where_and_how_the_core_does() {
         let t = TestServer::start();

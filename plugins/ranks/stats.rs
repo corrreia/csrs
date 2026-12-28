@@ -646,7 +646,7 @@ mod tests {
     use super::*;
 
     fn r(id: &str, points: i64) -> RankDef {
-        RankDef { id: id.into(), points, name: String::new(), tag: String::new(), color: String::new() }
+        RankDef { id: id.into(), points, name: String::new(), tag: String::new(), color: String::new(), image: String::new() }
     }
 
     #[test]

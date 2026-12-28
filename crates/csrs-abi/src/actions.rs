@@ -345,6 +345,15 @@ pub struct ViewRow {
     pub fields: Vec<(String, String)>,
 }
 
+/// The pages around a view that shows one page of a long list.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewPager {
+    pub label: String,
+    pub prev: Option<RowLink>,
+    pub next: Option<RowLink>,
+}
+
 /// A list returned by a view (bans, players, ...).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -355,6 +364,14 @@ pub struct View {
     pub rows: Vec<ViewRow>,
     /// Shown when there are no rows.
     pub empty: String,
+    /// What the window shows instead of `rows` ([`crate::ui::BLOCK_ROWS`] at a
+    /// time): the console, chat and the API still get the rows.
+    pub blocks: Vec<crate::ui::BlockRow>,
+    /// How many of `blocks`, from the top, stay on every page (a table's header).
+    pub pinned: usize,
+    /// With `blocks`: the window's pager, when the view is a page of its own
+    /// list. Not shown while the blocks themselves need pages.
+    pub pager: Option<ViewPager>,
 }
 
 /// What an action did.

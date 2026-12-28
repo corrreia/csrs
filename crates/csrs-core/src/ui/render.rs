@@ -425,10 +425,19 @@ fn column_rows(columns: &[Column]) -> Vec<Row> {
 }
 
 /// What a copy of the addon without blocks shows instead: a list row per
-/// block that says something, clicking what the block clicks.
+/// block that says something, clicking what the block clicks. A row of texts
+/// that click the same (a table's line) stays one row.
 fn block_rows(rows: &[BlockRow]) -> Vec<Row> {
+    let line = |r: &BlockRow| {
+        let same = |b: &Block| b.kind == "text" && b.sub.is_empty() && b.image.is_empty() && (&b.action, b.disabled) == (&r.blocks[0].action, r.blocks[0].disabled);
+        let texts = r.blocks.len() > 1 && r.blocks.iter().all(same);
+        texts.then(|| {
+            let said: Vec<&str> = r.blocks.iter().map(|b| b.title.as_str()).filter(|t| !t.is_empty()).collect();
+            Block { title: said.join(" · "), ..r.blocks[0].clone() }
+        })
+    };
     let mut out = Vec::new();
-    for b in rows.iter().flat_map(|r| r.blocks.iter()) {
+    for b in rows.iter().flat_map(|r| line(r).map_or_else(|| r.blocks.clone(), |b| vec![b])) {
         if b.title.is_empty() || matches!(b.kind.as_str(), "spacer" | "divider") {
             continue;
         }
@@ -521,9 +530,9 @@ fn draw_blocks(pen: &Pen, plugin: &str, rows: &[BlockRow], pool: &BlockPool, cli
 }
 
 /// True if a tile picture is shown whole above the caption instead of filling
-/// the tile: weapon renders, icons, and anything asked for with [`PICTURE_FIT`].
+/// the tile: weapon renders, icons, rank emblems, and anything asked for with [`PICTURE_FIT`].
 fn fitted(image: &str) -> bool {
-    image.starts_with(PICTURE_WEAPON) || image.starts_with(PICTURE_ICON) || image.ends_with(PICTURE_FIT)
+    image.starts_with(PICTURE_WEAPON) || image.starts_with(PICTURE_ICON) || image.starts_with(PICTURE_RANK) || image.ends_with(PICTURE_FIT)
 }
 
 /// The game's icons stay icon-sized where weapon renders fill a card.
@@ -1657,6 +1666,13 @@ mod tests {
         assert_eq!(r[2].tone, "bad");
         let many = vec![BlockRow { class: String::new(), blocks: vec![b("", "x", ""); BLOCK_COLS] }; 3];
         assert_eq!(block_rows(&many).len(), ROWS);
+        let line = |cells: [&str; 3]| BlockRow { class: String::new(), blocks: cells.map(|c| Block { action: Some(pick.clone()), ..b("text", c, "") }).to_vec() };
+        let table = block_rows(&[line(["1", "Ana", "1.50"]), line(["2", "Bob", ""])]);
+        assert_eq!(table.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["1 · Ana · 1.50", "2 · Bob"], "a table's line stays one row");
+        assert_eq!(table[0].action.as_ref(), Some(&pick));
+        let mut two = line(["Yes", "No", ""]);
+        two.blocks[1].action = Some(Action { handler: "no".into(), payload: vec![] });
+        assert_eq!(block_rows(&[two]).len(), 2, "two different clicks stay two rows");
     }
 
     #[test]

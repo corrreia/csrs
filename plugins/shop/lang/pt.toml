@@ -28,6 +28,8 @@ ui_weapons_hint = "A arma é só para esta vida."
 ui_keep_hint = "Ficam teus. Clica para usar ou guardar."
 ui_top = "Jogadores mais ricos"
 ui_top_empty = "Ainda ninguém tem créditos"
+ui_col_player = "Jogador"
+ui_col_credits = "Créditos"
 
 "action.shop" = "Loja"
 "action.shop.summary" = "Abrir a loja"

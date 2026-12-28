@@ -57,6 +57,7 @@ pub mod teams;
 pub mod time;
 pub mod timer;
 pub mod trace;
+mod table;
 pub mod ui;
 pub mod vote;
 pub mod weapons;

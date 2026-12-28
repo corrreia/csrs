@@ -15,6 +15,8 @@ pub(super) struct Screen {
     toasts: Vec<Toast>,
     status: Option<Status>,
     info: Option<Info>,
+    /// In the order they were shown, with the time each hides itself.
+    overlays: Vec<(Overlay, Option<f64>)>,
     form: Option<(String, Vec<String>)>,
     /// The kit is off for them ([`ShownWindow::unseen`]).
     off: bool,
@@ -22,7 +24,7 @@ pub(super) struct Screen {
 
 impl Screen {
     /// `HostApi::ui` as the core answers it.
-    pub(super) fn call(&mut self, op: u32, spec: &[u8]) -> i32 {
+    pub(super) fn call(&mut self, op: u32, spec: &[u8], now: f64) -> i32 {
         fn read<T: DeserializeOwned>(spec: &[u8]) -> T {
             rmp_serde::from_slice(spec).unwrap_or_else(|e| panic!("csrs::testing: a UI spec doesn't decode: {e}"))
         }
@@ -44,15 +46,36 @@ impl Screen {
                 self.window = None;
                 self.form = Some(read(spec));
             }
-            // Banners, prompts and overlays are drawn, but tests can't look at them yet.
+            UI_OVERLAY => {
+                let o: Overlay = read(spec);
+                self.overlays.retain(|(x, _)| x.name != o.name);
+                if self.overlays.len() == OVERLAY_SLOTS {
+                    self.overlays.remove(0); // the one shown the longest makes room
+                }
+                let until = (o.secs > 0.0).then(|| now + f64::from(o.secs.min(3600.0)));
+                self.overlays.push((o, until));
+            }
+            UI_CLOSE_OVERLAY => {
+                let name: String = if spec.is_empty() { String::new() } else { read(spec) };
+                let before = self.overlays.len();
+                self.overlays.retain(|(x, _)| !name.is_empty() && x.name != name);
+                return (self.overlays.len() < before) as i32;
+            }
+            // Banners and prompts are drawn, but tests can't look at them yet.
             _ => {}
         }
         1
     }
 
-    /// A new map: the core drops windows without telling the plugin; the strip and the panel stay.
+    /// A new map: the core drops windows and overlays without telling the plugin; the strip and the panel stay.
     pub(super) fn map_changed(&mut self) {
         self.window = None;
+        self.overlays.clear();
+    }
+
+    /// Overlays shown for a while hide themselves.
+    pub(super) fn tick(&mut self, now: f64) {
+        self.overlays.retain(|(_, until)| until.is_none_or(|t| now < t));
     }
 }
 
@@ -61,6 +84,13 @@ fn screen<R>(p: Player, f: impl FnOnce(&mut Screen) -> R) -> R {
         let shown = s.players.get_mut(p.slot as usize).and_then(|x| x.as_mut()).and_then(|x: &mut FakePlayer| x.ui.as_mut());
         f(shown.expect("csrs::testing: this player has no UI kit (connect them with player_with_ui)"))
     })
+}
+
+/// A screen as `<name>.<kind>.json` in `CSRS_PREVIEW_DIR` (when set), for `tools/panorama/preview.py`.
+fn keep_preview(name: &str, kind: &str, spec: &impl serde::Serialize) {
+    let Some(dir) = std::env::var_os("CSRS_PREVIEW_DIR").map(std::path::PathBuf::from) else { return };
+    let json = serde_json::to_string_pretty(spec).expect("a screen encodes");
+    std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(format!("{name}.{kind}.json")), json)).expect("the preview folder can be written");
 }
 
 impl TestServer {
@@ -87,6 +117,33 @@ impl TestServer {
         screen(p, |s| s.window = None);
     }
 
+    /// The window csrs draws for a view with a layout of its own
+    /// ([`View::blocks`](crate::action::View::blocks)): its first page. Fails the test
+    /// without one, or when a row has more cells than a window shows.
+    ///
+    /// With `CSRS_PREVIEW_DIR` set it is also written there as `<name>.window.json`,
+    /// for `tools/panorama/preview.py` (see "Blocks" in docs/writing-plugins.md).
+    pub fn view_window(&self, name: &str, out: &csrs_abi::actions::Outcome) -> Window {
+        let view = out.view.as_ref().unwrap_or_else(|| panic!("csrs::testing: {name} isn't a view: {out:?}"));
+        assert!(!view.blocks.is_empty(), "csrs::testing: {name} has no blocks: csrs shows its rows");
+        assert!(view.blocks.iter().all(|r| r.blocks.len() <= BLOCK_COLS), "csrs::testing: {name} has a row of more than {BLOCK_COLS} blocks");
+        // The arrows csrs draws: through the view's own list, and through blocks that don't fit.
+        let arrow = |on: bool| on.then(|| Action { handler: "page".into(), payload: Vec::new() });
+        let own = view.pager.as_ref().map(|p| Pager { label: p.label.clone(), prev: arrow(p.prev.is_some()), next: arrow(p.next.is_some()) });
+        let pinned = view.pinned.min(BLOCK_ROWS - 1);
+        let pages = view.blocks.len().saturating_sub(pinned).div_ceil(BLOCK_ROWS - pinned);
+        let pager = if pages > 1 {
+            let here = format!("1 / {pages}");
+            let (label, prev) = own.map_or((here.clone(), None), |p| (format!("{} ({here})", p.label), p.prev));
+            Some(Pager { label, prev, next: arrow(true) })
+        } else {
+            own
+        };
+        let w = Window { title: view.title.clone(), text: view.text.clone(), width: "l".into(), blocks: view.blocks.iter().take(BLOCK_ROWS).cloned().collect(), pager, ..Default::default() };
+        keep_preview(name, "window", &w);
+        w
+    }
+
     /// Toasts `p` got, oldest first.
     pub fn toasts(&self, p: Player) -> Vec<Toast> {
         screen(p, |s| s.toasts.clone())
@@ -100,6 +157,14 @@ impl TestServer {
     /// The plugin's info panel on `p`'s screen.
     pub fn info(&self, p: Player) -> Option<Info> {
         screen(p, |s| s.info.clone())
+    }
+
+    /// The plugin's overlay called `name` ("" for one without a name) on `p`'s
+    /// screen. Written as a preview too, like [`TestServer::view_window`]'s.
+    pub fn overlay(&self, p: Player, name: &str) -> Option<Overlay> {
+        let o = screen(p, |s| s.overlays.iter().find(|(o, _)| o.name == name).map(|(o, _)| o.clone()))?;
+        keep_preview(&format!("overlay-{name}"), "overlay", &o);
+        Some(o)
     }
 
     /// The last action form csrs opened for `p` (`ui::run_action`,
@@ -129,6 +194,11 @@ impl ShownWindow<'_> {
     /// Everything about it, as sent to csrs.
     pub fn spec(&self) -> Window {
         screen(self.p, |s| s.window.clone()).expect("csrs::testing: the window is closed")
+    }
+
+    /// Writes it as a preview, like [`TestServer::view_window`] does.
+    pub fn preview(&self, name: &str) {
+        keep_preview(name, "window", &self.spec());
     }
 
     pub fn title(&self) -> String {

@@ -11,7 +11,7 @@ use csrs::Side;
 
 use crate::logic::{self, Phase};
 use crate::series::{self, Format, Progress, Series, SideMode, Stage, Turn, VetoError, VetoKind};
-use crate::{Config, Quiet, announce, announced, coach, config, echo_text, fail, game, is_admin, load_state, numbered_team, other_mode_blocks, pick_team_name, set_match_open};
+use crate::{Config, Quiet, announce, announced, coach, config, echo_text, fail, game, is_admin, load_state, numbered_team, other_mode_blocks, pick_team_name, screens, set_match_open};
 
 const SERIES_KEY: &str = "series";
 
@@ -399,6 +399,27 @@ fn veto_menu(ctx: &mut Ctx, choice: VetoChoice) {
             csrs::ui::Toast::new(ctx.tr("ui_veto_title_short", &[])).text(csrs::colors::strip(out.message())).tone(csrs::ui::Tone::Bad).show(p);
         }
     }
+}
+
+/// A choice clicked on the series page: the `vban` / `vpick` action, run by csrs
+/// so that the server's own permission for it counts. Nothing once the veto has moved on.
+#[handler]
+fn veto_page(ctx: &mut Ctx, choice: VetoChoice) {
+    let ser = load(ctx);
+    let Some(p) = ctx.caller().player() else { return };
+    if ser.stage != Stage::Veto || ser.step != choice.step || ser.side_pending != choice.side_pending {
+        return;
+    }
+    match choice.action.as_str() {
+        "ban" => csrs::ui::start_action(p, "vban", &[&choice.map]),
+        "pick" => csrs::ui::start_action(p, "vpick", &[&choice.map]),
+        side => csrs::ui::start_action(p, "vpick", &[side]),
+    };
+}
+
+/// A choice on the series page, for the turn it shows.
+pub fn on_turn(ser: &Series, action: &str, map: &str) -> csrs::ui::Action {
+    csrs::ui::act("veto_page", &VetoChoice { step: ser.step, side_pending: ser.side_pending, action: action.into(), map: map.into() })
 }
 
 enum Action {
@@ -837,6 +858,18 @@ pub fn captain_teams(ctx: &Ctx) -> Vec<Choice> {
         .collect()
 }
 
+/// "Captains: team 1 Ana, team 2 Bob" ("-" where there is none).
+pub fn captains_text(ctx: &Ctx, ser: &Series) -> String {
+    let name = |c: usize| ser.captains[c].and_then(|k| player_by_key(ctx, k).map(|x| x.name())).unwrap_or_else(|| "-".into());
+    csrs::colors::strip(&ctx.tr("series_captains", &[("c1", &name(0)), ("c2", &name(1))]))
+}
+
+/// What the veto did so far: "Veto so far: Lobos - de_nuke, ..." (none before the first choice).
+pub fn log_text(ctx: &Ctx, ser: &Series) -> Option<String> {
+    let log: Vec<String> = ser.log.iter().map(|l| format!("{} {} {}", team_name(ser, l.team), if l.kind == VetoKind::Ban { "-" } else { "+" }, l.map)).collect();
+    (!log.is_empty()).then(|| csrs::colors::strip(&ctx.tr("series_log", &[("log", &log.join(", "))])))
+}
+
 /// `seriesstatus`: format, teams, maps (with pictures), captains, veto log and turn.
 pub fn status_view(ctx: &Ctx) -> View {
     let p = ctx.caller().player();
@@ -847,6 +880,7 @@ pub fn status_view(ctx: &Ctx) -> View {
         return v;
     }
     let w = ser.wins();
+    v = screens::series(ctx, v, &ser);
     v = v.row(
         Row::new(format!("{} {} - {} {}", ser.teams[0], w[0], w[1], ser.teams[1]))
             .subtitle(t("view_series_sub", &[("format", ser.format.name()), ("stage", &t(&format!("series_stage_{}", ser.stage.name()), &[]))]))
@@ -872,20 +906,15 @@ pub fn status_view(ctx: &Ctx) -> View {
         v = v.row(row);
     }
     if ser.stage == Stage::Veto || ser.stage == Stage::Setup {
-        let captains: Vec<String> = (0..2)
-            .map(|c| ser.captains[c].and_then(|k| player_by_key(ctx, k).map(|x| x.name())).unwrap_or_else(|| "-".into()))
-            .collect();
-        let mut row = Row::new(t("series_captains", &[("c1", &captains[0]), ("c2", &captains[1])])).image(csrs::ui::Image::icon("pro_player"));
+        let mut row = Row::new(captains_text(ctx, &ser)).image(csrs::ui::Image::icon("pro_player"));
         if is_admin(ctx.caller()) {
             row = row.link(Link::new(t("view_set_captain", &[]), "seriescaptain", &[]));
         }
         v = v.row(row);
     }
     if ser.stage == Stage::Veto {
-        let log: Vec<String> =
-            ser.log.iter().map(|l| format!("{} {} {}", team_name(&ser, l.team), if l.kind == VetoKind::Ban { "-" } else { "+" }, l.map)).collect();
-        if !log.is_empty() {
-            v = v.row(Row::new(t("series_log", &[("log", &log.join(", "))])));
+        if let Some(log) = log_text(ctx, &ser) {
+            v = v.row(Row::new(log));
         }
         let turn = ser.turn();
         if let Some(team) = turn.team() {

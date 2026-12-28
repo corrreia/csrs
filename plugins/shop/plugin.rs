@@ -11,7 +11,7 @@
 
 use csrs::action::{Choice, Outcome, Row, SteamId, View};
 use csrs::prelude::*;
-use csrs::ui::{Accent, Block, MenuEntry, Window};
+use csrs::ui::{Accent, Block, Column, Line, MenuEntry, Table, Window};
 use csrs::weapons;
 
 mod api;
@@ -108,14 +108,22 @@ fn tag(ctx: &mut Ctx, steamid: u64) -> Result<String> {
 
 // --- the window ---------------------------------------------------------------
 
+/// Items in a row.
+const PER_ROW: usize = 4;
+/// Items on a page.
+const PER_PAGE: usize = PER_ROW * 5;
+
 #[derive(Default, Serialize, Deserialize)]
 struct Shop {
     tab: Kind,
+    #[serde(default)]
+    page: usize,
 }
 
 #[derive(Serialize, Deserialize)]
 enum Click {
     Tab(Kind),
+    Page(usize),
 }
 
 #[screen(permission = "shop.use")]
@@ -127,7 +135,9 @@ impl Screen for Shop {
         let settings = ctx.config_or_default::<Settings>();
         let (mut mine, has) = (owned(ctx, p.steamid()), balance_of(ctx, p.steamid()));
         let worn = mine.worn(self.tab).cloned().unwrap_or_default();
-        let cards = settings.items.iter().filter(|i| i.kind == self.tab).map(|item| {
+        let items: Vec<&Item> = settings.items.iter().filter(|i| i.kind == self.tab).collect();
+        let (shown, page, pages) = csrs::ui::page(&items, self.page, PER_PAGE);
+        let cards = shown.iter().map(|item| {
             let owns = mine.items.contains(&item.id);
             let line = match owns {
                 true if worn == item.id => t("ui_worn"),
@@ -145,12 +155,13 @@ impl Screen for Shop {
         for kind in Kind::ALL.into_iter().filter(|k| settings.items.iter().any(|i| i.kind == *k)) {
             window = window.tab(t(kind.key()), self.tab == kind, Self::act(Click::Tab(kind)));
         }
-        window.blocks("gap-3 flex-wrap", cards.collect::<Vec<_>>()).footer(t(if self.tab == Kind::Weapon { "ui_weapons_hint" } else { "ui_keep_hint" }))
+        window.block_cards("gap-3 mt-2", PER_ROW, cards).paged(page, pages, |n| Self::act(Click::Page(n))).footer(t(if self.tab == Kind::Weapon { "ui_weapons_hint" } else { "ui_keep_hint" }))
     }
 
     fn click(&mut self, _ctx: &mut Ctx, _p: Player, click: Click) -> Next {
         match click {
-            Click::Tab(kind) => self.tab = kind,
+            Click::Tab(kind) => *self = Shop { tab: kind, page: 0 },
+            Click::Page(page) => self.page = page,
         }
         Next::Redraw
     }
@@ -284,11 +295,16 @@ fn credits(ctx: &mut Ctx, player: Option<SteamId>) -> Outcome {
 /// The richest players.
 #[view(permission = "shop.use", image = "i-coin_stack")]
 fn topcredits(ctx: &mut Ctx) -> View {
+    let mut lines = Vec::new();
+    let me = ctx.caller().player().map(|p| p.steamid());
     let rows = CREDITS.page(ctx, 0, TOP).into_iter().map(|r| {
         let name = if r.name.is_empty() { r.steamid.to_string() } else { r.name };
+        lines.push(Line::new([name.clone(), r.score.to_string()]).place(r.place as usize).me(Some(r.steamid) == me));
         Row::new(format!("{}. {name}", r.place)).subtitle(ctx.tr("ui_balance", &[("credits", &r.score.to_string())])).field("steamid", r.steamid.to_string()).field("credits", r.score)
     });
-    View::new(ctx.tr("ui_top", &[])).empty(ctx.tr("ui_top_empty", &[])).rows(rows.collect::<Vec<_>>())
+    let rows: Vec<Row> = rows.collect();
+    let table = Table::new([Column::place(), Column::text(ctx.tr("ui_col_player", &[])), Column::number(ctx.tr("ui_col_credits", &[])).width("w-1/4")]).lines(lines);
+    View::new(ctx.tr("ui_top", &[])).empty(ctx.tr("ui_top_empty", &[])).rows(rows).table(table)
 }
 
 /// Give a player credits (a negative amount takes them).
