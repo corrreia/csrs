@@ -1,0 +1,3095 @@
+1 17	Desert Eagle | Urban DDPAT	0.06 0.8
+1 37	Desert Eagle | Blaze	0 0.08
+1 40	Desert Eagle | Night	0.06 0.8
+1 61	Desert Eagle | Hypnotic	0 0.08 s
+1 90	Desert Eagle | Mudder	0.06 0.8
+1 114	Desert Eagle | Calligraffiti	0 1 s
+1 138	Desert Eagle | Tilted	0 0.75
+1 185	Desert Eagle | Golden Koi	0 0.12 s
+1 231	Desert Eagle | Cobalt Disruption	0 0.2 s
+1 232	Desert Eagle | Crimson Web	0.06 0.8 s
+1 237	Desert Eagle | Urban Rubble	0 0.5
+1 273	Desert Eagle | Heirloom	0 0.8 s
+1 296	Desert Eagle | Meteorite	0 0.18
+1 328	Desert Eagle | Hand Cannon	0.01 0.7
+1 347	Desert Eagle | Pilot	0 1
+1 351	Desert Eagle | Conspiracy	0 0.3 s
+1 397	Desert Eagle | Naga	0 1 s
+1 425	Desert Eagle | Bronze Deco	0 0.46 s
+1 468	Desert Eagle | Midnight Storm	0 0.75
+1 469	Desert Eagle | Sunset Storm 壱	0 0.75
+1 470	Desert Eagle | Sunset Storm 弐	0 0.75
+1 509	Desert Eagle | Corinthian	0 0.44 s
+1 527	Desert Eagle | Kumicho Dragon	0 0.76 s
+1 603	Desert Eagle | Directive	0.06 1 s
+1 645	Desert Eagle | Oxide Blaze	0 0.5 s
+1 711	Desert Eagle | Code Red	0 1 s
+1 757	Desert Eagle | Emerald Jörmungandr	0 0.5
+1 764	Desert Eagle | Fennec Fox	0 0.8
+1 805	Desert Eagle | Mecha Industries	0 0.6 s
+1 841	Desert Eagle | Light Rail	0 0.9 s
+1 938	Desert Eagle | Starcade	0 0.75
+1 945	Desert Eagle | Blue Ply	0 1 s
+1 962	Desert Eagle | Printstream	0 0.8 s
+1 992	Desert Eagle | The Bronze	0 0.3
+1 1006	Desert Eagle | Night Heist	0 0.65
+1 1050	Desert Eagle | Trigger Discipline	0 0.97 s
+1 1054	Desert Eagle | Heat Treated	0 1
+1 1056	Desert Eagle | Sputnik	0 0.5
+1 1090	Desert Eagle | Ocean Drive	0 1 s
+1 1189	Desert Eagle | Serpent Strike	0 0.57 s
+1 1257	Desert Eagle | Mint Fan	0 0.6
+1 1318	Desert Eagle | Mulberry	0 0.75
+1 1360	Desert Eagle | The Daily Deagle	0 0.58
+1 1430	Desert Eagle | Firebreathing	0 1 s
+1 1458	Desert Eagle | Eastern Enigma	0 1
+2 28	Dual Berettas | Anodized Navy	0 0.08
+2 43	Dual Berettas | Stained	0 1
+2 46	Dual Berettas | Contractor	0.06 0.8
+2 47	Dual Berettas | Colony	0.06 0.8
+2 112	Dual Berettas | Hydro Strike	0 0.801418 s
+2 139	Dual Berettas | Sweet Little Angels	0 0.82
+2 153	Dual Berettas | Demolition	0.26 0.6
+2 190	Dual Berettas | Black Limba	0.06 0.8 s
+2 220	Dual Berettas | Hemoglobin	0 0.2 s
+2 249	Dual Berettas | Cobalt Quartz	0 0.4
+2 261	Dual Berettas | Marina	0.05 0.5 s
+2 276	Dual Berettas | Panther	0 0.58 s
+2 307	Dual Berettas | Retribution	0 0.45 s
+2 330	Dual Berettas | Briar	0 0.22
+2 396	Dual Berettas | Urban Shock	0 0.47 s
+2 447	Dual Berettas | Duelist	0 1
+2 450	Dual Berettas | Moon in Libra	0 0.5
+2 453	Dual Berettas | Emerald	0 0.08
+2 491	Dual Berettas | Dualing Dragons	0 1 s
+2 528	Dual Berettas | Cartel	0 1 s
+2 544	Dual Berettas | Ventilators	0 0.45 s
+2 625	Dual Berettas | Royal Consorts	0 1 s
+2 658	Dual Berettas | Cobra Strike	0 0.6 s
+2 710	Dual Berettas | Shred	0 0.5 s
+2 747	Dual Berettas | Twin Turbo	0 1
+2 824	Dual Berettas | Drift Wood	0 0.6
+2 860	Dual Berettas | Pyre	0.06 0.55
+2 895	Dual Berettas | Balance	0 1 s
+2 903	Dual Berettas | Elite 1.6	0 0.7 s
+2 978	Dual Berettas | Dezastre	0 1 s
+2 998	Dual Berettas | Switch Board	0 0.65
+2 1005	Dual Berettas | Heist	0 0.7
+2 1086	Dual Berettas | Oil Change	0 0.5
+2 1091	Dual Berettas | Tread	0 1 s
+2 1126	Dual Berettas | Melondrama	0 1 s
+2 1156	Dual Berettas | Flora Carnivora	0 1 s
+2 1169	Dual Berettas | Hideout	0 0.698529 s
+2 1263	Dual Berettas | Rose Nacre	0 0.7
+2 1290	Dual Berettas | Polished Malachite	0 0.8
+2 1335	Dual Berettas | BorDeux	0 0.8
+2 1347	Dual Berettas | Angel Eyes	0 1 s
+2 1373	Dual Berettas | Silver Pour	0 0.678431
+2 1459	Dual Berettas | Mystic Conjunction	0 1
+3 3	Five-SeveN | Candy Apple	0 0.3
+3 44	Five-SeveN | Case Hardened	0 1 s
+3 46	Five-SeveN | Contractor	0.06 0.8
+3 78	Five-SeveN | Forest Night	0.06 0.8
+3 141	Five-SeveN | Orange Peel	0.06 0.8
+3 151	Five-SeveN | Jungle	0.06 0.8
+3 210	Five-SeveN | Anodized Gunmetal	0 0.08
+3 223	Five-SeveN | Nightshade	0 0.5 s
+3 252	Five-SeveN | Silver Quartz	0 0.4
+3 254	Five-SeveN | Nitro	0.06 0.8
+3 265	Five-SeveN | Kami	0 0.3 s
+3 274	Five-SeveN | Copper Galaxy	0 0.2 s
+3 352	Five-SeveN | Fowl Play	0 1 s
+3 377	Five-SeveN | Hot Shot	0 1
+3 387	Five-SeveN | Urban Hazard	0 0.25 s
+3 427	Five-SeveN | Monkey Business	0.1 0.9 s
+3 464	Five-SeveN | Neon Kimono	0 0.8
+3 510	Five-SeveN | Retrobution	0 1 s
+3 530	Five-SeveN | Triumvirate	0 0.61 s
+3 585	Five-SeveN | Violent Daimyo	0 0.7 s
+3 605	Five-SeveN | Scumbria	0 1 s
+3 646	Five-SeveN | Capillary	0 0.7 s
+3 660	Five-SeveN | Hyper Beast	0 1 s
+3 693	Five-SeveN | Flame Test	0 0.65 s
+3 729	Five-SeveN | Crimson Blossom	0 0.5
+3 784	Five-SeveN | Coolant	0 0.5
+3 831	Five-SeveN | Heat Treated	0 1
+3 837	Five-SeveN | Angry Mob	0 0.7 s
+3 906	Five-SeveN | Buddy	0 0.55 s
+3 932	Five-SeveN | Withered Vine	0 0.5
+3 979	Five-SeveN | Fairy Tale	0.02 0.9 s
+3 1002	Five-SeveN | Berries And Cherries	0 0.1
+3 1062	Five-SeveN | Midnight Paintover	0 0.5
+3 1082	Five-SeveN | Fall Hazard	0.01 0.52
+3 1093	Five-SeveN | Boost Protocol	0 0.41 s
+3 1128	Five-SeveN | Scrawl	0 1 s
+3 1168	Five-SeveN | Hybrid	0 1 s
+3 1262	Five-SeveN | Sky Blue	0 0.6
+3 1336	Five-SeveN | Autumn Thicket	0 0.636986
+3 1380	Five-SeveN | Fraise Crane	0 0.65
+3 1429	Five-SeveN | Dark Polymer	0 1 s
+3 1457	Five-SeveN | Desert Seal	0 1
+4 2	Glock-18 | Groundwater	0.06 0.8
+4 3	Glock-18 | Candy Apple	0 0.3
+4 38	Glock-18 | Fade	0 0.08
+4 40	Glock-18 | Night	0.06 0.8
+4 48	Glock-18 | Dragon Tattoo	0 0.08 s
+4 84	Glock-18 | Pink DDPAT	0.06 0.8
+4 129	Glock-18 | Gold Toof	0 0.730496 s
+4 152	Glock-18 | Teal Graf	0 0.5
+4 159	Glock-18 | Brass	0 1
+4 208	Glock-18 | Sand Dune	0.06 0.8
+4 230	Glock-18 | Steel Disruption	0 0.2 s
+4 278	Glock-18 | Blue Fissure	0.06 0.58 s
+4 293	Glock-18 | Death Rattle	0.08 0.5
+4 353	Glock-18 | Water Elemental	0 0.7 s
+4 367	Glock-18 | Reactor	0 1
+4 381	Glock-18 | Grinder	0.02 0.25 s
+4 399	Glock-18 | Catacombs	0 0.5 s
+4 437	Glock-18 | Twilight Galaxy	0 0.2
+4 479	Glock-18 | Bunsen Burner	0 0.8 s
+4 495	Glock-18 | Wraiths	0 0.8 s
+4 532	Glock-18 | Royal Legion	0 1 s
+4 586	Glock-18 | Wasteland Rebel	0 0.54 s
+4 607	Glock-18 | Weasel	0 1 s
+4 623	Glock-18 | Ironwork	0 1 s
+4 680	Glock-18 | Off World	0 1 s
+4 694	Glock-18 | Moonrise	0 0.65 s
+4 713	Glock-18 | Warhawk	0 1 s
+4 732	Glock-18 | Synth Leaf	0 0.7
+4 789	Glock-18 | Nuclear Garden	0 0.7
+4 799	Glock-18 | High Beam	0 0.08
+4 808	Glock-18 | Oxide Blaze	0 0.85 s
+4 832	Glock-18 | AXIA	0 0.7
+4 918	Glock-18 | Sacrifice	0 1 s
+4 957	Glock-18 | Bullet Queen	0 1 s
+4 963	Glock-18 | Vogue	0 0.75 s
+4 988	Glock-18 | Neo-Noir	0 1 s
+4 1016	Glock-18 | Franklin	0 0.4
+4 1039	Glock-18 | Clear Polymer	0 1 s
+4 1079	Glock-18 | Red Tire	0 0.55
+4 1100	Glock-18 | Snack Attack	0 1 s
+4 1119	Glock-18 | Gamma Doppler (Emerald)	0 0.5
+4 1120	Glock-18 | Gamma Doppler (Phase 1)	0 0.5
+4 1121	Glock-18 | Gamma Doppler (Phase 2)	0 0.5
+4 1122	Glock-18 | Gamma Doppler (Phase 3)	0 0.5
+4 1123	Glock-18 | Gamma Doppler (Phase 4)	0 0.5
+4 1158	Glock-18 | Winterized	0 1 s
+4 1167	Glock-18 | Block-18	0 0.671875 s
+4 1200	Glock-18 | Green Line	0 1
+4 1208	Glock-18 | Shinobu	0 1 s
+4 1227	Glock-18 | Umbral Rabbit	0 0.75 s
+4 1240	Glock-18 | Ramese's Reach	0 1
+4 1265	Glock-18 | Ocean Topo	0 0.6
+4 1282	Glock-18 | Glockingbird	0 0.67
+4 1312	Glock-18 | Coral Bloom	0 0.752941
+4 1348	Glock-18 | Mirror Mosaic	0 1 s
+4 1357	Glock-18 | Trace Lock	0 0.7
+4 1421	Glock-18 | Fully Tuned	0 1 s
+4 1450	Glock-18 | Ghost Protocol	0 0.9
+4 1460	Glock-18 | Ifrit Lattice	0 1
+7 14	AK-47 | Red Laminate	0.06 0.8 s
+7 44	AK-47 | Case Hardened	0 1 s
+7 72	AK-47 | Safari Mesh	0.06 0.8
+7 113	AK-47 | The Outsiders	0 0.9 s
+7 122	AK-47 | Jungle Spray	0.06 0.8
+7 142	AK-47 | B the Monster	0 0.8
+7 170	AK-47 | Predator	0.06 0.8
+7 172	AK-47 | Black Laminate	0.06 0.8
+7 180	AK-47 | Fire Serpent	0.06 0.76 s
+7 226	AK-47 | Blue Laminate	0.02 0.4 s
+7 282	AK-47 | Redline	0.1 0.7 s
+7 300	AK-47 | Emerald Pinstripe	0 1
+7 302	AK-47 | Vulcan	0 0.9 s
+7 316	AK-47 | Jaguar	0 1 s
+7 340	AK-47 | Jet Set	0 1
+7 341	AK-47 | First Class	0 1
+7 380	AK-47 | Wasteland Rebel	0.05 0.7 s
+7 394	AK-47 | Cartel	0 0.75 s
+7 422	AK-47 | Elite Build	0 1 s
+7 456	AK-47 | Hydroponic	0 0.8
+7 474	AK-47 | Aquamarine Revenge	0 1 s
+7 490	AK-47 | Frontside Misty	0.02 0.87 s
+7 506	AK-47 | Point Disarray	0 0.67 s
+7 524	AK-47 | Fuel Injector	0 1 s
+7 600	AK-47 | Neon Revolution	0 0.8 s
+7 639	AK-47 | Bloodsport	0 0.45 s
+7 656	AK-47 | Orbit Mk01	0 0.55 s
+7 675	AK-47 | The Empress	0 1 s
+7 707	AK-47 | Neon Rider	0 0.8 s
+7 724	AK-47 | Wild Lotus	0 1
+7 745	AK-47 | Baroque Purple	0 1
+7 795	AK-47 | Safety Net	0 0.6
+7 801	AK-47 | Asiimov	0.05 0.7 s
+7 836	AK-47 | Uncharted	0 0.75 s
+7 885	AK-47 | Rat Rod	0 1 s
+7 912	AK-47 | Crossfade	0 0.5
+7 921	AK-47 | Gold Arabesque	0 0.7
+7 941	AK-47 | Phantom Disruptor	0 0.65 s
+7 959	AK-47 | Legion of Anubis	0 0.7 s
+7 1004	AK-47 | X-Ray	0 1
+7 1018	AK-47 | Panthera onca	0 1
+7 1035	AK-47 | Slate	0 1 s
+7 1070	AK-47 | Green Laminate	0.02 0.4
+7 1087	AK-47 | Leet Museo	0 0.65 s
+7 1141	AK-47 | Nightwish	0 1 s
+7 1143	AK-47 | Ice Coaled	0 0.77 s
+7 1171	AK-47 | Inheritance	0 0.797346 s
+7 1179	AK-47 | Olive Polycam	0 0.5
+7 1207	AK-47 | Searing Rage	0 1 s
+7 1218	AK-47 | Midnight Laminate	0 0.75
+7 1221	AK-47 | Head Shot	0 1 s
+7 1238	AK-47 | Steel Delta	0 0.73
+7 1283	AK-47 | Wintergreen	0 0.75
+7 1288	AK-47 | VariCamo Grey	0 0.671875
+7 1309	AK-47 | Nouveau Rouge	0 1
+7 1352	AK-47 | The Oligarch	0 1 s
+7 1358	AK-47 | Breakthrough	0 0.75
+7 1397	AK-47 | Aphrodite	0 1
+7 1425	AK-47 | Crane Flight	0 1 s
+7 1449	AK-47 | AUTOEXEC	0 1
+7 1466	AK-47 | Consequence of the Jinn	0 1
+8 9	AUG | Bengal Tiger	0.06 0.8 s
+8 10	AUG | Copperhead	0.12 0.38
+8 33	AUG | Hot Rod	0 0.08
+8 46	AUG | Contractor	0.06 0.8
+8 47	AUG | Colony	0.06 0.8
+8 73	AUG | Wings	0 0.14 s
+8 100	AUG | Storm	0.06 0.8
+8 110	AUG | Condemned	0.06 0.8
+8 121	AUG | Luxe Trim	0 0.9 s
+8 134	AUG | Eye of Zapems	0 0.85
+8 173	AUG | Lil' Pig	0 0.8
+8 197	AUG | Anodized Navy	0 0.08
+8 246	AUG | Amber Fade	0 0.4
+8 280	AUG | Chameleon	0 0.5 s
+8 305	AUG | Torque	0 0.5 s
+8 375	AUG | Radiation Hazard	0 0.55
+8 444	AUG | Daedalus	0 0.55
+8 455	AUG | Akihabara Accept	0 1
+8 507	AUG | Ricochet	0 0.8 s
+8 541	AUG | Fleet Flock	0 1 s
+8 583	AUG | Aristocrat	0 0.66 s
+8 601	AUG | Syd Mead	0 0.8 s
+8 674	AUG | Triqua	0 1 s
+8 690	AUG | Stymphalian	0 0.63 s
+8 708	AUG | Amber Slipstream	0 0.55 s
+8 727	AUG | Midnight Lily	0 0.5
+8 740	AUG | Navy Murano	0 1
+8 758	AUG | Flame Jörmungandr	0 0.5
+8 779	AUG | Random Access	0 0.5
+8 794	AUG | Sweeper	0 0.6
+8 823	AUG | Sand Storm	0 0.5
+8 845	AUG | Momentum	0.05 1 s
+8 886	AUG | Arctic Wolf	0 0.7 s
+8 913	AUG | Death by Puppy	0 0.4 s
+8 927	AUG | Spalted Wood	0 0.48
+8 942	AUG | Tom Cat	0 0.8 s
+8 995	AUG | Surveillance	0 0.6
+8 1033	AUG | Carved Jade	0 0.2
+8 1088	AUG | Plague	0 0.76 s
+8 1198	AUG | Steel Sentinel	0 1
+8 1249	AUG | Snake Pit	0 0.55
+8 1308	AUG | Commando Company	0 0.65
+8 1339	AUG | Trigger Discipline	0 1 s
+8 1362	AUG | Creep	0 0.8
+8 1452	AUG | Signal Scanner	0 1
+8 1464	AUG | Lapis Lazuli	0 1
+9 30	AWP | Snake Camo	0.06 0.8
+9 51	AWP | Lightning Strike	0 0.08 s
+9 72	AWP | Safari Mesh	0.06 0.8
+9 84	AWP | Pink DDPAT	0.06 0.8
+9 137	AWP | Crakow!	0 1
+9 163	AWP | CMYK	0 0.8
+9 174	AWP | BOOM	0.06 0.28 s
+9 181	AWP | Corticera	0.06 0.3 s
+9 212	AWP | Graphite	0 0.12 s
+9 227	AWP | Electric Hive	0 0.4 s
+9 251	AWP | Pit Viper	0.08 0.5
+9 259	AWP | Redline	0.1 0.4 s
+9 279	AWP | Asiimov	0.18 1 s
+9 344	AWP | Dragon Lore	0 0.7
+9 395	AWP | Man-o'-war	0.1 0.2 s
+9 424	AWP | Worm God	0 0.45 s
+9 446	AWP | Medusa	0 1
+9 451	AWP | Sun in Leo	0 0.5
+9 475	AWP | Hyper Beast	0 1 s
+9 525	AWP | Elite Build	0 1 s
+9 584	AWP | Phobos	0 0.4 s
+9 640	AWP | Fever Dream	0 0.55 s
+9 662	AWP | Oni Taiji	0 0.5 s
+9 691	AWP | Mortis	0 0.64 s
+9 718	AWP | PAW	0 0.5 s
+9 736	AWP | The Prince	0 0.6
+9 756	AWP | Gungnir	0 0.6
+9 788	AWP | Acheron	0 0.83
+9 803	AWP | Neo-Noir	0 0.5 s
+9 819	AWP | Desert Hydra	0 0.6
+9 838	AWP | Atheris	0 1 s
+9 887	AWP | Containment Breach	0 1 s
+9 917	AWP | Wildfire	0.01 0.7 s
+9 943	AWP | Capillary	0.05 0.7 s
+9 975	AWP | Exoskeleton	0 1 s
+9 1026	AWP | Fade	0 0.08
+9 1029	AWP | Silk Tiger	0 0.6
+9 1058	AWP | POP AWP	0 0.44
+9 1144	AWP | Chromatic Aberration	0 0.7 s
+9 1170	AWP | Chrome Cannon	0 1 s
+9 1206	AWP | Printstream	0 1 s
+9 1213	AWP | LongDog	0 1
+9 1222	AWP | Duality	0 0.8 s
+9 1239	AWP | Black Nile	0 0.75
+9 1280	AWP | Green Energy	0 0.75
+9 1324	AWP | Arsenic Spill	0 0.501961
+9 1346	AWP | Ice Coaled	0 1 s
+9 1356	AWP | The End	0 1
+9 1378	AWP | Exothermic	0 0.7
+9 1422	AWP | Queen's Gambit	0 1 s
+9 1465	AWP | Sovereign Flame	0 1
+9 1467	AWP | Black Box	0 1
+10 22	FAMAS | Contrast Spray	0.06 0.8
+10 47	FAMAS | Colony	0.06 0.8
+10 60	FAMAS | Dark Water	0.1 0.26
+10 92	FAMAS | Cyanospatter	0.06 0.8
+10 154	FAMAS | Afterimage	0.02 0.4 s
+10 178	FAMAS | Doomkitty	0.08 0.22 s
+10 194	FAMAS | Spitfire	0.06 0.8
+10 218	FAMAS | Hexane	0 0.4 s
+10 240	FAMAS | CaliCamo	0 0.6
+10 244	FAMAS | Teardown	0 0.6
+10 260	FAMAS | Pulse	0 0.4 s
+10 288	FAMAS | Sergeant	0.1 1 s
+10 371	FAMAS | Styx	0 0.6
+10 429	FAMAS | Djinn	0 1 s
+10 461	FAMAS | Half Sleeve	0 1
+10 477	FAMAS | Neural Net	0 0.6 s
+10 492	FAMAS | Survivor Z	0 0.6 s
+10 529	FAMAS | Valence	0 0.8 s
+10 604	FAMAS | Roll Cage	0 1 s
+10 626	FAMAS | Mecha Industries	0 0.5 s
+10 659	FAMAS | Macabre	0 0.6 s
+10 723	FAMAS | Eye of Athena	0 0.7 s
+10 835	FAMAS | Crypsis	0 0.55 s
+10 863	FAMAS | Night Borre	0 0.55
+10 869	FAMAS | Sundown	0 0.6
+10 882	FAMAS | Halftone Wash	0 0.5
+10 904	FAMAS | Decommissioned	0 1 s
+10 919	FAMAS | Commemoration	0 0.5 s
+10 999	FAMAS | Prime Conspiracy	0 0.55
+10 1053	FAMAS | Meltdown	0 0.4
+10 1066	FAMAS | Faulty Wiring	0 0.5
+10 1092	FAMAS | ZX Spectron	0 1 s
+10 1127	FAMAS | Rapid Eye Movement	0 1 s
+10 1146	FAMAS | Meow 36	0 1 s
+10 1184	FAMAS | Bad Trip	0 1 s
+10 1202	FAMAS | 2A2F	0 0.86
+10 1219	FAMAS | Yeti Camo	0 0.7
+10 1241	FAMAS | Waters of Nephthys	0 0.7
+10 1302	FAMAS | Palm	0 0.75
+10 1321	FAMAS | Grey Ghost	0 0.637288
+10 1365	FAMAS | Vendetta	0 0.6
+10 1393	FAMAS | Byproduct	0 0.55
+10 1461	FAMAS | Snake Song	0 1
+10 1477	FAMAS | Corp Defense	0 1
+11 6	G3SG1 | Arctic Camo	0.06 0.8
+11 8	G3SG1 | Desert Storm	0.06 0.8
+11 46	G3SG1 | Contractor	0.06 0.8
+11 72	G3SG1 | Safari Mesh	0.06 0.8
+11 74	G3SG1 | Polar Camo	0.06 0.8
+11 147	G3SG1 | Jungle Dashed	0.06 0.8
+11 195	G3SG1 | Demeter	0.06 0.8 s
+11 229	G3SG1 | Azure Zebra	0 0.28 s
+11 235	G3SG1 | VariCamo	0 0.6
+11 294	G3SG1 | Green Apple	0 0.3
+11 382	G3SG1 | Murky	0 0.25 s
+11 438	G3SG1 | Chronos	0 0.4
+11 465	G3SG1 | Orange Kimono	0 0.8
+11 493	G3SG1 | Flux	0 0.9 s
+11 511	G3SG1 | The Executioner	0.14 0.85 s
+11 545	G3SG1 | Orange Crash	0 0.52 s
+11 606	G3SG1 | Ventilator	0 0.45 s
+11 628	G3SG1 | Stinger	0 0.7 s
+11 677	G3SG1 | Hunter	0 1 s
+11 712	G3SG1 | High Seas	0 0.7 s
+11 739	G3SG1 | Violet Murano	0 0.5
+11 806	G3SG1 | Scavenger	0 0.65 s
+11 891	G3SG1 | Black Sand	0 0.8 s
+11 930	G3SG1 | New Roots	0 0.55
+11 980	G3SG1 | Digital Mesh	0 0.8 s
+11 1034	G3SG1 | Ancient Ritual	0 0.76
+11 1095	G3SG1 | Keeping Tabs	0 0.7 s
+11 1129	G3SG1 | Dream Glade	0 1 s
+11 1305	G3SG1 | Green Cell	0 0.65
+11 1328	G3SG1 | Red Jasper	0 0.637288
+13 76	Galil AR | Winter Forest	0.06 0.8
+13 83	Galil AR | Orange DDPAT	0.06 0.8 s
+13 101	Galil AR | Tornado	0.06 0.8
+13 119	Galil AR | Sage Spray	0.06 0.8
+13 192	Galil AR | Shattered	0.06 0.8 s
+13 216	Galil AR | Blue Titanium	0 0.04 s
+13 235	Galil AR | VariCamo	0 0.6
+13 237	Galil AR | Urban Rubble	0 0.5
+13 239	Galil AR | Metallic Squeezer	0 0.6
+13 241	Galil AR | Hunting Blind	0 0.6
+13 246	Galil AR | Amber Fade	0 0.4
+13 264	Galil AR | Sandstorm	0.1 0.6 s
+13 294	Galil AR | Green Apple	0 0.3
+13 297	Galil AR | Tuxedo	0 0.8
+13 308	Galil AR | Kami	0 0.6 s
+13 379	Galil AR | Cerberus	0 0.9
+13 398	Galil AR | Chatterbox	0.35 0.85 s
+13 428	Galil AR | Eco	0.1 0.85 s
+13 460	Galil AR | Aqua Terrace	0 0.7
+13 478	Galil AR | Rocket Pop	0 1 s
+13 494	Galil AR | Stone Cold	0 0.9 s
+13 546	Galil AR | Firefight	0 1 s
+13 629	Galil AR | Black Sand	0 1 s
+13 647	Galil AR | Crimson Tsunami	0 0.55 s
+13 661	Galil AR | Sugar Rush	0 0.55 s
+13 790	Galil AR | Cold Fusion	0 0.83
+13 807	Galil AR | Signal	0 0.5 s
+13 842	Galil AR | Akoben	0 0.75 s
+13 939	Galil AR | NV	0 0.47
+13 972	Galil AR | Connexion	0 0.8 s
+13 981	Galil AR | Vandal	0 1 s
+13 1013	Galil AR | Phoenix Blacklight	0 0.7
+13 1032	Galil AR | Dusk Ruins	0 0.6
+13 1038	Galil AR | Chromatic Aberration	0 1 s
+13 1071	Galil AR | CAUTION!	0 0.55
+13 1147	Galil AR | Destroyer	0 0.7 s
+13 1178	Galil AR | Rainbow Spoon	0 0.554422
+13 1185	Galil AR | Control	0 0.798995 s
+13 1264	Galil AR | Robin's Egg	0 0.6
+13 1275	Galil AR | Grey Smoke	0 0.6
+13 1296	Galil AR | Acid Dart	0 0.6
+13 1314	Galil AR | O-Ranger	0 0.75
+13 1383	Galil AR | Sky Mandala	0 0.7
+13 1434	Galil AR | Galigator	0 1 s
+14 22	M249 | Contrast Spray	0.06 0.8
+14 75	M249 | Blizzard Marbleized	0.06 0.8
+14 120	M249 | Hypnosis	0 1 s
+14 151	M249 | Jungle	0.06 0.8
+14 170	M249 | Predator	0.06 0.8
+14 202	M249 | Jungle DDPAT	0.06 0.8
+14 243	M249 | Gator Mesh	0 0.6
+14 266	M249 | Magma	0 0.7 s
+14 401	M249 | System Lock	0 0.8 s
+14 452	M249 | Shipping Forecast	0 0.5
+14 472	M249 | Impact Drill	0 1
+14 496	M249 | Nebula Crusader	0 1 s
+14 547	M249 | Spectre	0 0.5 s
+14 648	M249 | Emerald Poison Dart	0 0.45 s
+14 827	M249 | Humidor	0 0.5
+14 875	M249 | Spectrogram	0 0.5
+14 900	M249 | Warbird	0.05 0.65 s
+14 902	M249 | Aztec	0 0.75 s
+14 933	M249 | Midnight Palm	0 0.5
+14 983	M249 | Deep Relief	0 1 s
+14 1042	M249 | O.S.I.P.R.	0 0.7 s
+14 1148	M249 | Downtown	0 0.65 s
+14 1242	M249 | Submerged	0.02 0.8
+14 1298	M249 | Sage Camo	0 0.6
+14 1370	M249 | Sleet	0 0.7
+14 1435	M249 | Bock Blocks	0 1 s
+16 8	M4A4 | Desert Storm	0.06 0.8
+16 16	M4A4 | Jungle Tiger	0.06 0.8
+16 17	M4A4 | Urban DDPAT	0.06 0.8
+16 101	M4A4 | Tornado	0.06 0.8
+16 118	M4A4 | Turbine	0 0.85 s
+16 155	M4A4 | Bullet Rain	0.02 0.46 s
+16 164	M4A4 | Modern Hunter	0.06 0.8
+16 167	M4A4 | Radiation Hazard	0.06 0.8
+16 176	M4A4 | Faded Zebra	0.06 0.8 s
+16 187	M4A4 | Zirka	0.06 0.42 s
+16 215	M4A4 | X-Ray	0 0.3 s
+16 255	M4A4 | Asiimov	0.18 1 s
+16 309	M4A4 | Howl	0 0.4 s
+16 336	M4A4 | Desert-Strike	0 0.7 s
+16 384	M4A4 | Griffin	0 0.8 s
+16 400	M4A4 | 龍王 (Dragon King)	0 0.75 s
+16 449	M4A4 | Poseidon	0 0.33
+16 471	M4A4 | Daybreak	0 0.6
+16 480	M4A4 | Evil Daimyo	0 0.52 s
+16 512	M4A4 | Royal Paladin	0 0.8 s
+16 533	M4A4 | The Battlestar	0 0.64 s
+16 588	M4A4 | Desolate Space	0 1 s
+16 632	M4A4 | Buzz Kill	0 0.7 s
+16 664	M4A4 | Hellfire	0 0.5 s
+16 695	M4A4 | Neo-Noir	0 0.9 s
+16 730	M4A4 | Dark Blossom	0 0.5
+16 780	M4A4 | Mainframe	0 0.5
+16 793	M4A4 | Converter	0 0.4
+16 811	M4A4 | Magnesium	0 1 s
+16 844	M4A4 | The Emperor	0 0.8 s
+16 874	M4A4 | Polysoup	0 0.64
+16 926	M4A4 | Red DDPAT	0 0.5
+16 971	M4A4 | Tooth Fairy	0 0.73 s
+16 985	M4A4 | Cyber Security	0 0.98 s
+16 993	M4A4 | Global Offensive	0 0.7
+16 1041	M4A4 | In Living Color	0 0.79 s
+16 1063	M4A4 | The Coalition	0 1
+16 1097	M4A4 | Spider Lily	0 1 s
+16 1149	M4A4 | Poly Mag	0 1 s
+16 1165	M4A4 | Etch Lord	0 1 s
+16 1209	M4A4 | Hellish	0 1
+16 1210	M4A4 | Choppa	0 1 s
+16 1228	M4A4 | Temukau	0 0.8 s
+16 1255	M4A4 | Eye of Horus	0 0.7
+16 1266	M4A4 | Naval Shred Camo	0 0.6
+16 1281	M4A4 | Sheet Lightning	0 0.75
+16 1313	M4A4 | Steel Work	0 0.7
+16 1353	M4A4 | Full Throttle	0 1 s
+16 1364	M4A4 | Aeolian Dark	0 0.65
+16 1432	M4A4 | Zubastick	0 1 s
+16 1446	M4A4 | Dark Operative	0 1
+16 1463	M4A4 | Falak	0 1
+17 3	MAC-10 | Candy Apple	0 0.3
+17 17	MAC-10 | Urban DDPAT	0.06 0.8
+17 32	MAC-10 | Silver	0 0.08
+17 38	MAC-10 | Fade	0 0.08
+17 44	MAC-10 | Case Hardened	0 1
+17 98	MAC-10 | Ultraviolet	0.06 0.8 s
+17 101	MAC-10 | Tornado	0.06 0.8
+17 126	MAC-10 | Saibā Oni	0 0.66 s
+17 140	MAC-10 | Pipsqueak	0 0.9
+17 157	MAC-10 | Palm	0.06 0.8
+17 188	MAC-10 | Graven	0.06 0.8 s
+17 246	MAC-10 | Amber Fade	0 0.4
+17 284	MAC-10 | Heat	0 1 s
+17 310	MAC-10 | Curse	0 0.5 s
+17 333	MAC-10 | Indigo	0.06 0.8
+17 337	MAC-10 | Tatter	0 0.5 s
+17 343	MAC-10 | Commuter	0 1
+17 372	MAC-10 | Nuclear Garden	0 0.7
+17 402	MAC-10 | Malachite	0 0.5 s
+17 433	MAC-10 | Neon Rider	0 0.45 s
+17 498	MAC-10 | Rangeen	0 0.5 s
+17 534	MAC-10 | Lapis Gator	0 0.5 s
+17 589	MAC-10 | Carnivore	0 1 s
+17 651	MAC-10 | Last Dive	0 0.52 s
+17 665	MAC-10 | Aloha	0 0.65 s
+17 682	MAC-10 | Oceanic	0 0.6 s
+17 742	MAC-10 | Red Filigree	0 0.5
+17 748	MAC-10 | Calf Skin	0 1
+17 761	MAC-10 | Copper Borre	0 0.5
+17 812	MAC-10 | Pipe Down	0 0.9 s
+17 826	MAC-10 | Sienna Damask	0 0.6
+17 840	MAC-10 | Whitefish	0 1 s
+17 871	MAC-10 | Surfwood	0 0.5
+17 898	MAC-10 | Stalker	0 1 s
+17 908	MAC-10 | Classic Crate	0 1 s
+17 947	MAC-10 | Disco Tech	0 1 s
+17 965	MAC-10 | Allure	0 1 s
+17 1009	MAC-10 | Hot Snakes	0 1
+17 1025	MAC-10 | Gold Brick	0 0.7
+17 1045	MAC-10 | Button Masher	0 1 s
+17 1067	MAC-10 | Propaganda	0 0.62
+17 1075	MAC-10 | Strats	0 0.6
+17 1098	MAC-10 | Toybox	0 1 s
+17 1131	MAC-10 | Ensnared	0 0.9 s
+17 1150	MAC-10 | Monkeyflage	0 1 s
+17 1164	MAC-10 | Light Box	0 1 s
+17 1204	MAC-10 | Derailment	0 0.7
+17 1229	MAC-10 | Sakkaku	0.21 0.79 s
+17 1244	MAC-10 | Echoing Sands	0.02 0.8
+17 1269	MAC-10 | Storm Camo	0 0.637288
+17 1285	MAC-10 | Poplar Thicket	0 0.68
+17 1295	MAC-10 | Acid Hex	0 0.58
+17 1334	MAC-10 | Bronzer	0 0.8
+17 1349	MAC-10 | Cat Fight	0 1 s
+17 1367	MAC-10 | Snow Splash	0 0.6
+17 1448	MAC-10 | Video Cam	0 1
+17 1454	MAC-10 | Arabesque Mosaic	0 1
+19 20	P90 | Virus	0.06 0.8 s
+19 67	P90 | Cold Blooded	0 0.08 s
+19 100	P90 | Storm	0.06 0.8
+19 111	P90 | Glacier Mesh	0.06 0.8
+19 124	P90 | Sand Spray	0.06 0.8
+19 127	P90 | Randy Rush	0 0.75 s
+19 133	P90 | Wash me	0 0.5
+19 156	P90 | Death by Kitty	0.08 0.32 s
+19 169	P90 | Fallout Warning	0.06 0.8
+19 175	P90 | Scorched	0.06 0.8
+19 182	P90 | Emerald Dragon	0.06 0.52 s
+19 228	P90 | Blind Spot	0 0.5 s
+19 234	P90 | Ash Wood	0 0.45
+19 244	P90 | Teardown	0 0.6
+19 283	P90 | Trigon	0.08 0.75 s
+19 311	P90 | Desert Warfare	0 0.5 s
+19 335	P90 | Module	0 0.35 s
+19 342	P90 | Leather	0 1
+19 359	P90 | Asiimov	0 0.92 s
+19 486	P90 | Elite Build	0 1 s
+19 516	P90 | Shapewood	0 1 s
+19 593	P90 | Chopper	0 0.6 s
+19 611	P90 | Grim	0 0.8 s
+19 636	P90 | Shallow Grave	0 0.75 s
+19 669	P90 | Death Grip	0 1 s
+19 717	P90 | Traction	0 1 s
+19 726	P90 | Sunset Lily	0 0.5
+19 744	P90 | Baroque Red	0 0.5
+19 759	P90 | Astral Jörmungandr	0 0.5
+19 776	P90 | Facility Negative	0 0.5
+19 828	P90 | Verdant Growth	0 0.47
+19 849	P90 | Off World	0 0.75 s
+19 911	P90 | Nostalgia	0 0.57 s
+19 925	P90 | Desert DDPAT	0 0.5
+19 936	P90 | Attack Vector	0 0.55
+19 969	P90 | Freight	0 1 s
+19 977	P90 | Cocoa Rampage	0 0.6 s
+19 1000	P90 | Run and Hide	0 1
+19 1015	P90 | Tiger Pit	0 0.5
+19 1020	P90 | Ancient Earth	0 0.5
+19 1074	P90 | Schematic	0 0.5
+19 1154	P90 | Vent Rush	0 0.7 s
+19 1190	P90 | Wave Breaker	0 0.950549 s
+19 1199	P90 | Straight Dimes	0 1
+19 1233	P90 | Neoqueen	0 0.6 s
+19 1250	P90 | ScaraB Rush	0 1
+19 1256	P90 | Reef Grief	0 0.6
+19 1277	P90 | Blue Tac	0 0.6
+19 1291	P90 | Mustard Gas	0 0.63
+19 1332	P90 | Desert Halftone	0 0.65
+19 1361	P90 | Aeolian Light	0 0.65
+19 1419	P90 | Deathgaze	0 1 s
+23 161	MP5-SD | Neon Squeezer	0.2 0.9
+23 753	MP5-SD | Dirt Drop	0.06 0.8
+23 768	MP5-SD | Savannah Halftone	0.25 0.75
+23 781	MP5-SD | Co-Processor	0 0.5
+23 798	MP5-SD | Nitro	0.06 0.8
+23 800	MP5-SD | Lab Rats	0 0.35
+23 810	MP5-SD | Phosphor	0 0.8 s
+23 846	MP5-SD | Gauss	0 1 s
+23 872	MP5-SD | Bamboo Garden	0 0.55
+23 888	MP5-SD | Acid Wash	0 0.68 s
+23 915	MP5-SD | Agent	0 1 s
+23 923	MP5-SD | Oxide Oasis	0 0.55
+23 949	MP5-SD | Desert Strike	0 1 s
+23 974	MP5-SD | Kitbash	0 0.8 s
+23 986	MP5-SD | Condition Zero	0 1 s
+23 1061	MP5-SD | Autumn Twilly	0 0.58
+23 1137	MP5-SD | Necro Jr.	0 1 s
+23 1180	MP5-SD | Statics	0 1 s
+23 1231	MP5-SD | Liquidation	0 1 s
+23 1274	MP5-SD | Lime Hex	0 0.638225
+23 1294	MP5-SD | Gold Leaf	0 0.6
+23 1344	MP5-SD | Focus	0 1 s
+23 1366	MP5-SD | Snow Splash	0 0.6
+23 1385	MP5-SD | Picnic	0 0.75
+24 15	UMP-45 | Gunsmoke	0.06 0.8
+24 17	UMP-45 | Urban DDPAT	0.06 0.8
+24 37	UMP-45 | Blaze	0 0.08
+24 70	UMP-45 | Carbon Fiber	0 0.12
+24 90	UMP-45 | Mudder	0.06 0.8
+24 93	UMP-45 | Caramel	0.06 0.8
+24 131	UMP-45 | Neo-Noir	0 1 s
+24 169	UMP-45 | Fallout Warning	0.06 0.8
+24 175	UMP-45 | Scorched	0.06 0.8
+24 193	UMP-45 | Bone Pile	0.06 0.34 s
+24 250	UMP-45 | Full Stop	0 0.6
+24 281	UMP-45 | Corporal	0.05 0.75 s
+24 333	UMP-45 | Indigo	0.06 0.8
+24 362	UMP-45 | Labyrinth	0 0.4 s
+24 392	UMP-45 | Delusion	0.06 0.35 s
+24 412	UMP-45 | Crimson Foil	0 0.68
+24 436	UMP-45 | Grand Prix	0.25 0.35 s
+24 441	UMP-45 | Minotaur's Labyrinth	0 0.39
+24 488	UMP-45 | Riot	0 0.7 s
+24 556	UMP-45 | Primal Saber	0 0.77 s
+24 615	UMP-45 | Briefing	0 1 s
+24 652	UMP-45 | Scaffold	0 1 s
+24 672	UMP-45 | Metal Flowers	0 0.7 s
+24 688	UMP-45 | Exposure	0 0.55 s
+24 704	UMP-45 | Arctic Wolf	0 0.8 s
+24 725	UMP-45 | Day Lily	0 0.55
+24 778	UMP-45 | Facility Dark	0 0.5
+24 802	UMP-45 | Momentum	0 0.5 s
+24 851	UMP-45 | Moonrise	0 0.4 s
+24 879	UMP-45 | Fade	0 0.08
+24 916	UMP-45 | Plastique	0 0.8 s
+24 990	UMP-45 | Gold Bismuth	0 0.7 s
+24 1003	UMP-45 | Crime Scene	0 0.75
+24 1008	UMP-45 | Houndstooth	0 0.6
+24 1049	UMP-45 | Oscillator	0 0.5 s
+24 1085	UMP-45 | Mechanism	0 0.49
+24 1157	UMP-45 | Roadblock	0 1 s
+24 1175	UMP-45 | Motorized	0 0.801418 s
+24 1194	UMP-45 | K.O. Factory	0 1 s
+24 1203	UMP-45 | Late Night Transit	0 1
+24 1236	UMP-45 | Wild Child	0 1 s
+24 1303	UMP-45 | Green Swirl	0 0.7
+24 1351	UMP-45 | Continuum	0 1 s
+24 1387	UMP-45 | Warm Blooded	0 0.7
+24 1426	UMP-45 | Fragment	0 1 s
+25 42	XM1014 | Blue Steel	0 1
+25 95	XM1014 | Grassland	0.06 0.8
+25 96	XM1014 | Blue Spruce	0.06 0.8
+25 135	XM1014 | Urban Perforated	0.06 0.8
+25 146	XM1014 | Monster Melt	0 0.75
+25 166	XM1014 | Blaze Orange	0.06 0.8
+25 169	XM1014 | Fallout Warning	0.06 0.8
+25 205	XM1014 | Jungle	0.06 0.8
+25 238	XM1014 | VariCamo Blue	0 0.5
+25 240	XM1014 | CaliCamo	0 0.6
+25 314	XM1014 | Heaven Guard	0.03 0.5 s
+25 320	XM1014 | Red Python	0.08 0.5 s
+25 348	XM1014 | Red Leather	0 0.56
+25 370	XM1014 | Bone Machine	0 0.6
+25 393	XM1014 | Tranquility	0 0.5 s
+25 407	XM1014 | Quicksilver	0 0.5 s
+25 505	XM1014 | Scumbria	0 1 s
+25 521	XM1014 | Teclu Burner	0 0.65 s
+25 557	XM1014 | Black Tie	0 0.75 s
+25 616	XM1014 | Slipstream	0 0.5 s
+25 654	XM1014 | Seasons	0 0.5 s
+25 689	XM1014 | Ziggy	0 0.72 s
+25 706	XM1014 | Oxide Blaze	0 0.7 s
+25 731	XM1014 | Banana Leaf	0 0.6
+25 760	XM1014 | Frost Borre	0 0.5
+25 821	XM1014 | Elegant Vines	0 0.37
+25 834	XM1014 | Halftone Shift	0 0.6
+25 850	XM1014 | Incinegator	0.14 0.65 s
+25 970	XM1014 | Entombed	0 0.5 s
+25 994	XM1014 | Charter	0 0.65
+25 1021	XM1014 | Ancient Lore	0 0.5
+25 1046	XM1014 | XOXO	0 0.9 s
+25 1078	XM1014 | Blue Tire	0 0.55
+25 1103	XM1014 | Watchdog	0 1 s
+25 1135	XM1014 | Zombie Offensive	0 0.5 s
+25 1174	XM1014 | Irezumi	0 0.799353 s
+25 1182	XM1014 | Mockingbird	0 1 s
+25 1201	XM1014 | Run Run Run	0 0.746575
+25 1215	XM1014 | Solitude	0 0.7
+25 1254	XM1014 | Hieroglyph	0 1
+25 1267	XM1014 | Gum Wall Camo	0 0.6
+25 1287	XM1014 | Copperflage	0 0.6
+25 1333	XM1014 | Canvas Cloud	0 0.6
+25 1381	XM1014 | XoooM	0 0.6
+25 1471	XM1014 | Black Site	0 1
+26 3	PP-Bizon | Candy Apple	0 0.3
+26 13	PP-Bizon | Blue Streak	0.06 0.8 s
+26 25	PP-Bizon | Forest Leaves	0.06 0.8
+26 70	PP-Bizon | Carbon Fiber	0 0.12
+26 148	PP-Bizon | Sand Dashed	0.06 0.8
+26 149	PP-Bizon | Urban Dashed	0.06 0.8
+26 159	PP-Bizon | Brass	0 1
+26 164	PP-Bizon | Modern Hunter	0.06 0.8
+26 171	PP-Bizon | Irradiated Alert	0.06 0.8
+26 203	PP-Bizon | Rust Coat	0 1
+26 224	PP-Bizon | Water Sigil	0 0.5 s
+26 236	PP-Bizon | Night Ops	0 0.6
+26 267	PP-Bizon | Cobalt Halftone	0.05 0.45 s
+26 293	PP-Bizon | Death Rattle	0.08 0.5
+26 306	PP-Bizon | Antique	0 0.5 s
+26 349	PP-Bizon | Osiris	0 0.5 s
+26 376	PP-Bizon | Chemical Green	0 0.9
+26 457	PP-Bizon | Bamboo Print	0 0.8
+26 508	PP-Bizon | Fuel Rod	0 1 s
+26 526	PP-Bizon | Photic Zone	0 1 s
+26 542	PP-Bizon | Judgement of Anubis	0 0.5 s
+26 594	PP-Bizon | Harvester	0 1 s
+26 641	PP-Bizon | Jungle Slipstream	0 0.5 s
+26 676	PP-Bizon | High Roller	0 1 s
+26 692	PP-Bizon | Night Riot	0 0.8 s
+26 770	PP-Bizon | Cold Cell	0 0.4
+26 775	PP-Bizon | Facility Sketch	0 0.5
+26 829	PP-Bizon | Anolis	0 0.5
+26 873	PP-Bizon | Seabird	0 0.5
+26 884	PP-Bizon | Embargo	0 1 s
+26 973	PP-Bizon | Runic	0 1 s
+26 1083	PP-Bizon | Breaker Box	0 0.44
+26 1099	PP-Bizon | Lumen	0 0.77 s
+26 1125	PP-Bizon | Space Cat	0 0.67 s
+26 1325	PP-Bizon | Wood Block Camo	0 0.6
+26 1374	PP-Bizon | Bizoom	0 0.58
+26 1392	PP-Bizon | Thermal Currents	0 0.6
+26 1418	PP-Bizon | RMX	0 1 s
+26 1472	PP-Bizon | Traitor	0 1
+27 32	MAG-7 | Silver	0 0.08
+27 34	MAG-7 | Metallic DDPAT	0 0.08
+27 39	MAG-7 | Bulldozer	0.06 0.8
+27 70	MAG-7 | Carbon Fiber	0 0.12
+27 99	MAG-7 | Sand Dune	0.06 0.8
+27 100	MAG-7 | Storm	0.06 0.8
+27 171	MAG-7 | Irradiated Alert	0.06 0.8
+27 177	MAG-7 | Memento	0.02 0.18 s
+27 198	MAG-7 | Hazard	0.06 0.8
+27 291	MAG-7 | Heaven Guard	0 0.4 s
+27 327	MAG-7 | Chainmail	0 0.22
+27 385	MAG-7 | Firestarter	0.06 0.49 s
+27 431	MAG-7 | Heat	0 1 s
+27 462	MAG-7 | Counter Terrace	0 0.65
+27 473	MAG-7 | Seabird	0 1
+27 499	MAG-7 | Cobalt Core	0 0.5 s
+27 535	MAG-7 | Praetorian	0 0.45 s
+27 608	MAG-7 | Petroglyph	0 0.44 s
+27 633	MAG-7 | Sonar	0 0.45 s
+27 666	MAG-7 | Hard Water	0 0.45 s
+27 703	MAG-7 | SWAG-7	0 0.92 s
+27 737	MAG-7 | Cinquedea	0 1
+27 754	MAG-7 | Rust Coat	0 1
+27 773	MAG-7 | Wildwood	0 0.7
+27 787	MAG-7 | Core Breach	0 1
+27 822	MAG-7 | Navy Sheen	0 0.55
+27 909	MAG-7 | Popdog	0 0.8 s
+27 948	MAG-7 | Justice	0 1 s
+27 961	MAG-7 | Monster Call	0 1 s
+27 1072	MAG-7 | Prism Terrace	0 0.37
+27 1089	MAG-7 | BI83 Spectrum	0 0.6 s
+27 1132	MAG-7 | Foresight	0 0.7 s
+27 1188	MAG-7 | Resupply	0 1 s
+27 1220	MAG-7 | Insomnia	0 1 s
+27 1245	MAG-7 | Copper Coated	0 1
+27 1306	MAG-7 | Copper Oxide	0 0.65
+27 1355	MAG-7 | MAGnitude	0 1 s
+28 28	Negev | Anodized Navy	0 0.08
+28 144	Negev | Wall Bang	0 1
+28 201	Negev | Palm	0.06 0.8
+28 240	Negev | CaliCamo	0 0.6
+28 285	Negev | Terrain	0 0.45 s
+28 298	Negev | Army Sheen	0 0.3
+28 317	Negev | Bratatat	0 1 s
+28 355	Negev | Desert-Strike	0 0.5 s
+28 369	Negev | Nuclear Waste	0 0.4
+28 432	Negev | Man-o'-war	0.1 0.2 s
+28 483	Negev | Loudmouth	0.14 0.65 s
+28 514	Negev | Power Loader	0 1 s
+28 610	Negev | Dazzle	0.1 0.65 s
+28 698	Negev | Lionfish	0 0.55 s
+28 763	Negev | Mjölnir	0 0.6
+28 783	Negev | Bulkhead	0 0.5
+28 920	Negev | Boroque Sand	0 1
+28 950	Negev | Prototype	0 0.7 s
+28 958	Negev | Ultralight	0 0.79 s
+28 1012	Negev | Phoenix Stencil	0 0.65
+28 1043	Negev | dev_texture	0 0.65 s
+28 1080	Negev | Infrastructure	0 0.49
+28 1152	Negev | Drop Me	0 1 s
+28 1260	Negev | Sour Grapes	0 0.8
+28 1300	Negev | Raw Ceramic	0 0.75
+29 5	Sawed-Off | Forest DDPAT	0.06 0.8
+29 30	Sawed-Off | Snake Camo	0.06 0.8
+29 41	Sawed-Off | Copper	0 1
+29 83	Sawed-Off | Orange DDPAT	0.06 0.8 s
+29 119	Sawed-Off | Sage Spray	0.06 0.8
+29 171	Sawed-Off | Irradiated Alert	0.06 0.8
+29 204	Sawed-Off | Mosaico	0.06 0.8
+29 246	Sawed-Off | Amber Fade	0 0.4
+29 250	Sawed-Off | Full Stop	0 0.6
+29 256	Sawed-Off | The Kraken	0 0.4 s
+29 323	Sawed-Off | Rust Coat	0 0.8
+29 345	Sawed-Off | First Class	0 0.5
+29 390	Sawed-Off | Highwayman	0 1 s
+29 405	Sawed-Off | Serenity	0 0.5 s
+29 434	Sawed-Off | Origami	0 0.55 s
+29 458	Sawed-Off | Bamboo Shadow	0 0.6
+29 517	Sawed-Off | Yorick	0 1 s
+29 552	Sawed-Off | Fubar	0.4 1 s
+29 596	Sawed-Off | Limelight	0 1 s
+29 638	Sawed-Off | Wasteland Princess	0 0.7 s
+29 655	Sawed-Off | Zander	0.05 1 s
+29 673	Sawed-Off | Morris	0 1 s
+29 720	Sawed-Off | Devourer	0 0.8 s
+29 797	Sawed-Off | Brake Light	0 0.08
+29 814	Sawed-Off | Black Sand	0 0.9 s
+29 870	Sawed-Off | Jungle Thicket	0 0.5
+29 880	Sawed-Off | Parched	0 0.49
+29 953	Sawed-Off | Apocalypto	0 1 s
+29 1014	Sawed-Off | Clay Ambush	0 0.6
+29 1140	Sawed-Off | Spirit Board	0 1 s
+29 1155	Sawed-Off | Kiss♥Love	0 1 s
+29 1160	Sawed-Off | Analog Input	0 0.61886 s
+29 1272	Sawed-Off | Runoff	0 0.780822
+29 1391	Sawed-Off | Crimson Batik	0 0.6
+29 1427	Sawed-Off | Fusion	0 1 s
+29 1475	Sawed-Off | Lunar Wyrm	0 1
+30 2	Tec-9 | Groundwater	0.06 0.8
+30 17	Tec-9 | Urban DDPAT	0.06 0.8
+30 36	Tec-9 | Ossified	0 0.08
+30 159	Tec-9 | Brass	0 1
+30 179	Tec-9 | Nuclear Threat	0.06 0.8
+30 206	Tec-9 | Tornado	0.06 0.8
+30 216	Tec-9 | Blue Titanium	0 0.04 s
+30 235	Tec-9 | VariCamo	0 0.6
+30 242	Tec-9 | Army Mesh	0 0.6
+30 248	Tec-9 | Red Quartz	0 0.4
+30 272	Tec-9 | Titanium Bit	0 0.2 s
+30 289	Tec-9 | Sandstorm	0.1 0.7 s
+30 303	Tec-9 | Isaac	0 1 s
+30 374	Tec-9 | Toxic	0 0.7
+30 439	Tec-9 | Hades	0 1
+30 459	Tec-9 | Bamboo Forest	0 0.6
+30 463	Tec-9 | Terrace	0 1
+30 520	Tec-9 | Avalanche	0 1 s
+30 539	Tec-9 | Jambiya	0 1 s
+30 555	Tec-9 | Re-Entry	0 0.43 s
+30 599	Tec-9 | Ice Cap	0 0.5 s
+30 614	Tec-9 | Fuel Injector	0 1 s
+30 671	Tec-9 | Cut Out	0 1 s
+30 684	Tec-9 | Cracked Opal	0 1 s
+30 722	Tec-9 | Snek-9	0 1 s
+30 733	Tec-9 | Rust Leaf	0 0.5
+30 738	Tec-9 | Orange Murano	0 1
+30 766	Tec-9 | Tiger Stencil	0 0.6
+30 791	Tec-9 | Remote Control	0 1
+30 795	Tec-9 | Safety Net	0 0.6
+30 816	Tec-9 | Fubar	0.14 1 s
+30 839	Tec-9 | Bamboozle	0 0.8 s
+30 889	Tec-9 | Decimator	0 0.75 s
+30 905	Tec-9 | Flash Out	0 0.7 s
+30 964	Tec-9 | Brother	0 1 s
+30 1010	Tec-9 | Phoenix Chalk	0 0.8
+30 1024	Tec-9 | Blast From the Past	0 0.65
+30 1159	Tec-9 | Slag	0 0.9 s
+30 1214	Tec-9 | Whiteout	0.06 1
+30 1235	Tec-9 | Rebel	0 1 s
+30 1252	Tec-9 | Mummy's Rot	0 1
+30 1279	Tec-9 | Blue Blast	0 0.8
+30 1286	Tec-9 | Garter-9	0 0.7
+30 1299	Tec-9 | Raw Ceramic	0 0.75
+30 1322	Tec-9 | Citric Acid	0 0.6
+30 1384	Tec-9 | Banana Leaf	0 0.6
+30 1447	Tec-9 | Perimeter	0 1
+30 1462	Tec-9 | Sultan	0 1
+31 292	Zeus x27 | Dragon Snore	0 0.8
+31 1172	Zeus x27 | Olympus	0 0.67 s
+31 1183	Zeus x27 | Tosai	0 0.7 s
+31 1205	Zeus x27 | Charged Up	0 1
+31 1268	Zeus x27 | Electric Blue	0 0.75
+31 1297	Zeus x27 | Swamp DDPAT	0 0.6
+31 1382	Zeus x27 | Earth Mandala	0 0.66
+32 21	P2000 | Granite Marbleized	0.06 0.8
+32 32	P2000 | Silver	0 0.08
+32 71	P2000 | Scorpion	0 0.08
+32 95	P2000 | Grassland	0.06 0.8
+32 104	P2000 | Grassland Leaves	0.06 0.8
+32 184	P2000 | Corticera	0.06 0.3 s
+32 211	P2000 | Ocean Foam	0 0.12 s
+32 246	P2000 | Amber Fade	0 0.4
+32 275	P2000 | Red FragCam	0 0.7 s
+32 327	P2000 | Chainmail	0 0.22
+32 338	P2000 | Pulse	0 0.6 s
+32 346	P2000 | Coach Class	0 1
+32 357	P2000 | Ivory	0 1 s
+32 389	P2000 | Fire Elemental	0 0.6 s
+32 443	P2000 | Pathfinder	0 0.35
+32 485	P2000 | Handgun	0 1 s
+32 515	P2000 | Imperial	0 0.2 s
+32 550	P2000 | Oceanic	0 0.6 s
+32 591	P2000 | Imperial Dragon	0 0.63 s
+32 635	P2000 | Turf	0 1 s
+32 667	P2000 | Woodsman	0 0.8 s
+32 700	P2000 | Urban Hazard	0 1 s
+32 878	P2000 | Coral Halftone	0 0.52
+32 894	P2000 | Obsidian	0 1 s
+32 951	P2000 | Acid Etched	0 1 s
+32 960	P2000 | Gnarled	0 1 s
+32 997	P2000 | Dispatch	0 0.65
+32 1019	P2000 | Panther Camo	0 0.5
+32 1055	P2000 | Space Race	0 0.6
+32 1138	P2000 | Lifted Spirits	0 1 s
+32 1181	P2000 | Sure Grip	0 0.9 s
+32 1224	P2000 | Wicked Sick	0 1 s
+32 1259	P2000 | Royal Baroque	0 0.6
+32 1292	P2000 | Marsh	0 0.6
+32 1342	P2000 | Red Wing	0 1 s
+32 1359	P2000 | Grip Tape	0 0.75
+33 5	MP7 | Forest DDPAT	0.06 0.8
+33 11	MP7 | Skulls	0.1 0.26 s
+33 15	MP7 | Gunsmoke	0.06 0.8
+33 28	MP7 | Anodized Navy	0 0.08
+33 102	MP7 | Whiteout	0.06 0.8
+33 141	MP7 | Orange Peel	0.06 0.8
+33 175	MP7 | Scorched	0.06 0.8
+33 209	MP7 | Groundwater	0.06 0.8
+33 213	MP7 | Ocean Foam	0 0.08 s
+33 245	MP7 | Army Recon	0.06 0.8
+33 250	MP7 | Full Stop	0 0.6
+33 354	MP7 | Urban Hazard	0 0.5 s
+33 365	MP7 | Olive Plaid	0 0.58
+33 423	MP7 | Armor Core	0 0.5 s
+33 442	MP7 | Asterion	0 0.55
+33 481	MP7 | Nemesis	0 0.32 s
+33 500	MP7 | Special Delivery	0 0.62 s
+33 536	MP7 | Impire	0 0.4 s
+33 627	MP7 | Cirrus	0 0.75 s
+33 649	MP7 | Akoben	0 0.7 s
+33 696	MP7 | Bloodsport	0 0.65 s
+33 719	MP7 | Powercore	0 0.8 s
+33 728	MP7 | Teal Blossom	0 0.5
+33 752	MP7 | Fade	0 0.25
+33 782	MP7 | Motherboard	0 0.5
+33 847	MP7 | Mischief	0.1 1 s
+33 893	MP7 | Neon Ply	0 1 s
+33 935	MP7 | Prey	0 0.48
+33 940	MP7 | Astrolabe	0 1
+33 1007	MP7 | Vault Heist	0 0.6
+33 1023	MP7 | Tall Grass	0 0.65
+33 1096	MP7 | Guerrilla	0 1 s
+33 1133	MP7 | Abyssal Apparition	0 1 s
+33 1163	MP7 | Just Smile	0 1 s
+33 1246	MP7 | Sunbaked	0 1
+33 1326	MP7 | Short Ochre	0 0.746575
+33 1354	MP7 | Smoking Kills	0 1 s
+33 1386	MP7 | Coral Paisley	0 0.65
+33 1436	MP7 | Amberline	0 1 s
+33 1468	MP7 | Base-2	0 1
+34 33	MP9 | Hot Rod	0 0.08
+34 39	MP9 | Bulldozer	0.06 0.8
+34 61	MP9 | Hypnotic	0 0.08 s
+34 100	MP9 | Storm	0.06 0.8
+34 141	MP9 | Orange Peel	0.06 0.8
+34 148	MP9 | Sand Dashed	0.06 0.8
+34 199	MP9 | Dry Season	0.06 0.8
+34 262	MP9 | Rose Iron	0 0.3 s
+34 298	MP9 | Army Sheen	0 0.3
+34 329	MP9 | Dark Age	0 0.22
+34 331	MP9 | Arctic Tri-Tone	0 0.6
+34 366	MP9 | Green Plaid	0 0.58
+34 368	MP9 | Setting Sun	0 1
+34 386	MP9 | Dart	0 0.46 s
+34 403	MP9 | Deadly Poison	0 1 s
+34 448	MP9 | Pandora's Box	0 0.3
+34 482	MP9 | Ruby Poison Dart	0 0.5 s
+34 549	MP9 | Bioleak	0 0.5 s
+34 609	MP9 | Airlock	0 1 s
+34 630	MP9 | Sand Scale	0 0.45 s
+34 679	MP9 | Goo	0 0.6 s
+34 697	MP9 | Black Sand	0 1 s
+34 715	MP9 | Capillary	0 0.7 s
+34 734	MP9 | Wild Lily	0 0.7
+34 755	MP9 | Slide	0.06 0.8
+34 804	MP9 | Modest Threat	0 0.75 s
+34 820	MP9 | Music Box	0 0.55
+34 867	MP9 | Stained Glass	0 0.5
+34 910	MP9 | Hydra	0 1 s
+34 931	MP9 | Old Roots	0 0.5
+34 1037	MP9 | Food Chain	0 1 s
+34 1094	MP9 | Mount Fuji	0 0.55 s
+34 1134	MP9 | Starlight Protector	0 0.8 s
+34 1193	MP9 | Nexus	0 1 s
+34 1211	MP9 | Latte Rush	0 1
+34 1225	MP9 | Featherweight	0 1 s
+34 1258	MP9 | Cobalt Paisley	0 0.65
+34 1278	MP9 | Buff Blue	0 0.7
+34 1301	MP9 | Pine	0 0.7
+34 1310	MP9 | Shredded	0 0.6
+34 1330	MP9 | Multi-Terrain	0 0.6
+34 1341	MP9 | Broken Record	0 1 s
+34 1375	MP9 | Dizzy	0 0.65
+34 1388	MP9 | Bee-Tron	0 0.9
+34 1423	MP9 | Urban Sovereign	0 1 s
+34 1469	MP9 | Spy Prototype	0 1
+34 1473	MP9 | Dune Asp	0 1
+35 3	Nova | Candy Apple	0 0.3
+35 25	Nova | Forest Leaves	0.06 0.8
+35 62	Nova | Bloomstick	0.06 0.8 s
+35 99	Nova | Sand Dune	0.06 0.8
+35 107	Nova | Polar Mesh	0.06 0.8
+35 145	Nova | Wurst Hölle	0 1
+35 158	Nova | Walnut	0.06 0.8
+35 164	Nova | Modern Hunter	0.06 0.8
+35 166	Nova | Blaze Orange	0.06 0.8
+35 170	Nova | Predator	0.06 0.8
+35 191	Nova | Tempest	0.06 0.22 s
+35 214	Nova | Graphite	0 0.12 s
+35 225	Nova | Ghost Camo	0 0.4 s
+35 248	Nova | Red Quartz	0 0.4
+35 263	Nova | Rising Skull	0 0.5 s
+35 286	Nova | Antique	0 0.3 s
+35 294	Nova | Green Apple	0 0.3
+35 298	Nova | Army Sheen	0 0.3
+35 299	Nova | Caged Steel	0 0.2
+35 323	Nova | Rust Coat	0 0.8
+35 324	Nova | Yorkshire	0 1
+35 356	Nova | Koi	0 0.3 s
+35 450	Nova | Moon in Libra	0 0.5
+35 484	Nova | Ranger	0 1 s
+35 537	Nova | Hyper Beast	0 0.6 s
+35 590	Nova | Exo	0 0.5 s
+35 634	Nova | Gila	0 0.3 s
+35 699	Nova | Wild Six	0 0.8 s
+35 716	Nova | Toy Soldier	0 1 s
+35 746	Nova | Baroque Orange	0 0.5
+35 785	Nova | Mandrel	0 0.5
+35 809	Nova | Wood Fired	0 0.75 s
+35 890	Nova | Plume	0 0.8 s
+35 929	Nova | Quick Sand	0 0.5
+35 987	Nova | Clear Polymer	0 1 s
+35 1051	Nova | Windblown	0 0.5 s
+35 1077	Nova | Interlock	0 0.5
+35 1162	Nova | Dark Sigil	0 0.698529 s
+35 1192	Nova | Rising Sun	0 1 s
+35 1247	Nova | Sobek's Bite	0 1
+35 1261	Nova | Turquoise Pour	0 0.678431
+35 1331	Nova | Marsh Grass	0 0.55
+35 1337	Nova | Rain Station	0 0.35
+35 1350	Nova | Ocular	0 1 s
+35 1368	Nova | Currents	0 0.65
+35 1442	Nova | Smart Gun	0 1
+35 1474	Nova | Morning Sun	0 1
+36 15	P250 | Gunsmoke	0.06 0.8
+36 27	P250 | Bone Mask	0.06 0.8
+36 34	P250 | Metallic DDPAT	0 0.08
+36 77	P250 | Boreal Forest	0.06 0.8
+36 78	P250 | Forest Night	0.06 0.8
+36 99	P250 | Sand Dune	0.06 0.8
+36 102	P250 | Whiteout	0.06 0.8
+36 125	P250 | X-Ray	0 0.3 s
+36 130	P250 | Epicenter	0 0.8 s
+36 162	P250 | Splash	0.06 0.18 s
+36 164	P250 | Modern Hunter	0.06 0.8
+36 168	P250 | Nuclear Threat	0.06 0.8
+36 207	P250 | Facets	0.06 0.8
+36 219	P250 | Hive	0 0.3 s
+36 230	P250 | Steel Disruption	0 0.2 s
+36 258	P250 | Mehndi	0 1 s
+36 271	P250 | Undertow	0 0.2 s
+36 295	P250 | Franklin	0 0.4
+36 358	P250 | Supernova	0 0.4 s
+36 373	P250 | Contamination	0 0.83
+36 388	P250 | Cartel	0 0.75 s
+36 404	P250 | Muertos	0 0.6 s
+36 426	P250 | Valence	0 0.8 s
+36 466	P250 | Crimson Kimono	0 0.8
+36 467	P250 | Mint Kimono	0 0.8
+36 501	P250 | Wingshot	0 0.9 s
+36 551	P250 | Asiimov	0.1 1 s
+36 592	P250 | Iron Clad	0.05 0.8 s
+36 650	P250 | Ripple	0 0.5 s
+36 668	P250 | Red Rock	0 1 s
+36 678	P250 | See Ya Later	0 0.7 s
+36 741	P250 | Dark Filigree	0 0.5
+36 749	P250 | Vino Primo	0 1
+36 774	P250 | Small Game	0 0.7
+36 777	P250 | Facility Draft	0 0.5
+36 786	P250 | Exchanger	0 0.5
+36 813	P250 | Nevermore	0 0.4 s
+36 825	P250 | Drought	0 0.44
+36 848	P250 | Verdigris	0 0.7 s
+36 907	P250 | Inferno	0 0.68 s
+36 928	P250 | Black & Tan	0 0.5
+36 968	P250 | Cassette	0 0.6 s
+36 982	P250 | Contaminant	0 0.7 s
+36 1030	P250 | Bengal Tiger	0.06 0.8
+36 1044	P250 | Cyber Shell	0 0.85 s
+36 1081	P250 | Digital Architect	0 0.49
+36 1153	P250 | Visions	0 0.7 s
+36 1212	P250 | Constructivist	0 0.35
+36 1230	P250 | Re.built	0 0.9 s
+36 1248	P250 | Apep's Curse	0 1
+36 1273	P250 | Plum Netting	0 0.6
+36 1307	P250 | Copper Oxide	0 0.65
+36 1315	P250 | Red Tide	0 0.75
+36 1317	P250 | Sedimentary	0 0.68
+36 1345	P250 | Bullfrog	0 1 s
+36 1369	P250 | Sleet	0 0.7
+36 1420	P250 | Kintsugi	0 1 s
+36 1455	P250 | Lotus Imprint	0 1
+38 46	SCAR-20 | Contractor	0.06 0.8
+38 70	SCAR-20 | Carbon Fiber	0 0.12
+38 100	SCAR-20 | Storm	0.06 0.8
+38 116	SCAR-20 | Sand Mesh	0.06 0.8
+38 117	SCAR-20 | Trail Blazer	0 0.702614 s
+38 157	SCAR-20 | Palm	0.06 0.8
+38 159	SCAR-20 | Brass	0 1
+38 165	SCAR-20 | Splash Jam	0.06 0.8
+38 196	SCAR-20 | Emerald	0 0.08
+38 232	SCAR-20 | Crimson Web	0.06 0.8 s
+38 298	SCAR-20 | Army Sheen	0 0.3
+38 312	SCAR-20 | Cyrex	0 0.5 s
+38 391	SCAR-20 | Cardiac	0 1 s
+38 406	SCAR-20 | Grotto	0 0.5 s
+38 502	SCAR-20 | Green Marine	0 0.8 s
+38 518	SCAR-20 | Outbreak	0 0.5 s
+38 597	SCAR-20 | Bloodsport	0 0.45 s
+38 612	SCAR-20 | Powercore	0 1 s
+38 642	SCAR-20 | Blueprint	0 0.75 s
+38 685	SCAR-20 | Jungle Slipstream	0 0.5 s
+38 865	SCAR-20 | Stone Mosaico	0.06 0.5
+38 883	SCAR-20 | Wild Berry	0 0.65
+38 896	SCAR-20 | Torn	0 0.45 s
+38 914	SCAR-20 | Assault	0 0.62 s
+38 954	SCAR-20 | Enforcer	0 1 s
+38 1028	SCAR-20 | Magna Carta	0 0.6
+38 1139	SCAR-20 | Poultrygeist	0 0.57 s
+38 1226	SCAR-20 | Fragments	0 0.78 s
+38 1327	SCAR-20 | Short Ochre	0 0.746575
+38 1343	SCAR-20 | Caged	0 1 s
+38 1371	SCAR-20 | Zinc	0 0.6
+38 1453	SCAR-20 | Sirocco Script	0 1
+38 1470	SCAR-20 | Arctic Camo Panels	0 1
+39 28	SG 553 | Anodized Navy	0 0.08
+39 39	SG 553 | Bulldozer	0.06 0.8
+39 61	SG 553 | Hypnotic	0 0.08
+39 98	SG 553 | Ultraviolet	0.06 0.8 s
+39 101	SG 553 | Tornado	0.06 0.8
+39 136	SG 553 | Waves Perforated	0.06 0.8
+39 186	SG 553 | Wave Spray	0.06 0.8 s
+39 243	SG 553 | Gator Mesh	0 0.6
+39 247	SG 553 | Damascus Steel	0 1
+39 287	SG 553 | Pulse	0.1 0.6 s
+39 298	SG 553 | Army Sheen	0 0.3
+39 363	SG 553 | Traveler	0 1
+39 378	SG 553 | Fallout Warning	0 0.8
+39 487	SG 553 | Cyrex	0 1 s
+39 519	SG 553 | Tiger Moth	0 1 s
+39 553	SG 553 | Atlas	0 0.81 s
+39 598	SG 553 | Aerial	0 0.6 s
+39 613	SG 553 | Triarch	0 1 s
+39 686	SG 553 | Phantom	0 0.6 s
+39 702	SG 553 | Aloha	0 0.55 s
+39 750	SG 553 | Integrale	0 1
+39 765	SG 553 | Desert Blossom	0 0.49
+39 815	SG 553 | Danger Close	0.02 0.8 s
+39 861	SG 553 | Barricade	0 0.65
+39 864	SG 553 | Candy Apple	0 0.7
+39 897	SG 553 | Colony IV	0 1 s
+39 901	SG 553 | Berry Gel Coat	0 0.8
+39 934	SG 553 | Bleached	0 0.5
+39 955	SG 553 | Darkwing	0 1 s
+39 966	SG 553 | Ol' Rusty	0 0.7 s
+39 1022	SG 553 | Lush Ruins	0 0.7
+39 1048	SG 553 | Heavy Metal	0 1 s
+39 1084	SG 553 | Hazard Pay	0 0.48
+39 1151	SG 553 | Dragon Tech	0 0.7 s
+39 1234	SG 553 | Cyberforce	0 0.9 s
+39 1270	SG 553 | Night Camo	0 0.795222
+39 1320	SG 553 | Basket Halftone	0 0.6
+39 1394	SG 553 | Safari Print	0 0.7
+40 26	SSG 08 | Lichen Dashed	0.06 0.8
+40 60	SSG 08 | Dark Water	0.1 0.26 s
+40 70	SSG 08 | Carbon Fiber	0 0.12
+40 96	SSG 08 | Blue Spruce	0.06 0.8
+40 99	SSG 08 | Sand Dune	0.06 0.8
+40 128	SSG 08 | Rapid Transit	0 0.75 s
+40 147	SSG 08 | Jungle Dashed	0.06 0.8
+40 200	SSG 08 | Mayan Dreams	0.06 0.8
+40 222	SSG 08 | Blood in the Water	0.06 0.2 s
+40 233	SSG 08 | Tropical Storm	0.06 0.8
+40 253	SSG 08 | Acid Fade	0 0.03
+40 304	SSG 08 | Slashed	0.15 0.8 s
+40 319	SSG 08 | Detour	0 0.43
+40 361	SSG 08 | Abyss	0 1 s
+40 503	SSG 08 | Big Iron	0 0.64 s
+40 513	SSG 08 | Zeno	0 0.7
+40 538	SSG 08 | Necropos	0 1 s
+40 554	SSG 08 | Ghost Crusader	0 1 s
+40 624	SSG 08 | Dragonfire	0 0.5 s
+40 670	SSG 08 | Death's Head	0 0.51 s
+40 743	SSG 08 | Orange Filigree	0 0.5
+40 751	SSG 08 | Hand Brake	0 1
+40 762	SSG 08 | Red Stone	0.06 0.5
+40 868	SSG 08 | Sea Calico	0 0.5
+40 877	SSG 08 | Halftone Whorl	0 0.5
+40 899	SSG 08 | Bloodshot	0.14 0.6 s
+40 935	SSG 08 | Prey	0 0.48
+40 956	SSG 08 | Fever Dream	0 0.72 s
+40 967	SSG 08 | Mainframe 001	0 1 s
+40 989	SSG 08 | Parallax	0 1 s
+40 996	SSG 08 | Threat Detected	0 0.65
+40 1052	SSG 08 | Death Strike	0 0.8
+40 1060	SSG 08 | Spring Twilly	0 0.55
+40 1101	SSG 08 | Turbo Peek	0 0.6 s
+40 1161	SSG 08 | Dezastre	0 1 s
+40 1187	SSG 08 | Memorial	0 1 s
+40 1251	SSG 08 | Azure Glyph	0.01 0.99
+40 1271	SSG 08 | Grey Smoke	0 0.6
+40 1289	SSG 08 | Tiger Tear	0 0.55
+40 1304	SSG 08 | Green Ceramic	0 0.75
+40 1316	SSG 08 | Blush Pour	0 0.678431
+40 1372	SSG 08 | Sans Comic	0 0.5
+40 1379	SSG 08 | Calligrafaux	0 1
+60 60	M4A1-S | Dark Water	0.1 0.26 s
+60 77	M4A1-S | Boreal Forest	0.06 0.8
+60 106	M4A1-S | Vaporwave	0 0.597321 s
+60 160	M4A1-S | Wash me plz	0 0.58
+60 189	M4A1-S | Bright Water	0.1 0.22 s
+60 217	M4A1-S | Blood Tiger	0 0.3 s
+60 235	M4A1-S | VariCamo	0 0.6
+60 254	M4A1-S | Nitro	0.06 0.8
+60 257	M4A1-S | Guardian	0 0.5 s
+60 301	M4A1-S | Atomic Alloy	0 0.9 s
+60 321	M4A1-S | Master Piece	0 1
+60 326	M4A1-S | Knight	0 0.1
+60 360	M4A1-S | Cyrex	0 0.5 s
+60 383	M4A1-S | Basilisk	0 0.68 s
+60 430	M4A1-S | Hyper Beast	0 1 s
+60 440	M4A1-S | Icarus Fell	0 0.1
+60 445	M4A1-S | Hot Rod	0 0.08
+60 497	M4A1-S | Golden Coil	0 1 s
+60 548	M4A1-S | Chantico's Fire	0 0.99 s
+60 587	M4A1-S | Mecha Industries	0 0.8 s
+60 631	M4A1-S | Flashback	0 1 s
+60 644	M4A1-S | Decimator	0 0.85 s
+60 663	M4A1-S | Briefing	0 0.8 s
+60 681	M4A1-S | Leaded Glass	0 0.7 s
+60 714	M4A1-S | Nightmare	0 1 s
+60 792	M4A1-S | Control Panel	0 1
+60 862	M4A1-S | Moss Quartz	0 0.5
+60 946	M4A1-S | Player Two	0 0.84 s
+60 984	M4A1-S | Printstream	0 0.8 s
+60 1001	M4A1-S | Welcome to the Jungle	0 1
+60 1017	M4A1-S | Blue Phosphor	0 0.08
+60 1059	M4A1-S | Fizzy POP	0 0.57
+60 1073	M4A1-S | Imminent Danger	0 0.8
+60 1130	M4A1-S | Night Terror	0 0.7 s
+60 1166	M4A1-S | Black Lotus	0 0.7 s
+60 1177	M4A1-S | Fade	0 0.08
+60 1216	M4A1-S | Stratosphere	0 0.8
+60 1223	M4A1-S | Emphorosaur-S	0 0.8 s
+60 1243	M4A1-S | Mud-Spec	0 0.73
+60 1311	M4A1-S | Glitched Paint	0 0.67
+60 1319	M4A1-S | Rose Hex	0 0.5
+60 1338	M4A1-S | Solitude	0 0.7
+60 1340	M4A1-S | Liquidation	0 1 s
+60 1376	M4A1-S | Party Animal	0 0.6
+60 1433	M4A1-S | Electrum	0 1 s
+60 1476	M4A1-S | Fatal Glitch	0 1
+61 25	USP-S | Forest Leaves	0.06 0.8
+61 60	USP-S | Dark Water	0.1 0.26 s
+61 115	USP-S | 27	0 1 s
+61 183	USP-S | Overgrowth	0.06 0.8 s
+61 217	USP-S | Blood Tiger	0 0.3 s
+61 221	USP-S | Serum	0 0.25 s
+61 236	USP-S | Night Ops	0 0.6
+61 277	USP-S | Stainless	0 0.8 s
+61 290	USP-S | Guardian	0 0.38 s
+61 313	USP-S | Orion	0 0.5 s
+61 318	USP-S | Road Rash	0 1
+61 332	USP-S | Royal Blue	0.06 0.8
+61 339	USP-S | Caiman	0 0.4 s
+61 364	USP-S | Business Class	0 1
+61 443	USP-S | Pathfinder	0 0.35
+61 454	USP-S | Para Green	0 0.8
+61 489	USP-S | Torque	0 0.46 s
+61 504	USP-S | Kill Confirmed	0 1 s
+61 540	USP-S | Lead Conduit	0 1 s
+61 637	USP-S | Cyrex	0 0.55 s
+61 653	USP-S | Neo-Noir	0 0.7 s
+61 657	USP-S | Blueprint	0 0.86 s
+61 705	USP-S | Cortex	0 1 s
+61 796	USP-S | Check Engine	0 0.6
+61 817	USP-S | Flashback	0 0.5 s
+61 818	USP-S | Purple DDPAT	0 0.55
+61 830	USP-S | Alpine Camo	0 0.68
+61 922	USP-S | Orange Anolis	0 0.37
+61 991	USP-S | Monster Mashup	0 0.7 s
+61 1027	USP-S | Target Acquired	0 0.5
+61 1031	USP-S | Ancient Visions	0 0.45
+61 1040	USP-S | The Traitor	0 1 s
+61 1065	USP-S | Whiteout	0.06 0.8
+61 1102	USP-S | Black Lotus	0 0.9 s
+61 1136	USP-S | Ticket to Hell	0 0.76 s
+61 1142	USP-S | Printstream	0 0.85 s
+61 1173	USP-S | Jawbreaker	0 1 s
+61 1186	USP-S | PC-GRN	0 0.9 s
+61 1217	USP-S | Royal Guard	0 0.6
+61 1253	USP-S | Desert Tactical	0 1
+61 1284	USP-S | Tropical Breeze	0 0.55
+61 1323	USP-S | Bleeding Edge	0 0.6
+61 1377	USP-S | Sleeping Potion	0 0.7
+61 1431	USP-S | Silent Shot	0 1 s
+61 1451	USP-S | Spiral Glitch	0 1
+63 12	CZ75-Auto | Crimson Web	0.06 0.8 s
+63 32	CZ75-Auto | Silver	0 0.08
+63 147	CZ75-Auto | Jungle Dashed	0.06 0.8
+63 218	CZ75-Auto | Hexane	0 0.4 s
+63 268	CZ75-Auto | Tread Plate	0 0.2 s
+63 269	CZ75-Auto | The Fuschia Is Now	0 0.4 s
+63 270	CZ75-Auto | Victoria	0 0.75 s
+63 297	CZ75-Auto | Tuxedo	0 0.8
+63 298	CZ75-Auto | Army Sheen	0 0.3
+63 315	CZ75-Auto | Poison Dart	0 0.7 s
+63 322	CZ75-Auto | Nitro	0.06 0.8
+63 325	CZ75-Auto | Chalice	0 0.1
+63 333	CZ75-Auto | Indigo	0.06 0.8
+63 334	CZ75-Auto | Twist	0 1 s
+63 350	CZ75-Auto | Tigris	0 1 s
+63 366	CZ75-Auto | Green Plaid	0 0.58
+63 435	CZ75-Auto | Pole Position	0 0.7 s
+63 453	CZ75-Auto | Emerald	0 0.08
+63 476	CZ75-Auto | Yellow Jacket	0 1 s
+63 543	CZ75-Auto | Red Astor	0 1 s
+63 602	CZ75-Auto | Imprint	0 1 s
+63 622	CZ75-Auto | Polymer	0 0.5 s
+63 643	CZ75-Auto | Xiangliu	0 0.56 s
+63 687	CZ75-Auto | Tacticat	0 0.7 s
+63 709	CZ75-Auto | Eco	0 1 s
+63 859	CZ75-Auto | Emerald Quartz	0 0.7
+63 933	CZ75-Auto | Midnight Palm	0 0.5
+63 937	CZ75-Auto | Slalom	0 0.57
+63 944	CZ75-Auto | Distressed	0 1 s
+63 976	CZ75-Auto | Vendetta	0 1 s
+63 1036	CZ75-Auto | Circaetus	0 0.9 s
+63 1064	CZ75-Auto | Syndicate	0 0.7
+63 1076	CZ75-Auto | Framework	0 0.8
+63 1195	CZ75-Auto | Copper Fiber	0 0.563291
+63 1329	CZ75-Auto | Pink Pearl	0 0.7
+63 1390	CZ75-Auto | Honey Paisley	0 0.6
+63 1443	CZ75-Auto | Hydraulics	0 1
+64 12	R8 Revolver | Crimson Web	0.06 0.8 s
+64 27	R8 Revolver | Bone Mask	0.06 0.8
+64 37	R8 Revolver | Blaze	0 0.08
+64 40	R8 Revolver | Night	0.06 0.8
+64 123	R8 Revolver | Tango	0 0.851064 s
+64 522	R8 Revolver | Fade	0 0.4 s
+64 523	R8 Revolver | Amber Fade	0 0.4
+64 595	R8 Revolver | Reboot	0 1 s
+64 683	R8 Revolver | Llama Cannon	0.03 0.7 s
+64 701	R8 Revolver | Grip	0 1 s
+64 721	R8 Revolver | Survivalist	0 0.7 s
+64 798	R8 Revolver | Nitro	0.06 0.8
+64 843	R8 Revolver | Skull Crusher	0.25 0.8 s
+64 866	R8 Revolver | Canal Spray	0.06 0.6
+64 892	R8 Revolver | Memento	0 0.8 s
+64 924	R8 Revolver | Desert Brush	0 0.6
+64 952	R8 Revolver | Bone Forged	0 0.6 s
+64 1011	R8 Revolver | Phoenix Marker	0 0.6
+64 1047	R8 Revolver | Junk Yard	0 1 s
+64 1145	R8 Revolver | Crazy 8	0 1 s
+64 1232	R8 Revolver | Banana Cannon	0 1 s
+64 1237	R8 Revolver | Inlay	0 0.76
+64 1276	R8 Revolver | Cobalt Grip	0 0.80339
+64 1293	R8 Revolver | Leafhopper	0 0.65098
+64 1363	R8 Revolver | Dark Chamber	0 0.80339
+64 1389	R8 Revolver | Mauve Aside	0 0.80339
+64 1445	R8 Revolver | Monarch	0 1
+500	Bayonet
+500 5	Bayonet | Forest DDPAT	0.06 0.8 s
+500 12	Bayonet | Crimson Web	0.06 0.8 s
+500 38	Bayonet | Fade	0 0.08 s
+500 40	Bayonet | Night	0.06 0.8 s
+500 42	Bayonet | Blue Steel	0 1 s
+500 43	Bayonet | Stained	0 1 s
+500 44	Bayonet | Case Hardened	0 1 s
+500 59	Bayonet | Slaughter	0.01 0.26 s
+500 72	Bayonet | Safari Mesh	0.06 0.8 s
+500 77	Bayonet | Boreal Forest	0.06 0.8 s
+500 98	Bayonet | Ultraviolet	0.06 0.8 s
+500 143	Bayonet | Urban Masked	0.06 0.8 s
+500 175	Bayonet | Scorched	0.06 0.8 s
+500 409	Bayonet | Tiger Tooth	0 0.08 s
+500 410	Bayonet | Damascus Steel	0 0.5 s
+500 413	Bayonet | Marble Fade	0 0.08 s
+500 414	Bayonet | Rust Coat	0.4 1 s
+500 415	Bayonet | Doppler (Ruby)	0 0.08 s
+500 416	Bayonet | Doppler (Sapphire)	0 0.08 s
+500 417	Bayonet | Doppler (Black Pearl)	0 0.08 s
+500 418	Bayonet | Doppler (Phase 1)	0 0.08 s
+500 419	Bayonet | Doppler (Phase 2)	0 0.08 s
+500 420	Bayonet | Doppler (Phase 3)	0 0.08 s
+500 421	Bayonet | Doppler (Phase 4)	0 0.08 s
+500 558	Bayonet | Lore	0 0.65 s
+500 563	Bayonet | Black Laminate	0 1 s
+500 568	Bayonet | Gamma Doppler (Emerald)	0 0.08 s
+500 569	Bayonet | Gamma Doppler (Phase 1)	0 0.08 s
+500 570	Bayonet | Gamma Doppler (Phase 2)	0 0.08 s
+500 571	Bayonet | Gamma Doppler (Phase 3)	0 0.08 s
+500 572	Bayonet | Gamma Doppler (Phase 4)	0 0.08 s
+500 573	Bayonet | Autotronic	0 0.85 s
+500 578	Bayonet | Bright Water	0 0.5 s
+500 580	Bayonet | Freehand	0 0.48 s
+500 1478	Bayonet | Forest DDPAT	0.06 0.8 s
+500 1479	Bayonet | Crimson Web	0.06 0.8 s
+500 1480	Bayonet | Blue Steel	0 1 s
+500 1481	Bayonet | Stained	0 1 s
+500 1482	Bayonet | Case Hardened	0 1 s
+500 1483	Bayonet | Boreal Forest	0.06 0.8 s
+503	Classic Knife
+503 5	Classic Knife | Forest DDPAT	0.06 0.8 s
+503 12	Classic Knife | Crimson Web	0.06 0.8 s
+503 38	Classic Knife | Fade	0 0.08 s
+503 42	Classic Knife | Blue Steel	0 1 s
+503 43	Classic Knife | Stained	0 1 s
+503 44	Classic Knife | Case Hardened	0 1 s
+503 59	Classic Knife | Slaughter	0.01 0.26 s
+503 72	Classic Knife | Safari Mesh	0.06 0.8 s
+503 77	Classic Knife | Boreal Forest	0.06 0.8 s
+503 143	Classic Knife | Urban Masked	0.06 0.8 s
+503 175	Classic Knife | Scorched	0.06 0.8 s
+503 735	Classic Knife | Night Stripe	0.06 0.8 s
+503 1478	Classic Knife | Forest DDPAT	0.06 0.8 s
+503 1479	Classic Knife | Crimson Web	0.06 0.8 s
+503 1480	Classic Knife | Blue Steel	0 1 s
+503 1481	Classic Knife | Stained	0 1 s
+503 1482	Classic Knife | Case Hardened	0 1 s
+503 1483	Classic Knife | Boreal Forest	0.06 0.8 s
+505	Flip Knife
+505 5	Flip Knife | Forest DDPAT	0.06 0.8 s
+505 12	Flip Knife | Crimson Web	0.06 0.8 s
+505 38	Flip Knife | Fade	0 0.08 s
+505 40	Flip Knife | Night	0.06 0.8 s
+505 42	Flip Knife | Blue Steel	0 1 s
+505 43	Flip Knife | Stained	0 1 s
+505 44	Flip Knife | Case Hardened	0 1 s
+505 59	Flip Knife | Slaughter	0.01 0.26 s
+505 72	Flip Knife | Safari Mesh	0.06 0.8 s
+505 77	Flip Knife | Boreal Forest	0.06 0.8 s
+505 98	Flip Knife | Ultraviolet	0.06 0.8 s
+505 143	Flip Knife | Urban Masked	0.06 0.8 s
+505 175	Flip Knife | Scorched	0.06 0.8 s
+505 409	Flip Knife | Tiger Tooth	0 0.08 s
+505 410	Flip Knife | Damascus Steel	0 0.5 s
+505 413	Flip Knife | Marble Fade	0 0.08 s
+505 414	Flip Knife | Rust Coat	0.4 1 s
+505 415	Flip Knife | Doppler (Ruby)	0 0.08 s
+505 416	Flip Knife | Doppler (Sapphire)	0 0.08 s
+505 417	Flip Knife | Doppler (Black Pearl)	0 0.08 s
+505 418	Flip Knife | Doppler (Phase 1)	0 0.08 s
+505 419	Flip Knife | Doppler (Phase 2)	0 0.08 s
+505 420	Flip Knife | Doppler (Phase 3)	0 0.08 s
+505 421	Flip Knife | Doppler (Phase 4)	0 0.08 s
+505 559	Flip Knife | Lore	0 0.65 s
+505 564	Flip Knife | Black Laminate	0 1 s
+505 568	Flip Knife | Gamma Doppler (Emerald)	0 0.08 s
+505 569	Flip Knife | Gamma Doppler (Phase 1)	0 0.08 s
+505 570	Flip Knife | Gamma Doppler (Phase 2)	0 0.08 s
+505 571	Flip Knife | Gamma Doppler (Phase 3)	0 0.08 s
+505 572	Flip Knife | Gamma Doppler (Phase 4)	0 0.08 s
+505 574	Flip Knife | Autotronic	0 0.85 s
+505 578	Flip Knife | Bright Water	0 0.5 s
+505 580	Flip Knife | Freehand	0 0.48 s
+505 1478	Flip Knife | Forest DDPAT	0.06 0.8 s
+505 1479	Flip Knife | Crimson Web	0.06 0.8 s
+505 1480	Flip Knife | Blue Steel	0 1 s
+505 1481	Flip Knife | Stained	0 1 s
+505 1482	Flip Knife | Case Hardened	0 1 s
+505 1483	Flip Knife | Boreal Forest	0.06 0.8 s
+506	Gut Knife
+506 5	Gut Knife | Forest DDPAT	0.06 0.8 s
+506 12	Gut Knife | Crimson Web	0.06 0.8 s
+506 38	Gut Knife | Fade	0 0.08 s
+506 40	Gut Knife | Night	0.06 0.8 s
+506 42	Gut Knife | Blue Steel	0 1 s
+506 43	Gut Knife | Stained	0 1 s
+506 44	Gut Knife | Case Hardened	0 1 s
+506 59	Gut Knife | Slaughter	0.01 0.26 s
+506 72	Gut Knife | Safari Mesh	0.06 0.8 s
+506 77	Gut Knife | Boreal Forest	0.06 0.8 s
+506 98	Gut Knife | Ultraviolet	0.06 0.8 s
+506 143	Gut Knife | Urban Masked	0.06 0.8 s
+506 175	Gut Knife | Scorched	0.06 0.8 s
+506 409	Gut Knife | Tiger Tooth	0 0.08 s
+506 410	Gut Knife | Damascus Steel	0 0.5 s
+506 413	Gut Knife | Marble Fade	0 0.08 s
+506 414	Gut Knife | Rust Coat	0.4 1 s
+506 415	Gut Knife | Doppler (Ruby)	0 0.08 s
+506 416	Gut Knife | Doppler (Sapphire)	0 0.08 s
+506 417	Gut Knife | Doppler (Black Pearl)	0 0.08 s
+506 418	Gut Knife | Doppler (Phase 1)	0 0.08 s
+506 419	Gut Knife | Doppler (Phase 2)	0 0.08 s
+506 420	Gut Knife | Doppler (Phase 3)	0 0.08 s
+506 421	Gut Knife | Doppler (Phase 4)	0 0.08 s
+506 560	Gut Knife | Lore	0 0.65 s
+506 565	Gut Knife | Black Laminate	0 1 s
+506 568	Gut Knife | Gamma Doppler (Emerald)	0 0.08 s
+506 569	Gut Knife | Gamma Doppler (Phase 1)	0 0.08 s
+506 570	Gut Knife | Gamma Doppler (Phase 2)	0 0.08 s
+506 571	Gut Knife | Gamma Doppler (Phase 3)	0 0.08 s
+506 572	Gut Knife | Gamma Doppler (Phase 4)	0 0.08 s
+506 575	Gut Knife | Autotronic	0 0.85 s
+506 578	Gut Knife | Bright Water	0 0.5 s
+506 580	Gut Knife | Freehand	0 0.48 s
+506 1478	Gut Knife | Forest DDPAT	0.06 0.8 s
+506 1479	Gut Knife | Crimson Web	0.06 0.8 s
+506 1480	Gut Knife | Blue Steel	0 1 s
+506 1481	Gut Knife | Stained	0 1 s
+506 1482	Gut Knife | Case Hardened	0 1 s
+506 1483	Gut Knife | Boreal Forest	0.06 0.8 s
+507	Karambit
+507 5	Karambit | Forest DDPAT	0.06 0.8 s
+507 12	Karambit | Crimson Web	0.06 0.8 s
+507 38	Karambit | Fade	0 0.08 s
+507 40	Karambit | Night	0.06 0.8 s
+507 42	Karambit | Blue Steel	0 1 s
+507 43	Karambit | Stained	0 1 s
+507 44	Karambit | Case Hardened	0 1 s
+507 59	Karambit | Slaughter	0.01 0.26 s
+507 72	Karambit | Safari Mesh	0.06 0.8 s
+507 77	Karambit | Boreal Forest	0.06 0.8 s
+507 98	Karambit | Ultraviolet	0.06 0.8 s
+507 143	Karambit | Urban Masked	0.06 0.8 s
+507 175	Karambit | Scorched	0.06 0.8 s
+507 409	Karambit | Tiger Tooth	0 0.08 s
+507 410	Karambit | Damascus Steel	0 0.5 s
+507 413	Karambit | Marble Fade	0 0.08 s
+507 414	Karambit | Rust Coat	0.4 1 s
+507 415	Karambit | Doppler (Ruby)	0 0.08 s
+507 416	Karambit | Doppler (Sapphire)	0 0.08 s
+507 417	Karambit | Doppler (Black Pearl)	0 0.08 s
+507 418	Karambit | Doppler (Phase 1)	0 0.08 s
+507 419	Karambit | Doppler (Phase 2)	0 0.08 s
+507 420	Karambit | Doppler (Phase 3)	0 0.08 s
+507 421	Karambit | Doppler (Phase 4)	0 0.08 s
+507 561	Karambit | Lore	0 0.65 s
+507 566	Karambit | Black Laminate	0 1 s
+507 568	Karambit | Gamma Doppler (Emerald)	0 0.08 s
+507 569	Karambit | Gamma Doppler (Phase 1)	0 0.08 s
+507 570	Karambit | Gamma Doppler (Phase 2)	0 0.08 s
+507 571	Karambit | Gamma Doppler (Phase 3)	0 0.08 s
+507 572	Karambit | Gamma Doppler (Phase 4)	0 0.08 s
+507 576	Karambit | Autotronic	0 0.85 s
+507 578	Karambit | Bright Water	0 0.5 s
+507 582	Karambit | Freehand	0 0.48 s
+507 1478	Karambit | Forest DDPAT	0.06 0.8 s
+507 1479	Karambit | Crimson Web	0.06 0.8 s
+507 1480	Karambit | Blue Steel	0 1 s
+507 1481	Karambit | Stained	0 1 s
+507 1482	Karambit | Case Hardened	0 1 s
+507 1483	Karambit | Boreal Forest	0.06 0.8 s
+508	M9 Bayonet
+508 5	M9 Bayonet | Forest DDPAT	0.06 0.8 s
+508 12	M9 Bayonet | Crimson Web	0.06 0.8 s
+508 38	M9 Bayonet | Fade	0 0.08 s
+508 40	M9 Bayonet | Night	0.06 0.8 s
+508 42	M9 Bayonet | Blue Steel	0 1 s
+508 43	M9 Bayonet | Stained	0 1 s
+508 44	M9 Bayonet | Case Hardened	0 1 s
+508 59	M9 Bayonet | Slaughter	0.01 0.26 s
+508 72	M9 Bayonet | Safari Mesh	0.06 0.8 s
+508 77	M9 Bayonet | Boreal Forest	0.06 0.8 s
+508 98	M9 Bayonet | Ultraviolet	0.06 0.8 s
+508 143	M9 Bayonet | Urban Masked	0.06 0.8 s
+508 175	M9 Bayonet | Scorched	0.06 0.8 s
+508 409	M9 Bayonet | Tiger Tooth	0 0.08 s
+508 411	M9 Bayonet | Damascus Steel	0 0.5 s
+508 413	M9 Bayonet | Marble Fade	0 0.08 s
+508 414	M9 Bayonet | Rust Coat	0.4 1 s
+508 415	M9 Bayonet | Doppler (Ruby)	0 0.08 s
+508 416	M9 Bayonet | Doppler (Sapphire)	0 0.08 s
+508 417	M9 Bayonet | Doppler (Black Pearl)	0 0.08 s
+508 418	M9 Bayonet | Doppler (Phase 1)	0 0.08 s
+508 419	M9 Bayonet | Doppler (Phase 2)	0 0.08 s
+508 420	M9 Bayonet | Doppler (Phase 3)	0 0.08 s
+508 421	M9 Bayonet | Doppler (Phase 4)	0 0.08 s
+508 562	M9 Bayonet | Lore	0 0.65 s
+508 567	M9 Bayonet | Black Laminate	0 1 s
+508 568	M9 Bayonet | Gamma Doppler (Emerald)	0 0.08 s
+508 569	M9 Bayonet | Gamma Doppler (Phase 1)	0 0.08 s
+508 570	M9 Bayonet | Gamma Doppler (Phase 2)	0 0.08 s
+508 571	M9 Bayonet | Gamma Doppler (Phase 3)	0 0.08 s
+508 572	M9 Bayonet | Gamma Doppler (Phase 4)	0 0.08 s
+508 577	M9 Bayonet | Autotronic	0 0.85 s
+508 579	M9 Bayonet | Bright Water	0 0.5 s
+508 581	M9 Bayonet | Freehand	0 0.48 s
+508 1478	M9 Bayonet | Forest DDPAT	0.06 0.8 s
+508 1479	M9 Bayonet | Crimson Web	0.06 0.8 s
+508 1480	M9 Bayonet | Blue Steel	0 1 s
+508 1481	M9 Bayonet | Stained	0 1 s
+508 1482	M9 Bayonet | Case Hardened	0 1 s
+508 1483	M9 Bayonet | Boreal Forest	0.06 0.8 s
+509	Huntsman Knife
+509 5	Huntsman Knife | Forest DDPAT	0.06 0.8 s
+509 12	Huntsman Knife | Crimson Web	0.06 0.8 s
+509 38	Huntsman Knife | Fade	0 0.08 s
+509 40	Huntsman Knife | Night	0.06 0.8 s
+509 42	Huntsman Knife | Blue Steel	0 1 s
+509 43	Huntsman Knife | Stained	0 1 s
+509 44	Huntsman Knife | Case Hardened	0 1 s
+509 59	Huntsman Knife | Slaughter	0.01 0.26 s
+509 72	Huntsman Knife | Safari Mesh	0.06 0.8 s
+509 77	Huntsman Knife | Boreal Forest	0.06 0.8 s
+509 143	Huntsman Knife | Urban Masked	0.06 0.8 s
+509 175	Huntsman Knife | Scorched	0.06 0.8 s
+509 409	Huntsman Knife | Tiger Tooth	0 0.08 s
+509 411	Huntsman Knife | Damascus Steel	0 0.5 s
+509 413	Huntsman Knife | Marble Fade	0 0.08 s
+509 414	Huntsman Knife | Rust Coat	0.4 1 s
+509 415	Huntsman Knife | Doppler (Ruby)	0 0.08 s
+509 416	Huntsman Knife | Doppler (Sapphire)	0 0.08 s
+509 417	Huntsman Knife | Doppler (Black Pearl)	0 0.08 s
+509 418	Huntsman Knife | Doppler (Phase 1)	0 0.08 s
+509 419	Huntsman Knife | Doppler (Phase 2)	0 0.08 s
+509 420	Huntsman Knife | Doppler (Phase 3)	0 0.08 s
+509 421	Huntsman Knife | Doppler (Phase 4)	0 0.08 s
+509 568	Huntsman Knife | Gamma Doppler (Emerald)	0 0.08 s
+509 569	Huntsman Knife | Gamma Doppler (Phase 1)	0 0.08 s
+509 570	Huntsman Knife | Gamma Doppler (Phase 2)	0 0.08 s
+509 571	Huntsman Knife | Gamma Doppler (Phase 3)	0 0.08 s
+509 572	Huntsman Knife | Gamma Doppler (Phase 4)	0 0.08 s
+509 579	Huntsman Knife | Bright Water	0 0.5 s
+509 581	Huntsman Knife | Freehand	0 0.48 s
+509 620	Huntsman Knife | Ultraviolet	0.06 0.8 s
+509 1107	Huntsman Knife | Lore	0 0.65 s
+509 1112	Huntsman Knife | Black Laminate	0 1 s
+509 1117	Huntsman Knife | Autotronic	0 0.85 s
+509 1478	Huntsman Knife | Forest DDPAT	0.06 0.8 s
+509 1479	Huntsman Knife | Crimson Web	0.06 0.8 s
+509 1480	Huntsman Knife | Blue Steel	0 1 s
+509 1481	Huntsman Knife | Stained	0 1 s
+509 1482	Huntsman Knife | Case Hardened	0 1 s
+509 1483	Huntsman Knife | Boreal Forest	0.06 0.8 s
+512	Falchion Knife
+512 5	Falchion Knife | Forest DDPAT	0.06 0.8 s
+512 12	Falchion Knife | Crimson Web	0.06 0.8 s
+512 38	Falchion Knife | Fade	0 0.08 s
+512 40	Falchion Knife | Night	0.06 0.8 s
+512 42	Falchion Knife | Blue Steel	0 1 s
+512 43	Falchion Knife | Stained	0 1 s
+512 44	Falchion Knife | Case Hardened	0 1 s
+512 59	Falchion Knife | Slaughter	0.01 0.26 s
+512 72	Falchion Knife | Safari Mesh	0.06 0.8 s
+512 77	Falchion Knife | Boreal Forest	0.06 0.8 s
+512 143	Falchion Knife | Urban Masked	0.06 0.8 s
+512 175	Falchion Knife | Scorched	0.06 0.8 s
+512 409	Falchion Knife | Tiger Tooth	0 0.08 s
+512 411	Falchion Knife | Damascus Steel	0 0.5 s
+512 413	Falchion Knife | Marble Fade	0 0.08 s
+512 414	Falchion Knife | Rust Coat	0.4 1 s
+512 415	Falchion Knife | Doppler (Ruby)	0 0.08 s
+512 416	Falchion Knife | Doppler (Sapphire)	0 0.08 s
+512 417	Falchion Knife | Doppler (Black Pearl)	0 0.08 s
+512 418	Falchion Knife | Doppler (Phase 1)	0 0.08 s
+512 419	Falchion Knife | Doppler (Phase 2)	0 0.08 s
+512 420	Falchion Knife | Doppler (Phase 3)	0 0.08 s
+512 421	Falchion Knife | Doppler (Phase 4)	0 0.08 s
+512 568	Falchion Knife | Gamma Doppler (Emerald)	0 0.08 s
+512 569	Falchion Knife | Gamma Doppler (Phase 1)	0 0.08 s
+512 570	Falchion Knife | Gamma Doppler (Phase 2)	0 0.08 s
+512 571	Falchion Knife | Gamma Doppler (Phase 3)	0 0.08 s
+512 572	Falchion Knife | Gamma Doppler (Phase 4)	0 0.08 s
+512 579	Falchion Knife | Bright Water	0 0.5 s
+512 581	Falchion Knife | Freehand	0 0.48 s
+512 621	Falchion Knife | Ultraviolet	0.06 0.8 s
+512 1106	Falchion Knife | Lore	0 0.65 s
+512 1111	Falchion Knife | Black Laminate	0 1 s
+512 1116	Falchion Knife | Autotronic	0 0.85 s
+512 1478	Falchion Knife | Forest DDPAT	0.06 0.8 s
+512 1479	Falchion Knife | Crimson Web	0.06 0.8 s
+512 1480	Falchion Knife | Blue Steel	0 1 s
+512 1481	Falchion Knife | Stained	0 1 s
+512 1482	Falchion Knife | Case Hardened	0 1 s
+512 1483	Falchion Knife | Boreal Forest	0.06 0.8 s
+514	Bowie Knife
+514 5	Bowie Knife | Forest DDPAT	0.06 0.8 s
+514 12	Bowie Knife | Crimson Web	0.06 0.8 s
+514 38	Bowie Knife | Fade	0 0.08 s
+514 40	Bowie Knife | Night	0.06 0.8 s
+514 42	Bowie Knife | Blue Steel	0 1 s
+514 43	Bowie Knife | Stained	0 1 s
+514 44	Bowie Knife | Case Hardened	0 1 s
+514 59	Bowie Knife | Slaughter	0.01 0.26 s
+514 72	Bowie Knife | Safari Mesh	0.06 0.8 s
+514 77	Bowie Knife | Boreal Forest	0.06 0.8 s
+514 98	Bowie Knife | Ultraviolet	0.06 0.8 s
+514 143	Bowie Knife | Urban Masked	0.06 0.8 s
+514 175	Bowie Knife | Scorched	0.06 0.8 s
+514 409	Bowie Knife | Tiger Tooth	0 0.08 s
+514 411	Bowie Knife | Damascus Steel	0 0.5 s
+514 413	Bowie Knife | Marble Fade	0 0.08 s
+514 414	Bowie Knife | Rust Coat	0.4 1 s
+514 415	Bowie Knife | Doppler (Ruby)	0 0.08 s
+514 416	Bowie Knife | Doppler (Sapphire)	0 0.08 s
+514 417	Bowie Knife | Doppler (Black Pearl)	0 0.08 s
+514 418	Bowie Knife | Doppler (Phase 1)	0 0.08 s
+514 419	Bowie Knife | Doppler (Phase 2)	0 0.08 s
+514 420	Bowie Knife | Doppler (Phase 3)	0 0.08 s
+514 421	Bowie Knife | Doppler (Phase 4)	0 0.08 s
+514 568	Bowie Knife | Gamma Doppler (Emerald)	0 0.08 s
+514 569	Bowie Knife | Gamma Doppler (Phase 1)	0 0.08 s
+514 570	Bowie Knife | Gamma Doppler (Phase 2)	0 0.08 s
+514 571	Bowie Knife | Gamma Doppler (Phase 3)	0 0.08 s
+514 572	Bowie Knife | Gamma Doppler (Phase 4)	0 0.08 s
+514 579	Bowie Knife | Bright Water	0 0.5 s
+514 581	Bowie Knife | Freehand	0 0.48 s
+514 1104	Bowie Knife | Lore	0 1 s
+514 1109	Bowie Knife | Black Laminate	0 1 s
+514 1114	Bowie Knife | Autotronic	0 0.85 s
+514 1478	Bowie Knife | Forest DDPAT	0.06 0.8 s
+514 1479	Bowie Knife | Crimson Web	0.06 0.8 s
+514 1480	Bowie Knife | Blue Steel	0 1 s
+514 1481	Bowie Knife | Stained	0 1 s
+514 1482	Bowie Knife | Case Hardened	0 1 s
+514 1483	Bowie Knife | Boreal Forest	0.06 0.8 s
+515	Butterfly Knife
+515 5	Butterfly Knife | Forest DDPAT	0.06 0.8 s
+515 12	Butterfly Knife | Crimson Web	0.06 0.8 s
+515 38	Butterfly Knife | Fade	0 0.08 s
+515 40	Butterfly Knife | Night	0.06 0.8 s
+515 42	Butterfly Knife | Blue Steel	0 1 s
+515 43	Butterfly Knife | Stained	0 1 s
+515 44	Butterfly Knife | Case Hardened	0 1 s
+515 59	Butterfly Knife | Slaughter	0.01 0.26 s
+515 72	Butterfly Knife | Safari Mesh	0.06 0.8 s
+515 77	Butterfly Knife | Boreal Forest	0.06 0.8 s
+515 98	Butterfly Knife | Ultraviolet	0.06 0.8 s
+515 143	Butterfly Knife | Urban Masked	0.06 0.8 s
+515 175	Butterfly Knife | Scorched	0.06 0.8 s
+515 409	Butterfly Knife | Tiger Tooth	0 0.08 s
+515 411	Butterfly Knife | Damascus Steel	0 0.5 s
+515 413	Butterfly Knife | Marble Fade	0 0.08 s
+515 414	Butterfly Knife | Rust Coat	0.4 1 s
+515 415	Butterfly Knife | Doppler (Ruby)	0 0.08 s
+515 418	Butterfly Knife | Doppler (Phase 1)	0 0.08 s
+515 420	Butterfly Knife | Doppler (Phase 3)	0 0.08 s
+515 421	Butterfly Knife | Doppler (Phase 4)	0 0.08 s
+515 568	Butterfly Knife | Gamma Doppler (Emerald)	0 0.08 s
+515 569	Butterfly Knife | Gamma Doppler (Phase 1)	0 0.08 s
+515 570	Butterfly Knife | Gamma Doppler (Phase 2)	0 0.08 s
+515 571	Butterfly Knife | Gamma Doppler (Phase 3)	0 0.08 s
+515 572	Butterfly Knife | Gamma Doppler (Phase 4)	0 0.08 s
+515 579	Butterfly Knife | Bright Water	0 0.5 s
+515 581	Butterfly Knife | Freehand	0 0.48 s
+515 617	Butterfly Knife | Doppler (Black Pearl)	0 0.08 s
+515 618	Butterfly Knife | Doppler (Phase 2)	0 0.08 s
+515 619	Butterfly Knife | Doppler (Sapphire)	0 0.08 s
+515 1105	Butterfly Knife | Lore	0 1 s
+515 1110	Butterfly Knife | Black Laminate	0 1 s
+515 1115	Butterfly Knife | Autotronic	0 0.85 s
+515 1478	Butterfly Knife | Forest DDPAT	0.06 0.8 s
+515 1479	Butterfly Knife | Crimson Web	0.06 0.8 s
+515 1480	Butterfly Knife | Blue Steel	0 1 s
+515 1481	Butterfly Knife | Stained	0 1 s
+515 1482	Butterfly Knife | Case Hardened	0 1 s
+515 1483	Butterfly Knife | Boreal Forest	0.06 0.8 s
+516	Shadow Daggers
+516 5	Shadow Daggers | Forest DDPAT	0.06 0.8 s
+516 12	Shadow Daggers | Crimson Web	0.06 0.8 s
+516 38	Shadow Daggers | Fade	0 0.08 s
+516 40	Shadow Daggers | Night	0.06 0.8 s
+516 42	Shadow Daggers | Blue Steel	0 1 s
+516 43	Shadow Daggers | Stained	0 1 s
+516 44	Shadow Daggers | Case Hardened	0 1 s
+516 59	Shadow Daggers | Slaughter	0.01 0.26 s
+516 72	Shadow Daggers | Safari Mesh	0.06 0.8 s
+516 77	Shadow Daggers | Boreal Forest	0.06 0.8 s
+516 98	Shadow Daggers | Ultraviolet	0.06 0.8 s
+516 143	Shadow Daggers | Urban Masked	0.06 0.8 s
+516 175	Shadow Daggers | Scorched	0.06 0.8 s
+516 409	Shadow Daggers | Tiger Tooth	0 0.08 s
+516 411	Shadow Daggers | Damascus Steel	0 0.5 s
+516 413	Shadow Daggers | Marble Fade	0 0.08 s
+516 414	Shadow Daggers | Rust Coat	0.4 1 s
+516 415	Shadow Daggers | Doppler (Ruby)	0 0.08 s
+516 418	Shadow Daggers | Doppler (Phase 1)	0 0.08 s
+516 420	Shadow Daggers | Doppler (Phase 3)	0 0.08 s
+516 421	Shadow Daggers | Doppler (Phase 4)	0 0.08 s
+516 568	Shadow Daggers | Gamma Doppler (Emerald)	0 0.08 s
+516 569	Shadow Daggers | Gamma Doppler (Phase 1)	0 0.08 s
+516 570	Shadow Daggers | Gamma Doppler (Phase 2)	0 0.08 s
+516 571	Shadow Daggers | Gamma Doppler (Phase 3)	0 0.08 s
+516 572	Shadow Daggers | Gamma Doppler (Phase 4)	0 0.08 s
+516 579	Shadow Daggers | Bright Water	0 0.5 s
+516 581	Shadow Daggers | Freehand	0 0.48 s
+516 617	Shadow Daggers | Doppler (Black Pearl)	0 0.08 s
+516 618	Shadow Daggers | Doppler (Phase 2)	0 0.08 s
+516 619	Shadow Daggers | Doppler (Sapphire)	0 0.08 s
+516 1108	Shadow Daggers | Lore	0 1 s
+516 1113	Shadow Daggers | Black Laminate	0 1 s
+516 1118	Shadow Daggers | Autotronic	0 0.85 s
+516 1478	Shadow Daggers | Forest DDPAT	0.06 0.8 s
+516 1479	Shadow Daggers | Crimson Web	0.06 0.8 s
+516 1480	Shadow Daggers | Blue Steel	0 1 s
+516 1481	Shadow Daggers | Stained	0 1 s
+516 1482	Shadow Daggers | Case Hardened	0 1 s
+516 1483	Shadow Daggers | Boreal Forest	0.06 0.8 s
+517	Paracord Knife
+517 5	Paracord Knife | Forest DDPAT	0.06 0.8 s
+517 12	Paracord Knife | Crimson Web	0.06 0.8 s
+517 38	Paracord Knife | Fade	0 0.08 s
+517 42	Paracord Knife | Blue Steel	0 1 s
+517 43	Paracord Knife | Stained	0 1 s
+517 44	Paracord Knife | Case Hardened	0 1 s
+517 59	Paracord Knife | Slaughter	0.01 0.26 s
+517 72	Paracord Knife | Safari Mesh	0.06 0.8 s
+517 77	Paracord Knife | Boreal Forest	0.06 0.8 s
+517 143	Paracord Knife | Urban Masked	0.06 0.8 s
+517 175	Paracord Knife | Scorched	0.06 0.8 s
+517 409	Paracord Knife | Tiger Tooth	0 0.08 s
+517 410	Paracord Knife | Damascus Steel	0 0.5 s
+517 413	Paracord Knife | Marble Fade	0 0.08 s
+517 414	Paracord Knife | Rust Coat	0.4 1 s
+517 415	Paracord Knife | Doppler (Ruby)	0 0.08 s
+517 416	Paracord Knife | Doppler (Sapphire)	0 0.08 s
+517 417	Paracord Knife | Doppler (Black Pearl)	0 0.08 s
+517 418	Paracord Knife | Doppler (Phase 1)	0 0.08 s
+517 419	Paracord Knife | Doppler (Phase 2)	0 0.08 s
+517 420	Paracord Knife | Doppler (Phase 3)	0 0.08 s
+517 421	Paracord Knife | Doppler (Phase 4)	0 0.08 s
+517 621	Paracord Knife | Ultraviolet	0.06 0.8 s
+517 735	Paracord Knife | Night Stripe	0.06 0.8 s
+517 1478	Paracord Knife | Forest DDPAT	0.06 0.8 s
+517 1479	Paracord Knife | Crimson Web	0.06 0.8 s
+517 1480	Paracord Knife | Blue Steel	0 1 s
+517 1481	Paracord Knife | Stained	0 1 s
+517 1482	Paracord Knife | Case Hardened	0 1 s
+517 1483	Paracord Knife | Boreal Forest	0.06 0.8 s
+518	Survival Knife
+518 5	Survival Knife | Forest DDPAT	0.06 0.8 s
+518 12	Survival Knife | Crimson Web	0.06 0.8 s
+518 38	Survival Knife | Fade	0 0.08 s
+518 42	Survival Knife | Blue Steel	0 1 s
+518 43	Survival Knife | Stained	0 1 s
+518 44	Survival Knife | Case Hardened	0 1 s
+518 59	Survival Knife | Slaughter	0.01 0.26 s
+518 72	Survival Knife | Safari Mesh	0.06 0.8 s
+518 77	Survival Knife | Boreal Forest	0.06 0.8 s
+518 98	Survival Knife | Ultraviolet	0.06 0.8 s
+518 143	Survival Knife | Urban Masked	0.06 0.8 s
+518 175	Survival Knife | Scorched	0.06 0.8 s
+518 409	Survival Knife | Tiger Tooth	0 0.08 s
+518 410	Survival Knife | Damascus Steel	0 0.5 s
+518 413	Survival Knife | Marble Fade	0 0.08 s
+518 414	Survival Knife | Rust Coat	0.4 1 s
+518 415	Survival Knife | Doppler (Ruby)	0 0.08 s
+518 416	Survival Knife | Doppler (Sapphire)	0 0.08 s
+518 417	Survival Knife | Doppler (Black Pearl)	0 0.08 s
+518 418	Survival Knife | Doppler (Phase 1)	0 0.08 s
+518 419	Survival Knife | Doppler (Phase 2)	0 0.08 s
+518 420	Survival Knife | Doppler (Phase 3)	0 0.08 s
+518 421	Survival Knife | Doppler (Phase 4)	0 0.08 s
+518 735	Survival Knife | Night Stripe	0.06 0.8 s
+518 1478	Survival Knife | Forest DDPAT	0.06 0.8 s
+518 1479	Survival Knife | Crimson Web	0.06 0.8 s
+518 1480	Survival Knife | Blue Steel	0 1 s
+518 1481	Survival Knife | Stained	0 1 s
+518 1482	Survival Knife | Case Hardened	0 1 s
+518 1483	Survival Knife | Boreal Forest	0.06 0.8 s
+519	Ursus Knife
+519 5	Ursus Knife | Forest DDPAT	0.06 0.8 s
+519 12	Ursus Knife | Crimson Web	0.06 0.8 s
+519 38	Ursus Knife | Fade	0 0.08 s
+519 42	Ursus Knife | Blue Steel	0 1 s
+519 43	Ursus Knife | Stained	0 1 s
+519 44	Ursus Knife | Case Hardened	0 1 s
+519 59	Ursus Knife | Slaughter	0.01 0.26 s
+519 72	Ursus Knife | Safari Mesh	0.06 0.8 s
+519 77	Ursus Knife | Boreal Forest	0.06 0.8 s
+519 98	Ursus Knife | Ultraviolet	0.06 0.8 s
+519 143	Ursus Knife | Urban Masked	0.06 0.8 s
+519 175	Ursus Knife | Scorched	0.06 0.8 s
+519 409	Ursus Knife | Tiger Tooth	0 0.08 s
+519 413	Ursus Knife | Marble Fade	0 0.08 s
+519 414	Ursus Knife | Rust Coat	0.4 1 s
+519 415	Ursus Knife | Doppler (Ruby)	0 0.08 s
+519 416	Ursus Knife | Doppler (Sapphire)	0 0.08 s
+519 417	Ursus Knife | Doppler (Black Pearl)	0 0.08 s
+519 418	Ursus Knife | Doppler (Phase 1)	0 0.08 s
+519 419	Ursus Knife | Doppler (Phase 2)	0 0.08 s
+519 420	Ursus Knife | Doppler (Phase 3)	0 0.08 s
+519 421	Ursus Knife | Doppler (Phase 4)	0 0.08 s
+519 735	Ursus Knife | Night Stripe	0.06 0.8 s
+519 857	Ursus Knife | Damascus Steel	0 0.5 s
+519 1478	Ursus Knife | Forest DDPAT	0.06 0.8 s
+519 1479	Ursus Knife | Crimson Web	0.06 0.8 s
+519 1480	Ursus Knife | Blue Steel	0 1 s
+519 1481	Ursus Knife | Stained	0 1 s
+519 1482	Ursus Knife | Case Hardened	0 1 s
+519 1483	Ursus Knife | Boreal Forest	0.06 0.8 s
+520	Navaja Knife
+520 5	Navaja Knife | Forest DDPAT	0.06 0.8 s
+520 12	Navaja Knife | Crimson Web	0.06 0.8 s
+520 38	Navaja Knife | Fade	0 0.08 s
+520 42	Navaja Knife | Blue Steel	0 1 s
+520 43	Navaja Knife | Stained	0 1 s
+520 44	Navaja Knife | Case Hardened	0 1 s
+520 59	Navaja Knife | Slaughter	0.01 0.26 s
+520 72	Navaja Knife | Safari Mesh	0.06 0.8 s
+520 77	Navaja Knife | Boreal Forest	0.06 0.8 s
+520 98	Navaja Knife | Ultraviolet	0.06 0.8 s
+520 143	Navaja Knife | Urban Masked	0.06 0.8 s
+520 175	Navaja Knife | Scorched	0.06 0.8 s
+520 409	Navaja Knife | Tiger Tooth	0 0.08 s
+520 413	Navaja Knife | Marble Fade	0 0.08 s
+520 414	Navaja Knife | Rust Coat	0.4 1 s
+520 415	Navaja Knife | Doppler (Ruby)	0 0.08 s
+520 416	Navaja Knife | Doppler (Sapphire)	0 0.08 s
+520 417	Navaja Knife | Doppler (Black Pearl)	0 0.08 s
+520 418	Navaja Knife | Doppler (Phase 1)	0 0.08 s
+520 419	Navaja Knife | Doppler (Phase 2)	0 0.08 s
+520 420	Navaja Knife | Doppler (Phase 3)	0 0.08 s
+520 421	Navaja Knife | Doppler (Phase 4)	0 0.08 s
+520 735	Navaja Knife | Night Stripe	0.06 0.8 s
+520 857	Navaja Knife | Damascus Steel	0 0.5 s
+520 1478	Navaja Knife | Forest DDPAT	0.06 0.8 s
+520 1479	Navaja Knife | Crimson Web	0.06 0.8 s
+520 1480	Navaja Knife | Blue Steel	0 1 s
+520 1481	Navaja Knife | Stained	0 1 s
+520 1482	Navaja Knife | Case Hardened	0 1 s
+520 1483	Navaja Knife | Boreal Forest	0.06 0.8 s
+521	Nomad Knife
+521 5	Nomad Knife | Forest DDPAT	0.06 0.8 s
+521 12	Nomad Knife | Crimson Web	0.06 0.8 s
+521 38	Nomad Knife | Fade	0 0.08 s
+521 42	Nomad Knife | Blue Steel	0 1 s
+521 43	Nomad Knife | Stained	0 1 s
+521 44	Nomad Knife | Case Hardened	0 1 s
+521 59	Nomad Knife | Slaughter	0.01 0.26 s
+521 72	Nomad Knife | Safari Mesh	0.06 0.8 s
+521 77	Nomad Knife | Boreal Forest	0.06 0.8 s
+521 98	Nomad Knife | Ultraviolet	0.06 0.8 s
+521 143	Nomad Knife | Urban Masked	0.06 0.8 s
+521 175	Nomad Knife | Scorched	0.06 0.8 s
+521 409	Nomad Knife | Tiger Tooth	0 0.08 s
+521 410	Nomad Knife | Damascus Steel	0 0.5 s
+521 413	Nomad Knife | Marble Fade	0 0.08 s
+521 414	Nomad Knife | Rust Coat	0.4 1 s
+521 415	Nomad Knife | Doppler (Ruby)	0 0.08 s
+521 416	Nomad Knife | Doppler (Sapphire)	0 0.08 s
+521 417	Nomad Knife | Doppler (Black Pearl)	0 0.08 s
+521 418	Nomad Knife | Doppler (Phase 1)	0 0.08 s
+521 419	Nomad Knife | Doppler (Phase 2)	0 0.08 s
+521 420	Nomad Knife | Doppler (Phase 3)	0 0.08 s
+521 421	Nomad Knife | Doppler (Phase 4)	0 0.08 s
+521 735	Nomad Knife | Night Stripe	0.06 0.8 s
+521 1478	Nomad Knife | Forest DDPAT	0.06 0.8 s
+521 1479	Nomad Knife | Crimson Web	0.06 0.8 s
+521 1480	Nomad Knife | Blue Steel	0 1 s
+521 1481	Nomad Knife | Stained	0 1 s
+521 1482	Nomad Knife | Case Hardened	0 1 s
+521 1483	Nomad Knife | Boreal Forest	0.06 0.8 s
+522	Stiletto Knife
+522 5	Stiletto Knife | Forest DDPAT	0.06 0.8 s
+522 12	Stiletto Knife | Crimson Web	0.06 0.8 s
+522 38	Stiletto Knife | Fade	0 0.08 s
+522 42	Stiletto Knife | Blue Steel	0 1 s
+522 43	Stiletto Knife | Stained	0 1 s
+522 44	Stiletto Knife | Case Hardened	0 1 s
+522 59	Stiletto Knife | Slaughter	0.01 0.26 s
+522 72	Stiletto Knife | Safari Mesh	0.06 0.8 s
+522 77	Stiletto Knife | Boreal Forest	0.06 0.8 s
+522 98	Stiletto Knife | Ultraviolet	0.06 0.8 s
+522 143	Stiletto Knife | Urban Masked	0.06 0.8 s
+522 175	Stiletto Knife | Scorched	0.06 0.8 s
+522 409	Stiletto Knife | Tiger Tooth	0 0.08 s
+522 413	Stiletto Knife | Marble Fade	0 0.08 s
+522 414	Stiletto Knife | Rust Coat	0.4 1 s
+522 415	Stiletto Knife | Doppler (Ruby)	0 0.08 s
+522 416	Stiletto Knife | Doppler (Sapphire)	0 0.08 s
+522 417	Stiletto Knife | Doppler (Black Pearl)	0 0.08 s
+522 418	Stiletto Knife | Doppler (Phase 1)	0 0.08 s
+522 419	Stiletto Knife | Doppler (Phase 2)	0 0.08 s
+522 420	Stiletto Knife | Doppler (Phase 3)	0 0.08 s
+522 421	Stiletto Knife | Doppler (Phase 4)	0 0.08 s
+522 735	Stiletto Knife | Night Stripe	0.06 0.8 s
+522 857	Stiletto Knife | Damascus Steel	0 0.5 s
+522 1478	Stiletto Knife | Forest DDPAT	0.06 0.8 s
+522 1479	Stiletto Knife | Crimson Web	0.06 0.8 s
+522 1480	Stiletto Knife | Blue Steel	0 1 s
+522 1481	Stiletto Knife | Stained	0 1 s
+522 1482	Stiletto Knife | Case Hardened	0 1 s
+522 1483	Stiletto Knife | Boreal Forest	0.06 0.8 s
+523	Talon Knife
+523 5	Talon Knife | Forest DDPAT	0.06 0.8 s
+523 12	Talon Knife | Crimson Web	0.06 0.8 s
+523 38	Talon Knife | Fade	0 0.08 s
+523 42	Talon Knife | Blue Steel	0 1 s
+523 43	Talon Knife | Stained	0 1 s
+523 44	Talon Knife | Case Hardened	0 1 s
+523 59	Talon Knife | Slaughter	0.01 0.26 s
+523 72	Talon Knife | Safari Mesh	0.06 0.8 s
+523 77	Talon Knife | Boreal Forest	0.06 0.8 s
+523 98	Talon Knife | Ultraviolet	0.06 0.8 s
+523 143	Talon Knife | Urban Masked	0.06 0.8 s
+523 175	Talon Knife | Scorched	0.06 0.8 s
+523 409	Talon Knife | Tiger Tooth	0 0.08 s
+523 414	Talon Knife | Rust Coat	0.4 1 s
+523 415	Talon Knife | Doppler (Ruby)	0 0.08 s
+523 416	Talon Knife | Doppler (Sapphire)	0 0.08 s
+523 417	Talon Knife | Doppler (Black Pearl)	0 0.08 s
+523 735	Talon Knife | Night Stripe	0.06 0.8 s
+523 852	Talon Knife | Doppler (Phase 1)	0 0.08 s
+523 853	Talon Knife | Doppler (Phase 2)	0 0.08 s
+523 854	Talon Knife | Doppler (Phase 3)	0 0.08 s
+523 855	Talon Knife | Doppler (Phase 4)	0 0.08 s
+523 856	Talon Knife | Marble Fade	0 0.08 s
+523 858	Talon Knife | Damascus Steel	0 0.5 s
+523 1478	Talon Knife | Forest DDPAT	0.06 0.8 s
+523 1479	Talon Knife | Crimson Web	0.06 0.8 s
+523 1480	Talon Knife | Blue Steel	0 1 s
+523 1481	Talon Knife | Stained	0 1 s
+523 1482	Talon Knife | Case Hardened	0 1 s
+523 1483	Talon Knife | Boreal Forest	0.06 0.8 s
+525	Skeleton Knife
+525 5	Skeleton Knife | Forest DDPAT	0.06 0.8 s
+525 12	Skeleton Knife | Crimson Web	0.06 0.8 s
+525 38	Skeleton Knife | Fade	0 0.08 s
+525 42	Skeleton Knife | Blue Steel	0 1 s
+525 43	Skeleton Knife | Stained	0 1 s
+525 44	Skeleton Knife | Case Hardened	0 1 s
+525 59	Skeleton Knife | Slaughter	0.01 0.26 s
+525 72	Skeleton Knife | Safari Mesh	0.06 0.8 s
+525 77	Skeleton Knife | Boreal Forest	0.06 0.8 s
+525 98	Skeleton Knife | Ultraviolet	0.06 0.8 s
+525 143	Skeleton Knife | Urban Masked	0.06 0.8 s
+525 175	Skeleton Knife | Scorched	0.06 0.8 s
+525 409	Skeleton Knife | Tiger Tooth	0 0.08 s
+525 410	Skeleton Knife | Damascus Steel	0 0.5 s
+525 413	Skeleton Knife | Marble Fade	0 0.08 s
+525 414	Skeleton Knife | Rust Coat	0.4 1 s
+525 415	Skeleton Knife | Doppler (Ruby)	0 0.08 s
+525 416	Skeleton Knife | Doppler (Sapphire)	0 0.08 s
+525 417	Skeleton Knife | Doppler (Black Pearl)	0 0.08 s
+525 418	Skeleton Knife | Doppler (Phase 1)	0 0.08 s
+525 419	Skeleton Knife | Doppler (Phase 2)	0 0.08 s
+525 420	Skeleton Knife | Doppler (Phase 3)	0 0.08 s
+525 421	Skeleton Knife | Doppler (Phase 4)	0 0.08 s
+525 735	Skeleton Knife | Night Stripe	0.06 0.8 s
+525 1478	Skeleton Knife | Forest DDPAT	0.06 0.8 s
+525 1479	Skeleton Knife | Crimson Web	0.06 0.8 s
+525 1480	Skeleton Knife | Blue Steel	0 1 s
+525 1481	Skeleton Knife | Stained	0 1 s
+525 1482	Skeleton Knife | Case Hardened	0 1 s
+525 1483	Skeleton Knife | Boreal Forest	0.06 0.8 s
+526	Kukri Knife
+526 5	Kukri Knife | Forest DDPAT	0.06 0.8 s
+526 12	Kukri Knife | Crimson Web	0.06 0.8 s
+526 38	Kukri Knife | Fade	0 0.08 s
+526 42	Kukri Knife | Blue Steel	0 1 s
+526 43	Kukri Knife | Stained	0 1 s
+526 44	Kukri Knife | Case Hardened	0 1 s
+526 59	Kukri Knife | Slaughter	0.01 0.26 s
+526 72	Kukri Knife | Safari Mesh	0.06 0.8 s
+526 77	Kukri Knife | Boreal Forest	0.06 0.8 s
+526 143	Kukri Knife | Urban Masked	0.06 0.8 s
+526 175	Kukri Knife | Scorched	0.06 0.8 s
+526 735	Kukri Knife | Night Stripe	0.06 0.8 s
+526 1478	Kukri Knife | Forest DDPAT	0.06 0.8 s
+526 1479	Kukri Knife | Crimson Web	0.06 0.8 s
+526 1480	Kukri Knife | Blue Steel	0 1 s
+526 1481	Kukri Knife | Stained	0 1 s
+526 1482	Kukri Knife | Case Hardened	0 1 s
+526 1483	Kukri Knife | Boreal Forest	0.06 0.8 s
+874	5 Year Veteran Coin
+875	Champion at DreamHack 2013
+876	Finalist at DreamHack 2013
+877	Semifinalist at DreamHack 2013
+878	Quarterfinalist at DreamHack 2013
+879	Champion at EMS One Katowice 2014
+880	Finalist at EMS One Katowice 2014
+881	Semifinalist at EMS One Katowice 2014
+882	Quarterfinalist at EMS One Katowice 2014
+883	Champion at ESL One Cologne 2014
+884	Finalist at ESL One Cologne 2014
+885	Semifinalist at ESL One Cologne 2014
+886	Quarterfinalist at ESL One Cologne 2014
+887	Bronze Cologne 2014 Pick'Em Trophy
+888	Silver Cologne 2014 Pick'Em Trophy
+889	Gold Cologne 2014 Pick'Em Trophy
+890	Champion at DreamHack Winter 2014
+891	Finalist at DreamHack Winter 2014
+892	Semifinalist at DreamHack Winter 2014
+893	Quarterfinalist at DreamHack Winter 2014
+894	Bronze DreamHack 2014 Pick'Em Trophy
+895	Silver DreamHack 2014 Pick'Em Trophy
+896	Gold DreamHack 2014 Pick'Em Trophy
+897	Champion at ESL One Katowice 2015
+898	Finalist at ESL One Katowice 2015
+899	Semifinalist at ESL One Katowice 2015
+900	Quarterfinalist at ESL One Katowice 2015
+901	Bronze Katowice 2015 Pick'Em Trophy
+902	Silver Katowice 2015 Pick'Em Trophy
+903	Gold Katowice 2015 Pick'Em Trophy
+904	Champion at ESL One Cologne 2015
+905	Finalist at ESL One Cologne 2015
+906	Semifinalist at ESL One Cologne 2015
+907	Quarterfinalist at ESL One Cologne 2015
+908	Bronze Cologne 2015 Pick'Em Trophy
+909	Silver Cologne 2015 Pick'Em Trophy
+910	Gold Cologne 2015 Pick'Em Trophy
+911	Bronze Cluj-Napoca 2015 Pick'Em Trophy
+912	Silver Cluj-Napoca 2015 Pick'Em Trophy
+913	Gold Cluj-Napoca 2015 Pick'Em Trophy
+914	Bronze Cluj-Napoca 2015 Fantasy Trophy
+915	Silver Cluj-Napoca 2015 Fantasy Trophy
+916	Gold Cluj-Napoca 2015 Fantasy Trophy
+917	Champion at DreamHack Cluj-Napoca 2015
+918	Finalist at DreamHack Cluj-Napoca 2015
+919	Semifinalist at DreamHack Cluj-Napoca 2015
+920	Quarterfinalist at DreamHack Cluj-Napoca 2015
+921	Bronze Columbus 2016 Pick'Em Trophy
+922	Silver Columbus 2016 Pick'Em Trophy
+923	Gold Columbus 2016 Pick'Em Trophy
+924	Bronze Columbus 2016 Fantasy Trophy
+925	Silver Columbus 2016 Fantasy Trophy
+926	Gold Columbus 2016 Fantasy Trophy
+927	Champion at MLG Columbus 2016
+928	Finalist at MLG Columbus 2016
+929	Semifinalist at MLG Columbus 2016
+930	Quarterfinalist at MLG Columbus 2016
+931	Champion at ESL One Cologne 2016
+932	Finalist at ESL One Cologne 2016
+933	Semifinalist at ESL One Cologne 2016
+934	Quarterfinalist at ESL One Cologne 2016
+935	Bronze Cologne 2016 Pick'Em Trophy
+936	Silver Cologne 2016 Pick'Em Trophy
+937	Gold Cologne 2016 Pick'Em Trophy
+938	Bronze Cologne 2016 Fantasy Trophy
+939	Silver Cologne 2016 Fantasy Trophy
+940	Gold Cologne 2016 Fantasy Trophy
+941	Champion at ELEAGUE Atlanta 2017
+942	Finalist at ELEAGUE Atlanta 2017
+943	Semifinalist at ELEAGUE Atlanta 2017
+944	Quarterfinalist at ELEAGUE Atlanta 2017
+945	Bronze Atlanta 2017 Pick'Em Trophy
+946	Silver Atlanta 2017 Pick'Em Trophy
+947	Gold Atlanta 2017 Pick'Em Trophy
+948	Champion at PGL Krakow 2017
+949	Finalist at PGL Krakow 2017
+950	Semifinalist at PGL Krakow 2017
+951	Quarterfinalist at PGL Krakow 2017
+952	Bronze Krakow 2017 Pick'Em Trophy
+953	Silver Krakow 2017 Pick'Em Trophy
+954	Gold Krakow 2017 Pick'Em Trophy
+955	Champion at ELEAGUE Boston 2018
+956	Finalist at ELEAGUE Boston 2018
+957	Semifinalist at ELEAGUE Boston 2018
+958	Quarterfinalist at ELEAGUE Boston 2018
+959	Bronze Boston 2018 Pick'Em Trophy
+960	Silver Boston 2018 Pick'Em Trophy
+961	Gold Boston 2018 Pick'Em Trophy
+962	Champion at FACEIT London 2018
+963	Finalist at FACEIT London 2018
+964	Semifinalist at FACEIT London 2018
+965	Quarterfinalist at FACEIT London 2018
+966	Bronze London 2018 Pick'Em Trophy
+967	Silver London 2018 Pick'Em Trophy
+968	Gold London 2018 Pick'Em Trophy
+969	10 Year Veteran Coin
+970	Loyalty Badge
+971	Champion at IEM Katowice 2019
+972	Finalist at IEM Katowice 2019
+973	Semifinalist at IEM Katowice 2019
+974	Quarterfinalist at IEM Katowice 2019
+975	Champion at StarLadder Berlin 2019
+976	Finalist at StarLadder Berlin 2019
+977	Semifinalist at StarLadder Berlin 2019
+978	Quarterfinalist at StarLadder Berlin 2019
+979	Champion at PGL Stockholm 2021
+980	Finalist at PGL Stockholm 2021
+981	Semifinalist at PGL Stockholm 2021
+982	Quarterfinalist at PGL Stockholm 2021
+983	Champion at PGL Antwerp 2022
+984	Finalist at PGL Antwerp 2022
+985	Semifinalist at PGL Antwerp 2022
+986	Quarterfinalist at PGL Antwerp 2022
+987	10 Year Birthday Coin
+988	Champion at IEM Rio 2022
+989	Finalist at IEM Rio 2022
+990	Semifinalist at IEM Rio 2022
+991	Quarterfinalist at IEM Rio 2022
+992	Champion at BLAST.tv Paris 2023
+993	Finalist at BLAST.tv Paris 2023
+994	Semifinalist at BLAST.tv Paris 2023
+995	Quarterfinalist at BLAST.tv Paris 2023
+996	Global Offensive Badge
+1000	Operation Payback Pass
+1001	Operation Payback Challenge Coin
+1002	Silver Operation Payback Coin
+1003	Gold Operation Payback Coin
+1004	Prototype Museum Map Coin
+1005	Prototype Downtown Map Coin
+1006	Prototype Thunder Map Coin
+1007	Prototype Favela Map Coin
+1008	Prototype Motel Map Coin
+1009	Prototype Seaside Map Coin
+1010	Prototype Library Map Coin
+1012	Operation Bravo Pass
+1013	Operation Bravo Challenge Coin
+1014	Silver Operation Bravo Coin
+1015	Gold Operation Bravo Coin
+1016	Prototype Agency Map Coin
+1017	Prototype Ali Map Coin
+1018	Prototype Cache Map Coin
+1019	Prototype Chinatown Map Coin
+1020	Prototype Gwalior Map Coin
+1021	Prototype Ruins Map Coin
+1022	Prototype Siege Map Coin
+1023	Operation Phoenix Pass
+1024	Operation Phoenix Challenge Coin
+1025	Silver Operation Phoenix Coin
+1026	Gold Operation Phoenix Coin
+1027	Operation Breakout All Access Pass
+1028	Operation Breakout Challenge Coin
+1029	Silver Operation Breakout Coin
+1030	Gold Operation Breakout Coin
+1031	Prototype Castle Map Coin
+1032	Prototype Black Gold Map Coin
+1033	Prototype Rush Map Coin
+1034	Prototype Mist Map Coin
+1035	Prototype Insertion Map Coin
+1036	Prototype Overgrown Map Coin
+1037	Prototype Marquis Map Coin
+1038	Prototype Workout Map Coin
+1039	Prototype Backalley Map Coin
+1040	Prototype Season Map Coin
+1041	Prototype Bazaar Map Coin
+1042	Prototype Facade Map Coin
+1043	Prototype Log Map Coin
+1044	Prototype Rails Map Coin
+1045	Prototype Resort Map Coin
+1046	Prototype Zoo Map Coin
+1047	Prototype Santorini Map Coin
+1048	Prototype Coast Map Coin
+1049	Prototype Mikla Map Coin
+1050	Prototype Royal Map Coin
+1051	Prototype Empire Map Coin
+1052	Prototype Tulip Map Coin
+1053	Prototype Cruise Map Coin
+1054	Prototype Subzero Map Coin
+1055	Prototype Biome Map Coin
+1056	Prototype Abbey Map Coin
+1057	Prototype Ruby Map Coin
+1058	Prototype Breach Map Coin
+1059	Prototype Studio Map Coin
+1060	Prototype Jungle Map Coin
+1061	Prototype Anubis Map Coin
+1062	Prototype Chlorine Map Coin
+1063	Prototype Mutiny Map Coin
+1064	Prototype Swamp Map Coin
+1065	Prototype Frostbite Map Coin
+1066	Prototype Engage Map Coin
+1067	Prototype Apollo Map Coin
+1068	Prototype Guard Map Coin
+1069	Prototype Elysion Map Coin
+1070	Prototype Grind Map Coin
+1071	Prototype Mocha Map Coin
+1072	Prototype Calavera Map Coin
+1073	Prototype Pitstop Map Coin
+1074	Prototype Basalt Map Coin
+1075	Prototype Insertion II Map Coin
+1076	Prototype Ravine Map Coin
+1077	Prototype Extraction Map Coin
+1078	Prototype County Map Coin
+1079	Prototype Iris Map Coin
+1080	Prototype Climb Map Coin
+1081	Prototype Crete Map Coin
+1082	Prototype Hive Map Coin
+1083	Prototype Vineyard Map Coin
+1084	Prototype Ember Map Coin
+1085	Prototype Tuscan Map Coin
+1086	Prototype Cascade Map Coin
+1087	Prototype Blagai Map Coin
+1088	Prototype Boyard Map Coin
+1089	Prototype Chalice Map Coin
+1315	Operation Vanguard Access Pass
+1316	Operation Vanguard Challenge Coin
+1317	Silver Operation Vanguard Coin
+1318	Gold Operation Vanguard Coin
+1326	Operation Bloodhound Access Pass
+1327	Operation Bloodhound Challenge Coin
+1328	Silver Operation Bloodhound Coin
+1329	Gold Operation Bloodhound Coin
+1331	2015 Service Medal
+1332	2015 Service Medal
+1335	Operation Wildfire Access Pass
+1336	Operation Wildfire Challenge Coin
+1337	Silver Operation Wildfire Coin
+1338	Gold Operation Wildfire Coin
+1339	2016 Service Medal
+1340	2016 Service Medal
+1341	2016 Service Medal
+1342	2016 Service Medal
+1343	2016 Service Medal
+1344	2016 Service Medal
+1352	Operation Hydra Access Pass
+1357	2017 Service Medal
+1358	2017 Service Medal
+1359	2017 Service Medal
+1360	2017 Service Medal
+1361	2017 Service Medal
+1362	2017 Service Medal
+1363	2017 Service Medal
+1367	2018 Service Medal
+1368	2018 Service Medal
+1369	2018 Service Medal
+1370	2018 Service Medal
+1371	2018 Service Medal
+1372	2018 Service Medal
+1376	2019 Service Medal
+1377	2019 Service Medal
+1378	2019 Service Medal
+1379	2019 Service Medal
+1380	2019 Service Medal
+1381	2019 Service Medal
+4353	Operation Hydra Challenge Coin
+4354	Silver Operation Hydra Coin
+4355	Gold Operation Hydra Coin
+4356	Diamond Operation Hydra Coin
+4549	Operation Shattered Web Premium Pass
+4550	Operation Shattered Web Challenge Coin
+4551	Silver Operation Shattered Web Coin
+4552	Gold Operation Shattered Web Coin
+4553	Diamond Operation Shattered Web Coin
+4554	Katowice 2019 Viewer Pass
+4555	Katowice 2019 Coin
+4556	Katowice 2019 Silver Coin
+4557	Katowice 2019 Gold Coin
+4558	Katowice 2019 Diamond Coin
+4613	Bloody Darryl The Strapped | The Professionals
+4619	'Blueberries' Buckshot | NSWC SEAL
+4622	Berlin 2019 Viewer Pass
+4623	Berlin 2019 Coin
+4624	Berlin 2019 Silver Coin
+4625	Berlin 2019 Gold Coin
+4626	Berlin 2019 Diamond Coin
+4627	Berlin 2019 Viewer Pass + 3 Souvenir Tokens
+4628	Berlin 2019 Souvenir Token
+4671	1 Star for Operation Shattered Web
+4672	10 Stars for Operation Shattered Web
+4673	100 Stars for Operation Shattered Web
+4674	2020 Service Medal
+4675	2020 Service Medal
+4676	2020 Service Medal
+4677	2020 Service Medal
+4678	2020 Service Medal
+4679	2020 Service Medal
+4680	'Two Times' McCoy | TACP Cavalry
+4682	Civil Protection Pin
+4683	Sustenance! Pin
+4684	Vortigaunt Pin
+4685	Headcrab Glyph Pin
+4686	Health Pin
+4687	Lambda Pin
+4688	Copper Lambda Pin
+4689	CMB Pin
+4690	Black Mesa Pin
+4691	Combine Helmet Pin
+4692	City 17 Pin
+4699	Operation Broken Fang Premium Pass
+4700	Operation Broken Fang Challenge Coin
+4701	Silver Operation Broken Fang Coin
+4702	Gold Operation Broken Fang Coin
+4703	Diamond Operation Broken Fang Coin
+4704	1 Star for Operation Broken Fang
+4705	10 Stars for Operation Broken Fang
+4706	100 Stars for Operation Broken Fang
+4711	Cmdr. Mae 'Dead Cold' Jamison | SWAT
+4712	1st Lieutenant Farlow | SWAT
+4713	John 'Van Healen' Kask | SWAT
+4714	Bio-Haz Specialist | SWAT
+4715	Sergeant Bombson | SWAT
+4716	Chem-Haz Specialist | SWAT
+4718	Rezan the Redshirt | Sabre
+4725 10085	Broken Fang Gloves | Jade	0.06 0.8
+4725 10086	Broken Fang Gloves | Yellow-banded	0.06 0.8
+4725 10087	Broken Fang Gloves | Needle Point	0.06 0.8
+4725 10088	Broken Fang Gloves | Unhinged	0.06 0.8
+4726	Sir Bloody Miami Darryl | The Professionals
+4727	Safecracker Voltzmann | The Professionals
+4728	Little Kev | The Professionals
+4730	Getaway Sally | The Professionals
+4732	Number K | The Professionals
+4733	Sir Bloody Silent Darryl | The Professionals
+4734	Sir Bloody Skullhead Darryl | The Professionals
+4735	Sir Bloody Darryl Royale | The Professionals
+4736	Sir Bloody Loudmouth Darryl | The Professionals
+4737	2021 Service Medal
+4738	2021 Service Medal
+4739	2021 Service Medal
+4740	2021 Service Medal
+4741	2021 Service Medal
+4742	2021 Service Medal
+4749	Sous-Lieutenant Medic | Gendarmerie Nationale
+4750	Chem-Haz Capitaine | Gendarmerie Nationale
+4751	Chef d'Escadron Rouchard | Gendarmerie Nationale
+4752	Aspirant | Gendarmerie Nationale
+4753	Officer Jacques Beltram | Gendarmerie Nationale
+4756	Lieutenant 'Tree Hugger' Farlow | SWAT
+4757	Cmdr. Davida 'Goggles' Fernandez | SEAL Frogman
+4758	Operation Riptide Premium Pass
+4759	Operation Riptide Challenge Coin
+4760	Silver Operation Riptide Coin
+4761	Gold Operation Riptide Coin
+4762	Diamond Operation Riptide Coin
+4763	1 Star for Operation Riptide
+4764	10 Stars for Operation Riptide
+4765	100 Stars for Operation Riptide
+4771	Cmdr. Frank 'Wet Sox' Baroud | SEAL Frogman
+4772	Lieutenant Rex Krikey | SEAL Frogman
+4773	Elite Trapper Solman | Guerrilla Warfare
+4774	Crasswater The Forgotten | Guerrilla Warfare
+4775	Arno The Overgrown | Guerrilla Warfare
+4776	Col. Mangos Dabisi | Guerrilla Warfare
+4777	Vypa Sista of the Revolution | Guerrilla Warfare
+4778	Trapper Aggressor | Guerrilla Warfare
+4780	'Medium Rare' Crasswater | Guerrilla Warfare
+4781	Trapper | Guerrilla Warfare
+4796	Stockholm 2021 Viewer Pass
+4797	Stockholm 2021 Coin
+4798	Stockholm 2021 Silver Coin
+4799	Stockholm 2021 Gold Coin
+4800	Stockholm 2021 Diamond Coin
+4801	Stockholm 2021 Viewer Pass + 3 Souvenir Tokens
+4802	Stockholm 2021 Souvenir Token
+4819	2022 Service Medal
+4820	2022 Service Medal
+4821	2022 Service Medal
+4822	2022 Service Medal
+4823	2022 Service Medal
+4824	2022 Service Medal
+4825	Antwerp 2022 Viewer Pass
+4826	Antwerp 2022 Coin
+4827	Antwerp 2022 Silver Coin
+4828	Antwerp 2022 Gold Coin
+4829	Antwerp 2022 Diamond Coin
+4830	Antwerp 2022 Viewer Pass + 3 Souvenir Tokens
+4831	Antwerp 2022 Souvenir Token
+4850	Rio 2022 Viewer Pass
+4851	Rio 2022 Coin
+4852	Rio 2022 Silver Coin
+4853	Rio 2022 Gold Coin
+4854	Rio 2022 Diamond Coin
+4855	Rio 2022 Viewer Pass + 3 Souvenir Tokens
+4856	Rio 2022 Souvenir Token
+4873	2023 Service Medal
+4874	2023 Service Medal
+4875	2023 Service Medal
+4876	2023 Service Medal
+4877	2023 Service Medal
+4878	2023 Service Medal
+4883	Paris 2023 Viewer Pass
+4884	Paris 2023 Coin
+4885	Paris 2023 Silver Coin
+4886	Paris 2023 Gold Coin
+4887	Paris 2023 Diamond Coin
+4888	Paris 2023 Viewer Pass + 3 Souvenir Tokens
+4889	Paris 2023 Souvenir Token
+4906	2024 Service Medal
+4907	2024 Service Medal
+4908	2024 Service Medal
+4909	2024 Service Medal
+4910	2024 Service Medal
+4911	2024 Service Medal
+4916	Copenhagen 2024 Viewer Pass
+4917	Copenhagen 2024 Coin
+4918	Copenhagen 2024 Silver Coin
+4919	Copenhagen 2024 Gold Coin
+4920	Copenhagen 2024 Diamond Coin
+4921	Copenhagen 2024 Viewer Pass + 3 Souvenir Tokens
+4922	Copenhagen 2024 Souvenir Package
+4933	Champion at PGL Copenhagen 2024
+4934	Finalist at PGL Copenhagen 2024
+4935	Semifinalist at PGL Copenhagen 2024
+4936	Quarterfinalist at PGL Copenhagen 2024
+4941	Prototype Thera Map Coin
+4942	Prototype Mills Map Coin
+4943	Prototype Assembly Map Coin
+4944	Prototype Memento Map Coin
+4945	Prototype Pool Day Map Coin
+4951	2025 Service Medal
+4952	2025 Service Medal
+4953	2025 Service Medal
+4954	2025 Service Medal
+4955	2025 Service Medal
+4956	2025 Service Medal
+4957	Shanghai 2024 Viewer Pass
+4958	Shanghai 2024 Coin
+4959	Shanghai 2024 Silver Coin
+4960	Shanghai 2024 Gold Coin
+4961	Shanghai 2024 Diamond Coin
+4962	Shanghai 2024 Viewer Pass + 3 Souvenir Tokens
+4963	Shanghai 2024 Souvenir Package
+4974	Champion at Perfect World Shanghai 2024
+4975	Finalist at Perfect World Shanghai 2024
+4976	Semifinalist at Perfect World Shanghai 2024
+4977	Quarterfinalist at Perfect World Shanghai 2024
+4982	Prototype Whistle Map Coin
+4983	Prototype Palais Map Coin
+4984	Prototype Edin Map Coin
+4985	Prototype Basalt Map Coin
+4986	Premier Season One Medal
+4987	Premier Season Two Medal
+4988	Premier Season Two Medal
+4989	Premier Season Two Medal
+4990	Premier Season Two Medal
+4991	Premier Season Two Medal
+4992	Premier Season Two Medal
+4993	Premier Season Two Medal
+4994	Premier Season Two Medal
+4995	Premier Season Two Medal
+4996	Premier Season Two Medal
+4997	Premier Season Two Medal
+4998	Premier Season Two Medal
+4999	Premier Season Two Medal
+5000	Premier Season Two Medal
+5001	Premier Season Two Medal
+5002	Premier Season Two Medal
+5003	Premier Season Two Medal
+5004	Premier Season Two Medal
+5005	Premier Season Two Medal
+5006	Premier Season Two Medal
+5007	Premier Season Two Medal
+5008	Premier Season Two Medal
+5009	Premier Season Two Medal
+5010	Premier Season Two Medal
+5011	Premier Season Two Medal
+5012	Premier Season Two Medal
+5013	Premier Season Two Medal
+5014	Premier Season Two Medal
+5015	Premier Season Two Medal
+5016	Premier Season Two Medal
+5017	Premier Season Two Medal
+5018	Premier Season Two Medal
+5019	Premier Season Two Medal
+5020	Premier Season Two Medal
+5021	Premier Season Two Medal
+5022	Premier Season Two Medal
+5027 10006	Bloodhound Gloves | Charred	0.06 0.8
+5027 10007	Bloodhound Gloves | Snakebite	0.06 0.8
+5027 10008	Bloodhound Gloves | Bronzed	0.06 0.8
+5027 10039	Bloodhound Gloves | Guerrilla	0.06 0.8
+5030 1405	Sport Gloves | Violet Beadwork	0.06 0.8
+5030 1406	Sport Gloves | Frosty	0.06 0.8
+5030 1407	Sport Gloves | Blaze	0.06 0.8
+5030 1408	Sport Gloves | Creme Pinstripe	0.06 0.8
+5030 1409	Sport Gloves | Red Racer	0.06 0.8
+5030 1410	Sport Gloves | Ultra Violent	0.06 0.8
+5030 1417	Sport Gloves | Occult	0.06 0.8
+5030 10018	Sport Gloves | Superconductor	0.06 0.8
+5030 10019	Sport Gloves | Arid	0.06 0.8
+5030 10037	Sport Gloves | Pandora's Box	0.06 0.8
+5030 10038	Sport Gloves | Hedge Maze	0.06 0.8
+5030 10045	Sport Gloves | Amphibious	0.06 0.8
+5030 10046	Sport Gloves | Bronze Morph	0.06 0.8
+5030 10047	Sport Gloves | Omega	0.06 0.8
+5030 10048	Sport Gloves | Vice	0.06 0.8
+5030 10073	Sport Gloves | Slingshot	0.06 0.8
+5030 10074	Sport Gloves | Big Game	0.06 0.8
+5030 10075	Sport Gloves | Scarlet Shamagh	0.06 0.8
+5030 10076	Sport Gloves | Nocts	0.06 0.8
+5031 1398	Driver Gloves | Wave Chaser	0.06 0.8
+5031 1399	Driver Gloves | Brocade Crane	0.06 0.8
+5031 1400	Driver Gloves | Brocade Flowers	0.06 0.8
+5031 1401	Driver Gloves | Dragon Fists	0.06 0.8
+5031 1402	Driver Gloves | Garden	0.06 0.8
+5031 1404	Driver Gloves | Seigaiha	0.06 0.8
+5031 1412	Driver Gloves | Plum Quill	0.06 0.8
+5031 1439	Driver Gloves | Hand Sweaters	0.06 0.8
+5031 10013	Driver Gloves | Lunar Weave	0.06 0.8
+5031 10015	Driver Gloves | Convoy	0.06 0.8
+5031 10016	Driver Gloves | Crimson Weave	0.06 0.8
+5031 10040	Driver Gloves | Diamondback	0.06 0.8
+5031 10041	Driver Gloves | King Snake	0.06 0.8
+5031 10042	Driver Gloves | Imperial Plaid	0.06 0.8
+5031 10043	Driver Gloves | Overtake	0.06 0.8
+5031 10044	Driver Gloves | Racing Green	0.06 0.8
+5031 10069	Driver Gloves | Rezan the Red	0.06 0.8
+5031 10070	Driver Gloves | Snow Leopard	0.06 0.8
+5031 10071	Driver Gloves | Queen Jaguar	0.06 0.8
+5031 10072	Driver Gloves | Black Tie	0.06 0.8
+5032 10009	Hand Wraps | Leather	0.06 0.8
+5032 10010	Hand Wraps | Spruce DDPAT	0.06 0.8
+5032 10021	Hand Wraps | Slaughter	0.06 0.8
+5032 10036	Hand Wraps | Badlands	0.06 0.8
+5032 10053	Hand Wraps | Cobalt Skulls	0.06 0.8
+5032 10054	Hand Wraps | Overprint	0.06 0.8
+5032 10055	Hand Wraps | Duct Tape	0.06 0.8
+5032 10056	Hand Wraps | Arboreal	0.06 0.8
+5032 10081	Hand Wraps | Desert Shamagh	0.06 0.8
+5032 10082	Hand Wraps | Giraffe	0.06 0.8
+5032 10083	Hand Wraps | Constrictor	0.06 0.8
+5032 10084	Hand Wraps | CAUTION!	0.06 0.8
+5033 10024	Moto Gloves | Eclipse	0.06 0.8
+5033 10026	Moto Gloves | Spearmint	0.06 0.8
+5033 10027	Moto Gloves | Boom!	0.06 0.8
+5033 10028	Moto Gloves | Cool Mint	0.06 0.8
+5033 10049	Moto Gloves | POW!	0.06 0.8
+5033 10050	Moto Gloves | Turtle	0.06 0.8
+5033 10051	Moto Gloves | Transport	0.06 0.8
+5033 10052	Moto Gloves | Polygon	0.06 0.8
+5033 10077	Moto Gloves | Finish Line	0.06 0.8
+5033 10078	Moto Gloves | Smoke Out	0.06 0.8
+5033 10079	Moto Gloves | Blood Pressure	0.06 0.8
+5033 10080	Moto Gloves | 3rd Commando Company	0.06 0.8
+5034 1413	Specialist Gloves | Lime Polycam	0.06 0.8
+5034 1414	Specialist Gloves | Blackbook	0.06 0.8
+5034 1415	Specialist Gloves | Chocolate Chesterfield	0.06 0.8
+5034 1416	Specialist Gloves | Sunburst	0.06 0.8
+5034 1437	Specialist Gloves | Big Swell	0.06 0.8
+5034 1438	Specialist Gloves | Pillow Punchers	0.06 0.8
+5034 1440	Specialist Gloves | Cloud Chaser	0.06 0.8
+5034 10030	Specialist Gloves | Forest DDPAT	0.06 0.8
+5034 10033	Specialist Gloves | Crimson Kimono	0.06 0.8
+5034 10034	Specialist Gloves | Emerald Web	0.06 0.8
+5034 10035	Specialist Gloves | Foundation	0.06 0.8
+5034 10061	Specialist Gloves | Crimson Web	0.06 0.8
+5034 10062	Specialist Gloves | Buckshot	0.06 0.8
+5034 10063	Specialist Gloves | Fade	0.06 0.8
+5034 10064	Specialist Gloves | Mogul	0.06 0.8
+5034 10065	Specialist Gloves | Marble Fade	0.06 0.8
+5034 10066	Specialist Gloves | Lt. Commander	0.06 0.8
+5034 10067	Specialist Gloves | Tiger Strike	0.06 0.8
+5034 10068	Specialist Gloves | Field Agent	0.06 0.8
+5035 10057	Hydra Gloves | Emerald	0.06 0.8
+5035 10058	Hydra Gloves | Mangrove	0.06 0.8
+5035 10059	Hydra Gloves | Rattler	0.06 0.8
+5035 10060	Hydra Gloves | Case Hardened	0.06 0.8
+5105	Ground Rebel | Elite Crew
+5106	Osiris | Elite Crew
+5107	Prof. Shahmat | Elite Crew
+5108	The Elite Mr. Muhlik | Elite Crew
+5109	Jungle Rebel | Elite Crew
+5110	Austin 2025 Viewer Pass
+5111	Austin 2025 Coin
+5112	Austin 2025 Silver Coin
+5113	Austin 2025 Gold Coin
+5114	Austin 2025 Diamond Coin
+5115	Austin 2025 Viewer Pass + 3 Souvenir Tokens
+5116	Austin 2025 Souvenir Package
+5127	Champion at BLAST.tv Austin 2025
+5128	Finalist at BLAST.tv Austin 2025
+5129	Semifinalist at BLAST.tv Austin 2025
+5130	Quarterfinalist at BLAST.tv Austin 2025
+5135	Prototype Agency Map Coin
+5136	Prototype Jura Map Coin
+5137	Prototype Grail Map Coin
+5138	Prototype Dogtown Map Coin
+5139	Prototype Brewery Map Coin
+5140	Premier Season Three Medal
+5141	Premier Season Three Medal
+5142	Premier Season Three Medal
+5143	Premier Season Three Medal
+5144	Premier Season Three Medal
+5145	Premier Season Three Medal
+5146	Premier Season Three Medal
+5147	Premier Season Three Medal
+5148	Premier Season Three Medal
+5149	Premier Season Three Medal
+5150	Premier Season Three Medal
+5151	Premier Season Three Medal
+5152	Premier Season Three Medal
+5153	Premier Season Three Medal
+5154	Premier Season Three Medal
+5155	Premier Season Three Medal
+5156	Premier Season Three Medal
+5157	Premier Season Three Medal
+5158	Premier Season Three Medal
+5159	Premier Season Three Medal
+5160	Premier Season Three Medal
+5161	Premier Season Three Medal
+5162	Premier Season Three Medal
+5163	Premier Season Three Medal
+5164	Premier Season Three Medal
+5165	Premier Season Three Medal
+5166	Premier Season Three Medal
+5167	Premier Season Three Medal
+5168	Premier Season Three Medal
+5169	Premier Season Three Medal
+5170	Premier Season Three Medal
+5171	Premier Season Three Medal
+5172	Premier Season Three Medal
+5173	Premier Season Three Medal
+5174	Premier Season Three Medal
+5175	Premier Season Three Medal
+5177	Prototype Golden Map Coin
+5178	Prototype Rooftop Map Coin
+5179	Prototype Palacio Map Coin
+5182	2027 Service Medal
+5183	2027 Service Medal
+5184	2027 Service Medal
+5185	2027 Service Medal
+5186	2027 Service Medal
+5187	2027 Service Medal
+5205	Soldier | Phoenix
+5206	Enforcer | Phoenix
+5207	Slingshot | Phoenix
+5208	Street Soldier | Phoenix
+5209	Budapest 2025 Viewer Pass
+5210	Budapest 2025 Coin
+5211	Budapest 2025 Silver Coin
+5212	Budapest 2025 Gold Coin
+5213	Budapest 2025 Diamond Coin
+5214	Budapest 2025 Viewer Pass + 3 Souvenir Tokens
+5215	Budapest 2025 Souvenir Package
+5226	Champion at StarLadder Budapest 2025
+5227	Finalist at StarLadder Budapest 2025
+5228	Semifinalist at StarLadder Budapest 2025
+5229	Quarterfinalist at StarLadder Budapest 2025
+5234	Premier Season Four Medal
+5235	Premier Season Four Medal
+5236	Premier Season Four Medal
+5237	Premier Season Four Medal
+5238	Premier Season Four Medal
+5239	Premier Season Four Medal
+5240	Premier Season Four Medal
+5241	Premier Season Four Medal
+5242	Premier Season Four Medal
+5243	Premier Season Four Medal
+5244	Premier Season Four Medal
+5245	Premier Season Four Medal
+5246	Premier Season Four Medal
+5247	Premier Season Four Medal
+5248	Premier Season Four Medal
+5249	Premier Season Four Medal
+5250	Premier Season Four Medal
+5251	Premier Season Four Medal
+5252	Premier Season Four Medal
+5253	Premier Season Four Medal
+5254	Premier Season Four Medal
+5255	Premier Season Four Medal
+5256	Premier Season Four Medal
+5257	Premier Season Four Medal
+5258	Premier Season Four Medal
+5259	Premier Season Four Medal
+5260	Premier Season Four Medal
+5261	Premier Season Four Medal
+5262	Premier Season Four Medal
+5263	Premier Season Four Medal
+5264	Premier Season Four Medal
+5265	Premier Season Four Medal
+5266	Premier Season Four Medal
+5267	Premier Season Four Medal
+5268	Premier Season Four Medal
+5269	Premier Season Four Medal
+5270	2026 Service Medal
+5271	2026 Service Medal
+5272	2026 Service Medal
+5273	2026 Service Medal
+5274	2026 Service Medal
+5275	2026 Service Medal
+5276	Prototype Warden Map Coin
+5277	Prototype Stronghold Map Coin
+5278	Prototype Alpine Map Coin
+5279	Prototype Poseidon Map Coin
+5280	Prototype Sanctum Map Coin
+5281	Prototype Boulder Map Coin
+5282	Prototype Fachwerk Map Coin
+5283	Prototype Shelter Map Coin
+5284	Prototype Debris Map Coin
+5285	Prototype El Dorado Map Coin
+5305	Operator | FBI SWAT
+5306	Markus Delrow | FBI HRT
+5307	Michael Syfers | FBI Sniper
+5308	Special Agent Ava | FBI
+5310	Cologne 2026 Viewer Pass
+5311	Cologne 2026 Viewer Pass + 900 Tokens
+5312	Cologne 2026 Coin
+5313	Cologne 2026 Silver Coin
+5314	Cologne 2026 Gold Coin
+5315	Cologne 2026 Diamond Coin
+5319	Champion at IEM Cologne 2026
+5320	Finalist at IEM Cologne 2026
+5321	Semifinalist at IEM Cologne 2026
+5322	Quarterfinalist at IEM Cologne 2026
+5330	Premier Season Five Medal
+5331	Premier Season Five Medal
+5332	Premier Season Five Medal
+5333	Premier Season Five Medal
+5334	Premier Season Five Medal
+5335	Premier Season Five Medal
+5336	Premier Season Five Medal
+5337	Premier Season Five Medal
+5338	Premier Season Five Medal
+5339	Premier Season Five Medal
+5340	Premier Season Five Medal
+5341	Premier Season Five Medal
+5342	Premier Season Five Medal
+5343	Premier Season Five Medal
+5344	Premier Season Five Medal
+5345	Premier Season Five Medal
+5346	Premier Season Five Medal
+5347	Premier Season Five Medal
+5348	Premier Season Five Medal
+5349	Premier Season Five Medal
+5350	Premier Season Five Medal
+5351	Premier Season Five Medal
+5352	Premier Season Five Medal
+5353	Premier Season Five Medal
+5354	Premier Season Five Medal
+5355	Premier Season Five Medal
+5356	Premier Season Five Medal
+5357	Premier Season Five Medal
+5358	Premier Season Five Medal
+5359	Premier Season Five Medal
+5360	Premier Season Five Medal
+5361	Premier Season Five Medal
+5362	Premier Season Five Medal
+5363	Premier Season Five Medal
+5364	Premier Season Five Medal
+5365	Premier Season Five Medal
+5400	3rd Commando Company | KSK
+5401	Seal Team 6 Soldier | NSWC SEAL
+5402	Buckshot | NSWC SEAL
+5403	'Two Times' McCoy | USAF TACP
+5404	Lt. Commander Ricksaw | NSWC SEAL
+5405	Primeiro Tenente | Brazilian 1st Battalion
+5410	Singapore 2026 Viewer Pass
+5411	Singapore 2026 Viewer Pass + 900 Tokens
+5412	Singapore 2026 Coin
+5413	Singapore 2026 Silver Coin
+5414	Singapore 2026 Gold Coin
+5415	Singapore 2026 Diamond Coin
+5419	Champion at PGL Singapore 2026
+5420	Finalist at PGL Singapore 2026
+5421	Semifinalist at PGL Singapore 2026
+5422	Quarterfinalist at PGL Singapore 2026
+5500	Dragomir | Sabre
+5501	Maximus | Sabre
+5502	Rezan The Ready | Sabre
+5503	Blackwolf | Sabre
+5504	'The Doctor' Romanov | Sabre
+5505	Dragomir | Sabre Footsoldier
+5601	B Squadron Officer | SAS
+5602	D Squadron Officer | NZSAS
+6001	Genuine Dust II Pin
+6002	Genuine Guardian Elite Pin
+6003	Genuine Mirage Pin
+6004	Genuine Inferno Pin
+6005	Genuine Italy Pin
+6006	Genuine Victory Pin
+6007	Genuine Militia Pin
+6008	Genuine Nuke Pin
+6009	Genuine Train Pin
+6010	Genuine Guardian Pin
+6011	Genuine Tactics Pin
+6012	Genuine Guardian 2 Pin
+6013	Genuine Bravo Pin
+6014	Genuine Baggage Pin
+6015	Genuine Phoenix Pin
+6016	Genuine Office Pin
+6017	Genuine Cobblestone Pin
+6018	Genuine Overpass Pin
+6019	Genuine Bloodhound Pin
+6020	Genuine Cache Pin
+6021	Genuine Valeria Phoenix Pin
+6022	Genuine Chroma Pin
+6023	Genuine Guardian 3 Pin
+6024	Genuine Canals Pin
+6025	Genuine Welcome to the Clutch Pin
+6026	Genuine Death Sentence Pin
+6027	Genuine Inferno 2 Pin
+6028	Genuine Wildfire Pin
+6029	Genuine Easy Peasy Pin
+6030	Genuine Aces High Pin
+6031	Genuine Hydra Pin
+6032	Genuine Howl Pin
+6033	Genuine Brigadier General Pin
+6034	Genuine Alyx Pin
+6101	Dust II Pin
+6102	Guardian Elite Pin
+6103	Mirage Pin
+6104	Inferno Pin
+6105	Italy Pin
+6106	Victory Pin
+6107	Militia Pin
+6108	Nuke Pin
+6109	Train Pin
+6110	Guardian Pin
+6111	Tactics Pin
+6112	Guardian 2 Pin
+6113	Bravo Pin
+6114	Baggage Pin
+6115	Phoenix Pin
+6116	Office Pin
+6117	Cobblestone Pin
+6118	Overpass Pin
+6119	Bloodhound Pin
+6120	Cache Pin
+6121	Valeria Phoenix Pin
+6122	Chroma Pin
+6123	Guardian 3 Pin
+6124	Canals Pin
+6125	Welcome to the Clutch Pin
+6126	Death Sentence Pin
+6127	Inferno 2 Pin
+6128	Wildfire Pin
+6129	Easy Peasy Pin
+6130	Aces High Pin
+6131	Hydra Pin
+6132	Howl Pin
+6133	Brigadier General Pin
+6134	Alyx Pin
+music 1	Valve, Counter-Strike 2
+music 2	Valve, CS:GO
+music 3	Daniel Sadowski, Crimson Assault
+music 4	Noisia, Sharpened
+music 5	Robert Allaire, Insurgency
+music 6	Sean Murray, A*D*8
+music 7	Feed Me, High Noon
+music 8	Dren, Death's Head Demolition
+music 9	Austin Wintory, Desert Fire
+music 10	Sasha, LNOE
+music 11	Skog, Metal
+music 12	Midnight Riders, All I Want for Christmas
+music 13	Matt Lange, IsoRhythm
+music 14	Mateo Messina, For No Mankind
+music 15	Various Artists, Hotline Miami
+music 16	Daniel Sadowski, Total Domination
+music 17	Damjan Mravunac, The Talos Principle
+music 18	Proxy, Battlepack
+music 19	Ki:Theory, MOLOTOV
+music 20	Troels Folmann, Uber Blasto Phone
+music 21	Kelly Bailey, Hazardous Environments
+music 22	Skog, II-Headshot
+music 23	Daniel Sadowski, The 8-Bit Kit
+music 24	AWOLNATION, I Am
+music 25	Mord Fustang, Diamonds
+music 26	Michael Bross, Invasion!
+music 27	Ian Hultquist, Lion's Mouth
+music 28	New Beat Fund, Sponge Fingerz
+music 29	Beartooth, Disgusting
+music 30	Lennie Moore, Java Havana Funkaloo
+music 31	Darude, Moments CS:GO
+music 39	The Verkkars, EZ4ENCE
+music 40	Halo, The Master Chief Collection
+music 41	Scarlxrd: King, Scar
+music 42	Half-Life: Alyx, Anti-Citizen
+music 43	Austin Wintory, Bachram
+music 44	Dren, Gunman Taco Truck
+music 45	Daniel Sadowski, Eye of the Dragon
+music 46	Tree Adams and Ben Bromfield, M.U.D.D. FORCE
+music 47	Tim Huling, Neo Noir
+music 48	Sam Marshall, Bodacious
+music 49	Matt Levine, Drifter
+music 50	Amon Tobin, All for Dust
+music 51	Darren Korb, Hades Music Kit
+music 52	Neck Deep, The Lowlife Pack
+music 53	Scarlxrd, CHAIN$AW.LXADXUT.
+music 54	Austin Wintory, Mocha Petal
+music 55	Chipzel, ~Yellow Magic~
+music 56	Freaky DNA, Vici
+music 57	Jesse Harlin, Astro Bellum
+music 58	Laura Shigihara: Work Hard, Play Hard
+music 59	Sarah Schachner, KOLIBRI
+music 60	bbno$, u mad!
+music 61	The Verkkars & n0thing, Flashbang Dance
+music 62	3kliksphilip, Heading for the Source
+music 63	Humanity's Last Breath, Void
+music 64	Juelz, Shooters
+music 65	Knock2, dashstar*
+music 66	Meechy Darko, Gothic Luxury
+music 67	Sullivan King, Lock Me Up
+music 68	Perfect World, 花脸 Hua Lian (Painted Face)
+music 69	Denzel Curry, ULTIMATE
+music 70	Valve, CS:GO
+music 71	DRYDEN, Feel The Power
+music 72	ISOxo, inhuman
+music 73	KILL SCRIPT, All Night
+music 74	Knock2, Make U SWEAT!
+music 75	Rad Cat, Reason
+music 76	TWERL, Ekko & Sidetrack, Under Bright Lights
+music 78	Austin Wintory, The Devil Went Clubbing In Georgia
+music 79	Ben Bromfield, Rabbit Hole
+music 80	Daniel Sadowski, Dead Shot
+music 81	Dren McDonald, Coffee! Kofe! Kahveh!
+music 82	Matt Levine, Agency
+music 83	Sam Marshall, Clutch
+music 84	Tim Huling, Devil's Paintbrush
+music 85	Tree Adams, Seventh Moon
+music 86	Perfect World, Ay Hey
+music 87	Adam Beyer, Red Room
+music 88	Ghost, Skeletá
+music 89	HEALTH, RAT WARS
+music 90	James and the Cold Gun, Chewing Glass
+music 91	Jonathan Young, Starship Velociraptor
+music 92	Juelz, Floorspace
+music 93	Killer Mike, MICHAEL
+music 94	PVRIS, Evergreen
+music 95	Selective Response, No Love Only Pleasure
+music 96	Tigercub, The Perfume of Decay
+music 98	ALRT, DOPAMINE HIT
+music 99	Altare, Change My Mind
+music 100	borne, Give It To Me
+music 101	Pirapus, EVERYNITE
+music 102	Repiet & Julia Kleijn, On And On
+music 103	ShockOne, Voices
+music 104	Starjunk 95, Industrial Sunset Memories
+music 105	ALLEYCVT & LEVEL UP, BELIEVE
+music 106	Arcando & Pirapus, Ultrasound
+music 107	DJ DIESEL & Hairitage, BANG YOUR HEAD
+music 108	F.O.O.L, Criminals
+music 109	Noisestorm, Crab Rave
+music 110	Pegboard Nerds, Disconnected
+music 111	Tristam & Braken, Flight
+music 112	Vicetone & Cozi Zuehlsdorff, Nevada
