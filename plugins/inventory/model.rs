@@ -88,6 +88,80 @@ pub struct Item {
     pub upgrade_level: Option<i32>,
 }
 
+/// The item every pet chicken is.
+const PET_DEF: u16 = 4681;
+/// The longest name the game lets a player give their pet.
+pub const PET_NAME_MAX: usize = 20;
+
+/// What a pet can be, by the names `!wspet` takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PetKind {
+    Egg,
+    Chick,
+    Catalana,
+    Silkie,
+    Polish,
+}
+
+impl PetKind {
+    pub fn from_name(name: &str) -> Option<PetKind> {
+        Some(match name {
+            "egg" => PetKind::Egg,
+            "chick" => PetKind::Chick,
+            "catalana" => PetKind::Catalana,
+            "silkie" => PetKind::Silkie,
+            "polish" => PetKind::Polish,
+            _ => return None,
+        })
+    }
+
+    /// The game's `pet id`.
+    fn id(self) -> i32 {
+        match self {
+            PetKind::Egg => 1,
+            PetKind::Chick => 2,
+            PetKind::Catalana => 3,
+            PetKind::Silkie => 4,
+            PetKind::Polish => 5,
+        }
+    }
+
+    /// How many colours it comes in (only the breeds have any).
+    pub fn colours(self) -> u32 {
+        match self {
+            PetKind::Egg | PetKind::Chick => 0,
+            PetKind::Catalana => 13,
+            PetKind::Silkie => 9,
+            PetKind::Polish => 12,
+        }
+    }
+}
+
+impl Item {
+    /// A pet picked on the server. `colour` 0 is the breed's default; the egg and
+    /// the chick have one look and one stage, whatever `colour` and `pullet` say.
+    pub fn pet(kind: PetKind, colour: u32, pullet: bool, name: &str, seed: i32) -> Item {
+        let stage = match kind {
+            PetKind::Egg => 0,
+            PetKind::Chick => 1,
+            _ if pullet => 2,
+            _ => 3,
+        };
+        let style = Some(colour).filter(|c| (1..=kind.colours()).contains(c));
+        Item {
+            def: Some(PET_DEF),
+            // The hash tells one item from another (see `natives::econ_view`).
+            hash: Some(format!("given {} {style:?} {stage} {seed} {name}", kind.id())),
+            nametag: Some(name.to_string()),
+            seed: Some(seed),
+            pet_id: Some(kind.id()),
+            style,
+            upgrade_level: Some(stage),
+            ..Default::default()
+        }
+    }
+}
+
 /// The engine's id for a name (`CUtlStringToken`: MurmurHash2 of the lowercase text).
 fn string_token(name: &str) -> u32 {
     const M: u32 = 0x5bd1_e995;
