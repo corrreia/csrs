@@ -76,7 +76,12 @@ fn enter(ctx: &Ctx) -> std::result::Result<usize, String> {
         return Err(ctx.tr("no_arenas", &[("map", &found.map), ("count", &found.arenas.len().to_string())]));
     }
     let present: Vec<u64> = round::participants(ctx, true).into_iter().map(stable_key).collect();
-    let mut st = round::State { ladder: round::by_rating(ctx, &present), ..Default::default() };
+    let mut st = round::State {
+        ladder: round::by_rating(ctx, &present),
+        // Rounds count on: a timer of a round before the mode was stopped isn't for this one.
+        round: round::load(ctx).round,
+        ..Default::default()
+    };
     modes::turn_on(ctx);
     cfgfile::remember(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
@@ -298,6 +303,27 @@ mod tests {
         assert!(out.ok, "{}", out.message);
         assert!(t.server_commands().iter().any(|c| c == "mp_ignore_round_win_conditions 0"));
         assert!(!t.action(admin, "arenastop", &[]).ok);
+    }
+
+    /// Without a limit the game ends the match at 0-0 when the teams fill up.
+    #[test]
+    fn the_match_has_a_round_limit() {
+        assert!(super::DEFAULT_ENTER.lines().any(|l| l == "mp_maxrounds 999"));
+    }
+
+    /// Stopped and started again: the old rounds' timers find no round of theirs.
+    #[test]
+    fn round_numbers_go_on() {
+        let t = TestServer::start();
+        define_arenas(&t, 1);
+        assert!(t.console_action("arena", &[]).ok);
+        t.event("round_start", &[]);
+        let before = t.run(|ctx| crate::round::load(ctx).round);
+        assert!(before > 0);
+        assert!(t.console_action("arenastop", &[]).ok);
+        assert!(t.console_action("arena", &[]).ok);
+        t.event("round_start", &[]);
+        assert!(t.run(|ctx| crate::round::load(ctx).round) > before);
     }
 
     /// Arena maps start the mode a few seconds in; a map without arenas ends it.
