@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use csrs_abi::actions::{kind, target, ActionSpec, Outcome, View, SKIPPED_ARG, SURFACE_UI};
+use csrs_abi::actions::{kind, target, ActionSpec, ModeMap, Outcome, View, SKIPPED_ARG, SURFACE_UI};
 use csrs_abi::ui::*;
 
 use crate::actions::{self, chat_usage, Gate};
@@ -74,6 +74,8 @@ struct Form {
     /// Who each `#slot` argument was when it was chosen: the slot's
     /// [`PlayerInfo::connection`](crate::state::PlayerInfo::connection) then (0: nobody).
     bound: HashMap<i32, u64>,
+    /// A game mode's map: None = not asked yet, Some(None) = the running one.
+    map: Option<Option<ModeMap>>,
 }
 
 #[derive(Default)]
@@ -417,7 +419,7 @@ pub fn start(slot: i32, plugin: &str, action: &str, args: Vec<String>) {
     let fixed = args.len();
     let bound = bindings(&args);
     with(|s| {
-        s.forms.insert(slot, Form { plugin: plugin.into(), spec, args, shown, fixed, page: 0, typing: false, picks: Vec::new(), typing_for: None, bound });
+        s.forms.insert(slot, Form { plugin: plugin.into(), spec, args, shown, fixed, page: 0, typing: false, picks: Vec::new(), typing_for: None, bound, map: None });
     });
     step(slot);
 }
@@ -489,6 +491,9 @@ fn step(slot: i32) {
     let group = title_of(&spec);
     let crumbs = crumb(&l, &[&name, &group, &spec.title]);
     let Some(p) = spec.params.get(idx) else {
+        if map_page(slot, &plugin, &spec, page) {
+            return;
+        }
         // Another game mode is running: this page asks instead of the confirmation.
         if replace_page(slot, &plugin, &spec) {
             return;
@@ -707,7 +712,7 @@ fn commit_picks(slot: i32) -> bool {
 /// "Practice is running. Stop it and start the 5v5 match?" when `spec` starts
 /// a game mode while another one runs (`modes`). True if it was shown.
 fn replace_page(slot: i32, plugin: &str, spec: &ActionSpec) -> bool {
-    let Gate::Ask(other) = actions::gate::gate(plugin, spec, slot) else { return false };
+    let Gate::Ask(other) = actions::gate::gate_on(plugin, spec, slot, chosen_map(slot).is_some()) else { return false };
     let l = lang::of(slot);
     let mode = crate::modes::title(&other);
     let mut w = frame(&l.f("mode_replace_title", &[("mode", &mode)]), crumb(&l, &[&plugin_name(plugin), &title_of(spec), &spec.title]));
@@ -717,6 +722,63 @@ fn replace_page(slot: i32, plugin: &str, spec: &ActionSpec) -> bool {
     w.grid.push(GridRow { title: String::new(), cells: vec![ok, no], style: GRID_DUO.into() });
     show_page(slot, w);
     true
+}
+
+/// The other map the player's form starts a game mode on, if they chose one.
+fn chosen_map(slot: i32) -> Option<ModeMap> {
+    with(|s| s.forms.get(&slot).and_then(|f| f.map.clone().flatten()))
+}
+
+/// The maps of the game mode `spec` starts, when the running map isn't one of
+/// them. True if it was shown.
+fn map_page(slot: i32, plugin: &str, spec: &ActionSpec, page: usize) -> bool {
+    if !spec.mode || with(|s| s.forms.get(&slot).is_none_or(|f| f.map.is_some())) {
+        return false;
+    }
+    let current = crate::ffi::map_name();
+    let maps = crate::modes::maps(plugin);
+    if maps.is_empty() || (maps.iter().any(|m| m.is(&current)) && crate::modes::check(plugin, slot).is_empty()) {
+        return false;
+    }
+    let l = lang::of(slot);
+    // Another mode that can't be stopped: say so now, not after the choice.
+    if let Gate::Refuse(out) = actions::gate::gate_on(plugin, spec, slot, true) {
+        with(|s| s.forms.remove(&slot));
+        ui::host_toast(slot, &spec.title, &csrs_abi::colors::strip(&out.message), "bad");
+        show(slot);
+        return true;
+    }
+    let why = csrs_abi::colors::strip(&crate::modes::check(plugin, slot));
+    let mut tiles: Vec<Tile> = Vec::new();
+    if why.is_empty() {
+        tiles.push(Tile { title: l.t("mode_here"), sub: csrs_abi::actions::label(&current), image: "i-play".into(), action: Some(HostAction::ModeMap(String::new()).action()), ..Default::default() });
+    }
+    tiles.extend(maps.into_iter().filter(|m| !m.is(&current)).map(|m| Tile { title: m.title, image: m.image, action: Some(HostAction::ModeMap(m.id).action()), ..Default::default() }));
+    let (shown, page, pages) = paged(&tiles, page, TILES);
+    let mut w = frame(&spec.title, crumb(&l, &[&plugin_name(plugin), &title_of(spec), &spec.title]));
+    w.text = l.f("mode_pick_map", &[("mode", &crate::modes::title(plugin))]);
+    w.footer = why;
+    w.tiles = shown.to_vec();
+    w.pager = pager(page, pages);
+    show_page(slot, w);
+    true
+}
+
+/// Starts the game mode of `f` on another map.
+fn run_on_map(slot: i32, f: Form, map: ModeMap) {
+    let l = lang::of(slot);
+    let out = match actions::gate::gate_on(&f.plugin, &f.spec, slot, true) {
+        _ if !actions::allowed(&f.plugin, slot, &f.spec) => Outcome { ok: false, message: l.t("no_access"), ..Default::default() },
+        Gate::Refuse(out) => out,
+        // Another mode started since: asked for this start, not for ending that one.
+        Gate::Ask(other) => Outcome { ok: false, message: l.f("mode_running", &[("mode", &crate::modes::title(&other))]), ..Default::default() },
+        Gate::Go => {
+            let message = l.f("mode_going", &[("mode", &crate::modes::title(&f.plugin)), ("map", &map.title)]);
+            crate::modes::start_on_map(&f.plugin, &f.spec.name, f.args.clone(), map);
+            Outcome { ok: true, message, close: true, ..Default::default() }
+        }
+    };
+    show_outcome(slot, &f.plugin, &f.spec, &out);
 }
 
 fn run(slot: i32) {
@@ -737,6 +799,9 @@ fn run(slot: i32) {
     if f.spec.is_view() {
         let args: Vec<String> = f.args.iter().map(|a| if a == SKIPPED_ARG { String::new() } else { a.clone() }).collect();
         return open_view(slot, &f.plugin, &f.spec.name, args);
+    }
+    if let Some(map) = f.map.clone().flatten() {
+        return run_on_map(slot, f, map);
     }
     // A window the action opens (a plugin's own menu) is one opened from the
     // hub: it gets the hub's frame and a back arrow to it.
@@ -826,6 +891,20 @@ pub fn click(slot: i32, a: &HostAction) -> bool {
                 crate::modes::approve(slot, &plugin, &action);
                 run(slot);
             }
+        }
+        HostAction::ModeMap(id) => {
+            let Some(plugin) = with(|s| s.forms.get(&slot).map(|f| f.plugin.clone())) else { return true };
+            let map = crate::modes::maps(&plugin).into_iter().find(|m| m.id == id);
+            // A map that is gone since: asked again.
+            if id.is_empty() || map.is_some() {
+                with(|s| {
+                    if let Some(f) = s.forms.get_mut(&slot) {
+                        f.map = Some(map);
+                        f.page = 0;
+                    }
+                });
+            }
+            step(slot);
         }
         HostAction::Cancel => {
             with(|s| s.forms.remove(&slot));
@@ -996,6 +1075,7 @@ mod tests {
                 typing: false,
                 picks: Vec::new(),
                 typing_for: None,
+                map: None,
             };
             let staged = form(vec!["#1".into(), "1d".into()]);
             assert_eq!(staged.shown[0], "Alice");

@@ -49,6 +49,7 @@ pub enum HostAction {
     Tab(String),
     Page(usize),
     Folder(String),
+    FolderPage { name: String, page: usize },
     Launch { plugin: String, handler: String, payload: Vec<u8> },
     /// The generated pages (`flow.rs`).
     Commands,
@@ -66,6 +67,8 @@ pub enum HostAction {
     Type,
     Confirm,
     Replace,
+    /// The map a game mode starts on (an id; "" = the running one).
+    ModeMap(String),
     Cancel,
     FormPage(usize),
     Back,
@@ -89,6 +92,7 @@ impl HostAction {
             Tab(tab) => ("tab", encode(tab)),
             Page(page) => ("page", encode(page)),
             Folder(name) => ("folder", encode(name)),
+            FolderPage { name, page } => ("folderpage", encode(&(name, page))),
             Launch { plugin, handler, payload } => ("launch", encode(&(plugin, handler, payload))),
             Commands => ("commands", encode(&())),
             Players => ("players", encode(&())),
@@ -103,6 +107,7 @@ impl HostAction {
             Type => ("type", encode(&())),
             Confirm => ("confirm", encode(&())),
             Replace => ("replace", encode(&())),
+            ModeMap(id) => ("modemap", encode(id)),
             Cancel => ("cancel", encode(&())),
             FormPage(page) => ("fpage", encode(page)),
             Back => ("back", encode(&())),
@@ -124,6 +129,10 @@ impl HostAction {
             "tab" => Tab(decode(b)?),
             "page" => Page(decode(b)?),
             "folder" => Folder(decode(b)?),
+            "folderpage" => {
+                let (name, page) = decode(b)?;
+                FolderPage { name, page }
+            }
             "launch" => {
                 let (plugin, handler, payload) = decode(b)?;
                 Launch { plugin, handler, payload }
@@ -153,6 +162,7 @@ impl HostAction {
             "type" => Type,
             "confirm" => Confirm,
             "replace" => Replace,
+            "modemap" => ModeMap(decode(b)?),
             "cancel" => Cancel,
             "fpage" => FormPage(decode(b)?),
             "back" => Back,
@@ -169,10 +179,10 @@ impl HostAction {
     fn may_be_drawn_by(&self, plugin: &str) -> bool {
         use HostAction::*;
         match self {
-            Hub | Tab(_) | Page(_) | Folder(_) | Commands | Players => true,
+            Hub | Tab(_) | Page(_) | Folder(_) | FolderPage { .. } | Commands | Players => true,
             Launch { plugin: p, .. } | Plugin(p) | Group { plugin: p, .. } | Act { plugin: p, .. } => p == plugin,
             ActSelf { .. } | GroupSelf(_) => true,
-            Player(_) | Pick { .. } | Skip | FormPick { .. } | FormType(_) | Type | Confirm | Replace | Cancel | FormPage(_) | Back => false,
+            Player(_) | Pick { .. } | Skip | FormPick { .. } | FormType(_) | Type | Confirm | Replace | ModeMap(_) | Cancel | FormPage(_) | Back => false,
         }
     }
 }
@@ -668,14 +678,26 @@ fn folded(slot: i32, all: Vec<Entry>) -> Vec<Entry> {
     fold(all, |name| folder_title(&l, name))
 }
 
-/// A folder's page: its tiles, in the hub's frame.
-fn draw_folder(slot: i32, name: &str) {
+/// A folder's page: its tiles, in the hub's frame. The game modes' says which
+/// one is running, and has the tile that ends it for whoever may.
+fn draw_folder(slot: i32, name: &str, page: usize) {
     let l = crate::lang::of(slot);
     let mut list: Vec<Entry> = entries(slot).into_iter().filter(|e| e.entry.folder == name).collect();
     list.sort_by(|a, b| b.entry.highlight.cmp(&a.entry.highlight).then(a.entry.order.cmp(&b.entry.order)));
+    let mut tiles: Vec<Tile> = list.iter().map(tile).collect();
     let mut w = frame(folder_title(&l, name), String::new(), Some(HostAction::Hub));
-    w.tiles = list.iter().take(PER_PAGE).map(tile).collect();
-    if list.is_empty() {
+    if name == FOLDER_MODES
+        && let Some(key) = crate::modes::running_except("")
+    {
+        w.subtitle = l.f("mode_running", &[("mode", &crate::modes::title(&key))]);
+        let stop = actions::visible(&key, slot, SURFACE_UI).into_iter().filter(|s| s.mode_stop);
+        tiles.splice(0..0, stop.map(|s| Tile { title: s.title, image: s.image, action: Some(HostAction::Act { plugin: key.clone(), action: s.name, args: Vec::new() }.action()), ..Default::default() }));
+    }
+    let pages = tiles.len().div_ceil(PER_PAGE).max(1);
+    let page = page.min(pages - 1);
+    w.tiles = tiles.into_iter().skip(page * PER_PAGE).take(PER_PAGE).collect();
+    w.pager = pager(page, pages, |page| HostAction::FolderPage { name: name.into(), page });
+    if w.tiles.is_empty() {
         w.text = l.t("nothing");
     }
     crate::flow::at_hub(slot);
@@ -879,7 +901,8 @@ pub fn host_click(slot: i32, plugin: &str, a: &Action) {
     }
     match action {
         HostAction::Hub => open(slot, None, None),
-        HostAction::Folder(name) => draw_folder(slot, &name),
+        HostAction::Folder(name) => draw_folder(slot, &name, 0),
+        HostAction::FolderPage { name, page } => draw_folder(slot, &name, page),
         HostAction::Tab(tab) => turn(slot, Some(tab), Some(0)),
         HostAction::Page(page) => turn(slot, None, Some(page)),
         HostAction::Launch { plugin, handler, payload } => {

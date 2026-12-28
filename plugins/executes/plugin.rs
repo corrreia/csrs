@@ -184,7 +184,7 @@ fn warn_without_scenarios(ctx: &Ctx) {
 }
 
 /// End executes and restore the normal server settings.
-#[action(group = "admin", permission = "executes.toggle", image = "i-exit", order = 2, danger, title = "Stop executes",
+#[action(group = "admin", permission = "executes.toggle", image = "i-exit", order = 2, mode_stop, danger, title = "Stop executes",
          confirm = "Turn executes off for everyone?")]
 fn exitexecutes(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {
@@ -278,6 +278,12 @@ fn guns_click(ctx: &mut Ctx, c: guns::Click) {
 // ---------------------------------------------------------------------------
 // Game modes (csrs::modes)
 // ---------------------------------------------------------------------------
+
+/// `executes::mode_maps(()) -> Vec<ModeMap>`: the maps on the server that have scenarios.
+#[export]
+fn mode_maps(ctx: &mut Ctx, _req: ()) -> Result<Vec<modes::ModeMap>> {
+    Ok(modes::maps(ctx, |map| SCENARIOS.has(ctx, map)))
+}
 
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {

@@ -146,7 +146,7 @@ fn kz(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Leave KZ mode and restore the normal server settings.
-#[action(group = "mode", permission = "kz.toggle", image = "i-exit", order = 2, danger, title = "Exit KZ", confirm = "Turn KZ mode off for everyone?")]
+#[action(group = "mode", permission = "kz.toggle", image = "i-exit", order = 2, mode_stop, danger, title = "Exit KZ", confirm = "Turn KZ mode off for everyone?")]
 fn kzoff(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {
         return Err(ctx.tr("err_not_active", &[]).into());
@@ -215,6 +215,13 @@ fn kz_map_check(ctx: &mut Ctx) -> Result<()> {
 // ---------------------------------------------------------------------------
 // Exports: the game-mode convention (csrs::modes)
 // ---------------------------------------------------------------------------
+
+/// `kz::mode_maps(()) -> Vec<ModeMap>`: the climb maps on the server.
+#[export]
+fn mode_maps(ctx: &mut Ctx, _req: ()) -> Result<Vec<modes::ModeMap>> {
+    let cfg = config::get(ctx);
+    Ok(modes::maps(ctx, |map| cfg.is_climb_map(map)))
+}
 
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {

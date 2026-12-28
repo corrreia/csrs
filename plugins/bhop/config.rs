@@ -21,7 +21,14 @@ pub struct Settings {
     /// Highest horizontal speed allowed, in units per second (0 = no cap).
     /// Faster players are slowed down to it.
     pub speed_cap: f32,
-    /// Keep bhop mode on across map changes (runs the enter cfg again).
+    /// Start bhop mode by itself on bhop maps (see map_prefixes), and end it on
+    /// the next map that isn't one.
+    pub auto_start: bool,
+    /// Maps whose name starts with one of these are bhop maps.
+    pub map_prefixes: Vec<String>,
+    /// Seconds after a map starts before bhop mode starts by itself (the map's own cfgs run first).
+    pub map_start_delay_secs: f32,
+    /// Keep bhop mode on across map changes when someone started it (runs the enter cfg again).
     pub keep_on_map_change: bool,
     /// Other game modes can't replace bhop mode while it is on (by default
     /// they can: bhop is free roam, nothing is lost by ending it).
@@ -50,6 +57,9 @@ impl Default for Settings {
             respawn_on_death: true,
             no_fall_damage: true,
             speed_cap: 0.0,
+            auto_start: true,
+            map_prefixes: vec!["bhop_".into(), "bh_".into()],
+            map_start_delay_secs: 3.0,
             keep_on_map_change: true,
             protect_mode: false,
             speedometer_default: true,
@@ -59,6 +69,13 @@ impl Default for Settings {
             hop_chain_secs: 1.0,
             ui_enabled: true,
         }
+    }
+}
+
+impl Settings {
+    /// Whether `map` is a bhop map (`map_prefixes`; a Workshop path's last part counts).
+    pub fn is_bhop_map(&self, map: &str) -> bool {
+        csrs::maps::has_prefix(map, &self.map_prefixes)
     }
 }
 

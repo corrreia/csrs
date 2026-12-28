@@ -10,6 +10,7 @@ use csrs::prelude::*;
 
 use csrs::maps::{self, Map, Played};
 use csrs::gamerules;
+use csrs::modes;
 use csrs::rng::Rng;
 use crate::vote::{self, Notify, Request, VoteOption, VoteResult};
 use crate::{Settings, cfg, logic};
@@ -287,19 +288,37 @@ pub fn check_rtv(ctx: &Ctx, leaving: Option<i32>) {
 }
 
 /// The map options of a vote: nominations first, then random maps of the pool
-/// that weren't played recently.
+/// that weren't played recently. While a game mode with maps of its own runs
+/// (surf, retakes), the random ones are maps it can be played on: the pool's,
+/// then others on the server.
 pub fn map_options(ctx: &Ctx, cfg: &Settings, st: &MapState, slots: usize) -> Vec<VoteOption> {
     let recent = maps::recent(ctx);
     let current = ctx.map_name();
     let n = cfg.recent_maps as usize;
-    let in_pool = pool(cfg);
-    let nominated: Vec<String> = st.noms.iter().map(|n| n.id.clone()).collect();
-    let ids: Vec<String> = in_pool.iter().map(|m| m.id.clone()).collect();
-    let excluded = |id: &str| in_pool.iter().any(|m| m.id == id && maps::played_recently(&recent, &current, n, m));
-    logic::vote_maps(&nominated, &ids, excluded, slots, &mut Rng::from_time())
+    let mode_maps = modes::running_maps(ctx);
+    let for_mode = |id: &str| mode_maps.is_empty() || mode_maps.iter().any(|m| m.is(id));
+    let known: Vec<Map> = pool(cfg).into_iter().filter(|m| for_mode(&m.id)).collect();
+    let others: Vec<Map> = mode_maps.iter().map(|m| Map { name: m.name.clone(), ..Map::new(&m.id) }.with_title(&m.title)).filter(|m| !known.iter().any(|k| k.is(&m.id)) && !cfg.map_list_hide.iter().any(|h| csrs::glob::matches(h, &m.name))).collect();
+    let ids = |maps: &[Map]| maps.iter().map(|m| m.id.clone()).collect::<Vec<String>>();
+    let mut rng = Rng::from_time();
+    let mut pick = |recent_too: bool| {
+        let left_out = |id: &str| {
+            let m = known.iter().chain(&others).find(|m| m.id == id);
+            m.is_some_and(|m| if recent_too { m.is(&current) } else { maps::played_recently(&recent, &current, n, m) })
+        };
+        let nominated: Vec<String> = st.noms.iter().map(|n| n.id.clone()).collect();
+        let from_pool = logic::vote_maps(&nominated, &ids(&known), left_out, slots, &mut rng);
+        logic::vote_maps(&from_pool, &ids(&others), left_out, slots, &mut rng)
+    };
+    let mut chosen = pick(false);
+    // A mode with few maps: rather one played lately than no vote.
+    if chosen.is_empty() && !mode_maps.is_empty() {
+        chosen = pick(true);
+    }
+    chosen
         .into_iter()
         .map(|id| {
-            let title = st.noms.iter().find(|n| n.id == id).map(|n| n.title.clone()).unwrap_or_else(|| map_title(ctx, cfg, None, &id));
+            let title = st.noms.iter().find(|n| n.id == id).map(|n| n.title.clone()).or_else(|| others.iter().find(|m| m.id == id).map(|m| m.title.clone())).unwrap_or_else(|| map_title(ctx, cfg, None, &id));
             VoteOption::new(id.clone(), title, Map::new(&id).image())
         })
         .collect()
@@ -393,9 +412,9 @@ pub fn extend(ctx: &Ctx, cfg: &Settings) {
 }
 
 /// Loads `id` now or after the round, as `mode` says ("now" / "round_end";
-/// during warmup always now).
+/// during warmup, and in a mode whose round never ends, always now).
 pub fn apply_change(ctx: &Ctx, cfg: &Settings, id: &str, mode: &str) {
-    if mode.eq_ignore_ascii_case("now") || gamerules::in_warmup(ctx) {
+    if mode.eq_ignore_ascii_case("now") || gamerules::in_warmup(ctx) || gamerules::endless_round(ctx) {
         change_now(ctx, cfg, id);
         return;
     }
@@ -546,9 +565,13 @@ pub fn map_title(ctx: &Ctx, cfg: &Settings, reader: Option<Player>, id: &str) ->
 }
 
 /// The maps that can be nominated (`nominate_from`), the pool first: reads
-/// folders for "all".
+/// folders for "all". The running mode's own maps come before the others.
 pub fn candidates(ctx: &Ctx, cfg: &Settings) -> Vec<Map> {
-    let list = if cfg.nominate_from.eq_ignore_ascii_case("pool") { pool(cfg) } else { maps::pool_first(&cfg.maps, maps::installed(ctx, &cfg.map_list_hide)) };
+    let mode_maps = modes::running_maps(ctx);
+    let mut list = if cfg.nominate_from.eq_ignore_ascii_case("pool") { pool(cfg) } else { maps::pool_first(&cfg.maps, maps::installed(ctx, &cfg.map_list_hide)) };
+    if !mode_maps.is_empty() {
+        list.sort_by_key(|m| !mode_maps.iter().any(|k| k.is(&m.id)));
+    }
     list.into_iter()
         .map(|m| {
             let title = maps::label(ctx, None, &m);
@@ -619,6 +642,26 @@ pub fn start_clock(ctx: &Ctx) {
 #[handler]
 fn clock_tick(ctx: &mut Ctx) {
     check_end_vote(ctx);
+    check_endless(ctx);
+}
+
+/// In a mode whose round never ends (deathmatch, surf) no round end or
+/// scoreboard comes to load the chosen map: a change that waits for the round
+/// (chosen before the mode started) is due now, the next map when the time is up.
+fn check_endless(ctx: &Ctx) {
+    let cfg = cfg(ctx);
+    let st = state(ctx);
+    if st.changing || st.match_over || !gamerules::endless_round(ctx) || blocked(ctx, &cfg).is_some() {
+        return;
+    }
+    let time_is_up = || {
+        let c = clock(ctx, &st);
+        !c.warmup && c.time_left == Some(0.0)
+    };
+    let due = st.pending.clone().or_else(|| st.next.clone().filter(|_| time_is_up()).map(|n| n.id));
+    if let Some(id) = due {
+        change_now(ctx, &cfg, &id);
+    }
 }
 
 /// A new map: remember it, start over.

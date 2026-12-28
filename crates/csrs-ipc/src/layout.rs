@@ -77,11 +77,13 @@ impl Instance {
 pub const PERMISSIONS: &str = "permissions.toml";
 pub const CORE_TOML: &str = "core.toml";
 pub const MENU_TOML: &str = "menu.toml";
+/// The game mode to come back to.
+pub const MODES_TOML: &str = "modes.toml";
 pub const COMMAND_OVERRIDES: &str = "command_overrides.toml";
 /// Which plugin gets a command name several have.
 pub const COMMANDS: &str = "commands.toml";
 /// The core's own settings files in `configs/`.
-pub const CORE_CONFIGS: &[&str] = &[CORE_TOML, MENU_TOML, COMMAND_OVERRIDES];
+pub const CORE_CONFIGS: &[&str] = &[CORE_TOML, MENU_TOML, MODES_TOML, COMMAND_OVERRIDES];
 /// A plugin's persistent store, in its data folder.
 pub const STORE: &str = "store.json";
 

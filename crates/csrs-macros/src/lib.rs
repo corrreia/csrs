@@ -523,6 +523,7 @@ struct ActionOpts {
     when: Option<String>,
     close: bool,
     mode: bool,
+    mode_stop: bool,
 }
 
 /// A literal, or a negated number literal (`min = -100`).
@@ -561,6 +562,7 @@ fn parse_action_opts(attr: TokenStream) -> syn::Result<ActionOpts> {
             syn::Meta::Path(p) if p.is_ident("player_only") => o.player_only = true,
             syn::Meta::Path(p) if p.is_ident("close") => o.close = true,
             syn::Meta::Path(p) if p.is_ident("mode") => o.mode = true,
+            syn::Meta::Path(p) if p.is_ident("mode_stop") => o.mode_stop = true,
             syn::Meta::NameValue(nv) => {
                 let key = nv.path.get_ident().map(|i| i.to_string()).unwrap_or_default();
                 let v = expr_lit(&nv.value)?;
@@ -581,7 +583,7 @@ fn parse_action_opts(attr: TokenStream) -> syn::Result<ActionOpts> {
                     _ => return Err(syn::Error::new_spanned(&nv.path, format!("unknown option `{key}`"))),
                 }
             }
-            other => return Err(syn::Error::new_spanned(other, "expected `key = \"value\"`, `danger`, `player_only`, `close` or `mode`")),
+            other => return Err(syn::Error::new_spanned(other, "expected `key = \"value\"`, `danger`, `player_only`, `close`, `mode` or `mode_stop`")),
         }
     }
     Ok(o)
@@ -739,6 +741,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
         (&opts.group, &opts.permission, &opts.image, &opts.confirm, opts.danger, opts.order, opts.player_only);
     let close = opts.close;
     let mode = opts.mode;
+    let mode_stop = opts.mode_stop;
     // `when = "fn"` (fn(&Ctx) -> bool): hidden from the UI and API while it returns false.
     let when = match &opts.when {
         Some(path) => {
@@ -798,6 +801,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
                 player_only: #player_only,
                 close: #close,
                 mode: #mode,
+                mode_stop: #mode_stop,
                 ..::std::default::Default::default()
             };
             #when
@@ -853,7 +857,7 @@ fn expand_action(attr: TokenStream, item: TokenStream, view: bool) -> syn::Resul
 /// (default: the doc comment), `group`, `permission`, `image`, `confirm`,
 /// `danger`, `aliases = "a,b"`, `hidden = "ui,api,chat,console"`, `order`,
 /// `player_only`, `close` (in the UI, close the window after success: teleports,
-/// spawns), `mode` (it starts a game mode: see `csrs::modes`), `when = "fn"` (`fn(&Ctx) -> bool`: shown in the UI/API only
+/// spawns), `mode` (it starts a game mode: see `csrs::modes`), `mode_stop` (it ends it), `when = "fn"` (`fn(&Ctx) -> bool`: shown in the UI/API only
 /// while true, e.g. a feature switched off in config). Parameter options (`#[param(...)]`): `title`, `desc`,
 /// `default`, `choices = "a,b"`, `presets = "a,b"`, `min`, `max`,
 /// `choices_from = "fn"` / `presets_from = "fn"` (`fn(&Ctx) -> Vec<Choice>`,

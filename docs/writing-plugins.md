@@ -783,6 +783,16 @@ tile there. That keeps it small however many plugins are loaded.
   didn't stop), `csrs::modes::active(ctx)` / `active_title(ctx)` tell which
   other mode runs. A `.mode()` tile is left out of the menu while another mode is busy
   (starting would be refused).
+  Two more exports are optional. `mode_check(()) -> String` says why the mode
+  can't start on this map ("" = it can): csrs asks before it stops the running
+  mode, so a server never loses one mode for another that can't start.
+  `mode_maps(()) -> Vec<ModeMap>` lists the maps on the server the mode is for
+  (`csrs::modes::maps(ctx, |map| ..)` builds it): started from the menu on
+  another map, csrs offers these, changes to the one picked and starts the mode
+  there, and rtv's votes offer them while the mode runs
+  (`csrs::modes::running_maps(ctx)`). Mark the action that ends the mode
+  `#[action(mode_stop)]`: it is a tile in the "Game mode" folder while the
+  mode runs.
 - **Commands a mode shares with others.** Several plugins may have the same
   command name (`!r` in kz and surf, `!guns` in deathmatch and retakes): it
   goes to the plugin whose mode is running, otherwise to the
@@ -1000,11 +1010,11 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 
 | Module | For |
 |---|---|
-| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active` / `active_title`; the lifecycle every mode follows: the `active` flag (`is_on`, `set_on`; `turn_on` / `turn_off` in its enter and leave, logging a flag that can't be kept; `require_on` and `player` for its commands), rotating chat tips (`Hints`), `map_started` (a running mode applies its settings again `REAPPLY_DELAY` after the map's own configs, or leaves), for a mode that starts on its maps `map_ready(ctx, delay_secs, "handler")` (the setting's seconds, kept within 0..60) then `on_map(..)` in that handler (start, re-apply, leave or nothing; a new map replaces the pending decision, and a mode someone turned on meanwhile is left as it is), and `unloading_while_on` |
-| `csrs::gamerules` | the running map's game rules (`game_rules`: warmup, freeze time, phases, rounds played, the planted bomb), `in_warmup`, `round_end` reasons and `phase` numbers |
+| `csrs::modes` | one game mode at a time: `mode_active` / `mode_busy` / `mode_stop`, `#[action(mode)]`, `take_over`, `active` / `active_title`; the optional `mode_check` / `mode_maps` exports and `#[action(mode_stop)]`, `maps` (for `mode_maps`), `running_maps` (the running mode's); the lifecycle every mode follows: the `active` flag (`is_on`, `set_on`; `turn_on` / `turn_off` in its enter and leave, logging a flag that can't be kept; `require_on` and `player` for its commands), rotating chat tips (`Hints`), `map_started` (a running mode applies its settings again `REAPPLY_DELAY` after the map's own configs, or leaves), for a mode that starts on its maps `map_ready(ctx, delay_secs, "handler")` (the setting's seconds, kept within 0..60) then `on_map(..)` in that handler (start, re-apply, leave or nothing; a new map replaces the pending decision, and a mode someone turned on meanwhile is left as it is), and `unloading_while_on` |
+| `csrs::gamerules` | the running map's game rules (`game_rules`: warmup, freeze time, phases, rounds played, the planted bomb), `in_warmup`, `endless_round` (deathmatch, surf: no round end will come), `round_end` reasons and `phase` numbers |
 | `csrs::pawns` | a player's body: the player behind a trigger's activator, a live pawn's position, angles and velocity (`Spot`), teleports, ground / noclip / move types, the player a spectator watches |
 | `csrs::fx` | small effects: `fade` (a colour over a player's screen that clears), `shake`, and `text_at`, a text floating in the map that removes itself |
-| `csrs::mapfile` | per-map files admins make in game (`<folder>/<map>.toml`): one writer (the newest save wins, a value that can't be written never replaces the file), and `MapData`: the admins' file over the one the plugin ships, cached and read again when either changes, `reset` back to the shipped one, `bundled_maps` (the maps it ships files for) |
+| `csrs::mapfile` | per-map files admins make in game (`<folder>/<map>.toml`): one writer (the newest save wins, a value that can't be written never replaces the file), and `MapData`: the admins' file over the one the plugin ships, cached and read again when either changes, `reset` back to the shipped one, `bundled_maps` (the maps it ships files for), `has` (either file exists for a map) |
 | `csrs::cfgfile` | a mode's enter / exit `.cfg` files, run through the console (`exec(ctx, "cfg/x.cfg", include_str!(..))`), then the admins' `cfg/x_override.cfg` if there is one (their changes survive plugin updates). `remember` before the first one and `leave` at the end give the server back the values it had, for everything the exit file names; `not_restored` for a test that the exit file sets back everything the enter files change |
 | `csrs::respawn` | modes that bring players back: `respawn` (a dead player on T or CT who has had a pawn), spawn protection by game time (`protect`, `protected`, `unprotect`), `SETTLE`: how long after a spawn event to move and equip the player |
 | `csrs::stats` | kills, deaths, headshots and streaks for a session (`Session` in kv, by `teams::stable_key`, with a leaderboard), `milestone` streaks, and the numbers shown from them computed one way: `hs_percent` (rounded), `kd` / `kd_text` |

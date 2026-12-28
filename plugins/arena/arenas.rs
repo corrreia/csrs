@@ -84,6 +84,11 @@ pub fn custom(ctx: &Ctx, map: &str) -> std::result::Result<SpawnFile, String> {
     spawns::load(&ctx.files(), FOLDER, map)
 }
 
+/// Whether an admin made arenas for `map`.
+pub fn has_custom(ctx: &Ctx, map: &str) -> bool {
+    ctx.files().exists(&csrs::mapfile::file_name(FOLDER, map))
+}
+
 /// Adds a spawn to an arena side of the map's file; returns how many spawns that side has now.
 pub fn add_spawn(ctx: &Ctx, map: &str, arena: u32, team: Team, spot: Spot) -> std::result::Result<usize, String> {
     let mut f = custom(ctx, map)?;

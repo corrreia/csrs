@@ -6,7 +6,8 @@ Players choose the next map.
   of the players connected, bots don't count, at least `min_players`, not in
   the first `delay_secs` of a map), a vote starts between the nominated maps
   and random maps of the pool, with a "don't change" option. The winner loads
-  when the round ends (or at once: `change_on`). If "don't change" wins, or
+  when the round ends (or at once: `change_on`, and always at once in a mode
+  whose round never ends, like deathmatch and surf). If "don't change" wins, or
   nobody votes, `!rtv` waits `retry_secs`. If the next map was already chosen,
   a passed `!rtv` loads it without another vote.
 - **Nominations** (`!nominate [map]`): put a map in the next vote. Without a
@@ -23,6 +24,11 @@ Players choose the next map.
   (`extend_minutes` / `extend_rounds`, `max_extends` times). The winner loads
   when the match ends (the scoreboard, `cs_win_panel_match`), just before the
   game would load its own next map.
+  In a mode whose round never ends, it loads when `mp_timelimit` is up.
+- **Game modes with their own maps** (surf, kz, bhop, retakes, executes,
+  arena): while one runs, the random maps of a vote are that mode's (the
+  pool's first, then others on the server) and the nominate grid shows them
+  first. Any map can still be nominated.
 - **Views**: `!nextmap` (the next map and the nominations) and `!timeleft`.
 - **Menu**: one "Vote for a map" tile in Play. It is lit while a vote waits
   for your vote, or when only `tile_lit_missing` more `!rtv` are needed and
