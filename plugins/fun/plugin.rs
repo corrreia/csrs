@@ -8,17 +8,23 @@
 //!   behind the player and becomes their view (`m_hViewEntity`), as in
 //!   criskkky's SwiftlyS2 ThirdPerson plugin
 //!   (https://github.com/criskkky/sws2-thirdperson, Apache-2.0).
+//! - `!autobhop [on]` (`!bunnyhop`): auto bunny hop for everyone, over whatever
+//!   is being played: only `sv_autobunnyhopping` and `sv_enablebunnyhopping`,
+//!   which get the server's own values back after. Game modes that set them
+//!   themselves (`auto_bhop_skip_modes`) go first ([`auto_bhop_sync`]).
 //! - Admin fun commands, after SourceMod's funcommands: `!beacon`, `!slap`,
 //!   `!freeze`, `!speed`, `!gravity`, `!noclip`, `!god`, each on players.
 //!   `!speed` and `!noclip` are also names of movement modes (bhop's
-//!   speedometer, kz's noclip): while such a mode runs, the core gives the
-//!   name to it, so `!setspeed` and `!setnoclip` always reach these.
+//!   speedometer, kz's noclip), and `!autobhop` is bhop's switch too: while
+//!   such a mode runs, the core gives the name to it, so `!setspeed`,
+//!   `!setnoclip` and `!bunnyhop` always reach these.
 //!
 //! Each player has one [`Effects`] record, what they should have; actions
 //! only edit it. The tick makes the game match it ([`reconcile`]), again and
 //! again, because the game resets some of it (head sizes every frame, speed
 //! after a hit). What the tick changed in the game is kept in [`Applied`], so
 //! it only ever undoes its own changes.
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -39,6 +45,7 @@ permissions! {
     "fun.thirdperson" => { default: op, description: "Third person (it shows around corners)" },
     "fun.thirdperson.others" => { default: op, description: "Put other players in third person (!thirdperson <players>)" },
     "fun.admin" => { default: op, description: "Heads by KD for everyone" },
+    "fun.autobhop" => { default: op, description: "Auto bunny hop for everyone (!autobhop)" },
     "fun.beacon" => { default: op, description: "Beacon on players (!beacon)" },
     "fun.slap" => { default: op, description: "Slap players (!slap)" },
     "fun.freeze" => { default: op, description: "Freeze players (!freeze)" },
@@ -62,6 +69,13 @@ struct Settings {
     kd_heads: bool,
     /// KD heads: how much bigger per 1 of KD above 1 (KD 3 with 0.5 is 2x), and smaller below.
     kd_step: f32,
+    /// Auto bunny hop for everyone from the start (`!autobhop` switches it until the server restarts).
+    auto_bhop: bool,
+    /// Auto bunny hop: jumps may go faster than the game's limit (sv_enablebunnyhopping);
+    /// off, holding jump still hops, at about running speed.
+    auto_bhop_keep_speed: bool,
+    /// Auto bunny hop waits while one of these game modes (plugin names) runs: they set bunny hopping themselves.
+    auto_bhop_skip_modes: Vec<String>,
     /// Third person: how far behind the player the camera is.
     tp_distance: f32,
     /// Third person: how far above the eyes the camera is.
@@ -106,6 +120,9 @@ impl Default for Settings {
             max_scale: 4.0,
             kd_heads: false,
             kd_step: 0.5,
+            auto_bhop: false,
+            auto_bhop_keep_speed: true,
+            auto_bhop_skip_modes: vec!["bhop".into(), "kz".into(), "surf".into()],
             tp_distance: 110.0,
             tp_height: 10.0,
             beacon_radius: 250.0,
@@ -134,9 +151,12 @@ fn settings(ctx: &Ctx) -> Settings {
 /// `player.data()` keys: the player's [`Effects`] and [`Applied`].
 const K_FX: &str = "fx";
 const K_APPLIED: &str = "applied";
-/// `ctx.kv()`: KD heads switched by `!bigheadkd` (else the setting); the
-/// mutator bit set by this plugin; the game rules proxy's handle.
+/// `ctx.kv()`: KD heads switched by `!bigheadkd` (else the setting); auto
+/// bunny hop switched by `!autobhop` (else the setting), and the values its
+/// console variables had before; the mutator bit set by this plugin; the game rules proxy's handle.
 const K_KD: &str = "kd_heads";
+const K_BHOP: &str = "auto_bhop";
+const K_BHOP_BEFORE: &str = "auto_bhop_before";
 const K_MUTATOR: &str = "mutator";
 const K_RULES: &str = "rules";
 /// `CCSGameRules::m_nActiveMutators` bit the game checks before drawing big heads.
@@ -144,6 +164,11 @@ const MUTATOR_BIG_HEAD: i32 = 1;
 const HEAD: &str = "m_flBigHeadScale";
 /// Head sizes are worked out every this many ticks; everything else every tick.
 const HEAD_EVERY: u32 = 16;
+/// Auto bunny hop's console variables are checked every this many ticks (about a second).
+const BHOP_EVERY: u32 = 64;
+/// Hold jump to keep hopping; and jumps may exceed the game's speed limit.
+const AUTO_HOP: &str = "sv_autobunnyhopping";
+const KEEP_SPEED: &str = "sv_enablebunnyhopping";
 static TICKS: AtomicU32 = AtomicU32::new(0);
 /// Each slot's head size (f32 bits), for `#[on_check_transmit]`.
 static WANT: [AtomicU32; 64] = [const { AtomicU32::new(0x3f80_0000) }; 64];
@@ -366,6 +391,28 @@ fn bigheadkd(ctx: &mut Ctx, on: Option<bool>) -> Outcome {
     Outcome::ok(ctx.tr(if on { "kd_on" } else { "kd_off" }, &[("name", &who)]))
 }
 
+/// Hold jump to keep hopping, for everyone (again to stop).
+#[action(group = "funadmin", permission = "fun.autobhop", image = "i-exojump", order = 0, aliases = "bunnyhop")]
+fn autobhop(ctx: &mut Ctx, on: Option<bool>) -> Outcome {
+    let s = settings(ctx);
+    let on = on.unwrap_or(!auto_bhop(ctx, &s));
+    if let Err(e) = ctx.kv().set(K_BHOP, &on) {
+        return Outcome::err(e.message());
+    }
+    auto_bhop_sync(ctx, &s);
+    let mode = bhop_mode(ctx, &s).map(|_| csrs::modes::active_title(ctx).unwrap_or_default());
+    let key = match (on, &mode) {
+        (true, None) => "autobhop_on",
+        (false, None) => "autobhop_off",
+        (true, Some(_)) => "autobhop_on_after",
+        (false, Some(_)) => "autobhop_off_after",
+    };
+    let who = ctx.caller().name();
+    let args = [("name", who.as_str()), ("mode", mode.as_deref().unwrap_or_default())];
+    ctx.announce_except(ctx.caller().player(), key, &args);
+    Outcome::ok(ctx.tr(key, &args))
+}
+
 /// A ring and a beep on players, so everyone finds them (again to stop).
 #[action(group = "funadmin", permission = "fun.beacon", image = "i-broadcast_ring", order = 2)]
 fn beacon(ctx: &mut Ctx, players: Players) -> Outcome {
@@ -461,7 +508,11 @@ fn hub_entries(ctx: &mut Ctx, p: Player) -> Vec<MenuEntry> {
 #[on_tick]
 fn tick(ctx: &mut Ctx) {
     let s = ctx.config_shared::<Settings>();
-    let heads = (TICKS.fetch_add(1, Ordering::Relaxed) % HEAD_EVERY == 0).then(|| kd_heads(ctx, &s));
+    let n = TICKS.fetch_add(1, Ordering::Relaxed);
+    if n % BHOP_EVERY == 0 {
+        auto_bhop_sync(ctx, &s);
+    }
+    let heads = (n % HEAD_EVERY == 0).then(|| kd_heads(ctx, &s));
     let now = ctx.curtime();
     let mut any_head = false;
     for p in ctx.players() {
@@ -485,6 +536,59 @@ fn tick(ctx: &mut Ctx) {
     }
     if heads.is_some() {
         mutator(ctx, any_head);
+    }
+}
+
+fn auto_bhop(ctx: &Ctx, s: &Settings) -> bool {
+    ctx.kv().get::<bool>(K_BHOP).unwrap_or(s.auto_bhop)
+}
+
+/// The running game mode that sets bunny hopping itself, if any.
+fn bhop_mode(ctx: &Ctx, s: &Settings) -> Option<String> {
+    csrs::modes::active(ctx).filter(|k| s.auto_bhop_skip_modes.iter().any(|m| m.eq_ignore_ascii_case(k)))
+}
+
+/// Makes the server's bunny hopping match the switch (idempotent; again and
+/// again, as a new map resets it). While a mode that sets it itself runs
+/// nothing is touched, on or off: when it ends it puts back what it found,
+/// and this goes on from there.
+fn auto_bhop_sync(ctx: &Ctx, s: &Settings) {
+    let on = auto_bhop(ctx, s);
+    let kept = ctx.kv().get::<BTreeMap<String, String>>(K_BHOP_BEFORE);
+    if (!on && kept.is_none()) || bhop_mode(ctx, s).is_some() {
+        return;
+    }
+    let kept = kept.unwrap_or_default();
+    let mut before = kept.clone();
+    let mut set = Vec::new();
+    for (name, want) in [(AUTO_HOP, on), (KEEP_SPEED, on && s.auto_bhop_keep_speed)] {
+        if want {
+            let Some(now) = ctx.convar(name) else { continue };
+            if !ctx.convar_on(name) {
+                set.push((name, "1".to_string()));
+            }
+            before.entry(name.to_string()).or_insert(now);
+        } else if let Some(value) = before.remove(name) {
+            set.push((name, value));
+        }
+    }
+    if before != kept {
+        let saved = if before.is_empty() {
+            ctx.kv().remove(K_BHOP_BEFORE);
+            Ok(())
+        } else {
+            ctx.kv().set(K_BHOP_BEFORE, &before)
+        };
+        if let Err(e) = saved {
+            // Without them it couldn't be undone.
+            warn!("auto bunny hop: the server's values aren't kept: {}", e.message());
+            return;
+        }
+    }
+    for (name, value) in set {
+        // Now, and again after the commands already waiting (a mode that just ended).
+        ctx.set_convar(name, &value);
+        ctx.server_command(format!("{name} {value}"));
     }
 }
 
@@ -670,6 +774,10 @@ fn unload(ctx: &mut Ctx) {
         }
     }
     mutator(ctx, false);
+    let _ = ctx.kv().set(K_BHOP, &false);
+    auto_bhop_sync(ctx, &s);
+    // Loaded again, it starts from the setting.
+    ctx.kv().remove(K_BHOP);
 }
 
 /// The head size a player should have now (1 while dead).
@@ -840,6 +948,101 @@ mod tests {
         assert!(t.action(alice, "bigheadkd", &["false"]).ok);
     }
 
+    fn hops(t: &TestServer) -> (String, String) {
+        (t.convar(AUTO_HOP).unwrap(), t.convar(KEEP_SPEED).unwrap())
+    }
+
+    fn set_hops(t: &TestServer, auto: &str, keep: &str) {
+        t.set_convar(AUTO_HOP, auto);
+        t.set_convar(KEEP_SPEED, keep);
+    }
+
+    fn pair(a: &str, b: &str) -> (String, String) {
+        (a.into(), b.into())
+    }
+
+    fn mode(t: &TestServer, key: &str, on: bool) {
+        t.mock_export(key, csrs::modes::ACTIVE, move |_: ()| on);
+    }
+
+    #[test]
+    fn auto_bhop_gives_back_the_servers_values() {
+        let t = TestServer::start();
+        set_hops(&t, "false", "true");
+        let (alice, bob) = (t.player("Alice"), t.player("Bob"));
+        assert!(!t.action(bob, "autobhop", &[]).ok, "for admins");
+        t.op(alice);
+        assert_eq!(t.chat(alice, "!autobhop"), ["Alice turned on auto bunny hop: hold jump to keep hopping."]);
+        assert!(t.printed_to(bob).iter().any(|l| l.contains("hold jump")), "everyone is told");
+        assert_eq!(hops(&t), pair("1", "true"));
+        // Only bunny hopping changes.
+        assert!(t.server_commands().iter().all(|c| c.starts_with(AUTO_HOP) || c.starts_with(KEEP_SPEED)));
+        // A new map resets it: on again.
+        set_hops(&t, "false", "false");
+        t.advance(2.0);
+        assert_eq!(hops(&t), pair("1", "1"));
+        assert_eq!(t.chat(alice, "!bunnyhop"), ["Alice turned off auto bunny hop."]);
+        assert_eq!(hops(&t), pair("false", "true"), "what the server had");
+        assert_eq!(t.server_commands().last().map(String::as_str), Some("sv_enablebunnyhopping true"));
+        // Off, it is left alone.
+        set_hops(&t, "1", "0");
+        t.advance(2.0);
+        assert_eq!(hops(&t), pair("1", "0"));
+    }
+
+    #[test]
+    fn auto_bhop_settings() {
+        let t = TestServer::start();
+        set_hops(&t, "0", "0");
+        let set = |name: &str, v: &str| t.set_convar(&csrs::manifest::setting_convar(&t.key(), name), v);
+        set("auto_bhop_keep_speed", "0");
+        set("auto_bhop", "1");
+        t.advance(2.0);
+        assert_eq!(hops(&t), pair("1", "0"));
+        set("auto_bhop_keep_speed", "1");
+        t.advance(2.0);
+        assert_eq!(hops(&t), pair("1", "1"));
+        set("auto_bhop", "0");
+        t.advance(2.0);
+        assert_eq!(hops(&t), pair("0", "0"));
+    }
+
+    /// kz, bhop and surf set it themselves, and put back what they found when they end.
+    #[test]
+    fn auto_bhop_waits_for_modes_that_set_it() {
+        let t = TestServer::start();
+        set_hops(&t, "0", "0");
+        let admin = t.player("Admin");
+        t.op(admin);
+        t.action(admin, "autobhop", &[]);
+        // kz starts over it, and keeps its own values.
+        mode(&t, "kz", true);
+        set_hops(&t, "0", "1");
+        t.advance(2.0);
+        assert_eq!(hops(&t), pair("0", "1"));
+        // Switched off meanwhile: not touched until kz ends, then undone.
+        assert_eq!(t.chat(admin, "!autobhop"), ["Admin turned off auto bunny hop. While kz runs, it decides."]);
+        assert_eq!(hops(&t), pair("0", "1"));
+        mode(&t, "kz", false);
+        set_hops(&t, "1", "1");
+        t.advance(2.0);
+        assert_eq!(hops(&t), pair("0", "0"), "the values from before auto bunny hop, not kz's memory of it");
+        // Switched on during a mode: it starts when the mode ends.
+        mode(&t, "bhop", true);
+        set_hops(&t, "1", "1");
+        assert_eq!(t.chat(admin, "!autobhop"), ["Admin turned on auto bunny hop: it starts when bhop ends."]);
+        mode(&t, "bhop", false);
+        set_hops(&t, "0", "0");
+        t.advance(2.0);
+        assert_eq!(hops(&t), pair("1", "1"));
+        // Any other mode runs with it.
+        mode(&t, "deathmatch", true);
+        t.advance(2.0);
+        assert_eq!(hops(&t), pair("1", "1"));
+        assert!(t.action(admin, "autobhop", &["off"]).ok);
+        assert_eq!(hops(&t), pair("0", "0"));
+    }
+
     #[test]
     fn third_person_needs_permission() {
         let t = TestServer::start();
@@ -929,7 +1132,7 @@ mod tests {
     fn translations() {
         let t = TestServer::start();
         let keys = [
-            "players_only", "bad_size", "bad_value", "no_target", "not_others", "none_alive", "head_set", "head_set_kd", "head_set_for", "kd_on", "kd_off", "tp_on", "tp_off", "slapped",
+            "players_only", "bad_size", "bad_value", "no_target", "not_others", "none_alive", "head_set", "head_set_kd", "head_set_for", "kd_on", "kd_off", "autobhop_on", "autobhop_off", "autobhop_on_after", "autobhop_off_after", "tp_on", "tp_off", "slapped",
             "speed_set", "gravity_set", "n_players", "by_admin", "hub_sub", "hub_admin_sub",
         ];
         csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &keys);

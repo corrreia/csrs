@@ -1,7 +1,7 @@
 # Fun
 
-Big heads, a third-person camera, and admin fun commands in the spirit of
-SourceMod's funcommands.
+Big heads, a third-person camera, auto bunny hop for everyone, and admin
+fun commands in the spirit of SourceMod's funcommands.
 
 `<players>` is the usual target: a name, `#slot`, `@all`, `@ct`, `@t`,
 `@bots`, `@humans`, `@alive`, `@dead`, `@me`.
@@ -21,6 +21,7 @@ player's own: they stay through deaths and rounds until changed.
 | Command | Permission | What |
 |---|---|---|
 | `!bigheadkd [on]` | `fun.admin` | Everyone's head follows their scoreboard KD: 1x at KD 1, `kd_step` (0.5) bigger per 1 of KD above, smaller below, between `min_scale` and `max_scale`. |
+| `!autobhop [on]` (`!bunnyhop`) | `fun.autobhop` | Auto bunny hop for everyone: hold jump to keep hopping. Again to stop. See below. |
 | `!beacon <players>` | `fun.beacon` | A ring in the player's team colour that grows around their feet, and a beep every `beacon_interval`, so everyone finds them. Again to stop. |
 | `!slap <players> [damage]` | `fun.slap` | A push in a random direction and upward, a sound, and `damage` (default `slap_damage`, 0). Enough damage kills; god mode takes none. |
 | `!freeze <players>` | `fun.freeze` | They can't move (they can still look and shoot). Again to let go. |
@@ -29,23 +30,35 @@ player's own: they stay through deaths and rounds until changed.
 | `!noclip <players>` (`!setnoclip`) | `fun.noclip` | Fly through walls. Again to stop. |
 | `!god <players>` | `fun.god` | No damage. Again to stop. |
 
-They are in `!menu` under Admin, "Fun commands", and on each player's page
+`!autobhop` goes on top of whatever is being played: no other game mode, no
+other map, and no other setting changes (air acceleration, stamina and rounds
+stay as they are; for a real bhop server there is the `bhop` mode). It stays
+on over rounds and maps until someone turns it off, and then the server gets
+back the values it had. CS2 has no per-player auto bunny hop, so it's for
+everyone. The modes in `auto_bhop_skip_modes` (bhop, kz, surf) set bunny
+hopping themselves, so while one of them runs it decides, and `!autobhop`
+takes effect when it ends.
+
+These commands are in `!menu` under Admin, "Fun commands", and on each player's page
 in the menu's "Players". The toggles switch a group together: on for everyone
-unless they all have it already. These effects end when the player dies and,
-with `round_reset` (on by default), when a round starts.
+unless they all have it already. The effects on players end when the player
+dies and, with `round_reset` (on by default), when a round starts.
 
 `!speed` and `!noclip` are also names of movement modes: bhop's `!speed`
 (the player's speedometer) and kz's `!noclip` (`!nc`). The core gives a name
 several plugins have to the mode that is running, so while bhop or kz runs,
 `!speed` / `!noclip` are theirs; `!setspeed` and `!setnoclip` always reach
-these commands, and so does the menu. Without a running mode, `!speed` is
-this plugin's (bhop players with `speedometer_outside_mode` use `!speedo`).
+these commands, and so does the menu. `!autobhop` is the same: while bhop
+runs it is that mode's own switch, and `!bunnyhop` is always this one.
+Without a running mode, `!speed` is this plugin's (bhop players with `speedometer_outside_mode` use `!speedo`).
 
 ## Settings
 
 In `config.toml` (and `crs_fun_<setting>` in server.cfg): `bighead_scale`,
 `min_scale`, `max_scale`, `kd_heads` (KD heads from the start), `kd_step`,
-`tp_distance`, `tp_height`, `beacon_radius`, `beacon_interval`,
+`auto_bhop` (auto bunny hop from the start), `auto_bhop_keep_speed`,
+`auto_bhop_skip_modes` (a list, in `config.toml` only), `tp_distance`,
+`tp_height`, `beacon_radius`, `beacon_interval`,
 `beacon_segments`, `beacon_width`, `beacon_height`, `beacon_sound`,
 `slap_damage`, `slap_push`, `slap_lift`, `slap_sound`, `min_speed`,
 `max_speed`, `min_gravity`, `max_gravity`, `round_reset`. Sounds are sound
@@ -63,6 +76,9 @@ undoes some of it by itself, and it only ever undoes its own changes.
   Head mutator on while anyone's head isn't 1x.
 - Third person: a `point_camera` behind the player every tick (stopping
   before walls), made their view (`CPlayer_CameraServices::m_hViewEntity`).
+- Auto bunny hop: `sv_autobunnyhopping 1` and, with `auto_bhop_keep_speed`,
+  `sv_enablebunnyhopping 1` (without it the game limits how fast a jump may
+  be), checked about once a second because a new map resets them.
 - Beacon: `beacon_segments` `beam` entities forming a circle, moved with the
   player every tick; the beep is the sound event played from the player.
 - Freeze and noclip: the pawn's move type (`m_MoveType` and
