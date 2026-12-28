@@ -7,7 +7,7 @@ license = "MIT"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]
-capabilities = ["server_commands"]
+capabilities = ["server_commands", "convars"]
 
 [dependencies]
 rmp-serde = "1"

@@ -23,6 +23,7 @@ match_on = "{green}Match mode is on.{default} Type {green}!ready{default} when y
 match_already_on = "Match mode is already on."
 match_other_mode = "{red}{mode} is on.{default} End it first: game modes and matches are separate."
 match_closed = "Match mode is off."
+match_off_unload = "Match mode is off: the match plugin was unloaded."
 ready_no_team = "Join a team (CT or T) before readying up."
 ready_player_ready = "{green}{name}{default} is ready ({green}{ready}/{total}{default})."
 ready_player_unready = "{lightred}{name}{default} is no longer ready."

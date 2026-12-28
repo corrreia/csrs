@@ -6,8 +6,10 @@ Bunny hop mode and movement tools for csrs.
   speed loss, `sv_airaccelerate 150`, no stamina, endless round, teammates not
   solid), then the mode's switches from the settings: auto bunny hopping
   (`sv_autobunnyhopping`), respawn on death (`mp_respawn_on_death_ct/t`) and no
-  fall damage (`sv_falldamage_scale 0`). `cfg/bhop_exit.cfg` undoes it. Both
-  files are yours to edit; built-in copies are used if they are deleted.
+  fall damage (`sv_falldamage_scale 0`). Leaving gives
+  the server back the values it had before, for everything `cfg/bhop_exit.cfg`
+  names. Both files are yours to edit; built-in copies are used if they are
+  deleted.
 - **Speedometer**: horizontal speed, take-off speed of the last jump, best
   speed and the hop streak on the UI kit's status strip, or as centre text
   for players without the kit. On by default; `!speed` turns it on or off per

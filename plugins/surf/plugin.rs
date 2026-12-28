@@ -155,6 +155,7 @@ fn stop_timers(ctx: &Ctx) {
 fn enter(ctx: &Ctx) {
     modes::turn_on(ctx);
     let cfg = config::get(ctx);
+    cfgfile::remember(ctx, &cfg.exit_cfg, BUILTIN_EXIT);
     cfgfile::exec(ctx, &cfg.enter_cfg, BUILTIN_ENTER);
     runs::reset_all(ctx);
     world::with(ctx, |w| {
@@ -175,7 +176,7 @@ fn leave(ctx: &Ctx) -> bool {
     hud::clear_all(ctx);
     runs::reset_all(ctx);
     let cfg = config::get(ctx);
-    cfgfile::exec(ctx, &cfg.exit_cfg, BUILTIN_EXIT);
+    cfgfile::leave(ctx, &cfg.exit_cfg, BUILTIN_EXIT);
     true
 }
 

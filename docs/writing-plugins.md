@@ -261,11 +261,11 @@ and UI too).
 
 | API | Lifetime |
 |---|---|
-| `ctx.kv()` | memory; survives hot reloads, cleared on server restart |
+| `ctx.kv()` | memory; survives hot reloads, cleared when the plugin is unloaded and on server restart |
 | `ctx.store()` | disk (`store.json` in the plugin's data folder: `plugins/<plugin>/data/`, or `data/<plugin>/` for a single file); survives restarts |
 | `Board::new("credits")` | a leaderboard in `ctx.store()` (see below) |
 | `ctx.db()` | SQLite, for history and searches (optional, see below) |
-| `player.data()` | per player; cleared on disconnect |
+| `player.data()` | per player; survives hot reloads, cleared on disconnect and when the plugin is unloaded |
 | `ctx.config::<T>()` | settings: `config.toml` + `crs_<plugin>_<setting>` console variables (see below); `ctx.config_or_default::<T>()` gives the defaults when the file is broken (logged once); `ctx.config_shared::<T>()` is that as an `Arc`, for code that runs every tick |
 | `ctx.files()` | the plugin's own files in its data folder (see below) |
 | `ctx.schedule_in/every(time, "handler", &payload)` | host timers; survive reloads |
@@ -1002,7 +1002,7 @@ a copy. Each module's doc comments are the reference (`cargo doc -p csrs`).
 | `csrs::pawns` | a player's body: the player behind a trigger's activator, a live pawn's position, angles and velocity (`Spot`), teleports, ground / noclip / move types, the player a spectator watches |
 | `csrs::fx` | small effects: `fade` (a colour over a player's screen that clears), `shake`, and `text_at`, a text floating in the map that removes itself |
 | `csrs::mapfile` | per-map files admins make in game (`<folder>/<map>.toml`): one writer (the newest save wins, a value that can't be written never replaces the file), and `MapData`: the admins' file over the one the plugin ships, cached and read again when either changes, `reset` back to the shipped one, `bundled_maps` (the maps it ships files for) |
-| `csrs::cfgfile` | a mode's enter / exit `.cfg` files, run through the console (`exec(ctx, "cfg/x.cfg", include_str!(..))`), then the admins' `cfg/x_override.cfg` if there is one (their changes survive plugin updates); `not_restored` for a test that the exit file sets back everything the enter files change |
+| `csrs::cfgfile` | a mode's enter / exit `.cfg` files, run through the console (`exec(ctx, "cfg/x.cfg", include_str!(..))`), then the admins' `cfg/x_override.cfg` if there is one (their changes survive plugin updates). `remember` before the first one and `leave` at the end give the server back the values it had, for everything the exit file names; `not_restored` for a test that the exit file sets back everything the enter files change |
 | `csrs::respawn` | modes that bring players back: `respawn` (a dead player on T or CT who has had a pawn), spawn protection by game time (`protect`, `protected`, `unprotect`), `SETTLE`: how long after a spawn event to move and equip the player |
 | `csrs::stats` | kills, deaths, headshots and streaks for a session (`Session` in kv, by `teams::stable_key`, with a leaderboard), `milestone` streaks, and the numbers shown from them computed one way: `hs_percent` (rounded), `kd` / `kd_text` |
 | `csrs::weapons` | every CS2 weapon and item (class, item definition, title, category, clip and reserve, side, price), the names people type, giving a whole `Loadout`, ammo refills, per-player weapon `Prefs`, a weapon's UI picture (`picture`); `weapons::alloc` hands out pistol / half (force) / full-buy rounds from a `Table` (a primary and a pistol list per side and round type, sniper rifles per team, armour, grenades, kits) and the players' choices (`default_utility` for those who chose none, `effective_sniper`) |

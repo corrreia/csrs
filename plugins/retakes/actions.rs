@@ -60,6 +60,7 @@ fn enter(ctx: &Ctx) {
     modes::turn_on(ctx);
     state::save(ctx, &Session { lineup: Lineup::start(ctx, &cfg.seating()), ..Default::default() });
     // Ends with mp_restartgame: round_prestart sorts the teams out.
+    cfgfile::remember(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
 }
 
@@ -71,7 +72,7 @@ pub fn stop(ctx: &Ctx) -> bool {
     state::save(ctx, &Session::default());
     // At shutdown the game is going away: don't touch it.
     if !ctx.is_shutdown() {
-        cfgfile::exec(ctx, &settings::get(ctx).exit_cfg, DEFAULT_EXIT);
+        cfgfile::leave(ctx, &settings::get(ctx).exit_cfg, DEFAULT_EXIT);
     }
     true
 }

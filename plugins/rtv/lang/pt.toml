@@ -86,6 +86,7 @@ next_voting = "em votação"
 next_by_vote = "escolhido por votação antes de o mapa acabar"
 next_game = "o ciclo de mapas do servidor"
 change_after_round = "{green}{map}{default} é carregado quando esta ronda acabar."
+change_dropped = "O mapa fica: está a decorrer um jogo."
 extended_time = "O mapa foi prolongado {minutes} minutos."
 extended_rounds = "O mapa foi prolongado {rounds} rondas."
 

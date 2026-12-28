@@ -78,6 +78,7 @@ fn enter(ctx: &Ctx) -> std::result::Result<usize, String> {
     let present: Vec<u64> = round::participants(ctx, true).into_iter().map(stable_key).collect();
     let mut st = round::State { ladder: round::by_rating(ctx, &present), ..Default::default() };
     modes::turn_on(ctx);
+    cfgfile::remember(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     round::plan_next(ctx, &mut st, &cfg);
     round::save(ctx, &st);
@@ -101,7 +102,7 @@ fn leave(ctx: &Ctx) -> bool {
         round::move_to(p, Team::Terrorist);
     }
     let cfg = config::get(ctx);
-    cfgfile::exec(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
+    cfgfile::leave(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     true
 }
 

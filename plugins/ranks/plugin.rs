@@ -71,6 +71,9 @@ fn unload(ctx: &mut Ctx) {
     // Plugin memory goes with the reload: save what changed (the store is ours,
     // so this is fine on shutdown too).
     game::save(ctx);
+    if !ctx.is_reload() && !ctx.is_shutdown() {
+        game::remove_tags(ctx);
+    }
 }
 
 #[on_server_stopping]

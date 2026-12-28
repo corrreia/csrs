@@ -24,6 +24,7 @@ match_on = "{green}O modo de partida está ligado.{default} Escreve {green}!read
 match_already_on = "O modo de partida já está ligado."
 match_other_mode = "{red}{mode} está ativo.{default} Termina-o primeiro: modos de jogo e partidas são coisas separadas."
 match_closed = "O modo de partida está desligado."
+match_off_unload = "O modo de partida está desligado: o plugin foi descarregado."
 ready_no_team = "Entra numa equipa (CT ou T) antes de te marcares como pronto."
 ready_player_ready = "{green}{name}{default} está pronto ({green}{ready}/{total}{default})."
 ready_player_unready = "{lightred}{name}{default} deixou de estar pronto."

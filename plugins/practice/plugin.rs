@@ -79,6 +79,7 @@ fn enter(ctx: &Ctx) -> Result<()> {
     modes::turn_on(ctx);
     ctx.kv().set(util::K_DRYRUN, &false)?;
     let cfg = util::config(ctx);
+    csrs::cfgfile::remember(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     bots::reset(ctx);
     HINTS.start(ctx, cfg.hint_interval_secs)?;
@@ -104,7 +105,7 @@ fn leave(ctx: &Ctx) -> bool {
         extras::clear_noflash(p);
     }
     let cfg = util::config(ctx);
-    csrs::cfgfile::exec(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
+    csrs::cfgfile::leave(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     true
 }
 

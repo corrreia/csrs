@@ -220,8 +220,8 @@ own code:
 - `csrs::guns`: the `!guns` menu, `!gun` and `!awp`, shared with retakes.
 - `csrs::bomb`: the site badge (the game's own localized site text).
 - `csrs::grenades`: the scripted throws and recording a real throw.
-- `csrs::cfgfile`: the enter and exit cfgs (the exit cfg puts back every
-  setting the enter cfg changes).
+- `csrs::cfgfile`: the enter and exit cfgs (leaving gives the server back
+  the values it had before).
 
 ## Grenades from code
 

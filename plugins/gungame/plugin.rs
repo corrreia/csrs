@@ -419,6 +419,39 @@ mod tests {
         assert!(t.run(|ctx| csrs::modes::is_on(ctx)) && !g.ended && g.players.is_empty(), "{g:?}");
     }
 
+    /// GunGame ends (another mode starts) while rtv runs its map vote: the
+    /// vote goes with it, or its winner would load in the middle of that mode.
+    #[test]
+    fn leaving_stops_its_map_vote() {
+        use std::sync::{Arc, Mutex};
+        let t = TestServer::start();
+        let (a, b) = (t.player("Alice"), t.player("Bob"));
+        t.op(a);
+        let tags: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (asked, stopped) = (tags.clone(), tags.clone());
+        t.mock_export("rtv", "start_map_vote", move |r: RtvRequest| {
+            asked.lock().unwrap().push(r.tag);
+            true
+        });
+        t.mock_export("rtv", "cancel_vote", move |tag: String| {
+            stopped.lock().unwrap().push(format!("stop {tag}"));
+            true
+        });
+        assert!(t.action(a, "ggladder", &["short"]).ok);
+        assert!(t.action(a, "gungame", &[]).ok);
+        spawn(&t, a);
+        spawn(&t, b);
+        assert!(t.action(a, "ggsetlevel", &["Alice", "6"]).ok);
+        kill(&t, a, b, "knife");
+        t.advance(9.0);
+        assert!(t.run(|ctx| super::mode_stop(ctx, "Match is starting".into())).unwrap());
+        assert_eq!(*tags.lock().unwrap(), ["gungame", "stop gungame"]);
+        // Nothing to stop: rtv isn't asked.
+        assert!(t.action(a, "gungame", &[]).ok);
+        assert!(t.action(a, "ggstop", &[]).ok);
+        assert_eq!(tags.lock().unwrap().len(), 2);
+    }
+
     /// What rtv answers with (part of its `VoteResult`).
     #[derive(serde::Serialize)]
     struct RtvResult {
@@ -435,6 +468,7 @@ mod tests {
         keep: bool,
         notify_plugin: String,
         notify_export: String,
+        tag: String,
     }
 
     #[test]

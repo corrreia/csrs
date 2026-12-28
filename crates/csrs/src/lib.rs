@@ -911,7 +911,8 @@ impl Kv {
     }
 }
 
-/// Per-player storage (memory; cleared on disconnect).
+/// Per-player storage (memory; survives hot reloads, cleared on
+/// disconnect and when the plugin is unloaded).
 #[derive(Debug, Clone, Copy)]
 pub struct PlayerData {
     slot: i32,
@@ -1135,7 +1136,8 @@ impl<'a> Ctx<'a> {
     }
 
     // --- state ---
-    /// In-memory store: survives hot reloads, cleared on server restart.
+    /// In-memory store: survives hot reloads, cleared when the plugin
+    /// is unloaded and on server restart.
     pub fn kv(&self) -> Kv {
         Kv { scope: SCOPE_MEMORY }
     }

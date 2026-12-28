@@ -132,6 +132,7 @@ pub fn enter(ctx: &Ctx) {
     save(ctx, &Game { number: old.number + 1, ..Game::default() });
     modes::turn_on(ctx);
     let s = config::get(ctx);
+    csrs::cfgfile::remember(ctx, &s.exit_cfg, DEFAULT_EXIT);
     csrs::cfgfile::exec(ctx, &s.enter_cfg, DEFAULT_ENTER);
     apply_teams(ctx, &s);
     ui::draw_all(ctx);
@@ -142,6 +143,7 @@ pub fn leave(ctx: &Ctx) -> bool {
     if !modes::turn_off(ctx) {
         return false;
     }
+    stop_map_vote(ctx);
     let mut g = load(ctx);
     g.ended = false;
     g.players.clear();
@@ -154,7 +156,7 @@ pub fn leave(ctx: &Ctx) -> bool {
     }
     ui::clear_all(ctx);
     let s = config::get(ctx);
-    csrs::cfgfile::exec(ctx, &s.exit_cfg, DEFAULT_EXIT);
+    csrs::cfgfile::leave(ctx, &s.exit_cfg, DEFAULT_EXIT);
     true
 }
 
@@ -369,7 +371,13 @@ struct MapVoteRequest {
     then: String,
     notify_plugin: String,
     notify_export: String,
+    tag: String,
 }
+
+/// The name of this plugin's map vote in rtv: what stops it and no other.
+const VOTE_TAG: &str = "gungame";
+/// `ctx.kv()`: rtv may still be running the map vote this plugin asked for.
+const K_VOTING: &str = "map_vote";
 
 /// The part of rtv's `VoteResult` this plugin reads.
 #[derive(Debug, Default, Deserialize)]
@@ -386,8 +394,22 @@ pub(crate) const MAP_VOTED: &str = "map_voted";
 /// Asks rtv for a map vote (nominations and its pool, "don't change" included;
 /// the winner loads at once). False when rtv isn't loaded or refused (a vote runs).
 fn start_map_vote(ctx: &Ctx) -> bool {
-    let req = MapVoteRequest { keep: true, then: "now".into(), notify_plugin: ctx.key(), notify_export: MAP_VOTED.into(), ..Default::default() };
-    ctx.call::<_, bool>("rtv", "start_map_vote", &req).unwrap_or(false)
+    let req = MapVoteRequest { keep: true, then: "now".into(), notify_plugin: ctx.key(), notify_export: MAP_VOTED.into(), tag: VOTE_TAG.into(), ..Default::default() };
+    let started = ctx.call::<_, bool>("rtv", "start_map_vote", &req).unwrap_or(false);
+    if started && let Err(e) = ctx.kv().set(K_VOTING, &true) {
+        warn!("the map vote won't stop with GunGame: {}", e.message());
+    }
+    started
+}
+
+/// GunGame is over: its map vote too, or the winner would load in the middle
+/// of what comes next.
+fn stop_map_vote(ctx: &Ctx) {
+    if ctx.kv().remove(K_VOTING)
+        && let Err(e) = ctx.call::<_, bool>("rtv", "cancel_vote", &VOTE_TAG.to_string())
+    {
+        info!("rtv's map vote wasn't stopped: {}", e.message());
+    }
 }
 
 #[handler]
@@ -421,6 +443,7 @@ fn vote_over(ctx: &mut Ctx, number: u32) {
 /// change" or no votes), the new game starts now instead of after the wait.
 #[export]
 pub fn map_voted(ctx: &mut Ctx, r: VoteResult) -> Result<bool> {
+    ctx.kv().remove(K_VOTING);
     let g = load(ctx);
     if modes::is_on(ctx) && g.ended && r.winner.as_deref().is_none_or(|w| w.starts_with('@')) {
         new_game(ctx);

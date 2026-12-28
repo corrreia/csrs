@@ -7,7 +7,7 @@ license = "MIT"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]
-capabilities = ["server_commands", "hooks", "events"]
+capabilities = ["server_commands", "convars", "hooks", "events"]
 
 [dependencies]
 serde_json = "1"

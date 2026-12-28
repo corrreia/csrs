@@ -234,9 +234,9 @@ the supervisor sends load { key, lib, source }
 
 | API | Lifetime | Backed by |
 |---|---|---|
-| `ctx.kv()` | survives reloads; lost on restart | host memory |
+| `ctx.kv()` | survives reloads; lost on unload and restart | host memory |
 | `ctx.store()` | survives restarts | journaled JSON file in the plugin's `data/` |
-| `ctx.player(p).data()` | until disconnect | host memory |
+| `ctx.player(p).data()` | until disconnect; lost on unload | host memory |
 | config (`#[derive(csrs::Config)]`) | `config.toml` in the plugin folder + `crs_<plugin>_<setting>` console variables | file |
 | `ctx.schedule_*` | survives reloads | host scheduler, by handler name |
 | `ctx.server()` | per process | the supervisor (start info, restarts, holds) |

@@ -62,6 +62,8 @@ pub struct MapState {
     pub rtv_done: bool,
     /// Load this map when the round ends.
     pub pending: Option<String>,
+    /// `pending` comes from another plugin's or an admin's vote: a match doesn't drop it.
+    pub pending_ext: bool,
     /// A map change is on its way.
     pub changing: bool,
     pub clock: Option<TimerId>,
@@ -112,14 +114,35 @@ const MATCH_RUNNING: [&str; 5] = ["warmup", "knife", "side_choice", "live", "pau
 
 /// True while the match plugin runs a match.
 pub fn match_running(ctx: &Ctx) -> bool {
-    ctx.call::<(), String>("match", "state", &()).is_ok_and(|s| MATCH_RUNNING.contains(&s.as_str()))
+    match_state(ctx).is_some_and(|s| MATCH_RUNNING.contains(&s.as_str()))
+}
+
+fn match_state(ctx: &Ctx) -> Option<String> {
+    ctx.call::<(), String>("match", "state", &()).ok()
+}
+
+/// A match has the map (and `pause_during_match` leaves it to it): what was
+/// voted before it started doesn't load.
+fn match_keeps_map(ctx: &Ctx, cfg: &Settings) -> bool {
+    cfg.pause_during_match && match_running(ctx)
+}
+
+/// Forgets the map an earlier vote chose, for a match that started since.
+fn drop_change(ctx: &Ctx) {
+    edit(ctx, |st| {
+        st.pending = None;
+        st.next = None;
+        st.rtv.clear();
+        st.rtv_done = false;
+    });
+    ctx.announce("change_dropped", &[]);
 }
 
 /// Why the plugin is idle right now (a translation key), if it is.
 pub fn blocked(ctx: &Ctx, cfg: &Settings) -> Option<&'static str> {
     if !cfg.enabled {
         Some("err_disabled")
-    } else if cfg.pause_during_match && match_running(ctx) {
+    } else if match_keeps_map(ctx, cfg) {
         Some("err_match")
     } else {
         None
@@ -376,7 +399,10 @@ pub fn apply_change(ctx: &Ctx, cfg: &Settings, id: &str, mode: &str) {
         change_now(ctx, cfg, id);
         return;
     }
-    edit(ctx, |st| st.pending = Some(id.to_string()));
+    edit(ctx, |st| {
+        st.pending = Some(id.to_string());
+        st.pending_ext = false;
+    });
     let title = next_title(ctx, cfg, id);
     ctx.announce("change_after_round", &[("map", &title)]);
 }
@@ -420,6 +446,11 @@ fn do_changelevel(ctx: &mut Ctx, id: String) {
 fn handle_vote_result(ctx: &mut Ctx, r: VoteResult) {
     let cfg = cfg(ctx);
     let map = r.winner.clone().filter(|w| w != vote::KEEP && w != vote::EXTEND);
+    // Another plugin's or an admin's vote is theirs to stop; rtv's own ones end here.
+    if [TAG_RTV, TAG_END].contains(&r.tag.as_str()) && r.outcome != "cancelled" && match_keeps_map(ctx, &cfg) {
+        drop_change(ctx);
+        return;
+    }
     match r.tag.as_str() {
         TAG_RTV => {
             if r.outcome == "cancelled" {
@@ -474,6 +505,7 @@ fn handle_vote_result(ctx: &mut Ctx, r: VoteResult) {
                 "round_end" => {
                     edit(ctx, |st| st.next = Some(Next { id: id.clone(), title: r.label.clone() }));
                     apply_change(ctx, &cfg, &id, "round_end");
+                    edit(ctx, |st| st.pending_ext = st.pending.is_some());
                 }
                 "map_end" => set_next(ctx, &id, &r.label),
                 _ => {}
@@ -632,9 +664,12 @@ pub fn round_ended(ctx: &Ctx) {
     let cfg = cfg(ctx);
     let pending = edit(ctx, |st| {
         st.rounds += 1;
-        st.pending.clone()
+        st.pending.clone().map(|id| (id, st.pending_ext))
     });
-    if let Some(id) = pending {
+    let Some((id, theirs)) = pending else { return };
+    if !theirs && match_keeps_map(ctx, &cfg) {
+        drop_change(ctx);
+    } else {
         change_now(ctx, &cfg, &id);
     }
 }
@@ -646,7 +681,9 @@ pub fn match_ended(ctx: &Ctx) {
         st.match_over = true;
         st.clone()
     });
-    if st.changing || blocked(ctx, &cfg).is_some() {
+    // A match that just ended ("ended") still has the map: a series goes on to its own.
+    let match_over = cfg.pause_during_match && match_state(ctx).is_some_and(|s| s == "ended");
+    if st.changing || match_over || blocked(ctx, &cfg).is_some() {
         return;
     }
     let Some(next) = st.next.clone().map(|n| n.id).or(st.pending.clone()) else { return };

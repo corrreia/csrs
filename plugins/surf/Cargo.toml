@@ -9,7 +9,7 @@ license = "MIT"
 # server_commands: the mode's cfg files; hooks: trigger outputs;
 # events: `surf.record` for extensions.
 [package.metadata.csrs]
-capabilities = ["server_commands", "hooks", "events"]
+capabilities = ["server_commands", "convars", "hooks", "events"]
 
 [dependencies]
 serde_json = "1"

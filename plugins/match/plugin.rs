@@ -11,7 +11,7 @@
 //! ready-up panel appear, can a veto start, and does the warmup cfg run (also
 //! after a map change, with every game mode's settings: `csrs::modes`). It
 //! goes off when the match (or the series) is over, or with `!endmatch`, and
-//! `cfg/match_exit.cfg` sets back what the match's cfg files changed.
+//! the server gets back the settings it had before the match's cfg files.
 //!
 //! All state lives in the host's memory store (`ctx.kv()`), match history in
 //! the persistent store, so hot reloads never lose a running match. A running
@@ -308,8 +308,8 @@ fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
 }
 
 /// Match mode on or off (see `MatchState::open`). Turned on in warmup, the
-/// warmup settings start; turned off, `cfg/match_exit.cfg` sets back what the
-/// match's cfg files changed.
+/// warmup settings start; turned off, the server gets back the settings it
+/// had ([`game::leave_cfgs`]).
 pub(crate) fn set_match_open(ctx: &Ctx, open: bool) {
     let mut s = load_state(ctx);
     if s.open == open {
@@ -325,7 +325,7 @@ pub(crate) fn set_match_open(ctx: &Ctx, open: bool) {
         return;
     }
     if !open {
-        game::exec_cfg(ctx, "match_exit");
+        game::leave_cfgs(ctx);
     } else if s.phase == Phase::Warmup {
         apply_warmup_names(ctx, &s, &config(ctx));
         enter_warmup_cfg(ctx);
@@ -338,10 +338,12 @@ pub(crate) fn other_mode_blocks(ctx: &Ctx) -> Option<Outcome> {
     modes::active_title(ctx).map(|mode| fail(ctx, "match_other_mode", &[("mode", &mode)]))
 }
 
-/// The series is kept on disk, match mode in memory: after a restart or a hot
-/// reload they can disagree. A series that was being set up or vetoed without
-/// match mode is stale and dropped; one that is being played turns it on.
-fn sync_series(ctx: &Ctx) {
+/// The series is kept on disk, match mode in memory: they can disagree. A
+/// series that was being set up or vetoed without match mode is stale and
+/// dropped. One that is being played turns it on when the plugin starts
+/// (`starting`: after a restart), unless another mode is running; later on,
+/// match mode is off because an admin ended it.
+fn sync_series(ctx: &Ctx, starting: bool) {
     let ser = veto::load(ctx);
     let open = load_state(ctx).open;
     match ser.stage {
@@ -350,7 +352,7 @@ fn sync_series(ctx: &Ctx) {
             // Also closes a veto board someone still has open.
             veto::cancel(ctx);
         }
-        series::Stage::Playing if !open => set_match_open(ctx, true),
+        series::Stage::Playing if !open && starting && modes::active(ctx).is_none() => set_match_open(ctx, true),
         _ => {}
     }
 }
@@ -596,8 +598,20 @@ fn reset_to_warmup(ctx: &Ctx, keep_names: bool) {
     if s.open {
         enter_warmup_cfg(ctx);
     } else {
-        game::exec_cfg(ctx, "match_exit");
+        game::leave_cfgs(ctx);
     }
+}
+
+/// Ends match mode now, whatever it is doing (the caller says so).
+fn end_match_mode(ctx: &Ctx) {
+    if load_state(ctx).phase != Phase::Warmup {
+        reset_to_warmup(ctx, false);
+    } else if matches!(veto::load(ctx).stage, series::Stage::Setup | series::Stage::Veto) {
+        // Still readying up: a series that hasn't started goes with it.
+        veto::cancel(ctx);
+    }
+    // Over even in the middle of a series.
+    set_match_open(ctx, false);
 }
 
 /// The countdown before knife or live starts (`mp_restartgame`).
@@ -785,7 +799,8 @@ fn choose_side(ctx: &Ctx, switch: bool) {
 #[on_load]
 fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
     let c = config(ctx);
-    if ctx.kv().get::<MatchState>(STATE_KEY).is_none() {
+    let starting = ctx.kv().get::<MatchState>(STATE_KEY).is_none();
+    if starting {
         // A match that was running when the server crashed or hung comes back.
         let start = ctx.server().start();
         let crashed = matches!(start.reason, StartReason::Crash { .. } | StartReason::Hang { .. });
@@ -803,12 +818,24 @@ fn on_plugin_load(ctx: &mut Ctx) -> Result<()> {
             ctx.schedule_in_map(RECOVER_DELAY, "recover_match", &())?;
         }
     }
-    sync_series(ctx);
+    sync_series(ctx, starting);
     let every = Duration::from_secs(u64::from(c.reminder_interval_secs.max(5)));
     ctx.keep_timer(REMINDER_KEY, ctx.schedule_every(every, "reminder", &()))?;
     ctx.keep_timer(INFO_TICK_KEY, ctx.schedule_every(Duration::from_secs(2), "info_tick", &()))?;
     info!("match plugin loaded (state: {})", load_state(ctx).export_name());
     Ok(())
+}
+
+/// The plugin goes away (not a reload) in match mode: ended as with
+/// `!endmatch`, so the server isn't left in it. A series stays on disk and
+/// goes on when the plugin is loaded again.
+#[on_unload]
+fn unloading(ctx: &mut Ctx) {
+    if modes::unloading_while_on(ctx) {
+        end_match_mode(ctx);
+        announce(ctx, "match_off_unload", &[]);
+        show_info(ctx);
+    }
 }
 
 /// How long after a map starts a crashed match is recovered: a while after
@@ -839,7 +866,7 @@ fn map_started(ctx: &mut Ctx) {
     } else {
         save_state(ctx, &s);
     }
-    sync_series(ctx);
+    sync_series(ctx, false);
     // Match mode on: the warmup settings again, after the map's own configs
     // (with every other game mode's, `csrs::modes`).
     if let Err(e) = modes::map_started(ctx, true, "enter_warmup") {
@@ -1251,8 +1278,9 @@ fn state(ctx: &mut Ctx, _req: ()) -> Result<String> {
 /// Game modes (`csrs::modes`): is match mode on (readying up, a veto or a match)?
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
+    // Not the series: one that an admin ended midway stays on disk.
     let s = load_state(ctx);
-    Ok(s.open || s.phase != Phase::Warmup || veto::load(ctx).stage != series::Stage::Off)
+    Ok(s.open || s.phase != Phase::Warmup)
 }
 
 /// Game modes (`csrs::modes`): a match being played, or a veto, can't be interrupted.
@@ -1335,6 +1363,56 @@ mod tests {
         t.advance(1.0);
         assert!(t.server_commands()[before..].iter().any(|c| c == "mp_warmup_start"));
         assert!(t.run(|ctx| modes::is_on(ctx)));
+    }
+
+    /// A series on its first map with match mode ended by an admin.
+    fn series_left_midway(t: &TestServer) {
+        let ser = series::Series { stage: series::Stage::Playing, ..series::Series::default() };
+        t.run(|ctx| veto::save(ctx, &ser));
+        assert!(t.console_action("matchmode", &[]).ok);
+        assert!(t.console_action("start", &["force"]).ok);
+        assert!(t.console_action("endmatch", &[]).ok);
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
+    }
+
+    /// Match mode ended in the middle of a series is off for the other
+    /// plugins too, and a map change doesn't bring it back over their mode.
+    #[test]
+    fn a_series_left_midway_leaves_the_server_alone() {
+        let t = TestServer::start();
+        series_left_midway(&t);
+        assert!(!t.run(|ctx| mode_active(ctx, ()).unwrap()), "no other mode has to end it");
+        t.mock_export("deathmatch", "mode_active", |_: ()| true);
+        let before = t.server_commands().len();
+        t.change_map("de_nuke");
+        t.advance(modes::REAPPLY_DELAY.as_secs_f32() + 1.0);
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
+        assert!(!t.server_commands()[before..].iter().any(|c| c == "mp_warmup_start"), "{:?}", &t.server_commands()[before..]);
+    }
+
+    /// The plugin goes away during a match: the match ends as with `!endmatch`
+    /// and the server isn't left in it.
+    #[test]
+    fn unloading_ends_the_match() {
+        let t = TestServer::start();
+        let p = t.player("Ana");
+        t.spawn(p, Side::Ct);
+        p.set_clan_tag("mine");
+        assert!(t.console_action("matchmode", &[]).ok);
+        t.advance(3.0);
+        assert_ne!(p.clan_tag(), "mine", "the ready-up tags");
+        t.run(|ctx| unloading(ctx));
+        assert_eq!(p.clan_tag(), "mine");
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
+
+        assert!(t.console_action("matchmode", &[]).ok);
+        assert!(t.console_action("start", &[]).ok);
+        let before = t.server_commands().len();
+        t.run(|ctx| unloading(ctx));
+        t.tick();
+        assert!(!t.run(|ctx| modes::is_on(ctx)));
+        assert!(t.holds().is_empty());
+        assert!(t.server_commands()[before..].iter().any(|c| c == "mp_warmup_pausetimer 0"), "{:?}", &t.server_commands()[before..]);
     }
 
     /// A running match holds planned restarts and is kept for a crash; both

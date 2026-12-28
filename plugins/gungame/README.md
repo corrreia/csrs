@@ -56,9 +56,9 @@ GunGame follows the csrs game-mode convention (`csrs::modes`):
   - `mode_stop(reason) -> bool`
   - `map_voted(VoteResult) -> bool`: rtv's answer to the map vote.
 - `cfg/gungame.cfg` is run when GunGame starts and `cfg/gungame_exit.cfg`
-  when it stops; the exit cfg sets back everything the enter cfg changes, to
-  the competitive values every bundled mode's exit file uses. Change it to
-  match your server's normal settings.
+  when it stops: everything the exit cfg names goes back to the value the
+  server had before GunGame. For values you always want afterwards, write
+  `cfg/gungame_exit_override.cfg`.
 
 ## Commands (actions)
 

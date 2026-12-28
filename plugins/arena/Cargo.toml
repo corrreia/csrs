@@ -7,7 +7,7 @@ license = "MIT"
 
 # What the plugin may do and which plugins it works with (see csrs_abi::manifest).
 [package.metadata.csrs]
-capabilities = ["server_commands", "client_commands", "events"]  # client_commands: weapons::give selects the gun in hand
+capabilities = ["server_commands", "convars", "client_commands", "events"]  # client_commands: weapons::give selects the gun in hand
 
 [package.metadata.csrs.dependencies]
 ranks = "*"  # the ladder ratings and win/loss records (scope "arena")
