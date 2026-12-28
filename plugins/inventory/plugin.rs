@@ -1,5 +1,6 @@
 //! inventory — skins, knives, gloves, agents, music kits, pins, pets and StatTrak from
-//! inventory.cstrike.app. A csrs port of Ian Lucas's Inventory Simulator (MIT).
+//! our inventory site (corrreia/cs2-inventory-simulator-workers). A csrs port of Ian
+//! Lucas's Inventory Simulator (MIT).
 //!
 //! Players pick their loadout on the website; the plugin fetches it when they
 //! join (`!ws` refreshes) and makes the game hand out those items. `!skins`
@@ -24,7 +25,7 @@ use model::{Equipped, TEAM_CT, TEAM_T};
 use natives::{FALLBACK_TEAM, FIRST_ITEM_ID, GIVEN_PETS, INVENTORIES};
 use picks::{Place, WEBSITE};
 
-plugin! { name: "Inventory", author: "csrs (port of Inventory Simulator by Ian Lucas)", description: "Skins from inventory.cstrike.app", chat_prefix: "{lime}[Inventory]{default}" }
+plugin! { name: "Inventory", author: "csrs (port of Inventory Simulator by Ian Lucas)", description: "Skins from the inventory website", chat_prefix: "{lime}[Inventory]{default}" }
 
 permissions! {
     "inventory.ws" => { default: true, description: "Refresh your inventory with !ws" },
@@ -66,7 +67,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            url: "https://inventory.cstrike.app".into(),
+            url: "https://cs2-inventory-simulator.correia.workers.dev".into(),
             ws_enabled: true,
             ws_cooldown: 30,
             skins_enabled: true,
@@ -1072,7 +1073,7 @@ mod tests {
         let p = t.player("Player");
         let view = || t.action(p, "loadout", &[]).view.expect("a view");
         let v = view();
-        assert!(v.text.contains("inventory.cstrike.app"), "{}", v.text);
+        assert!(v.text.contains("cs2-inventory-simulator.correia.workers.dev"), "{}", v.text);
         assert_eq!((v.rows.len(), v.rows[0].title.as_str()), (1, "Not loaded yet"));
         assert!(v.rows[0].sub.contains("!ws") && v.rows[0].links[0].action == "ws");
 
