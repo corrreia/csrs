@@ -4,12 +4,14 @@
 //!
 //! Players pick their loadout on the website; the plugin fetches it when they
 //! join (`!ws` refreshes) and makes the game hand out those items. `!skins`
-//! picks skins in game, on top of the website's (`picks.rs`).
+//! picks skins in game, on top of the website's (`picks.rs`); with a key, those
+//! and the StatTrak kills are saved on the website (`site.rs`).
 
 mod model;
 mod names;
 mod natives;
 mod picks;
+mod site;
 mod skins;
 
 use std::collections::HashMap;
@@ -38,6 +40,10 @@ permissions! {
 struct Config {
     /// Inventory Simulator service.
     url: String,
+    /// This server's key for the service: what players pick with !skins and their
+    /// StatTrak kills are saved there. Empty: they stay on this server.
+    #[config(secret)]
+    api_key: String,
     /// Let players refresh with !ws.
     ws_enabled: bool,
     /// Seconds between !ws uses per player.
@@ -68,6 +74,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             url: "https://cs2-inventory-simulator.correia.workers.dev".into(),
+            api_key: String::new(),
             ws_enabled: true,
             ws_cooldown: 30,
             skins_enabled: true,
@@ -135,9 +142,10 @@ fn fetch(ctx: &Ctx, player: Player, manual: bool) {
     }
     let poster = ctx.poster();
     let url = equipped_url(&config(ctx).url, steamid);
+    let answers = site::answers();
     ctx.spawn(move || {
         let _ = match get_text(&agent(), &url) {
-            Ok(body) => poster.post("inventory_fetched", &(player.slot, steamid, body, manual)),
+            Ok(body) => poster.post("inventory_fetched", &(player.slot, steamid, body, manual, answers)),
             Err(e) => poster.post("inventory_failed", &(player.slot, steamid, e, manual)),
         };
     });
@@ -163,6 +171,7 @@ fn load(ctx: &mut Ctx) -> Result<()> {
     *WEBSITE.lock().unwrap_or_else(|p| p.into_inner()) = Some(website);
     *INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()) = Some(saved);
     *GIVEN_PETS.lock().unwrap_or_else(|p| p.into_inner()) = Some(ctx.kv().get(KV_GIVEN_PETS).unwrap_or_default());
+    site::load(ctx)?;
     natives::init(ctx)?;
     // Players already on the server (plugin loaded or reloaded mid-game).
     for p in ctx.players().filter(|p| !p.is_bot()) {
@@ -181,12 +190,14 @@ fn load(ctx: &mut Ctx) -> Result<()> {
 fn settings_changed(ctx: &mut Ctx) -> Result<()> {
     let cfg = config(ctx);
     FALLBACK_TEAM.store(cfg.fallback_team, Ordering::Relaxed);
+    site::settings_changed(ctx)?;
     schedule_polling(ctx, &cfg)
 }
 
 #[on_unload]
 fn unload(ctx: &mut Ctx) -> Result<()> {
     natives::shutdown();
+    site::unload(ctx)?;
     save_inventories(ctx)
 }
 
@@ -203,6 +214,8 @@ fn connected(ctx: &mut Ctx, player: Player) -> Result<()> {
 fn disconnected(ctx: &mut Ctx, player: Player) -> Result<()> {
     let steamid = player.steamid();
     if steamid != 0 {
+        site::save(ctx, steamid, player.name());
+        site::save_kills(ctx);
         for map in [&INVENTORIES, &WEBSITE] {
             map.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).remove(&steamid);
         }
@@ -212,8 +225,16 @@ fn disconnected(ctx: &mut Ctx, player: Player) -> Result<()> {
 }
 
 #[handler]
-fn inventory_fetched(ctx: &mut Ctx, data: (i32, u64, String, bool)) -> Result<()> {
-    let (slot, steamid, body, manual) = data;
+fn inventory_fetched(ctx: &mut Ctx, data: (i32, u64, String, bool, u64)) -> Result<()> {
+    let (slot, steamid, body, manual, answers) = data;
+    let player = Player::from_slot(slot);
+    if answers != site::answers() {
+        // Asked before a skin was saved: it may not have it.
+        if player.is_connected() && player.steamid() == steamid {
+            fetch(ctx, player, manual);
+        }
+        return Ok(());
+    }
     let equipped: Equipped = match serde_json::from_str(&body) {
         Ok(e) => e,
         Err(e) => {
@@ -223,7 +244,6 @@ fn inventory_fetched(ctx: &mut Ctx, data: (i32, u64, String, bool)) -> Result<()
     };
     let (equipped, old) = picks::website_says(ctx, steamid, equipped)?;
     save_inventories(ctx)?;
-    let player = Player::from_slot(slot);
     if player.is_connected() && player.steamid() == steamid {
         player.data().set("inv_hash", &body_hash(&body))?;
         changed(ctx, player, &equipped, old.as_ref(), manual)?;
@@ -265,18 +285,20 @@ fn poll_inventories(ctx: &mut Ctx) {
             if csrs::shutting_down() {
                 return;
             }
+            let answers = site::answers();
             if let Ok(body) = get_text(&agent, &equipped_url(&service, steamid)) {
-                let _ = poster.post("inventory_polled", &(slot, steamid, body));
+                let _ = poster.post("inventory_polled", &(slot, steamid, body, answers));
             }
         }
     });
 }
 
 #[handler]
-fn inventory_polled(ctx: &mut Ctx, data: (i32, u64, String)) -> Result<()> {
-    let (slot, steamid, body) = data;
+fn inventory_polled(ctx: &mut Ctx, data: (i32, u64, String, u64)) -> Result<()> {
+    let (slot, steamid, body, answers) = data;
     let player = Player::from_slot(slot);
-    if !player.is_connected() || player.steamid() != steamid {
+    // An answer from before a skin was saved may not have it: the next one will.
+    if !player.is_connected() || player.steamid() != steamid || answers != site::answers() {
         return Ok(());
     }
     let hash = body_hash(&body);
@@ -287,8 +309,10 @@ fn inventory_polled(ctx: &mut Ctx, data: (i32, u64, String)) -> Result<()> {
     let (equipped, old) = picks::website_says(ctx, steamid, equipped)?;
     player.data().set("inv_hash", &hash)?;
     save_inventories(ctx)?;
-    changed(ctx, player, &equipped, old.as_ref(), old.is_some())?;
-    if old.is_some() {
+    // Kills saved from here come back too: nothing to hand out or tell for those.
+    let visible = old.as_ref().is_some_and(|o| !o.same_look(&equipped));
+    changed(ctx, player, &equipped, old.as_ref(), visible)?;
+    if visible {
         if csrs::ui::enabled(player) {
             skins_toast(ctx, player);
         } else {
@@ -317,7 +341,7 @@ fn skins_toast(ctx: &Ctx, player: Player) {
 fn same(a: Option<&model::Item>, b: Option<&model::Item>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(x), Some(y)) => x.hash.is_some() && x.hash == y.hash,
+        (Some(x), Some(y)) => x.same_look(y),
         _ => false,
     }
 }
@@ -983,7 +1007,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wear_", "skins_", "wscheck_"]);
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wear_", "skins_", "wscheck_", "save_"]);
     }
 
     /// Settings changed while running apply at once: the refresh timer follows `refresh_interval`.
@@ -1110,7 +1134,7 @@ mod tests {
         let p = t.player("Player");
         let refreshed = |t: &TestServer| {
             t.take_printed();
-            t.run(|ctx| super::inventory_fetched(ctx, (p.slot, p.steamid(), "{}".to_string(), true))).unwrap();
+            t.run(|ctx| super::inventory_fetched(ctx, (p.slot, p.steamid(), "{}".to_string(), true, super::site::answers()))).unwrap();
             t.printed_to(p).join("\n")
         };
         assert!(refreshed(&t).contains("were applied"), "{}", refreshed(&t));

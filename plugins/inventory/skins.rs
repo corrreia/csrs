@@ -12,6 +12,7 @@ use crate::model::{Equipped, Item, TEAM_CT, TEAM_T};
 use crate::names::{self, SKINS, Skin, WEARS};
 use crate::natives::INVENTORIES;
 use crate::picks::{self, Place};
+use crate::site;
 
 /// Tiles on one page.
 const TILES: usize = 8;
@@ -110,8 +111,8 @@ pub enum Click {
     Team(Option<u8>),
     /// A weapon and a finish.
     Pick(u16, i32),
-    /// Back to what the website has.
-    Website,
+    /// Back to what the website has, or to the default look if picks are saved there.
+    Reset,
 }
 
 impl SkinsScreen {
@@ -153,18 +154,31 @@ impl SkinsScreen {
     }
 
     fn pick(&self, ctx: &Ctx, p: Player, def: u16, item: Option<&Item>) {
-        let result = picks::set(ctx, p.steamid(), &self.teams(def), place_of(def), item).and_then(|(now, old)| crate::changed(ctx, p, &now, old.as_ref(), true));
+        let result = picks::set(ctx, p.steamid(), &self.teams(def), place_of(def), def, item)
+            .and_then(|(now, old)| crate::changed(ctx, p, &now, old.as_ref(), true))
+            .and_then(|_| site::save_soon(ctx, p));
         if let Err(e) = result {
             warn!("skins: {}", e.message());
         }
+    }
+
+    /// What the player has on there, if nothing was added to it (a pick, or as good as one).
+    fn on(&self, p: Player, teams: &[u8], place: Place) -> Option<Item> {
+        let all = INVENTORIES.lock().unwrap_or_else(|x| x.into_inner());
+        let mine = all.as_ref()?.get(&p.steamid())?;
+        let item = teams.iter().find_map(|team| mine.at(*team, place))?;
+        let added = item.nametag.as_ref().is_some_and(|n| !n.is_empty()) || item.stickers.as_ref().is_some_and(|s| !s.is_empty()) || item.keychains.as_ref().is_some_and(|k| !k.is_empty());
+        (!added && !item.souvenir.unwrap_or(false)).then(|| item.clone())
     }
 
     /// The wear or StatTrak changed: so does the skin already picked for the weapon on screen.
     fn repick(&self, ctx: &Ctx, p: Player) {
         let Some(def) = self.weapon else { return };
         let (teams, place) = (self.teams(def), place_of(def));
-        let picked = picks::of(ctx, p.steamid()).into_iter().find(|x| x.place == place && teams.contains(&x.team) && x.item.def == Some(def));
-        if let Some(skin) = picked.and_then(|x| SKINS.iter().find(|s| s.def == def && Some(s.paint) == x.item.paint)) {
+        let picked = picks::of(ctx, p.steamid()).into_iter().find(|x| x.place == place && teams.contains(&x.team)).and_then(|x| x.item);
+        // Saved since: it is the website's item now.
+        let picked = picked.or_else(|| site::linked(ctx).then(|| self.on(p, &teams, place)).flatten()).filter(|i| i.def == Some(def));
+        if let Some(skin) = picked.and_then(|i| SKINS.iter().find(|s| s.def == def && Some(s.paint) == i.paint)) {
             self.pick(ctx, p, def, Some(&self.item(skin)));
         }
     }
@@ -185,7 +199,7 @@ impl SkinsScreen {
         w.paged(page, pages, |n| Self::act(Click::Page(n)))
     }
 
-    fn skins_page(&mut self, mut w: Window, t: &dyn Fn(&str) -> String, mine: &Equipped, picked: bool) -> Window {
+    fn skins_page(&mut self, mut w: Window, t: &dyn Fn(&str) -> String, mine: &Equipped, reset: Option<&str>) -> Window {
         w = w.back(Self::act(Click::Back));
         if self.weapon.is_none_or(|def| sides_of(def).len() > 1) {
             for (label, team) in [(t("skins_both"), None), ("T".to_string(), Some(TEAM_T)), ("CT".to_string(), Some(TEAM_CT))] {
@@ -217,8 +231,8 @@ impl SkinsScreen {
         if !self.search.is_empty() {
             cells.push(Cell::new(t("skins_clear")).on_click(Self::act(Click::ClearSearch)));
         }
-        if picked {
-            cells.push(Cell::new(t("skins_website")).on_click(Self::act(Click::Website)));
+        if let Some(key) = reset {
+            cells.push(Cell::new(t(key)).on_click(Self::act(Click::Reset)));
         }
         if !cells.is_empty() {
             w = w.grid("", cells);
@@ -251,11 +265,14 @@ impl Screen for SkinsScreen {
         if self.weapon.is_none() && self.search.is_empty() {
             return self.weapons_page(w, &t, &mine);
         }
-        let picked = self.weapon.is_some_and(|def| {
-            let teams = self.teams(def);
-            picks::of(ctx, p.steamid()).iter().any(|x| x.place == place_of(def) && teams.contains(&x.team))
+        let reset = self.weapon.and_then(|def| {
+            let (teams, place) = (self.teams(def), place_of(def));
+            if site::linked(ctx) {
+                return teams.iter().any(|team| mine.at(*team, place).is_some_and(|i| i.def == Some(def))).then_some("skins_default");
+            }
+            picks::of(ctx, p.steamid()).iter().any(|x| x.place == place && teams.contains(&x.team)).then_some("skins_website")
         });
-        self.skins_page(w, &t, &mine, picked)
+        self.skins_page(w, &t, &mine, reset)
     }
 
     fn click(&mut self, ctx: &mut Ctx, p: Player, click: Click) -> Next {
@@ -286,7 +303,7 @@ impl Screen for SkinsScreen {
                     self.pick(ctx, p, def, Some(&self.item(skin)));
                 }
             }
-            Click::Website => {
+            Click::Reset => {
                 if let Some(def) = self.weapon {
                     self.pick(ctx, p, def, None);
                 }
@@ -327,7 +344,7 @@ mod tests {
     }
 
     fn website(t: &TestServer, p: Player, json: &str) {
-        t.run(|ctx| crate::inventory_fetched(ctx, (p.slot, p.steamid(), json.to_string(), true))).unwrap();
+        t.run(|ctx| crate::inventory_fetched(ctx, (p.slot, p.steamid(), json.to_string(), true, crate::site::answers()))).unwrap();
     }
 
     fn paint(p: Player, team: u8, def: u16) -> Option<i32> {
