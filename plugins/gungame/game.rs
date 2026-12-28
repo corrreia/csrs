@@ -132,6 +132,7 @@ pub fn enter(ctx: &Ctx) {
     save(ctx, &Game { number: old.number + 1, ..Game::default() });
     modes::turn_on(ctx);
     let s = config::get(ctx);
+    csrs::cfgfile::remember(ctx, &s.exit_cfg, DEFAULT_EXIT);
     csrs::cfgfile::exec(ctx, &s.enter_cfg, DEFAULT_ENTER);
     apply_teams(ctx, &s);
     ui::draw_all(ctx);
@@ -154,7 +155,7 @@ pub fn leave(ctx: &Ctx) -> bool {
     }
     ui::clear_all(ctx);
     let s = config::get(ctx);
-    csrs::cfgfile::exec(ctx, &s.exit_cfg, DEFAULT_EXIT);
+    csrs::cfgfile::leave(ctx, &s.exit_cfg, DEFAULT_EXIT);
     true
 }
 

@@ -11,18 +11,28 @@ use csrs::Side;
 use crate::Config;
 use crate::logic;
 
-/// Runs `cfg/<name>.cfg` (`warmup`, `knife`, `live`, `live_wingman`,
-/// `match_exit`) from the plugin folder, the built-in copy if it was deleted,
-/// then the admins' `cfg/<name>_override.cfg` (`csrs::cfgfile`).
+const EXIT_CFG: &str = "cfg/match_exit.cfg";
+const DEFAULT_EXIT: &str = include_str!("cfg/match_exit.cfg");
+
+/// Match mode is over: the server gets back the values it had before the
+/// match's cfg files, and `cfg/match_exit.cfg`'s other commands run.
+pub fn leave_cfgs(ctx: &Ctx) {
+    csrs::cfgfile::leave(ctx, EXIT_CFG, DEFAULT_EXIT);
+}
+
+/// Runs `cfg/<name>.cfg` (`warmup`, `knife`, `live` or `live_wingman`) from the
+/// plugin folder, the built-in copy if it was deleted, then the admins'
+/// `cfg/<name>_override.cfg` (`csrs::cfgfile`).
+/// The first one remembers the server's values for [`leave_cfgs`].
 pub fn exec_cfg(ctx: &Ctx, name: &str) -> usize {
     let builtin = match name {
         "warmup" => include_str!("cfg/warmup.cfg"),
         "knife" => include_str!("cfg/knife.cfg"),
         "live" => include_str!("cfg/live.cfg"),
         "live_wingman" => include_str!("cfg/live_wingman.cfg"),
-        "match_exit" => include_str!("cfg/match_exit.cfg"),
         _ => "",
     };
+    csrs::cfgfile::remember(ctx, EXIT_CFG, DEFAULT_EXIT);
     csrs::cfgfile::exec(ctx, &format!("cfg/{name}.cfg"), builtin)
 }
 

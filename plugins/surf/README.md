@@ -5,8 +5,9 @@ bests, map and stage records, and a speedometer.
 
 - `!surf` (or any `surf_` map, with `auto_start` on) runs `cfg/surf.cfg`: air
   acceleration 150, `sv_maxvelocity 3500`, no stamina, no fall damage,
-  respawns, an endless round. Ending the mode runs `cfg/surf_exit.cfg`. Edit
-  both to taste: anything `surf.cfg` changes, `surf_exit.cfg` should put back.
+  respawns, an endless round. Ending the mode gives the server back
+  the values it had before, for everything `cfg/surf_exit.cfg` names: list
+  there what you add to `surf.cfg`.
 - The timer uses the map's own zone triggers, found by name (`map_start`,
   `map_end`, `s2_start` / `stage2_start`, `map_cp3`, `b1_start` / `bonus1_end`,
   `timer_startzone`...), through their `OnStartTouch` / `OnEndTouch` outputs.

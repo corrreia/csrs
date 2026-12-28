@@ -16,8 +16,8 @@ rotate on a timer, and a session scoreboard with kill streaks.
 - **Respawns**: back in the game `respawn_delay_secs` after dying (the plugin
   respawns the player, and `cfg/dm.cfg` turns on the game's own respawns as
   well). No round end, no money, no buying, no radar (all in `cfg/dm.cfg`;
-  `cfg/dm_exit.cfg` sets back everything it and the mode and preset files
-  change, to the competitive values every bundled mode's exit file uses).
+  leaving gives the server back the values it had before, for everything
+  `cfg/dm_exit.cfg` names).
 - **Spawn points**: a random one that is not taken, at least
   `spawn_min_enemy_distance` from every enemy and not in an enemy's line of
   sight; if none qualifies, the free one farthest from the enemies. Source

@@ -143,6 +143,7 @@ fn unloading(ctx: &mut Ctx) {
 fn enter(ctx: &Ctx) {
     modes::turn_on(ctx);
     game::start(ctx);
+    cfgfile::remember(ctx, &config::get(ctx).exit_cfg, DEFAULT_EXIT);
     cfgfile::exec(ctx, &config::get(ctx).enter_cfg, DEFAULT_ENTER);
 }
 
@@ -152,7 +153,7 @@ fn leave(ctx: &Ctx) -> bool {
         return false;
     }
     game::stop(ctx);
-    cfgfile::exec(ctx, &config::get(ctx).exit_cfg, DEFAULT_EXIT);
+    cfgfile::leave(ctx, &config::get(ctx).exit_cfg, DEFAULT_EXIT);
     true
 }
 

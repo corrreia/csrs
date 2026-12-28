@@ -8,7 +8,8 @@ a speedometer and jump stats.
   `vnl_`) runs `cfg/kz.cfg`: bunnyhopping without auto-hop, no stamina, no
   fall damage, respawns, an endless round, teammates that don't block each
   other (everyone is put on one team). `!kzoff`, another game mode starting,
-  or a map that isn't a climb map runs `cfg/kz_exit.cfg`.
+  or a map that isn't a climb map gives the server back the values it had
+  before, for everything `cfg/kz_exit.cfg` names.
 - **Timer.** The map's `func_button`s named `climb_startbutton` /
   `climb_endbutton` (bonuses: `climb_bonusN_startbutton`...) and
   `trigger_multiple`s named `timer_startzone` / `timer_endzone` start and

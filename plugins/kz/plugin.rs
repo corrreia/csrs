@@ -91,6 +91,7 @@ fn unloading(ctx: &mut Ctx) {
 fn enter(ctx: &Ctx) -> Result<()> {
     modes::turn_on(ctx);
     let cfg = config::get(ctx);
+    cfgfile::remember(ctx, &cfg.exit_cfg, include_str!("cfg/kz_exit.cfg"));
     cfgfile::exec(ctx, &cfg.enter_cfg, include_str!("cfg/kz.cfg"));
     for p in ctx.players() {
         player::reset(p);
@@ -119,7 +120,7 @@ fn leave(ctx: &Ctx) -> bool {
     }
     ui::clear_all(ctx);
     let cfg = config::get(ctx);
-    cfgfile::exec(ctx, &cfg.exit_cfg, include_str!("cfg/kz_exit.cfg"));
+    cfgfile::leave(ctx, &cfg.exit_cfg, include_str!("cfg/kz_exit.cfg"));
     true
 }
 

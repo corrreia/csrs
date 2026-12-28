@@ -55,9 +55,10 @@ being played). It starts by itself on maps whose name starts with `am_`
 (`autostart`, `autostart_prefixes`; Workshop maps by their file name), ending idle modes, never a busy one. On a
 map without arenas, it turns itself off.
 
-Entering runs `cfg/arena.cfg` and leaving runs `cfg/arena_exit.cfg`, which
-sets back everything the enter file changes, to the competitive values every
-bundled mode's exit file uses. Edit them to match your server.
+Entering runs `cfg/arena.cfg`. Leaving gives the server back the values it had
+before, for everything `cfg/arena_exit.cfg` names, and runs that file's other
+commands. For values you always want afterwards, write
+`cfg/arena_exit_override.cfg`.
 
 ## Commands (actions)
 

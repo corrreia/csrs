@@ -128,6 +128,7 @@ fn enter(ctx: &Ctx) {
     let cfg = config::get(ctx);
     let s = Session::from_settings(&cfg);
     modes::turn_on(ctx);
+    csrs::cfgfile::remember(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
     set_session(ctx, &s);
     ensure_timer(ctx);
@@ -140,7 +141,7 @@ fn leave(ctx: &Ctx) -> bool {
     }
     ctx.kv().remove(K_SESSION);
     let cfg = config::get(ctx);
-    csrs::cfgfile::exec(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
+    csrs::cfgfile::leave(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     ui::BhopScreen::close_all(ctx);
     if !cfg.speedometer_outside_mode {
         for p in ctx.players().filter(|p| !p.is_bot()) {

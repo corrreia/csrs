@@ -13,6 +13,8 @@
 gated! {
     ".server_command(" => CAP_SERVER_COMMANDS(server_command), "ctx.server_command", |c: &Ctx| c.server_command("");
     "cfgfile::exec(" => CAP_SERVER_COMMANDS, "csrs::cfgfile::exec", crate::cfgfile::exec;
+    "cfgfile::leave(" => CAP_SERVER_COMMANDS, "csrs::cfgfile::leave", crate::cfgfile::leave;
+    "cfgfile::leave(" => CAP_CONVARS, "csrs::cfgfile::leave (it sets back the server's values)", crate::cfgfile::leave;
     "maps::change_to(" => CAP_SERVER_COMMANDS, "csrs::maps::change_to", crate::maps::change_to;
     ".run_command(" => CAP_SERVER_COMMANDS(run_command), "Player::run_command", |p: Player| p.run_command("");
     "weapons::give(" => CAP_CLIENT_COMMANDS, "csrs::weapons::give (selects a weapon slot)", crate::weapons::give;

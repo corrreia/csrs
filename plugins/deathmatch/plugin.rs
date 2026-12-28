@@ -157,6 +157,7 @@ fn enter(ctx: &Ctx) -> Result<()> {
     if s.reset_stats_on_start {
         Session::default().save(ctx, K_STATS);
     }
+    cfgfile::remember(ctx, &s.exit_cfg, builtin::EXIT);
     apply_all(ctx, &s);
     start_tick(ctx);
     ui::render_all(ctx);
@@ -224,7 +225,7 @@ fn leave(ctx: &Ctx) -> bool {
     }
     ui::stop(ctx);
     let s = settings(ctx);
-    cfgfile::exec(ctx, &s.exit_cfg, builtin::EXIT);
+    cfgfile::leave(ctx, &s.exit_cfg, builtin::EXIT);
     true
 }
 

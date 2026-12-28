@@ -11,7 +11,7 @@
 //! ready-up panel appear, can a veto start, and does the warmup cfg run (also
 //! after a map change, with every game mode's settings: `csrs::modes`). It
 //! goes off when the match (or the series) is over, or with `!endmatch`, and
-//! `cfg/match_exit.cfg` sets back what the match's cfg files changed.
+//! the server gets back the settings it had before the match's cfg files.
 //!
 //! All state lives in the host's memory store (`ctx.kv()`), match history in
 //! the persistent store, so hot reloads never lose a running match. A running
@@ -308,8 +308,8 @@ fn announce(ctx: &Ctx, key: &str, args: &[(&str, &str)]) {
 }
 
 /// Match mode on or off (see `MatchState::open`). Turned on in warmup, the
-/// warmup settings start; turned off, `cfg/match_exit.cfg` sets back what the
-/// match's cfg files changed.
+/// warmup settings start; turned off, the server gets back the settings it
+/// had ([`game::leave_cfgs`]).
 pub(crate) fn set_match_open(ctx: &Ctx, open: bool) {
     let mut s = load_state(ctx);
     if s.open == open {
@@ -325,7 +325,7 @@ pub(crate) fn set_match_open(ctx: &Ctx, open: bool) {
         return;
     }
     if !open {
-        game::exec_cfg(ctx, "match_exit");
+        game::leave_cfgs(ctx);
     } else if s.phase == Phase::Warmup {
         apply_warmup_names(ctx, &s, &config(ctx));
         enter_warmup_cfg(ctx);
@@ -596,7 +596,7 @@ fn reset_to_warmup(ctx: &Ctx, keep_names: bool) {
     if s.open {
         enter_warmup_cfg(ctx);
     } else {
-        game::exec_cfg(ctx, "match_exit");
+        game::leave_cfgs(ctx);
     }
 }
 

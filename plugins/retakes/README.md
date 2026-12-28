@@ -79,9 +79,9 @@ hands out weapons for the round type.
 - **Points.** Kills, headshots, assists, the defuse and round wins give
   points each round (`points_*`): they decide which CTs move to T.
 - **Server settings.** `cfg/retakes.cfg` runs when retakes starts (and again
-  after a map change) and `cfg/retakes_exit.cfg` when it ends: it puts back
-  everything the enter cfg changed, with competitive values. Admins can edit
-  both.
+  after a map change) and `cfg/retakes_exit.cfg` when it ends: everything
+  it names goes back to the value the server had before retakes. Admins can
+  edit both.
 - **Game modes.** The start tile is in the shared **Game mode** folder, and
   it is hidden while another mode is busy (a match being played).
   `!retakes` is a mode action (`csrs::modes`): if another mode is running,
