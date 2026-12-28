@@ -252,8 +252,15 @@ pub fn parse_chat(arg_string: &str, public: &str, silent: &str) -> Option<ChatCo
     Some(ChatCommand { name, argv, rest: after, silent: is_silent })
 }
 
-/// Reply to whoever ran a command.
+/// `msg` for where it's read: only chat has colours, so a console gets no `{tag}`s.
+fn reply_text(slot: i32, from_chat: bool, msg: &str) -> String {
+    if slot >= 0 && from_chat { csrs_abi::colors::apply(msg) } else { csrs_abi::colors::strip(msg) }
+}
+
+/// Reply to whoever ran a command. The `{tags}` of a plugin's own message (why
+/// a mode doesn't fit the map) become colours in chat.
 pub fn reply(slot: i32, from_chat: bool, msg: &str) {
+    let msg = &reply_text(slot, from_chat, msg);
     if slot < 0 {
         crate::ffi::con_print(&format!("{msg}\n"));
     } else if from_chat {
@@ -921,6 +928,15 @@ mod tests {
     use super::*;
 
     /// The names plugins' tests refuse are the ones registered here.
+    #[test]
+    fn replies_have_colours_in_chat_and_none_in_a_console() {
+        let msg = "{red}No spawns for {map}{default} (0 saved)";
+        assert_eq!(reply_text(3, true, msg), "\x07No spawns for {map}\x01 (0 saved)");
+        assert_eq!(reply_text(3, false, msg), "No spawns for {map} (0 saved)");
+        assert_eq!(reply_text(-1, false, msg), "No spawns for {map} (0 saved)");
+        assert_eq!(reply_text(-1, true, msg), "No spawns for {map} (0 saved)");
+    }
+
     #[test]
     fn the_abi_lists_our_commands() {
         let ours: Vec<&str> = BUILTINS.iter().map(|(n, ..)| *n).chain(MENU_KEYS.iter().copied()).collect();
