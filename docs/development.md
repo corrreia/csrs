@@ -134,6 +134,10 @@ mapped copies (1,500 reloads kept RSS flat with a single mapped copy).
 (`tools/release_manifest.py`) for `[updates.csrs] channel` (`RELEASE_URL=` if the tarball is served somewhere
 else than next to the manifest).
 
+**A release on GitHub**: set the version in `Cargo.toml`, merge, and push the tag
+`v<version>`. `.github/workflows/release.yml` builds it and attaches the package,
+the `csrs` program and `latest.json`. Run by hand it only builds.
+
 ## Containers
 
 `docker/Dockerfile` builds an image with the `csrs` binary and the package

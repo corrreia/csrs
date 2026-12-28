@@ -209,7 +209,8 @@ supervisor always runs the `csrs` it was started as (to try a local build).
 **A release channel.** With `[updates.csrs] channel = "https://.../latest.json"`
 the supervisor checks it every `check_every`. The manifest is
 `{"version": "...", "url": "...", "sha256": "..."}` (`url` may be relative to
-the manifest; `make release` writes both files into `build/release/`). A new
+the manifest; `make release` writes both files into `build/release/`, and each
+GitHub release has them: `.../releases/latest/download/latest.json`). A new
 version is downloaded, its checksum checked, installed like `upgrade`, and the
 server restarts with it per `policy` (`manual`: only the `upgrade.available`
 event). A version that was rolled back from (after a failure or with
