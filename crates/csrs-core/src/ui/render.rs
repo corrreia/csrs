@@ -405,6 +405,11 @@ fn theme(s: &str) -> Option<String> {
     THEMES.contains(&s).then(|| format!("th-{s}"))
 }
 
+/// A window's or an overlay's look (csrs_looks.css).
+fn look(s: &str) -> Option<String> {
+    LOOKS.contains(&s).then(|| format!("lk-{s}"))
+}
+
 /// The colour of a prompt option's big tile: a tone or a side.
 fn option_tone(s: &str) -> Option<String> {
     (TONES.contains(&s) || THEMES.contains(&s)).then(|| format!("tone-{s}"))
@@ -576,6 +581,7 @@ fn draw_window(pen: &Pen, w: Option<&Owned<Window>>) -> Clicks {
     };
     pen.exclusive("win", "accent", accent(&w.accent));
     pen.exclusive("win", "theme", theme(&w.theme));
+    pen.exclusive("win", "look", look(&w.look));
     pen.exclusive("win", "pos", (POSITIONS.contains(&w.position.as_str()) && w.position != POSITION_DEFAULT).then(|| format!("pos-{}", w.position)));
     pen.exclusive("win", "width", (WINDOW_WIDTHS.contains(&w.width.as_str()) && w.width != WINDOW_WIDTH_DEFAULT).then(|| format!("w-{}", w.width)));
     pen.text("w_title", &w.title);
@@ -803,6 +809,7 @@ fn draw_overlay(pen: &Pen, pool: &BlockPool, o: Option<&Owned<Overlay>>) -> Clic
     pen.exclusive(id, "place", Some(format!("ov-{place}")));
     pen.exclusive(id, "width", Some(format!("ov-w-{width}")));
     pen.exclusive(id, "theme", theme(&o.theme));
+    pen.exclusive(id, "look", look(&o.look));
     pen.exclusive(id, "accent", accent(&o.accent));
     pen.class(id, "ov-panel", o.panel);
     draw_blocks(pen, plugin, &o.rows, pool, &mut clicks);
@@ -1809,6 +1816,7 @@ mod tests {
         for v in vars.keys() {
             assert!(xml.contains(&format!("{{s:{v}}}")), "layout lacks {{s:{v}}}");
         }
+        assert!(xml.contains("csrs_looks.vcss_c"), "the looks are loaded");
         assert!(xml.contains("csrs_brand.vcss_c"), "the server's own stylesheet is loaded");
     }
 
@@ -1835,6 +1843,10 @@ mod tests {
         }
         for t in THEMES {
             assert!(css.contains(&format!(".ui-win.{} ", theme(t).unwrap())) && css.contains(&format!(".ui-duo-opt.{} ", option_tone(t).unwrap())), "no look for theme {t}");
+        }
+        let looks = include_str!("../../../../addon/panorama/styles/custom_game/csrs_looks.css");
+        for l in LOOKS {
+            assert!(looks.contains(&format!(".{} ", look(l).unwrap())), "no rules for look {l}");
         }
         for t in TONES {
             assert!(css.contains(&format!(".ui-duo-opt.{} ", option_tone(t).unwrap())), "no tile colour for tone {t}");

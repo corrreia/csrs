@@ -14,12 +14,15 @@
 
 use csrs::prelude::*;
 use csrs::ui;
+use crate::board;
 use csrs::vote::{Ballot, Card, Decision, ResultLines, Tie};
 
 const K_VOTE: &str = "vote.current";
 const K_RUNOFF: &str = "vote.runoff";
 const K_RESULT: &str = "vote.result";
 pub use csrs::vote::MAX_OPTIONS;
+/// The handler a click on an option runs.
+pub const CLICK: &str = "on_vote_click";
 /// Option id for "don't change" / "keep the current map" (label translated).
 pub const KEEP: &str = "@keep";
 /// Option id for "extend the current map" (label translated).
@@ -204,8 +207,11 @@ pub fn label(ctx: &Ctx, reader: Option<Player>, o: &VoteOption) -> String {
 fn card(ctx: &Ctx, p: Player, v: &Vote) -> Card {
     let q = title(ctx, Some(p), &v.req);
     let question = ctx.t(Some(p), "ui_vote_question", &[("title", &q), ("secs", &v.ballot.secs_left(ctx).to_string())]);
-    let card = Card::new("on_vote_click", q).question(question).footer(ctx.t(Some(p), "ui_vote_footer", &[]), ctx.t(Some(p), "ui_vote_footer_voted", &[]));
-    v.req.options.iter().fold(card, |c, o| c.option(label(ctx, Some(p), o)))
+    let card = Card::new(CLICK, q.clone()).question(question).footer(ctx.t(Some(p), "ui_vote_footer", &[]), ctx.t(Some(p), "ui_vote_footer_voted", &[]));
+    let card = v.req.options.iter().fold(card, |c, o| c.option(label(ctx, Some(p), o)));
+    // A vote of another plugin may not be about maps.
+    let maps = v.req.options.iter().any(|o| ui::Image::is_map(&o.image));
+    if maps && crate::cfg(ctx).vote_board { card.board(board::departures(ctx, p, v, &q), board::boarding_pass(ctx, p, v)) } else { card }
 }
 
 /// Starts a vote. Fails if one is running or there are fewer than two options.
@@ -244,7 +250,9 @@ fn begin(ctx: &Ctx, req: Request, runoff: bool) {
 
 /// Shows the running vote again to one player (so they can change their vote).
 pub fn reopen(ctx: &Ctx, p: Player) -> Result<(), String> {
-    let Some(v) = active(ctx) else { return Err(ctx.t(Some(p), "vote_none", &[])) };
+    let Some(mut v) = active(ctx) else { return Err(ctx.t(Some(p), "vote_none", &[])) };
+    v.ballot.ask_again(p);
+    save(ctx, &v);
     card(ctx, p, &v).reopen(ctx, p, &v.ballot);
     Ok(())
 }

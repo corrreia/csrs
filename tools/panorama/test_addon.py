@@ -16,6 +16,7 @@ EXPECTED = [
     "panorama/layout/custom_game/csrs_ui.vxml_c",
     "panorama/styles/custom_game/csrs_ui.vcss_c",
     "panorama/styles/custom_game/csrs_ui_gen.vcss_c",
+    "panorama/styles/custom_game/csrs_looks.vcss_c",
 ]
 
 

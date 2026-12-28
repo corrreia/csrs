@@ -6576,6 +6576,54 @@
 .ui-win .ui-tile-img.ic-c-csrs_sample:not(.fit) { background-size: 100% auto; }
 .ui-win.w-s .ui-tile-img.ic-c-csrs_sample:not(.fit) { background-size: auto 100%; }
 .ui-win.w-l .ui-tile-img.ic-c-csrs_sample:not(.fit) { background-size: 100% auto; }
+.ic-c-galo_barcelos { background-image: url("s2r://panorama/images/custom_game/galo_barcelos_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-galo_barcelos:not(.fit) { background-size: 100% auto; }
+.ui-win.w-s .ui-tile-img.ic-c-galo_barcelos:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-galo_barcelos:not(.fit) { background-size: 100% auto; }
+.ic-c-galo_briga { background-image: url("s2r://panorama/images/custom_game/galo_briga_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-galo_briga:not(.fit) { background-size: 100% auto; }
+.ui-win.w-s .ui-tile-img.ic-c-galo_briga:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-galo_briga:not(.fit) { background-size: 100% auto; }
+.ic-c-galo_capoeira { background-image: url("s2r://panorama/images/custom_game/galo_capoeira_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-galo_capoeira:not(.fit) { background-size: 100% auto; }
+.ui-win.w-s .ui-tile-img.ic-c-galo_capoeira:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-galo_capoeira:not(.fit) { background-size: 100% auto; }
+.ic-c-galo_faixa { background-image: url("s2r://panorama/images/custom_game/galo_faixa_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-galo_faixa:not(.fit) { background-size: auto 100%; }
+.ui-win.w-s .ui-tile-img.ic-c-galo_faixa:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-galo_faixa:not(.fit) { background-size: auto 100%; }
+.ic-c-galo_frango { background-image: url("s2r://panorama/images/custom_game/galo_frango_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-galo_frango:not(.fit) { background-size: 100% auto; }
+.ui-win.w-s .ui-tile-img.ic-c-galo_frango:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-galo_frango:not(.fit) { background-size: 100% auto; }
+.ic-c-galo_galinha { background-image: url("s2r://panorama/images/custom_game/galo_galinha_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-galo_galinha:not(.fit) { background-size: 100% auto; }
+.ui-win.w-s .ui-tile-img.ic-c-galo_galinha:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-galo_galinha:not(.fit) { background-size: 100% auto; }
+.ic-c-galo_madrugador { background-image: url("s2r://panorama/images/custom_game/galo_madrugador_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-galo_madrugador:not(.fit) { background-size: 100% auto; }
+.ui-win.w-s .ui-tile-img.ic-c-galo_madrugador:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-galo_madrugador:not(.fit) { background-size: 100% auto; }
+.ic-c-galo_ovo { background-image: url("s2r://panorama/images/custom_game/galo_ovo_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-galo_ovo:not(.fit) { background-size: 100% auto; }
+.ui-win.w-s .ui-tile-img.ic-c-galo_ovo:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-galo_ovo:not(.fit) { background-size: 100% auto; }
+.ic-c-galo_pinto { background-image: url("s2r://panorama/images/custom_game/galo_pinto_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-galo_pinto:not(.fit) { background-size: 100% auto; }
+.ui-win.w-s .ui-tile-img.ic-c-galo_pinto:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-galo_pinto:not(.fit) { background-size: 100% auto; }
+.ic-c-partidas_aviao { background-image: url("s2r://panorama/images/custom_game/partidas_aviao_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-partidas_aviao:not(.fit) { background-size: 100% auto; }
+.ui-win.w-s .ui-tile-img.ic-c-partidas_aviao:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-partidas_aviao:not(.fit) { background-size: 100% auto; }
+.ic-c-partidas_codigo { background-image: url("s2r://panorama/images/custom_game/partidas_codigo_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-partidas_codigo:not(.fit) { background-size: auto 100%; }
+.ui-win.w-s .ui-tile-img.ic-c-partidas_codigo:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-partidas_codigo:not(.fit) { background-size: auto 100%; }
+.ic-c-torre_telhado { background-image: url("s2r://panorama/images/custom_game/torre_telhado_png.vtex"); }
+.ui-win .ui-tile-img.ic-c-torre_telhado:not(.fit) { background-size: auto 100%; }
+.ui-win.w-s .ui-tile-img.ic-c-torre_telhado:not(.fit) { background-size: auto 100%; }
+.ui-win.w-l .ui-tile-img.ic-c-torre_telhado:not(.fit) { background-size: auto 100%; }
 
 .p0 { clip: rect( 0%, 0%, 100%, 0% ); }
 .p1 { clip: rect( 0%, 5%, 100%, 0% ); }

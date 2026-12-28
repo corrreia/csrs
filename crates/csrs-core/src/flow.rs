@@ -376,6 +376,7 @@ fn draw_view(slot: i32, plugin: &str, action: &str, args: Vec<String>, page: usi
 }
 
 fn draw_body(w: &mut Window, l: &Lang, plugin: &str, view: &View, page: usize) {
+    w.look = view.look.clone();
     if view.blocks.is_empty() { draw_rows(w, l, plugin, view, page) } else { draw_blocks(w, plugin, view, page) }
 }
 

@@ -216,7 +216,9 @@ pub fn start(ctx: &Ctx, maps: &[String]) -> Done {
 
 /// Shows the running vote again to one player (hub tile, `!vote` without a number).
 pub fn reopen(ctx: &Ctx, p: Player) -> Done {
-    let Some(v) = active(ctx) else { return Err(tr(ctx, "no_vote", &[])) };
+    let Some(mut v) = active(ctx) else { return Err(tr(ctx, "no_vote", &[])) };
+    v.ballot.ask_again(p);
+    save(ctx, &v);
     card(ctx, p, &v).reopen(ctx, p, &v.ballot);
     Ok(String::new())
 }

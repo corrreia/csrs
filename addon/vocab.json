@@ -108,6 +108,11 @@
     "t",
     "ct"
   ],
+  "looks": [
+    "barcelos",
+    "tower",
+    "departures"
+  ],
   "bar_steps": 20,
   "tile_cards": "card",
   "grid_duo": "duo",

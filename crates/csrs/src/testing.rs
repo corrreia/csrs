@@ -72,6 +72,8 @@ use serde::de::DeserializeOwned;
 pub use csrs_abi::actions::Outcome;
 /// What a window is made of, as sent to csrs ([`ShownWindow::spec`], [`TestServer::view_window`]).
 pub use csrs_abi::ui::Window as WindowSpec;
+/// What an overlay is made of ([`TestServer::overlay`]).
+pub use csrs_abi::ui::Overlay as OverlaySpec;
 
 pub mod bundled;
 pub mod lang;

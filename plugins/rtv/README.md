@@ -38,6 +38,12 @@ Players choose the next map.
   While a vote runs, it shows the vote.
 - **Match mode**: while the match plugin runs a match (ready-up, knife, side
   choice, live, paused) the plugin does nothing (`pause_during_match`).
+- **The vote on screen** is an airport: a departures board with a flight per
+  map (its destination, its votes, "last call" for the one ahead), hung above
+  the crosshair; whoever voted keeps a boarding pass at the left edge with the
+  time left. `!votemap` brings the board back to change flights. The
+  destinations are the `ui_dest_<map>` translations. `vote_board = false` shows
+  the kit's plain list instead; so do votes that aren't about maps.
 - Ties: a runoff between the tied maps (a second tie is drawn at random), or
   `tie = "random"` / `"first"`.
 
@@ -79,6 +85,7 @@ plain setting is `crs_rtv_<setting>` for server.cfg and the console.
 | `vote_maps` | `4` | maps in a vote (5 options at most with the extra option) |
 | `vote_secs` | `20` | vote length (ends early when everyone voted) |
 | `vote_min_secs` | `5` | a vote everyone voted in stays open at least this long |
+| `vote_board` | `true` | map votes as a departures board (off: the kit's list of options) |
 | `runoff_pause_secs` | `4` | a tie is shown this long before the runoff opens |
 | `result_hold_secs` | `4` | a final result is shown this long before it takes effect |
 | `tie` | `"runoff"` | `"runoff"`, `"random"`, `"first"` |

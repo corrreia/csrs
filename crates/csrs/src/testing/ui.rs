@@ -139,7 +139,7 @@ impl TestServer {
         } else {
             own
         };
-        let w = Window { title: view.title.clone(), text: view.text.clone(), width: "l".into(), blocks: view.blocks.iter().take(BLOCK_ROWS).cloned().collect(), pager, ..Default::default() };
+        let w = Window { title: view.title.clone(), text: view.text.clone(), width: "l".into(), blocks: view.blocks.iter().take(BLOCK_ROWS).cloned().collect(), pager, look: view.look.clone(), ..Default::default() };
         keep_preview(name, "window", &w);
         w
     }
@@ -165,6 +165,17 @@ impl TestServer {
         let o = screen(p, |s| s.overlays.iter().find(|(o, _)| o.name == name).map(|(o, _)| o.clone()))?;
         keep_preview(&format!("overlay-{name}"), "overlay", &o);
         Some(o)
+    }
+
+    /// `p` clicks the block with this title in the plugin's overlay `name`.
+    /// Fails the test if there is none, or it runs none of the plugin's handlers.
+    pub fn click_overlay(&self, p: Player, name: &str, title: &str) {
+        let o = self.overlay(p, name).unwrap_or_else(|| panic!("csrs::testing: no overlay '{name}'"));
+        assert!(o.capture, "csrs::testing: the overlay '{name}' gives no cursor");
+        let block = o.rows.into_iter().flat_map(|r| r.blocks).find(|b| b.title == title && !b.disabled);
+        let a = block.and_then(|b| b.action).filter(|a| a.host_name().is_none()).unwrap_or_else(|| panic!("csrs::testing: '{title}' can't be clicked in the overlay '{name}'"));
+        run_named_as(&a.handler, &a.payload, p.slot);
+        self.drain_posts();
     }
 
     /// The last action form csrs opened for `p` (`ui::run_action`,

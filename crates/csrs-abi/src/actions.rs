@@ -372,6 +372,8 @@ pub struct View {
     /// With `blocks`: the window's pager, when the view is a page of its own
     /// list. Not shown while the blocks themselves need pages.
     pub pager: Option<ViewPager>,
+    /// The window's look: "" or one of [`crate::ui::LOOKS`].
+    pub look: String,
 }
 
 /// What an action did.

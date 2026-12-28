@@ -1,0 +1,199 @@
+/* csrs UI kit: the looks (`ui::Look`): whole costumes a window or an overlay
+   puts on with .lk-<name>, over the kit's own look. Loaded after the generated
+   stylesheet, so a rule here wins over a kind, an accent or a side.
+
+   The parts below (.bk.lk-*, .bkr.lk-*) are classes plugins give their blocks
+   and rows, like the utilities; make_layout.py lists every one it finds here
+   in ui_classes.txt. A utility on the same block still wins over a look's
+   plain rules, never over a part. */
+
+/* ---- barcelos: the painted rooster ---------------------------------------- */
+/* Black lacquer, a yellow label with black letters, strips of hearts. */
+
+.ui-win.lk-barcelos
+{
+	padding: 0px 0px 44px 0px;
+	background-color: #17120ffa;
+	background-image: url("s2r://panorama/images/custom_game/galo_faixa_png.vtex");
+	background-size: 80px 32px;
+	background-position: 0% 100%;
+	background-repeat: repeat no-repeat;
+	border: 4px solid #f7b916;
+	border-radius: 12px;
+}
+
+.lk-barcelos .ui-head
+{
+	padding: 12px 18px 44px 20px;
+	margin-bottom: 14px;
+	background-color: #f7b916;
+	background-image: url("s2r://panorama/images/custom_game/galo_faixa_png.vtex");
+	background-size: 80px 32px;
+	background-position: 0% 100%;
+	background-repeat: repeat no-repeat;
+	border-radius: 7px 7px 0px 0px;
+}
+
+.lk-barcelos .ui-title { color: #17120f; font-size: 34px; font-weight: black; letter-spacing: 0.5px; text-transform: none; }
+.lk-barcelos .ui-sub { color: #5c430a; }
+.lk-barcelos .ui-back { background-color: #17120f; border: 1px solid #17120f; }
+.lk-barcelos .ui-close { background-color: #17120f; border: 1px solid #17120f; }
+.lk-barcelos .ui-back:hover { background-color: #d3202c; }
+.lk-barcelos .ui-close:hover { background-color: #d3202c; }
+.lk-barcelos .ui-text { margin: 0px 20px 8px 20px; }
+.lk-barcelos .ui-list { margin: 0px 20px; }
+.lk-barcelos .ui-pager { margin: 6px 20px 0px 20px; }
+.lk-barcelos .ui-pg-btn { background-color: #f7b916; border: 1px solid #f7b916; }
+.lk-barcelos .ui-pg-btn:hover { background-color: #ffd257; }
+.lk-barcelos .ui-pg-btn .ui-glyph { color: #17120f; }
+.lk-barcelos .ui-pg-info { color: #fff8ea; }
+.lk-barcelos .ui-foot { margin: 8px 20px 0px 20px; color: #a08f77; }
+.ui-win.lk-barcelos .ui-blocks { margin: 0px 20px 10px 20px; }
+
+.lk-barcelos .k-card { background-color: #2a211a; border-color: #4b3a26; border-radius: 10px; }
+.lk-barcelos .k-card.active { background-color: #d3202c; border-color: #f7b916; }
+.lk-barcelos .bk.active .bk-check { visibility: collapse; }
+.lk-barcelos .k-stat { background-color: #2a211a; border-color: #4b3a26; border-radius: 10px; }
+.lk-barcelos .k-stat .bk-title { color: #f7b916; }
+.lk-barcelos .k-stat .bk-sub { color: #c9b89c; }
+.lk-barcelos .k-card .bk-sub { color: #c9b89c; }
+.lk-barcelos .k-card.active .bk-sub { color: #fff8ea; }
+.lk-barcelos .k-bar { background-color: #2a211a; border-color: #4b3a26; border-radius: 10px; }
+.lk-barcelos .bk-track { background-color: #17120f; }
+.lk-barcelos .bk-fill { background-color: #d3202c; }
+.lk-barcelos .bk-glow { background-color: gradient( linear, 0% 100%, 0% 0%, from( #f7b91640 ), to( #f7b91600 ) ); }
+.lk-barcelos .k-button { background-color: #f7b916; border-color: #f7b916; border-radius: 10px; }
+.lk-barcelos .k-button .bk-title { color: #17120f; }
+
+/* What the kit's tables and cards mark with a utility, in these colours: the
+   reader's own line, and what isn't reached. */
+.lk-barcelos .bkr .bk.bg-emerald-500-30 { background-color: #d3202ca0; }
+.lk-barcelos .bkr .bk.text-slate-400 .bk-title { color: #a89678; }
+.lk-barcelos .bkr .bk.text-slate-400 .bk-sub { color: #a89678; }
+
+/* The yellow label: a row of these with no gap is one piece. */
+.lk-barcelos .bkr .bk.lk-label { background-color: #f7b916; margin-left: 0px; border-radius: 0px; border-width: 0px; }
+.lk-barcelos .bkr .bk.lk-label .bk-title { color: #17120f; }
+.lk-barcelos .bkr .bk.lk-label .bk-sub { color: #5c430a; }
+/* A strip of hearts. */
+.lk-barcelos .bkr .bk.lk-hearts
+{
+	height: 32px;
+	background-color: #17120f;
+	background-image: url("s2r://panorama/images/custom_game/galo_faixa_png.vtex");
+	background-size: 80px 32px;
+	background-position: 0% 0%;
+	background-repeat: repeat no-repeat;
+	border-radius: 0px;
+}
+
+.ui-ov.ov-panel.lk-barcelos { padding: 0px; background-color: #17120f; border: 4px solid #f7b916; border-radius: 12px; }
+.ui-ov.lk-barcelos .bkr { margin-top: 0px; }
+
+/* ---- tower: a building at night -------------------------------------------- */
+/* Rows are floors; .lk-lit is the one with the light on. */
+
+.ui-win.lk-tower
+{
+	padding: 0px 0px 14px 0px;
+	background-color: gradient( linear, 0% 0%, 0% 100%, from( #173a44fa ), to( #0e272efa ) );
+	border: 6px solid #0e272e;
+	border-radius: 2px;
+}
+
+.lk-tower .ui-head { padding: 12px 18px 12px 20px; background-color: #f28f79; border-bottom: 6px solid #0e272e; }
+.lk-tower .ui-title { color: #0e272e; font-size: 34px; font-weight: black; letter-spacing: 0.5px; }
+.lk-tower .ui-sub { color: #6b2f24; }
+.lk-tower .ui-back { background-color: #0e272e; border: 1px solid #0e272e; }
+.lk-tower .ui-close { background-color: #0e272e; border: 1px solid #0e272e; }
+.lk-tower .ui-back:hover { background-color: #2d6670; }
+.lk-tower .ui-close:hover { background-color: #b8413a; }
+.lk-tower .ui-text { margin: 0px 20px 8px 20px; }
+.lk-tower .ui-list { margin: 0px 20px; }
+.lk-tower .ui-pager { margin: 6px 20px 0px 20px; }
+.lk-tower .ui-pg-btn { background-color: #2d6670; border: 1px solid #2d6670; }
+.lk-tower .ui-foot { margin: 8px 20px 0px 20px; color: #7fa3a6; }
+.ui-win.lk-tower .ui-blocks { margin: 0px 20px 10px 20px; }
+.lk-tower .k-bar { background-color: #204c56; border-width: 0px; }
+.lk-tower .bk-track { background-color: #0e272e; }
+.lk-tower .bk-fill { background-color: #ffd766; }
+.lk-tower .k-button { background-color: #2d6670; border-width: 0px; }
+
+/* A window of the façade: dark, or somebody home. */
+.lk-tower .bkr .bk.lk-room { background-color: #1d454f; border-width: 0px; border-bottom-width: 5px; border-color: #0e272e; border-radius: 0px; }
+.lk-tower .bkr .bk.lk-room .bk-title { color: #b9d3d2; }
+.lk-tower .bkr .bk.lk-room .bk-sub { color: #7fa3a6; }
+.lk-tower .bkr .bk.lk-room .bk-img { wash-color: #b9d3d2; }
+.lk-tower .bkr .bk.lk-lit { background-color: #ffd766; }
+.lk-tower .bkr .bk.lk-lit .bk-title { color: #0e272e; font-weight: black; }
+.lk-tower .bkr .bk.lk-lit .bk-sub { color: #6a5312; }
+.lk-tower .bkr .bk.lk-lit .bk-img { wash-color: #0e272e; }
+.lk-tower .bkr .bk.lk-lit .bk-badge { background-color: #0e272e; }
+.lk-tower .bkr .bk.lk-home { background-color: #ffffff; }
+.lk-tower .bk.active .bk-check { visibility: collapse; }
+.lk-tower .k-button.lk-room { padding: 4px 12px; }
+.lk-tower .k-button.lk-room .bk-img { width: 72px; height: 34px; }
+.lk-tower .k-button.lk-room .bk-body { margin-left: 84px; }
+.lk-tower .k-button.lk-room .bk-title { text-align: left; }
+.lk-tower .k-button.lk-room .bk-sub { text-align: left; }
+.lk-tower .bkr .bk.bg-emerald-500-30 { background-color: #ffd76640; }
+/* A floor's number, beside its rooms. */
+.lk-tower .bkr .bk.lk-floor { background-color: #0e272e; border-width: 0px; border-bottom-width: 5px; border-color: #0e272e; border-radius: 0px; }
+.lk-tower .bkr .bk.lk-floor .bk-title { color: #8fb4b6; text-align: center; font-weight: black; }
+.lk-tower .bkr .bk.lk-floor.active .bk-title { color: #ffd766; }
+/* The roof and the street. */
+.lk-tower .bkr .bk.lk-roof
+{
+	height: 56px;
+	background-image: url("s2r://panorama/images/custom_game/torre_telhado_png.vtex");
+	background-size: 320px 56px;
+	background-position: 0% 100%;
+	background-repeat: repeat no-repeat;
+	border-radius: 0px;
+}
+.lk-tower .bkr .bk.lk-street { background-color: #0e272e; border-radius: 0px; }
+.lk-tower .bkr .bk.lk-street .bk-title { color: #e4f1ee; }
+
+.ui-ov.ov-panel.lk-tower { padding: 0px; background-color: #00000000; border: 0px solid #00000000; border-radius: 0px; box-shadow: none; }
+.ui-ov.lk-tower .bkr { margin-top: 0px; }
+
+/* ---- departures: an airport's split-flap board ------------------------------ */
+
+.ui-ov.ov-panel.lk-departures { padding: 0px; background-color: #121315fa; border: 8px solid #3d4246; border-radius: 4px; }
+.ui-ov.lk-departures .bkr { margin-top: 6px; }
+.ui-ov.lk-departures .bkr:first-child { margin-top: 0px; }
+
+/* The board's amber head. */
+.lk-departures .bkr .bk.lk-sign { background-color: #ffc928; margin-left: 0px; border-radius: 0px; border-width: 0px; }
+.lk-departures .bkr .bk.lk-sign .bk-title { color: #121315; }
+.lk-departures .bkr .bk.lk-sign .bk-sub { color: #5a4300; }
+/* A line of flaps: the seam across the middle is what makes it one. */
+.lk-departures .bkr .bk.lk-flap
+{
+	height: 46px;
+	padding: 0px 12px;
+	background-color: gradient( linear, 0% 0%, 0% 100%, from( #303236 ), color-stop( 0.48, #2a2c2f ), color-stop( 0.49, #000000 ), color-stop( 0.52, #000000 ), color-stop( 0.53, #202225 ), to( #1b1d1f ) );
+	border-width: 0px;
+	border-radius: 3px;
+}
+.lk-departures .bkr .bk.lk-flap .bk-title { color: #f5f2e8; font-family: Stratum2 Mono; font-weight: bold; text-transform: uppercase; }
+.lk-departures .bkr .bk.lk-flap.ml-3:first-child { margin-left: 12px; }
+.lk-departures .bkr .bk.lk-flap:hover { brightness: 1.5; }
+.lk-departures .bkr .bk.lk-amber .bk-title { color: #ffc928; }
+.lk-departures .bkr .bk.lk-green .bk-title { color: #8fe3a1; }
+.lk-departures .bkr .bk.lk-red .bk-title { color: #ff7a66; }
+.lk-departures .bkr .bk.lk-faint .bk-title { color: #7d8286; }
+
+/* The boarding pass a voter keeps: paper, with a stub. */
+.lk-departures .bkr .bk.lk-paper { background-color: #f5f2e8; margin-left: 0px; border-width: 0px; border-radius: 0px; }
+.lk-departures .bkr .bk.lk-paper .bk-title { color: #121315; }
+.lk-departures .bkr .bk.lk-paper .bk-sub { color: #6d6a60; }
+.ui-ov.lk-departures .bkr.lk-slip { margin-top: 0px; }
+.lk-departures .bkr .bk.lk-barcode
+{
+	height: 40px;
+	background-image: url("s2r://panorama/images/custom_game/partidas_codigo_png.vtex");
+	background-size: 256px 26px;
+	background-position: 50% 0%;
+	background-repeat: no-repeat;
+}

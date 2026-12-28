@@ -215,6 +215,33 @@ fn tone(t: Option<Tone>) -> String {
     t.map(|t| t.name().to_string()).unwrap_or_default()
 }
 
+/// A whole costume for a window or an overlay, drawn by csrs's addon over the
+/// kit's own look: for a page that shouldn't look like every other menu.
+/// Copies of the addon without it show the kit's look. A look also has parts:
+/// classes for its blocks ([`Block::class`]). In [`LOOKS`]' order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// The painted Barcelos rooster: black lacquer, yellow, hearts. Parts:
+    /// `lk-label` (the yellow label), `lk-hearts` (a strip of hearts).
+    Barcelos,
+    /// A building at night, a row per floor. Parts: `lk-room` with `lk-lit`
+    /// (somebody home) and `lk-home` (yours), `lk-floor`, `lk-roof`, `lk-street`.
+    Tower,
+    /// An airport's split-flap board. Parts: `lk-sign` (its head), `lk-flap`
+    /// with `lk-amber`, `lk-green`, `lk-red` or `lk-faint` letters, and a
+    /// boarding pass (`lk-paper`, `lk-barcode`; `lk-slip` on its rows).
+    Departures,
+}
+
+impl Look {
+    #[cfg(test)]
+    const ALL: [Look; LOOKS.len()] = [Look::Barcelos, Look::Tower, Look::Departures];
+    /// The wire name.
+    pub(crate) fn name(self) -> &'static str {
+        LOOKS[self as usize]
+    }
+}
+
 /// The wire name of a side's theme ("t", "ct").
 fn theme(side: Side) -> &'static str {
     match side {
@@ -296,6 +323,10 @@ impl Image {
     /// The same, shown whole above the tile's caption (logos, things with transparency).
     pub fn custom_fit(name: &str) -> String {
         format!("{PICTURE_CUSTOM}{name}{PICTURE_FIT}")
+    }
+    /// Whether a picture's name is a map's ([`Image::map`]).
+    pub fn is_map(image: &str) -> bool {
+        image.starts_with(PICTURE_MAP)
     }
     /// A side's emblem, in colour (the game's T and CT marks).
     pub fn team(side: Side) -> String {
@@ -653,6 +684,11 @@ impl Window {
         self.0.theme = theme(side).into();
         self
     }
+    /// One of the addon's costumes ([`Look`]) instead of the kit's own look.
+    pub fn look(mut self, l: Look) -> Window {
+        self.0.look = l.name().into();
+        self
+    }
     /// Draw the tiles as picture cards (weapons): a bigger picture that lifts
     /// on hover, the tile's subtitle shown only on hover (price, type), and a
     /// check on the active one.
@@ -841,6 +877,11 @@ impl Overlay {
     }
     pub fn team(mut self, side: Side) -> Overlay {
         self.0.theme = theme(side).into();
+        self
+    }
+    /// One of the addon's costumes ([`Look`]) instead of the kit's own look.
+    pub fn look(mut self, l: Look) -> Overlay {
+        self.0.look = l.name().into();
         self
     }
     /// A row of blocks with its own utility classes ("" = none); see [`Window::blocks`].
@@ -1250,6 +1291,7 @@ mod tests {
         assert_eq!(Overlay::new().wide().0.width, "xl");
         assert_eq!(Info::new("").right().0.position, "right");
         assert_eq!([Side::T, Side::Ct].map(theme), THEMES);
+        assert_eq!(Look::ALL.map(Look::name), LOOKS);
         assert_eq!(Accent::default().name(), ACCENT_DEFAULT);
         assert_eq!((Position::default().name(), Width::default().name()), (POSITION_DEFAULT, WINDOW_WIDTH_DEFAULT));
     }

@@ -31,18 +31,21 @@
 //! it through its `start_map_vote` export); this layer is how it draws and
 //! counts, for rtv and for votes of other plugins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::menu::Menu;
 use crate::rng::Rng;
-use crate::ui::{self, Accent, Prompt, Tone};
+use crate::ui::{self, Accent, Overlay, Prompt, Tone};
 use crate::{Ctx, Player, TimerId};
 
 /// Most options a vote shows (what the prompt has room for).
 pub const MAX_OPTIONS: usize = csrs_abi::ui::PROMPT_OPTIONS;
+
+/// The overlay a vote with a board of its own is drawn in ([`Card::board`]).
+pub const BOARD: &str = "vote";
 
 /// Votes per option (`choices` = the option each voter picked; out of range is ignored).
 pub fn tally(options: usize, choices: impl IntoIterator<Item = usize>) -> Vec<usize> {
@@ -130,6 +133,8 @@ pub struct Ballot {
     pub ends: f32,
     /// The once-a-second tick.
     pub timer: Option<TimerId>,
+    /// Voters looking at the options again ([`Ballot::ask_again`]).
+    pub asking: BTreeSet<i32>,
 }
 
 impl Ballot {
@@ -142,7 +147,7 @@ impl Ballot {
             .inspect_err(|e| crate::warn!("vote tick '{tick}': {}", e.message()))
             .ok();
         let started = ctx.curtime();
-        Ballot { options, votes: BTreeMap::new(), started, ends: started + secs as f32, timer }
+        Ballot { options, votes: BTreeMap::new(), started, ends: started + secs as f32, timer, asking: BTreeSet::new() }
     }
 
     /// Votes per option among `connected` slots.
@@ -185,7 +190,21 @@ impl Ballot {
             return false;
         }
         self.votes.insert(p.slot, idx);
+        self.asking.remove(&p.slot);
         true
+    }
+
+    /// `p` wants to change their vote: they get the options and a cursor until
+    /// they pick again. Their vote counts meanwhile. Before [`Card::reopen`]
+    /// (save the ballot after).
+    pub fn ask_again(&mut self, p: Player) {
+        self.asking.insert(p.slot);
+    }
+
+    /// `p` has the options to pick from in front of them: they haven't voted,
+    /// or asked for them again.
+    pub fn picking(&self, p: Player) -> bool {
+        self.asking.contains(&p.slot) || !self.votes.contains_key(&p.slot)
     }
 
     /// The option `p` voted for.
@@ -200,6 +219,7 @@ impl Ballot {
         }
         for p in humans(ctx) {
             ui::close_prompt(p);
+            ui::close_overlay_named(p, BOARD);
         }
     }
 }
@@ -213,6 +233,7 @@ pub struct Card {
     options: Vec<(String, Option<(String, Option<Tone>)>)>,
     footer: String,
     footer_voted: String,
+    board: Option<(Overlay, Overlay)>,
 }
 
 impl Card {
@@ -251,10 +272,18 @@ impl Card {
         self
     }
 
+    /// The plugin's own drawing instead of the prompt: `open` while the player
+    /// picks (its blocks run `ui::act(click, &option)`; csrs gives them the
+    /// cursor), `voted` after. Both are `Overlay::named(vote::BOARD)`.
+    pub fn board(mut self, open: Overlay, voted: Overlay) -> Card {
+        self.board = Some((open, voted));
+        self
+    }
+
     /// Shows the vote to `p`: the prompt, or the chat menu without the kit.
     pub fn show(&self, ctx: &Ctx, p: Player, b: &Ballot) {
         if ui::enabled(p) {
-            self.prompt(ctx, p, b, b.choice(p));
+            self.draw(ctx, p, b, b.picking(p));
         } else {
             self.menu(ctx, p, b);
         }
@@ -264,13 +293,20 @@ impl Card {
     /// with a cursor even when they voted).
     pub fn reopen(&self, ctx: &Ctx, p: Player, b: &Ballot) {
         if ui::enabled(p) {
-            self.prompt(ctx, p, b, None);
+            self.draw(ctx, p, b, true);
         } else {
             self.menu(ctx, p, b);
         }
     }
 
-    fn prompt(&self, ctx: &Ctx, p: Player, b: &Ballot, mine: Option<usize>) {
+    fn draw(&self, ctx: &Ctx, p: Player, b: &Ballot, picking: bool) {
+        let Some((open, voted)) = &self.board else { return self.prompt(ctx, p, b, picking) };
+        let o = if picking { open.clone().clickable() } else { voted.clone() };
+        o.secs(b.secs_left(ctx) as f32 + 1.0).show(p);
+    }
+
+    fn prompt(&self, ctx: &Ctx, p: Player, b: &Ballot, picking: bool) {
+        let mine = b.choice(p);
         let counts = b.counts(ctx);
         let total: usize = counts.iter().sum();
         let left = b.secs_left(ctx);
@@ -281,10 +317,7 @@ impl Card {
                 pr = pr.styled(image.clone(), *tone);
             }
         }
-        pr = match mine {
-            Some(_) => pr.footer(&self.footer_voted).no_cursor(),
-            None => pr.footer(&self.footer),
-        };
+        pr = if picking { pr.footer(&self.footer) } else { pr.footer(&self.footer_voted).no_cursor() };
         pr.show(p);
     }
 
@@ -309,7 +342,7 @@ impl Card {
 /// kit; `card` describes the vote to each.
 pub fn refresh(ctx: &Ctx, b: &Ballot, card: impl Fn(Player) -> Card) {
     for p in humans(ctx).filter(|p| ui::enabled(*p)) {
-        card(p).prompt(ctx, p, b, b.choice(p));
+        card(p).draw(ctx, p, b, b.picking(p));
     }
 }
 
@@ -400,6 +433,17 @@ mod tests {
         assert_eq!(seen, [0, 2].into());
         assert_eq!(Tie::parse("RANDOM"), Tie::Random);
         assert_eq!(Tie::parse("bogus"), Tie::Runoff);
+    }
+
+    #[test]
+    fn a_voter_can_look_again() {
+        let p = Player::from_slot(1);
+        let mut b = Ballot { options: 2, ..Default::default() };
+        assert!(b.picking(p));
+        b.votes.insert(1, 0);
+        assert!(!b.picking(p));
+        b.ask_again(p);
+        assert!(b.picking(p) && b.choice(p) == Some(0), "the vote counts meanwhile");
     }
 
     #[test]

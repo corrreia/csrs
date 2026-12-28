@@ -13,11 +13,15 @@ plugins use.
   `count_bots`), fewer than `min_players` humans, and while another plugin says
   so (`pause_while`, practice mode by default). In free-for-all
   (`mp_teammates_are_enemies 1`) there are no teamkills.
-- **Ranks** from point thresholds (an editable list; the defaults are the
-  classic Silver I ... The Global Elite). `min_kills` keeps new players
+- **Ranks** from point thresholds. `rank_set` picks them: "barcelos" (the
+  default: Ovo, Pinto, Frango, Galinha, Galo de Capoeira, Galo Madrugador, Galo
+  de Briga, Galo de Barcelos, with pages painted like the rooster), "cs2" (the
+  classic Silver I ... The Global Elite, with the game's emblems) or "none"; or
+  write your own list in `ranks`. `min_kills` keeps new players
   unranked and off the top list until they have that many kills.
-- **Rank ups** are announced in chat (to everyone, `announce_rank_up`) with a
-  toast for the player; rank downs tell the player. Both are published to the
+- **Rank ups** are announced in chat (to everyone, `announce_rank_up`) and on the
+  player's screen: a strip across the top with the new rooster (for everyone
+  when it is the highest rank), or a toast with other ranks; rank downs tell the player. Both are published to the
   supervisor's extensions as `ranks.rank_up` / `ranks.rank_down`
   (`steamid`, `name`, `scope`, `rank`, `rank_name`, `level`, `previous_rank`, `points`).
 - **Round summary**: after each round, each player hears the points it gave or
@@ -73,7 +77,8 @@ section, with your rank and points; it opens the Ranks page.
 | `round_summary` / `point_messages` | true / false | |
 | `clan_tag` | false | rank tag on the scoreboard |
 | `save_every_secs` | 60 | saves between round ends (modes without rounds) |
-| `ranks` | 18 ranks | `{ id, points, name, tag, color, image }`; `name = ""` uses the `rank_<id>` translation, `image = ""` the game's emblem for the ranks csrs comes with (else a picture's name: `i-trophy`, `r-12`) |
+| `rank_set` | "barcelos" | "barcelos", "cs2" or "none", when `ranks` is empty |
+| `ranks` | [] | ranks of your own instead of a set: `{ id, points, name, tag, color, image }`; `name = ""` uses the `rank_<id>` translation, `image = ""` the game's emblem for the ranks csrs comes with (else a picture's name: `i-trophy`, `r-12`). The 18 ranks older versions wrote here by themselves count as empty |
 
 `scope_start_points`, `pause_while` and `ranks` are lists and tables, so they
 are only in `config.toml` (no `crs_ranks_` variable). They are read when the

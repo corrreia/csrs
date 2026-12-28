@@ -192,7 +192,8 @@ fn top(ctx: &mut Ctx, #[param(title = "Page", default = "1", min = 1)] page: u32
     if rows.is_empty() && page > 1 {
         return view;
     }
-    view = view.rows(rows.iter().map(|r| top_row(ctx, r))).table(screens::board(ctx, &rows)).paged(page, pages, |n| Link::new("", "top", &[&n.to_string()]));
+    view = view.rows(rows.iter().map(|r| top_row(ctx, r)));
+    view = screens::dress(view).table(screens::board(ctx, &rows)).paged(page, pages, |n| Link::new("", "top", &[&n.to_string()]));
     if pages > 1 {
         let mut nav = Row::new(ctx.tr("ui_page", &[("page", &page.to_string()), ("pages", &pages.to_string())])).image("i-stats_row").field("page", page).field("pages", pages).field("total", total);
         if page > 1 {

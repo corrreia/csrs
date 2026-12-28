@@ -176,6 +176,7 @@ fn saved_in_batches() {
 #[test]
 fn ranks_and_rank_ups() {
     let t = TestServer::start();
+    set(&t, "rank_set", "cs2");
     let (a, b) = (t.player("Alice"), t.player("Bob"));
     set(&t, "points_kill", "30");
     kill(&t, a, b, false);
@@ -204,6 +205,7 @@ fn ranks_and_rank_ups() {
 #[test]
 fn min_kills_to_be_ranked() {
     let t = TestServer::start();
+    set(&t, "rank_set", "cs2");
     let (a, b) = (t.player("Alice"), t.player("Bob"));
     set(&t, "min_kills", "2");
     kill(&t, a, b, false);
@@ -259,6 +261,7 @@ fn exports_for_other_plugins() {
     use crate::api::{AddPoints, Duel, SetRating, StatsReq};
     use crate::exports;
     let t = TestServer::start();
+    set(&t, "rank_set", "cs2");
     let (a, b) = (t.player("Alice"), t.player("Bob"));
     // What another plugin's ctx.call("ranks", ...) runs.
     let pts = t.run(|ctx| exports::add_points(ctx, AddPoints { steamid: a.steamid(), points: 60, reason: "bonus".into(), scope: None })).unwrap();
@@ -493,7 +496,7 @@ fn translations() {
 fn default_ranks_are_translated() {
     let t = TestServer::start();
     let lang = csrs::testing::lang::Lang::of(&t);
-    for r in &crate::config::Settings::default().ranks {
+    for r in crate::config::barcelos_ranks().iter().chain(&crate::config::cs2_ranks()) {
         assert!(lang.missing([format!("rank_{}", r.id).as_str()]).is_empty(), "rank_{} missing", r.id);
         assert!(r.color.is_empty() || csrs::colors::is_tag(r.color.trim_matches(['{', '}'])), "colour {}", r.color);
     }
@@ -525,6 +528,7 @@ fn unreadable_records_are_never_saved_over() {
 #[test]
 fn windows() {
     let t = TestServer::start();
+    set(&t, "rank_set", "cs2");
     let a = t.player("Alice");
     let players: Vec<Player> = (0..12).map(|i| t.player(&format!("Player {i}"))).collect();
     let put = |p: Player, name: &str, points: i64, kills: u32| {
@@ -562,6 +566,7 @@ fn windows() {
 #[test]
 fn windows_at_both_ends_of_the_ladder() {
     let t = TestServer::start();
+    set(&t, "rank_set", "cs2");
     let a = t.player("Alice");
     set(&t, "min_kills", "10");
     let put = |points: i64, kills: u32| t.run(|ctx| crate::stats::put_records(ctx, "global", vec![(a.steamid(), Stats { name: "Alice".into(), points, kills, ..Default::default() })]));
@@ -582,8 +587,56 @@ fn windows_at_both_ends_of_the_ladder() {
 fn a_window_without_ranks() {
     let t = TestServer::start();
     let a = t.player("Alice");
-    std::fs::write(t.config_path(), "ranks = []\n").unwrap();
+    std::fs::write(t.config_path(), "rank_set = \"none\"\n").unwrap();
     t.run(|ctx| crate::config::reload(ctx));
     let w = t.view_window("ranks-7-no-ranks", &t.action(a, "ranks", &[]));
     assert!(w.blocks.iter().flat_map(|r| &r.blocks).all(|b| b.kind != "bar" && b.title != "The highest rank"), "{:?}", w.blocks);
+}
+
+/// The ranks csrs starts with: roosters, on pages in their own costume.
+#[test]
+fn from_egg_to_the_rooster_of_barcelos() {
+    let t = TestServer::start();
+    let (a, b) = (t.player_with_ui("Alice"), t.player_with_ui("Bob"));
+    t.set_language(a, "portuguese");
+    let put = |p: Player, name: &str, points: i64| {
+        let s = Stats { name: name.into(), points, kills: 143, deaths: 90, headshots: 57, assists: 31, mvps: 12, rounds_won: 64, rounds_lost: 51, ..Default::default() };
+        t.run(|ctx| crate::stats::put_records(ctx, "global", vec![(p.steamid(), s.clone())]));
+    };
+    put(a, "Alice", 1780);
+    put(b, "Bob", 2790);
+    for i in 0..6 {
+        put(t.player(&format!("Player {i}")), &format!("Player {i}"), 2000 - 170 * i);
+    }
+    let mine = t.view_window("ranks-g1-mine", &t.action(a, "ranks", &[]));
+    assert_eq!((mine.look.as_str(), mine.blocks[0].blocks[0].image.as_str(), mine.blocks[0].blocks[1].title.as_str()), ("barcelos", "c-galo_capoeira", "Galo de Capoeira"));
+    assert_eq!(t.view_window("ranks-g2-top", &t.action(a, "top", &[])).look, "barcelos");
+    let all = t.view_window("ranks-g3-all", &t.action(a, "ranklist", &[]));
+    let cards: Vec<_> = all.blocks.iter().flat_map(|r| &r.blocks).collect();
+    assert_eq!((cards.len(), cards.iter().position(|b| b.active)), (8, Some(4)));
+
+    // Alice reaches the next rank: across her screen, nobody else's.
+    set(&t, "points_kill", "30");
+    kill(&t, a, b, false);
+    let up = t.overlay(a, "rank_up").expect("the rank up on her screen");
+    assert_eq!((up.rows[1].blocks[0].image.as_str(), up.rows[1].blocks[1].title.as_str(), up.capture), ("c-galo_madrugador", "Galo Madrugador", false));
+    assert!(t.overlay(b, "rank_up").is_none());
+    // The highest rank is news for everyone.
+    kill(&t, b, a, false);
+    assert_eq!(t.overlay(a, "rank_up").map(|o| o.rows[1].blocks[1].sub.clone()).as_deref(), Some("Bob subiu de patente."));
+}
+
+/// The list csrs used to write in every config.toml isn't a choice; any other list is.
+#[test]
+fn a_list_of_your_own_wins_over_the_set() {
+    let t = TestServer::start();
+    let ids = |list: &[crate::config::RankDef]| {
+        let file: String = list.iter().map(|r| format!("[[ranks]]\nid = \"{}\"\npoints = {}\ntag = \"{}\"\ncolor = \"{}\"\n", r.id, r.points, r.tag, r.color)).collect();
+        std::fs::write(t.config_path(), file).unwrap();
+        t.run(|ctx| crate::config::reload(ctx));
+        crate::config::cfg().ranks.iter().map(|r| r.id.clone()).collect::<Vec<_>>()
+    };
+    let old = crate::config::cs2_ranks();
+    assert_eq!(ids(&old)[0], "ovo");
+    assert_eq!(ids(&old[..2]), ["s1", "s2"]);
 }

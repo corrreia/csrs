@@ -26,6 +26,7 @@ use csrs::action::{Choice, Outcome, Rest, View};
 use csrs::prelude::*;
 use csrs::ui::{MenuEntry, act};
 
+mod board;
 mod flow;
 mod logic;
 mod vote;
@@ -79,6 +80,8 @@ pub struct Settings {
     pub vote_secs: u32,
     /// Even when everyone has voted, keep a vote open for at least this many seconds so people can read it and reconsider.
     pub vote_min_secs: u32,
+    /// Draw map votes as an airport's departures board, with a boarding pass for who voted (off: the kit's list of options).
+    pub vote_board: bool,
     /// Seconds to show a tie before the runoff opens.
     pub runoff_pause_secs: u32,
     /// Seconds to show a final vote result before its consequence runs.
@@ -130,6 +133,7 @@ impl Default for Settings {
             vote_maps: 4,
             vote_secs: 20,
             vote_min_secs: 5,
+            vote_board: true,
             runoff_pause_secs: 4,
             result_hold_secs: 4,
             tie: "runoff".into(),
