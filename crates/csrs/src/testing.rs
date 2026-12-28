@@ -476,7 +476,10 @@ impl TestServer {
         };
         // As the core replies: in the caller's language, where they typed.
         let language = crate::i18n::language_of((slot >= 0).then(|| Player::from_slot(slot)));
-        let reply = |text: &str| print_to(slot, if from_chat { DEST_CHAT } else { DEST_CONSOLE }, text);
+        let reply = |text: &str| {
+            let (dest, text) = if from_chat { (DEST_CHAT, crate::colors::apply(text)) } else { (DEST_CONSOLE, crate::colors::strip(text)) };
+            print_to(slot, dest, &text);
+        };
         let allowed = has_permission(slot, h.permission);
         let checked = csrs_abi::command::check(slot, allowed, h.permission, h.who, h.min_args, h.usage, tokens.len() - 1)
             .map_err(|refusal| crate::i18n::builtin_text(&language, refusal.lang_key(), &refusal.args(&name)))
