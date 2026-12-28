@@ -202,10 +202,11 @@ for w in WEAPONS + GLOVES:
 # tools/skin_pictures.py): `ic-w-<weapon>` with the paint kit's number in two
 # halves and the wear. See `skin_classes` in crates/csrs-abi/src/ui.rs.
 SKINS = [l.split() for l in (HERE / "skin_pictures.txt").read_text().splitlines() if l and not l.startswith("#")]
-for w, paint, name in SKINS:
+for w, paint, name, looks in SKINS:
     a, b = divmod(int(paint), 100)
-    for look, wear in (("l", "light"), ("m", "medium"), ("h", "heavy")):
-        css.append(f'.ic-{PICTURE["weapon"]}{w}.sk-a{a}.sk-b{b}.sk-{look} {{ background-image: url("s2r://panorama/images/econ/default_generated/weapon_{w}_{name}_{wear}_png.vtex"); }}')
+    for look in looks:
+        wear = {"l": "light", "m": "medium", "h": "heavy"}[look]
+        css.append(f'.ic-{PICTURE["weapon"]}{w}.sk-a{a}.sk-b{b}.sk-{look} {{ background-image: url("s2r://panorama/images/econ/default_generated/{name}_{wear}_png.vtex"); }}')
 for m in MAPS:
     css.append(f'.ic-{PICTURE["map"]}{m} {{ background-image: url("s2r://panorama/images/map_icons/screenshots/1080p/{m}_png.vtex"); }}')
 for n in UI_ICONS:

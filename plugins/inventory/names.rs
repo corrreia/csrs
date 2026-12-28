@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use csrs::ui::Image;
 use csrs::weapons;
 
 use crate::model::Item;
@@ -104,6 +105,22 @@ pub fn picture(def: u16) -> Option<String> {
     weapons::by_def(def).map(|w| weapons::picture(w.class))
 }
 
+/// The same with a finish on it. Gloves have no plain picture of their own kind.
+pub fn painted(def: u16, paint: i32, wear: f32) -> String {
+    let class = weapons::by_def(def).map_or_else(|| "t_gloves".to_string(), |w| weapons::image(w.class));
+    Image::skin(&class, paint.max(0) as u32, wear)
+}
+
+/// What shows an equipped item: its finish when it has one, else the plain weapon.
+pub fn picture_of(item: &Item) -> Option<String> {
+    let def = item.def?;
+    // The wear it really comes in: the pictures are only those.
+    match item.paint.filter(|p| *p > 0).and_then(|p| SKINS.iter().find(|s| (s.def, s.paint) == (def, p))) {
+        Some(s) => Some(painted(def, s.paint, item.wear.unwrap_or_default().clamp(s.wear.0, s.wear.1))),
+        None => picture(def),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +137,32 @@ mod tests {
         assert_eq!(of(&item(65_000, Some(1))), None);
         assert_eq!(music_kit(3).as_deref(), NAMES.get("music 3").copied());
         assert!(music_kit(3).is_some());
+    }
+
+    #[test]
+    fn pictures_show_the_finish() {
+        let worn = |def, paint, wear| picture_of(&Item { wear: Some(wear), ..item(def, Some(paint)) });
+        assert_eq!(worn(7, 282, 0.2).as_deref(), Some("w-ak47+282m"));
+        assert_eq!(worn(507, 38, 0.9).as_deref(), Some("w-knife_karambit+38l"), "a Fade is never that worn");
+        assert_eq!(picture_of(&item(507, None)).as_deref(), Some("w-knife_karambit"));
+        assert_eq!(worn(7, 999_999, 0.2).as_deref(), Some("w-ak47"), "newer than the list");
+        // Every finish in `!skins` has its picture in the addon, at every wear it comes in.
+        let addon: std::collections::HashMap<(&str, i32), &str> = include_str!("../../addon/skin_pictures.txt")
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| {
+                let c: Vec<&str> = l.split(' ').collect();
+                Some(((c[0], c[1].parse().ok()?), c[3]))
+            })
+            .collect();
+        for s in SKINS.iter() {
+            for wear in [s.wear.0, s.wear.0.midpoint(s.wear.1), s.wear.1] {
+                let shown = painted(s.def, s.paint, wear);
+                let (weapon, mark) = shown.trim_start_matches("w-").split_once('+').unwrap();
+                let looks = addon.get(&(weapon, s.paint)).unwrap_or_else(|| panic!("no picture of {}", s.name));
+                assert!(looks.contains(mark.chars().last().unwrap()), "{} at {wear}", s.name);
+            }
+        }
     }
 
     #[test]

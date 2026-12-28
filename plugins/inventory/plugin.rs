@@ -831,8 +831,8 @@ fn item_rows(ctx: &Ctx, player: Option<Player>, e: &Equipped) -> Vec<ViewRow> {
         }
         t_item.map(|i| one(i, "T", TEAM_T)).into_iter().chain(ct_item.map(|i| one(i, "CT", TEAM_CT))).collect()
     };
-    let weapon = |i: &model::Item, _: u8| i.def.and_then(names::picture).unwrap_or_else(|| "i-info".into());
-    let glove = |_: &model::Item, team: u8| if team == TEAM_CT { "w-ct_gloves" } else { "w-t_gloves" }.to_string();
+    let weapon = |i: &model::Item, _: u8| names::picture_of(i).unwrap_or_else(|| "i-info".into());
+    let glove = |i: &model::Item, team: u8| names::picture_of(i).unwrap_or_else(|| if team == TEAM_CT { "w-ct_gloves" } else { "w-t_gloves" }.into());
     let agent = |_: &model::Item, _: u8| "i-player".to_string();
 
     let mut rows = sided(e.knives.get(&TEAM_T), e.knives.get(&TEAM_CT), &weapon);
@@ -1095,9 +1095,9 @@ mod tests {
             rows,
             [
                 row("Karambit", "", "CT", "w-knife_karambit"),
-                row("Desert Eagle | Blaze", "Field-Tested", "T", "w-deagle"),
-                row("Desert Eagle | Urban DDPAT", "Field-Tested", "CT", "w-deagle"),
-                row("AK-47 | Redline", "Field-Tested · StatTrak™ · 4 stickers", "T · CT", "w-ak47"),
+                row("Desert Eagle | Blaze", "Field-Tested", "T", "w-deagle+37l"),
+                row("Desert Eagle | Urban DDPAT", "Field-Tested", "CT", "w-deagle+17m"),
+                row("AK-47 | Redline", "Field-Tested · StatTrak™ · 4 stickers", "T · CT", "w-ak47+282m"),
             ]
         );
     }
