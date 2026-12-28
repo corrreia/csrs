@@ -470,12 +470,18 @@ impl Sup {
         self.last_crash = Some(crash);
         let body = ev::ServerCrashed { signal: signal.clone(), report: report_name.clone(), plugin: plugin.clone(), uptime, map: p.game.map.clone() };
         self.event(if hung { kind::SERVER_HUNG } else { kind::SERVER_CRASHED }, &body);
-        let d = crashes::decide(&rules, &self.saved.crashes, unix_now(), self.saved.upgraded_at);
+        let changed = csrs_build::plugin::discover(&self.home().plugins()).ok().and_then(|all| {
+            let (path, kind) = all.get(&plugin)?;
+            csrs_build::plugin::changed_at(path, *kind)
+        });
+        let d = crashes::decide(&rules, &self.saved.crashes, unix_now(), self.saved.upgraded_at, changed);
         if let Some(q) = &d.quarantine
             && !self.saved.quarantined.iter().any(|x| &x.plugin == q)
         {
-            warn!("plugin '{q}' crashed the server repeatedly: quarantined (it won't load until released: csrs server quarantine release {q})");
-            self.saved.edit().quarantined.push(Quarantine { plugin: q.clone(), reason: format!("named in {} crashes", rules.quarantine.crashes), report: report_name.clone(), since: unix_now() });
+            let times = self.saved.crashes.iter().filter(|c| &c.plugin == q).count();
+            let reason = if times > 1 { format!("named in {times} crashes") } else { "crashed the server soon after it was installed or changed".into() };
+            warn!("plugin '{q}' {reason}: quarantined (it won't load until released: csrs server quarantine release {q})");
+            self.saved.edit().quarantined.push(Quarantine { plugin: q.clone(), reason, report: report_name.clone(), since: unix_now() });
             self.event(kind::PLUGIN_QUARANTINED, &ev::PluginQuarantined { plugin: q.clone(), report: report_name.clone() });
             // The crashes it caused don't count towards safe mode any more.
             self.saved.edit().crashes.retain(|c| &c.plugin != q);

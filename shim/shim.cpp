@@ -14,6 +14,7 @@
 #include <tier0/convar.h>
 #include <schemasystem/schemasystem.h>
 #include <entity2/entitysystem.h>
+#include "entity2/entityclass.h"
 #include <gameentitysystem.h>
 #include <engine2/igameresourceservice.h>
 #include <interfaces/interfaces.h>
@@ -630,6 +631,25 @@ static CSchemaClassInfo *FindClass(const char *class_name)
 		info = global ? global->FindDeclaredClass(class_name).Get() : nullptr;
 	}
 	return info;
+}
+
+static bool IsClass(CSchemaClassInfo *info, const char *class_name, int depth)
+{
+	if (!info || depth > 32)
+		return false;
+	if (info->m_pName && strcmp(info->m_pName, class_name) == 0)
+		return true;
+	for (int i = 0; i < info->m_nNumBaseClasses; i++)
+		if (IsClass(info->m_pBaseClasses[i].m_pClass, class_name, depth + 1))
+			return true;
+	return false;
+}
+
+bool shim_entity_is(void *entity, const char *class_name)
+{
+	CEntityIdentity *ident = entity ? static_cast<CEntityInstance *>(entity)->m_pEntity : nullptr;
+	CEntityClass *cls = ident ? ident->m_pClass : nullptr;
+	return cls && cls->m_pClassInfo && IsClass(cls->GetSchemaBinding(), class_name, 0);
 }
 
 int shim_schema_class_size(const char *class_name)

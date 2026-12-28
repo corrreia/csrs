@@ -716,6 +716,10 @@ pub struct HostApi {
     /// Gives `each` every key of the store that starts with `prefix`, sorted,
     /// with its value. The stores are locked meanwhile: `each` must not call the host.
     pub store_scan: unsafe extern "C" fn(plugin: u32, scope: u32, prefix: Str, each: StoreEach, ud: *mut c_void),
+
+    // --- entities, checked ---
+    /// Is this entity of the schema class `class` (`CBeam`), or of one derived from it?
+    pub entity_is: unsafe extern "C" fn(entity: *mut c_void, class: Str) -> bool,
 }
 
 /// Gets one stored value (`HostApi::store_scan`); both are valid during the call only.
