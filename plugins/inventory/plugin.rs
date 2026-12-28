@@ -10,14 +10,14 @@ mod natives;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use csrs::action::{Link, Outcome, Row as ViewRow, SteamId, View};
+use csrs::action::{Link, Outcome, Rest, Row as ViewRow, SteamId, View};
 use csrs::prelude::*;
 use csrs::schema::*;
 use csrs::time::unix_now;
 use csrs::weapons;
 
 use model::{Equipped, TEAM_CT, TEAM_T};
-use natives::{FALLBACK_TEAM, FIRST_ITEM_ID, INVENTORIES};
+use natives::{FALLBACK_TEAM, FIRST_ITEM_ID, GIVEN_PETS, INVENTORIES};
 
 plugin! { name: "Inventory", author: "csrs (port of Inventory Simulator by Ian Lucas)", description: "Skins from inventory.cstrike.app", chat_prefix: "{lime}[Inventory]{default}" }
 
@@ -75,6 +75,8 @@ impl Default for Config {
 }
 
 const KV_INVENTORIES: &str = "inventories";
+/// Pets given with `!wspet`, until the server restarts.
+const KV_GIVEN_PETS: &str = "given_pets";
 const KV_POLL_TIMER: &str = "poll_timer";
 /// How long one request to the website may take.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -144,6 +146,7 @@ fn load(ctx: &mut Ctx) -> Result<()> {
     schedule_polling(ctx, &cfg)?;
     let saved: HashMap<u64, Equipped> = ctx.kv().get(KV_INVENTORIES).unwrap_or_default();
     *INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()) = Some(saved);
+    *GIVEN_PETS.lock().unwrap_or_else(|p| p.into_inner()) = Some(ctx.kv().get(KV_GIVEN_PETS).unwrap_or_default());
     natives::init(ctx)?;
     // Players already on the server (plugin loaded or reloaded mid-game).
     for p in ctx.players().filter(|p| !p.is_bot()) {
@@ -477,17 +480,13 @@ fn pet_spawned(ctx: &mut Ctx, handle: u32) {
 
 /// Whose pet a chicken is (the map's own chickens are nobody's).
 fn pet_owner(chicken: Entity) -> Option<Player> {
-    csrs::entity::Controller::from(unsafe { CChicken::from_entity(chicken) }.owner()?).player()
+    csrs::entity::Controller::from(chicken.cast::<CChicken>()?.owner()?).player()
 }
 
-/// Gives a player's pet the colour they picked on the website.
+/// Gives a player's pet its colour.
 fn paint_pet(chicken: Entity) {
     let Some(owner) = pet_owner(chicken) else { return };
-    let group = {
-        let guard = INVENTORIES.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(pet) = guard.as_ref().and_then(|m| m.get(&owner.steamid())).and_then(|e| e.pet.as_ref()) else { return };
-        pet.material_group()
-    };
+    let Some(group) = natives::pet_of(owner.steamid()).map(|pet| pet.material_group()) else { return };
     // A chicken is a model, and a model's scene node is always a CSkeletonInstance.
     if let Some(node) = chicken.base().body_component().and_then(|b| b.scene_node()) {
         let skeleton = unsafe { node.cast::<CSkeletonInstance>() };
@@ -495,6 +494,58 @@ fn paint_pet(chicken: Entity) {
             skeleton.set_material_group(group);
         }
     }
+}
+
+/// Give a player a pet chicken, whatever they have on the website (`off` takes it back).
+///
+/// It lasts until the server restarts and shows from the next round.
+#[action(permission = "inventory.admin", image = "i-plus", order = 11)]
+fn wspet(
+    ctx: &mut Ctx,
+    #[param(title = "Player")] player: Player,
+    #[param(title = "Pet", choices = "catalana,polish,silkie,chick,egg,off")] pet: String,
+    #[param(title = "Colour (0: the usual one)", default = 0, min = 0, max = 13)] colour: u32,
+    #[param(title = "Stage of a breed", default = "hen", choices = "hen,pullet")] stage: String,
+    #[param(title = "Name")] name: Option<Rest>,
+) -> Outcome {
+    let who = player.name();
+    let steamid = player.steamid();
+    if player.is_bot() || steamid == 0 {
+        return Outcome::err(ctx.tr("pet_bot", &[]));
+    }
+    if !config(ctx).pets {
+        return Outcome::err(ctx.tr("pet_disabled", &[]));
+    }
+    let given = match model::PetKind::from_name(&pet) {
+        None => None,
+        Some(kind) => {
+            if kind.colours() > 0 && colour > kind.colours() {
+                return Outcome::err(ctx.tr("pet_colours", &[("pet", &pet), ("max", &kind.colours().to_string())]));
+            }
+            let name = name.map(|n| n.0.trim().to_string()).unwrap_or_default();
+            if name.chars().count() > model::PET_NAME_MAX {
+                return Outcome::err(ctx.tr("pet_name_long", &[("max", &model::PET_NAME_MAX.to_string())]));
+            }
+            // The seed is the pet's shade, from 1 to 100000.
+            let seed = csrs::rng::Rng::from_time().below(100_000) as i32 + 1;
+            Some(model::Item::pet(kind, colour, stage == "pullet", &name, seed))
+        }
+    };
+    let key = if given.is_some() { "pet_given" } else { "pet_taken" };
+    let saved = {
+        let mut guard = GIVEN_PETS.lock().unwrap_or_else(|p| p.into_inner());
+        let pets = guard.get_or_insert_with(HashMap::new);
+        match given {
+            Some(item) => pets.insert(steamid, item),
+            None => pets.remove(&steamid),
+        };
+        pets.clone()
+    };
+    if let Err(e) = ctx.kv().set(KV_GIVEN_PETS, &saved) {
+        warn!("keeping the given pets: {}", e.message());
+    }
+    natives::send_inventory_update(player);
+    Outcome::ok(ctx.tr(key, &[("player", &who), ("pet", &pet)]))
 }
 
 /// Spray on use: pressing E while looking at a wall sprays (optional).
@@ -811,6 +862,8 @@ fn spraying_enabled(ctx: &Ctx) -> bool {
 mod tests {
     use std::collections::HashMap;
 
+    use csrs::prelude::*;
+    use csrs::schema::*;
     use csrs::testing::TestServer;
 
     use super::{Equipped, INVENTORIES, model};
@@ -818,7 +871,7 @@ mod tests {
     #[test]
     fn translations() {
         let t = TestServer::start();
-        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wscheck_"]);
+        csrs::testing::lang::check(&t, &csrs::testing::lang::sources(&t), &["loaded", "ws_", "fetch_", "auto_", "spray_", "ui_", "loadout_", "wscheck_", "pet_"]);
     }
 
     /// Settings changed while running apply at once: the refresh timer follows `refresh_interval`.
@@ -829,6 +882,73 @@ mod tests {
         assert!(timer(&t).is_some(), "polls by default");
         t.set_convar(&csrs::manifest::setting_convar(&t.key(), "refresh_interval"), "0");
         assert!(timer(&t).is_none(), "{:?}", timer(&t));
+    }
+
+    /// A chicken as the game makes one: its owner is known when it spawns.
+    fn chicken(t: &TestServer, owner: Option<Player>) -> Entity {
+        if let Some(p) = owner {
+            t.spawn(p, csrs::Side::Ct);
+        }
+        let e = t.run(|ctx| ctx.create_entity("chicken")).unwrap();
+        let owner = owner.map(|p| CCSPlayerController::from(p.controller().unwrap()));
+        e.cast::<CChicken>().unwrap().set_owner(owner.as_ref());
+        e.spawn();
+        e
+    }
+
+    fn colour(chicken: Entity) -> u32 {
+        let node = chicken.base().body_component().unwrap().scene_node().unwrap();
+        unsafe { node.cast::<CSkeletonInstance>() }.material_group()
+    }
+
+    #[test]
+    fn a_pet_gets_its_colour_and_goes_away_when_pets_are_off() {
+        let t = TestServer::start();
+        let p = t.player("Player");
+        let picked = model::Item { style: Some(5), ..Default::default() };
+        let group = picked.material_group();
+        let website = Equipped { pet: Some(picked), ..Default::default() };
+        INVENTORIES.lock().unwrap().get_or_insert_with(HashMap::new).insert(p.steamid(), website);
+        assert_eq!(colour(chicken(&t, Some(p))), group);
+        let wild = chicken(&t, None);
+        assert_eq!(colour(wild), 0, "the map's chickens stay as they are");
+
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "pets"), "false");
+        t.grant(p, "inventory.admin");
+        chicken(&t, Some(p));
+        t.advance(0.1);
+        let left: Vec<u32> = t.entities("chicken").iter().filter(|e| super::pet_owner(**e).is_some()).map(|e| e.handle()).collect();
+        assert_eq!(left.len(), 1, "the new pet is gone, the one from before the setting stays");
+        assert!(Entity::from_handle(wild.handle()).is_some());
+        assert!(!t.action(p, "wspet", &[&format!("#{}", p.slot), "silkie"]).ok, "pets are off");
+    }
+
+    #[test]
+    fn an_admin_gives_a_pet_over_the_websites_and_takes_it_back() {
+        let t = TestServer::start();
+        let p = t.player("Player");
+        assert!(!t.action(p, "wspet", &[&format!("#{}", p.slot), "chick"]).ok, "admins only");
+        t.grant(p, "inventory.admin");
+        let website = model::Item { pet_id: Some(5), ..Default::default() };
+        INVENTORIES.lock().unwrap().get_or_insert_with(HashMap::new).insert(p.steamid(), Equipped { pet: Some(website), ..Default::default() });
+        let me = format!("#{}", p.slot);
+        let run = |args: &[&str]| t.action(p, "wspet", &[&[me.as_str()], args].concat());
+        let pet = || super::natives::pet_of(p.steamid()).unwrap();
+
+        let out = run(&["silkie", "9", "pullet", "Miss Nugget"]);
+        assert!(out.ok, "{}", out.message);
+        let given = pet();
+        assert_eq!((given.pet_id, given.style, given.upgrade_level, given.nametag.as_deref()), (Some(4), Some(9), Some(2), Some("Miss Nugget")));
+        assert_eq!(colour(chicken(&t, Some(p))), given.material_group());
+
+        assert!(!run(&["silkie", "10"]).ok, "a silkie has 9 colours");
+        assert!(!run(&["polish", "1", "hen", "A name that is far too long"]).ok);
+        assert_eq!(pet().hash, given.hash, "a refused one changes nothing");
+
+        assert!(run(&["chick"]).ok);
+        assert_eq!((pet().pet_id, pet().style, pet().upgrade_level), (Some(2), None, Some(1)));
+        assert!(run(&["off"]).ok);
+        assert_eq!(pet().pet_id, Some(5), "the website's again");
     }
 
     #[test]

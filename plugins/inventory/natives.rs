@@ -15,7 +15,7 @@ use csrs::prelude::*;
 use csrs::schema::*;
 use detour::RawDetour;
 
-use crate::model::{Equipped, Item, SLOT_EQUIPMENT5, SLOT_MELEE};
+use crate::model::{Equipped, Item, SLOT_EQUIPMENT5, SLOT_MELEE, SLOT_PET};
 
 type Ctor = unsafe extern "C" fn(*mut c_void);
 type Assign = unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void;
@@ -64,6 +64,8 @@ static GIVE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 /// Player inventories by SteamID64 (rebuilt from the kv store after a hot reload).
 pub static INVENTORIES: Mutex<Option<HashMap<u64, Equipped>>> = Mutex::new(None);
+/// Pets an admin gave (`!wspet`) by SteamID64: they go before the website's.
+pub static GIVEN_PETS: Mutex<Option<HashMap<u64, Item>>> = Mutex::new(None);
 /// The `fallback_team` setting for the detours, which run without a `Ctx` to
 /// read it: set on load and whenever the settings change.
 pub static FALLBACK_TEAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -502,7 +504,16 @@ fn econ_view(steamid: u64, team: u8, slot: i32, item: &Item, copy_from: *mut c_v
     Some(ptr)
 }
 
+/// A player's pet: the one an admin gave them, or the website's.
+pub fn pet_of(steamid: u64) -> Option<Item> {
+    let given = GIVEN_PETS.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&steamid).cloned());
+    given.or_else(|| INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()).as_ref()?.get(&steamid)?.pet.clone())
+}
+
 fn item_for(steamid: u64, team: u8, slot: i32, def: u16) -> Option<Item> {
+    if slot == SLOT_PET {
+        return pet_of(steamid);
+    }
     let fallback = FALLBACK_TEAM.load(Ordering::Relaxed);
     INVENTORIES.lock().unwrap_or_else(|p| p.into_inner()).as_ref()?.get(&steamid)?.item_for_slot(team, slot, def, fallback).cloned()
 }
