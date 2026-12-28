@@ -102,7 +102,7 @@ fn gungame(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Turn GunGame off and put the normal server settings back.
-#[action(group = "control", permission = "gungame.toggle", image = "i-stop", order = 2, danger, title = "Stop GunGame",
+#[action(group = "control", permission = "gungame.toggle", image = "i-stop", order = 2, mode_stop, danger, title = "Stop GunGame",
          confirm = "Turn GunGame off for everyone?", when = "csrs::modes::is_on")]
 fn ggstop(ctx: &mut Ctx) -> Result<String> {
     if !game::leave(ctx) {

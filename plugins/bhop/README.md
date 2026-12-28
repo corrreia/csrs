@@ -10,6 +10,9 @@ Bunny hop mode and movement tools for csrs.
   the server back the values it had before, for everything `cfg/bhop_exit.cfg`
   names. Both files are yours to edit; built-in copies are used if they are
   deleted.
+- **Bhop maps**: the mode starts by itself on maps whose name starts with
+  `bhop_` or `bh_` (`auto_start`, `map_prefixes`) and ends on the next map that
+  isn't one. Started by hand, it follows `keep_on_map_change`.
 - **Speedometer**: horizontal speed, take-off speed of the last jump, best
   speed and the hop streak on the UI kit's status strip, or as centre text
   for players without the kit. On by default; `!speed` turns it on or off per
@@ -64,7 +67,10 @@ bool`.
 | `respawn_on_death` | true | Respawn right after dying |
 | `no_fall_damage` | true | No fall damage |
 | `speed_cap` | 0 | Horizontal speed cap in u/s (0 = none) |
-| `keep_on_map_change` | true | Stay on across map changes |
+| `auto_start` | true | Start by itself on bhop maps, end after them |
+| `map_prefixes` | `["bhop_", "bh_"]` | What a bhop map's name starts with |
+| `map_start_delay_secs` | 3.0 | Seconds into the map before it starts by itself |
+| `keep_on_map_change` | true | Stay on across map changes when started by hand |
 | `protect_mode` | false | Other modes can't replace bhop mode |
 | `speedometer_default` | true | Speedometer on until a player turns it off |
 | `speedometer_outside_mode` | false | Speedometer also when bhop mode is off |

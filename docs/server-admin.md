@@ -74,7 +74,7 @@ quarantined plugins).
   packages/metamod/, packages/multiaddonmanager/
   instances/main/               everything that is yours (back this up)
     plugins/                    the plugins (folders, .rs files, .so files)
-    configs/                    core.toml, permissions.toml, menu.toml, command_overrides.toml, commands.toml, lang/
+    configs/                    core.toml, permissions.toml, menu.toml, command_overrides.toml, commands.toml, modes.toml, lang/
     data/                       stores of single-file plugins
     cfg/                        server.cfg (runs at every map start), map cfgs
     cache/                      plugin builds, prepared gamedata
@@ -498,6 +498,36 @@ An edit applies within a second. `cr_plugins list` shows the names more than
 one plugin has and who gets them, the log warns when such a plugin loads with
 no choice made, and `csrs check <plugins folder>` finds them before you
 install anything.
+
+## Game modes
+
+One game mode runs at a time. `!menu` > Game mode lists the installed ones,
+says which one is running and has the button that stops it.
+
+- **Maps.** Starting a mode from the menu on a map it isn't for (surf on
+  de_dust2, retakes on a map without spawns) offers the mode's maps on the
+  server. The one picked loads 5 seconds later, and the mode starts there.
+  This needs the mode's own permission, not `admin.map`: someone who may start
+  surf may change to a surf map. A typed command (`!surf`) acts on the running
+  map, as before.
+- **Votes.** While such a mode runs, rtv's votes offer its maps.
+- **Modes that start by themselves.** surf, kz, bhop and arena start on their
+  maps (`surf_`, `kz_`, `bhop_`, `am_`...); each has a setting to turn that off.
+- **The mode to go back to.** Without one, a server that restarts, or leaves a
+  surf map, is in no mode. `instances/main/configs/modes.toml`:
+
+```toml
+default = "retakes"    # a plugin's name; "" = none
+```
+
+It starts 12 seconds into every map when no other mode is running there.
+Stopping it by hand lasts until the next map. An edit applies on the next map.
+Its log line says why when it can't start (no spawns for this map).
+
+CS2's own `game_type` / `game_mode` are something else: they pick Valve's
+rules and cfg files when a map loads. csrs modes run on top of them, and
+`+game_type 0 +game_mode 1` (competitive) in the supervisor's `args` is the
+usual base.
 
 ## Plugin settings
 

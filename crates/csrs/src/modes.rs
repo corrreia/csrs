@@ -34,6 +34,26 @@
 //! }
 //! ```
 //!
+//! Two more exports are optional. `mode_check` says why the mode can't start on
+//! this map ("" = it can): csrs asks it before it stops the running mode for
+//! yours. `mode_maps` lists the maps on the server the mode is for ([`maps`]):
+//! started from the menu on another map, csrs offers these, changes to the one
+//! picked and starts the mode there; map votes offer them while the mode runs
+//! ([`running_maps`]). The action that ends the mode is `#[action(mode_stop)]`:
+//! a tile next to the other modes while it runs.
+//!
+//! ```ignore
+//! #[export]
+//! fn mode_check(ctx: &mut Ctx, _: ()) -> Result<String> {
+//!     Ok(if has_spawns(ctx) { String::new() } else { ctx.tr("no_spawns", &[]) })
+//! }
+//!
+//! #[export]
+//! fn mode_maps(ctx: &mut Ctx, _: ()) -> Result<Vec<ModeMap>> {
+//!     Ok(modes::maps(ctx, |map| csrs::maps::has_prefix(map, ["surf_"])))
+//! }
+//! ```
+//!
 //! Its menu tile that starts the mode is `MenuEntry::mode()` (the shared "Game
 //! mode" folder); the menu leaves it out while another mode is busy.
 //!
@@ -75,7 +95,23 @@ use crate::Ctx;
 use csrs_abi::manifest::STATE_LOADED;
 
 /// Export names of the convention.
-pub use csrs_abi::{MODE_ACTIVE_EXPORT as ACTIVE, MODE_BUSY_EXPORT as BUSY, MODE_STOP_EXPORT as STOP};
+pub use csrs_abi::{MODE_ACTIVE_EXPORT as ACTIVE, MODE_BUSY_EXPORT as BUSY, MODE_CHECK_EXPORT as CHECK, MODE_MAPS_EXPORT as MAPS, MODE_STOP_EXPORT as STOP};
+/// A map a mode is for (the `mode_maps` export).
+pub use csrs_abi::actions::ModeMap;
+
+/// For `mode_maps`: the maps on the server whose name `fits`. Reads the map
+/// folders (see `csrs::maps`).
+pub fn maps(ctx: &Ctx, fits: impl Fn(&str) -> bool) -> Vec<ModeMap> {
+    let hide = crate::maps::DEFAULT_HIDE.map(String::from);
+    let map = |m: crate::maps::Map| Some(ModeMap { command: m.command()?, image: m.image(), id: m.id, name: m.name, title: m.title });
+    crate::maps::installed(ctx, &hide).into_iter().filter(|m| fits(&m.name)).filter_map(map).collect()
+}
+
+/// The maps of the mode another plugin is running: empty without one, or
+/// when it is for any map. Reads the map folders.
+pub fn running_maps(ctx: &Ctx) -> Vec<ModeMap> {
+    active(ctx).and_then(|k| ctx.call::<(), Vec<ModeMap>>(&k, MAPS, &()).ok()).unwrap_or_default()
+}
 
 /// The other plugin (key) whose game mode is running, if any.
 /// Cheap: the host asks each plugin at most once per tick.

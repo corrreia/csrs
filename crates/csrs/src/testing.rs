@@ -513,6 +513,12 @@ impl TestServer {
             if let Some(other) = crate::modes::busy(ctx) {
                 return Err(text("mode_busy", &[("mode", &crate::modes::title(ctx, &other))]));
             }
+            // As the core: before the running mode is stopped for one that can't start.
+            if let Ok(why) = ctx.call::<(), String>(&private::plugin_key(), crate::modes::CHECK, &())
+                && !why.is_empty()
+            {
+                return Err(why);
+            }
             let Some(other) = crate::modes::active(ctx) else { return Ok(()) };
             let (now, window) = (with(|s| s.now), csrs_abi::MODE_APPROVAL_SECS as f64);
             let approved = with(|s| {

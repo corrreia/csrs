@@ -64,6 +64,16 @@ fn unloading(ctx: &mut Ctx) {
 // Starting and stopping
 // ---------------------------------------------------------------------------
 
+/// This map's arenas, or why the mode can't start on it (in the caller's language).
+fn find_arenas(ctx: &Ctx) -> std::result::Result<arenas::MapArenas, String> {
+    let cfg = config::get(ctx);
+    let found = arenas::refresh(ctx, &cfg);
+    if found.arenas.len() < cfg.min_arenas.max(1) as usize {
+        return Err(ctx.tr("no_arenas", &[("map", &found.map), ("count", &found.arenas.len().to_string())]));
+    }
+    Ok(found)
+}
+
 /// Starts the mode (another mode is already out of the way). The error is the
 /// reason, in the caller's language.
 fn enter(ctx: &Ctx) -> std::result::Result<usize, String> {
@@ -71,10 +81,7 @@ fn enter(ctx: &Ctx) -> std::result::Result<usize, String> {
         return Err(ctx.tr("already_active", &[]));
     }
     let cfg = config::get(ctx);
-    let found = arenas::refresh(ctx, &cfg);
-    if found.arenas.len() < cfg.min_arenas.max(1) as usize {
-        return Err(ctx.tr("no_arenas", &[("map", &found.map), ("count", &found.arenas.len().to_string())]));
-    }
+    let found = find_arenas(ctx)?;
     let present: Vec<u64> = round::participants(ctx, true).into_iter().map(stable_key).collect();
     let mut st = round::State { ladder: round::by_rating(ctx, &present), ..Default::default() };
     modes::turn_on(ctx);
@@ -116,7 +123,7 @@ fn arena(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Stop the arena mode and restore the normal server settings.
-#[action(group = "mode", permission = "arena.toggle", image = "i-remove", order = 2, danger, title = "Stop arenas", confirm = "Turn the arena mode off for everyone?")]
+#[action(group = "mode", permission = "arena.toggle", image = "i-remove", order = 2, mode_stop, danger, title = "Stop arenas", confirm = "Turn the arena mode off for everyone?")]
 fn arenastop(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {
         return Err(ctx.tr("not_active", &[]).into());
@@ -129,6 +136,19 @@ fn arenastop(ctx: &mut Ctx) -> Result<String> {
 // ---------------------------------------------------------------------------
 // The game-mode convention
 // ---------------------------------------------------------------------------
+
+/// `arena::mode_check(()) -> String`: why the mode can't start on this map ("" = it can).
+#[export]
+fn mode_check(ctx: &mut Ctx, _req: ()) -> Result<String> {
+    Ok(find_arenas(ctx).err().unwrap_or_default())
+}
+
+/// `arena::mode_maps(()) -> Vec<ModeMap>`: the arena maps on the server, and those with arenas an admin made.
+#[export]
+fn mode_maps(ctx: &mut Ctx, _req: ()) -> Result<Vec<modes::ModeMap>> {
+    let cfg = config::get(ctx);
+    Ok(modes::maps(ctx, |map| cfg.is_arena_map(map) || arenas::has_custom(ctx, map)))
+}
 
 /// `arena::mode_active(()) -> bool`
 #[export]
@@ -186,7 +206,15 @@ fn map_started(ctx: &mut Ctx) -> Result<()> {
 fn map_ready(ctx: &mut Ctx) {
     let cfg = config::get(ctx);
     let map = ctx.map_name();
-    match modes::on_map(ctx, cfg.is_arena_map(&map), cfg.autostart, true) {
+    // Without arenas it can't start: another mode isn't ended for it.
+    let auto_start = cfg.autostart && cfg.is_arena_map(&map) && (modes::is_on(ctx) || match find_arenas(ctx) {
+        Ok(_) => true,
+        Err(why) => {
+            info!("arena: not starting on {map}: {}", colors::strip(&why));
+            false
+        }
+    });
+    match modes::on_map(ctx, cfg.is_arena_map(&map), auto_start, true) {
         modes::OnMap::Start => match enter(ctx) {
             Ok(n) => ctx.announce("arena_auto", &[("map", &map), ("count", &n.to_string())]),
             Err(why) => info!("arena: not starting on {map}: {}", colors::strip(&why)),
@@ -313,6 +341,22 @@ mod tests {
         t.change_map("de_nuke");
         t.advance(4.0);
         assert!(!t.run(|ctx| csrs::modes::is_on(ctx)), "no arenas on this map");
+    }
+
+    /// An arena map whose arenas can't be found doesn't end the mode that runs.
+    #[test]
+    fn an_arena_map_without_arenas_leaves_the_running_mode_on() {
+        let t = TestServer::start();
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| false);
+        t.mock_export("other", "mode_stop", |_: String| -> bool { panic!("stopped for nothing") });
+        t.change_map("am_empty");
+        t.advance(4.0);
+        assert!(!t.run(|ctx| csrs::modes::is_on(ctx)));
+        let admin = t.player("Admin");
+        t.op(admin);
+        let said = t.chat(admin, "!arena").concat();
+        assert!(said.contains("am_empty"), "{said}");
     }
 
     #[test]

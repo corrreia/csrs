@@ -137,7 +137,7 @@ fn prac(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Leave practice mode and restore the normal server settings.
-#[action(group = "mode", permission = "practice.toggle", image = "i-exit", order = 2, danger,
+#[action(group = "mode", permission = "practice.toggle", image = "i-exit", order = 2, mode_stop, danger,
          title = "Exit practice", confirm = "Turn practice mode off for everyone?")]
 fn exitprac(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {

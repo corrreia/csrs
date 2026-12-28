@@ -54,6 +54,11 @@ seconds = "{n} s"
 mode_replace_title = "Parar {mode}?"
 mode_replace_button = "Parar {mode} e mudar"
 mode_again_api = "Envia \"replace\": true para o fazer."
+mode_map_change = "[csrs] {mode} começa em {map}: o mapa muda daqui a {seconds} segundos."
+mode_going = "{mode} começa em {map}."
+mode_pick_map = "Em que mapa? {mode} é feito para estes."
+mode_here = "Este mapa"
+mode_running = "A decorrer: {mode}"
 
 # Menus de chat (as teclas são os números).
 menu_back = "Voltar"

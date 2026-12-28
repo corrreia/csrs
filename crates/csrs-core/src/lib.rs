@@ -333,6 +333,7 @@ pub extern "C" fn rs_on_game_frame(_simulating: bool, _first: bool, _last: bool)
                 commands::watch_overrides(c);
             });
             hub::watch();
+            modes::watch();
             // Settings set from cfg files / the console, edited config.toml.
             settings::watch();
         }
@@ -349,6 +350,7 @@ pub extern "C" fn rs_on_level_init(map: *const c_char) {
         let map = unsafe { ffi::from_cstr(map) }.into_owned();
         log::info(&format!("map start: {map}"));
         link::on_level_init(&map);
+        modes::on_map_start(&map);
         ui::on_map_start();
         dispatch::broadcast(HandlerKind::MapStart, |_| {});
     })

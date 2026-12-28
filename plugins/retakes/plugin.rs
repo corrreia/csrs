@@ -99,6 +99,18 @@ fn busy(ctx: &Ctx) -> bool {
 }
 
 
+/// `retakes::mode_check(()) -> String`: why the mode can't start on this map ("" = it can).
+#[export]
+fn mode_check(ctx: &mut Ctx, _req: ()) -> Result<String> {
+    Ok(actions::start_refusal(ctx).unwrap_or_default())
+}
+
+/// `retakes::mode_maps(()) -> Vec<ModeMap>`: the maps on the server that have retake spawns.
+#[export]
+fn mode_maps(ctx: &mut Ctx, _req: ()) -> Result<Vec<modes::ModeMap>> {
+    Ok(modes::maps(ctx, |map| state::SPAWNS.has(ctx, map)))
+}
+
 #[export]
 fn mode_active(ctx: &mut Ctx, _req: ()) -> Result<bool> {
     Ok(modes::is_on(ctx))
@@ -217,6 +229,22 @@ mod tests {
         set.remove(2);
         write_spawns(&t, &set);
         assert!(!t.action(admin, "retakes", &[]).ok);
+    }
+
+    /// A map without spawns: the running mode isn't ended for retakes that can't start.
+    #[test]
+    fn no_spawns_leaves_the_running_mode_on() {
+        let t = TestServer::start();
+        t.change_map("de_nospawns");
+        let admin = t.player("Admin");
+        t.op(admin);
+        t.mock_export("other", "mode_active", |_: ()| true);
+        t.mock_export("other", "mode_busy", |_: ()| false);
+        t.mock_export("other", "mode_stop", |_: String| -> bool { panic!("stopped for nothing") });
+        for _ in 0..2 {
+            let said = t.chat(admin, "!retakes").concat();
+            assert!(said.contains("de_nospawns"), "{said}");
+        }
     }
 
     #[test]

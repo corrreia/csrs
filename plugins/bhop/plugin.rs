@@ -8,6 +8,9 @@
 //! for players without the kit; `!speed` turns it on or off per player. An
 //! optional speed cap slows down anyone faster than it.
 //!
+//! It starts by itself on bhop maps (`auto_start`, `map_prefixes`) and ends
+//! after them.
+//!
 //! Game modes: the start tile is in the shared "Game mode" folder and `!bhop`
 //! is the `#[action(mode)]`: the core asks before stopping another running
 //! mode and refuses while one is busy (a match being played). Exports
@@ -24,7 +27,7 @@
 //! (DEAFPS), MovementUnlocker (Source2ZE) and MatchZy (shobhit-pathak); see
 //! README.md, "Inspired by / credits". No code was copied from them.
 
-use csrs::modes::{self, MapStart};
+use csrs::modes::{self, OnMap};
 use csrs::prelude::*;
 use csrs::timer::{game, speed};
 use std::collections::HashMap;
@@ -50,6 +53,8 @@ const DEFAULT_ENTER: &str = include_str!("cfg/bhop.cfg");
 const DEFAULT_EXIT: &str = include_str!("cfg/bhop_exit.cfg");
 
 const K_SESSION: &str = "session";
+/// Set while the mode is on because of the map (`auto_start`).
+const K_BY_ITSELF: &str = "started_by_itself";
 /// The speedometer update's timer, and its interval in ms.
 const K_TIMER: &str = "speedo_timer";
 const K_TIMER_MS: &str = "speedo_timer_ms";
@@ -140,6 +145,7 @@ fn leave(ctx: &Ctx) -> bool {
         return false;
     }
     ctx.kv().remove(K_SESSION);
+    ctx.kv().remove(K_BY_ITSELF);
     let cfg = config::get(ctx);
     csrs::cfgfile::leave(ctx, &cfg.exit_cfg, DEFAULT_EXIT);
     ui::BhopScreen::close_all(ctx);
@@ -244,7 +250,7 @@ fn bhop(ctx: &mut Ctx) -> Result<String> {
 }
 
 /// Leave bunny hop mode and restore the normal server settings.
-#[action(group = "bhop", permission = "bhop.toggle", image = "i-exit", order = 2, danger, when = "modes::is_on",
+#[action(group = "bhop", permission = "bhop.toggle", image = "i-exit", order = 2, mode_stop, danger, when = "modes::is_on",
          title = "Exit bhop", confirm = "Turn bunny hop mode off for everyone?")]
 fn exitbhop(ctx: &mut Ctx) -> Result<String> {
     if !leave(ctx) {
@@ -372,27 +378,53 @@ fn bhop_cap(ctx: &mut Ctx, slot: i32) {
 
 #[on_map_start]
 fn map_started(ctx: &mut Ctx) -> Result<()> {
-    if modes::map_started(ctx, config::get(ctx).keep_on_map_change, "bhop_reapply")? == MapStart::Leave {
-        leave(ctx);
-    }
-    Ok(())
+    modes::map_ready(ctx, config::get(ctx).map_start_delay_secs, "bhop_map_check")
 }
 
+/// A few seconds into a map: bhop maps start the mode; it goes on over map
+/// changes if someone started it, and ends after the bhop maps if it started itself.
 #[handler]
-fn bhop_reapply(ctx: &mut Ctx) {
-    if modes::reapplying(ctx) {
-        // Keep the admins' switches of this run.
-        let s = session(ctx);
-        let cfg = config::get(ctx);
-        csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
-        set_session(ctx, &s);
-        ctx.announce("msg_still_on", &[]);
+fn bhop_map_check(ctx: &mut Ctx) {
+    let cfg = config::get(ctx);
+    let map = ctx.map_name();
+    let by_itself = ctx.kv().get::<bool>(K_BY_ITSELF).unwrap_or(false);
+    match modes::on_map(ctx, cfg.is_bhop_map(&map), cfg.auto_start, cfg.keep_on_map_change && !by_itself) {
+        OnMap::Nothing => {}
+        OnMap::Start => {
+            enter(ctx);
+            if let Err(e) = ctx.kv().set(K_BY_ITSELF, &true) {
+                warn!("bhop mode won't end with the bhop maps: {}", e.message());
+            }
+            ctx.announce("msg_on_auto", &[("map", &map)]);
+        }
+        OnMap::Reapply if by_itself || cfg.auto_start || cfg.keep_on_map_change => {
+            // Keep the admins' switches of this run.
+            let s = session(ctx);
+            csrs::cfgfile::exec(ctx, &cfg.enter_cfg, DEFAULT_ENTER);
+            set_session(ctx, &s);
+            ctx.announce("msg_still_on", &[]);
+        }
+        // Started by someone, and it isn't kept across maps.
+        OnMap::Reapply => {
+            leave(ctx);
+        }
+        OnMap::Leave => {
+            leave(ctx);
+            ctx.announce("msg_off_map", &[("map", &map)]);
+        }
     }
 }
 
 // ---------------------------------------------------------------------------
 // Exports (the game-mode convention, see csrs::modes)
 // ---------------------------------------------------------------------------
+
+/// `bhop::mode_maps(()) -> Vec<ModeMap>`: the bhop maps on the server.
+#[export]
+fn mode_maps(ctx: &mut Ctx, _req: ()) -> Result<Vec<modes::ModeMap>> {
+    let cfg = config::get(ctx);
+    Ok(modes::maps(ctx, |map| cfg.is_bhop_map(map)))
+}
 
 /// `bhop::mode_active(()) -> bool`: is bhop mode on?
 #[export]
@@ -589,5 +621,40 @@ mod tests {
         let after = t.server_commands();
         assert!(after[before..].iter().any(|l| l == "sv_enablebunnyhopping 1"), "{:?}", &after[before..]);
         assert!(t.run(|ctx| csrs::modes::is_on(ctx)));
+    }
+
+    /// Bhop maps start the mode, the next other map ends it.
+    #[test]
+    fn starts_and_ends_with_the_bhop_maps() {
+        let t = TestServer::start();
+        let on = || t.run(|ctx| csrs::modes::is_on(ctx));
+        t.change_map("bhop_arcane");
+        t.advance(4.0);
+        assert!(on());
+        t.change_map("bhop_eazy");
+        t.advance(4.0);
+        assert!(on());
+        t.change_map("de_dust2");
+        t.advance(4.0);
+        assert!(!on());
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "auto_start"), "0");
+        t.change_map("bhop_arcane");
+        t.advance(4.0);
+        assert!(!on());
+    }
+
+    /// One someone started goes on over any map while `keep_on_map_change` is on.
+    #[test]
+    fn started_by_hand_it_follows_the_setting() {
+        let t = TestServer::start();
+        started(&t);
+        let on = || t.run(|ctx| csrs::modes::is_on(ctx));
+        t.change_map("de_dust2");
+        t.advance(4.0);
+        assert!(on());
+        t.set_convar(&csrs::manifest::setting_convar(&t.key(), "keep_on_map_change"), "0");
+        t.change_map("de_mirage");
+        t.advance(4.0);
+        assert!(!on());
     }
 }
