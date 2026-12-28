@@ -114,6 +114,9 @@ pub fn series(ctx: &Ctx, mut v: View, ser: &Series) -> View {
     if ser.stage != Stage::Veto {
         return v;
     }
+    if let Some(log) = veto::log_text(ctx, ser) {
+        v = v.blocks("", [Block::text(log).class("text-sm wrap text-slate-300")]);
+    }
     let turn = ser.turn();
     let Some(team) = turn.team() else { return v };
     let (what, action) = match turn {
@@ -129,19 +132,25 @@ pub fn series(ctx: &Ctx, mut v: View, ser: &Series) -> View {
     v.cards("gap-2 mt-1", 4, ser.remaining.iter().map(|m| Block::tile(maps::title(m)).map(m).class("h-24").on_click(veto::on_turn(ser, action, m))))
 }
 
-/// `!lastmatch`: past matches, the last one first.
-pub fn history<'a>(ctx: &Ctx, matches: impl Iterator<Item = &'a MatchRecord>) -> Table {
+/// `!lastmatch`: past matches, the last one first, then the demos recorded.
+pub fn history(ctx: &Ctx, v: View, matches: &[MatchRecord]) -> View {
     let t = |key: &str| strip(&ctx.tr(key, &[]));
-    Table::new([
+    let map = |r: &MatchRecord| {
+        let map = maps::title(&r.map);
+        if r.label.is_empty() { map } else { format!("{map} · {}", r.label) }
+    };
+    let table = Table::new([
         Column::text(t("view_col_date")).width("w-1/6"),
         Column::text(t("view_col_map")).width("w-1/4"),
         Column::number(t("view_col_team1")).width("w-1/5"),
         Column::text(t("view_col_score")).width("w-2/15"),
         Column::text(t("view_col_team2")),
     ])
-    .lines(matches.map(|r| {
-        let map = maps::title(&r.map);
-        let map = if r.label.is_empty() { map } else { format!("{map} · {}", r.label) };
-        Line::new([r.date.clone(), map, r.team1.clone(), format!("{} - {}", r.score1, r.score2), r.team2.clone()])
-    }))
+    .lines(matches.iter().map(|r| Line::new([r.date.clone(), map(r), r.team1.clone(), format!("{} - {}", r.score1, r.score2), r.team2.clone()])));
+    let demos: Vec<Block> = matches.iter().filter_map(|r| Some(Block::text(r.demo.clone()?).subtitle(format!("{} · {}", r.date, map(r))).class("text-sm sub-sm truncate"))).collect();
+    let v = v.table(table);
+    if demos.is_empty() {
+        return v;
+    }
+    v.blocks("mt-3", [Block::heading(t("view_demo"))]).cards("gap-3 mt-1", 2, demos)
 }

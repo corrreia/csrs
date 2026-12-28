@@ -116,6 +116,7 @@ const PER_PAGE: usize = PER_ROW * 5;
 #[derive(Default, Serialize, Deserialize)]
 struct Shop {
     tab: Kind,
+    #[serde(default)]
     page: usize,
 }
 

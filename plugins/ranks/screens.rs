@@ -66,14 +66,16 @@ pub fn profile(ctx: &Ctx, view: View, info: &RankInfo, more: Option<(&str, Strin
         Block::text(text::rank_name(ctx, reader, rank.as_ref())).subtitle(place).class("h-20 content-center text-3xl font-black text-white sub-lg truncate"),
         Block::stat(s.points.to_string(), ctx.tr("ui_stat_points", &[])).class("w-1/5 h-20 content-center"),
     ];
-    let (label, value) = match text::next_of(info) {
+    let next = match text::next_of(info) {
         Some(next) => {
             let left = if s.kills < c.min_kills { ctx.tr("ui_kills_left", &[("kills", &c.min_kills.saturating_sub(s.kills).to_string())]) } else { ctx.tr("ui_points_left", &[("points", &(next.points - s.points).max(0).to_string())]) };
-            (ctx.tr("ui_next_is", &[("rank", &text::rank_name(ctx, reader, Some(&next)))]), left)
+            Some((ctx.tr("ui_next_is", &[("rank", &text::rank_name(ctx, reader, Some(&next)))]), left))
         }
-        None => (ctx.tr("ui_top_rank", &[]), String::new()),
+        None if rank.is_some() => Some((ctx.tr("ui_top_rank", &[]), String::new())),
+        // A server without ranks.
+        None => None,
     };
-    let mut way = vec![Block::bar(label, value, progress(info))];
+    let mut way: Vec<Block> = next.map(|(label, value)| Block::bar(label, value, progress(info))).into_iter().collect();
     if let Some((action, label)) = more {
         way.push(Block::button(label).class("w-1/4 h-14").on_click(ui::run_action(action, &[])));
     }

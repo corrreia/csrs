@@ -576,3 +576,14 @@ fn windows_at_both_ends_of_the_ladder() {
     assert_eq!((w.blocks[0].blocks[0].image.as_str(), w.blocks[1].blocks[0].percent), ("r-18", 100.0));
     assert!(w.blocks[2].blocks[5].active);
 }
+
+/// A server without ranks has no highest one.
+#[test]
+fn a_window_without_ranks() {
+    let t = TestServer::start();
+    let a = t.player("Alice");
+    std::fs::write(t.config_path(), "ranks = []\n").unwrap();
+    t.run(|ctx| crate::config::reload(ctx));
+    let w = t.view_window("ranks-7-no-ranks", &t.action(a, "ranks", &[]));
+    assert!(w.blocks.iter().flat_map(|r| &r.blocks).all(|b| b.kind != "bar" && b.title != "The highest rank"), "{:?}", w.blocks);
+}

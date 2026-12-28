@@ -1546,7 +1546,23 @@ mod tests {
         let w = t.view_window("match-4-veto", &t.action(a, "seriesstatus", &[]));
         let tiles = w.blocks.iter().flat_map(|r| &r.blocks).filter(|b| b.kind == "tile" && b.action.is_some()).count();
         assert_eq!(tiles, t.run(|ctx| veto::load(ctx).remaining.len()), "every map left is a click away");
-        assert!(w.blocks.iter().flat_map(|r| &r.blocks).filter(|b| b.kind == "tile").all(|b| b.action.as_ref().unwrap().handler == "veto_menu"), "a click is for the turn it shows");
+        assert!(w.blocks.iter().flat_map(|r| &r.blocks).filter(|b| b.kind == "tile").all(|b| b.action.as_ref().unwrap().handler == "veto_page"), "a click is for the turn it shows");
+        // A click runs the action, with the permission the server gave it, while it is still that turn.
+        let viewer = t.player_with_ui("Caro");
+        let click = |ser: &Series, map: &str| {
+            let on = veto::on_turn(ser, "ban", map);
+            t.run(|_| csrs::ui::Window::new("Veto").grid("", [csrs::ui::Cell::new("go").on_click(on)]).show(viewer));
+            t.window(viewer).click("go");
+        };
+        let ser = t.run(|ctx| veto::load(ctx));
+        let map = ser.remaining[0].clone();
+        click(&Series { step: ser.step + 1, ..ser.clone() }, &map);
+        assert_eq!(t.opened_form(viewer), None, "the veto has moved on");
+        click(&ser, &map);
+        assert_eq!(t.opened_form(viewer), Some(("vban".to_string(), vec![map.clone()])));
+        assert!(t.console_action("vban", &[&map]).ok);
+        let w = t.view_window("match-4b-veto-log", &t.action(a, "seriesstatus", &[]));
+        assert!(w.blocks.iter().flat_map(|r| &r.blocks).any(|b| b.kind == "text" && b.title.contains(&map)), "who banned what");
         t.run(|ctx| {
             let map = |m: &str, start_ct, score| series::SeriesMap { map: m.into(), start_ct, score, ..Default::default() };
             let maps = vec![map("de_mirage", Some(0), Some([13, 9])), map("de_inferno", Some(1), None), map("de_nuke", None, None)];
@@ -1554,10 +1570,11 @@ mod tests {
         });
         t.view_window("match-5-series", &t.action(a, "seriesstatus", &[]));
 
-        let past: Vec<MatchRecord> = (0..3).map(|i| MatchRecord { date: "2026-12-28".into(), map: "de_mirage".into(), team1: "Lobos".into(), team2: "Falcões".into(), score1: 13, score2: 7 + i, label: "BO3 1/3".into(), ..Default::default() }).collect();
+        let past: Vec<MatchRecord> = (0..3).map(|i| MatchRecord { date: "2026-12-28".into(), map: "de_mirage".into(), team1: "Lobos".into(), team2: "Falcões".into(), score1: 13, score2: 7 + i, label: "BO3 1/3".into(), demo: (i == 1).then(|| "falcoes.dem".into()), ..Default::default() }).collect();
         t.run(|ctx| ctx.store().set(HISTORY_KEY, &past)).unwrap();
         let w = t.view_window("match-6-past", &t.action(a, "lastmatch", &[]));
         assert_eq!(w.blocks[2].blocks[3].title, "13 - 8");
+        assert_eq!(w.blocks.last().unwrap().blocks[0].title, "falcoes.dem", "the recording's name");
     }
 
     /// The settings page only shows them.

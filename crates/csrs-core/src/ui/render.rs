@@ -426,10 +426,11 @@ fn column_rows(columns: &[Column]) -> Vec<Row> {
 
 /// What a copy of the addon without blocks shows instead: a list row per
 /// block that says something, clicking what the block clicks. A row of texts
-/// (a table's line) stays one row.
+/// that click the same (a table's line) stays one row.
 fn block_rows(rows: &[BlockRow]) -> Vec<Row> {
     let line = |r: &BlockRow| {
-        let texts = r.blocks.len() > 1 && r.blocks.iter().all(|b| b.kind == "text" && b.sub.is_empty() && b.image.is_empty());
+        let same = |b: &Block| b.kind == "text" && b.sub.is_empty() && b.image.is_empty() && (&b.action, b.disabled) == (&r.blocks[0].action, r.blocks[0].disabled);
+        let texts = r.blocks.len() > 1 && r.blocks.iter().all(same);
         texts.then(|| {
             let said: Vec<&str> = r.blocks.iter().map(|b| b.title.as_str()).filter(|t| !t.is_empty()).collect();
             Block { title: said.join(" · "), ..r.blocks[0].clone() }
@@ -1669,6 +1670,9 @@ mod tests {
         let table = block_rows(&[line(["1", "Ana", "1.50"]), line(["2", "Bob", ""])]);
         assert_eq!(table.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["1 · Ana · 1.50", "2 · Bob"], "a table's line stays one row");
         assert_eq!(table[0].action.as_ref(), Some(&pick));
+        let mut two = line(["Yes", "No", ""]);
+        two.blocks[1].action = Some(Action { handler: "no".into(), payload: vec![] });
+        assert_eq!(block_rows(&[two]).len(), 2, "two different clicks stay two rows");
     }
 
     #[test]

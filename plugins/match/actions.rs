@@ -687,7 +687,8 @@ fn seriesstatus(ctx: &mut Ctx) -> View {
 #[view(group = "info", title = "Last matches", image = "i-stats", order = 402)]
 fn lastmatch(ctx: &mut Ctx, #[param(title = "How many", default = "5", min = 1, max = 20)] count: u32) -> View {
     let history: Vec<MatchRecord> = ctx.store().get(HISTORY_KEY).unwrap_or_default();
-    View::new(strip(&ctx.tr("view_lastmatch", &[]))).empty(strip(&ctx.tr("last_none", &[]))).rows(history.iter().take(count.clamp(1, 20) as usize).map(|r| {
+    let shown = &history[..history.len().min(count.clamp(1, 20) as usize)];
+    let v = View::new(strip(&ctx.tr("view_lastmatch", &[]))).empty(strip(&ctx.tr("last_none", &[]))).rows(shown.iter().map(|r| {
         let mut sub = format!("{} · {}", r.date, r.map);
         if !r.label.is_empty() {
             sub += &format!(" · {}", r.label);
@@ -706,8 +707,8 @@ fn lastmatch(ctx: &mut Ctx, #[param(title = "How many", default = "5", min = 1, 
             row = row.meta(d.clone()).field("demo", d);
         }
         row
-    }))
-    .table(screens::history(ctx, history.iter().take(count.clamp(1, 20) as usize)))
+    }));
+    screens::history(ctx, v, shown)
 }
 
 /// The match settings (admins change them with `!matchset`).

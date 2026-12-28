@@ -401,9 +401,25 @@ fn veto_menu(ctx: &mut Ctx, choice: VetoChoice) {
     }
 }
 
-/// A choice clicked on the series page, for the turn it shows: nothing once the veto has moved on.
+/// A choice clicked on the series page: the `vban` / `vpick` action, run by csrs
+/// so that the server's own permission for it counts. Nothing once the veto has moved on.
+#[handler]
+fn veto_page(ctx: &mut Ctx, choice: VetoChoice) {
+    let ser = load(ctx);
+    let Some(p) = ctx.caller().player() else { return };
+    if ser.stage != Stage::Veto || ser.step != choice.step || ser.side_pending != choice.side_pending {
+        return;
+    }
+    match choice.action.as_str() {
+        "ban" => csrs::ui::start_action(p, "vban", &[&choice.map]),
+        "pick" => csrs::ui::start_action(p, "vpick", &[&choice.map]),
+        side => csrs::ui::start_action(p, "vpick", &[side]),
+    };
+}
+
+/// A choice on the series page, for the turn it shows.
 pub fn on_turn(ser: &Series, action: &str, map: &str) -> csrs::ui::Action {
-    csrs::ui::act("veto_menu", &VetoChoice { step: ser.step, side_pending: ser.side_pending, action: action.into(), map: map.into() })
+    csrs::ui::act("veto_page", &VetoChoice { step: ser.step, side_pending: ser.side_pending, action: action.into(), map: map.into() })
 }
 
 enum Action {
@@ -848,6 +864,12 @@ pub fn captains_text(ctx: &Ctx, ser: &Series) -> String {
     csrs::colors::strip(&ctx.tr("series_captains", &[("c1", &name(0)), ("c2", &name(1))]))
 }
 
+/// What the veto did so far: "Veto so far: Lobos - de_nuke, ..." (none before the first choice).
+pub fn log_text(ctx: &Ctx, ser: &Series) -> Option<String> {
+    let log: Vec<String> = ser.log.iter().map(|l| format!("{} {} {}", team_name(ser, l.team), if l.kind == VetoKind::Ban { "-" } else { "+" }, l.map)).collect();
+    (!log.is_empty()).then(|| csrs::colors::strip(&ctx.tr("series_log", &[("log", &log.join(", "))])))
+}
+
 /// `seriesstatus`: format, teams, maps (with pictures), captains, veto log and turn.
 pub fn status_view(ctx: &Ctx) -> View {
     let p = ctx.caller().player();
@@ -891,10 +913,8 @@ pub fn status_view(ctx: &Ctx) -> View {
         v = v.row(row);
     }
     if ser.stage == Stage::Veto {
-        let log: Vec<String> =
-            ser.log.iter().map(|l| format!("{} {} {}", team_name(&ser, l.team), if l.kind == VetoKind::Ban { "-" } else { "+" }, l.map)).collect();
-        if !log.is_empty() {
-            v = v.row(Row::new(t("series_log", &[("log", &log.join(", "))])));
+        if let Some(log) = log_text(ctx, &ser) {
+            v = v.row(Row::new(log));
         }
         let turn = ser.turn();
         if let Some(team) = turn.team() {

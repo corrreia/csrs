@@ -347,8 +347,8 @@ fn dmstats(ctx: &mut Ctx) -> View {
         Column::place(),
         Column::text(col("stats_player")),
         Column::number(format!("{} / {}", col("stats_kills"), col("stats_deaths"))).width("w-1/5"),
-        Column::number("K/D"),
-        Column::number("HS"),
+        Column::number(col("stats_kd")),
+        Column::number(col("stats_hs")),
         Column::number(col("stats_best")).width("w-1/6"),
     ])
     .lines(session.top(usize::MAX).into_iter().enumerate().map(|(i, (key, s))| {
