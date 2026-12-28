@@ -20,6 +20,7 @@ pub const SLOT_AGENT: i32 = 38;
 pub const SLOT_GLOVES: i32 = 41;
 pub const SLOT_MUSICKIT: i32 = 54;
 pub const SLOT_PIN: i32 = 55;
+pub const SLOT_PET: i32 = 57;
 
 /// Where a weapon of a loadout slot is held: guns and the knife (grenades,
 /// the C4 and equipment are `None`: they keep their default look).
@@ -77,9 +78,45 @@ pub struct Item {
     pub tint: Option<i32>,
     /// Graffiti uses left (None = unlimited).
     pub charges: Option<i32>,
+    /// What the pet is: the egg, the chick or a breed (its shade comes from `seed`).
+    #[serde(rename = "petId")]
+    pub pet_id: Option<i32>,
+    /// Colour of a pet's breed, from 1 (None = the breed's default).
+    pub style: Option<u32>,
+    /// Stage of a pet: 0 egg, 1 chick, 2 pullet, 3 hen.
+    #[serde(rename = "upgradeLevel")]
+    pub upgrade_level: Option<i32>,
+}
+
+/// The engine's id for a name (`CUtlStringToken`: MurmurHash2 of the lowercase text).
+fn string_token(name: &str) -> u32 {
+    const M: u32 = 0x5bd1_e995;
+    let data = name.to_ascii_lowercase().into_bytes();
+    let mut h = 0x3141_5926 ^ data.len() as u32;
+    let mut chunks = data.chunks_exact(4);
+    for c in &mut chunks {
+        let mut k = u32::from_le_bytes([c[0], c[1], c[2], c[3]]).wrapping_mul(M);
+        k ^= k >> 24;
+        h = h.wrapping_mul(M) ^ k.wrapping_mul(M);
+    }
+    let rest = chunks.remainder();
+    if !rest.is_empty() {
+        for (i, b) in rest.iter().enumerate() {
+            h ^= (*b as u32) << (8 * i);
+        }
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^ (h >> 15)
 }
 
 impl Item {
+    /// A pet's colour as the model's material group (0 = the model's default).
+    pub fn material_group(&self) -> u32 {
+        self.style.filter(|&s| s > 0).map_or(0, |s| string_token(&s.to_string()))
+    }
+
     /// Economy attributes applied to the item view (same names the game uses).
     pub fn attributes(&self) -> Vec<(String, f32)> {
         let bits_i = |v: i32| f32::from_bits(v as u32);
@@ -88,7 +125,15 @@ impl Item {
         if let Some(p) = self.paint {
             a.push(("set item texture prefab".into(), p as f32));
         }
-        if let Some(s) = self.seed {
+        if let Some(pet) = self.pet_id {
+            a.push(("pet id".into(), bits_i(pet)));
+            if let Some(s) = self.seed {
+                a.push(("pet seed".into(), bits_i(s)));
+            }
+            if let Some(level) = self.upgrade_level {
+                a.push(("upgrade level".into(), bits_i(level)));
+            }
+        } else if let Some(s) = self.seed {
             a.push(("set item texture seed".into(), s as f32));
         }
         if let Some(w) = self.wear {
@@ -160,6 +205,7 @@ pub struct Equipped {
     pub knives: HashMap<u8, Item>,
     #[serde(rename = "musicKit")]
     pub music_kit: Option<Item>,
+    pub pet: Option<Item>,
     #[serde(default, rename = "tWeapons")]
     pub t_weapons: HashMap<u16, Item>,
 }
@@ -198,6 +244,7 @@ impl Equipped {
             SLOT_GLOVES => self.glove(team, fallback),
             SLOT_PIN => self.collectible.as_ref(),
             SLOT_MUSICKIT => self.music_kit.as_ref(),
+            SLOT_PET => self.pet.as_ref(),
             _ => None,
         }
     }
@@ -228,6 +275,30 @@ mod tests {
         let attrs = e.weapon(TEAM_CT, 7, false).unwrap().attributes();
         assert!(attrs.iter().any(|(n, v)| n == "kill eater" && v.to_bits() == 5));
         assert!(attrs.iter().any(|(n, _)| n == "sticker slot 0 id"));
+    }
+
+    #[test]
+    fn a_pet_keeps_its_breed_colour_shade_stage_and_name() {
+        let json = r#"{"pet":{"def":4681,"hash":"x","nametag":"Nugget","petId":3,"seed":1234,"style":5,"uid":9,"upgradeLevel":2}}"#;
+        let e: Equipped = serde_json::from_str(json).unwrap();
+        for team in [0, TEAM_T, TEAM_CT] {
+            assert_eq!(e.item_for_slot(team, SLOT_PET, 0, false).unwrap().def, Some(4681));
+        }
+        let pet = e.pet.unwrap();
+        assert_eq!(pet.nametag.as_deref(), Some("Nugget"));
+        // The game reads these as whole numbers; the weapon seed is not for pets.
+        let attrs: Vec<(String, u32)> = pet.attributes().into_iter().map(|(n, v)| (n, v.to_bits())).collect();
+        assert_eq!(attrs, [("pet id".into(), 3), ("pet seed".into(), 1234), ("upgrade level".into(), 2)]);
+    }
+
+    #[test]
+    fn a_pet_colour_is_the_models_material_group() {
+        let colour = |style| Item { style, ..Default::default() }.material_group();
+        assert_eq!(colour(None), 0);
+        assert_eq!(colour(Some(0)), 0);
+        assert_eq!(colour(Some(1)), 0x257bb367);
+        assert_eq!(colour(Some(13)), 0xdae98fdb);
+        assert_eq!(string_token("Default"), string_token("default"));
     }
 
     #[test]
