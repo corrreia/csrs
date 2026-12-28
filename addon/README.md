@@ -24,8 +24,8 @@ With the blocks, a new screen needs no new copy of the addon: what it can
 show is fixed here once (the kinds and the classes), and the server picks.
 What still needs a republish: a new kind of part, a new colour or step on a
 scale, an animation, a font or a picture. The blocks cost every player about
-280 KB more stylesheet in the download (the VPK is about 580 KB), read once
-when the HUD loads.
+280 KB more stylesheet in the download, read once when the HUD loads, and the
+finishes 1.2 MB (the VPK is about 1.9 MB).
 
 The sides' looks (`.th-t`, `.th-ct` on the window, banner and prompt): T is
 warm sand with heavy type and a dashed rule, CT steel blue with light wide
@@ -52,10 +52,11 @@ Pictures are the game's own renders: every weapon, knife, grenade and glove
 
 Finishes on weapons (`Image::skin("ak47", 282, 0.2)`) are the game's own
 pictures too, so they add only rules to the stylesheet. Which ones is
-`skin_pictures.txt` (the AK-47's for now): `python3 tools/skin_pictures.py
-<weapon>...` writes it, then run `make_layout.py`. Each is three classes
+`skin_pictures.txt`, all guns, knives and gloves (gloves on `t_gloves`), at the
+wears each comes in: `python3 tools/skin_pictures.py` writes it, then run
+`make_layout.py`. Do it after a CS2 update with new skins. Each is three classes
 together with the weapon's (`ic-w-ak47 sk-a2 sk-b82 sk-m`: the paint kit's
-number in two halves and the wear), so thousands of them need about 200 of
+number in two halves and the wear), so thousands of them need about 120 of
 the 1024 class names an entity can have. A finish that isn't in the player's
 copy of the addon shows as the plain weapon.
 

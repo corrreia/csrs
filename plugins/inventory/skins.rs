@@ -1,11 +1,11 @@
 //! `!skins`: pick skins for guns, knives and gloves in game. Tabs of weapons,
 //! then the finishes of one, with the wear and StatTrak as chips and the side
-//! in the header. The pictures are the game's own, for the weapons in
-//! `addon/skin_pictures.txt` (the others show plain). A pick is on the weapon
+//! in the header. The pictures are the game's own
+//! (`addon/skin_pictures.txt`). A pick is on the weapon
 //! in hand at once. `!skins <name>` searches. Agents, stickers and charms stay on the website.
 
 use csrs::prelude::*;
-use csrs::ui::{self, Accent, Cell, Image, Tile, Width, Window};
+use csrs::ui::{self, Accent, Cell, Tile, Width, Window};
 use csrs::weapons::{self, Category, Side};
 
 use crate::model::{Equipped, Item, TEAM_CT, TEAM_T};
@@ -68,8 +68,12 @@ fn sides_of(def: u16) -> &'static [u8] {
     }
 }
 
+/// A weapon among the others: plain. A kind of glove has no plain picture, so
+/// one of its finishes stands for it.
 fn picture(def: u16) -> String {
-    names::picture(def).unwrap_or_else(|| "w-t_gloves".into())
+    names::picture(def)
+        .or_else(|| SKINS.iter().find(|s| s.def == def).map(|s| names::painted(def, s.paint, s.wear.0)))
+        .unwrap_or_else(|| "w-t_gloves".into())
 }
 
 /// Every word is in the skin's name or the weapon's short one ("deagle").
@@ -77,14 +81,6 @@ fn finds(skin: &Skin, words: &[String]) -> bool {
     let short = weapons::by_def(skin.def).map_or("", |w| w.short());
     let name = skin.name.to_lowercase();
     words.iter().all(|w| name.contains(w) || short.contains(w.as_str()))
-}
-
-/// The weapon with the finish on it (gloves have no picture of their own).
-fn skin_picture(skin: &Skin, wear: f32) -> String {
-    match weapons::by_def(skin.def) {
-        Some(w) => Image::skin(w.short(), skin.paint as u32, wear),
-        None => picture(skin.def),
-    }
 }
 
 /// The window. The fields are where the player left it.
@@ -184,13 +180,13 @@ impl SkinsScreen {
             // The finish they have there now, if it is this weapon's (a knife may be another one).
             let on = sides_of(def).iter().find_map(|team| mine.at(*team, place_of(def)).filter(|i| i.def == Some(def)));
             let finish = on.and_then(|i| SKINS.iter().find(|s| s.def == def && Some(s.paint) == i.paint)).map(|s| s.finish());
-            w = w.tile(Tile::new(name).subtitle(finish.unwrap_or_default()).image(picture(def)).active(on.is_some()).on_click(Self::act(Click::Weapon(def))));
+            w = w.tile(Tile::new(name).subtitle(finish.unwrap_or_default()).image(on.and_then(names::picture_of).unwrap_or_else(|| picture(def))).active(on.is_some()).on_click(Self::act(Click::Weapon(def))));
         }
         w.paged(page, pages, |n| Self::act(Click::Page(n)))
     }
 
     fn skins_page(&mut self, mut w: Window, t: &dyn Fn(&str) -> String, mine: &Equipped, picked: bool) -> Window {
-        w = w.back(Self::act(Click::Back)).cards();
+        w = w.back(Self::act(Click::Back));
         if self.weapon.is_none_or(|def| sides_of(def).len() > 1) {
             for (label, team) in [(t("skins_both"), None), ("T".to_string(), Some(TEAM_T)), ("CT".to_string(), Some(TEAM_CT))] {
                 w = w.switch(label, self.team == team, Self::act(Click::Team(team)));
@@ -212,7 +208,7 @@ impl SkinsScreen {
             }
             let on = self.teams(skin.def).iter().all(|team| mine.at(*team, place_of(skin.def)).is_some_and(|i| (i.def, i.paint) == (item.def, item.paint)));
             let title = if self.weapon.is_some() { skin.finish() } else { skin.name };
-            w = w.tile(Tile::new(title).subtitle(details).image(skin_picture(skin, wear)).active(on).on_click(Self::act(Click::Pick(skin.def, skin.paint))));
+            w = w.tile(Tile::new(title).subtitle(details).image(names::painted(skin.def, skin.paint, wear)).active(on).on_click(Self::act(Click::Pick(skin.def, skin.paint))));
         }
         if found.is_empty() {
             w = w.text(t("skins_none"));
@@ -248,7 +244,7 @@ impl Screen for SkinsScreen {
             Some(def) => SKINS.iter().find(|s| s.def == def).map(|s| s.weapon().to_string()).unwrap_or_default(),
             None => t("skins_title"),
         };
-        let mut w = Window::new(title).accent(Accent::Gold).width(Width::Large).footer(t("skins_footer"));
+        let mut w = Window::new(title).accent(Accent::Gold).width(Width::Large).cards().footer(t("skins_footer"));
         if !self.search.is_empty() {
             w = w.subtitle(ctx.t(Some(p), "skins_searching", &[("text", &self.search)]));
         }

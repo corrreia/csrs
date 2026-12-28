@@ -268,8 +268,9 @@ impl Image {
         format!("{PICTURE_WEAPON}{}", name.strip_prefix("weapon_").unwrap_or(name))
     }
     /// A weapon with a finish on it: the game's own picture of the paint kit
-    /// `paint`, at the nearest of its three wears. Shows the plain weapon for a
-    /// finish the player's copy of the addon doesn't have (`addon/skin_pictures.txt`).
+    /// `paint`, at the nearest of its three wears. Every glove is on
+    /// `"t_gloves"`. Shows the plain weapon for a wear the finish doesn't come in
+    /// and for a finish the player's copy of the addon doesn't have (`addon/skin_pictures.txt`).
     pub fn skin(weapon: &str, paint: u32, wear: f32) -> String {
         format!("{}{}", Image::weapon(weapon), spec::skin_mark(paint, wear))
     }
