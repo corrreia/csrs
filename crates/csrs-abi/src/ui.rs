@@ -17,7 +17,7 @@ pub const UI_PROMPT: u32 = 9;
 pub const UI_CLOSE_PROMPT: u32 = 10;
 /// 1 if the calling plugin's window is open for the player.
 pub const UI_WINDOW_OPEN: u32 = 11;
-/// 1 if the UI kit is on for the player (server setting and the player's `!hud`).
+/// 1 if the UI kit is on for the player (server setting, and they seem to see it).
 pub const UI_ENABLED: u32 = 12;
 /// Opens the `!menu` hub for the player.
 pub const UI_OPEN_HUB: u32 = 13;

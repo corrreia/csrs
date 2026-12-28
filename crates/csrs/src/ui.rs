@@ -87,8 +87,8 @@ fn op(p: Player, op: u32) -> bool {
     unsafe { (host().ui)(private::plugin_id(), p.slot, op, Bytes::new(&[])) != 0 }
 }
 
-/// True if the kit is on for this player (server setting, not turned off with `!hud`,
-/// not a bot). Fall back to chat menus when it is off.
+/// True if the kit is on for this player (server setting, not a
+/// bot, and they seem to see windows). Fall back to chat menus when it is off.
 pub fn enabled(p: Player) -> bool {
     op(p, UI_ENABLED)
 }

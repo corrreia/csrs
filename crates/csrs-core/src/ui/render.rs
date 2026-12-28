@@ -65,7 +65,8 @@ impl<T> Layers<T> {
 /// do if they can't see it (`unseen_windows`).
 const HINT_AFTER: Duration = Duration::from_secs(8);
 /// How long until it is taken away: it holds their cursor.
-const GIVE_UP_AFTER: Duration = Duration::from_secs(30);
+pub const GIVE_UP_SECS: u64 = 30;
+const GIVE_UP_AFTER: Duration = Duration::from_secs(GIVE_UP_SECS);
 
 /// What to do about a window its player doesn't seem to see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +86,8 @@ pub fn hint_leaves() -> u64 {
 struct Sight {
     /// They clicked the kit, or lost it: nothing more to do while connected.
     settled: bool,
+    /// They said they don't see windows: having clicked one before doesn't count.
+    doubted: bool,
     /// Told what to do about the window that is open.
     hinted: bool,
     /// Since when a window is open.
@@ -92,6 +95,11 @@ struct Sight {
 }
 
 impl Sight {
+    /// They say they don't see windows: watch again, from now.
+    fn doubt(&mut self) {
+        *self = Sight { doubted: true, ..Default::default() };
+    }
+
     /// `open`: a window is open now. Each step once per window, when it has
     /// been open that long without a click.
     fn unseen(&mut self, open: bool, now: Instant) -> Option<Unseen> {
@@ -125,7 +133,7 @@ struct Slot {
     banner: Option<(Banner, Instant)>,
     /// Later banners wait their turn instead of erasing news before it can be read.
     banners: VecDeque<(Banner, Duration)>,
-    /// Player turned the kit off (`!hud`).
+    /// The kit is off for them: they didn't seem to see it (`give_up`).
     off: bool,
     /// (panel, group) -> class applied, for exclusive groups.
     applied: HashMap<(String, &'static str), String>,
@@ -135,6 +143,13 @@ struct Slot {
     settle: Option<(Instant, Settle)>,
     /// The addon's build code is on screen until then (`!uiversion`).
     build_until: Option<Instant>,
+}
+
+impl Slot {
+    /// Turns the kit back on. Returns true if it was off.
+    fn turn_on(&mut self) -> bool {
+        std::mem::take(&mut self.off)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1165,7 +1180,7 @@ fn toast(slot: i32, t: Toast) {
     draw(slot, Parts { toasts: true, ..NONE });
 }
 
-/// The kit is on for this player (server setting, human, not turned off with `!hud`).
+/// The kit is on for this player (server setting, human, not given up on).
 pub fn enabled(slot: i32) -> bool {
     valid(slot)
         && config().0
@@ -1292,8 +1307,21 @@ pub fn sees_windows(slot: i32) {
     }
 }
 
+/// This player says they don't see windows: watch the ones they open again,
+/// from now, until they click one.
+pub fn doubt(slot: i32) {
+    if valid(slot) {
+        with(|u| u.slots[slot as usize].sight.doubt());
+    }
+}
+
+/// See `doubt`.
+pub fn doubts(slot: i32) -> bool {
+    valid(slot) && with(|u| u.slots[slot as usize].sight.doubted)
+}
+
 /// Closes the window of a player who doesn't see it and turns the kit off for
-/// them (as `!hud`): whose window it was, and what it asked to run.
+/// them (`!hud` turns it back on): whose window it was, and what it asked to run.
 pub fn give_up(slot: i32) -> Option<(String, Option<Action>)> {
     let w = with(|u| {
         let s = &mut u.slots[slot as usize];
@@ -1485,18 +1513,13 @@ pub fn forget_plugin(plugin: &str) {
     }
 }
 
-/// `!hud`: turns the kit off/on for a player. Returns the new state (true = on).
-pub fn toggle(slot: i32) -> bool {
-    if !valid(slot) {
-        return false;
+/// Turns the kit back on for a player. Returns true if it was off.
+pub fn turn_on(slot: i32) -> bool {
+    let was_off = valid(slot) && with(|u| u.slots[slot as usize].turn_on());
+    if was_off {
+        draw(slot, ALL);
     }
-    let on = with(|u| {
-        let s = &mut u.slots[slot as usize];
-        s.off = !s.off;
-        !s.off
-    });
-    draw(slot, ALL);
-    on
+    was_off
 }
 
 #[cfg(test)]
@@ -1583,6 +1606,19 @@ mod tests {
         assert_eq!(s.unseen(true, at(100 + 9 * end)), None);
         let mut clicked = Sight { settled: true, ..Default::default() };
         assert_eq!((clicked.unseen(true, at(0)), clicked.unseen(true, at(9 * end))), (None, None), "a click: they see it");
+    }
+
+    #[test]
+    fn hud_only_ever_turns_windows_on() {
+        let mut s = Slot { off: true, ..Default::default() };
+        assert!(s.turn_on(), "it was off");
+        assert!(!s.turn_on() && !s.off, "on already: it stays on");
+        s.sight.settled = true;
+        s.sight.doubt();
+        assert!(s.sight.doubted && !s.sight.settled, "watched again, whatever they clicked before");
+        let t0 = Instant::now();
+        assert_eq!(s.sight.unseen(true, t0), None);
+        assert_eq!(s.sight.unseen(true, t0 + GIVE_UP_AFTER), Some(Unseen::GiveUp));
     }
 
     #[test]

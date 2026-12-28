@@ -577,7 +577,7 @@ use csrs::ui::{self, act, Accent, Row, Tile, Toast, Window};
 #[command("maps")]
 fn maps(ctx: &mut Ctx, p: Player) -> CmdResult {
     if !ui::enabled(p) {
-        return Ok(chat_menu(ctx, p)?);                     // the player typed !hud, or the kit is off
+        return Ok(chat_menu(ctx, p)?);                     // they don't see windows, or the kit is off
     }
     Window::new("Vote a map")
         .accent(Accent::Gold)
@@ -639,11 +639,12 @@ your own: `type Click = Click;`, `X::act(Click::Page(2))` on the button and
 `fn click(&mut self, ctx, p, click) -> Next` (`Next::Redraw` or `Next::Close`).
 The deathmatch and practice windows do this; bhop and kz only run actions.
 
-`!hud` (built in) turns the kit off for a player; `ui::enabled(p)` then returns
-false so plugins can use chat menus. The server can't tell whether a player has
+Players can't choose chat menus: they are for who doesn't see windows.
+`ui::enabled(p)` is then false, so plugins can use them. The server can't tell whether a player has
 the addon, so it goes by clicks. Someone who never clicked a window and leaves
 one open gets a chat line about it after 8 seconds; after 30 the window closes,
-the cursor is free again and the kit is off for them (`!hud` turns it back on).
+the cursor is free again and the kit is off for them (`!hud`, built in,
+turns it back on; typed while it is on, it starts this check again).
 Then your window can say the same in chat: `fn in_chat(&mut self, ctx, p)` of a
 `Screen` (call it from your command too, when `toggle` is false), or
 `Window::on_unseen(action)`. Who clicked once is remembered

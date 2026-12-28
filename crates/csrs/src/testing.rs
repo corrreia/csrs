@@ -327,7 +327,7 @@ impl TestServer {
 
     /// Connects a player (no special permissions; see `op` and `grant`).
     ///
-    /// They are without the on-screen UI, as after `!hud`: the plugin falls
+    /// They are without the on-screen UI, as who lacks the addon: the plugin falls
     /// back to chat. See `player_with_ui`.
     pub fn player(&self, name: &str) -> Player {
         self.connect(name, false, false)
