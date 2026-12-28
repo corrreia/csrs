@@ -434,8 +434,17 @@ mod tests {
         assert!(t.action(a, "ggsetlevel", &["Alice", "23"]).ok);
         let roof = t.overlay(a, "gungame").unwrap().rows[1].clone();
         assert_eq!((roof.blocks[0].title.as_str(), roof.blocks[1].title.as_str()), ("24", "Victory"));
-        assert!(t.action(a, "ggsetlevel", &["Alice", "5"]).ok);
-        t.overlay(a, "gungame");
+        // A shorter ladder set meanwhile: she is on its last weapon, not on the win.
+        let preset = csrs::manifest::setting_convar(&t.key(), "ladder_preset");
+        let before = t.convar(&preset).unwrap();
+        t.set_convar(&preset, "short");
+        let panel = t.overlay(a, "gungame").unwrap();
+        assert_eq!(panel.rows[2].blocks.iter().map(|b| (b.title.as_str(), b.active)).collect::<Vec<_>>(), [("6", true), ("Knife", false)]);
+        t.set_convar(&preset, &before);
+        // Somebody with her name is somebody else.
+        spawn(&t, t.player("Alice"));
+        assert!(t.action(a, "ggsetlevel", &[&format!("#{}", a.slot), "2"]).ok);
+        assert_eq!(t.overlay(a, "gungame").unwrap().rows[4].blocks[1].sub, "Bob 0, Alice");
 
         assert!(t.action(a, "ggstop", &[]).ok);
         assert!(t.overlay(a, "gungame").is_none(), "gone with the mode");

@@ -655,6 +655,13 @@ fn the_departures_board() {
     t.advance(2.0);
     let board = t.overlay(a, csrs::vote::BOARD).unwrap();
     assert_eq!((board.capture, line(&board, 2)[4].as_str()), (true, "O teu bilhete"));
+    // Turned off while it is up: the list takes its place.
+    t.set_convar("crs_rtv_vote_board", "0");
+    t.advance(1.0);
+    assert!(t.overlay(a, csrs::vote::BOARD).is_none());
+    t.set_convar("crs_rtv_vote_board", "1");
+    t.advance(1.0);
+    assert!(t.overlay(a, csrs::vote::BOARD).is_some());
     t.run(|ctx| vote::cancel(ctx, None));
     assert!(t.overlay(a, csrs::vote::BOARD).is_none());
     // A vote that isn't about maps keeps the kit's prompt.

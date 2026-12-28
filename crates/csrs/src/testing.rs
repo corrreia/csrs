@@ -1044,6 +1044,10 @@ fn run_named(handler: &str, payload: &[u8]) {
     run_named_as(handler, payload, -1);
 }
 
+fn named_handler(name: &str) -> bool {
+    handlers().any(|h| h.kind == HandlerKind::Named && h.name == name)
+}
+
 /// As a click runs it: `slot` is the caller (-1: nobody, a timer).
 fn run_named_as(handler: &str, payload: &[u8], slot: i32) {
     match handlers().find(|h| h.kind == HandlerKind::Named && h.name == handler) {

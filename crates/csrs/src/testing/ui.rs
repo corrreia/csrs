@@ -4,7 +4,7 @@
 use csrs_abi::ui::*;
 use serde::de::DeserializeOwned;
 
-use super::{FakePlayer, Player, TestServer, run_named_as, with};
+use super::{FakePlayer, Player, TestServer, named_handler, run_named_as, with};
 
 /// One player's screen.
 #[derive(Default)]
@@ -172,8 +172,9 @@ impl TestServer {
     pub fn click_overlay(&self, p: Player, name: &str, title: &str) {
         let o = self.overlay(p, name).unwrap_or_else(|| panic!("csrs::testing: no overlay '{name}'"));
         assert!(o.capture, "csrs::testing: the overlay '{name}' gives no cursor");
-        let block = o.rows.into_iter().flat_map(|r| r.blocks).find(|b| b.title == title && !b.disabled);
+        let block = o.rows.into_iter().take(OVERLAY_ROWS).flat_map(|r| r.blocks.into_iter().take(OVERLAY_COLS)).find(|b| b.title == title && !b.disabled);
         let a = block.and_then(|b| b.action).filter(|a| a.host_name().is_none()).unwrap_or_else(|| panic!("csrs::testing: '{title}' can't be clicked in the overlay '{name}'"));
+        assert!(named_handler(&a.handler), "csrs::testing: '{title}' runs '{}', which is no #[handler]", a.handler);
         run_named_as(&a.handler, &a.payload, p.slot);
         self.drain_posts();
     }

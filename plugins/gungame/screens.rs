@@ -28,7 +28,11 @@ pub fn kills(ctx: &Ctx, who: Option<Player>, n: u32) -> String {
 
 /// The players on a level.
 pub fn names_on(g: &Game, level: usize) -> Vec<String> {
-    g.players.iter().filter(|(_, pr)| pr.level == level).map(|(slot, _)| Player::from_slot(*slot)).filter(|p| p.is_connected()).map(|p| p.name()).collect()
+    names_where(g, |_, pr| pr.level == level)
+}
+
+fn names_where(g: &Game, on: impl Fn(i32, &Progress) -> bool) -> Vec<String> {
+    g.players.iter().filter(|(slot, pr)| on(**slot, pr)).map(|(slot, _)| Player::from_slot(*slot)).filter(|p| p.is_connected()).map(|p| p.name()).collect()
 }
 
 /// How far up the ladder, with the kills on this level, 0..=100.
@@ -84,10 +88,12 @@ pub fn panel(ctx: &Ctx, p: Player, g: &Game, lad: &[Level]) -> Overlay {
         return o.blocks("", street(t("ui_waiting", &[]), ""));
     };
     // The win is a floor of its own, above the last weapon.
-    let from = pr.level.saturating_sub(1).min((lad.len() + 1).saturating_sub(FLOORS));
+    // A shorter ladder set mid-game leaves some past its end: they are on its last weapon.
+    let level = pr.level.min(lad.len().saturating_sub(1));
+    let from = level.saturating_sub(1).min((lad.len() + 1).saturating_sub(FLOORS));
     for i in (from..(from + FLOORS).min(lad.len() + 1)).rev() {
-        let mine = i == pr.level;
-        let others: Vec<String> = names_on(g, i).into_iter().filter(|n| *n != p.name()).collect();
+        let mine = i == level;
+        let others = names_where(g, |slot, pr| pr.level == i && slot != p.slot);
         let (title, image) = match lad.get(i) {
             Some(l) => (game::weapon_title(ctx, who, &l.weapon), picture(l)),
             None => (t("ui_win", &[]), Image::icon("trophy")),
@@ -153,7 +159,11 @@ pub fn weapons(ctx: &Ctx, v: View, who: Option<Player>, g: &Game, lad: &[Level])
         let rooms = floor.iter().enumerate().map(|(k, l)| {
             let i = f * PER_ROW + k;
             let on = names_on(g, i);
-            let under = if on.is_empty() { kills(ctx, who, l.kills) } else { on.join(", ") };
+            let under = match (on.is_empty(), l.kills) {
+                (true, n) => kills(ctx, who, n),
+                (false, 0 | 1) => on.join(", "),
+                (false, n) => format!("{} · {}", kills(ctx, who, n), on.join(", ")),
+            };
             Block::card(game::weapon_title(ctx, who, &l.weapon)).picture(picture(l)).subtitle(under).badge((i + 1).to_string()).class(&format!("{} h-28 img-h-10 text-sm truncate sub-xs badge-left", room(!on.is_empty(), mine == Some(i))))
         });
         let empty = (floor.len()..PER_ROW).map(|_| Block::spacer().class("lk-room h-28"));

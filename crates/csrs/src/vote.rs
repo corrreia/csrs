@@ -300,7 +300,12 @@ impl Card {
     }
 
     fn draw(&self, ctx: &Ctx, p: Player, b: &Ballot, picking: bool) {
-        let Some((open, voted)) = &self.board else { return self.prompt(ctx, p, b, picking) };
+        let Some((open, voted)) = &self.board else {
+            // The plugin may stop drawing a board while the vote runs, and the other way round.
+            ui::close_overlay_named(p, BOARD);
+            return self.prompt(ctx, p, b, picking);
+        };
+        ui::close_prompt(p);
         let o = if picking { open.clone().clickable() } else { voted.clone() };
         o.secs(b.secs_left(ctx) as f32 + 1.0).show(p);
     }
