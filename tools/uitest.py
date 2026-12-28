@@ -338,7 +338,7 @@ def _(s: Server):
     listing = sections(out)
     flat = " | ".join(listing.values())
     ids = set(re.findall(r"\[([a-z0-9_]+\.[a-z0-9_-]+)\]", flat))
-    for want in ("uitest.forms", "uitest.views", "uitest.t_toggle", "uitest.gallery", "uitest.me", "uitest.elsewhere", "csrs.commands", "csrs.hud"):
+    for want in ("uitest.forms", "uitest.views", "uitest.t_toggle", "uitest.gallery", "uitest.me", "uitest.elsewhere", "csrs.commands"):
         expect(want in ids, "tile %s missing (got %s)" % (want, sorted(i for i in ids if i.startswith(("uitest", "csrs")))))
     # Hidden: needs a permission, or its action hides itself, or is not for the UI.
     for hidden in ("uitest.t_perm", "uitest.gated", "uitest.t_when", "uitest.t_hidden"):

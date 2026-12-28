@@ -11,7 +11,7 @@ mod seen;
 use csrs_abi::ui::{Action, Window, UI_CLOSE_WINDOW, UI_OPEN_HUB, UI_START_ACTION, UI_WINDOW};
 
 pub use render::{
-    ADDON_BUILD, BUILD_SECS, HOST, close_host_window, enabled, entity_packed, host_toast, host_window_open, is_hud_layout, is_ours, mark_changed, on_player_active,
+    ADDON_BUILD, BUILD_SECS, GIVE_UP_SECS, HOST, close_host_window, enabled, entity_packed, host_toast, host_window_open, is_hud_layout, is_ours, mark_changed, on_player_active,
     plugin_window_open, show_build, show_host_window,
 };
 use render::{Click, Unseen};
@@ -62,14 +62,14 @@ pub fn tick() {
         if !enabled(slot) {
             continue;
         }
-        if seen::knows(slot) {
+        if seen::knows(slot) && !render::doubts(slot) {
             render::sees_windows(slot);
             continue;
         }
         let hud = crate::state::chat_command("hud");
         let l = crate::lang::of(slot);
         match unseen {
-            Unseen::Hint => crate::host::print_to(slot, csrs_abi::DEST_CHAT, &l.f("ui_unseen", &[("command", &hud), ("seconds", &render::hint_leaves().to_string())])),
+            Unseen::Hint => crate::host::print_to(slot, csrs_abi::DEST_CHAT, &l.f("ui_unseen", &[("seconds", &render::hint_leaves().to_string())])),
             Unseen::GiveUp => {
                 crate::host::print_to(slot, csrs_abi::DEST_CHAT, &l.f("ui_given_up", &[("command", &hud)]));
                 give_up(slot);
@@ -91,14 +91,19 @@ fn give_up(slot: i32) {
     }
 }
 
-/// `!hud`: turns the kit on or off for a player. Returns the new state (true =
-/// on). Who turns it back on says they see it: left alone while connected.
-pub fn toggle(slot: i32) -> bool {
-    let on = render::toggle(slot);
-    if on {
+/// `!hud`: turns the kit back on for a player who lost it (see `give_up`).
+/// They say they see it, so they are left alone. Returns false if it was on
+/// already: then they say they don't, and windows they leave unclicked go
+/// away again, whatever they clicked before. It is never a way to turn the kit
+/// off: that is only for who can't see it.
+pub fn turn_on(slot: i32) -> bool {
+    let was_off = render::turn_on(slot);
+    if was_off {
         render::sees_windows(slot);
+    } else {
+        render::doubt(slot);
     }
-    on
+    was_off
 }
 
 /// A `CustomHudClicked` from `slot`. Returns true if it was for the kit's layout.
