@@ -35,6 +35,18 @@ emblems (`icons/t_logo`, `icons/ct_logo`, `icons/ui/*_logo_1c`), the check,
 the Stratum2 fonts. The palettes are `THEMES` and `TONE_TILES` in
 `make_layout.py`.
 
+The looks (`ui::Look`, `.lk-<name>` on the window or an overlay) are whole
+costumes for screens that shouldn't look like every other menu, in
+`csrs_looks.css`: `lk-barcelos` (the painted rooster: the ranks), `lk-tower` (a
+building at night: GunGame) and `lk-departures` (an airport's split-flap board
+and boarding pass: the map vote). Each has parts, classes for its blocks and
+rows (`.bk.lk-label`, `.bk.lk-flap`...), which `make_layout.py` adds to
+`ui_classes.txt` by reading that file. A new look is a name in `LOOKS`
+(`crates/csrs-abi/src/ui.rs`), one in `Look` (`crates/csrs/src/ui.rs`) and its
+rules there. A copy of the addon without a look shows the kit's own.
+Their pictures (`galo_*`, `torre_*`, `partidas_*`) are drawn for csrs; the
+drawings are in `art/`.
+
 What a copy of the addon older than these parts shows: the accent instead
 of the look, plain tiles instead of cards, the list instead of two-option
 tiles, and, drawn for it by the core, tabs instead of the header switch and
@@ -70,6 +82,8 @@ copy of the addon shows as the plain weapon.
 | `make_blocks.py` | the blocks' and the overlay's pools, the kinds' colours per accent and side, and the utility classes (used by `make_layout.py`, which also writes `ui_classes.txt`) |
 | `make_layout.py` | generates `panorama/layout/custom_game/csrs_ui.xml` and `csrs_ui_gen.css` (icons, accents, bar steps). Edit this, not the generated files |
 | `panorama/styles/custom_game/csrs_ui.css` | the look |
+| `panorama/styles/custom_game/csrs_looks.css` | the looks: costumes for some windows and overlays |
+| `art/*.svg` | the drawings behind the looks' pictures (render one at its own size to change its PNG) |
 | `skin_pictures.txt` | the finishes with a picture, written by `tools/skin_pictures.py` |
 | `build.ps1` | builds the addon on Windows with the Workshop Tools (Linux: `make addon`) |
 | `panorama/images/custom_game/*.png` | your own pictures (see below); `csrs_sample.png` is the sample |

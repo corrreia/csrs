@@ -411,7 +411,7 @@ mod tests {
         let bobs: Vec<csrs::Player> = (0..7).map(|i| t.player(&format!("Bob {i}"))).collect();
         t.op(a);
         assert!(t.action(a, "gungame", &[]).ok);
-        assert_eq!(t.overlay(a, "gungame").unwrap().rows.len(), 1, "waiting for the first weapon");
+        assert_eq!(t.overlay(a, "gungame").unwrap().rows.len(), 2, "the roof and the street: waiting for the first weapon");
         spawn(&t, a);
         for (i, b) in bobs.iter().enumerate() {
             spawn(&t, *b);
@@ -419,16 +419,32 @@ mod tests {
         }
         assert!(t.action(a, "ggsetlevel", &["Alice", "5"]).ok);
         let panel = t.overlay(a, "gungame").unwrap();
-        let cards = &panel.rows[0].blocks;
-        assert_eq!((cards[0].image.as_str(), cards[1].image.as_str()), ("w-fiveseven", "w-elite"));
-        assert_eq!(panel.rows[1].blocks[0].title, "Level 5 of 23");
+        let floors: Vec<_> = panel.rows[1..5].iter().map(|r| (r.blocks[0].title.as_str(), r.blocks[1].image.as_str(), r.blocks[1].sub.as_str(), r.blocks[0].active)).collect();
+        assert_eq!(floors, [("7", "w-nova", "Bob 2", false), ("6", "w-elite", "", false), ("5", "w-fiveseven", "1 kill to go", true), ("4", "w-deagle", "Bob 1", false)]);
 
         let top = t.view_window("gungame-1-top", &t.action(a, "top", &[]));
         assert_eq!(top.blocks[1].blocks.iter().position(|b| b.active), Some(2), "two levels behind, three ahead");
         assert_eq!(top.blocks[3].blocks[1].title, "Bob 6");
         let all = t.view_window("gungame-2-weapons", &t.action(a, "ggweapons", &[]));
         let cards: Vec<_> = all.blocks.iter().flat_map(|r| &r.blocks).filter(|b| b.kind == "card").collect();
-        assert_eq!((cards.len(), cards[3].badge.as_str(), cards[4].badge.as_str()), (23, "Bob 1", "Alice"));
+        let on = |n: &str| cards.iter().find(|b| b.badge == n).map(|b| (b.sub.clone(), b.class.contains("lk-home"))).unwrap();
+        assert_eq!((cards.len(), on("4"), on("5")), (23, ("Bob 1".to_string(), false), ("Alice".to_string(), true)));
+        assert_eq!(all.blocks[4].blocks[0].badge, "1", "the first weapon is at the street");
+        // On the last weapon the win is the floor above.
+        assert!(t.action(a, "ggsetlevel", &["Alice", "23"]).ok);
+        let roof = t.overlay(a, "gungame").unwrap().rows[1].clone();
+        assert_eq!((roof.blocks[0].title.as_str(), roof.blocks[1].title.as_str()), ("24", "Victory"));
+        // A shorter ladder set meanwhile: she is on its last weapon, not on the win.
+        let preset = csrs::manifest::setting_convar(&t.key(), "ladder_preset");
+        let before = t.convar(&preset).unwrap();
+        t.set_convar(&preset, "short");
+        let panel = t.overlay(a, "gungame").unwrap();
+        assert_eq!(panel.rows[2].blocks.iter().map(|b| (b.title.as_str(), b.active)).collect::<Vec<_>>(), [("6", true), ("Knife", false)]);
+        t.set_convar(&preset, &before);
+        // Somebody with her name is somebody else.
+        spawn(&t, t.player("Alice"));
+        assert!(t.action(a, "ggsetlevel", &[&format!("#{}", a.slot), "2"]).ok);
+        assert_eq!(t.overlay(a, "gungame").unwrap().rows[4].blocks[1].sub, "Bob 0, Alice");
 
         assert!(t.action(a, "ggstop", &[]).ok);
         assert!(t.overlay(a, "gungame").is_none(), "gone with the mode");

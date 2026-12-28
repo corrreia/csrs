@@ -478,6 +478,7 @@ look, so nothing breaks before it is republished):
 | | |
 |---|---|
 | `.team(Side::T)` on `Window`, `Banner`, `Prompt` | the side's look: T warm sand, heavy type, a dashed rule; CT steel blue, light wide type; the side's emblem beside the title. Set the matching accent too (orange / blue): older addons show that |
+| `.look(Look::Departures)` on `Window`, `Overlay`, `View` | a whole costume from the addon instead of the kit's look (`Look::Barcelos`, `Tower`, `Departures`), with parts for its blocks (`lk-flap`, `lk-room`, `lk-label`; see `ui::Look`). Older addons show the kit's look |
 | `Window::cards()` | the tiles as picture cards (weapons): the gun fills the card, lifts and swings forward on hover, the colour rises from the bottom, the tile's subtitle slides in (price and type: `guns::weapon_line`), the active one gets a check |
 | `Window::switch(label, active, action)` | a small segmented switch in the header (T / CT). Older addons get it as tabs when the window has none |
 | `Window::duo(a, b)` | two big buttons side by side (do it / cancel); the core's confirmations use it |

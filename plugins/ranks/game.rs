@@ -15,6 +15,7 @@ use csrs::ui::{Toast, Tone};
 
 use crate::api::{RANK_CHANGED, RankChanged, Stats};
 use crate::config::{RankDef, cfg};
+use crate::screens;
 use crate::stats::{self, Change};
 use crate::text;
 
@@ -194,10 +195,23 @@ fn rank_changed(ctx: &Ctx, p: Option<Player>, ch: Change, before: Option<usize>,
         } else {
             ctx.tell(p, "rank_up_you", &[("rank", &text::rank_chat(ctx, Some(p), rank))]);
         }
-        Toast::new(ctx.t(Some(p), "ui_rank_up", &[]))
-            .text(ctx.t(Some(p), "ui_rank_up_text", &[("rank", &text::rank_name(ctx, Some(p), rank)), ("points", &ch.after.to_string())]))
-            .tone(Tone::Good)
-            .show(p);
+        let points = ch.after.to_string();
+        match rank.filter(|_| c.galos()) {
+            Some(r) => {
+                // The highest rank is news for the whole server.
+                let highest = c.announce_rank_up && after.is_some_and(|i| i + 1 == c.ranks.len());
+                for q in ctx.players().filter(|q| *q == p || (highest && !q.is_bot())) {
+                    let line = if q == p { ctx.t(Some(q), "ui_rank_up_you", &[("points", &points)]) } else { ctx.t(Some(q), "ui_rank_up_other", &[("name", &name)]) };
+                    screens::rank_up(text::rank_name(ctx, Some(q), Some(r)), line, r).show(q);
+                }
+            }
+            None => {
+                Toast::new(ctx.t(Some(p), "ui_rank_up", &[]))
+                    .text(ctx.t(Some(p), "ui_rank_up_text", &[("rank", &text::rank_name(ctx, Some(p), rank)), ("points", &points)]))
+                    .tone(Tone::Good)
+                    .show(p);
+            }
+        }
     } else if c.announce_rank_down {
         ctx.tell(p, "rank_down_you", &[("rank", &text::rank_chat(ctx, Some(p), rank))]);
     }

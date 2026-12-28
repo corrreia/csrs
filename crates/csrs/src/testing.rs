@@ -72,6 +72,8 @@ use serde::de::DeserializeOwned;
 pub use csrs_abi::actions::Outcome;
 /// What a window is made of, as sent to csrs ([`ShownWindow::spec`], [`TestServer::view_window`]).
 pub use csrs_abi::ui::Window as WindowSpec;
+/// What an overlay is made of ([`TestServer::overlay`]).
+pub use csrs_abi::ui::Overlay as OverlaySpec;
 
 pub mod bundled;
 pub mod lang;
@@ -1040,6 +1042,10 @@ fn invoke(func: HandlerFn, call: &mut RawCall) -> Result<i32, String> {
 
 fn run_named(handler: &str, payload: &[u8]) {
     run_named_as(handler, payload, -1);
+}
+
+fn named_handler(name: &str) -> bool {
+    handlers().any(|h| h.kind == HandlerKind::Named && h.name == name)
 }
 
 /// As a click runs it: `slot` is the caller (-1: nobody, a timer).

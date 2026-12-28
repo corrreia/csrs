@@ -628,3 +628,44 @@ fn votes_offer_the_running_modes_maps() {
     let want = ["111", "222", "de_nuke", vote::KEEP].map(String::from).into();
     assert_eq!(ids, want);
 }
+
+/// The vote as an airport: the board while a player picks, the boarding pass after.
+#[test]
+fn the_departures_board() {
+    let (t, _) = server(2);
+    let (a, b) = (t.player_with_ui("Alice"), t.player_with_ui("Bob"));
+    t.set_language(a, "portuguese");
+    let options = [("de_mirage", "Mirage"), ("de_inferno", "Inferno"), ("3070284539", "Aim map"), (vote::KEEP, "")].map(|(id, label)| vote::VoteOption::new(id, label, if id == vote::KEEP { "" } else { "m-de_mirage" }));
+    let req = vote::Request { title_key: "vote_title".into(), options: options.to_vec(), secs: 20, full_time: true, ..Default::default() };
+    t.run(|ctx| vote::start(ctx, req.clone())).unwrap();
+    let line = |o: &csrs::testing::OverlaySpec, i: usize| o.rows[i].blocks.iter().map(|b| b.title.clone()).collect::<Vec<_>>();
+    let board = t.overlay(a, csrs::vote::BOARD).expect("the board");
+    assert_eq!((board.look.as_str(), board.capture, board.rows.len()), ("departures", true, 5));
+    assert_eq!(line(&board, 3), ["3", "Aim map", "Destino surpresa", "0", "Lugares vagos"]);
+    assert_eq!(line(&board, 4), ["4", "Não mudar", "Ficar em terra", "0", "Lugares vagos"]);
+    // A click votes, and leaves the boarding pass without a cursor.
+    t.run(|ctx| vote::cast(ctx, b, 0)).unwrap();
+    let board = t.overlay(a, csrs::vote::BOARD).unwrap();
+    assert_eq!(line(&board, 1), ["1", "Mirage", "Marrocos", "1", "Última chamada"]);
+    t.click_overlay(a, csrs::vote::BOARD, "Inferno");
+    let pass = t.overlay(a, csrs::vote::BOARD).unwrap();
+    assert_eq!((pass.capture, line(&pass, 1), pass.rows[1].blocks[0].sub.as_str()), (false, vec!["Inferno".to_string()], "Itália"));
+    // Asking again brings the board back until they pick.
+    t.run(|ctx| vote::reopen(ctx, a)).unwrap();
+    t.advance(2.0);
+    let board = t.overlay(a, csrs::vote::BOARD).unwrap();
+    assert_eq!((board.capture, line(&board, 2)[4].as_str()), (true, "O teu bilhete"));
+    // Turned off while it is up: the list takes its place.
+    t.set_convar("crs_rtv_vote_board", "0");
+    t.advance(1.0);
+    assert!(t.overlay(a, csrs::vote::BOARD).is_none());
+    t.set_convar("crs_rtv_vote_board", "1");
+    t.advance(1.0);
+    assert!(t.overlay(a, csrs::vote::BOARD).is_some());
+    t.run(|ctx| vote::cancel(ctx, None));
+    assert!(t.overlay(a, csrs::vote::BOARD).is_none());
+    // A vote that isn't about maps keeps the kit's prompt.
+    let plain = vote::Request { options: vec![vote::VoteOption::new("yes", "Yes", ""), vote::VoteOption::new("no", "No", "")], ..req };
+    t.run(|ctx| vote::start(ctx, plain)).unwrap();
+    assert!(t.overlay(a, csrs::vote::BOARD).is_none());
+}

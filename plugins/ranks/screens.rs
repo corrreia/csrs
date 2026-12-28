@@ -4,10 +4,10 @@
 
 use csrs::action::View;
 use csrs::prelude::*;
-use csrs::ui::{self, Block, Column, Image, Line, RANK_PICTURES, Table};
+use csrs::ui::{self, Block, Column, Image, Line, Look, Overlay, Place, RANK_PICTURES, Table, Width};
 
 use crate::api::{RankInfo, Stats};
-use crate::config::{RankDef, Settings, cfg};
+use crate::config::{RankDef, cfg, cs2_ranks};
 use crate::stats::{self, Placed};
 use crate::text;
 
@@ -19,7 +19,7 @@ pub fn emblem(r: &RankDef) -> String {
     if !r.image.trim().is_empty() {
         return r.image.trim().to_string();
     }
-    match Settings::default().ranks.iter().position(|d| d.id == r.id).filter(|i| *i < RANK_PICTURES) {
+    match cs2_ranks().iter().position(|d| d.id == r.id).filter(|i| *i < RANK_PICTURES) {
         Some(i) => Image::rank(i + 1),
         None => Image::icon("xp_rank"),
     }
@@ -42,12 +42,17 @@ fn progress(info: &RankInfo) -> f32 {
 /// A rank as a card: its emblem, its name and the points it needs. Dim when it isn't reached.
 fn card(ctx: &Ctx, i: usize, r: &RankDef, mine: Option<usize>) -> Block {
     let reached = mine.is_some_and(|m| i <= m);
-    let look = if reached { "text-white" } else { "text-slate-400 img-opacity-30" };
+    let look = match (reached, cfg().galos()) {
+        (true, false) => "img-h-10 text-white",
+        (false, false) => "img-h-10 text-slate-400 img-opacity-30",
+        (true, true) => "img-h-16 text-white",
+        (false, true) => "img-h-16 text-slate-400 img-opacity-50 img-grayscale",
+    };
     Block::card(text::rank_name(ctx, ctx.caller().player(), Some(r)))
         .picture(emblem(r))
         .subtitle(ctx.tr("ui_points", &[("points", &r.points.to_string())]))
         .active(mine == Some(i))
-        .class(&format!("h-36 img-h-10 text-sm wrap sub-xs {look}"))
+        .class(&format!("h-36 text-sm wrap sub-xs {look}"))
 }
 
 /// The top of a player's page: the rank, the way to the next one, the ranks
@@ -61,11 +66,21 @@ pub fn profile(ctx: &Ctx, view: View, info: &RankInfo, more: Option<(&str, Strin
         0 => ctx.tr("place_none", &[]),
         n => ctx.tr("place", &[("position", &n.to_string()), ("total", &info.ranked.to_string())]),
     };
-    let hero = [
-        Block::image(picture).class("w-1/4 h-20 img-h-16 img-middle"),
-        Block::text(text::rank_name(ctx, reader, rank.as_ref())).subtitle(place).class("h-20 content-center text-3xl font-black text-white sub-lg truncate"),
-        Block::stat(s.points.to_string(), ctx.tr("ui_stat_points", &[])).class("w-1/5 h-20 content-center"),
-    ];
+    let (name, points) = (text::rank_name(ctx, reader, rank.as_ref()), ctx.tr("ui_stat_points", &[]));
+    let galos = c.galos();
+    let hero = if galos {
+        [
+            Block::image(picture).class("lk-label w-1/5 h-32 img-h-28 img-middle img-center"),
+            Block::text(name).subtitle(place).class("lk-label h-32 content-center text-4xl font-black sub-lg shrink"),
+            Block::stat(s.points.to_string(), points).class("lk-label w-1/5 h-32 content-center text-4xl"),
+        ]
+    } else {
+        [
+            Block::image(picture).class("w-1/4 h-20 img-h-16 img-middle"),
+            Block::text(name).subtitle(place).class("h-20 content-center text-3xl font-black text-white sub-lg truncate"),
+            Block::stat(s.points.to_string(), points).class("w-1/5 h-20 content-center"),
+        ]
+    };
     let next = match text::next_of(info) {
         Some(next) => {
             let left = if s.kills < c.min_kills { ctx.tr("ui_kills_left", &[("kills", &c.min_kills.saturating_sub(s.kills).to_string())]) } else { ctx.tr("ui_points_left", &[("points", &(next.points - s.points).max(0).to_string())]) };
@@ -85,7 +100,7 @@ pub fn profile(ctx: &Ctx, view: View, info: &RankInfo, more: Option<(&str, Strin
     let around = c.ranks.iter().enumerate().skip(from).take(PER_ROW).map(|(i, r)| card(ctx, i, r, mine).on_click(ui::run_action("ranklist", &[])));
     let rounds = s.rounds_won + s.rounds_lost;
     let stat = |value: String, key: &str| Block::stat(value, ctx.tr(key, &[])).class("text-2xl p-2");
-    view.blocks("gap-4 items-center", hero).blocks("gap-3 mt-3", way).blocks("gap-2 mt-3", around).blocks(
+    dress(view).blocks(if galos { "gap-0 items-center" } else { "gap-4 items-center" }, hero).blocks("gap-3 mt-3", way).blocks("gap-2 mt-3", around).blocks(
         "gap-2 mt-3 mb-2",
         [
             stat(text::kd(s), "ui_stat_kd"),
@@ -123,9 +138,34 @@ pub fn career(ctx: &Ctx, view: View, s: &Stats) -> View {
     )
 }
 
+/// The costume that goes with the ranks, for a page of this plugin.
+pub fn dress(view: View) -> View {
+    if cfg().galos() { view.look(Look::Barcelos) } else { view }
+}
+
+/// Across the top of the screen when a player reaches a rank: its rooster and
+/// its name, in the costume (`line` says who). High enough to leave the crosshair free.
+pub fn rank_up(name: String, line: String, rank: &RankDef) -> Overlay {
+    let hearts = || [Block::spacer().class("lk-hearts")];
+    Overlay::named("rank_up")
+        .place(Place::Top)
+        .width(Width::Large)
+        .panel()
+        .look(Look::Barcelos)
+        .blocks("", hearts())
+        .blocks("gap-0", [Block::image(emblem(rank)).class("lk-label w-1/4 h-32 img-h-28 img-middle img-center"), Block::text(name).subtitle(line).class("lk-label h-32 content-center text-5xl font-black sub-lg shrink")])
+        .blocks("", hearts())
+        .secs(6.0)
+}
+
 /// Every rank, lowest first.
 pub fn ladder(ctx: &Ctx, view: View, mine: Option<usize>) -> View {
     let c = cfg();
+    if c.galos() {
+        // Few enough to show them big.
+        let cards = c.ranks.iter().enumerate().map(|(i, r)| card(ctx, i, r, mine).class("h-48 img-h-28 text-lg sub-sm"));
+        return dress(view).cards("gap-3 mt-3", 4, cards);
+    }
     view.cards("gap-2 mt-2", PER_ROW, c.ranks.iter().enumerate().map(|(i, r)| card(ctx, i, r, mine)))
 }
 

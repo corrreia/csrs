@@ -131,6 +131,15 @@ pub const STYLES: [&str; 2] = [STYLE_PRIMARY, STYLE_DANGER];
 pub const THEME_T: &str = "t";
 pub const THEME_CT: &str = "ct";
 pub const THEMES: [&str; 2] = [THEME_T, THEME_CT];
+/// Looks a window or an overlay can take (`look`): whole costumes drawn by the
+/// addon (`csrs_looks.css`), over the kit's own.
+/// "barcelos": the painted rooster's lacquer, yellow and hearts.
+pub const LOOK_BARCELOS: &str = "barcelos";
+/// "tower": a building at night, floors and windows.
+pub const LOOK_TOWER: &str = "tower";
+/// "departures": an airport's split-flap board.
+pub const LOOK_DEPARTURES: &str = "departures";
+pub const LOOKS: [&str; 3] = [LOOK_BARCELOS, LOOK_TOWER, LOOK_DEPARTURES];
 /// Bars and dials move in steps of 100 / `BAR_STEPS` percent.
 pub const BAR_STEPS: u32 = 20;
 
@@ -377,6 +386,8 @@ pub struct Window {
     /// Runs when csrs took the window away because the player doesn't seem to
     /// see it (never clicked one): the kit is off for them by then.
     pub on_unseen: Option<Action>,
+    /// "" or one of [`LOOKS`] (nothing in an addon without it).
+    pub look: String,
 }
 
 impl Default for Window {
@@ -405,6 +416,7 @@ impl Default for Window {
             columns: Vec::new(),
             blocks: Vec::new(),
             on_unseen: None,
+            look: String::new(),
         }
     }
 }
@@ -433,6 +445,8 @@ pub struct Overlay {
     pub capture: bool,
     /// Hides itself after this many seconds (0 = stays).
     pub secs: f32,
+    /// "" or one of [`LOOKS`] (nothing in an addon without it).
+    pub look: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -664,6 +678,7 @@ mod vocab_file {
         tones: [&'static str; 5],
         styles: [&'static str; 2],
         themes: [&'static str; 2],
+        looks: [&'static str; 3],
         bar_steps: u32,
         tile_cards: &'static str,
         grid_duo: &'static str,
@@ -716,6 +731,7 @@ mod vocab_file {
             tones: TONES,
             styles: STYLES,
             themes: THEMES,
+            looks: LOOKS,
             bar_steps: BAR_STEPS,
             tile_cards: TILE_CARDS,
             grid_duo: GRID_DUO,

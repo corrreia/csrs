@@ -420,6 +420,7 @@ mod tests {
     fn the_addon_has_what_the_core_sends() {
         let css = include_str!("../../../addon/panorama/styles/custom_game/csrs_ui_gen.css");
         let hand = include_str!("../../../addon/panorama/styles/custom_game/csrs_ui.css");
+        let looks = include_str!("../../../addon/panorama/styles/custom_game/csrs_looks.css");
         for k in BLOCK_KINDS {
             assert!(hand.contains(&format!(".k-{k} ")), "no look for kind {k}");
         }
@@ -438,10 +439,10 @@ mod tests {
         }
         // Every class the list names has a rule.
         for c in known().cell.iter() {
-            assert!(css.contains(&format!(".bk.{c}")), "no rule for {c}");
+            assert!([css, looks].iter().any(|t| t.contains(&format!(".bk.{c}"))), "no rule for {c}");
         }
         for c in known().row.iter() {
-            assert!(css.contains(&format!(".bkr.{c}")), "no rule for row {c}");
+            assert!([css, looks].iter().any(|t| t.contains(&format!(".bkr.{c}"))), "no rule for row {c}");
         }
     }
 }

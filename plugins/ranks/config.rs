@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use csrs::prelude::*;
+use csrs::ui::Image;
 
 /// One rank: from `points` up to the next rank's points.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,6 +33,50 @@ impl RankDef {
     fn new(id: &str, points: i64, tag: &str, color: &str) -> RankDef {
         RankDef { id: id.into(), points, name: String::new(), tag: tag.into(), color: color.into(), image: String::new() }
     }
+}
+
+/// The ranks csrs comes with (`rank_set`).
+pub const BARCELOS: &str = "barcelos";
+pub const CS2: &str = "cs2";
+
+/// From egg to the painted rooster, with csrs's own pictures.
+pub fn barcelos_ranks() -> Vec<RankDef> {
+    [
+        ("ovo", 0, "[OVO]", "{white}"),
+        ("pinto", 1050, "[PINTO]", "{yellow}"),
+        ("frango", 1150, "[FRANGO]", "{silver}"),
+        ("galinha", 1300, "[GALINHA]", "{olive}"),
+        ("capoeira", 1500, "[GALO C]", "{lime}"),
+        ("madrugador", 1800, "[GALO M]", "{blue}"),
+        ("briga", 2200, "[GALO BR]", "{lightred}"),
+        ("barcelos", 2800, "[GALO B]", "{gold}"),
+    ]
+    .map(|(id, points, tag, color)| RankDef { image: Image::custom(&format!("galo_{id}")), ..RankDef::new(id, points, tag, color) })
+    .into()
+}
+
+/// The game's competitive ranks, Silver I to The Global Elite, with its emblems.
+pub fn cs2_ranks() -> Vec<RankDef> {
+    vec![
+        RankDef::new("s1", 0, "[S1]", "{grey}"),
+        RankDef::new("s2", 1050, "[S2]", "{grey}"),
+        RankDef::new("s3", 1100, "[S3]", "{grey}"),
+        RankDef::new("s4", 1150, "[S4]", "{grey}"),
+        RankDef::new("se", 1200, "[SE]", "{silver}"),
+        RankDef::new("sem", 1300, "[SEM]", "{silver}"),
+        RankDef::new("gn1", 1400, "[GN1]", "{gold}"),
+        RankDef::new("gn2", 1500, "[GN2]", "{gold}"),
+        RankDef::new("gn3", 1600, "[GN3]", "{gold}"),
+        RankDef::new("gnm", 1700, "[GNM]", "{gold}"),
+        RankDef::new("mg1", 1850, "[MG1]", "{blue}"),
+        RankDef::new("mg2", 2000, "[MG2]", "{blue}"),
+        RankDef::new("mge", 2150, "[MGE]", "{darkblue}"),
+        RankDef::new("dmg", 2300, "[DMG]", "{darkblue}"),
+        RankDef::new("le", 2500, "[LE]", "{magenta}"),
+        RankDef::new("lem", 2700, "[LEM]", "{magenta}"),
+        RankDef::new("smfc", 2900, "[SMFC]", "{lightred}"),
+        RankDef::new("ge", 3200, "[GE]", "{red}"),
+    ]
 }
 
 /// Player stats and ranks: points for kills, objectives and round wins (or an
@@ -116,7 +161,10 @@ pub struct Settings {
     /// Seconds between saves when rounds don't end (deathmatch, surf...); saves also
     /// happen at each round end and map end.
     pub save_every_secs: u32,
-    /// The ranks, lowest first (points = what the rank needs).
+    /// The ranks when `ranks` is empty: "barcelos" (eight, from Ovo to Galo de
+    /// Barcelos, with their own pages), "cs2" (the game's 18) or "none".
+    pub rank_set: String,
+    /// Ranks of your own instead, lowest first (points = what the rank needs).
     pub ranks: Vec<RankDef>,
 }
 
@@ -157,31 +205,18 @@ impl Default for Settings {
             point_messages: false,
             clan_tag: false,
             save_every_secs: 60,
-            ranks: vec![
-                RankDef::new("s1", 0, "[S1]", "{grey}"),
-                RankDef::new("s2", 1050, "[S2]", "{grey}"),
-                RankDef::new("s3", 1100, "[S3]", "{grey}"),
-                RankDef::new("s4", 1150, "[S4]", "{grey}"),
-                RankDef::new("se", 1200, "[SE]", "{silver}"),
-                RankDef::new("sem", 1300, "[SEM]", "{silver}"),
-                RankDef::new("gn1", 1400, "[GN1]", "{gold}"),
-                RankDef::new("gn2", 1500, "[GN2]", "{gold}"),
-                RankDef::new("gn3", 1600, "[GN3]", "{gold}"),
-                RankDef::new("gnm", 1700, "[GNM]", "{gold}"),
-                RankDef::new("mg1", 1850, "[MG1]", "{blue}"),
-                RankDef::new("mg2", 2000, "[MG2]", "{blue}"),
-                RankDef::new("mge", 2150, "[MGE]", "{darkblue}"),
-                RankDef::new("dmg", 2300, "[DMG]", "{darkblue}"),
-                RankDef::new("le", 2500, "[LE]", "{magenta}"),
-                RankDef::new("lem", 2700, "[LEM]", "{magenta}"),
-                RankDef::new("smfc", 2900, "[SMFC]", "{lightred}"),
-                RankDef::new("ge", 3200, "[GE]", "{red}"),
-            ],
+            rank_set: BARCELOS.into(),
+            ranks: Vec::new(),
         }
     }
 }
 
 impl Settings {
+    /// The ranks are the Barcelos ones: their pages wear the costume that goes with them.
+    pub fn galos(&self) -> bool {
+        !self.ranks.is_empty() && self.ranks.iter().all(|r| r.image.starts_with("c-galo_"))
+    }
+
     pub fn elo(&self) -> bool {
         self.mode.eq_ignore_ascii_case("elo")
     }
@@ -203,6 +238,20 @@ pub fn cfg() -> Arc<Settings> {
 /// the defaults, so a typo never stops the counting.
 pub fn reload(ctx: &Ctx) {
     let mut s: Settings = ctx.config_or_default();
+    // A file from before `rank_set` lists the game's ranks as csrs wrote them:
+    // nobody chose those.
+    if s.ranks.is_empty() || s.ranks == cs2_ranks() {
+        s.ranks = match s.rank_set.trim().to_ascii_lowercase().as_str() {
+            CS2 => cs2_ranks(),
+            "none" => Vec::new(),
+            set => {
+                if set != BARCELOS {
+                    warn!("ranks: rank_set = \"{set}\" is not barcelos, cs2 or none: using barcelos");
+                }
+                barcelos_ranks()
+            }
+        };
+    }
     // The file may list ranks in any order; the code wants them lowest first.
     s.ranks.sort_by_key(|r| r.points);
     // Scope names are store keys ("Arena" is "arena"): match them that way.

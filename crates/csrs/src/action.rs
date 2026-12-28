@@ -267,6 +267,11 @@ impl View {
         });
         self
     }
+    /// The window's costume ([`Look`](crate::ui::Look)) instead of the kit's own look.
+    pub fn look(mut self, l: crate::ui::Look) -> View {
+        self.0.look = l.name().into();
+        self
+    }
     /// Text shown when there are no rows.
     pub fn empty(mut self, text: impl Into<String>) -> View {
         self.0.empty = text.into();
