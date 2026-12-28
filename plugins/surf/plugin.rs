@@ -393,7 +393,7 @@ mod tests {
     fn players_actions_need_the_mode() {
         let t = TestServer::start();
         let p = t.player("Carol");
-        let out = t.action(p, "restart", &[]);
+        let out = t.action(p, "r", &[]);
         assert!(!out.ok);
         assert!(out.message.contains("!surf"), "{}", out.message);
         // Views work any time.

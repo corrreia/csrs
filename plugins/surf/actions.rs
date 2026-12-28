@@ -25,8 +25,8 @@ pub fn checkpoints_on(ctx: &Ctx) -> bool {
 }
 
 /// Go back to the start of the map and reset your timer.
-#[action(image = "i-voterestartmatch", group = "play", permission = "surf.use", player_only, close, order = 1, aliases = "r", title = "Restart")]
-fn restart(ctx: &mut Ctx) -> std::result::Result<String, String> {
+#[action(image = "i-voterestartmatch", group = "play", permission = "surf.use", player_only, close, order = 1, aliases = "start", title = "Restart")]
+fn r(ctx: &mut Ctx) -> std::result::Result<String, String> {
     let p = surfer(ctx)?;
     runs::send_to(ctx, p, ZoneKind::Start(Track::Main))?;
     Ok(String::new())

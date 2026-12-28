@@ -734,6 +734,25 @@ pub fn signal_name(plugin: &str, signal: &str) -> String {
 pub const MODES_BUSY: u32 = 0;
 pub const MODES_ACTIVE: u32 = 1;
 
+/// csrs's own commands (`!help`, `cr_restart`...). A plugin's command or alias
+/// with one of these names is never registered.
+pub const HOST_COMMANDS: &[&str] = &[
+    "plugins",
+    "perms",
+    "run",
+    "help",
+    "selftest",
+    "hud",
+    "menu",
+    "uiversion",
+    "uiclick",
+    "crashes",
+    "gamedata",
+    "restart",
+    "server",
+    "settings",
+];
+
 /// Exports of a game-mode plugin (`csrs::modes`): payload `()`, reply `bool`.
 /// Is its mode running?
 pub const MODE_ACTIVE_EXPORT: &str = "mode_active";
