@@ -77,6 +77,10 @@ pub struct Server {
     pub env: BTreeMap<String, String>,
     /// Keep the server running frames while empty (`sv_hibernate_when_empty 0`).
     pub no_hibernation: bool,
+    /// While empty, load the map again once it has run this long (`""` = never):
+    /// the game's clock starts at 0 with the map, and after many hours it is too
+    /// coarse for smooth animations.
+    pub reload_empty_map: String,
     /// Let the game write round backups (`-allow_round_backup_files`; CS2 writes
     /// none without it since 2026-10-14, and match's `!restore` needs them).
     pub round_backups: bool,
@@ -96,6 +100,7 @@ impl Default for Server {
             web_api_key: "webapi".into(),
             env: BTreeMap::new(),
             no_hibernation: true,
+            reload_empty_map: "2h".into(),
             round_backups: true,
         }
     }
@@ -661,6 +666,7 @@ impl Config {
         d("crashes.rollback_after_upgrade", &self.crashes.rollback_after_upgrade);
         d("crashes.reset_after", &self.crashes.reset_after);
         d("restart.max_hold", &self.restart.max_hold);
+        d("server.reload_empty_map", &self.server.reload_empty_map);
         for n in &self.restart.notice {
             d("restart.notice", n);
         }
