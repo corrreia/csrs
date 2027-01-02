@@ -646,6 +646,13 @@ fn lit(o: &csrs::testing::OverlaySpec) -> Option<String> {
     o.rows.iter().skip(1).find(|r| r.blocks[1].class.contains("lk-sign")).map(|r| r.blocks[0].title.clone())
 }
 
+fn tap(t: &TestServer, p: Player, b: Button) {
+    t.press(p, b);
+    t.advance(0.1);
+    t.release(p, b);
+    t.tick();
+}
+
 fn choice(t: &TestServer, p: Player) -> Option<usize> {
     active(t).unwrap().ballot.choice(p)
 }
@@ -701,16 +708,15 @@ fn dying_opens_the_board_and_spawning_closes_it() {
 }
 
 #[test]
-fn without_the_kit_the_numbers_change_a_vote_and_inspect_is_the_games() {
+fn without_the_kit_the_numbers_change_a_vote_and_the_keys_are_the_games() {
     let (t, p) = server(2);
     t.spawn(p[0], Side::Ct);
     t.tick();
     map_vote(&t);
     for _ in 0..2 {
         t.tick();
-        t.press(p[0], Button::Inspect);
-        t.advance(1.0);
-        t.release(p[0], Button::Inspect);
+        tap(&t, p[0], Button::Back);
+        tap(&t, p[0], Button::Use);
     }
     t.tick();
     assert_eq!(choice(&t, p[0]), None, "they never saw a lit line");
@@ -731,7 +737,7 @@ fn who_joins_during_a_vote_can_type_the_numbers() {
 }
 
 #[test]
-fn the_inspect_key_votes() {
+fn w_s_and_e_vote() {
     let t = TestServer::start();
     let (a, b) = (t.player_with_ui("Alice"), t.player_with_ui("Bob"));
     t.spawn(a, Side::Ct);
@@ -739,12 +745,45 @@ fn the_inspect_key_votes() {
     t.tick();
     map_vote(&t);
     t.tick();
-    let tap = |p: Player| {
-        t.press(p, Button::Inspect);
-        t.advance(0.1);
-        t.release(p, Button::Inspect);
+    let at = |p: Player| lit(&on_screen(&t, p));
+    // A door, a weapon: E with no line lit is the game's.
+    tap(&t, a, Button::Use);
+    assert_eq!((at(a), choice(&t, a)), (None, None));
+    tap(&t, a, Button::Back);
+    assert_eq!(at(a).as_deref(), Some("!1"));
+    tap(&t, a, Button::Back);
+    assert_eq!(at(a).as_deref(), Some("!2"));
+    tap(&t, a, Button::Forward);
+    tap(&t, a, Button::Forward);
+    assert_eq!(at(a).as_deref(), Some("!4"), "round again");
+    // Walking and defusing hold them.
+    for b in [Button::Forward, Button::Back, Button::Use] {
+        t.press(a, b);
+        t.advance(1.0);
+        t.release(a, b);
         t.tick();
-    };
+    }
+    assert_eq!((at(a).as_deref(), choice(&t, a)), (Some("!4"), None));
+    tap(&t, a, Button::Use);
+    assert_eq!((choice(&t, a), at(b)), (Some(3), None));
+    // Off: the card doesn't offer them.
+    t.set_convar("crs_rtv_vote_keys", "off");
+    tap(&t, b, Button::Back);
+    tap(&t, b, Button::Use);
+    assert_eq!((at(b), choice(&t, b)), (None, None));
+}
+
+#[test]
+fn the_inspect_key_votes() {
+    let t = TestServer::start();
+    t.set_convar("crs_rtv_vote_keys", "inspect");
+    let (a, b) = (t.player_with_ui("Alice"), t.player_with_ui("Bob"));
+    t.spawn(a, Side::Ct);
+    t.spawn(b, Side::T);
+    t.tick();
+    map_vote(&t);
+    t.tick();
+    let tap = |p: Player| tap(&t, p, Button::Inspect);
     let hold = |p: Player| {
         t.press(p, Button::Inspect);
         t.advance(1.0);
@@ -772,7 +811,7 @@ fn the_inspect_key_votes() {
     hold(a);
     assert_eq!((choice(&t, a), on_screen(&t, a).rows.len()), (Some(1), pass.rows.len()));
     // Off: the card doesn't offer it.
-    t.set_convar("crs_rtv_vote_inspect", "0");
+    t.set_convar("crs_rtv_vote_keys", "off");
     hold(b);
     assert_eq!(choice(&t, b), None);
 }

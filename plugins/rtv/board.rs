@@ -76,16 +76,16 @@ pub fn departures(ctx: &Ctx, p: Player, v: &Vote, title: &str) -> Overlay {
 }
 
 /// The flights for someone who is playing: small, without a cursor. They type
-/// `!1`..`!5`, or move the lit line with Inspect and hold it to vote (`keys.rs`).
+/// `!1`..`!5`, or move the lit line and vote with the keys of `vote_keys` (`keys.rs`).
 pub fn gate_card(ctx: &Ctx, p: Player, v: &Vote, title: &str) -> Overlay {
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
     let lit = v.lit.get(&p.slot).copied();
-    let how = if !crate::cfg(ctx).vote_inspect {
-        title.to_string()
-    } else if lit.is_some() {
-        t("ui_card_hold", &[])
-    } else {
-        t("ui_card_tap", &[])
+    let how = match (crate::cfg(ctx).vote_keys.as_str(), lit.is_some()) {
+        ("wse", false) => t("ui_card_wse", &[]),
+        ("wse", true) => t("ui_card_wse_lit", &[]),
+        ("inspect", false) => t("ui_card_tap", &[]),
+        ("inspect", true) => t("ui_card_hold", &[]),
+        _ => title.to_string(),
     };
     let head = [
         Block::text(t("ui_card_title", &[("n", &v.req.options.len().to_string())])).subtitle(how).class("lk-sign h-14 px-3 content-center text-xl font-black sub-xs"),
