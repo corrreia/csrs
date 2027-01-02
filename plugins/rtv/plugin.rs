@@ -28,6 +28,7 @@ use csrs::ui::{MenuEntry, act};
 
 mod board;
 mod flow;
+mod keys;
 mod logic;
 mod vote;
 mod window;
@@ -82,6 +83,10 @@ pub struct Settings {
     pub vote_min_secs: u32,
     /// Draw map votes as an airport's departures board, with a boarding pass for who voted (off: the kit's list of options).
     pub vote_board: bool,
+    /// Let players who are alive vote with their Inspect key (tap: the next map, hold: vote for it). Only with vote_board.
+    pub vote_inspect: bool,
+    /// Seconds Inspect is held to vote.
+    pub vote_hold_secs: f32,
     /// Seconds to show a tie before the runoff opens.
     pub runoff_pause_secs: u32,
     /// Seconds to show a final vote result before its consequence runs.
@@ -134,6 +139,8 @@ impl Default for Settings {
             vote_secs: 20,
             vote_min_secs: 5,
             vote_board: true,
+            vote_inspect: true,
+            vote_hold_secs: 0.6,
             runoff_pause_secs: 4,
             result_hold_secs: 4,
             tie: "runoff".into(),
@@ -163,6 +170,7 @@ fn loaded(ctx: &mut Ctx) {
     if !ctx.is_reload() {
         flow::loaded_mid_map(ctx);
     }
+    keys::watch(vote::active(ctx).is_some());
 }
 
 #[on_map_start]

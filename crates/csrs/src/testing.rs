@@ -155,6 +155,8 @@ struct FakePlayer {
     language: String,
     /// Their screen; `None`: without the UI kit.
     ui: Option<ui::Screen>,
+    /// The chat menu open for them, and when it closes by itself.
+    menu: Option<(csrs_abi::ui::ChatMenu, Option<f64>)>,
 }
 
 struct Timer {
@@ -359,6 +361,7 @@ impl TestServer {
                 permissions: csrs_perms::Holder::default(),
                 language: crate::i18n::DEFAULT_LANGUAGE.into(),
                 ui: ui.then(ui::Screen::default),
+                menu: None,
             });
             slot as i32
         });
@@ -425,14 +428,35 @@ impl TestServer {
         self.run_command(p.slot, line, false)
     }
 
-    /// Like `command`, typed in chat: `t.chat(p, "!hello world")`.
+    /// Like `command`, typed in chat: `t.chat(p, "!hello world")`. With a
+    /// [`Menu`](crate::menu::Menu) open, `!1`..`!7` pick from its first page.
     pub fn chat(&self, p: Player, text: &str) -> Vec<String> {
         use csrs_abi::command::{DEFAULT_CHAT_TRIGGER, DEFAULT_SILENT_CHAT_TRIGGER};
         let line = text
             .strip_prefix(DEFAULT_CHAT_TRIGGER)
             .or_else(|| text.strip_prefix(DEFAULT_SILENT_CHAT_TRIGGER))
             .unwrap_or_else(|| panic!("csrs::testing: chat commands start with {DEFAULT_CHAT_TRIGGER} or {DEFAULT_SILENT_CHAT_TRIGGER}"));
+        if let Some(said) = self.pick(p, line) {
+            return said;
+        }
         self.run_command(p.slot, line, true)
+    }
+
+    /// `p` types the number of an option of their open menu; `None` if it isn't one.
+    fn pick(&self, p: Player, line: &str) -> Option<Vec<String>> {
+        let n: usize = line.parse().ok().filter(|n| (1..=7).contains(n))?;
+        let item = with(|s| {
+            let now = s.now;
+            let menu = &mut s.players.get_mut(p.slot as usize)?.as_mut()?.menu;
+            let (open, _) = menu.as_ref().filter(|(_, until)| until.is_none_or(|t| now < t))?;
+            let item = open.items.get(n - 1).filter(|i| !i.disabled)?.clone();
+            *menu = None; // a pick closes it
+            Some(item)
+        })?;
+        let mark = with(|s| s.printed.len());
+        run_named_as(&item.handler, &item.payload, p.slot);
+        self.drain_posts();
+        Some(with(|s| s.printed[mark..].iter().filter(|x| sees(s, x, p.slot)).map(|x| x.text.clone()).collect()))
     }
 
     /// Runs a command from the server console. Returns what it printed there.
@@ -1560,10 +1584,23 @@ unsafe extern "C" fn t_convar_create(_: u32, name: Str, _: Str, default: Str, _:
 unsafe extern "C" fn t_convar_replicate(_: i32, _: Str, _: Str) -> bool {
     true
 }
-unsafe extern "C" fn t_menu_open(_: u32, _: i32, _: Bytes) -> bool {
-    true
+unsafe extern "C" fn t_menu_open(_: u32, slot: i32, spec: Bytes) -> bool {
+    let spec: csrs_abi::ui::ChatMenu = rmp_serde::from_slice(unsafe { spec.as_slice() }).unwrap_or_else(|e| panic!("csrs::testing: a menu doesn't decode: {e}"));
+    with(|s| {
+        let now = s.now;
+        let Some(p) = s.players.get_mut(slot.max(0) as usize).and_then(|p| p.as_mut()).filter(|p| slot >= 0 && !p.bot) else { return false };
+        let until = (spec.timeout > 0.0).then(|| now + f64::from(spec.timeout));
+        p.menu = Some((spec, until));
+        true
+    })
 }
-unsafe extern "C" fn t_menu_close(_: i32) {}
+unsafe extern "C" fn t_menu_close(slot: i32) {
+    with(|s| {
+        if let Some(p) = s.players.get_mut(slot.max(0) as usize).and_then(|p| p.as_mut()).filter(|_| slot >= 0) {
+            p.menu = None;
+        }
+    });
+}
 unsafe extern "C" fn t_call_export(_: u32, target: Str, func: Str, payload: Bytes, sink: Sink, ud: *mut c_void) -> i32 {
     let key = (unsafe { s(target) }.to_string(), unsafe { s(func) }.to_string());
     let payload = unsafe { payload.as_slice() }.to_vec();

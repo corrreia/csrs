@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use csrs::prelude::*;
+use csrs::Side;
 use csrs::testing::TestServer;
 
 use csrs::maps;
@@ -629,6 +630,167 @@ fn votes_offer_the_running_modes_maps() {
     assert_eq!(ids, want);
 }
 
+/// A vote between three maps and "don't change", for its whole time.
+fn map_vote(t: &TestServer) {
+    let options = [("de_mirage", "Mirage"), ("de_inferno", "Inferno"), ("de_nuke", "Nuke"), (vote::KEEP, "")].map(|(id, label)| vote::VoteOption::new(id, label, if id == vote::KEEP { "" } else { "m-de_mirage" }));
+    let req = vote::Request { title_key: "vote_title".into(), options: options.to_vec(), secs: 30, full_time: true, ..Default::default() };
+    t.run(|ctx| vote::start(ctx, req)).unwrap();
+}
+
+fn on_screen(t: &TestServer, p: Player) -> csrs::testing::OverlaySpec {
+    t.overlay(p, csrs::vote::BOARD).expect("the vote is on screen")
+}
+
+/// The line of the small card that is lit, by its number.
+fn lit(o: &csrs::testing::OverlaySpec) -> Option<String> {
+    o.rows.iter().skip(1).find(|r| r.blocks[1].class.contains("lk-sign")).map(|r| r.blocks[0].title.clone())
+}
+
+fn choice(t: &TestServer, p: Player) -> Option<usize> {
+    active(t).unwrap().ballot.choice(p)
+}
+
+#[test]
+fn who_is_playing_keeps_the_mouse() {
+    let t = TestServer::start();
+    let (a, b) = (t.player_with_ui("Alice"), t.player_with_ui("Bob"));
+    t.spawn(a, Side::Ct);
+    map_vote(&t);
+    let (card, board) = (on_screen(&t, a), on_screen(&t, b));
+    assert_eq!((card.capture, card.place.as_str(), card.rows.len()), (false, "l", 5), "alive: the small card");
+    assert!(card.rows.iter().flat_map(|r| &r.blocks).all(|b| b.action.is_none()));
+    assert!(board.capture, "watching: the board");
+    assert!(!board.rows[0].blocks.iter().any(|b| b.title == "Back to game"));
+    // The numbers vote, and change the vote.
+    t.chat(a, "!2");
+    assert_eq!(choice(&t, a), Some(1));
+    assert!(!on_screen(&t, a).capture);
+    t.chat(a, "!1");
+    assert_eq!(choice(&t, a), Some(0));
+    // The board when they ask, and the way back out of it.
+    t.chat(a, "!votemap");
+    assert!(on_screen(&t, a).capture);
+    t.advance(2.0);
+    assert!(on_screen(&t, a).capture);
+    t.click_overlay(a, csrs::vote::BOARD, "Back to game");
+    assert_eq!((on_screen(&t, a).capture, choice(&t, a)), (false, Some(0)));
+    t.chat(a, "!3");
+    assert_eq!(choice(&t, a), Some(2), "the numbers still work");
+}
+
+#[test]
+fn dying_opens_the_board_and_spawning_closes_it() {
+    let t = TestServer::start();
+    let a = t.player_with_ui("Alice");
+    t.spawn(a, Side::Ct);
+    map_vote(&t);
+    assert!(!on_screen(&t, a).capture);
+    a.slay();
+    t.event("player_death", &[("userid", a.into())]);
+    assert!(on_screen(&t, a).capture);
+    t.spawn(a, Side::Ct);
+    t.event("player_spawn", &[("userid", a.into())]);
+    assert!(!on_screen(&t, a).capture);
+    // Also a board they asked for while dead.
+    a.slay();
+    t.event("player_death", &[("userid", a.into())]);
+    t.chat(a, "!votemap");
+    t.spawn(a, Side::Ct);
+    t.event("player_spawn", &[("userid", a.into())]);
+    assert!(!on_screen(&t, a).capture);
+}
+
+#[test]
+fn without_the_kit_the_numbers_change_a_vote_and_inspect_is_the_games() {
+    let (t, p) = server(2);
+    t.spawn(p[0], Side::Ct);
+    t.tick();
+    map_vote(&t);
+    for _ in 0..2 {
+        t.tick();
+        t.press(p[0], Button::Inspect);
+        t.advance(1.0);
+        t.release(p[0], Button::Inspect);
+    }
+    t.tick();
+    assert_eq!(choice(&t, p[0]), None, "they never saw a lit line");
+    t.chat(p[0], "!2");
+    t.chat(p[0], "!1");
+    assert_eq!(choice(&t, p[0]), Some(0));
+}
+
+#[test]
+fn who_joins_during_a_vote_can_type_the_numbers() {
+    let t = TestServer::start();
+    t.player("Alice");
+    map_vote(&t);
+    let b = t.player_with_ui("Bob");
+    assert!(on_screen(&t, b).capture);
+    t.chat(b, "!3");
+    assert_eq!(choice(&t, b), Some(2));
+}
+
+#[test]
+fn the_inspect_key_votes() {
+    let t = TestServer::start();
+    let (a, b) = (t.player_with_ui("Alice"), t.player_with_ui("Bob"));
+    t.spawn(a, Side::Ct);
+    t.spawn(b, Side::T);
+    t.tick();
+    map_vote(&t);
+    t.tick();
+    let tap = |p: Player| {
+        t.press(p, Button::Inspect);
+        t.advance(0.1);
+        t.release(p, Button::Inspect);
+        t.tick();
+    };
+    let hold = |p: Player| {
+        t.press(p, Button::Inspect);
+        t.advance(1.0);
+        t.release(p, Button::Inspect);
+        t.tick();
+    };
+    // Looking at the gun before touching the list votes for nothing.
+    hold(b);
+    assert_eq!((choice(&t, b), lit(&on_screen(&t, b)).as_deref()), (None, Some("!1")));
+    assert_eq!(lit(&on_screen(&t, a)), None);
+    tap(a);
+    assert_eq!(lit(&on_screen(&t, a)).as_deref(), Some("!1"));
+    tap(a);
+    assert_eq!((lit(&on_screen(&t, a)).as_deref(), choice(&t, a)), (Some("!2"), None));
+    for _ in 0..3 {
+        tap(a);
+    }
+    assert_eq!(lit(&on_screen(&t, a)).as_deref(), Some("!1"), "round again");
+    tap(a);
+    hold(a);
+    assert_eq!(choice(&t, a), Some(1));
+    // Once voted, the key is the game's again.
+    let pass = on_screen(&t, a);
+    tap(a);
+    hold(a);
+    assert_eq!((choice(&t, a), on_screen(&t, a).rows.len()), (Some(1), pass.rows.len()));
+    // Off: the card doesn't offer it.
+    t.set_convar("crs_rtv_vote_inspect", "0");
+    hold(b);
+    assert_eq!(choice(&t, b), None);
+}
+
+#[test]
+fn a_vote_without_a_board_keeps_the_mouse_too() {
+    let t = TestServer::start();
+    let (a, b) = (t.player_with_ui("Alice"), t.player_with_ui("Bob"));
+    t.spawn(a, Side::Ct);
+    t.set_convar("crs_rtv_vote_board", "0");
+    map_vote(&t);
+    let (playing, watching) = (t.prompt(a).unwrap(), t.prompt(b).unwrap());
+    assert_eq!((playing.capture, playing.footer.as_str()), (false, "Type !1 to !4 to vote"));
+    assert!(watching.capture);
+    t.chat(a, "!2");
+    assert_eq!(choice(&t, a), Some(1));
+}
+
 /// The vote as an airport: the board while a player picks, the boarding pass after.
 #[test]
 fn the_departures_board() {
@@ -658,10 +820,10 @@ fn the_departures_board() {
     // Turned off while it is up: the list takes its place.
     t.set_convar("crs_rtv_vote_board", "0");
     t.advance(1.0);
-    assert!(t.overlay(a, csrs::vote::BOARD).is_none());
+    assert!(t.overlay(a, csrs::vote::BOARD).is_none() && t.prompt(a).is_some());
     t.set_convar("crs_rtv_vote_board", "1");
     t.advance(1.0);
-    assert!(t.overlay(a, csrs::vote::BOARD).is_some());
+    assert!(t.overlay(a, csrs::vote::BOARD).is_some() && t.prompt(a).is_none());
     t.run(|ctx| vote::cancel(ctx, None));
     assert!(t.overlay(a, csrs::vote::BOARD).is_none());
     // A vote that isn't about maps keeps the kit's prompt.

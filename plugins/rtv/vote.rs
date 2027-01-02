@@ -12,9 +12,11 @@
 //! State lives in the memory store (survives hot reloads); a map change drops
 //! a running vote.
 
+use std::collections::BTreeMap;
+
 use csrs::prelude::*;
 use csrs::ui;
-use crate::board;
+use crate::{board, keys};
 use csrs::vote::{Ballot, Card, Decision, ResultLines, Tie};
 
 const K_VOTE: &str = "vote.current";
@@ -90,6 +92,8 @@ pub struct Vote {
     pub ballot: Ballot,
     /// This is the runoff of a tie (a second tie is broken at random).
     pub runoff: bool,
+    /// Slot -> the option their Inspect key is on (`keys.rs`).
+    pub lit: BTreeMap<i32, usize>,
 }
 
 /// How a vote ended.
@@ -169,7 +173,7 @@ pub fn running(ctx: &Ctx) -> bool {
     active(ctx).is_some() || transitioning(ctx)
 }
 
-fn save(ctx: &Ctx, v: &Vote) {
+pub fn save(ctx: &Ctx, v: &Vote) {
     if let Err(e) = ctx.kv().set(K_VOTE, v) {
         warn!("saving the vote: {}", e.message());
     }
@@ -203,15 +207,20 @@ pub fn label(ctx: &Ctx, reader: Option<Player>, o: &VoteOption) -> String {
     }
 }
 
+/// Whether a vote is drawn as the departures board. A vote of another plugin
+/// may not be about maps.
+pub fn on_board(ctx: &Ctx, v: &Vote) -> bool {
+    v.req.options.iter().any(|o| ui::Image::is_map(&o.image)) && crate::cfg(ctx).vote_board
+}
+
 /// The vote as `p` sees it.
-fn card(ctx: &Ctx, p: Player, v: &Vote) -> Card {
+pub fn card(ctx: &Ctx, p: Player, v: &Vote) -> Card {
     let q = title(ctx, Some(p), &v.req);
     let question = ctx.t(Some(p), "ui_vote_question", &[("title", &q), ("secs", &v.ballot.secs_left(ctx).to_string())]);
-    let card = Card::new(CLICK, q.clone()).question(question).footer(ctx.t(Some(p), "ui_vote_footer", &[]), ctx.t(Some(p), "ui_vote_footer_voted", &[]));
+    let n = v.req.options.len().to_string();
+    let card = Card::new(CLICK, q.clone()).question(question).footer(ctx.t(Some(p), "ui_vote_footer", &[("n", &n)]), ctx.t(Some(p), "ui_vote_footer_voted", &[("n", &n)])).footer_playing(ctx.t(Some(p), "ui_vote_footer_playing", &[("n", &n)]));
     let card = v.req.options.iter().fold(card, |c, o| c.option(label(ctx, Some(p), o)));
-    // A vote of another plugin may not be about maps.
-    let maps = v.req.options.iter().any(|o| ui::Image::is_map(&o.image));
-    if maps && crate::cfg(ctx).vote_board { card.board(board::departures(ctx, p, v, &q), board::boarding_pass(ctx, p, v)) } else { card }
+    if on_board(ctx, v) { card.board(board::departures(ctx, p, v, &q), board::gate_card(ctx, p, v, &q), board::boarding_pass(ctx, p, v)) } else { card }
 }
 
 /// Starts a vote. Fails if one is running or there are fewer than two options.
@@ -232,8 +241,9 @@ fn begin(ctx: &Ctx, req: Request, runoff: bool) {
     ctx.kv().remove(K_RUNOFF);
     let secs = if req.secs == 0 { 20 } else { req.secs.clamp(5, 120) };
     let ballot = Ballot::open(ctx, req.options.len(), secs, "on_vote_tick");
-    let v = Vote { req, ballot, runoff };
+    let v = Vote { req, ballot, runoff, ..Default::default() };
     save(ctx, &v);
+    keys::watch(true);
     info!("vote '{}' started: {:?}", v.req.tag, v.req.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>());
     let key = match (runoff, v.req.by.is_empty()) {
         (true, _) => "vote_started_runoff",
@@ -242,7 +252,7 @@ fn begin(ctx: &Ctx, req: Request, runoff: bool) {
     };
     let tell = |p: Player| {
         let list: Vec<String> = v.req.options.iter().enumerate().map(|(i, o)| format!("{}. {}", i + 1, label(ctx, Some(p), o))).collect();
-        ctx.tell(p, key, &[("title", &title(ctx, Some(p), &v.req)), ("secs", &secs.to_string()), ("by", &v.req.by)]);
+        ctx.tell(p, key, &[("title", &title(ctx, Some(p), &v.req)), ("secs", &secs.to_string()), ("by", &v.req.by), ("n", &v.req.options.len().to_string())]);
         ctx.tell(p, "vote_options", &[("list", &list.join("  "))]);
     };
     csrs::vote::announce_open(ctx, &v.ballot, tell, |p| card(ctx, p, &v));
@@ -266,18 +276,66 @@ pub fn cast(ctx: &Ctx, p: Player, idx: usize) -> Result<String, String> {
     if !v.ballot.cast(p, idx) {
         return Err(ctx.t(Some(p), "vote_none", &[]));
     }
+    v.lit.remove(&p.slot);
     save(ctx, &v);
     if over(ctx, &v) {
         finish(ctx, v);
     } else {
-        csrs::vote::refresh(ctx, &v.ballot, |q| card(ctx, q, &v));
+        csrs::vote::voted(ctx, &v.ballot, p, |q| card(ctx, q, &v));
     }
     Ok(ctx.t(Some(p), "vote_cast", &[("option", &label(ctx, Some(p), &opt))]))
 }
 
 #[handler]
 fn on_vote_click(ctx: &mut Ctx, idx: usize) {
-    let Some(p) = ctx.caller().player() else { return };
+    if let Some(p) = ctx.caller().player() {
+        pick(ctx, p, idx);
+    }
+}
+
+/// The board's way back to the game, for someone alive: the vote goes on, and
+/// so does the small card.
+#[handler]
+fn on_vote_leave(ctx: &mut Ctx) {
+    let (Some(p), Some(mut v)) = (ctx.caller().player(), active(ctx)) else { return };
+    v.ballot.put_away(p);
+    save(ctx, &v);
+    card(ctx, p, &v).redraw(ctx, p, &v.ballot);
+}
+
+/// Someone who dies can use the mouse, and someone who spawns needs it back:
+/// their vote changes at once, not at the next tick.
+#[event]
+fn vote_spawned(ctx: &mut Ctx, ev: events::EventPlayerSpawn) {
+    follow(ctx, ev.userid(), true);
+}
+
+#[event]
+fn vote_died(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
+    follow(ctx, ev.userid(), false);
+}
+
+fn follow(ctx: &Ctx, p: Option<Player>, spawned: bool) {
+    let Some(p) = p.filter(|p| !p.is_bot()) else { return };
+    let Some(mut v) = active(ctx) else { return };
+    // A board they asked for while dead would keep the mouse of who now plays.
+    if spawned && v.ballot.asking.contains(&p.slot) {
+        v.ballot.put_away(p);
+        save(ctx, &v);
+    }
+    card(ctx, p, &v).redraw(ctx, p, &v.ballot);
+}
+
+/// Someone who joins while a vote runs gets it too, `!1`..`!5` included.
+#[on_player_authorized]
+fn vote_joined(ctx: &mut Ctx, p: Player) {
+    if let Some(v) = active(ctx).filter(|_| !p.is_bot()) {
+        card(ctx, p, &v).show(ctx, p, &v.ballot);
+    }
+}
+
+/// `p` picks option `idx` with a click, a number or their Inspect key.
+pub fn pick(ctx: &Ctx, p: Player, idx: usize) {
     if !p.has_permission(PERMISSION) {
         ctx.tell(p, "vote_no_permission", &[]);
         return;
@@ -300,11 +358,13 @@ fn on_vote_tick(ctx: &mut Ctx) {
 }
 
 fn clear(ctx: &Ctx, v: &Vote) {
+    keys::watch(false);
     v.ballot.close(ctx);
     ctx.kv().remove(K_VOTE);
 }
 
 fn finish(ctx: &Ctx, v: Vote) {
+    keys::watch(false);
     ctx.kv().remove(K_VOTE);
     let tally = csrs::vote::close_and_count(ctx, &v.ballot, Tie::parse(&v.req.tie), !v.runoff);
     let (counts, total) = (&tally.counts, tally.total);
@@ -439,6 +499,7 @@ pub fn has_voted(ctx: &Ctx, p: Player) -> bool {
 
 #[on_map_start]
 fn vote_engine_map_start(ctx: &mut Ctx) {
+    keys::watch(false);
     // Map-scoped timers are gone with the old map; so is the vote or transition.
     ctx.kv().remove(K_VOTE);
     ctx.kv().remove(K_RUNOFF);

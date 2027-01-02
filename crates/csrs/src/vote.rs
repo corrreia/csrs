@@ -1,7 +1,13 @@
 //! A vote on screen, the same in every plugin: a UI kit `Prompt` for players
 //! with the kit (live counts and percentages, their choice lit, a countdown),
-//! a chat menu (`!1`..`!5`) for the others, the votes of the humans still
-//! connected counted, and a winner picked.
+//! a chat menu for the others, the votes of the humans still connected counted,
+//! and a winner picked. `!1`..`!5` (and the bindable `cr_1`..`cr_5`) vote for
+//! everyone.
+//!
+//! A vote never takes the mouse from someone who is alive: the game gives a
+//! player a cursor or lets them play, not both. They see the options without a
+//! cursor and vote with the numbers; the dead, the spectators and whoever asks
+//! for the vote ([`Ballot::ask_again`]) can click ([`Ballot::cursor`]).
 //!
 //! The plugin keeps the [`Ballot`] in its own state (`ctx.kv()`, so a vote
 //! survives hot reloads) next to what the vote is about, and owns two
@@ -36,7 +42,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::menu::Menu;
+use crate::menu::{Menu, MenuStyle};
 use crate::rng::Rng;
 use crate::ui::{self, Accent, Overlay, Prompt, Tone};
 use crate::{Ctx, Player, TimerId};
@@ -207,6 +213,18 @@ impl Ballot {
         self.asking.contains(&p.slot) || !self.votes.contains_key(&p.slot)
     }
 
+    /// `p` is done looking at the options they asked for ([`Ballot::ask_again`])
+    /// without picking one: their mouse is free again, and their vote stays.
+    pub fn put_away(&mut self, p: Player) {
+        self.asking.remove(&p.slot);
+    }
+
+    /// `p` picks with a cursor: they asked for the options, or haven't voted
+    /// and aren't alive. Someone playing keeps their mouse.
+    pub fn cursor(&self, p: Player) -> bool {
+        self.asking.contains(&p.slot) || (self.picking(p) && !p.is_alive())
+    }
+
     /// The option `p` voted for.
     pub fn choice(&self, p: Player) -> Option<usize> {
         self.votes.get(&p.slot).copied()
@@ -224,6 +242,14 @@ impl Ballot {
     }
 }
 
+/// A plugin's own drawing of a vote ([`Card::board`]).
+#[derive(Debug, Clone)]
+struct Board {
+    open: Overlay,
+    playing: Overlay,
+    voted: Overlay,
+}
+
 /// A vote as one player sees it: the plugin's texts in their language.
 #[derive(Debug, Clone, Default)]
 pub struct Card {
@@ -232,8 +258,9 @@ pub struct Card {
     question: String,
     options: Vec<(String, Option<(String, Option<Tone>)>)>,
     footer: String,
+    footer_playing: String,
     footer_voted: String,
-    board: Option<(Overlay, Overlay)>,
+    board: Option<Board>,
 }
 
 impl Card {
@@ -272,45 +299,56 @@ impl Card {
         self
     }
 
-    /// The plugin's own drawing instead of the prompt: `open` while the player
-    /// picks (its blocks run `ui::act(click, &option)`; csrs gives them the
-    /// cursor), `voted` after. Both are `Overlay::named(vote::BOARD)`.
-    pub fn board(mut self, open: Overlay, voted: Overlay) -> Card {
-        self.board = Some((open, voted));
+    /// The prompt's footer for someone who is alive: they have no cursor, so it
+    /// says to type `!1`..`!5` (without one: [`Card::footer`]'s).
+    pub fn footer_playing(mut self, how: impl Into<String>) -> Card {
+        self.footer_playing = how.into();
         self
     }
 
-    /// Shows the vote to `p`: the prompt, or the chat menu without the kit.
+    /// The plugin's own drawing instead of the prompt: `open` while the player
+    /// picks with a cursor (its blocks run `ui::act(click, &option)`),
+    /// `playing` while they are alive and haven't voted (no cursor: keep it
+    /// small, with the options' numbers), `voted` after. All are
+    /// `Overlay::named(vote::BOARD)`.
+    pub fn board(mut self, open: Overlay, playing: Overlay, voted: Overlay) -> Card {
+        self.board = Some(Board { open, playing, voted });
+        self
+    }
+
+    /// Shows the vote to `p` and lets them vote with `!1`..`!5`: on their
+    /// screen, or as a chat menu without the kit.
     pub fn show(&self, ctx: &Ctx, p: Player, b: &Ballot) {
-        if ui::enabled(p) {
-            self.draw(ctx, p, b, b.picking(p));
-        } else {
-            self.menu(ctx, p, b);
-        }
+        self.numbers(ctx, p, b, if ui::enabled(p) { MenuStyle::Console } else { MenuStyle::Chat });
+        self.redraw(ctx, p, b);
     }
 
-    /// Shows the vote again to `p` so they can change their vote (the prompt
-    /// with a cursor even when they voted).
+    /// Shows the vote again to `p` so they can change their vote, with a cursor
+    /// (after [`Ballot::ask_again`]).
     pub fn reopen(&self, ctx: &Ctx, p: Player, b: &Ballot) {
-        if ui::enabled(p) {
-            self.draw(ctx, p, b, true);
-        } else {
-            self.menu(ctx, p, b);
-        }
+        self.show(ctx, p, b);
     }
 
-    fn draw(&self, ctx: &Ctx, p: Player, b: &Ballot, picking: bool) {
-        let Some((open, voted)) = &self.board else {
+    /// Draws the vote again on `p`'s screen (nothing without the kit).
+    pub fn redraw(&self, ctx: &Ctx, p: Player, b: &Ballot) {
+        if !ui::enabled(p) {
+            return;
+        }
+        let Some(board) = &self.board else {
             // The plugin may stop drawing a board while the vote runs, and the other way round.
             ui::close_overlay_named(p, BOARD);
-            return self.prompt(ctx, p, b, picking);
+            return self.prompt(ctx, p, b);
         };
         ui::close_prompt(p);
-        let o = if picking { open.clone().clickable() } else { voted.clone() };
+        let o = match (b.cursor(p), b.picking(p)) {
+            (true, _) => board.open.clone().clickable(),
+            (false, true) => board.playing.clone(),
+            (false, false) => board.voted.clone(),
+        };
         o.secs(b.secs_left(ctx) as f32 + 1.0).show(p);
     }
 
-    fn prompt(&self, ctx: &Ctx, p: Player, b: &Ballot, picking: bool) {
+    fn prompt(&self, ctx: &Ctx, p: Player, b: &Ballot) {
         let mine = b.choice(p);
         let counts = b.counts(ctx);
         let total: usize = counts.iter().sum();
@@ -322,12 +360,19 @@ impl Card {
                 pr = pr.styled(image.clone(), *tone);
             }
         }
-        pr = if picking { pr.footer(&self.footer) } else { pr.footer(&self.footer_voted).no_cursor() };
+        pr = match (b.cursor(p), b.picking(p)) {
+            (true, _) => pr.footer(&self.footer),
+            (false, true) if self.footer_playing.is_empty() => pr.footer(&self.footer).no_cursor(),
+            (false, true) => pr.footer(&self.footer_playing).no_cursor(),
+            (false, false) => pr.footer(&self.footer_voted).no_cursor(),
+        };
         pr.show(p);
     }
 
-    fn menu(&self, ctx: &Ctx, p: Player, b: &Ballot) {
-        let mut m = Menu::new(&self.title).timeout(b.secs_left(ctx) as f32);
+    /// The menu behind `!1`..`!5`. It goes to the console for who has the
+    /// options on screen, or in their chat, already.
+    fn numbers(&self, ctx: &Ctx, p: Player, b: &Ballot, style: MenuStyle) {
+        let mut m = Menu::new(&self.title).style(style).timeout(b.secs_left(ctx) as f32);
         for (i, (label, _)) in self.options.iter().enumerate() {
             match m.item(label, &self.click, &i) {
                 Ok(next) => m = next,
@@ -347,8 +392,15 @@ impl Card {
 /// kit; `card` describes the vote to each.
 pub fn refresh(ctx: &Ctx, b: &Ballot, card: impl Fn(Player) -> Card) {
     for p in humans(ctx).filter(|p| ui::enabled(*p)) {
-        card(p).draw(ctx, p, b, b.picking(p));
+        card(p).redraw(ctx, p, b);
     }
+}
+
+/// `p` voted (after [`Ballot::cast`], while the vote goes on): draws it again
+/// for everyone, and `!1`..`!5` still change `p`'s vote.
+pub fn voted(ctx: &Ctx, b: &Ballot, p: Player, card: impl Fn(Player) -> Card) {
+    card(p).numbers(ctx, p, b, MenuStyle::Console); // the pick closed it
+    refresh(ctx, b, card);
 }
 
 /// Opens a vote for every human: `tell(p)` sends them the plugin's chat lines

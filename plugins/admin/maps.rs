@@ -238,7 +238,7 @@ pub fn cast(ctx: &Ctx, p: Player, idx: usize) -> Done {
     if over(ctx, &v) {
         finish(ctx, v);
     } else {
-        csrs::vote::refresh(ctx, &v.ballot, |q| card(ctx, q, &v));
+        csrs::vote::voted(ctx, &v.ballot, p, |q| card(ctx, q, &v));
     }
     Ok(done)
 }
@@ -256,6 +256,14 @@ fn admin_vote(ctx: &mut Ctx, idx: usize) {
 /// The vote ended: time up, or everyone voted.
 fn over(ctx: &Ctx, v: &Vote) -> bool {
     v.ballot.over(ctx, config::get(ctx).vote_min_secs, false)
+}
+
+/// Someone who joins while a vote runs gets it too, `!1`..`!5` included.
+#[on_player_authorized]
+fn admin_vote_joined(ctx: &mut Ctx, p: Player) {
+    if let Some(v) = active(ctx).filter(|_| !p.is_bot()) {
+        card(ctx, p, &v).show(ctx, p, &v.ballot);
+    }
 }
 
 #[handler]
@@ -360,7 +368,8 @@ pub fn option_label(ctx: &Ctx, reader: Option<Player>, v: &Vote, i: usize) -> St
 fn card(ctx: &Ctx, p: Player, v: &Vote) -> Card {
     let mut c = Card::new("admin_vote", ctx.t(Some(p), "vote_menu_title", &[]))
         .question(ctx.t(Some(p), "ui_vote_question", &[("secs", &v.ballot.secs_left(ctx).to_string())]))
-        .footer(ctx.t(Some(p), "ui_vote_footer", &[]), ctx.t(Some(p), "ui_vote_footer_voted", &[]));
+        .footer(ctx.t(Some(p), "ui_vote_footer", &[]), ctx.t(Some(p), "ui_vote_footer_voted", &[]))
+        .footer_playing(ctx.t(Some(p), "ui_vote_footer_playing", &[("n", &v.options.len().to_string())]));
     for (i, o) in v.options.iter().enumerate() {
         c = c.option(option_label(ctx, Some(p), v, i));
         if v.options.len() == 2 {
@@ -410,6 +419,17 @@ mod tests {
         assert!(t.run(|ctx| active(ctx)).is_none());
         assert!(t.printed_to(a).iter().any(|l| l.contains("won the map vote (2/2")), "{:?}", t.printed_to(a));
         assert_eq!(t.server_commands(), ["changelevel de_nuke"]);
+    }
+
+    #[test]
+    fn who_joins_during_the_fallback_vote_can_type_the_numbers() {
+        let t = csrs::testing::TestServer::start();
+        t.player("A");
+        t.console_action("mapvote", &["mirage", "nuke"]);
+        let (b, c) = (t.player_with_ui("B"), t.player("C"));
+        t.chat(b, "!2");
+        t.chat(c, "!3");
+        assert_eq!(t.run(|ctx| active(ctx).map(|v| v.ballot.counts(ctx))), Some(vec![0, 1, 1]));
     }
 
     /// Like rtv's: when everyone voted, the vote ends after its minimum time.

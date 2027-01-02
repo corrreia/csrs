@@ -18,6 +18,7 @@ pub(super) struct Screen {
     /// In the order they were shown, with the time each hides itself.
     overlays: Vec<(Overlay, Option<f64>)>,
     form: Option<(String, Vec<String>)>,
+    prompt: Option<Prompt>,
     /// The kit is off for them ([`ShownWindow::unseen`]).
     off: bool,
 }
@@ -61,7 +62,9 @@ impl Screen {
                 self.overlays.retain(|(x, _)| !name.is_empty() && x.name != name);
                 return (self.overlays.len() < before) as i32;
             }
-            // Banners and prompts are drawn, but tests can't look at them yet.
+            UI_PROMPT => self.prompt = Some(read(spec)),
+            UI_CLOSE_PROMPT => return self.prompt.take().is_some() as i32,
+            // Banners are drawn, but tests can't look at them yet.
             _ => {}
         }
         1
@@ -167,12 +170,17 @@ impl TestServer {
         Some(o)
     }
 
+    /// The plugin's prompt on `p`'s screen (one that closes by itself stays here).
+    pub fn prompt(&self, p: Player) -> Option<Prompt> {
+        screen(p, |s| s.prompt.clone())
+    }
+
     /// `p` clicks the block with this title in the plugin's overlay `name`.
     /// Fails the test if there is none, or it runs none of the plugin's handlers.
     pub fn click_overlay(&self, p: Player, name: &str, title: &str) {
         let o = self.overlay(p, name).unwrap_or_else(|| panic!("csrs::testing: no overlay '{name}'"));
         assert!(o.capture, "csrs::testing: the overlay '{name}' gives no cursor");
-        let block = o.rows.into_iter().take(OVERLAY_ROWS).flat_map(|r| r.blocks.into_iter().take(OVERLAY_COLS)).find(|b| b.title == title && !b.disabled);
+        let block = o.rows.into_iter().take(OVERLAY_ROWS).flat_map(|r| r.blocks.into_iter().take(OVERLAY_COLS)).find(|b| b.title == title && !b.disabled && !matches!(b.kind.as_str(), "spacer" | "divider"));
         let a = block.and_then(|b| b.action).filter(|a| a.host_name().is_none()).unwrap_or_else(|| panic!("csrs::testing: '{title}' can't be clicked in the overlay '{name}'"));
         assert!(named_handler(&a.handler), "csrs::testing: '{title}' runs '{}', which is no #[handler]", a.handler);
         run_named_as(&a.handler, &a.payload, p.slot);
