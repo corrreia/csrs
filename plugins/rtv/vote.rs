@@ -92,7 +92,7 @@ pub struct Vote {
     pub ballot: Ballot,
     /// This is the runoff of a tie (a second tie is broken at random).
     pub runoff: bool,
-    /// Slot -> the option their Inspect key is on (`keys.rs`).
+    /// Slot -> the option their keys are on (`keys.rs`).
     pub lit: BTreeMap<i32, usize>,
 }
 
@@ -334,7 +334,7 @@ fn vote_joined(ctx: &mut Ctx, p: Player) {
     }
 }
 
-/// `p` picks option `idx` with a click, a number or their Inspect key.
+/// `p` picks option `idx` with a click, a number or their keys.
 pub fn pick(ctx: &Ctx, p: Player, idx: usize) {
     if !p.has_permission(PERMISSION) {
         ctx.tell(p, "vote_no_permission", &[]);

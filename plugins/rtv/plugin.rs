@@ -83,9 +83,9 @@ pub struct Settings {
     pub vote_min_secs: u32,
     /// Draw map votes as an airport's departures board, with a boarding pass for who voted (off: the kit's list of options).
     pub vote_board: bool,
-    /// Let players who are alive vote with their Inspect key (tap: the next map, hold: vote for it). Only with vote_board.
-    pub vote_inspect: bool,
-    /// Seconds Inspect is held to vote.
+    /// The keys players who are alive can vote with: "wse" (tap W / S to choose, E to vote; the game acts on them too), "inspect" (tap Inspect: the next map, hold it: vote) or "off". Only with vote_board.
+    pub vote_keys: String,
+    /// Seconds Inspect is held to vote (vote_keys = "inspect").
     pub vote_hold_secs: f32,
     /// Seconds to show a tie before the runoff opens.
     pub runoff_pause_secs: u32,
@@ -139,7 +139,7 @@ impl Default for Settings {
             vote_secs: 20,
             vote_min_secs: 5,
             vote_board: true,
-            vote_inspect: true,
+            vote_keys: "wse".into(),
             vote_hold_secs: 0.6,
             runoff_pause_secs: 4,
             result_hold_secs: 4,
