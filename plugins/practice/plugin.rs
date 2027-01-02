@@ -362,6 +362,14 @@ mod tests {
         assert!(left.is_empty(), "prac_exit.cfg doesn't restore {left:?}");
     }
 
+    /// Team damage is part of practising: CS2 must not kick (and ban) for it.
+    #[test]
+    fn practice_turns_autokick_off() {
+        for enter in [super::DEFAULT_ENTER, super::DEFAULT_DRYRUN] {
+            assert!(parse(enter).iter().any(|l| l == "mp_autokick 0"));
+        }
+    }
+
     /// The round end of the dry run's own restart doesn't end it; the round played does.
     #[test]
     fn a_dry_run_is_one_round() {
