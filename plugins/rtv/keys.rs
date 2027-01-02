@@ -84,7 +84,7 @@ fn vote_keys(ctx: &mut Ctx) {
 fn act(ctx: &Ctx, p: Player, did: Did) {
     let Some(mut v) = vote::active(ctx) else { return };
     // Only with the small card in front of them.
-    if !vote::on_board(ctx, &v) || !v.ballot.picking(p) || v.ballot.cursor(p) {
+    if !csrs::ui::enabled(p) || !vote::on_board(ctx, &v) || !v.ballot.picking(p) || v.ballot.cursor(p) {
         return;
     }
     match (did, v.lit.get(&p.slot).copied()) {

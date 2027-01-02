@@ -691,6 +691,32 @@ fn dying_opens_the_board_and_spawning_closes_it() {
     t.spawn(a, Side::Ct);
     t.event("player_spawn", &[("userid", a.into())]);
     assert!(!on_screen(&t, a).capture);
+    // Also a board they asked for while dead.
+    a.slay();
+    t.event("player_death", &[("userid", a.into())]);
+    t.chat(a, "!votemap");
+    t.spawn(a, Side::Ct);
+    t.event("player_spawn", &[("userid", a.into())]);
+    assert!(!on_screen(&t, a).capture);
+}
+
+#[test]
+fn without_the_kit_the_numbers_change_a_vote_and_inspect_is_the_games() {
+    let (t, p) = server(2);
+    t.spawn(p[0], Side::Ct);
+    t.tick();
+    map_vote(&t);
+    for _ in 0..2 {
+        t.tick();
+        t.press(p[0], Button::Inspect);
+        t.advance(1.0);
+        t.release(p[0], Button::Inspect);
+    }
+    t.tick();
+    assert_eq!(choice(&t, p[0]), None, "they never saw a lit line");
+    t.chat(p[0], "!2");
+    t.chat(p[0], "!1");
+    assert_eq!(choice(&t, p[0]), Some(0));
 }
 
 #[test]

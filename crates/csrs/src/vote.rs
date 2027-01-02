@@ -319,7 +319,7 @@ impl Card {
     /// Shows the vote to `p` and lets them vote with `!1`..`!5`: on their
     /// screen, or as a chat menu without the kit.
     pub fn show(&self, ctx: &Ctx, p: Player, b: &Ballot) {
-        self.numbers(ctx, p, b);
+        self.numbers(ctx, p, b, if ui::enabled(p) { MenuStyle::Console } else { MenuStyle::Chat });
         self.redraw(ctx, p, b);
     }
 
@@ -369,10 +369,9 @@ impl Card {
         pr.show(p);
     }
 
-    /// The menu behind `!1`..`!5`. With the kit it goes to the console: the
-    /// options are on screen already.
-    fn numbers(&self, ctx: &Ctx, p: Player, b: &Ballot) {
-        let style = if ui::enabled(p) { MenuStyle::Console } else { MenuStyle::Chat };
+    /// The menu behind `!1`..`!5`. It goes to the console for who has the
+    /// options on screen, or in their chat, already.
+    fn numbers(&self, ctx: &Ctx, p: Player, b: &Ballot, style: MenuStyle) {
         let mut m = Menu::new(&self.title).style(style).timeout(b.secs_left(ctx) as f32);
         for (i, (label, _)) in self.options.iter().enumerate() {
             match m.item(label, &self.click, &i) {
@@ -400,9 +399,7 @@ pub fn refresh(ctx: &Ctx, b: &Ballot, card: impl Fn(Player) -> Card) {
 /// `p` voted (after [`Ballot::cast`], while the vote goes on): draws it again
 /// for everyone, and `!1`..`!5` still change `p`'s vote.
 pub fn voted(ctx: &Ctx, b: &Ballot, p: Player, card: impl Fn(Player) -> Card) {
-    if ui::enabled(p) {
-        card(p).numbers(ctx, p, b);
-    }
+    card(p).numbers(ctx, p, b, MenuStyle::Console); // the pick closed it
     refresh(ctx, b, card);
 }
 

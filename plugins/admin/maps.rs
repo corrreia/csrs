@@ -258,6 +258,14 @@ fn over(ctx: &Ctx, v: &Vote) -> bool {
     v.ballot.over(ctx, config::get(ctx).vote_min_secs, false)
 }
 
+/// Someone who joins while a vote runs gets it too, `!1`..`!5` included.
+#[on_player_authorized]
+fn admin_vote_joined(ctx: &mut Ctx, p: Player) {
+    if let Some(v) = active(ctx).filter(|_| !p.is_bot()) {
+        card(ctx, p, &v).show(ctx, p, &v.ballot);
+    }
+}
+
 #[handler]
 fn admin_vote_tick(ctx: &mut Ctx) {
     let Some(v) = active(ctx) else { return };
@@ -411,6 +419,17 @@ mod tests {
         assert!(t.run(|ctx| active(ctx)).is_none());
         assert!(t.printed_to(a).iter().any(|l| l.contains("won the map vote (2/2")), "{:?}", t.printed_to(a));
         assert_eq!(t.server_commands(), ["changelevel de_nuke"]);
+    }
+
+    #[test]
+    fn who_joins_during_the_fallback_vote_can_type_the_numbers() {
+        let t = csrs::testing::TestServer::start();
+        t.player("A");
+        t.console_action("mapvote", &["mirage", "nuke"]);
+        let (b, c) = (t.player_with_ui("B"), t.player("C"));
+        t.chat(b, "!2");
+        t.chat(c, "!3");
+        assert_eq!(t.run(|ctx| active(ctx).map(|v| v.ballot.counts(ctx))), Some(vec![0, 1, 1]));
     }
 
     /// Like rtv's: when everyone voted, the vote ends after its minimum time.

@@ -307,19 +307,23 @@ fn on_vote_leave(ctx: &mut Ctx) {
 /// their vote changes at once, not at the next tick.
 #[event]
 fn vote_spawned(ctx: &mut Ctx, ev: events::EventPlayerSpawn) {
-    follow(ctx, ev.userid());
+    follow(ctx, ev.userid(), true);
 }
 
 #[event]
 fn vote_died(ctx: &mut Ctx, ev: events::EventPlayerDeath) {
-    follow(ctx, ev.userid());
+    follow(ctx, ev.userid(), false);
 }
 
-fn follow(ctx: &Ctx, p: Option<Player>) {
+fn follow(ctx: &Ctx, p: Option<Player>, spawned: bool) {
     let Some(p) = p.filter(|p| !p.is_bot()) else { return };
-    if let Some(v) = active(ctx) {
-        card(ctx, p, &v).redraw(ctx, p, &v.ballot);
+    let Some(mut v) = active(ctx) else { return };
+    // A board they asked for while dead would keep the mouse of who now plays.
+    if spawned && v.ballot.asking.contains(&p.slot) {
+        v.ballot.put_away(p);
+        save(ctx, &v);
     }
+    card(ctx, p, &v).redraw(ctx, p, &v.ballot);
 }
 
 /// Someone who joins while a vote runs gets it too, `!1`..`!5` included.
