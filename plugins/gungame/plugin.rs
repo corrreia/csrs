@@ -239,9 +239,9 @@ fn ggweapons(ctx: &mut Ctx) -> View {
     let (g, lad) = (game::load(ctx), config::get(ctx).ladder());
     let mut v = View::new(ctx.t(who, "view_weapons_title", &[("total", &lad.len().to_string())]));
     for (i, l) in lad.iter().enumerate() {
-        let on = screens::names_on(&g, i);
+        let on = screens::names_on(&g, &lad, i);
         let row = ViewRow::new(format!("{}. {}", i + 1, game::weapon_title(ctx, who, &l.weapon))).subtitle(on.join(", ")).meta(screens::kills(ctx, who, l.kills));
-        v = v.row(if who.and_then(|p| g.players.get(&p.slot)).is_some_and(|pr| pr.level == i) { row.tone(csrs::ui::Tone::Good) } else { row });
+        v = v.row(if who.and_then(|p| g.players.get(&p.slot)).is_some_and(|pr| screens::floor_of(pr, &lad) == i) { row.tone(csrs::ui::Tone::Good) } else { row });
     }
     screens::weapons(ctx, v, who, &g, &lad)
 }
@@ -440,6 +440,9 @@ mod tests {
         t.set_convar(&preset, "short");
         let panel = t.overlay(a, "gungame").unwrap();
         assert_eq!(panel.rows[2].blocks.iter().map(|b| (b.title.as_str(), b.active)).collect::<Vec<_>>(), [("6", true), ("Knife", false)]);
+        // Nobody past the end shows up on the win floor.
+        let win = &panel.rows[1].blocks[1];
+        assert_eq!((win.title.as_str(), win.sub.as_str()), ("Victory", ""));
         t.set_convar(&preset, &before);
         // Somebody with her name is somebody else.
         spawn(&t, t.player("Alice"));

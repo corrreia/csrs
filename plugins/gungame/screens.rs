@@ -26,9 +26,15 @@ pub fn kills(ctx: &Ctx, who: Option<Player>, n: u32) -> String {
     ctx.t(who, if n == 1 { "view_kill" } else { "view_kills" }, &[("n", &n.to_string())])
 }
 
+/// The floor a player is on: a shorter ladder set mid-game leaves some past
+/// its end, and they are on its last weapon.
+pub fn floor_of(pr: &Progress, lad: &[Level]) -> usize {
+    pr.level.min(lad.len().saturating_sub(1))
+}
+
 /// The players on a level.
-pub fn names_on(g: &Game, level: usize) -> Vec<String> {
-    names_where(g, |_, pr| pr.level == level)
+pub fn names_on(g: &Game, lad: &[Level], level: usize) -> Vec<String> {
+    names_where(g, |_, pr| floor_of(pr, lad) == level)
 }
 
 fn names_where(g: &Game, on: impl Fn(i32, &Progress) -> bool) -> Vec<String> {
@@ -88,12 +94,11 @@ pub fn panel(ctx: &Ctx, p: Player, g: &Game, lad: &[Level]) -> Overlay {
         return o.blocks("", street(t("ui_waiting", &[]), ""));
     };
     // The win is a floor of its own, above the last weapon.
-    // A shorter ladder set mid-game leaves some past its end: they are on its last weapon.
-    let level = pr.level.min(lad.len().saturating_sub(1));
+    let level = floor_of(pr, lad);
     let from = level.saturating_sub(1).min((lad.len() + 1).saturating_sub(FLOORS));
     for i in (from..(from + FLOORS).min(lad.len() + 1)).rev() {
         let mine = i == level;
-        let others = names_where(g, |slot, pr| pr.level == i && slot != p.slot);
+        let others = names_where(g, |slot, pr| floor_of(pr, lad) == i && slot != p.slot);
         let (title, image) = match lad.get(i) {
             Some(l) => (game::weapon_title(ctx, who, &l.weapon), picture(l)),
             None => (t("ui_win", &[]), Image::icon("trophy")),
@@ -146,7 +151,7 @@ pub fn standings(ctx: &Ctx, mut v: View, who: Option<Player>, g: &Game, lad: &[L
     ]);
     v.table(table.lines(list.iter().enumerate().map(|(i, (slot, pr))| {
         let weapon = game::level_of(lad, pr).map(|l| game::weapon_title(ctx, who, &l.weapon)).unwrap_or_default();
-        let level = format!("{}/{}", pr.level + 1, lad.len());
+        let level = format!("{}/{}", floor_of(pr, lad) + 1, lad.len());
         Line::new([Player::from_slot(*slot).name(), weapon, level, ladder::kills_to_next(lad, pr).to_string()]).place(i + 1).me(who.is_some_and(|p| p.slot == *slot))
     })))
 }
@@ -154,11 +159,11 @@ pub fn standings(ctx: &Ctx, mut v: View, who: Option<Player>, g: &Game, lad: &[L
 /// `!ggweapons`: the whole ladder as a building, the first weapon at the
 /// street and the last under the roof, with the lights on where players are.
 pub fn weapons(ctx: &Ctx, v: View, who: Option<Player>, g: &Game, lad: &[Level]) -> View {
-    let mine = who.and_then(|p| g.players.get(&p.slot)).map(|pr| pr.level);
+    let mine = who.and_then(|p| g.players.get(&p.slot)).map(|pr| floor_of(pr, lad));
     let rooms = |(f, floor): (usize, &[Level])| {
         let rooms = floor.iter().enumerate().map(|(k, l)| {
             let i = f * PER_ROW + k;
-            let on = names_on(g, i);
+            let on = names_on(g, lad, i);
             let under = match (on.is_empty(), l.kills) {
                 (true, n) => kills(ctx, who, n),
                 (false, 0 | 1) => on.join(", "),
