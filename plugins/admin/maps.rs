@@ -238,7 +238,7 @@ pub fn cast(ctx: &Ctx, p: Player, idx: usize) -> Done {
     if over(ctx, &v) {
         finish(ctx, v);
     } else {
-        csrs::vote::refresh(ctx, &v.ballot, |q| card(ctx, q, &v));
+        csrs::vote::voted(ctx, &v.ballot, p, |q| card(ctx, q, &v));
     }
     Ok(done)
 }
@@ -360,7 +360,8 @@ pub fn option_label(ctx: &Ctx, reader: Option<Player>, v: &Vote, i: usize) -> St
 fn card(ctx: &Ctx, p: Player, v: &Vote) -> Card {
     let mut c = Card::new("admin_vote", ctx.t(Some(p), "vote_menu_title", &[]))
         .question(ctx.t(Some(p), "ui_vote_question", &[("secs", &v.ballot.secs_left(ctx).to_string())]))
-        .footer(ctx.t(Some(p), "ui_vote_footer", &[]), ctx.t(Some(p), "ui_vote_footer_voted", &[]));
+        .footer(ctx.t(Some(p), "ui_vote_footer", &[]), ctx.t(Some(p), "ui_vote_footer_voted", &[]))
+        .footer_playing(ctx.t(Some(p), "ui_vote_footer_playing", &[("n", &v.options.len().to_string())]));
     for (i, o) in v.options.iter().enumerate() {
         c = c.option(option_label(ctx, Some(p), v, i));
         if v.options.len() == 2 {

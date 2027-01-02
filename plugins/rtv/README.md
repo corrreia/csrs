@@ -41,13 +41,21 @@ Players choose the next map.
 - **The vote on screen** is an airport: a departures board with a flight per
   map (its destination, its votes, "last call" for the one ahead), hung above
   the crosshair; whoever voted keeps a boarding pass at the left edge with the
-  time left. `!votemap` brings the board back to change flights. The
+  time left. The
   destinations are the `ui_dest_<map>` translations. `vote_board = false` shows
   the kit's plain list instead; so do votes that aren't about maps.
+- **Voting while playing**: the game gives a player a cursor or lets them play,
+  not both, so a vote never takes the mouse from someone alive. They get a small
+  list at the left edge and vote with `!1`..`!5` (or keys bound to
+  `cr_1`..`cr_5`), or with their Inspect key: a tap lights the next map,
+  holding it `vote_hold_secs` votes for the lit one (`vote_inspect = false`
+  turns the key off). The board, with a cursor, is for the dead and the
+  spectators, and for whoever types `!votemap`; alive, its "Back to game" gives
+  the mouse back. The numbers also change a vote.
 - Ties: a runoff between the tied maps (a second tie is drawn at random), or
   `tie = "random"` / `"first"`.
 
-Players without the UI kit get the vote as a chat menu (`!1`..`!5`) and the
+Players without the UI kit get the vote as a chat menu (the same `!1`..`!5`) and the
 windows as chat menus.
 
 ## Commands (actions)
@@ -86,6 +94,8 @@ plain setting is `crs_rtv_<setting>` for server.cfg and the console.
 | `vote_secs` | `20` | vote length (ends early when everyone voted) |
 | `vote_min_secs` | `5` | a vote everyone voted in stays open at least this long |
 | `vote_board` | `true` | map votes as a departures board (off: the kit's list of options) |
+| `vote_inspect` | `true` | who is alive can vote with their Inspect key (with `vote_board`) |
+| `vote_hold_secs` | `0.6` | how long Inspect is held to vote |
 | `runoff_pause_secs` | `4` | a tie is shown this long before the runoff opens |
 | `result_hold_secs` | `4` | a final result is shown this long before it takes effect |
 | `tie` | `"runoff"` | `"runoff"`, `"random"`, `"first"` |

@@ -1,7 +1,7 @@
-//! The map vote as an airport: a departures board with a flight per map while
-//! a player picks, and the boarding pass they keep once they voted. The board
-//! hangs above the crosshair and the pass sits at the left edge, so whoever is
-//! playing still sees the game.
+//! The map vote as an airport: a departures board with a flight per map for
+//! whoever picks with a cursor (the dead, spectators, `!votemap`), a small list
+//! at the left edge for who is playing and keeps their mouse, and the boarding
+//! pass everyone keeps once they voted.
 
 use csrs::prelude::*;
 use csrs::ui::{self, Accent, Block, Image, Look, Overlay, Place, Width};
@@ -40,11 +40,16 @@ pub fn departures(ctx: &Ctx, p: Player, v: &Vote, title: &str) -> Overlay {
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
     let counts = v.ballot.counts(ctx);
     let (mine, first) = (v.ballot.choice(p), ahead(&counts));
-    let head = [
+    let n = v.req.options.len().to_string();
+    let mut head = vec![
         Block::image(Image::custom("partidas_aviao")).class("lk-sign w-20 h-16 img-h-12 img-middle img-center"),
-        Block::text(t("ui_board_title", &[])).subtitle(t("ui_board_how", &[("title", title)])).class("lk-sign h-16 content-center text-3xl font-black sub-sm"),
+        Block::text(t("ui_board_title", &[])).subtitle(t("ui_board_how", &[("title", title), ("n", &n)])).class("lk-sign h-16 content-center text-3xl font-black sub-sm"),
         Block::text(clock(v.ballot.secs_left(ctx))).subtitle(t("ui_board_closes", &[])).class("lk-sign w-1/5 h-16 px-4 content-center text-right text-3xl font-black sub-sm"),
     ];
+    // Who asked for the board while playing may want their mouse back without changing anything.
+    if p.is_alive() {
+        head.push(Block::text(t("ui_board_back", &[])).class("lk-flap w-1/5 h-16 px-3 content-center text-center text-base").on_click(ui::act("on_vote_leave", &())));
+    }
     let board = Overlay::named(BOARD).place(Place::Top).wide().panel().accent(Accent::Gold).look(Look::Departures).blocks("gap-0", head);
     v.req.options.iter().zip(&counts).enumerate().fold(board, |o, (i, (opt, votes))| {
         let (state, tone) = if mine == Some(i) {
@@ -70,6 +75,38 @@ pub fn departures(ctx: &Ctx, p: Player, v: &Vote, title: &str) -> Overlay {
     })
 }
 
+/// The flights for someone who is playing: small, without a cursor. They type
+/// `!1`..`!5`, or move the lit line with Inspect and hold it to vote (`keys.rs`).
+pub fn gate_card(ctx: &Ctx, p: Player, v: &Vote, title: &str) -> Overlay {
+    let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
+    let lit = v.lit.get(&p.slot).copied();
+    let how = if !crate::cfg(ctx).vote_inspect {
+        title.to_string()
+    } else if lit.is_some() {
+        t("ui_card_hold", &[])
+    } else {
+        t("ui_card_tap", &[])
+    };
+    let head = [
+        Block::text(t("ui_card_title", &[("n", &v.req.options.len().to_string())])).subtitle(how).class("lk-sign h-14 px-3 content-center text-xl font-black sub-xs"),
+        Block::text(clock(v.ballot.secs_left(ctx))).class("lk-sign w-1/4 h-14 px-3 content-center text-right text-2xl font-black"),
+    ];
+    let card = Overlay::named(BOARD).place(Place::Left).width(Width::Small).panel().accent(Accent::Gold).look(Look::Departures).blocks("gap-0", head);
+    v.req.options.iter().zip(v.ballot.counts(ctx)).enumerate().fold(card, |o, (i, (opt, votes))| {
+        // The lit line is the sign's amber.
+        let (number, line) = if lit == Some(i) { ("lk-sign h-11 font-bold", "lk-sign h-11 font-bold") } else { ("lk-flap lk-amber", "lk-flap") };
+        let cell = |text: String, class: String| Block::text(text).class(&format!("{class} content-center text-base"));
+        o.blocks(
+            if i + 1 == v.req.options.len() { "gap-1 mb-1" } else { "gap-1" },
+            [
+                cell(format!("!{}", i + 1), format!("{number} w-12 text-center")),
+                cell(vote::label(ctx, Some(p), opt), format!("{line} truncate")),
+                cell(votes.to_string(), format!("{number} w-10 text-center")),
+            ],
+        )
+    })
+}
+
 /// What a voter keeps: their flight, when it closes and which one is ahead.
 pub fn boarding_pass(ctx: &Ctx, p: Player, v: &Vote) -> Overlay {
     let t = |key: &str, args: &[(&str, &str)]| ctx.t(Some(p), key, args);
@@ -90,6 +127,6 @@ pub fn boarding_pass(ctx: &Ctx, p: Player, v: &Vote) -> Overlay {
     )
     .blocks("lk-slip", [Block::text(vote::label(ctx, Some(p), opt)).subtitle(destination(ctx, p, opt)).class("lk-paper h-20 px-3 content-center text-3xl font-black shrink")])
     .blocks("lk-slip gap-0", [field(seat, "ui_pass_seat"), field((gate + 1).to_string(), "ui_pass_gate"), field(clock(v.ballot.secs_left(ctx)), "ui_pass_closes")])
-    .blocks("lk-slip", [Block::text(news).subtitle(t("ui_pass_change", &[])).class("lk-paper h-14 px-3 content-center text-sm truncate sub-xs")])
+    .blocks("lk-slip", [Block::text(news).subtitle(t("ui_pass_change", &[("n", &v.req.options.len().to_string())])).class("lk-paper h-14 px-3 content-center text-sm truncate sub-xs")])
     .blocks("lk-slip", [Block::spacer().class("lk-paper lk-barcode")])
 }
