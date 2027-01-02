@@ -336,6 +336,24 @@ impl Equipped {
         }
     }
 
+    pub fn items_mut(&mut self) -> impl Iterator<Item = &mut Item> {
+        let sided = self.knives.values_mut().chain(self.gloves.values_mut()).chain(self.agents.values_mut());
+        let guns = self.t_weapons.values_mut().chain(self.ct_weapons.values_mut());
+        sided.chain(guns).chain([&mut self.music_kit, &mut self.collectible, &mut self.graffiti, &mut self.pet].into_iter().flatten())
+    }
+
+    /// Nothing looks different: at most the kill counts or the website's ids are.
+    pub fn same_look(&self, other: &Equipped) -> bool {
+        let look = |e: &Equipped| {
+            let mut e = e.clone();
+            for i in e.items_mut() {
+                (i.uid, i.hash, i.stattrak) = (None, None, i.stattrak.map(|_| 0));
+            }
+            serde_json::to_value(e).ok()
+        };
+        look(self) == look(other)
+    }
+
     /// Mutable weapon/knife by definition index (for StatTrak increments).
     pub fn weapon_mut(&mut self, team: u8, def: u16, is_knife: bool) -> Option<&mut Item> {
         if is_knife {
